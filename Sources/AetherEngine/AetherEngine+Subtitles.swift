@@ -1548,13 +1548,17 @@ extension AetherEngine {
                 }
             }
         }
-        cues.insert(stamped, at: lower)
+        // After the cues already sharing this start, so simultaneous lines keep the order they were
+        // decoded in, which is the source's. Some SubRip tracks store each line of a two- or three-line
+        // subtitle as its own entry with the same timing, top line first; inserting at `lower` stacked
+        // them bottom line first.
+        cues.insert(stamped, at: upper)
         return true
     }
 
     /// First index of the start-sorted retained array whose cue starts at or after `startTime`.
-    /// Also the insert position for a cue with that start: a new cue goes in front of the cues
-    /// already sharing it, which is where the pre-#271 linear insert put it too.
+    /// `insertCueSorted` inserts after the cues already sharing that start (the end of the equal-start
+    /// run), so simultaneous cues stay in decode order.
     nonisolated static func lowerBoundByStartTime(_ startTime: Double, in cues: [SubtitleCue]) -> Int {
         var lo = 0, hi = cues.count
         while lo < hi {
