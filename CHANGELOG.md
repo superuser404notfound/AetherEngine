@@ -24,7 +24,8 @@ the public-API contract.
   cue in front of the cues already sharing its start, so a SubRip track that stores each line of a subtitle
   as its own entry with the same timing (seen on a Netflix WEB-DL) reached the host bottom line first, and
   an overlay drawing `subtitleCues` in order showed it upside down. A new cue now goes after them, in the
-  CEA-608 caption store too (`upperBoundByStartTime`), and `docs/api.md` states the order under Cue retention.
+  CEA-608 caption store too (`upperBoundByStartTime`). Sidecar files and the native cue store's snapshots sort
+  with ties kept in order (`sortedByStart`), and `docs/api.md` states the order under Cue retention.
 - **AV1 shows a picture on the Apple TV 4K (4th generation) (AE#1144).** It is the first Apple TV with
   hardware AV1, so AV1 took the native route, and there AVPlayer played the sound over a black picture,
   with no error to fall back on. tvOS now keeps AV1 on dav1d, the route every earlier Apple TV takes,

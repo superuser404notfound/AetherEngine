@@ -187,7 +187,7 @@ final class NativeSubtitleCueStore: @unchecked Sendable {
     /// subtitles, so the overlay starts fully populated instead of waiting on a side demuxer).
     func snapshotCues() -> [SubtitleCue] {
         lock.lock(); defer { lock.unlock() }
-        return cues.sorted { $0.startTime < $1.startTime }
+        return cues.sortedByStart(\.startTime)
     }
 
     /// Cues overlapping `[start, end)` in AVPlayer-axis seconds, text only,
@@ -204,7 +204,7 @@ final class NativeSubtitleCueStore: @unchecked Sendable {
             let e = c.endTime - shift
             if e > start && s < end { out.append((max(0, s), max(0, e), t)) }
         }
-        return out.sorted { $0.start < $1.start }
+        return out.sortedByStart { $0.start }
     }
 
     /// All text cues, shift-applied, sorted by start (whole-program VOD .vtt source). #15.

@@ -185,6 +185,20 @@ struct Issue271DrainPublicationTests {
         #expect(cues.map(\.text) == ["first", "second", "third"])
     }
 
+    @Test("sorting by start keeps same-start cues in the order they were added")
+    func sortedByStartKeepsTies() {
+        // Ids out of order on purpose: the tie is broken by position, not id.
+        let cues = [textCue(id: 9, start: 5, end: 6, "top"), textCue(id: 2, start: 1, end: 2, "early"),
+                    textCue(id: 7, start: 5, end: 6, "middle"), textCue(id: 1, start: 5, end: 6, "bottom")]
+        #expect(cues.sortedByStart(\.startTime).map(\.text) == ["early", "top", "middle", "bottom"])
+        let many = (0..<500).map { textCue(id: 500 - $0, start: Double($0 % 3), end: 10, "c\($0)") }
+        let sorted = many.sortedByStart(\.startTime)
+        for start in 0..<3 {
+            let run = sorted.filter { $0.startTime == Double(start) }.map(\.text)
+            #expect(run == many.filter { $0.startTime == Double(start) }.map(\.text))
+        }
+    }
+
     @Test("the upper bound is the end of the equal-start run, where every store inserts")
     func upperBoundEndsTheEqualStartRun() {
         // The CEA-608 store inserts here too, so its simultaneous captions keep decode order as well.

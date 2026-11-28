@@ -1447,7 +1447,7 @@ See [Audio shaping](formats.md#audio-shaping) for what each setting does to the 
 
 `$subtitleCues` holds the active track's cues from 300 s behind the playhead to the decode lead ahead.
 
-Sorted by start time; cues that start together keep the source's order, on every route (CEA-608 included).
+Sorted by start time; cues that start together keep the source's order, on every route (CEA-608 and sidecar files included).
 
 - Bitmap cues (PGS/DVB/DVD) are kept as decoded RGBA. Those that ended further back than `maximumSubtitleDelaySeconds` (at least 15 s) are also dropped, oldest first, once their images exceed 64 MiB (AE#879). Once the host has set any of the three reach properties, all of them are dropped at once (AE#929).
 - Before those, cues that start beyond the decode lead, and that the drain has not reached yet, are dropped, furthest first. After a backward seek these are the old position's cues. The drain decodes them again on its way there (AE#929).

@@ -438,7 +438,7 @@ enum SubtitleDecoder {
         }
 
         var result: SidecarDecodeResult {
-            SidecarDecodeResult(cues: cues.sorted { $0.startTime < $1.startTime }, assHeader: assHeader)
+            SidecarDecodeResult(cues: cues.sortedByStart(\.startTime), assHeader: assHeader)
         }
     }
 
