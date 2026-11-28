@@ -173,14 +173,16 @@ struct Issue271DrainPublicationTests {
         #expect(cues.map(\.startTime) == cues.map(\.startTime).sorted())
     }
 
-    @Test("insertion order among cues sharing a start is unchanged by the binary-search lookup")
-    func sameStartInsertPositionUnchanged() {
+    @Test("cues sharing a start keep their decode order")
+    func sameStartInsertKeepsDecodeOrder() {
+        // Some SubRip tracks store each line of a subtitle as its own entry with the same timing, top
+        // line first; a host stacking the published cues in order needs them in that order.
         var cues: [SubtitleCue] = []
         var nextID = 0
         AetherEngine.insertCueSorted(textCue(id: 0, start: 100, end: 110, "first"), into: &cues, nextID: &nextID)
         AetherEngine.insertCueSorted(textCue(id: 0, start: 100, end: 110, "second"), into: &cues, nextID: &nextID)
         AetherEngine.insertCueSorted(textCue(id: 0, start: 100, end: 110, "third"), into: &cues, nextID: &nextID)
-        #expect(cues.map(\.text) == ["third", "second", "first"])
+        #expect(cues.map(\.text) == ["first", "second", "third"])
     }
 
     // MARK: - Trim and prune report change
