@@ -4794,6 +4794,10 @@ public final class AetherEngine: ObservableObject {
     #endif
     #endif
 
+    /// AE#1148: what `loadSession` calls first, for every route. A test swaps it to see the call
+    /// without sweeping the process's real temporary directory.
+    var sweepAtLoad: () -> Void = { SessionDirectoryLiveness.scheduleSweepAtLoad() }
+
     public init() throws {
         // Route av_log into EngineLog before any libav* entry point so probe/load diagnostics are captured.
         FFmpegLogBridge.install()
@@ -5103,7 +5107,7 @@ public final class AetherEngine: ObservableObject {
         var options = options
         // AE#1148: a killed session's directories go at the next load of any route, not only at the
         // next segment cache or disk spool. Off the load's path; a sweep spares live owners.
-        SessionDirectoryLiveness.scheduleSweepAtLoad()
+        sweepAtLoad()
         options = Self.applyingSharedOutputRole(options)
         SharedOutputCoordinator.shared.join(ObjectIdentifier(self), role: options.sharedOutputRole, tag: logTag, owner: self)
         // AE#950: the panel's cadence before the criteria write, so the play gate can tell a rate the panel

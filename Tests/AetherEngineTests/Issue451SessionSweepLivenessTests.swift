@@ -238,4 +238,22 @@ struct Issue451SessionSweepLivenessTests {
         #expect(FileManager.default.fileExists(atPath: young.path))
         #expect(result.segments.removedCount == 0)
     }
+
+    /// AE#1148: the sweep tests above call `sweepCrashRemnants` directly. This one pins the wiring,
+    /// so dropping the call from `loadSession` fails a test. A load that fails at the probe still
+    /// schedules it, because the call is the first thing a load does.
+    @Test("AE#1148: every load schedules the sweep, even one that fails at the probe")
+    @MainActor
+    func everyLoadSchedulesTheSweep() async throws {
+        let engine = try AetherEngine()
+        var scheduled = 0
+        engine.sweepAtLoad = { scheduled += 1 }
+        let missing = URL(fileURLWithPath: "/nonexistent-ae1148-\(UUID().uuidString).m4a")
+
+        _ = try? await engine.load(url: missing)
+        #expect(scheduled == 1)
+        _ = try? await engine.load(url: missing)
+        #expect(scheduled == 2)
+        engine.stop()
+    }
 }
