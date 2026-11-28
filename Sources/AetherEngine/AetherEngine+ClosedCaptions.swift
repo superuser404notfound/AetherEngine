@@ -205,7 +205,7 @@ final class ClosedCaptionTap: @unchecked Sendable {
         let id = nextID
         nextID += 1
         let cue = SubtitleCue(id: id, startTime: pts, endTime: pts + Self.provisionalDwell, body: .text(text))
-        cues.insert(cue, at: AetherEngine.lowerBoundByStartTime(cue.startTime, in: cues))
+        cues.insert(cue, at: AetherEngine.upperBoundByStartTime(cue.startTime, in: cues))
         openCueID = id
     }
 

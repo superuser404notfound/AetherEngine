@@ -185,6 +185,20 @@ struct Issue271DrainPublicationTests {
         #expect(cues.map(\.text) == ["first", "second", "third"])
     }
 
+    @Test("the upper bound is the end of the equal-start run, where every store inserts")
+    func upperBoundEndsTheEqualStartRun() {
+        // The CEA-608 store inserts here too, so its simultaneous captions keep decode order as well.
+        let cues = [textCue(id: 0, start: 1, end: 2, "a"), textCue(id: 1, start: 5, end: 6, "b"),
+                    textCue(id: 2, start: 5, end: 6, "c"), textCue(id: 3, start: 9, end: 10, "d")]
+        #expect(AetherEngine.lowerBoundByStartTime(5, in: cues) == 1)
+        #expect(AetherEngine.upperBoundByStartTime(5, in: cues) == 3)
+        #expect(AetherEngine.upperBoundByStartTime(5, in: cues, from: 1) == 3)
+        #expect(AetherEngine.upperBoundByStartTime(0, in: cues) == 0)
+        #expect(AetherEngine.upperBoundByStartTime(7, in: cues) == 3)
+        #expect(AetherEngine.upperBoundByStartTime(9, in: cues) == 4)
+        #expect(AetherEngine.upperBoundByStartTime(5, in: []) == 0)
+    }
+
     // MARK: - Trim and prune report change
 
     @Test("a trim covering no open window reports no change")
