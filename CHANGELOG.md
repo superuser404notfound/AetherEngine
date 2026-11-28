@@ -20,6 +20,13 @@ the public-API contract.
 
 ### Fixed
 
+- **A killed session's segments are removed at the next load of any route (AE#1148).** The sweep of
+  abandoned session directories ran only when a segment cache or a disk packet spool was created. A
+  load on the software path with the memory store (the tvOS default), or of an audio-only source,
+  ran neither, so a session killed mid-playback could keep close to a gigabyte in the temporary
+  directory until some later native load. Every `load()` now schedules the same sweep off the load's
+  path. It still spares live owners and directories younger than an hour.
+
 - **AV1 shows a picture on the Apple TV 4K (4th generation) (AE#1144).** It is the first Apple TV with
   hardware AV1, so AV1 took the native route, and there AVPlayer played the sound over a black picture,
   with no error to fall back on. tvOS now keeps AV1 on dav1d, the route every earlier Apple TV takes,
