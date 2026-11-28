@@ -509,6 +509,7 @@ Live recording (AE#560): `AetherEngine+Recording.swift` starts it; these files c
 | `MovTextSampleBuilder.swift` | Stateless ASS/SSA → plain-text cleaner for cue bodies, used by `WebVTTBuilder` when serving a native rendition. The name predates the in-band tx3g path, which did not conform to HLS and is gone. |
 | `NativeSubtitleCueStore.swift` | Owns the decoded-cue array behind a native WebVTT subtitle rendition and the overlay tap feed. Deduplicated; filled by the pump tap (embedded) or one whole-file decode (load-declared external, #88) (#55, Sodalite#32). |
 | `SidecarBitmapSource.swift` | A bitmap sidecar's packets in a store of their own, drained around the playhead like an embedded track (#921). |
+| `StableStartOrder.swift` | `sortedByStart`: sorts cues by start time with same-start cues kept in the order they were added, the tie broken by position because `sorted` isn't documented as stable. Used by the sidecar decode result and `NativeSubtitleCueStore`'s snapshots, so the `docs/api.md` order promise holds there too. |
 | `SubtitleRectText.swift` | Plain-text and raw ASS event-line extraction from subtitle rects, shared by the inline and sidecar decoders. |
 | `WebVTTBuilder.swift` | Builds a plain-text WebVTT body (ASS markup stripped) on the AVPlayer timeline for the separate HLS SUBTITLES rendition, so AVKit renders subtitles in PiP (#15, #55). |
 | `SubtitlePacketStore.swift` | Session-long store of compressed subtitle packets harvested from the owning host's demux pump (#112 rework). See note. |
