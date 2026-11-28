@@ -2635,7 +2635,7 @@ A "tuning field" is one that `reloadAtCurrentPosition(applying:)` can correct on
 | `skipsContainerAttachments` | false | Never read a Matroska source's attached files (AE#956). See [`skipsContainerAttachments`](#skipscontainerattachments). |
 | `readsContainerAttachmentsAtOpen` | false | Read a Matroska source's attached files while it opens, before the first frame, instead of after it (AE#1129). See [`readsContainerAttachmentsAtOpen`](#readscontainerattachmentsatopen). |
 
-**`probesize`, `maxAnalyzeDuration`.** They fail **open** as long as some stream resolves: a budget that is too tight loads, with late-resolving tracks silently missing. If you tighten them, check that the tracks you need are there. A budget within which no stream resolves throws. Do not pass `0` for `maxAnalyzeDuration`; FFmpeg maps it to a shorter heuristic.
+**`probesize`, `maxAnalyzeDuration`.** They fail **open** as long as some stream resolves: a budget that is too tight loads, with late-resolving tracks silently missing. If you tighten them, check that the tracks you need are there. A budget within which no stream resolves throws. Do not pass `0` for `maxAnalyzeDuration`; FFmpeg maps it to a shorter heuristic. Live loads default to 50 MiB / 15 s with a 6-frame `fps_probe_size` cap so MPEG-TS does not wait for FFmpeg's 20-frame frame-rate probe while keeping mid-GOP HEVC headroom; audio-only live HLS and companion audio renditions default to 8 MiB / 5 s with the same 6-frame cap.
 
 ### Buffering and caching
 

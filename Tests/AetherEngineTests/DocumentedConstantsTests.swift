@@ -396,6 +396,19 @@ final class DocumentedConstantsTests: XCTestCase {
         XCTAssertEqual(DemuxerOpenProfile.playback.probesize, 50 * 1024 * 1024, "documented as 50 MB")
         XCTAssertEqual(DemuxerOpenProfile.playback.maxAnalyzeDuration, 60 * 1_000_000, "documented as 60 s")
         assertDocumented("defaults 50 MB / 60 s", docs)
+
+        XCTAssertEqual(DemuxerOpenProfile.livePlayback.probesize, 50 * 1024 * 1024, "documented as 50 MiB")
+        XCTAssertEqual(DemuxerOpenProfile.livePlayback.maxAnalyzeDuration, 15 * 1_000_000, "documented as 15 s")
+        XCTAssertEqual(DemuxerOpenProfile.livePlayback.fpsProbeSize, 6, "documented as 6-frame")
+        assertDocumented("Live loads default to 50 MiB / 15 s with a 6-frame `fps_probe_size` cap", docs)
+
+        XCTAssertEqual(DemuxerOpenProfile.liveHLSAudioIngest.probesize, 8 * 1024 * 1024, "documented as 8 MiB")
+        XCTAssertEqual(DemuxerOpenProfile.liveHLSAudioIngest.maxAnalyzeDuration, 5 * 1_000_000, "documented as 5 s")
+        XCTAssertEqual(DemuxerOpenProfile.liveHLSAudioIngest.fpsProbeSize, 6, "documented as 6-frame")
+        assertDocumented("audio-only live HLS and companion audio renditions default to 8 MiB / 5 s", docs)
+
+        XCTAssertEqual(DisplayCriteriaController.StartGrace.brief.budgetMs, 200, "documented as 200 ms")
+        assertDocumented("Stage 1's brief (200 ms) start grace", docs)
     }
 
     /// docs/formats.md states when the MPEG-TS header wait for a PMT that never arrives is released.

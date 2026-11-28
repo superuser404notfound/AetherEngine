@@ -51,6 +51,26 @@ the public-API contract.
   turned the rendition back on with nothing feeding it. Measured with aetherctl (`nativerender@8,subsoff@8`):
   `selected=English engineActive=nil` before, `selected=none` after.
 
+### Performance
+
+- **Live channels start faster without loosening probe safety or origin caps.** Raw live MPEG-TS over HTTP
+  used to wait on FFmpeg's multi-kilobyte format probe and 20-frame frame-rate probe, cold loads serialized
+  `AVAudioSession` and `DisplayCapabilities` ahead of the network open, and the tvOS `.brief` display gate
+  spent its full 200 ms after session setup. Live opens now pass an explicit `mpegts` format when the initial
+  HTTP bytes carry aligned 188-byte TS or 192-byte M2TS sync bytes, use a live probe profile (50 MiB / 15 s,
+  `fps_probe_size = 6`; 8 MiB / 5 s for audio-only live HLS and companion audio), overlap the startup probe
+  with audio-session and display-capability setup (detaching `probe.close()` on early supersession), and
+  credit elapsed time since the engine's synchronous criteria write against Stage 1's `.brief` grace while
+  keeping an immediate entry poll.
+- **Live HLS ingest pools connections, overlaps uncapped audio and keys, and hardens origin caps.**
+  `HLSLiveIngestReader` now shares an ephemeral `URLSession` across tunes with a private in-memory cookie
+  store per tune (reused by its companion audio reader and live reopen), starts demuxed companion audio
+  eagerly on uncapped or multi-slot origins, and coalesces/overlaps cold AES-128 key fetches only when all
+  participating origins are uncapped and unpaced. Requests count against both the destination and a capped
+  playlist origin across hosts, multi-slot caps partition across video and companion audio, parked
+  `OriginRequestBudget` waits wake immediately on close or cancellation, and failed loads and background
+  pipeline releases close live ingest readers cleanly.
+
 ## [7.77.0] - 2026-11-28
 
 ### Added

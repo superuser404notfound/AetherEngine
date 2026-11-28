@@ -13,10 +13,23 @@ extension AetherEngine {
         hostIndex >= 0 ? Int(hostIndex) : requested.map { Int($0) }
     }
 
+    nonisolated static func basePlaybackOpenProfile(
+        isLive: Bool,
+        isHLSAudioOnly: Bool
+    ) -> DemuxerOpenProfile {
+        guard isLive else { return .playback }
+        return isHLSAudioOnly ? .liveHLSAudioIngest : .livePlayback
+    }
+
     /// The open profile every playback open uses (the probe, the loaders and the reload rebuild), so a
     /// new profile field reaches all of them. Audit LOAD-R202.
     func playbackOpenProfile(options: LoadOptions) -> DemuxerOpenProfile {
-        DemuxerOpenProfile.playback.withProbeBudget(
+        // Before probing, only an explicit audio-only request makes video parameters unnecessary.
+        let profile = Self.basePlaybackOpenProfile(
+            isLive: options.isLive,
+            isHLSAudioOnly: options.audioOnly && customReader is HLSLiveIngestReader
+        )
+        return profile.withProbeBudget(
             probesize: options.probesize, maxAnalyzeDuration: options.maxAnalyzeDuration)
             .withSequentialOrigin(options.sequentialOrigin, declaredDuration: options.declaredDurationSeconds)
             .withHeldSourceConnection(options.heldSourceConnection)
@@ -2168,6 +2181,9 @@ extension AetherEngine {
         audioOutputWaitsForPlayGate: Bool = false
     ) async throws {
         try checkLoadCurrent(generation)
+        // Software playback never merges a live companion audio rendition; close any unconsumed
+        // companion reader on reload/escalation paths as well as initial load.
+        (customReader as? LiveIngestSourceInfo)?.companionAudioReader?.close()
         sessionCacheStatusToken &+= 1
         diagnostics.sessionCacheStatus = .inactive
         let deinterlaceMode = loadedOptions.deinterlaceMode
