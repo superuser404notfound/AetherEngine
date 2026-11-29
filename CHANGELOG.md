@@ -22,7 +22,7 @@ the public-API contract.
 
 - **Subtitle lines that start together stay in the source's order.** The retained cue store put each new
   cue in front of the cues already sharing its start, so a SubRip track that stores each line of a subtitle
-  as its own entry with the same timing (seen on a Netflix WEB-DL) reached the host bottom line first, and
+  as its own entry with the same timing reached the host bottom line first, and
   an overlay drawing `subtitleCues` in order showed it upside down. A new cue now goes after them, in the
   CEA-608 caption store too (`upperBoundByStartTime`). Sidecar files and the native cue store's snapshots sort
   with ties kept in order (`sortedByStart`), and `docs/api.md` states the order under Cue retention.
