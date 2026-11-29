@@ -437,6 +437,7 @@ final class DocumentedConstantsTests: XCTestCase {
         assertDocumented("up to 4 segments in flight", docs)
         assertDocumented("10 s per-attempt admission wait", docs)
         assertDocumented("within the 60 s contention budget", docs)
+        assertDocumented("a learned cap goes over its limit once; an explicit cap that stays full ends the session with a timeout", docs)
         assertDocumented("three aligned 188-byte TS or 192-byte M2TS packets", docs)
     }
 

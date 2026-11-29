@@ -2787,7 +2787,7 @@ The most requests the reader may have open against this origin at once. It count
 - Set it when the provider states a limit. `1` also turns off the speculative parallel paths, which exist only to overlap with the pump.
 - It counts **requests**, not TCP connections. Over HTTP/2 a session carries every request on one connection, but the origin still counts each one (AE#377).
 - It is also the only ceiling. Several engines playing from one origin are bounded by this value and by what the origin refuses, not by a transport pool underneath (AE#450).
-- Live HLS ingest reserves destination and parent playlist origins atomically so a blocked media or key CDN never holds a capped portal slot idle. Multi-slot caps partition across main video and an active companion audio reader, and each fetch uses a 10 s per-attempt admission wait that retries local slot contention within the 60 s contention budget without burning the 12 s network-unreachable budget.
+- Live HLS ingest reserves destination and parent playlist origins atomically so a blocked media or key CDN never holds a capped portal slot idle. Multi-slot caps partition across main video and an active companion audio reader. Each fetch uses a 10 s per-attempt admission wait and retries local slot contention within the 60 s contention budget (about 70 s from the first blocked request) without burning the 12 s network-unreachable budget. When that contention budget runs out, a learned cap goes over its limit once; an explicit cap that stays full ends the session with a timeout (`URLError.timedOut`) instead of exceeding the declared ceiling.
 
 #### `sourceOpenPolicy`
 
