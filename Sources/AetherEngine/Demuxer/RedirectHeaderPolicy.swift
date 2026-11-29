@@ -15,6 +15,9 @@ enum RedirectHeaderPolicy {
         "x-emby-token",
         "x-emby-authorization",
         "x-mediabrowser-token",
+        "x-plex-token",
+        "x-api-key",
+        "api-key",
     ]
 
     static func headersToReplay(
@@ -57,6 +60,7 @@ enum RedirectHeaderPolicy {
             updated.setValue(originalRange, forHTTPHeaderField: "Range")
         }
         if !credentialsAllowed(from: originalURL, to: updated.url) {
+            updated.httpShouldHandleCookies = false
             for name in credentialHeaders {
                 updated.setValue(nil, forHTTPHeaderField: name)
             }
@@ -67,6 +71,41 @@ enum RedirectHeaderPolicy {
             updated.setValue(value, forHTTPHeaderField: name)
         }
         return updated
+    }
+
+    /// Merges a caller-supplied `Cookie` header with cookies stored in a session's `HTTPCookieStorage`
+    /// for the destination URL. `Set-Cookie` jar values win on same-name collisions so rotated tokens
+    /// replace stale caller values while non-colliding caller cookies stay intact.
+    static func mergeCookieHeader(callerCookieHeader: String, jarCookies: [HTTPCookie]) -> String {
+        var orderedNames: [String] = []
+        var entriesByName: [String: (value: String, hasEquals: Bool)] = [:]
+        for rawPair in callerCookieHeader.split(separator: ";") {
+            let trimmed = rawPair.trimmingCharacters(in: .whitespaces)
+            guard !trimmed.isEmpty else { continue }
+            if let eq = trimmed.firstIndex(of: "=") {
+                let name = String(trimmed[..<eq]).trimmingCharacters(in: .whitespaces)
+                let value = String(trimmed[trimmed.index(after: eq)...]).trimmingCharacters(in: .whitespaces)
+                guard !name.isEmpty else { continue }
+                if entriesByName[name] == nil { orderedNames.append(name) }
+                entriesByName[name] = (value, true)
+            } else {
+                if entriesByName[trimmed] == nil { orderedNames.append(trimmed) }
+                entriesByName[trimmed] = ("", false)
+            }
+        }
+        for cookie in jarCookies {
+            if entriesByName[cookie.name] == nil {
+                orderedNames.append(cookie.name)
+            }
+            entriesByName[cookie.name] = (cookie.value, true)
+        }
+        return orderedNames.compactMap { name in
+            guard let entry = entriesByName[name] else { return nil }
+            if entry.value.isEmpty {
+                return entry.hasEquals ? "\(name)=" : name
+            }
+            return "\(name)=\(entry.value)"
+        }.joined(separator: "; ")
     }
 
     /// An https source redirected to plain http on a public host: App Transport Security refuses

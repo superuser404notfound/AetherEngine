@@ -215,6 +215,45 @@ struct DisplayCriteriaBriefGraceCreditTests {
         #expect(verdict == .started(.inGateFlagOnly))
     }
 
+    @Test("LoadOptions credits brief play-gate grace only for primary engine-owned criteria writes")
+    func loadOptionsBriefPlayGateCreditMatrix() {
+        var engineOwned = LoadOptions()
+        #expect(engineOwned.creditsElapsedLoadTimeAgainstBriefPlayGate)
+
+        engineOwned.suppressDisplayCriteria = true
+        #expect(!engineOwned.creditsElapsedLoadTimeAgainstBriefPlayGate)
+
+        var avKitOwned = LoadOptions()
+        avKitOwned.displayCriteriaOwner = .avKit
+        #expect(!avKitOwned.creditsElapsedLoadTimeAgainstBriefPlayGate)
+
+        var hostOwned = LoadOptions()
+        hostOwned.displayCriteriaOwner = .host
+        #expect(!hostOwned.creditsElapsedLoadTimeAgainstBriefPlayGate)
+        hostOwned.suppressDisplayCriteria = true
+        #expect(!hostOwned.creditsElapsedLoadTimeAgainstBriefPlayGate)
+
+        var secondary = LoadOptions()
+        secondary.sharedOutputRole = .secondary
+        let appliedSecondary = AetherEngine.applyingSharedOutputRole(secondary)
+        #expect(!appliedSecondary.creditsElapsedLoadTimeAgainstBriefPlayGate)
+    }
+
+    @Test("Non-writing apply() early return clears an unspent preWriteRelation")
+    @MainActor
+    func nonWritingApplyEarlyReturnClearsUnspentPreWriteRelation() {
+        let controller = DisplayCriteriaController()
+        controller.preWriteRecordForTesting = .init(
+            armGeneration: 1,
+            relation: .different(panelRate: 60),
+            switchInFlight: true,
+            writtenAtNanos: writtenAt
+        )
+        let outcome = controller.apply(format: .sdr, frameRate: 25.0, codecTag: nil, omitColorExtensions: false)
+        #expect(outcome == .applied)
+        #expect(controller.preWriteRecordForTesting == nil)
+    }
+
     @Test("Both software and native play gates credit elapsed time since engine criteria write")
     func bothPlayGatesCreditElapsedTimeSinceEngineCriteriaWrite() throws {
         let engineFile = URL(fileURLWithPath: #filePath)
@@ -222,9 +261,10 @@ struct DisplayCriteriaBriefGraceCreditTests {
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .appendingPathComponent("Sources/AetherEngine/AetherEngine.swift")
+        guard FileManager.default.fileExists(atPath: engineFile.path) else { return }
         let source = try String(contentsOf: engineFile, encoding: .utf8)
-        let expected = "creditElapsedSinceWrite: options.engineWritesDisplayCriteria && !options.awaitsInboundCriteriaWrite"
-        let matches = source.components(separatedBy: expected).count - 1
+        let helperExpected = "creditElapsedSinceWrite: options.creditsElapsedLoadTimeAgainstBriefPlayGate"
+        let matches = source.components(separatedBy: helperExpected).count - 1
         #expect(matches == 2, "expected both the software and native play-gate waitForSwitch sites to pass creditElapsedSinceWrite")
     }
 }

@@ -2430,15 +2430,18 @@ public final class HLSVideoEngine: @unchecked Sendable {
         //     server-muxed. With it the session keeps the muxed track, which is what it played before.
         let audioDem: Demuxer
         if isLiveSession, let companion = companionAudioReader {
-            let muxedFallback = dem.audioStreamIndex >= 0 ? dem : nil
+            let muxedFallback = (dem.audioStreamIndex >= 0 || dem.firstAudioStreamIndexByType >= 0) ? dem : nil
             do {
                 audioDem = try openCompanionAudio(companion)
             } catch let error as HLSVideoEngineError {
                 companion.close()
                 guard let muxedFallback else { throw error }
+                let fallbackStream = muxedFallback.audioStreamIndex >= 0
+                    ? muxedFallback.audioStreamIndex
+                    : muxedFallback.firstAudioStreamIndexByType
                 EngineLog.emit(
                     "[HLSVideoEngine] demuxed-audio companion unusable (\(error)); keeping the audio "
-                    + "muxed into the variant (stream \(muxedFallback.audioStreamIndex))",
+                    + "muxed into the variant (stream \(fallbackStream))",
                     category: .session)
                 audioDem = muxedFallback
             }
@@ -2494,24 +2497,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
 
         if audioStreamIndex >= 0, let audioStream = audioDem.stream(at: audioStreamIndex) {
             let codecID = audioStream.pointee.codecpar.pointee.codec_id
-            // Live MPEG-TS probe (KiKA repro): find_stream_info bails before decoding an audio frame,
-            // leaving sample_rate=0. ASC synthesis and stream-copy both fail, silently degrading to
-            // video-only. Fill 48 kHz stereo AAC-LC (Jellyfin live transcode + DVB/IPTV ADTS default).
-            if isLiveSession, codecID == AV_CODEC_ID_AAC,
-               audioStream.pointee.codecpar.pointee.sample_rate == 0 {
-                audioStream.pointee.codecpar.pointee.sample_rate = 48000
-                if audioStream.pointee.codecpar.pointee.ch_layout.nb_channels <= 0 {
-                    av_channel_layout_default(&audioStream.pointee.codecpar.pointee.ch_layout, 2)
-                }
-                if audioStream.pointee.codecpar.pointee.profile < 0 {
-                    audioStream.pointee.codecpar.pointee.profile = 1  // FF_PROFILE_AAC_LOW
-                }
-                EngineLog.emit(
-                    "[HLSVideoEngine] audio: AAC stream had no codec parameters from the live "
-                    + "probe; assuming 48 kHz stereo AAC-LC (Jellyfin live transcode default)",
-                    category: .session
-                )
-            }
+            applyLiveEmptyAACDefaultIfNeeded(audioDem, streamIndex: audioStreamIndex)
             resolveUnlabelledTrueHDAtmos(
                 audioStream: audioStream, audioDemuxer: audioDem, streamIndex: audioStreamIndex)
             let compat = AudioCodecCompat.from(codecID)
@@ -3985,8 +3971,13 @@ public final class HLSVideoEngine: @unchecked Sendable {
         // The restart that opened it closes it once it sees the epoch moved.
         restartReopening?.markClosed()
         // Close before waitForFinish: cancels the reader's FIFO so a pump parked in a blocking
-        // custom-IO read unblocks (mirrors markClosed for URL demuxers).
-        reopenReader?.close()
+        // custom-IO read unblocks (mirrors markClosed for URL demuxers). Permanent session stop
+        // also invalidates any reopen ingest reader's tune-scoped URLSession.
+        if let ingestReopen = reopenReader as? HLSLiveIngestReader {
+            ingestReopen.invalidateTransport()
+        } else {
+            reopenReader?.close()
+        }
 
         p?.stop()
 

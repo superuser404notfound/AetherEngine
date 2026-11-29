@@ -85,12 +85,19 @@ final class DisplayCriteriaController {
     /// `switchInFlight` is the system's in-progress flag read just before that write (AE#950 round 2).
     /// `writtenAtNanos` is the uptime timestamp of the write, used to credit elapsed load time against
     /// `.brief` Stage 1 grace.
-    private var preWriteRelation: (
-        armGeneration: Int,
-        relation: PanelRateRelation,
-        switchInFlight: Bool,
-        writtenAtNanos: UInt64
-    )?
+    struct PreWriteRecord: Equatable {
+        let armGeneration: Int
+        let relation: PanelRateRelation
+        let switchInFlight: Bool
+        let writtenAtNanos: UInt64
+    }
+
+    private var preWriteRelation: PreWriteRecord?
+
+    var preWriteRecordForTesting: PreWriteRecord? {
+        get { preWriteRelation }
+        set { preWriteRelation = newValue }
+    }
     /// AE#950: which load the running pre-write reading belongs to (`beginPreWriteCadence`).
     private var preWriteCadenceToken = 0
 
@@ -918,6 +925,7 @@ final class DisplayCriteriaController {
         defer { endPreWriteCadence() }
 
         guard let window = resolveWindow() else {
+            preWriteRelation = nil
             EngineLog.emit("[DisplayCriteria] skipped: no window", category: .engine)
             return .applied
         }
@@ -929,6 +937,7 @@ final class DisplayCriteriaController {
 
         // isDisplayCriteriaMatchingEnabled covers both Match Dynamic Range and Match Frame Rate; tvOS picks the applicable dimension internally.
         guard displayManager.isDisplayCriteriaMatchingEnabled else {
+            preWriteRelation = nil
             EngineLog.emit("[DisplayCriteria] skipped: Match Content disabled (both Dynamic Range AND Frame Rate off)", category: .engine)
             return .applied
         }
@@ -1002,7 +1011,10 @@ final class DisplayCriteriaController {
             extensions: extensions,
             formatDescriptionOut: &formatDesc
         )
-        guard let desc = formatDesc else { return .applied }
+        guard let desc = formatDesc else {
+            preWriteRelation = nil
+            return .applied
+        }
 
         // Always pass the real rate; tvOS uses it when Match Frame Rate is on, ignores it otherwise (dynamic-range switch still fires).
         let criteria = AVDisplayCriteria(refreshRate: effectiveRate, formatDescription: desc)
@@ -1017,7 +1029,12 @@ final class DisplayCriteriaController {
         observation.arm()
         displayManager.preferredDisplayCriteria = criteria
         let writtenAtNanos = DispatchTime.now().uptimeNanoseconds
-        preWriteRelation = (observation.snapshot().generation, preWrite, switchInFlight, writtenAtNanos)
+        preWriteRelation = PreWriteRecord(
+            armGeneration: observation.snapshot().generation,
+            relation: preWrite,
+            switchInFlight: switchInFlight,
+            writtenAtNanos: writtenAtNanos
+        )
         didApply = true
         lastCriteriaWasHDR = isHDR
         lastApplied = target
@@ -1034,6 +1051,7 @@ final class DisplayCriteriaController {
         // SDR rate-only switches are sub-second; only HDR criteria need the waitForSwitch delay.
         return isHDR ? .willSwitch : .applied
         #else
+        preWriteRelation = nil
         return .applied
         #endif
     }

@@ -485,7 +485,7 @@ extension AetherEngine {
     /// attached so `isCustomSource`, `loadedURL`, and `customSourceIsSeekable` stay preserved (AE#526).
     private func closeLiveIngestForBackground() {
         (customReader as? LiveIngestSourceInfo)?.companionAudioReader?.close()
-        (customReader as? HLSLiveIngestReader)?.close()
+        (customReader as? HLSLiveIngestReader)?.invalidateTransport()
     }
 
     /// AE#597: `stopInternal` does not touch the proxy, so without this its loopback socket rides

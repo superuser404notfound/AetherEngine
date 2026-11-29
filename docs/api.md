@@ -1607,7 +1607,7 @@ Hosts can supply other positive limits. Ordinary subtitle selection behaves as b
 
 **Timestamp resets.** When the origin resets its timestamps on the native loopback path, `currentTime`, the seekable range, item placement and seek targets keep the session's initial timeline shift, so the displayed time stays continuous. `clock.sourceTime` stays the presented frame's source PTS for cue matching. So the two differ after a reset, on purpose.
 
-**`HLSLiveIngestReader`.** The headers go with the playlist, every segment and every AES key, because a tokenized IPTV origin checks them per request. Credential headers (`Authorization`, `Cookie`, `X-Emby-Token` and the like) go only to the playlist's own origin, never downgraded from https to http. A URI the playlist points at another host gets the other headers without them, the same rule a redirect follows. Unsupported shapes surface a typed `HLSIngestError`.
+**`HLSLiveIngestReader`.** Allocates one ephemeral `URLSession` per tune (64 connections per host, private in-memory cookie store), shared by its companion audio reader and live reopen. The headers go with the playlist, every segment and every AES key, because a tokenized IPTV origin checks them per request. Credential headers (`Authorization`, `Cookie`, `X-Emby-Token`, `X-Plex-Token`, `X-Api-Key`, `Api-Key` and the like) go only to the playlist's own origin, never downgraded from https to http. When a caller passes a `Cookie` header, per-tune `Set-Cookie` jar entries merge with it instead of being suppressed. A URI the playlist points at another host gets the non-credential headers without them, the same rule a redirect follows. `cancel()` delegates to `close()` because the underlying FIFO is one-shot, and a failed `load()`, `stop()` or `releaseVideoPipelineForBackground()` closes the reader and invalidates its tune transport; supply a fresh instance to retune. Unsupported shapes surface a typed `HLSIngestError`.
 
 ### DVR limits
 
@@ -2631,11 +2631,11 @@ A "tuning field" is one that `reloadAtCurrentPosition(applying:)` can correct on
 | `heldSourceConnection` | false | Ask the source **once** and pull it, instead of asking again every 8 to 16 MB of drain (AE#377). **Names the session.** See [`heldSourceConnection`](#heldsourceconnection). |
 | `sequentialOrigin` | false | Declare an origin that fakes its range answers: one long-lived unranged GET, no ranged probes, a non-seekable byte source (pb). See [`sequentialOrigin`](#sequentialorigin). |
 | `declaredDurationSeconds` | nil | Trusted duration, overriding the container's. Required together with `sequentialOrigin` on VOD, where the tail read is gone. |
-| `probesize`, `maxAnalyzeDuration` | nil | Caller-bounded open-time probe budget (defaults 50 MB / 60 s). `probesize` is in bytes, `maxAnalyzeDuration` in **microseconds** (60 s is `60_000_000`). See the note below. |
+| `probesize`, `maxAnalyzeDuration` | nil | Caller-bounded open-time probe budget (defaults 50 MiB / 60 s on VOD, 50 MiB / 15 s on live). `probesize` is in bytes, `maxAnalyzeDuration` in **microseconds** (60 s is `60_000_000`). See the note below. |
 | `skipsContainerAttachments` | false | Never read a Matroska source's attached files (AE#956). See [`skipsContainerAttachments`](#skipscontainerattachments). |
 | `readsContainerAttachmentsAtOpen` | false | Read a Matroska source's attached files while it opens, before the first frame, instead of after it (AE#1129). See [`readsContainerAttachmentsAtOpen`](#readscontainerattachmentsatopen). |
 
-**`probesize`, `maxAnalyzeDuration`.** They fail **open** as long as some stream resolves: a budget that is too tight loads, with late-resolving tracks silently missing. If you tighten them, check that the tracks you need are there. A budget within which no stream resolves throws. Do not pass `0` for `maxAnalyzeDuration`; FFmpeg maps it to a shorter heuristic. Live loads default to 50 MiB / 15 s with a 6-frame `fps_probe_size` cap so MPEG-TS does not wait for FFmpeg's 20-frame frame-rate probe while keeping mid-GOP HEVC headroom; audio-only live HLS and companion audio renditions default to 8 MiB / 5 s with the same 6-frame cap.
+**`probesize`, `maxAnalyzeDuration`.** They fail **open** as long as some stream resolves: a budget that is too tight loads, with late-resolving tracks silently missing. If you tighten them, check that the tracks you need are there. A budget within which no stream resolves throws. Do not pass `0` for `maxAnalyzeDuration`; FFmpeg maps it to a shorter heuristic. Live loads default to 50 MiB / 15 s with a 6-frame `fps_probe_size` cap. That skips FFmpeg's 20-frame frame-rate wait on MPEG-TS while keeping mid-GOP HEVC headroom. By default, audio-only live HLS and companion audio renditions default to 8 MiB / 5 s with the same 6-frame cap. Raw live HTTP streams whose initial bytes carry at least three aligned 188-byte TS or 192-byte M2TS packets with valid TS headers and a non-text `Content-Type` open directly as `mpegts`.
 
 ### Buffering and caching
 
@@ -2787,6 +2787,7 @@ The most requests the reader may have open against this origin at once. It count
 - Set it when the provider states a limit. `1` also turns off the speculative parallel paths, which exist only to overlap with the pump.
 - It counts **requests**, not TCP connections. Over HTTP/2 a session carries every request on one connection, but the origin still counts each one (AE#377).
 - It is also the only ceiling. Several engines playing from one origin are bounded by this value and by what the origin refuses, not by a transport pool underneath (AE#450).
+- Live HLS ingest reserves destination and parent playlist origins atomically so a blocked media or key CDN never holds a capped portal slot idle. Multi-slot caps partition across main video and an active companion audio reader, and each fetch uses a 10 s per-attempt admission wait that retries local slot contention within the 60 s contention budget without burning the 12 s network-unreachable budget.
 
 #### `sourceOpenPolicy`
 
@@ -2959,7 +2960,8 @@ Serves an I-frame rendition next to the master, so a stock `AVPlayerViewControll
 | `.avKit` | AVKit's write from the item. |
 | `.host` | A host that writes its own criteria before `load()`, or none, so the panel stays in the output format chosen in tvOS Settings (a Dynamic Range "System" setting). See the note below. |
 
-- **`.host`.** The engine never writes, and clears only criteria it left applied itself. It uses the brief play-gate budget instead of AVKit's one second, reads the panel as on its own path, and still waits out a switch it sees running.
+- **`.engine`.** A primary engine load credits elapsed load time since its synchronous criteria write against the 200 ms brief play-gate grace, while still running an immediate entry poll before starting playback.
+- **`.host`.** The engine never writes, and clears only criteria it left applied itself. It uses the full 200 ms brief play-gate budget instead of AVKit's one second, reads the panel as on its own path, and still waits out a switch it sees running.
 - `.avKit` and `.host` win over `suppressDisplayCriteria`. A `.secondary` engine never writes.
 
 **`suppressDisplayCriteria`.** The engine writes no display criteria because AVKit does (`AVPlayerViewController.appliesPreferredDisplayCriteriaAutomatically`). It is the older spelling of `displayCriteriaOwner = .avKit`, and the setting for previews and headless runs.

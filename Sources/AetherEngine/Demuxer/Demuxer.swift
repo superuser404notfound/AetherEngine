@@ -351,6 +351,9 @@ public final class Demuxer: @unchecked Sendable {
     /// for a live start's give-up to name as its cause; nil when the open succeeded, failed for
     /// another reason, or the source is not an HTTP reader.
     private(set) var openTransportFailureCode: Int?
+    /// Test seam: invoked with `Thread.isMainThread` whenever this `Demuxer` tears down a live
+    /// `formatContext` or `avioProvider` (either in `close()` or when `probeStreams` unwinds).
+    var onResourceTeardownForTesting: (@Sendable (_ onMainThread: Bool) -> Void)?
     private var _avioProvider: AVIOProvider?
     private var avioProvider: AVIOProvider? {
         get {
@@ -871,7 +874,15 @@ public final class Demuxer: @unchecked Sendable {
         // one rather than reported separately.
         reportOpenStage(.containerOpened)
 
-        try probeStreams(openedCtx)
+        do {
+            try probeStreams(openedCtx)
+        } catch {
+            var closingCtx: UnsafeMutablePointer<AVFormatContext>? = openedCtx
+            avformat_close_input(&closingCtx)
+            formatContext = nil
+            onResourceTeardownForTesting?(Thread.isMainThread)
+            throw error
+        }
         accessLock.lock()
         refreshStreamTableLocked()
         accessLock.unlock()
@@ -1255,9 +1266,22 @@ public final class Demuxer: @unchecked Sendable {
         }
         formatContext = ctxPtr  // avformat_open_input may reallocate
         reportOpenStage(.containerOpened)   // #361
-        declareDiscSubpictureStreams(ctxPtr!)
-
-        try probeStreams(ctxPtr!)
+        do {
+            declareDiscSubpictureStreams(ctxPtr!)
+            try probeStreams(ctxPtr!)
+        } catch {
+            var closingCtx = formatContext
+            if closingCtx != nil {
+                avformat_close_input(&closingCtx)
+            }
+            formatContext = nil
+            openTransportFailureCode = (avioProvider as? AVIOReader)?.lastTransportFailureCode
+            avioProvider?.close()
+            avioProvider = nil
+            releaseOwnedSourceReader()
+            onResourceTeardownForTesting?(Thread.isMainThread)
+            throw error
+        }
         accessLock.lock()
         refreshStreamTableLocked()
         accessLock.unlock()
@@ -4134,6 +4158,7 @@ public final class Demuxer: @unchecked Sendable {
         doviJoinsEnhancement = false
         doviOriginalBaseExtradata = nil
         foldsBluRayDolbyVisionLayers = false
+        let hadFormatContext = formatContext != nil
         if formatContext != nil {
             avformat_close_input(&formatContext)
         }
@@ -4143,9 +4168,13 @@ public final class Demuxer: @unchecked Sendable {
         refreshStreamTableLocked()
         accessLock.unlock()
 
-        avioProvider?.close()
+        let providerToClose = avioProvider
         avioProvider = nil
+        providerToClose?.close()
         releaseOwnedSourceReader()
+        if hadFormatContext || providerToClose != nil {
+            onResourceTeardownForTesting?(Thread.isMainThread)
+        }
     }
 
     deinit {

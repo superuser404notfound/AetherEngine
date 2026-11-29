@@ -393,9 +393,9 @@ final class DocumentedConstantsTests: XCTestCase {
     /// docs/api.md states the defaults a host overrides with `probesize` / `maxAnalyzeDuration`.
     func testProbeBudgetDefaultsAreWhatTheDocsSay() throws {
         let docs = try documentation()
-        XCTAssertEqual(DemuxerOpenProfile.playback.probesize, 50 * 1024 * 1024, "documented as 50 MB")
+        XCTAssertEqual(DemuxerOpenProfile.playback.probesize, 50 * 1024 * 1024, "documented as 50 MiB")
         XCTAssertEqual(DemuxerOpenProfile.playback.maxAnalyzeDuration, 60 * 1_000_000, "documented as 60 s")
-        assertDocumented("defaults 50 MB / 60 s", docs)
+        assertDocumented("defaults 50 MiB / 60 s on VOD, 50 MiB / 15 s on live", docs)
 
         XCTAssertEqual(DemuxerOpenProfile.livePlayback.probesize, 50 * 1024 * 1024, "documented as 50 MiB")
         XCTAssertEqual(DemuxerOpenProfile.livePlayback.maxAnalyzeDuration, 15 * 1_000_000, "documented as 15 s")
@@ -406,9 +406,38 @@ final class DocumentedConstantsTests: XCTestCase {
         XCTAssertEqual(DemuxerOpenProfile.liveHLSAudioIngest.maxAnalyzeDuration, 5 * 1_000_000, "documented as 5 s")
         XCTAssertEqual(DemuxerOpenProfile.liveHLSAudioIngest.fpsProbeSize, 6, "documented as 6-frame")
         assertDocumented("audio-only live HLS and companion audio renditions default to 8 MiB / 5 s", docs)
+        assertDocumented("with the same 6-frame cap", docs)
+        assertDocumented("(50 MiB / 15 s on live, 50 MiB / 60 s on VOD)", docs)
+    }
 
+    /// docs/architecture-native.md and docs/api.md state Stage 1's 200 ms brief play-gate grace and
+    /// that only `.engine` credits elapsed load time against it.
+    func testBriefStartGraceMatchesDocumentation() throws {
         XCTAssertEqual(DisplayCriteriaController.StartGrace.brief.budgetMs, 200, "documented as 200 ms")
-        assertDocumented("Stage 1's brief (200 ms) start grace", docs)
+        let archNative = try sourceFile("docs/architecture-native.md")
+        let apiDoc = try sourceFile("docs/api.md")
+        assertDocumented("Stage 1's brief (200 ms) start grace", archNative)
+        assertDocumented("credits elapsed load time since its synchronous criteria write against the 200 ms brief play-gate grace", apiDoc)
+    }
+
+    /// docs/architecture-native.md and docs/api.md state the per-tune HLS ingest transport, prefetch
+    /// window, origin admission slot wait / contention budget, and MPEG-TS prefix packet strides.
+    func testLiveIngestAndMPEGTSPrefixConstantsMatchDocumentation() throws {
+        XCTAssertEqual(AVIOReader.mpegtsPacketStride, 188)
+        XCTAssertEqual(AVIOReader.m2tsPacketStride, 192)
+        XCTAssertEqual(AVIOReader.mpegtsSyncByte, 0x47)
+        XCTAssertEqual(AVIOReader.mpegtsMinimumSyncMarkers, 3)
+        XCTAssertEqual(HLSLiveIngestReader.maxConcurrentSegmentFetches, 4)
+        XCTAssertEqual(HLSLiveIngestReader.sharedSessionConnectionsPerHost, 64)
+        XCTAssertEqual(HLSLiveIngestReader.budgetSlotWaitSeconds, 10)
+        XCTAssertEqual(HLSLiveIngestReader.refreshRetryBudget, 60)
+
+        let docs = try documentation()
+        assertDocumented("one ephemeral `URLSession` per tune (64 connections per host, private in-memory cookie store), shared by its companion audio reader and live reopen", docs)
+        assertDocumented("up to 4 segments in flight", docs)
+        assertDocumented("10 s per-attempt admission wait", docs)
+        assertDocumented("within the 60 s contention budget", docs)
+        assertDocumented("three aligned 188-byte TS or 192-byte M2TS packets", docs)
     }
 
     /// docs/formats.md states when the MPEG-TS header wait for a PMT that never arrives is released.

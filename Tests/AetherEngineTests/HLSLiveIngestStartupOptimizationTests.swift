@@ -8,7 +8,7 @@ import Testing
 ///   single-request origins so video keeps the sole slot).
 /// - Overlapping AES-128 key fetch with segment download, deduplicating concurrent misses for the
 ///   same key URI, keeping failed key fetches uncached, and preserving 404 segment skip semantics.
-@Suite("Live HLS ingest startup optimizations", .offCooperativePool, .timeLimit(.minutes(3)))
+@Suite("Live HLS ingest startup optimizations", .timeLimit(.minutes(3)))
 struct HLSLiveIngestStartupOptimizationTests {
 
     // MARK: - Loopback origin
@@ -250,7 +250,7 @@ struct HLSLiveIngestStartupOptimizationTests {
 
     // MARK: - Companion audio eager startup
 
-    @Test("companion audio starts eagerly while main video is still fetching")
+    @Test("companion audio starts eagerly while main video is still fetching", .offCooperativePool)
     func companionAudioStartsEagerlyWhileMainVideoFetches() async throws {
         let v1 = Self.makeTSSegment(tag: 1)
         let v2 = Self.makeTSSegment(tag: 2)
@@ -302,7 +302,7 @@ struct HLSLiveIngestStartupOptimizationTests {
         reader.close()
     }
 
-    @Test("companion audio does not start eagerly when origin budget is 1")
+    @Test("companion audio does not start eagerly when origin budget is 1", .offCooperativePool)
     func companionAudioDoesNotStartEagerlyWhenOriginBudgetIsOne() async throws {
         let v1 = Self.makeTSSegment(tag: 1)
         let v2 = Self.makeTSSegment(tag: 2)
@@ -669,7 +669,7 @@ struct HLSLiveIngestStartupOptimizationTests {
         #expect(reader.joinIsSpent)
     }
 
-    @Test("closing a companion on muxed-audio fallback unblocks joinIsSpent and frees buffered bytes")
+    @Test("closing a companion on muxed-audio fallback unblocks joinIsSpent and frees buffered bytes", .offCooperativePool)
     func closedCompanionOnMuxedFallbackUnblocksJoinIsSpentAndFreesBuffer() async throws {
         let v1 = Self.makeTSSegment(tag: 1)
         let v2 = Self.makeTSSegment(tag: 2)
@@ -1988,7 +1988,7 @@ struct HLSLiveIngestStartupOptimizationTests {
         #expect(budget.snapshot(for: segURL)?.inflight == 1)
     }
 
-    @Test("makeFreshMainReader() suppresses companion audio creation on demuxed master playlists")
+    @Test("makeFreshMainReader() suppresses companion audio creation on demuxed master playlists", .offCooperativePool)
     func makeFreshMainReaderSuppressesCompanionAudio() async throws {
         let v1 = Self.makeTSSegment(tag: 1)
         let v2 = Self.makeTSSegment(tag: 2)
@@ -2280,5 +2280,321 @@ struct HLSLiveIngestStartupOptimizationTests {
             #expect(mainDrain.data == v1 + v2 + v3)
             #expect((budget.snapshot(for: masterURL)?.peakInflight ?? Int.max) <= 2)
         }
+    }
+
+    @Test("single-slot admission timeout is shorter than retry/format budgets and retries initial startup, refresh, segment, and key fetches")
+    func singleSlotContentionRetriesAcrossStartupRefreshSegmentAndKey() async throws {
+        // 1. Shipped budgetSlotWaitSeconds must fit inside unreachableRetryBudget (12 s) and formatResolveTimeout (30 s).
+        #expect(HLSLiveIngestReader.budgetSlotWaitSeconds <= HLSLiveIngestReader.unreachableRetryBudget)
+        #expect(HLSLiveIngestReader.budgetSlotWaitSeconds < 30)
+
+        // 2. Exercise contention across ALL FOUR ingest phases (startup playlist, segment fetch, AES-128 key fetch,
+        // and live refreshMediaPlaylist) using separate 1-slot origins so each phase's retry loop is proven non-vacuously.
+        let v1 = Self.makeTSSegment(tag: 31)
+        let v2 = Self.makeTSSegment(tag: 32)
+        let keyBytes = Data((0..<16).map { UInt8($0 + 0x20) })
+        let iv1 = Data(repeating: 0, count: 15) + Data([1])
+        let iv2 = Data(repeating: 0, count: 15) + Data([2])
+        let c1 = Self.encryptAES128CBC(v1, key: keyBytes, iv: iv1)
+        let c2 = Self.encryptAES128CBC(v2, key: keyBytes, iv: iv2)
+
+        let segCDN = try #require(GatedHLSOrigin(routes: [
+            "/v1.ts": .init(status: 200, body: c1),
+            "/v2.ts": .init(status: 200, body: c2),
+        ]))
+        defer { segCDN.stop() }
+
+        let keyCDN = try #require(GatedHLSOrigin(routes: [
+            "/k1.key": .init(status: 200, body: keyBytes),
+        ]))
+        defer { keyCDN.stop() }
+
+        let livePlaylist1 = Data("""
+        #EXTM3U
+        #EXT-X-VERSION:3
+        #EXT-X-TARGETDURATION:1
+        #EXT-X-MEDIA-SEQUENCE:1
+        #EXT-X-KEY:METHOD=AES-128,URI="\(keyCDN.url("/k1.key").absoluteString)",IV=0x00000000000000000000000000000001
+        #EXTINF:1.0,
+        \(segCDN.url("/v1.ts").absoluteString)
+        """.utf8)
+        let livePlaylist2 = Data("""
+        #EXTM3U
+        #EXT-X-VERSION:3
+        #EXT-X-TARGETDURATION:1
+        #EXT-X-MEDIA-SEQUENCE:1
+        #EXT-X-KEY:METHOD=AES-128,URI="\(keyCDN.url("/k1.key").absoluteString)",IV=0x00000000000000000000000000000001
+        #EXTINF:1.0,
+        \(segCDN.url("/v1.ts").absoluteString)
+        #EXT-X-KEY:METHOD=AES-128,URI="\(keyCDN.url("/k1.key").absoluteString)",IV=0x00000000000000000000000000000002
+        #EXTINF:1.0,
+        \(segCDN.url("/v2.ts").absoluteString)
+        #EXT-X-ENDLIST
+        """.utf8)
+
+        let playlistOrigin = try #require(GatedHLSOrigin(routes: [
+            "/media.m3u8": .init(status: 200, body: livePlaylist1),
+        ]))
+        defer { playlistOrigin.stop() }
+
+        let mediaURL = playlistOrigin.url("/media.m3u8")
+        let segURL = segCDN.url("/v1.ts")
+        let keyURL = keyCDN.url("/k1.key")
+        let budget = OriginRequestBudget.shared
+        budget.setHostLimit(1, for: mediaURL)
+        budget.setHostLimit(1, for: segURL)
+        budget.setHostLimit(1, for: keyURL)
+        defer {
+            budget.setHostLimit(nil, for: mediaURL)
+            budget.setHostLimit(nil, for: segURL)
+            budget.setHostLimit(nil, for: keyURL)
+        }
+
+        // Pre-saturate playlistOrigin (Phase 1), segCDN (Phase 2), and keyCDN (Phase 3).
+        var heldPlaylist = budget.tryAcquire(for: mediaURL, label: "startup-holder")
+        var heldSeg = budget.tryAcquire(for: segURL, label: "segment-holder")
+        var heldKey = budget.tryAcquire(for: keyURL, label: "key-holder")
+        defer {
+            budget.release(heldPlaylist)
+            budget.release(heldSeg)
+            budget.release(heldKey)
+        }
+
+        let reader = HLSLiveIngestReader(playlistURL: mediaURL)
+        defer { reader.close() }
+        reader.budgetSlotWaitSecondsForTesting = 0.08
+        let drain = AsyncDrain(reader)
+
+        // Phase 1: startup fetchInitialPlaylist contention timeout + retry.
+        try await waitFor { playlistOrigin.hitCount(for: "/media.m3u8") == 0 && budget.snapshot(for: mediaURL)?.waiting == 1 }
+        _ = try await waitFor(upTo: .milliseconds(180)) { drain.isDone }
+        #expect(!drain.isDone, "reader died on startup playlist admission timeout instead of retrying")
+        budget.release(heldPlaylist)
+        heldPlaylist = nil
+
+        // Phase 2: fetchSegment contention timeout + retry (heldSeg still holds segCDN's sole slot).
+        try await waitFor { playlistOrigin.hitCount(for: "/media.m3u8") >= 1 && budget.snapshot(for: segURL)?.waiting == 1 }
+        _ = try await waitFor(upTo: .milliseconds(180)) { drain.isDone }
+        #expect(!drain.isDone, "reader died on segment admission timeout instead of retrying")
+        budget.release(heldSeg)
+        heldSeg = nil
+
+        // Phase 3: fetchKeyForSegment contention timeout + retry (heldKey still holds keyCDN's sole slot;
+        // hostLimit=1 disables speculative key overlap so key fetch runs strictly after /v1.ts completes).
+        try await waitFor { segCDN.hitCount(for: "/v1.ts") == 1 && budget.snapshot(for: keyURL)?.waiting == 1 }
+        _ = try await waitFor(upTo: .milliseconds(180)) { drain.isDone }
+        #expect(!drain.isDone, "reader died on AES-128 key admission timeout instead of retrying")
+
+        // Release heldKey so Phase 3's key fetch (which also acquires parent mediaURL) completes,
+        // v1 commits to the FIFO, and Poll #2 sees no new segments and enters its 1s refresh sleep.
+        budget.release(heldKey)
+        heldKey = nil
+        try await waitFor {
+            drain.data == v1
+                && playlistOrigin.hitCount(for: "/media.m3u8") >= 2
+                && budget.snapshot(for: mediaURL)?.inflight == 0
+        }
+
+        // Re-saturate playlistOrigin during the 1s sleep so Phase 4 (refreshMediaPlaylist Poll #3)
+        // hits contention timeout + retry.
+        heldPlaylist = budget.tryAcquire(for: mediaURL, label: "refresh-holder")
+        #expect(heldPlaylist != nil)
+
+        // Phase 4: refreshMediaPlaylist contention timeout + retry after v1 is committed to FIFO.
+        try await waitFor { budget.snapshot(for: mediaURL)?.waiting == 1 }
+        _ = try await waitFor(upTo: .milliseconds(180)) { drain.isDone }
+        #expect(!drain.isDone, "reader died on refreshMediaPlaylist admission timeout instead of retrying")
+
+        playlistOrigin.setRoute("/media.m3u8", status: 200, body: livePlaylist2)
+        budget.release(heldPlaylist)
+        heldPlaylist = nil
+
+        try await waitFor { drain.isDone }
+        #expect(reader.terminalError == nil)
+        #expect(drain.data == v1 + v2)
+        #expect(budget.snapshot(for: mediaURL)?.peakInflight == 1)
+        #expect(budget.snapshot(for: segURL)?.peakInflight == 1)
+        #expect(budget.snapshot(for: keyURL)?.peakInflight == 1)
+    }
+
+    @Test("cross-host blocked video CDN fetch leaves capped portal slot free for companion playlist refresh")
+    func crossHostBlockedVideoSegmentLeavesPortalSlotFreeForCompanionRefresh() async throws {
+        let v1 = Self.makeTSSegment(tag: 41)
+        let videoPlaylist = Data("""
+        #EXTM3U
+        #EXT-X-TARGETDURATION:2
+        #EXTINF:2,
+        v1.ts
+        #EXT-X-ENDLIST
+        """.utf8)
+        let videoCDN = try #require(GatedHLSOrigin(routes: [
+            "/video.m3u8": .init(status: 200, body: videoPlaylist),
+            "/v1.ts": .init(status: 200, body: v1),
+        ]))
+        defer { videoCDN.stop() }
+
+        let portalURL = URL(string: "http://127.0.0.1:65531/master.m3u8")!
+        let videoPlaylistURL = videoCDN.url("/video.m3u8")
+        let budget = OriginRequestBudget.shared
+        budget.setHostLimit(1, for: portalURL)
+        budget.setHostLimit(1, for: videoPlaylistURL)
+        defer {
+            budget.setHostLimit(nil, for: portalURL)
+            budget.setHostLimit(nil, for: videoPlaylistURL)
+        }
+
+        // Saturate portal before starting a cross-host reader whose credentialOrigin is portalURL.
+        let portalHold = try #require(budget.tryAcquire(for: portalURL, label: "portal-saturator"))
+        var activePortalHold: OriginRequestBudget.Ticket? = portalHold
+        defer { budget.release(activePortalHold) }
+
+        let reader = HLSLiveIngestReader(
+            playlistURL: videoPlaylistURL,
+            httpHeaders: [:],
+            role: .mainVideo,
+            credentialOrigin: portalURL
+        )
+        defer { reader.close() }
+        let mainDrain = AsyncDrain(reader)
+
+        // Sequential acquisition grabs videoCDN's only slot first and holds it idle while parked on portalURL.
+        try await waitFor {
+            budget.snapshot(for: portalURL)?.waiting == 1
+        }
+        #expect(budget.snapshot(for: videoPlaylistURL)?.inflight == 0,
+                "cross-host ingest fetch held videoCDN slot idle while parked waiting on portal")
+
+        budget.release(activePortalHold)
+        activePortalHold = nil
+        try await waitFor { mainDrain.isDone }
+        #expect(mainDrain.data == v1)
+    }
+
+    @Test("unstarted companion does not halve mainVideo join window and shared AES-128 key fetches once per tune")
+    func unstartedCompanionDoesNotHalveMainVideoWindowAndSharedKeyFetchesOncePerTune() async throws {
+        // 1. Paced 4-slot origin skips eager companion start; mainVideo must keep all 4 slots until companion starts.
+        let vSeg = Self.makeTSSegment(tag: 51)
+        let aSeg = Self.makeTSSegment(tag: 52)
+        let fourVideoPlaylist = Data("""
+        #EXTM3U
+        #EXT-X-VERSION:3
+        #EXT-X-TARGETDURATION:2
+        #EXT-X-MEDIA-SEQUENCE:1
+        #EXTINF:2.0,
+        v1.ts
+        #EXTINF:2.0,
+        v2.ts
+        #EXTINF:2.0,
+        v3.ts
+        #EXTINF:2.0,
+        v4.ts
+        #EXT-X-ENDLIST
+        """.utf8)
+        let audioPortal = try #require(GatedHLSOrigin(routes: [
+            "/audio.m3u8": .init(status: 200, body: Self.twoSegmentAudioPlaylist),
+            "/a1.ts": .init(status: 200, body: aSeg),
+            "/a2.ts": .init(status: 200, body: aSeg),
+        ]))
+        defer { audioPortal.stop() }
+
+        let crossMaster = Data("""
+        #EXTM3U
+        #EXT-X-VERSION:3
+        #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="English",DEFAULT=YES,AUTOSELECT=YES,URI="\(audioPortal.url("/audio.m3u8").absoluteString)"
+        #EXT-X-STREAM-INF:BANDWIDTH=2000000,AUDIO="aud"
+        /video.m3u8
+        """.utf8)
+        let mediaCDN = try #require(GatedHLSOrigin(
+            routes: [
+                "/master.m3u8": .init(status: 200, body: crossMaster),
+                "/video.m3u8": .init(status: 200, body: fourVideoPlaylist),
+                "/v1.ts": .init(status: 200, body: vSeg),
+                "/v2.ts": .init(status: 200, body: vSeg),
+                "/v3.ts": .init(status: 200, body: vSeg),
+                "/v4.ts": .init(status: 200, body: vSeg),
+            ],
+            hold: ["/v1.ts", "/v2.ts", "/v3.ts", "/v4.ts"]
+        ))
+        defer {
+            mediaCDN.releaseAll()
+            mediaCDN.stop()
+        }
+
+        let audioPortalURL = audioPortal.url("/audio.m3u8")
+        let mediaCDNURL = mediaCDN.url("/master.m3u8")
+        let budget = OriginRequestBudget.shared
+        budget.setHostLimit(1, for: audioPortalURL)
+        budget.setHostLimit(4, for: mediaCDNURL)
+        defer {
+            budget.setHostLimit(nil, for: audioPortalURL)
+            budget.setHostLimit(nil, for: mediaCDNURL)
+        }
+
+        let pacedReader = HLSLiveIngestReader(playlistURL: mediaCDNURL)
+        pacedReader.setJoinsAtPlaylistStart(true)
+        defer { pacedReader.close() }
+        let pacedDrain = AsyncDrain(pacedReader)
+        try await waitFor {
+            mediaCDN.hitCount(for: "/v1.ts") >= 1
+                && mediaCDN.hitCount(for: "/v2.ts") >= 1
+                && mediaCDN.hitCount(for: "/v3.ts") >= 1
+                && mediaCDN.hitCount(for: "/v4.ts") >= 1
+        }
+        #expect(audioPortal.hitCount(for: "/audio.m3u8") == 0)
+        mediaCDN.releaseAll()
+        try await waitFor { pacedDrain.isDone }
+
+        // 2. Tune-scoped AES-128 key cache: mainVideo + companionAudio + makeFreshMainReader() sharing /shared.key hit it once.
+        let keyBytes = Data((0..<16).map { UInt8($0 + 0x40) })
+        let iv = Data(repeating: 0, count: 15) + Data([1])
+        let vCipher = Self.encryptAES128CBC(vSeg, key: keyBytes, iv: iv)
+        let aCipher = Self.encryptAES128CBC(aSeg, key: keyBytes, iv: iv)
+        let encVideo = Data("""
+        #EXTM3U
+        #EXT-X-VERSION:3
+        #EXT-X-TARGETDURATION:2
+        #EXT-X-MEDIA-SEQUENCE:1
+        #EXT-X-KEY:METHOD=AES-128,URI="shared.key",IV=0x00000000000000000000000000000001
+        #EXTINF:2.0,
+        ev1.ts
+        #EXT-X-ENDLIST
+        """.utf8)
+        let encAudio = Data("""
+        #EXTM3U
+        #EXT-X-VERSION:3
+        #EXT-X-TARGETDURATION:2
+        #EXT-X-MEDIA-SEQUENCE:1
+        #EXT-X-KEY:METHOD=AES-128,URI="shared.key",IV=0x00000000000000000000000000000001
+        #EXTINF:2.0,
+        ea1.ts
+        #EXT-X-ENDLIST
+        """.utf8)
+        let keyOrigin = try #require(GatedHLSOrigin(routes: [
+            "/master.m3u8": .init(status: 200, body: Self.demuxedMasterPlaylist),
+            "/video.m3u8": .init(status: 200, body: encVideo),
+            "/audio.m3u8": .init(status: 200, body: encAudio),
+            "/shared.key": .init(status: 200, body: keyBytes),
+            "/ev1.ts": .init(status: 200, body: vCipher),
+            "/ea1.ts": .init(status: 200, body: aCipher),
+        ]))
+        defer { keyOrigin.stop() }
+
+        let mainEnc = HLSLiveIngestReader(playlistURL: keyOrigin.url("/master.m3u8"))
+        defer { mainEnc.close() }
+        let mainEncDrain = AsyncDrain(mainEnc)
+        try await waitFor { mainEncDrain.isDone && mainEnc.companionAudioReader != nil }
+        let compEnc = try #require(mainEnc.companionAudioReader as? HLSLiveIngestReader)
+        let compEncDrain = AsyncDrain(compEnc)
+        try await waitFor { compEncDrain.isDone }
+
+        let reopenedEnc = try #require(mainEnc.makeFreshMainReader())
+        defer { reopenedEnc.close() }
+        let reopenedDrain = AsyncDrain(reopenedEnc)
+        try await waitFor { reopenedDrain.isDone }
+
+        #expect(mainEncDrain.data == vSeg)
+        #expect(compEncDrain.data == aSeg)
+        #expect(reopenedDrain.data == vSeg)
+        #expect(keyOrigin.hitCount(for: "/shared.key") == 1)
     }
 }

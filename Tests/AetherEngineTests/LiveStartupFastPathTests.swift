@@ -125,6 +125,7 @@ struct LiveStartupFastPathTests {
         var bytes = [UInt8](repeating: 0x00, count: count * 188)
         for packet in 0..<count {
             bytes[packet * 188] = 0x47
+            bytes[packet * 188 + 3] = 0x10 // payload-only adaptation_field_control (0b01)
         }
         return bytes
     }
@@ -133,6 +134,7 @@ struct LiveStartupFastPathTests {
         var bytes = [UInt8](repeating: 0x00, count: count * 192)
         for packet in 0..<count {
             bytes[packet * 192 + 4] = 0x47
+            bytes[packet * 192 + 7] = 0x10 // payload-only adaptation_field_control (0b01)
         }
         return bytes
     }
@@ -151,17 +153,17 @@ struct LiveStartupFastPathTests {
 
     // MARK: - Sync-byte prefix verification unit tests
 
-    @Test("bodyBeginsWithMPEGTS accepts aligned 188-byte TS and 192-byte M2TS prefixes")
+    @Test("bodyBeginsWithMPEGTS requires 3 aligned 188-byte TS or 192-byte M2TS packets with valid TS headers")
     func mpegtsPrefixAcceptsAlignedTSAndM2TS() {
-        // 188-byte TS: minimum 2 sync markers (189 bytes) and 2 full packets (376 bytes).
+        // Two packets (< 377 B TS, < 389 B M2TS) are intentionally left to FFmpeg's probe to avoid 2-byte collisions.
         var minTS = [UInt8](repeating: 0x11, count: 189)
         minTS[0] = 0x47
         minTS[188] = 0x47
-        #expect(AVIOReader.bodyBeginsWithMPEGTS(minTS))
-        #expect(AVIOReader.bodyBeginsWithMPEGTS(Self.makeTSPackets(count: 2)))
+        #expect(!AVIOReader.bodyBeginsWithMPEGTS(minTS))
+        #expect(!AVIOReader.bodyBeginsWithMPEGTS(Self.makeTSPackets(count: 2)))
 
-        // 188-byte TS: 3 sync markers (exact 377 bytes, 7-packet UDP/TS chunk, and real fixture).
-        var threeSyncTS = [UInt8](repeating: 0x22, count: 377)
+        // 188-byte TS: 3 sync markers (exact 377 bytes with valid TS header bytes, 7-packet UDP/TS chunk, and real fixture).
+        var threeSyncTS = [UInt8](repeating: 0x10, count: 377)
         threeSyncTS[0] = 0x47
         threeSyncTS[188] = 0x47
         threeSyncTS[376] = 0x47
@@ -169,15 +171,14 @@ struct LiveStartupFastPathTests {
         #expect(AVIOReader.bodyBeginsWithMPEGTS(Self.makeTSPackets(count: 7)))
         #expect(AVIOReader.bodyBeginsWithMPEGTS(Array(TinyTransportStreamFixture.data.prefix(AVIOReader.openSniffBytes))))
 
-        // 192-byte M2TS: minimum 2 sync markers (197 bytes) and 2 full packets (384 bytes).
-        var minM2TS = [UInt8](repeating: 0x33, count: 197)
+        // 192-byte M2TS: < 389 bytes returns false; >= 389 bytes with 3 aligned valid packets returns true.
+        var minM2TS = [UInt8](repeating: 0x10, count: 197)
         minM2TS[4] = 0x47
         minM2TS[196] = 0x47
-        #expect(AVIOReader.bodyBeginsWithMPEGTS(minM2TS))
-        #expect(AVIOReader.bodyBeginsWithMPEGTS(Self.makeM2TSPackets(count: 2)))
+        #expect(!AVIOReader.bodyBeginsWithMPEGTS(minM2TS))
+        #expect(!AVIOReader.bodyBeginsWithMPEGTS(Self.makeM2TSPackets(count: 2)))
 
-        // 192-byte M2TS: 3 sync markers (exact 389 bytes and 3 full packets).
-        var threeSyncM2TS = [UInt8](repeating: 0x44, count: 389)
+        var threeSyncM2TS = [UInt8](repeating: 0x10, count: 389)
         threeSyncM2TS[4] = 0x47
         threeSyncM2TS[196] = 0x47
         threeSyncM2TS[388] = 0x47
@@ -233,10 +234,10 @@ struct LiveStartupFastPathTests {
 
     @Test("live HTTP open detects MPEG-TS from a small initial chunk on .ts and extensionless URLs")
     func liveOpenDetectsSmallChunkMPEGTSPrefix() throws {
-        // Two TS packets (376 bytes): well below FFmpeg's 2,048-byte probe buffer.
-        let twoPackets = Data(TinyTransportStreamFixture.data.prefix(376))
+        // Three TS packets (564 bytes): well below FFmpeg's 2,048-byte probe buffer.
+        let threePackets = Data(TinyTransportStreamFixture.data.prefix(3 * 188))
         let origin = try #require(LivePrefixOrigin { _ in
-            .init(body: twoPackets, includeContentLength: false, holdOpenAfterBody: true)
+            .init(body: threePackets, includeContentLength: false, holdOpenAfterBody: true)
         })
         defer { origin.stop() }
 
@@ -315,263 +316,127 @@ struct LiveStartupFastPathTests {
         }
     }
 
-    // MARK: - Live HLS ingest session pooling
+    @Test("ADTS AAC frames and ASCII 'G' (0x47) HTTP 200 payloads at M2TS offsets do not force mpegts")
+    func adtsAACAndASCIIPayloadsWith0x47AtM2TSOffsetsDoNotForceMPEGTS() throws {
+        // 7-byte ADTS header (0xFF 0xF1 ...) with frame_length = 572 -> byte[4] == (572 >> 3) == 0x47.
+        var adts = [UInt8](repeating: 0x21, count: 1144)
+        for frameStart in [0, 572] {
+            adts[frameStart + 0] = 0xFF
+            adts[frameStart + 1] = 0xF1 // MPEG-4, Layer 0, no CRC
+            adts[frameStart + 2] = 0x50 // AAC-LC, 44.1 kHz
+            adts[frameStart + 3] = 0x80 | UInt8((572 >> 11) & 0x03)
+            adts[frameStart + 4] = UInt8((572 >> 3) & 0xFF) // 0x47!
+            adts[frameStart + 5] = UInt8((572 & 0x07) << 5) | 0x1F
+            adts[frameStart + 6] = 0xFC
+        }
+        adts[196] = 0x47
+        adts[388] = 0x47
+        #expect(!AVIOReader.bodyBeginsWithMPEGTS(Array(adts.prefix(256))))
+        #expect(!AVIOReader.bodyBeginsWithMPEGTS(adts))
 
-    @Test("HLSLiveIngestReader isolates ephemeral URLSessions across tunes")
-    func liveIngestReadersIsolateEphemeralSessions() throws {
-        let urlA = try #require(URL(string: "http://127.0.0.1:9/channelA.m3u8"))
-        let urlB = try #require(URL(string: "http://127.0.0.1:9/channelB.m3u8"))
-        let readerA = HLSLiveIngestReader(playlistURL: urlA)
-        let readerB = HLSLiveIngestReader(playlistURL: urlB)
+        // CRLF JSON and HTML responses placing ASCII 'G' (0x47) at M2TS sync offsets 4, 196, 388.
+        var crlfJSON = Array("{\r\n\"Gateway\":\"offline\",".utf8)
+        while crlfJSON.count < 512 { crlfJSON.append(0x20) }
+        crlfJSON[4] = 0x47
+        crlfJSON[196] = 0x47
+        crlfJSON[388] = 0x47
+        #expect(!AVIOReader.bodyBeginsWithMPEGTS(crlfJSON))
 
-        #expect(readerA.session !== readerB.session)
-        #expect(readerA.session.configuration.urlCache == nil)
-        #expect(readerA.session.configuration.httpCookieStorage != nil)
-        #expect(readerA.session.configuration.httpShouldSetCookies)
-        #expect(readerA.session.configuration.urlCredentialStorage == nil)
+        var html = Array("<!--Gateway offline-->".utf8)
+        while html.count < 512 { html.append(0x20) }
+        html[4] = 0x47
+        html[196] = 0x47
+        html[388] = 0x47
+        #expect(!AVIOReader.bodyBeginsWithMPEGTS(html))
 
-        // Closing one reader must not invalidate another tune's session.
-        readerA.close()
-        let task = readerB.session.dataTask(with: urlB)
-        task.cancel()
-        readerB.close()
-        #expect(task.state == .canceling || task.state == .completed)
+        // TS header invariants: TEI == 1 (byte[1] & 0x80 != 0) or reserved adaptation_field_control == 0 (byte[3] & 0x30 == 0).
+        var teiCorrupt = Self.makeTSPackets(count: 3)
+        teiCorrupt[1] = 0x80
+        #expect(!AVIOReader.bodyBeginsWithMPEGTS(teiCorrupt))
+        var afcReserved = Self.makeTSPackets(count: 3)
+        afcReserved[3] = 0x00
+        #expect(!AVIOReader.bodyBeginsWithMPEGTS(afcReserved))
+
+        // Non-TS audio/json Content-Type must also suppress openedLiveMPEGTSPrefix.
+        let adtsData = Data(adts)
+        let origin = try #require(LivePrefixOrigin { _ in
+            .init(contentType: "audio/aac", body: adtsData, includeContentLength: false, holdOpenAfterBody: true)
+        })
+        defer { origin.stop() }
+        let reader = AVIOReader(url: try origin.url("/radio.aac"), label: "live", prefetchEnabled: true, isLive: true)
+        defer { reader.markClosed(); reader.close() }
+        try reader.open()
+        #expect(reader.openResponseContentType == "audio/aac")
+        #expect(!reader.openedLiveMPEGTSPrefix)
+
+        // Synthetic payload whose bytes satisfy bodyBeginsWithMPEGTS, proving HTTP Content-Type
+        // alone suppresses openedLiveMPEGTSPrefix for audio/* and text/* while permitting audio/mp2t.
+        let tsShapedBytes = Data(Self.makeTSPackets(count: 3))
+        #expect(AVIOReader.bodyBeginsWithMPEGTS([UInt8](tsShapedBytes)))
+
+        let textOrigin = try #require(LivePrefixOrigin { _ in
+            .init(contentType: "text/plain; charset=utf-8", body: tsShapedBytes, includeContentLength: false, holdOpenAfterBody: true)
+        })
+        defer { textOrigin.stop() }
+        let textReader = AVIOReader(url: try textOrigin.url("/banner.ts"), label: "live-text", prefetchEnabled: true, isLive: true)
+        defer { textReader.markClosed(); textReader.close() }
+        try textReader.open()
+        #expect(textReader.openResponseContentType == "text/plain; charset=utf-8")
+        #expect(!textReader.openedLiveMPEGTSPrefix)
+
+        let seqAudioOrigin = try #require(LivePrefixOrigin { _ in
+            .init(contentType: "audio/mpeg", body: tsShapedBytes, includeContentLength: false, holdOpenAfterBody: true)
+        })
+        defer { seqAudioOrigin.stop() }
+        let seqAudioReader = AVIOReader(
+            url: try seqAudioOrigin.url("/stream"),
+            label: "live-seq-audio",
+            prefetchEnabled: true,
+            isLive: true,
+            sequentialOnly: true
+        )
+        defer { seqAudioReader.markClosed(); seqAudioReader.close() }
+        try seqAudioReader.open()
+        #expect(seqAudioReader.openResponseContentType == "audio/mpeg")
+        #expect(!seqAudioReader.openedLiveMPEGTSPrefix)
+
+        #expect(AVIOReader.allowsMPEGTSPrefixFastPath(contentType: "audio/mp2t"))
+        #expect(!AVIOReader.allowsMPEGTSPrefixFastPath(contentType: "text/plain"))
+        #expect(!AVIOReader.allowsMPEGTSPrefixFastPath(contentType: "text/vtt"))
     }
 
-    // MARK: - Live ingest lifecycle cleanup
-
-    private static var demuxedLiveMasterPlaylist: Data {
-        Data("""
-        #EXTM3U
-        #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="English",DEFAULT=YES,AUTOSELECT=YES,URI="audio.m3u8"
-        #EXT-X-STREAM-INF:BANDWIDTH=2000000,AUDIO="aud"
-        video.m3u8
-        """.utf8)
-    }
-
-    private static var demuxedLiveVideoPlaylist: Data {
-        Data("""
-        #EXTM3U
-        #EXT-X-VERSION:3
-        #EXT-X-TARGETDURATION:6
-        #EXT-X-MEDIA-SEQUENCE:1
-        #EXTINF:6.0,
-        v1.ts
-        #EXTINF:6.0,
-        v2.ts
-        """.utf8)
-    }
-
-    private static var demuxedLiveAudioPlaylist: Data {
-        Data("""
-        #EXTM3U
-        #EXT-X-VERSION:3
-        #EXT-X-TARGETDURATION:6
-        #EXT-X-MEDIA-SEQUENCE:1
-        #EXTINF:6.0,
-        a1.ts
-        #EXTINF:6.0,
-        a2.ts
-        """.utf8)
-    }
-
-    /// 2 s 16x16 2 fps H.264 + 48 kHz mono AAC MPEG-TS segment for live companion audio tests.
-    private static var muxedVideoAudioTSData: Data {
-        let b64 = """
-        R0AREABC8CUAAcEAAP8B/wAB/IAUSBIBBkZGbXBlZwlTZXJ2aWNlMDF3fEPK////////////////
-        ////////////////////////////////////////////////////////////////////////////
-        ////////////////////////////////////////////////////////////////////////////
-        //////////////////////9HQAAQAACwDQABwQAAAAHwACqxBLL/////////////////////////
-        ////////////////////////////////////////////////////////////////////////////
-        ////////////////////////////////////////////////////////////////////////////
-        /////////////////////////////////////////////0dQABAAArAXAAHBAADhAPAAG+EA8AAP
-        4QHwAC9EuZv/////////////////////////////////////////////////////////////////
-        ////////////////////////////////////////////////////////////////////////////
-        ////////////////////////////////////////////////////////////////////R0EAMAdQ
-        AAB+zH4AAAAB4AAAgIAFIQAH52EAAAABCfAAAAABZ0LACtp7ARAAAAMAEAAAAwBA8SJqAAAAAWjO
-        AZcgAAABBgX//03cRem95tlIt5Ys2CDZI+7veDI2NCAtIGNvcmUgMTY1IHIzMjIyIGIzNTYwNWEg
-        LSBILjI2NC9NUEVHLTQgQVZDIGNvZGVjIC0gQ29weWxlZnQgMjAwMy0yMDI1IC0gaHR0cDovL3d3
-        dy52aWRlb2xhbi5HAQARb3JnL3gyNjQuaHRtbCAtIG9wdGlvbnM6IGNhYmFjPTAgcmVmPTEgZGVi
-        bG9jaz0wOjA6MCBhbmFseXNlPTA6MCBtZT1kaWEgc3VibWU9MCBwc3k9MSBwc3lfcmQ9MS4wMDow
-        LjAwIG1peGVkX3JlZj0wIG1lX3JhbmdlPTE2IGNocm9tYV9tZT0xIHRyZWxsaXM9MCA4eDhkY3Q9
-        MCBjcW09MCBkZWFkem9uZT0yMSwxMSBmYXN0X0cBABJwc2tpcD0xIGNocm9tYV9xcF9vZmZzZXQ9
-        MCB0aHJlYWRzPTEgbG9va2FoZWFkX3RocmVhZHM9MSBzbGljZWRfdGhyZWFkcz0wIG5yPTAgZGVj
-        aW1hdGU9MSBpbnRlcmxhY2VkPTAgYmx1cmF5X2NvbXBhdD0wIGNvbnN0cmFpbmVkX2ludHJhPTAg
-        YmZyYW1lcz0wIHdlaWdodHA9MCBrZXlpbnQ9MiBrZXlpbnRfbWluPTIgc2NlRwEAM0EA////////
-        ////////////////////////////////////////////////////////////////////////////
-        /25lY3V0PTAgaW50cmFfcmVmcmVzaD0wIHJjPWNyZiBtYnRyZWU9MCBjcmY9NTEuMCBxY29tcD0w
-        LjYwIHFwbWluPTAgcXBtYXg9NjkgcXBzdGVwPTQgaXBfcmF0aW89MS40MCBhcT0wAIAAAAFliIQ6
-        JigAFcBHQQEwAUAAAAHAANKAgAUhAAfYYf/xTEADX/zcAExhdmM2My4xLjEwMgACMEAO//FMQAF/
-        /AEYIAf/8UxAAX/8ARggB//xTEABf/wBGCAH//FMQAF//AEYIAf/8UxAAX/8ARggB//xTEABf/wB
-        GCAH//FMQAF//AEYIAf/8UxAAX/8ARggB//xTEABf/wBGCAH//FMQAF//AEYIAf/8UxAAX/8ARgg
-        B//xTEABf/wBGCAH//FMQAF//AEYIEcBATGVAP//////////////////////////////////////
-        ////////////////////////////////////////////////////////////////////////////
-        ////////////////////////////////////////////////////////////////////////////
-        //////8H//FMQAF//AEYIAf/8UxAAX/8ARggB//xTEABf/wBGCAHR0AAEQAAsA0AAcEAAAAB8AAq
-        sQSy////////////////////////////////////////////////////////////////////////
-        ////////////////////////////////////////////////////////////////////////////
-        //////////////////////////////////////////////////////////////9HUAARAAKwFwAB
-        wQAA4QDwABvhAPAAD+EB8AAvRLmb////////////////////////////////////////////////
-        ////////////////////////////////////////////////////////////////////////////
-        ////////////////////////////////////////////////////////////////////////////
-        /////////0dQABAAArAXAAHBAADhAPAAG+EA8AAP4QHwAC9EuZv/////////////////////////
-        ////////////////////////////////////////////////////////////////////////////
-        ////////////////////////////////////////////////////////////////////////////
-        ////////////////////////////////////R0EBMAdQAAB+zH4AAAAB4AAAgIAFIQALRvEAAAAB
-        CfAAAAABQZogEqVHQQEyAUAAAAHAAMOAgAUhAAnXYf/xTEABf/wBGCAH//FMQAF//AEYIAf/8UxA
-        AX/8ARggB//xTEABf/wBGCAH//FMQAF//AEYIAf/8UxAAX/8ARggB//xTEABf/wBGCAH//FMQAF/
-        /AEYIAf/8UxAAX/8ARggB//xTEABf/wBGCAH//FMQAF//AEYIAf/8UxAAX/8ARggB//xTEABf/wB
-        GCAH//FMQAF//AEYIAf/8UxAAX/8ARggB//xTEcBATOkAP//////////////////////////////
-        ////////////////////////////////////////////////////////////////////////////
-        ////////////////////////////////////////////////////////////////////////////
-        //////////////////////////////////9AAX/8ARggB//xTEABf/wBGCAHR0AAEQAAsA0AAcEA
-        AAAB8AAqsQSy////////////////////////////////////////////////////////////////
-        ////////////////////////////////////////////////////////////////////////////
-        //////////////////////////////////////////////////////////////////////9HUAAR
-        AAKwFwABwQAA4QDwABvhAPAAD+EB8AAvRLmb////////////////////////////////////////
-        ////////////////////////////////////////////////////////////////////////////
-        ////////////////////////////////////////////////////////////////////////////
-        /////////////////0dBADVzUAABLpR+AP//////////////////////////////////////////
-        ////////////////////////////////////////////////////////////////////////////
-        /////////////////////////wAAAeAAAICABSEADaaBAAAAAQnwAAAAAWdCwAraewEQAAADABAA
-        AAMAQPEiagAAAAFozgGXIAAAAWWIggMomKAAID+AR0EBNAFAAAABwADDgIAFIQAL1mH/8UxAAX/8
-        ARggB//xTEABf/wBGCAH//FMQAF//AEYIAf/8UxAAX/8ARggB//xTEABf/wBGCAH//FMQAF//AEY
-        IAf/8UxAAX/8ARggB//xTEABf/wBGCAH//FMQAF//AEYIAf/8UxAAX/8ARggB//xTEABf/wBGCAH
-        //FMQAF//AEYIAf/8UxAAX/8ARggB//xTEABf/wBGCAH//FMQAF//AEYIAf/8UxHAQE1pAD////
-        ////////////////////////////////////////////////////////////////////////////
-        ////////////////////////////////////////////////////////////////////////////
-        ////////////////////////////////////////////////////////////QAF//AEYIAf/8UxA
-        AX/8ARggB0dBATYBQAAAAcAAw4CABSEADdVh//FMQAF//AEYIAf/8UxAAX/8ARggB//xTEABf/wB
-        GCAH//FMQAF//AEYIAf/8UxAAX/8ARggB//xTEABf/wBGCAH//FMQAF//AEYIAf/8UxAAX/8ARgg
-        B//xTEABf/wBGCAH//FMQAF//AEYIAf/8UxAAX/8ARggB//xTEABf/wBGCAH//FMQAF//AEYIAf/
-        8UxAAX/8ARggB//xFMRwEBN6QA//////////////////////////////////////////////////
-        ////////////////////////////////////////////////////////////////////////////
-        ///////////////////////////////////////////////////////////////0ABf/wBGCAH//
-        FMQAF//AEYIAdHQQA2mhAAAYZ4fgD///////////////////////////////////////////////
-        ////////////////////////////////////////////////////////////////////////////
-        ////////////////////////////AAAB4AAAgIAFIQABEGEQAAAAEJ8AAAAAFBmiASpUdBATgBQA
-        AAAcAAw4CABSEAD9Rh//FMQAF//AEYIAf/8UxAAX/8ARggB//xTEABf/wBGCAH//FMQAF//AEYIA
-        f/8UxAAX/8ARggB//xTEABf/wBGCAH//FMQAF//AEYIAf/8UxAAX/8ARggB//xTEABf/wBGCAH//
-        FMQAF//AEYIAf/8UxAAX/8ARggB//xTEABf/wBGCAH//FMQAF//AEYIAf/8UxAAX/8ARggB//xTE
-        ABf/wBGCAH//FMRwEBOaQA//////////////////////////////////////////////////////
-        ////////////////////////////////////////////////////////////////////////////
-        ///////////////////////////////////////////0ABf/wBGCAH//FMQAF//AEYIAdHQQE6O0
-        D///////////////////////////////////////////////////////////////////////////
-        //AAABwAB2gIAFIQAR02H/8UxAAX/8ARggB//xTEABf/wBGCAH//FMQAF//AEYIAf/8UxAAX/8AR
-        ggB//xTEABf/wBGCAH//FMQAF//AEYIAf/8UxAAX/8ARggB//xTEABf/wBGCAH//FMQAF//AEYIA
-        f/8UxAAX/8ARggBw==
-        """
-        return Data(base64Encoded: b64, options: .ignoreUnknownCharacters)!
-    }
-
-    @Test("failed load with host-supplied HLSLiveIngestReader closes main and companion readers")
-    @MainActor
-    func failedLoadWithHostSuppliedLiveIngestClosesMainAndCompanion() async throws {
-        let videoSeg = TinyTransportStreamFixture.data
-        let audioSeg = Self.muxedVideoAudioTSData
-        let origin = try #require(LivePrefixOrigin { path in
-            switch path {
-            case "/master.m3u8":
-                return .init(contentType: "application/vnd.apple.mpegurl", body: Self.demuxedLiveMasterPlaylist)
-            case "/video.m3u8":
-                return .init(contentType: "application/vnd.apple.mpegurl", body: Self.demuxedLiveVideoPlaylist)
-            case "/audio.m3u8":
-                return .init(contentType: "application/vnd.apple.mpegurl", body: Self.demuxedLiveAudioPlaylist)
-            case "/v1.ts", "/v2.ts":
-                return .init(contentType: "video/mp2t", body: videoSeg)
-            case "/a1.ts", "/a2.ts":
-                return .init(contentType: "video/mp2t", body: audioSeg)
-            default:
-                return .init(status: 404, contentType: "text/plain", body: Data())
-            }
+    @Test("live sequentialOnly HTTP open detects MPEG-TS prefix on streamPrefix")
+    func sequentialOnlyLiveMPEGTSOpenSetsPrefixFlag() throws {
+        let threePackets = Data(TinyTransportStreamFixture.data.prefix(3 * 188))
+        let origin = try #require(LivePrefixOrigin { _ in
+            .init(body: threePackets, includeContentLength: false, holdOpenAfterBody: true)
         })
         defer { origin.stop() }
 
-        let engine = try AetherEngine()
-        defer { engine.stop() }
-        let reader = HLSLiveIngestReader(playlistURL: try origin.url("/master.m3u8"))
-        defer { reader.close() }
-        #expect(!reader.followsSessionHeaders)
-
-        let options = LoadOptions(
-            suppressDisplayCriteria: true,
+        let reader = AVIOReader(
+            url: try origin.url("/live/seq.ts"),
+            label: "live-seq",
+            prefetchEnabled: true,
             isLive: true,
-            autoplay: false,
-            preferredDecodePath: .software
+            sequentialOnly: true
         )
-        await #expect(throws: HLSIngestError.demuxedAudioNotSupported) {
-            _ = try await engine.load(source: .custom(reader, formatHint: "mpegts"), options: options)
-        }
-        #expect(reader.isIngestClosed)
-        let companion = try #require(reader.companionAudioReader as? HLSLiveIngestReader)
-        #expect(companion.isIngestClosed)
+        defer { reader.markClosed(); reader.close() }
+        try reader.open()
+        #expect(reader.openedLiveMPEGTSPrefix)
     }
 
-    @Test("background pipeline release closes live ingest readers and preserves customSourceNotSeekable refusal")
-    @MainActor
-    func backgroundReleaseClosesLiveIngestAndKeepsReloadRefusal() async throws {
-        let seg = try LongGOPTransportStreamFixture.data()
-        let videoPlaylist = Data("""
-        #EXTM3U
-        #EXT-X-VERSION:3
-        #EXT-X-TARGETDURATION:32
-        #EXT-X-MEDIA-SEQUENCE:1
-        #EXTINF:32.0,
-        v1.ts
-        """.utf8)
-        let audioPlaylist = Data("""
-        #EXTM3U
-        #EXT-X-VERSION:3
-        #EXT-X-TARGETDURATION:32
-        #EXT-X-MEDIA-SEQUENCE:1
-        #EXTINF:32.0,
-        a1.ts
-        """.utf8)
-        let origin = try #require(LivePrefixOrigin { path in
-            switch path {
-            case "/master.m3u8":
-                return .init(contentType: "application/vnd.apple.mpegurl", body: Self.demuxedLiveMasterPlaylist)
-            case "/video.m3u8":
-                return .init(contentType: "application/vnd.apple.mpegurl", body: videoPlaylist)
-            case "/audio.m3u8":
-                return .init(contentType: "application/vnd.apple.mpegurl", body: audioPlaylist)
-            case "/v1.ts", "/a1.ts":
-                return .init(contentType: "video/mp2t", body: seg)
-            default:
-                return .init(status: 404, contentType: "text/plain", body: Data())
-            }
-        })
-        defer { origin.stop() }
+    @Test("SuffixRangeSupport.originKey normalizes scheme/host casing and default ports")
+    func suffixRangeOriginKeyNormalizesCaseAndDefaultPorts() throws {
+        let implicitHTTPS = try #require(URL(string: "https://Portal.Example.COM/live/master.m3u8"))
+        let explicitHTTPS = try #require(URL(string: "HTTPS://portal.example.com:443/live/seg1.ts"))
+        let customHTTPS = try #require(URL(string: "https://portal.example.com:8443/live/seg1.ts"))
+        let implicitHTTP = try #require(URL(string: "http://Media.Example.com/ch1.ts"))
+        let explicitHTTP = try #require(URL(string: "HTTP://media.example.com:80/ch2.ts"))
 
-        let engine = try AetherEngine()
-        defer { engine.stop() }
-        let reader = HLSLiveIngestReader(playlistURL: try origin.url("/master.m3u8"))
-        defer { reader.close() }
-
-        let options = LoadOptions(
-            suppressDisplayCriteria: true,
-            isLive: true,
-            liveStartupSingleSegmentMinimumSeconds: 0.5,
-            autoplay: false
-        )
-        _ = try await engine.load(source: .custom(reader, formatHint: "mpegts"), options: options)
-        let companion = try #require(reader.companionAudioReader as? HLSLiveIngestReader)
-        #expect(engine.playbackBackend == .native)
-        #expect(!reader.isIngestClosed)
-        #expect(!companion.isIngestClosed)
-
-        engine.releaseVideoPipelineForBackground()
-        #expect(reader.isIngestClosed)
-        #expect(companion.isIngestClosed)
-        #expect(engine.state == .paused)
-
-        let thrown = await #expect(throws: AetherEngineError.self) {
-            try await engine.reloadAtCurrentPosition()
-        }
-        guard case .sessionNotReloadable(let refusal) = thrown else {
-            Issue.record("expected sessionNotReloadable(.customSourceNotSeekable), got \(String(describing: thrown))")
-            return
-        }
-        #expect(refusal == .customSourceNotSeekable)
+        #expect(SuffixRangeSupport.originKey(for: implicitHTTPS) == "https://portal.example.com:-")
+        #expect(SuffixRangeSupport.originKey(for: explicitHTTPS) == "https://portal.example.com:-")
+        #expect(SuffixRangeSupport.originKey(for: customHTTPS) == "https://portal.example.com:8443")
+        #expect(SuffixRangeSupport.originKey(for: implicitHTTP) == "http://media.example.com:-")
+        #expect(SuffixRangeSupport.originKey(for: explicitHTTP) == "http://media.example.com:-")
     }
 }

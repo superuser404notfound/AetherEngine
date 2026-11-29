@@ -120,7 +120,7 @@ struct StartupProbeSupersessionTests {
 
         // Wait until the load is suspended on audio-session setup and probeTask has already returned.
         try await waitFor { gate.isWaiting && recorder.probeTaskCompleted }
-        weak var weakProbe = engine.inFlightProbeDemuxer
+        weak let weakProbe = engine.inFlightProbeDemuxer
         #expect(weakProbe != nil)
         #expect((weakProbe?.videoStreamIndex ?? -1) >= 0)
 
@@ -159,7 +159,7 @@ struct StartupProbeSupersessionTests {
         }
 
         try await waitFor { gate.isWaiting && recorder.probeTaskCompleted }
-        weak var weakProbe = engine.inFlightProbeDemuxer
+        weak let weakProbe = engine.inFlightProbeDemuxer
         #expect(weakProbe != nil)
         #expect((weakProbe?.videoStreamIndex ?? -1) >= 0)
 
@@ -204,7 +204,7 @@ struct StartupProbeSupersessionTests {
         }
 
         try await waitFor { gate.isWaiting && reader.entered }
-        weak var weakProbe = engine.inFlightProbeDemuxer
+        weak let weakProbe = engine.inFlightProbeDemuxer
         #expect(weakProbe != nil)
 
         engine.stop()
@@ -222,5 +222,225 @@ struct StartupProbeSupersessionTests {
         #expect(engine.inFlightProbeDemuxer == nil)
         #expect(engine.state == .idle)
         #expect(engine.errorInfo == nil)
+    }
+
+    @Test("Post-category channel-zap supersession during avformat_find_stream_info closes Demuxer off MainActor")
+    func postCategorySupersessionDuringFindStreamInfoClosesProbeOffMainActor() async throws {
+        // Simulates load #2+ (category already configured, so awaitAudioSessionCategoryConfigured does not suspend):
+        // first read delivers PAT/PMT + initial TS packets so avformat_open_input succeeds immediately under formatHint "mpegts",
+        // and second read parks inside avformat_find_stream_info until cancelled/closed.
+        final class StreamInfoParkingTSReader: IOReader, @unchecked Sendable {
+            private let head = TinyTransportStreamFixture.data.prefix(3 * 188)
+            private let condition = NSCondition()
+            private var servedHead = false
+            private var parkedInStreamInfo = false
+            private var closed = false
+
+            var isParkedInStreamInfo: Bool { condition.withLock { parkedInStreamInfo } }
+
+            func read(_ buffer: UnsafeMutablePointer<UInt8>?, size: Int32) -> Int32 {
+                guard let buffer, size > 0 else { return -1 }
+                condition.lock()
+                if !servedHead {
+                    servedHead = true
+                    let count = min(Int(size), head.count)
+                    head.copyBytes(to: buffer, count: count)
+                    condition.unlock()
+                    return Int32(count)
+                }
+                parkedInStreamInfo = true
+                condition.broadcast()
+                let deadline = Date().addingTimeInterval(30)
+                while !closed, condition.wait(until: deadline) {}
+                condition.unlock()
+                return -1
+            }
+
+            func seek(offset: Int64, whence: Int32) -> Int64 { -1 }
+
+            func cancel() {
+                condition.withLock {
+                    closed = true
+                    condition.broadcast()
+                }
+            }
+
+            func close() { cancel() }
+            var discImageProbeEnabled: Bool { false }
+        }
+
+        final class TeardownThreadBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var _threads: [Bool] = []
+            func record(onMain: Bool) { lock.withLock { _threads.append(onMain) } }
+            var threads: [Bool] { lock.withLock { _threads } }
+        }
+
+        let engine = try AetherEngine()
+        defer {
+            engine.probeCreatedForTesting = nil
+            engine.stop()
+        }
+        // Settle categoryConfigured so load #2 runs awaitAudioSessionCategoryConfigured() without suspending.
+        let warmupFixture = try ProbeTestFixtures.hdr10Plus()
+        _ = try await engine.load(source: .custom(DataIOReader(data: warmupFixture), formatHint: "mp4"))
+        engine.stop()
+
+        let teardownBox = TeardownThreadBox()
+        engine.probeCreatedForTesting = { probe in
+            probe.onResourceTeardownForTesting = { onMain in
+                teardownBox.record(onMain: onMain)
+            }
+        }
+
+        let reader = StreamInfoParkingTSReader()
+        defer { reader.cancel() }
+
+        var liveOpts = LoadOptions()
+        liveOpts.isLive = true
+        liveOpts.autoplay = false
+        let zapTask = Task { @MainActor in
+            _ = try await engine.load(source: .custom(reader, formatHint: "mpegts"), options: liveOpts)
+        }
+
+        try await waitFor { reader.isParkedInStreamInfo }
+        weak let weakProbe = engine.inFlightProbeDemuxer
+        #expect(weakProbe != nil)
+
+        // Supersede while probeTask is parked inside probeStreams (avformat_find_stream_info).
+        engine.stop()
+        reader.cancel()
+
+        await #expect(throws: CancellationError.self) { try await zapTask.value }
+        try await waitFor { !teardownBox.threads.isEmpty && weakProbe == nil }
+        #expect(teardownBox.threads == [false],
+                "Demuxer resource teardown ran on MainActor during post-category channel-zap supersession: \(teardownBox.threads)")
+    }
+
+    @Test("Native audio-only dispatch and pre-host loadSoftware/loadAudio supersession close preopened Demuxer off MainActor")
+    func nativeAudioOnlyLoadClosesPreopenedProbeOffMainActor() async throws {
+        final class TeardownThreadBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var _threads: [Bool] = []
+            func reset() { lock.withLock { _threads.removeAll() } }
+            func record(onMain: Bool) { lock.withLock { _threads.append(onMain) } }
+            var threads: [Bool] { lock.withLock { _threads } }
+        }
+
+        let tsData = try LongGOPTransportStreamFixture.data()
+        let tinyM4ABase64 = [
+            "AAAAHGZ0eXBNNEEgAAACAE00QSBpc29taXNvMgAAAAhmcmVlAAAAQ21kYXTcAExhdmM2My4xLjEwMgAC",
+            "MEAOARggBwEYIAcBGCAHARggBwEYIAcBGCAHARggBwEYIAcBGCAHARggBwAAAyZtb292AAAAbG12aGQA",
+            "AAAAAAAAAAAAAAAAALuAAAAlgAABAAABAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAA",
+            "AAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACAAACUXRyYWsAAABcdGtoZAAAAAMA",
+            "AAAAAAAAAAAAAAEAAAAAAAAlgAAAAAAAAAAAAAAAAQEAAAAAAQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAA",
+            "AAAAAAAAAEAAAAAAAAAAAAAAAAAAACRlZHRzAAAAHGVsc3QAAAAAAAAAAQAAJYAAAAQAAAEAAAAAAclt",
+            "ZGlhAAAAIG1kaGQAAAAAAAAAAAAAAAAAALuAAAApgFXEAAAAAAAtaGRscgAAAAAAAAAAc291bgAAAAAA",
+            "AAAAAAAAAFNvdW5kSGFuZGxlcgAAAAF0bWluZgAAABBzbWhkAAAAAAAAAAAAAAAkZGluZgAAABxkcmVm",
+            "AAAAAAAAAAEAAAAMdXJsIAAAAAEAAAE4c3RibAAAAGpzdHNkAAAAAAAAAAEAAABabXA0YQAAAAAAAAAB",
+            "AAAAAAAAAAAAAQAQAAAAALuAAAAAAAA2ZXNkcwAAAAADgICAJQABAASAgIAXQBUAAAAAAH0AAAAIVAWA",
+            "gIAFEYhW5QAGgICAAQIAAAAgc3R0cwAAAAAAAAACAAAACgAABAAAAAABAAABgAAAABxzdHNjAAAAAAAA",
+            "AAEAAAABAAAACwAAAAEAAABAc3RzegAAAAAAAAAAAAAACwAAABMAAAAEAAAABAAAAAQAAAAEAAAABAAA",
+            "AAQAAAAEAAAABAAAAAQAAAAEAAAAFHN0Y28AAAAAAAAAAQAAACwAAAAac2dwZAEAAAByb2xsAAAAAgAA",
+            "AAH//wAAABxzYmdwAAAAAHJvbGwAAAABAAAACwAAAAEAAABhdWR0YQAAAFltZXRhAAAAAAAAACFoZGxy",
+            "AAAAAAAAAABtZGlyYXBwbAAAAAAAAAAAAAAAACxpbHN0AAAAJKl0b28AAAAcZGF0YQAAAAEAAAAATGF2",
+            "ZjYzLjEuMTAy",
+        ].joined()
+        let m4aData = try #require(Data(base64Encoded: tinyM4ABase64))
+        let origin = try #require(RangeFilesOrigin())
+        defer { origin.stop() }
+        origin.serve("/song.m4a", m4aData, contentType: "audio/mp4")
+
+        let teardownBox = TeardownThreadBox()
+        let engine = try AetherEngine()
+        defer {
+            engine.probeCreatedForTesting = nil
+            engine.beforeSoftwareHostBuildForTesting = nil
+            engine.beforeAudioHostBuildForTesting = nil
+            engine.stop()
+        }
+        engine.probeCreatedForTesting = { probe in
+            probe.onResourceTeardownForTesting = { onMain in
+                teardownBox.record(onMain: onMain)
+            }
+        }
+
+        // 1. URL audioOnly load taking the AVPlayer (useNativeAudio == true) branch at AetherEngine.swift:5899.
+        let songURL = try #require(URL(string: "\(origin.baseURL)/song.m4a"))
+        var nativeAudioOpts = LoadOptions()
+        nativeAudioOpts.audioOnly = true
+        nativeAudioOpts.autoplay = false
+        _ = try await engine.load(url: songURL, options: nativeAudioOpts)
+        #expect(engine.playbackBackend == .audio)
+        #expect(engine.activeAudioDecoder == "AVPlayer")
+        try await waitFor { !teardownBox.threads.isEmpty }
+        #expect(teardownBox.threads == [false],
+                "useNativeAudio closed preopened probe Demuxer on MainActor: \(teardownBox.threads)")
+        engine.stop()
+
+        // 2. Pre-host supersession inside loadSoftware while owning preopenedDemuxer.
+        teardownBox.reset()
+        let swGate = AsyncGate()
+        defer { swGate.release() }
+        engine.beforeSoftwareHostBuildForTesting = { await swGate.wait() }
+        var swOpts = LoadOptions()
+        swOpts.preferredDecodePath = .software
+        swOpts.autoplay = false
+        let swLoadTask = Task { @MainActor in
+            _ = try await engine.load(source: .custom(DataIOReader(data: tsData), formatHint: "mpegts"), options: swOpts)
+        }
+        try await waitFor { swGate.isWaiting }
+        engine.stop()
+        swGate.release()
+        await #expect(throws: CancellationError.self) { try await swLoadTask.value }
+        try await waitFor { !teardownBox.threads.isEmpty }
+        #expect(teardownBox.threads == [false],
+                "loadSoftware pre-host supersession closed preopenedDemuxer on MainActor: \(teardownBox.threads)")
+        engine.beforeSoftwareHostBuildForTesting = nil
+
+        // 3. Pre-host supersession inside loadAudio (custom audioOnly FFmpeg path) while owning preopenedDemuxer.
+        teardownBox.reset()
+        let audioGate = AsyncGate()
+        defer { audioGate.release() }
+        engine.beforeAudioHostBuildForTesting = { await audioGate.wait() }
+        var swAudioOpts = LoadOptions()
+        swAudioOpts.audioOnly = true
+        swAudioOpts.preferredDecodePath = .software
+        swAudioOpts.autoplay = false
+        let audioLoadTask = Task { @MainActor in
+            _ = try await engine.load(source: .custom(DataIOReader(data: tsData), formatHint: "mpegts"), options: swAudioOpts)
+        }
+        try await waitFor { audioGate.isWaiting }
+        engine.stop()
+        audioGate.release()
+        await #expect(throws: CancellationError.self) { try await audioLoadTask.value }
+        try await waitFor { !teardownBox.threads.isEmpty }
+        #expect(teardownBox.threads == [false],
+                "loadAudio pre-host supersession closed preopenedDemuxer on MainActor: \(teardownBox.threads)")
+        engine.beforeAudioHostBuildForTesting = nil
+
+        // 4. Post-handoff failure inside SoftwarePlaybackHost.load (noVideoStream on audio-only M4A handed
+        // directly to loadSoftware) detaches Demuxer close off MainActor and clears softwareHost.
+        teardownBox.reset()
+        let audioOnlyProbe = Demuxer()
+        audioOnlyProbe.onResourceTeardownForTesting = { onMain in
+            teardownBox.record(onMain: onMain)
+        }
+        try audioOnlyProbe.open(reader: DataIOReader(data: m4aData), formatHint: "mp4")
+        await #expect(throws: (any Error).self) {
+            try await engine.loadSoftware(
+                url: URL(string: "aether-custom://source")!,
+                startPosition: nil,
+                audioSourceStreamIndex: nil,
+                preopenedDemuxer: audioOnlyProbe,
+                requiresDeinterlaceWarmup: false,
+                autostarts: false,
+                generation: engine.loadGeneration
+            )
+        }
+        try await waitFor { !teardownBox.threads.isEmpty }
+        #expect(teardownBox.threads == [false],
+                "failed SoftwarePlaybackHost.load leaked or closed Demuxer on MainActor: \(teardownBox.threads)")
+        #expect(engine.softwareHost == nil)
     }
 }
