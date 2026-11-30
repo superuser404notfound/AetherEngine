@@ -53,6 +53,8 @@ struct Issue460SessionOptionCorrectionTests {
         #expect(SessionOptionCorrection.refusedFields(from: base, to: held) == ["heldSourceConnection"])
         var secondary = base; secondary.sharedOutputRole = .secondary
         #expect(SessionOptionCorrection.refusedFields(from: base, to: secondary) == ["sharedOutputRole"])
+        var origin = base; origin.timelineOrigin = 31.25
+        #expect(SessionOptionCorrection.refusedFields(from: base, to: origin) == ["timelineOrigin"])
     }
 
     /// `loadIdentityFields` is the documented list and `refusedFields` the enforcement, written
@@ -69,6 +71,7 @@ struct Issue460SessionOptionCorrectionTests {
         proposed.sequentialOrigin = true
         proposed.heldSourceConnection = true
         proposed.sharedOutputRole = .secondary
+        proposed.timelineOrigin = 31.25
         #expect(SessionOptionCorrection.refusedFields(from: base, to: proposed)
                 == SessionOptionCorrection.loadIdentityFields)
     }

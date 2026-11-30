@@ -4988,6 +4988,12 @@ public final class AetherEngine: ObservableObject {
             abandonStartupContinuation()
             throw CancellationError()
         }
+        // Refused before the session is touched, the way a misuse should be: the running one stays.
+        if case .custom = source {
+            try Self.validateTimelineOrigin(options, isCustomSource: true)
+        } else {
+            try Self.validateTimelineOrigin(options, isCustomSource: false)
+        }
         let attempt = LoadAttempt()
         defer { if let gen = attempt.generation { waitingLoadGenerations.remove(gen) } }
         do {
@@ -7173,6 +7179,14 @@ public final class AetherEngine: ObservableObject {
     /// cannot honour). An earlier, detached span would run into a segment that no longer exists.
     /// AE#1117: the item-clock target of a VOD seek. The item axis starts at 0, so a target below it
     /// means the first frame.
+    /// A timeline origin is carried by the relay's playlists, so it needs a URL on the remote HLS route.
+    nonisolated static func validateTimelineOrigin(_ options: LoadOptions, isCustomSource: Bool) throws {
+        guard options.effectiveTimelineOrigin != nil else { return }
+        if isCustomSource || !options.nativeRemoteHLS {
+            throw AetherEngineError.timelineOriginNeedsRemoteHLS
+        }
+    }
+
     nonisolated static func vodItemSeekTarget(sourceSeconds: Double, playlistShift: Double) -> Double {
         max(0, sourceSeconds - playlistShift)
     }
@@ -9699,6 +9713,9 @@ public enum AetherEngineError: Error, LocalizedError {
     /// AE#460: this session cannot be rebuilt in place. Read `sessionReloadRefusal` to ask the same
     /// question without attempting the reload.
     case sessionNotReloadable(SessionReloadRefusal)
+    /// `LoadOptions.timelineOrigin` was set on a load that is not a URL on the `nativeRemoteHLS` route,
+    /// the only one whose playlists the engine can put the origin's gap in front of.
+    case timelineOriginNeedsRemoteHLS
 
     public var errorDescription: String? {
         switch self {
@@ -9715,6 +9732,8 @@ public enum AetherEngineError: Error, LocalizedError {
                 : "\(named) name the session and cannot be changed by a session-preserving reload; load the source again to change them"
         case .sessionNotReloadable(let refusal):
             return "The session cannot be rebuilt at its current position: \(refusal)"
+        case .timelineOriginNeedsRemoteHLS:
+            return "timelineOrigin needs LoadOptions.nativeRemoteHLS and a URL source"
         }
     }
 }
