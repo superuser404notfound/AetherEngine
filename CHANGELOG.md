@@ -12,6 +12,11 @@ the public-API contract.
 
 ### Added
 
+- **A remote HLS stream that starts mid-item plays on the item's timeline (`LoadOptions.timelineOrigin`).**
+  A server that restarts a remux at a resume point numbers it from zero, so AVPlayer, AVKit's Now Playing
+  and sidecar subtitles ran that many seconds early or late. With the origin set, the relay serves every
+  media playlist with `#EXT-X-GAP` entries in front, and everything reads item time. A seek before the
+  origin is reported on `timelineGapSeek` instead of performed. `aetherctl play --timeline-origin`.
 - **The state of a native subtitle select is published (AE#1141).** A select first fills the rendition and
   then deselects and reselects, so AVKit's legible selection reads empty for up to seconds, which a host
   following AVKit's menu could not tell from the viewer picking Off. `nativeSubtitleSelectionState` reads
@@ -20,6 +25,9 @@ the public-API contract.
 
 ### Fixed
 
+- **Stopping the relay while it serves a request no longer crashes the app.** A fetch that started after
+  `HLSOriginRelay.stop()` created a task on the invalidated session, which raises an uncaught exception.
+  It now fails with a 502.
 - **AV1 shows a picture on the Apple TV 4K (4th generation) (AE#1144).** It is the first Apple TV with
   hardware AV1, so AV1 took the native route, and there AVPlayer played the sound over a black picture,
   with no error to fall back on. tvOS now keeps AV1 on dav1d, the route every earlier Apple TV takes,

@@ -452,7 +452,7 @@ Both refusals are thrown BEFORE any teardown, so a refused correction leaves the
 
 | Thrown | When |
 | --- | --- |
-| `AetherEngineError.loadIdentityNotCorrectable(fields:)` | the closure changed `isLive`, `audioOnly`, `nativeRemoteHLS`, `sequentialOrigin`, `heldSourceConnection`, `sharedOutputRole` or `sourceDiagnosticsContext`. Load the source again instead. See note 1. |
+| `AetherEngineError.loadIdentityNotCorrectable(fields:)` | the closure changed `isLive`, `audioOnly`, `nativeRemoteHLS`, `sequentialOrigin`, `heldSourceConnection`, `sharedOutputRole`, `timelineOrigin` or `sourceDiagnosticsContext`. Load the source again instead. See note 1. |
 | `AetherEngineError.sessionNotReloadable(_:)` | there is no session, or the source is a custom `IOReader` that reported itself non-seekable and cannot be reopened at the current position. Its `SessionReloadRefusal` says which (`.noActiveSession` / `.customSourceNotSeekable`); a correction can also throw the cases below. |
 | `AetherEngineError.sessionNotReloadable(.softwarePathCannotRepresentSource)` | the correction moves a native session onto the software path, and the source's only signal is IPT-PQ-c2 (Dolby Vision HEVC Profile 5 or 20, AV1 Profile 10.0). The software decoders pass that on as YCbCr, so the picture would render green/purple. |
 | `AetherEngineError.sessionNotReloadable(.dualLayerRouteNeedsFreshLoad)` | the correction changes `preferDualLayerDolbyVision` (or `dolbyVisionHandling` or `dualLayerRoute` while the preference is on) on a custom `IOReader` Profile 7 session. The in-place rebuild keeps the route the session was loaded with; call `load()` again with the new option. |
@@ -464,6 +464,7 @@ Both refusals are thrown BEFORE any teardown, so a refused correction leaves the
 1. **Identity fields.** These name the session rather than tune it: each opens the source on a different pipeline or gives the session a different role. Changing one makes a different item, not a correction.
    - The engine writes `nativeRemoteHLS` and `sequentialOrigin` itself.
    - `heldSourceConnection` picks the transport when the source is opened, so a correction could not take effect (AE#377).
+   - `timelineOrigin` is written into the playlists the session was opened on.
    - `sourceDiagnosticsContext` identifies the original load and its requests. Pass a different context to a fresh `load()`. A tuning correction that keeps the context is allowed.
 2. **Upscale and picture processing routes.** `load()` decides the route, and the in-place rebuild does not re-run it. Turning upscaling off is honoured in place: the rebuilt session stays on the software path, delivers frames as decoded and clears `$activeUpscale`. Turning `videoProcessing` off works the same way and clears `$activeVideoProcessing`. URL sources re-run `load()` and are not refused.
 
@@ -2850,6 +2851,25 @@ Declares an origin that fakes its range answers: one long-lived unranged GET, no
 - Without a duration it stays on the software path.
 
 **Caught when undeclared.** An undeclared origin that fakes ranges is caught at the first ranged reconnect that starts inside bytes the reader already holds: it asks for 4 KB early and compares them. The session fails as `.sourceFabricatesRanges` before any of that body is played (AE#958).
+
+#### `timelineOrigin`
+
+The item second a remote HLS stream's first segment shows. Set it when a server restarts a remux at a resume point and lists only what follows, numbering it from zero (Silo's `timeline_offset_seconds`). The engine then presents the stream on the item's timeline, so the host reads item time everywhere and maps nothing:
+
+- AVPlayer's own time and duration, and with them AVKit's Now Playing (elapsed time, length, scrubbing in Control Center).
+- `currentTime`, `sourceTime`, `duration`, `startPosition` and `seek(to:)`.
+- External sidecar cues, which are timed on the item.
+
+**How.** The load always puts the local relay in front of the origin, and every media playlist it serves starts with `#EXT-X-GAP` entries that cover `0..<origin`. AVPlayer never fetches those, and it counts the item from the playlist's first entry, not from the segments' timestamps. A finished playlist reads `origin + stream` as its duration; a growing `EVENT` playlist has none until its `EXT-X-ENDLIST`.
+
+**Seeks before the origin.** That part of the item is not in the stream. A `seek(to:)` there is not performed: the engine sends the target on `timelineGapSeek` and playback stays where it was. A jump there that the engine did not make (AVKit's transport, Control Center, the lock screen) is reported the same way, and AVPlayer then waits paused in the gap. The host reopens the stream at the target. A target less than 0.05 s before the origin counts as the origin. A `startPosition` before the origin starts at the origin.
+
+**Rules.**
+
+- Needs `nativeRemoteHLS` and a URL. Otherwise the load throws `AetherEngineError.timelineOriginNeedsRemoteHLS` before it touches the running session.
+- If the relay cannot start, the load throws `AetherEngineError.timelineOriginRelayUnavailable` rather than play on the stream's own clock.
+- nil, zero, negative and non-finite values mean no origin, and such a load is exactly what it was before.
+- A load-identity field: `reloadAtCurrentPosition(applying:)` refuses a change. A reopen at another point is a new `load` with that point's origin.
 
 #### `skipsContainerAttachments`
 
