@@ -217,8 +217,7 @@ final class SegmentCache: @unchecked Sendable {
         self.onResidentSetChanged = onResidentSetChanged
 
         // aether-segments/ prefix lets sweepStaleSessionDirs() find sibling dirs from crashed sessions.
-        let baseDir = baseDirectory ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
-            .appendingPathComponent("aether-segments", isDirectory: true)
+        let baseDir = baseDirectory ?? Self.defaultBaseDirectory
         self.sessionDir = baseDir.appendingPathComponent(sessionID, isDirectory: true)
         do {
             try FileManager.default.createDirectory(at: sessionDir,
@@ -263,11 +262,18 @@ final class SegmentCache: @unchecked Sendable {
         if fd >= 0 { Darwin.close(fd) }
     }
 
+    /// Where every session directory lives unless a test injects another base.
+    static var defaultBaseDirectory: URL {
+        URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            .appendingPathComponent("aether-segments", isDirectory: true)
+    }
+
     /// Bounded crash-remnant cleanup, through the sweep the software packet spool shares
     /// (`SessionDirectoryLiveness.sweepStale`): expired sibling directories whose marker is not held.
+    /// A nil `currentSession` is the sweep at load (AE#1148), which owns no directory of its own.
     static func sweepStaleSessionDirs(
         baseDir: URL,
-        currentSession: String,
+        currentSession: String?,
         now: Date = Date(),
         maxEntries: Int = 128,
         maxRemovals: Int = 16

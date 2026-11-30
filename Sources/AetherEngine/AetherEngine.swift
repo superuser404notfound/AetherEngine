@@ -4803,6 +4803,10 @@ public final class AetherEngine: ObservableObject {
     #endif
     #endif
 
+    /// AE#1148: what `loadSession` calls first, for every route. A test swaps it to see the call
+    /// without sweeping the process's real temporary directory.
+    var sweepAtLoad: () -> Void = { SessionDirectoryLiveness.scheduleSweepAtLoad() }
+
     public init() throws {
         // Route av_log into EngineLog before any libav* entry point so probe/load diagnostics are captured.
         FFmpegLogBridge.install()
@@ -4813,6 +4817,10 @@ public final class AetherEngine: ObservableObject {
         // is never activated here: AVKit owns native playback activation (#24).
 
         setupLifecycleObservers()
+        // AE#1148: a host that was killed mid-playback and then only browses never loads; the engine is
+        // usually built at launch, so the sweep runs there too. The throttle keeps the first load from
+        // repeating it.
+        SessionDirectoryLiveness.scheduleSweepAtLoad()
     }
 
     /// Declare the process-wide category before a load can activate the session (#114, off-main).
@@ -5118,6 +5126,9 @@ public final class AetherEngine: ObservableObject {
         var source = source
         var startPosition = startPosition
         var options = options
+        // AE#1148: a killed session's directories go at the next load of any route, not only at the
+        // next segment cache or disk spool. Off the load's path; a sweep spares live owners.
+        sweepAtLoad()
         options = Self.applyingSharedOutputRole(options)
         SharedOutputCoordinator.shared.join(ObjectIdentifier(self), role: options.sharedOutputRole, tag: logTag, owner: self)
         // AE#950: the panel's cadence before the criteria write, so the play gate can tell a rate the panel

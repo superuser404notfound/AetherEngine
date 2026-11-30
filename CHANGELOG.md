@@ -17,6 +17,13 @@ the public-API contract.
   ran out and the picture fell up to 3 s behind the clock in slow motion, then jumped ahead. The gate now
   stays open while the video read is less than 1 s ahead of the clock (up to 12 s of audio), and while it
   holds, the renderer takes every parked packet it will instead of one per 20 ms wait.
+- **A killed session's segments are removed at the next load of any route (AE#1148).** The sweep of
+  abandoned session directories ran only when a segment cache or a disk packet spool was created. A
+  load on the software path with the memory store (the tvOS default), or of an audio-only source,
+  ran neither, so a session killed mid-playback could keep close to a gigabyte in the temporary
+  directory until some later native load. Engine creation and every `load()` now schedule the same sweep off
+  their path, at most once every ten minutes. It still spares live owners and directories younger than an
+  hour.
 
 ## [7.78.0] - 2026-11-30
 

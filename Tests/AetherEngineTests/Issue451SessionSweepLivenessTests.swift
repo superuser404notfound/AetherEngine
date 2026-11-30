@@ -183,4 +183,97 @@ struct Issue451SessionSweepLivenessTests {
                 "a session must stay writable after something else deleted its directory")
         #expect(c.peek(index: 7)?.count == 256)
     }
+
+    /// AE#1148: the sweep a load runs needs no segment cache or disk spool of its own, so a process
+    /// whose loads take the software path with the memory store, or play audio only, still clears a
+    /// killed session's directories.
+    @Test("AE#1148: the sweep at load takes dead segment and spool directories and spares held ones")
+    func sweepAtLoadTakesDeadSessionsOfBothKinds() throws {
+        let segmentsBase = makeBase()
+        let spoolParent = makeBase()
+        defer {
+            try? FileManager.default.removeItem(at: segmentsBase)
+            try? FileManager.default.removeItem(at: spoolParent)
+        }
+        let deadSegments = segmentsBase.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let liveSegments = segmentsBase.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let prefix = SoftwarePacketDiskFIFO.directoryPrefix
+        let deadSpool = spoolParent.appendingPathComponent(prefix + UUID().uuidString, isDirectory: true)
+        let unrelated = spoolParent.appendingPathComponent("unrelated", isDirectory: true)
+        for url in [deadSegments, liveSegments, deadSpool, unrelated] {
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            #expect(backdate(url))
+        }
+        try Data(count: 1024).write(to: deadSegments.appendingPathComponent("seg-1-1.m4s"))
+        let lease = try SessionDirectoryLiveness.acquireExclusive(sessionDir: liveSegments)
+        defer { Darwin.close(lease) }
+
+        let result = SessionDirectoryLiveness.sweepCrashRemnants(
+            segmentsBase: segmentsBase, packetSpoolParent: spoolParent)
+
+        #expect(!FileManager.default.fileExists(atPath: deadSegments.path))
+        #expect(!FileManager.default.fileExists(atPath: deadSpool.path))
+        #expect(FileManager.default.fileExists(atPath: liveSegments.path),
+                "a held marker is a live session, whichever sweep looks at it")
+        #expect(FileManager.default.fileExists(atPath: unrelated.path),
+                "the spool sweep only takes its own prefixed directories in the shared temporary directory")
+        #expect(result.segments.removedCount == 1)
+        #expect(result.packetSpool.removedCount == 1)
+    }
+
+    @Test("AE#1148: the sweep at load spares a dead session younger than the cutoff")
+    func sweepAtLoadSparesYoungSessions() throws {
+        let segmentsBase = makeBase()
+        let spoolParent = makeBase()
+        defer {
+            try? FileManager.default.removeItem(at: segmentsBase)
+            try? FileManager.default.removeItem(at: spoolParent)
+        }
+        let young = segmentsBase.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: young, withIntermediateDirectories: true)
+
+        let result = SessionDirectoryLiveness.sweepCrashRemnants(
+            segmentsBase: segmentsBase, packetSpoolParent: spoolParent)
+
+        #expect(FileManager.default.fileExists(atPath: young.path))
+        #expect(result.segments.removedCount == 0)
+    }
+
+    /// AE#1148: the sweep tests above call `sweepCrashRemnants` directly. This one pins the wiring,
+    /// so dropping the call from `loadSession` fails a test. A load that fails at the probe still
+    /// schedules it, because the call is the first thing a load does.
+    @Test("AE#1148: every load schedules the sweep, even one that fails at the probe")
+    @MainActor
+    func everyLoadSchedulesTheSweep() async throws {
+        let engine = try AetherEngine()
+        var scheduled = 0
+        engine.sweepAtLoad = { scheduled += 1 }
+        let missing = URL(fileURLWithPath: "/nonexistent-ae1148-\(UUID().uuidString).m4a")
+
+        _ = try? await engine.load(url: missing)
+        #expect(scheduled >= 1)
+        let afterFirst = scheduled
+        _ = try? await engine.load(url: missing)
+        #expect(scheduled > afterFirst)
+        engine.stop()
+    }
+
+    /// AE#1148: the spool half lists the whole temporary directory, so a zap every few seconds must not
+    /// pay for it each time. Directories qualify only after an hour, so ten minutes loses nothing.
+    @Test("AE#1148: the sweep at load runs at most once per interval")
+    func sweepAtLoadIsThrottled() {
+        var throttle = SessionDirectoryLiveness.LoadSweepThrottle()
+        let t0 = Date(timeIntervalSince1970: 1_000_000)
+        let interval = SessionDirectoryLiveness.loadSweepInterval
+        let first = throttle.admit(now: t0)
+        let oneSecondLater = throttle.admit(now: t0.addingTimeInterval(1))
+        let justInside = throttle.admit(now: t0.addingTimeInterval(interval - 1))
+        let atInterval = throttle.admit(now: t0.addingTimeInterval(interval))
+        let clockSteppedBack = throttle.admit(now: t0.addingTimeInterval(interval - 5))
+        #expect(first)
+        #expect(!oneSecondLater)
+        #expect(!justInside)
+        #expect(atInterval)
+        #expect(clockSteppedBack, "a clock that stepped back must not stop the sweep for good")
+    }
 }

@@ -2539,7 +2539,7 @@ What the values mean:
 
 **Direct `HLSVideoEngine` users** may call `sessionCacheStatus()` off the main thread, and receive lifecycle updates through `onSessionCacheStatusChanged`. `stop(reason:)` records the cleanup reason; the existing zero-argument `stop()` and its callback type remain available.
 
-**Cost and cleanup.** The engine reads its in-memory byte count off the main thread at the existing telemetry rate, without listing files on the UI thread. A successful cleanup removes the whole session UUID directory. A bounded sweep at startup removes abandoned sibling directories that qualify. It never takes over their bytes, and it is no offline or cross-launch cache. The one exception within a process is the opt-in [kept segment cache](#keeping-the-segment-cache-across-a-stop).
+**Cost and cleanup.** The engine reads its in-memory byte count off the main thread at the existing telemetry rate, without listing files on the UI thread. A successful cleanup removes the whole session UUID directory. A bounded sweep removes abandoned session directories: segment caches under `aether-segments/` and disk packet spools, once they are an hour old and no live owner holds their marker. It runs off the caller's path when an `AetherEngine` is created and at every `load()`, whatever its route (AE#1148), at most once every ten minutes, because it lists the whole temporary directory. A new segment cache or disk spool runs the same sweep. The sweep never takes over their bytes, and it is no offline or cross-launch cache. The one exception within a process is the opt-in [kept segment cache](#keeping-the-segment-cache-across-a-stop).
 
 ### Whole-session segment storage admission
 
@@ -2579,7 +2579,7 @@ The new session takes the kept segments below the first one missing at or after 
 **When it is deleted.**
 
 - A `load()` of any other source, or a load without the option.
-- The end of the process. After a crash or a kill, the stale sweep of the next session takes it an hour later.
+- The end of the process. After a crash or a kill, the sweep removes it once it is an hour old: at the next engine start or `load()`, in whichever process runs it.
 - `AetherEngine.discardRetainedSessionCache()`, for a host that knows the viewer will not return (signed out, switched profile). `AetherEngine.retainedSessionCacheBytes` reports the size, 0 when nothing is kept.
 
 **What never keeps a session.** Only the host's own `stop()` parks. An internal reload, a reroute, an audio switch, the next `load()` while playing, and a session that ended in `.error` delete the cache as before, so a reopen after a failure never gets the segments it may have failed on. Live, custom IO, `sequentialOrigin`, `nativeRemoteHLS` and the software path never park.

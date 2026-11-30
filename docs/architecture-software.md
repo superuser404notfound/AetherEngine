@@ -637,7 +637,7 @@ Ordinary live software playback with audio uses `DirectLiveAudioReadAhead` on th
 
 - a 96 MB forward window,
 - up to 128 MB of played history kept volatile, so the kernel may reclaim it under pressure. A seek into reclaimed history is then a normal cache miss.
-- No session files and no disk retention claim.
+- No session files and no disk retention claim. The sweep of abandoned session directories still runs, at engine creation and at `load()` (AE#1148).
 
 Why: on Apple TV the disk store's appends stall the demux thread while a download runs, and video it has already parked reaches the decoder late ([measured](measurements.md#tvos-packet-cache-disk-appends)). AVPlayer also keeps its progressive-download cache in memory on tvOS.
 
