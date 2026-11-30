@@ -101,7 +101,7 @@ struct Issue435MultiviewCarriageTests {
     /// 5 frames of 64x64 H.264 in Matroska, StereoMode 13 (`block_lr`).
     /// `ffmpeg -f lavfi -i testsrc2=size=64x64:rate=25 -frames:v 5 -c:v libx264 -preset ultrafast
     ///  -qp 40 -pix_fmt yuv420p -metadata:s:v:0 stereo_mode=block_lr -f matroska`
-    private static let blockLRBase64 = """
+    static let blockLRBase64 = """
 GkXfo6NChoEBQveBAULygQRC84EIQoKIbWF0cm9za2FCh4EEQoWBAhhTgGcBAAAAAAAJBRFNm3TAv4T3OsbYTbuLU6uEFUmp
 ZlOsgaFNu4tTq4QWVK5rU6yB8U27jFOrhBJUw2dTrIIBi027jFOrhBxTu2tTrIII6ewBAAAAAAAAUwAAAAAAAAAAAAAAAAAA
 AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFUmp
@@ -138,7 +138,7 @@ ZrFvhwlCf4ajeRM49CbSY13iMs3eBa2l5ZvvP+AcU7trl7+E6xFLoLuPs4EAt4r3gQHxggIU8IEJ
 """
 
     /// The same clip declared `left_right` (StereoMode 1), the frame-packed control.
-    private static let sideBySideBase64 = """
+    static let sideBySideBase64 = """
 GkXfo6NChoEBQveBAULygQRC84EIQoKIbWF0cm9za2FCh4EEQoWBAhhTgGcBAAAAAAAJDRFNm3TAv4RwA55eTbuLU6uEFUmp
 ZlOsgaFNu4tTq4QWVK5rU6yB8U27jFOrhBJUw2dTrIIBk027jFOrhBxTu2tTrIII8ewBAAAAAAAAUwAAAAAAAAAAAAAAAAAA
 AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAFUmp

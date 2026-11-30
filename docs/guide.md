@@ -973,6 +973,7 @@ Details in [formats.md › Audio shaping](formats.md#audio-shaping).
 | `liveDVRByteBudget` | Lifts the software live DVR ring past 2 GiB, for hours of rewind | nil |
 | `foldsDolbyVisionFEL` | Turns the FEL curve fold off for one load, with the `DolbyVisionFelCurves` trait ([dolby-vision-fel.md](dolby-vision-fel.md#7-curve-fold-on-the-native-route)) | true |
 | `$sourceVideoScan` | Read-only: progressive or interlaced, so a panel can say 1080i instead of guessing 1080p (AE#983) | |
+| `$sourceVideoStereoLayout` | Read-only: the 3D layout the source declares (side by side, over-under, MV-HEVC), so a host need not guess it from the file name | |
 
 Every option with its contract: [api.md › LoadOptions](api.md#loadoptions).
 

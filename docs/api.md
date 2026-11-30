@@ -1272,6 +1272,7 @@ It is per engine instance, so several engines at once can be told apart without 
 | `$sourceVideoFormat` | The format the **source** carries, before any mapping for the panel. An honest badge needs both: for HDR content on an SDR panel they differ. |
 | `$sourceDVProfile`, `$sourceVideoFrameRate`, `$sourceVideoBitrate` | Source detail for an info panel. |
 | `$sourceVideoScan` | A `VideoScan` (AE#983): `.progressive`, `.interlaced(VideoFieldOrder)` or `.unknown`. See [Scan type](#scan-type). |
+| `$sourceVideoStereoLayout` | A `VideoStereoLayout?`: the 3D layout the source declares, such as `.sideBySide(rightViewFirst:)` or `.multiview`. nil when it declares none. See [Stereo layout](#stereo-layout). |
 | `sourceDVBLCompatID`, `sourceDolbyVisionBaseLayerPresentable` | Read-only source capability snapshot on the main actor (not publishers). See [Dolby Vision base layer](#dolby-vision-base-layer). |
 | `$dolbyVisionConversion` | A `DolbyVisionConversion?`: the Dolby Vision profile rewrite applied to the served stream. nil when the session serves the source's own profile, or no Dolby Vision. Set when the loopback session starts, cleared on stop. See note 1. |
 | `$sourceVideoCodecName` | The source video codec in libavcodec's spelling ("hevc", "h264", "av1"), nil when the source has no video. Answers on every route. See note 2. |
@@ -1304,6 +1305,26 @@ It is per engine instance, so several engines at once can be told apart without 
 - `.unknown` before load, on the probe-free remote-HLS bypass, and when nothing settles it.
 - Kept across audio-switch and background reloads, re-read on a disc title switch, reset on stop.
 - Whether a deinterlacer actually runs is `decodedVideoFormat?.deinterlace`.
+
+#### Stereo layout
+
+`$sourceVideoStereoLayout` is the 3D layout the source declares, read at load. A host that shows a 3D badge, or draws the two views itself, reads it instead of guessing from the file name.
+
+| Value | The source declares |
+| --- | --- |
+| `.mono` | 2D (Matroska `StereoMode` mono, an MP4 `st3d` mono) |
+| `.multiview` | The second view in a layer of its own (MV-HEVC) |
+| `.sideBySide(rightViewFirst:)` | Both views side by side in each frame (Matroska `left_right`, `right_left`) |
+| `.overUnder(rightViewFirst:)` | One view over the other in each frame (Matroska `top_bottom`, `bottom_top`) |
+| `.frameSequence(rightViewFirst:)` | Both views in one track, one after the other (Matroska `block_lr`, `block_rl`: a 3D Blu-ray MVC remux) |
+| `.other` | A checkerboard, row or column interleaving, or stereo with no layout given |
+
+- **Sources of evidence:** the video stream's `AV_PKT_DATA_STEREO3D` side data (Matroska `StereoMode`, an MP4's `st3d` or `vexu`) and its multilayer disposition. A multilayer stream reads `.multiview`, whatever side data comes with it.
+- `rightViewFirst` is the declared inverted order: the right view comes first (on the left, on top, or first in time).
+- A packed frame does not declare whether each view keeps full or half size. The frame size and `sourceVideoPixelAspectRatio` tell.
+- It is the declaration, not the presentation. It reads the same under every `stereoPresentation` and on every system, those that play 3D in 2D included.
+- nil before load, without video, when the source declares nothing, and on the probe-free remote-HLS bypass.
+- Kept across reloads, reset on stop.
 
 #### Dolby Vision base layer
 
@@ -3017,6 +3038,7 @@ How a 3D source is presented where the system shows stereo (visionOS; every othe
 - A stereo session declares `REQ-VIDEO-LAYOUT="CH-STEREO"` (EXT-X-VERSION 12), and a packed frame gets Apple's `vexu` in its sample entry.
 - Frame packing is signalled on HEVC only (AVPlayer refuses a packed H.264 init over HLS), so a packed H.264 frame plays 2D.
 - A stereo session that AVPlayer refuses at startup is rebuilt once in 2D, at the same position (`stereo: AVPlayer refused the 3D session at startup; rebuilding it in 2D` in the log). A `load()` still waiting follows the rebuild. The 2D session arms nothing, so it cannot loop.
+- `$sourceVideoStereoLayout` reads what the source declares, whatever the presentation. See [Stereo layout](#stereo-layout).
 
 **Dolby Vision Profile 20** is Dolby Vision on MV-HEVC. Its base view is a Profile 5 base view with a Profile 5 RPU (the per-frame Dolby Vision metadata), and the second view sits in NAL units of its own layer.
 

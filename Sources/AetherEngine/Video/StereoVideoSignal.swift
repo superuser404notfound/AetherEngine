@@ -16,6 +16,47 @@ public enum StereoPresentation: Sendable, Equatable {
     case overUnder
 }
 
+/// The 3D layout the source video declares: `AetherEngine.sourceVideoStereoLayout`. It is the declaration,
+/// not the presentation, so it reads the same under every `StereoPresentation` and on every system.
+/// `rightViewFirst` is the declared inverted order (Matroska `right_left`, `bottom_top`, `block_rl`).
+/// A packed frame does not declare whether each view keeps full or half size; the frame size tells.
+public enum VideoStereoLayout: Sendable, Equatable {
+    /// The source declares 2D (Matroska `StereoMode` mono, an MP4 `st3d` mono).
+    case mono
+    /// The second view travels in a layer of its own (MV-HEVC).
+    case multiview
+    /// Each frame holds both views side by side.
+    case sideBySide(rightViewFirst: Bool)
+    /// Each frame holds one view over the other.
+    case overUnder(rightViewFirst: Bool)
+    /// Both views in one track, one after the other (Matroska `block_lr` / `block_rl`, a 3D Blu-ray MVC remux).
+    case frameSequence(rightViewFirst: Bool)
+    /// A checkerboard, row or column interleaving, or stereo whose layout the source leaves open.
+    case other
+}
+
+extension VideoStereoLayout {
+
+    /// The declaration in a stream's stereo side data (`StereoVideoSignal.containerStereo`) and its multilayer
+    /// disposition, nil when there is none. `StereoVideoSignal.resolve` acts on it under `.automatic`, so a host
+    /// reads the same declaration the session plays from. A multilayer stream is `.multiview` whatever side
+    /// data comes with it.
+    static func resolve(
+        multilayer: Bool,
+        containerStereo: (type: AVStereo3DType, inverted: Bool)?
+    ) -> VideoStereoLayout? {
+        if multilayer { return .multiview }
+        guard let containerStereo else { return nil }
+        switch containerStereo.type {
+        case AV_STEREO3D_2D: return .mono
+        case AV_STEREO3D_SIDEBYSIDE: return .sideBySide(rightViewFirst: containerStereo.inverted)
+        case AV_STEREO3D_TOPBOTTOM: return .overUnder(rightViewFirst: containerStereo.inverted)
+        case AV_STEREO3D_FRAMESEQUENCE: return .frameSequence(rightViewFirst: containerStereo.inverted)
+        default: return .other
+        }
+    }
+}
+
 /// What the session tells AVPlayer about a stereo source, resolved once per load (`resolve`).
 ///
 /// - `multiview`: an MV-HEVC stream. The second layer's NAL units already travel in every sample; the
@@ -76,15 +117,14 @@ enum StereoVideoSignal: Equatable, Sendable {
         case .overUnder:
             packing = FramePacking(kind: .overUnder, reversed: false)
         case .automatic:
-            if multilayer {
+            switch VideoStereoLayout.resolve(multilayer: multilayer, containerStereo: containerStereo) {
+            case .multiview?:
                 guard codecID == AV_CODEC_ID_HEVC else { return (nil, "2D: a multilayer stream that is not HEVC") }
                 return (.multiview, "MV-HEVC: second view kept (lhvC, CH-STEREO)")
-            }
-            switch containerStereo?.type {
-            case AV_STEREO3D_SIDEBYSIDE?:
-                packing = FramePacking(kind: .sideBySide, reversed: containerStereo?.inverted ?? false)
-            case AV_STEREO3D_TOPBOTTOM?:
-                packing = FramePacking(kind: .overUnder, reversed: containerStereo?.inverted ?? false)
+            case .sideBySide(let rightViewFirst)?:
+                packing = FramePacking(kind: .sideBySide, reversed: rightViewFirst)
+            case .overUnder(let rightViewFirst)?:
+                packing = FramePacking(kind: .overUnder, reversed: rightViewFirst)
             default:
                 return (nil, "2D: the source declares no stereo")
             }

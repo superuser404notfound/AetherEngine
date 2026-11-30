@@ -4,8 +4,9 @@ import AetherLibavcodec
 import AetherLibavutil
 @testable import AetherEngine
 
-/// 3D sources (`StereoVideoSignal`): which signal a source gets, the `vexu` box Apple's own writer
-/// produces for a packed frame, its place in the init segment, and the master's REQ-VIDEO-LAYOUT.
+/// 3D sources: the layout a source declares (`VideoStereoLayout`), which signal it gets (`StereoVideoSignal`),
+/// the `vexu` box Apple's own writer produces for a packed frame, its place in the init segment, and the
+/// master's REQ-VIDEO-LAYOUT.
 @Suite("Stereo video signal")
 struct StereoVideoSignalTests {
 
@@ -48,6 +49,55 @@ struct StereoVideoSignalTests {
         #expect(resolve(.automatic, AV_CODEC_ID_H264, container: (AV_STEREO3D_SIDEBYSIDE, false)) == nil)
         #expect(resolve(.automatic, multilayer: true, stereoSystem: false) == nil)
         #expect(resolve(.sideBySide, stereoSystem: false) == nil)
+    }
+
+    @Test("the declared layout reads as the source says, the layouts no session presents included")
+    func declaredLayout() {
+        func layout(multilayer: Bool = false, container: (AVStereo3DType, Bool)? = nil) -> VideoStereoLayout? {
+            VideoStereoLayout.resolve(multilayer: multilayer,
+                                      containerStereo: container.map { (type: $0.0, inverted: $0.1) })
+        }
+        #expect(layout() == nil)
+        #expect(layout(container: (AV_STEREO3D_2D, false)) == .mono)
+        #expect(layout(container: (AV_STEREO3D_SIDEBYSIDE, false)) == .sideBySide(rightViewFirst: false))
+        #expect(layout(container: (AV_STEREO3D_SIDEBYSIDE, true)) == .sideBySide(rightViewFirst: true))
+        #expect(layout(container: (AV_STEREO3D_TOPBOTTOM, true)) == .overUnder(rightViewFirst: true))
+        #expect(layout(container: (AV_STEREO3D_FRAMESEQUENCE, true)) == .frameSequence(rightViewFirst: true))
+        for type in [AV_STEREO3D_CHECKERBOARD, AV_STEREO3D_LINES, AV_STEREO3D_COLUMNS,
+                     AV_STEREO3D_SIDEBYSIDE_QUINCUNX, AV_STEREO3D_UNSPEC] {
+            #expect(layout(container: (type, false)) == .other)
+        }
+        // A multilayer stream is MV-HEVC whatever side data comes with it.
+        #expect(layout(multilayer: true, container: (AV_STEREO3D_UNSPEC, false)) == .multiview)
+    }
+
+    @Test("a load publishes the declared layout under .mono, a reload keeps it, stop clears it",
+          .timeLimit(.minutes(3)), arguments: [false, true])
+    @MainActor
+    func loadPublishesLayout(frameSequence: Bool) async throws {
+        let fixture = frameSequence
+            ? Issue435MultiviewCarriageTests.blockLRBase64
+            : Issue435MultiviewCarriageTests.sideBySideBase64
+        let bytes = try #require(Data(base64Encoded: fixture, options: .ignoreUnknownCharacters))
+        let file = FileManager.default.temporaryDirectory
+            .appendingPathComponent("source-stereo-\(UUID().uuidString).mkv")
+        try bytes.write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let engine = try AetherEngine()
+        defer { engine.stop() }
+        var options = LoadOptions()
+        options.autoplay = false
+        options.preferredDecodePath = .software
+        options.stereoPresentation = .mono
+        _ = try await engine.load(url: file, options: options)
+        let expected: VideoStereoLayout = frameSequence
+            ? .frameSequence(rightViewFirst: false)
+            : .sideBySide(rightViewFirst: false)
+        #expect(engine.sourceVideoStereoLayout == expected)
+        try await engine.reloadAtCurrentPosition()
+        #expect(engine.sourceVideoStereoLayout == expected)
+        engine.stop()
+        #expect(engine.sourceVideoStereoLayout == nil)
     }
 
     @Test("the vexu box is the one AVAssetWriter writes for ViewPackingKind")
