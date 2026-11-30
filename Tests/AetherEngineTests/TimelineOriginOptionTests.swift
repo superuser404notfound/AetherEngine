@@ -47,4 +47,21 @@ struct TimelineOriginOptionTests {
         options.nativeRemoteHLS = false
         #expect((try? AetherEngine.validateTimelineOrigin(options, isCustomSource: false)) != nil)
     }
+
+    @Test("a live load cannot carry an origin: its window slides under the gap's numbering", .timeLimit(.minutes(3)))
+    func liveOriginIsRefused() {
+        var options = LoadOptions(isLive: true, nativeRemoteHLS: true)
+        options.timelineOrigin = 10
+        #expect(throws: AetherEngineError.self) {
+            try AetherEngine.validateTimelineOrigin(options, isCustomSource: false)
+        }
+    }
+
+    @Test("a seek under an origin lands inside the stream: at the origin from just before it, at the end past it", .timeLimit(.minutes(3)))
+    func seekLandingClamps() {
+        #expect(AetherEngine.timelineSeekLanding(31.21, origin: 31.25, duration: 0) == 31.25)
+        #expect(AetherEngine.timelineSeekLanding(50, origin: 31.25, duration: 0) == 50, "a growing stream has no end yet")
+        #expect(AetherEngine.timelineSeekLanding(95, origin: 31.25, duration: 90) == 90)
+        #expect(AetherEngine.timelineSeekLanding(40, origin: 31.25, duration: 90) == 40)
+    }
 }

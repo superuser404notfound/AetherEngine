@@ -4948,6 +4948,8 @@ public final class AetherEngine: ObservableObject {
         evidence: String
     ) async throws -> HLSVODIngestReroute {
         guard !options.isLive else { return .notTaken }
+        // The gap a timeline origin needs lives in the relay's playlists, which only the bypass has.
+        guard options.effectiveTimelineOrigin == nil else { return .notTaken }
         let acceptance: HLSVODIngestReader.Acceptance =
             options.preferredDecodePath == .software ? .anyMPEGTS : .hevcInMPEGTS
         guard let reader = try await HLSVODIngestReader.makeIfMPEGTS(
@@ -7191,7 +7193,9 @@ public final class AetherEngine: ObservableObject {
     /// A timeline origin is carried by the relay's playlists, so it needs a URL on the remote HLS route.
     nonisolated static func validateTimelineOrigin(_ options: LoadOptions, isCustomSource: Bool) throws {
         guard options.effectiveTimelineOrigin != nil else { return }
-        if isCustomSource || !options.nativeRemoteHLS {
+        // A live window slides, so the gap entries would take numbers that real segments held a
+        // refresh earlier.
+        if isCustomSource || !options.nativeRemoteHLS || options.isLive {
             throw AetherEngineError.timelineOriginNeedsRemoteHLS
         }
     }
@@ -7205,6 +7209,14 @@ public final class AetherEngine: ObservableObject {
 
     /// Where a bypass load with a timeline origin mounts: never before the origin, and never without a
     /// start, since AVPlayer would otherwise begin in the gap.
+    /// Where a seek that is not a gap seek lands under a timeline origin: a target just before the
+    /// origin (inside the tolerance) lands on it rather than in the gap's last entry, and a growing
+    /// stream (duration 0) has no end to clamp to.
+    nonisolated static func timelineSeekLanding(_ target: Double, origin: Double, duration: Double) -> Double {
+        let start = max(target, origin)
+        return duration > 0 ? min(start, duration) : start
+    }
+
     nonisolated static func timelineMountStart(_ startPosition: Double?, origin: Double?) -> Double? {
         guard let origin else { return startPosition }
         return max(startPosition ?? 0, origin)
@@ -7255,6 +7267,13 @@ public final class AetherEngine: ObservableObject {
         }
         if let gap = Self.timelineGapTarget(seekTo: seconds, origin: loadedOptions.effectiveTimelineOrigin) {
             EngineLog.emit("[AetherEngine] seek(to:\(String(format: "%.2f", gap))) is before the timeline origin; reported, not performed", category: .engine)
+            // A seek stashed during load gives back its optimistic clock, as the forward-only refusal does.
+            let wasDeferred = deferredSeekInFlight
+            endDeferredSeek(.superseded)
+            if wasDeferred, let host = nativeHost {
+                clock.currentTime = displaySeconds(forPlaylistSeconds: host.currentTime)
+            }
+            emitSeekRejected(.beforeTimelineOrigin, target: seconds, origin: eventOrigin, departure: departure)
             timelineGapSeek.send(gap)
             return
         }
@@ -7331,7 +7350,9 @@ public final class AetherEngine: ObservableObject {
             : nil
         var target: Double = isLive
             ? (liveLanding?.sessionTarget ?? seconds)
-            : max(0, min(seconds, duration))
+            : loadedOptions.effectiveTimelineOrigin.map {
+                Self.timelineSeekLanding(seconds, origin: $0, duration: duration)
+            } ?? max(0, min(seconds, duration))
         if isLive, softwareHost != nil, nativeHost == nil, let window = liveWindow {
             let landing = Self.softwareLiveLanding(
                 requested: target, window: window,

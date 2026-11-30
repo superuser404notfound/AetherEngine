@@ -112,4 +112,34 @@ struct RemoteHLSTimelineGapTests {
         }
         #expect(sum == 2_400_437)
     }
+
+    @Test("the gap needs protocol version 8, so a lower version is raised and a higher one kept", .timeLimit(.minutes(3)))
+    func versionRaisedForGap() {
+        let out = RemoteHLSTimelineGap.prefixed(Self.silo, origin: 31.25)
+        #expect(out.contains("#EXT-X-VERSION:8"))
+        #expect(!out.contains("#EXT-X-VERSION:7"))
+        let nine = Self.silo.replacingOccurrences(of: "#EXT-X-VERSION:7", with: "#EXT-X-VERSION:9")
+        #expect(RemoteHLSTimelineGap.prefixed(nine, origin: 31.25).contains("#EXT-X-VERSION:9"))
+        let none = Self.silo.replacingOccurrences(of: "#EXT-X-VERSION:7\n", with: "")
+        let lines = Self.lines(RemoteHLSTimelineGap.prefixed(none, origin: 31.25))
+        #expect(lines.prefix(2) == ["#EXTM3U", "#EXT-X-VERSION:8"])
+    }
+
+    @Test("a growing playlist that lists no segment yet already gets the gap and the moved start", .timeLimit(.minutes(3)))
+    func emptyMediaPlaylistGetsPrefix() {
+        let empty = Self.lines(Self.silo).prefix(8).joined(separator: "\n")
+        let out = Self.lines(RemoteHLSTimelineGap.prefixed(empty, origin: 31.25))
+        #expect(Array(out.suffix(Self.siloGap.count)) == Self.siloGap)
+        #expect(out.contains("#EXT-X-START:TIME-OFFSET=31.251,PRECISE=YES"))
+        let refreshed = Self.lines(RemoteHLSTimelineGap.prefixed(Self.silo, origin: 31.25))
+        #expect(Array(refreshed.prefix(out.count)) == out, "the first segment only extends it")
+    }
+
+    @Test("a fractional target duration never yields an entry longer than it", .timeLimit(.minutes(3)))
+    func fractionalTargetFloors() {
+        let input = Self.silo.replacingOccurrences(of: "#EXT-X-TARGETDURATION:10", with: "#EXT-X-TARGETDURATION:6.5")
+        let out = RemoteHLSTimelineGap.prefixed(input, origin: 31.25)
+        #expect(out.components(separatedBy: "#EXTINF:6.000,").count - 1 == 5)
+        #expect(out.contains("#EXTINF:1.250,"))
+    }
 }

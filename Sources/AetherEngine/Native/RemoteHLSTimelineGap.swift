@@ -33,9 +33,12 @@ enum RemoteHLSTimelineGap {
     static func prefixed(_ playlist: String, origin: Double) -> String {
         guard origin.isFinite, origin > 0 else { return playlist }
         let lines = playlist.components(separatedBy: "\n").map { $0.hasSuffix("\r") ? String($0.dropLast()) : $0 }
+        // A media playlist names a target duration. One that lists no segment yet (a remux whose first
+        // segment is still being written) gets the same prefix, so no refresh disagrees with another.
         guard !lines.contains(where: { $0.hasPrefix("#EXT-X-STREAM-INF") }),
-              let firstSegment = lines.firstIndex(where: { $0.hasPrefix("#EXTINF") })
+              lines.contains(where: { $0.hasPrefix("#EXT-X-TARGETDURATION:") })
         else { return playlist }
+        let firstSegment = lines.firstIndex(where: { $0.hasPrefix("#EXTINF") }) ?? lines.count
 
         var insertAt = 0
         for index in 0..<firstSegment where isHeader(lines[index]) {
@@ -45,8 +48,24 @@ enum RemoteHLSTimelineGap {
         var output = lines.map(shiftedStart(origin: origin))
         output.insert(contentsOf: gapEntries(origin: origin, targetSeconds: targetSeconds(in: lines)),
                       at: insertAt)
-        return output.joined(separator: "\n")
+        return withGapVersion(output).joined(separator: "\n")
     }
+
+    /// `EXT-X-GAP` is protocol version 8. A lower declared version is raised, a missing one written
+    /// after `#EXTM3U`, a higher one kept.
+    private static func withGapVersion(_ lines: [String]) -> [String] {
+        let tag = "#EXT-X-VERSION:"
+        var lines = lines
+        if let index = lines.firstIndex(where: { $0.hasPrefix(tag) }) {
+            let declared = Int(lines[index].dropFirst(tag.count).trimmingCharacters(in: .whitespaces)) ?? 0
+            if declared < gapVersion { lines[index] = tag + "\(gapVersion)" }
+        } else {
+            lines.insert(tag + "\(gapVersion)", at: lines.first == "#EXTM3U" ? 1 : 0)
+        }
+        return lines
+    }
+
+    private static let gapVersion = 8
 
     private static func isHeader(_ line: String) -> Bool {
         headerTags.contains { line == $0 || line.hasPrefix($0 + ":") }
@@ -55,10 +74,11 @@ enum RemoteHLSTimelineGap {
     private static func targetSeconds(in lines: [String]) -> Int {
         let tag = "#EXT-X-TARGETDURATION:"
         guard let line = lines.first(where: { $0.hasPrefix(tag) }),
-              let value = Int(line.dropFirst(tag.count).trimmingCharacters(in: .whitespaces)),
-              value > 0
+              let value = Double(line.dropFirst(tag.count).trimmingCharacters(in: .whitespaces)),
+              value >= 1
         else { return fallbackTargetSeconds }
-        return value
+        // The spec writes an integer; a fractional one is floored so no gap entry is longer than it.
+        return Int(value.rounded(.down))
     }
 
     /// Whole targets, then the remainder, counted in milliseconds so the entries add up to exactly

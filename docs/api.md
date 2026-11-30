@@ -2860,13 +2860,14 @@ The item second a remote HLS stream's first segment shows. Set it when a server 
 - `currentTime`, `sourceTime`, `duration`, `startPosition` and `seek(to:)`.
 - External sidecar cues, which are timed on the item.
 
-**How.** The load always puts the local relay in front of the origin, and every media playlist it serves starts with `#EXT-X-GAP` entries that cover `0..<origin`. AVPlayer never fetches those, and it counts the item from the playlist's first entry, not from the segments' timestamps. A finished playlist reads `origin + stream` as its duration; a growing `EVENT` playlist has none until its `EXT-X-ENDLIST`.
+**How.** The load always puts the local relay in front of the origin, and every media playlist it serves starts with `#EXT-X-GAP` entries that cover `0..<origin`. AVPlayer never fetches those, and it counts the item from the playlist's first entry, not from the segments' timestamps. A playlist that is finished when the load opens it reads `origin + stream` as its duration. One AVPlayer opened while it still grew (`EVENT`, no `EXT-X-ENDLIST`) keeps no duration for the whole session, even after the end arrives (measured on macOS 27: `item.duration` stays indefinite, only `seekableTimeRanges` grows), so `duration` stays 0 there and AVKit shows no length.
 
-**Seeks before the origin.** That part of the item is not in the stream. A `seek(to:)` there is not performed: the engine sends the target on `timelineGapSeek` and playback stays where it was. A jump there that the engine did not make (AVKit's transport, Control Center, the lock screen) is reported the same way, and AVPlayer then waits paused in the gap. The host reopens the stream at the target. A target less than 0.05 s before the origin counts as the origin. A `startPosition` before the origin starts at the origin.
+**Seeks before the origin.** That part of the item is not in the stream. A `seek(to:)` there is not performed: the engine sends the target on `timelineGapSeek`, `seekEvents` reports it as `.rejected(.beforeTimelineOrigin)`, and playback stays where it was. A jump there that the engine did not make (AVKit's transport, Control Center, the lock screen) is reported the same way once the scrub has settled for 0.3 s, with where it ended, and AVPlayer waits paused in the gap meanwhile. The host reopens the stream at the target. A target less than 0.05 s before the origin lands on the origin, and so does a `startPosition` before it.
 
 **Rules.**
 
-- Needs `nativeRemoteHLS` and a URL. Otherwise the load throws `AetherEngineError.timelineOriginNeedsRemoteHLS` before it touches the running session.
+- Needs `nativeRemoteHLS`, a URL and a VOD source. Otherwise the load throws `AetherEngineError.timelineOriginNeedsRemoteHLS` before it touches the running session. A live window slides, and the gap entries would take numbers real segments held a refresh earlier.
+- An HLS stream in MPEG-TS stays on the bypass too: the finite-TS ingest reroute (AE#268, AE#990) is skipped, since only the bypass carries the gap.
 - If the relay cannot start, the load throws `AetherEngineError.timelineOriginRelayUnavailable` rather than play on the stream's own clock.
 - nil, zero, negative and non-finite values mean no origin, and such a load is exactly what it was before.
 - A load-identity field: `reloadAtCurrentPosition(applying:)` refuses a change. A reopen at another point is a new `load` with that point's origin.

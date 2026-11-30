@@ -101,4 +101,71 @@ struct TimelineOriginPlaybackTests {
         #expect(reported.count == 1)
         #expect((reported.first ?? 99) < TimelineOriginFixture.origin)
     }
+
+    @Test("one scrub through the gap reports once, with where it ended")
+    func scrubThroughGapReportsOnce() async throws {
+        let origin = try Self.origin()
+        defer { origin.stop() }
+        let engine = try AetherEngine()
+        defer { engine.stop() }
+        var reported: [Double] = []
+        let subscription = engine.timelineGapSeek.sink { reported.append($0) }
+        defer { subscription.cancel() }
+        _ = try await engine.load(url: try #require(URL(string: "\(origin.baseURL)/remux/index.m3u8")),
+                                  startPosition: 32, options: Self.options())
+        try await waitFor { Self.playing(engine) && engine.currentTime >= 32 }
+        let player = try #require(engine.nativeHost?.avPlayer)
+        for target in [20.0, 15.0, 8.0] {
+            _ = await player.seek(to: CMTime(seconds: target, preferredTimescale: 600),
+                                  toleranceBefore: .zero, toleranceAfter: .zero)
+        }
+        try await waitFor { !reported.isEmpty }
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(reported.count == 1)
+        #expect(abs((reported.first ?? 0) - 8) < 0.5)
+    }
+
+    @Test("a gap seek is a rejected seek to anyone following seekEvents")
+    func gapSeekIsARejectedSeekEvent() async throws {
+        let origin = try Self.origin()
+        defer { origin.stop() }
+        let engine = try AetherEngine()
+        defer { engine.stop() }
+        var outcomes: [SeekEvent.Outcome] = []
+        let subscription = engine.seekEvents.sink { outcomes.append($0.outcome) }
+        defer { subscription.cancel() }
+        _ = try await engine.load(url: try #require(URL(string: "\(origin.baseURL)/remux/index.m3u8")),
+                                  startPosition: 32, options: Self.options())
+        try await waitFor { Self.playing(engine) && engine.currentTime >= 32 }
+        outcomes.removeAll()
+        await engine.seek(to: 10)
+        #expect(outcomes == [.rejected(.beforeTimelineOrigin)])
+        #expect(!engine.isSeeking)
+    }
+
+    @Test("a finite MPEG-TS stream with an origin stays on the bypass, even decoding in software")
+    func transportStreamSkipsIngestReroute() async throws {
+        let origin = try #require(RangeFilesOrigin())
+        defer { origin.stop() }
+        origin.serve("/ts/index.m3u8", Data("""
+            #EXTM3U
+            #EXT-X-VERSION:3
+            #EXT-X-TARGETDURATION:33
+            #EXT-X-PLAYLIST-TYPE:VOD
+            #EXTINF:32.0,
+            seg0.ts
+            #EXT-X-ENDLIST
+
+            """.utf8), contentType: "application/vnd.apple.mpegurl")
+        origin.serve("/ts/seg0.ts", try LongGOPTransportStreamFixture.data(), contentType: "video/mp2t")
+        let engine = try AetherEngine()
+        defer { engine.stop() }
+        var options = Self.options()
+        options.preferredDecodePath = .software
+        options.autoplay = false
+        _ = try await engine.load(url: try #require(URL(string: "\(origin.baseURL)/ts/index.m3u8")), options: options)
+        #expect(engine.loadedOptions.nativeRemoteHLS)
+        #expect(engine.loadedOptions.effectiveTimelineOrigin == TimelineOriginFixture.origin)
+        #expect(engine.nativeHost != nil, "the bypass, not the loopback ingest")
+    }
 }
