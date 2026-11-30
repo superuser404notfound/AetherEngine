@@ -450,6 +450,7 @@ extension AetherEngine {
         // No loopback producer; playhead is the raw AVPlayer clock. Shift stays 0.
         self.playlistShiftSeconds = 0
         detachRemoteHLSCueClock()
+        detachTimelineGapObserver()
         self.setPresentationAxis(PresentationAxisMap())
         if currentAVPlayer !== host.avPlayer {
             self.currentAVPlayer = host.avPlayer
@@ -660,11 +661,13 @@ extension AetherEngine {
         let inPlaceHandover = pendingInPlaceItemHandover
         pendingInPlaceItemHandover = false
         if loadGeneration == bypassGeneration { recordStartupCheckpoint(.sessionConstructed) }   // #361
+        // A timeline origin stream holds nothing before its origin, so a start there is the origin.
+        let mountStart = Self.timelineMountStart(startPosition, origin: options.effectiveTimelineOrigin)
         host.load(url: playbackURL,
-                  startPosition: startPosition,
+                  startPosition: mountStart,
                   perFrameHDR: true,
                   // AE#154: a VOD resume anchor seeks; nil keeps the live no-initial-seek contract.
-                  skipInitialSeek: startPosition == nil,
+                  skipInitialSeek: mountStart == nil,
                   inPlaceSwap: inPlaceHandover,
                   diagnosticContext: options.sourceDiagnosticsContext,
                   contract: .init(
@@ -704,6 +707,7 @@ extension AetherEngine {
         }
 
         attachRemoteHLSCueClock(host: host, expectedGeneration: bypassGeneration)
+        attachTimelineGapObserver(host: host, options: options, expectedGeneration: bypassGeneration)
 
         // AE#154: surface the item's legible AVMediaSelectionGroup as `subtitleTracks` so hosts with
         // their own picker see the external WebVTT renditions AVPlayer renders on this bypass.
@@ -751,6 +755,24 @@ extension AetherEngine {
             })
     }
 
+    /// `LoadOptions.timelineOrigin`: a jump into the gap that AVKit, Control Center or a remote made
+    /// is reported like the host's own seek there.
+    private func attachTimelineGapObserver(host: NativeAVPlayerHost, options: LoadOptions,
+                                           expectedGeneration: UInt64) {
+        detachTimelineGapObserver()
+        guard let origin = options.effectiveTimelineOrigin, let item = host.currentPlayerItem else { return }
+        timelineGapObserver = TimelineGapObserver(item: item, origin: origin) { [weak self] target in
+            guard let self, self.loadGeneration == expectedGeneration else { return }
+            EngineLog.emit("[AetherEngine] AVPlayer jumped to \(String(format: "%.2f", target)) s, before the timeline origin; reported", category: .engine)
+            self.timelineGapSeek.send(target)
+        }
+    }
+
+    func detachTimelineGapObserver() {
+        timelineGapObserver?.detach()
+        timelineGapObserver = nil
+    }
+
     func detachRemoteHLSCueClock() {
         remoteHLSCueClock?.detach()
         remoteHLSCueClock = nil
@@ -789,24 +811,37 @@ extension AetherEngine {
                 .filter { $0.value.isTextFormat }
                 .sorted { $0.key < $1.key }
                 .map { RemoteHLSSubtitleProvider.Track(externalID: $0.key, source: $0.value) }
+        // A timeline origin lives in the playlists the relay serves, so it always mounts one.
+        let timelineOrigin = options.effectiveTimelineOrigin
         // Nothing to stand in for, so the origin is never asked.
-        guard !tracks.isEmpty || mayNeedRelay else { return nil }
-        let needsRelay = mayNeedRelay
-            ? await HLSOriginRelay.systemTrustRefuses(originURL, headers: options.httpHeaders)
-            : false
+        guard !tracks.isEmpty || mayNeedRelay || timelineOrigin != nil else { return nil }
+        let needsRelay: Bool
+        if timelineOrigin != nil {
+            needsRelay = true
+        } else {
+            needsRelay = mayNeedRelay
+                ? await HLSOriginRelay.systemTrustRefuses(originURL, headers: options.httpHeaders)
+                : false
+        }
         try checkLoadCurrent(expectedGeneration)
         guard !options.isLive || needsRelay else { return nil }
         guard !tracks.isEmpty || needsRelay else { return nil }
 
         let prepared = await RemoteHLSSubtitleProxy.prepare(
             originURL: originURL, tracks: tracks, httpHeaders: options.httpHeaders,
-            needsRelay: needsRelay, resumeAt: options.isLive ? nil : startPosition,
+            needsRelay: needsRelay, timelineOrigin: timelineOrigin,
+            resumeAt: options.isLive ? nil : startPosition,
             budgetSeconds: remoteHLSStandInBudgetSeconds)
         // The playlist fetches suspend; a load()/stop() can have superseded this session meanwhile, and a
         // proxy nobody owns would keep its socket and decode task for the rest of the process.
         if loadGeneration != expectedGeneration { prepared?.tearDown() }
         try checkLoadCurrent(expectedGeneration)
-        guard let prepared else { return nil }
+        guard let prepared else {
+            // Played from the origin, the stream would run on its own clock while the host reads
+            // item time: no picture of the item is better than one off by the origin.
+            if timelineOrigin != nil { throw AetherEngineError.timelineOriginRelayUnavailable }
+            return nil
+        }
         remoteHLSSubtitleProxy = prepared
         // Audit NAT-2: the NAMEs the served master carries, which the selection and the legible-list
         // filter match against, not the names the tracks asked for (the rewriter disambiguates and

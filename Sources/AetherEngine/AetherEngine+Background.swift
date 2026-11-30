@@ -490,6 +490,7 @@ extension AetherEngine {
         remoteHLSSubtitleProxy = nil
         injectedSubtitleRenditionNames = [:]
         detachRemoteHLSCueClock()   // AE#616
+        detachTimelineGapObserver()
         EngineLog.emit(
             "[AetherEngine] #597 background teardown: remote-HLS subtitle proxy released",
             category: .engine)

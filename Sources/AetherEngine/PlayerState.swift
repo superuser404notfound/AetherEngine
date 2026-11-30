@@ -998,6 +998,25 @@ public struct LoadOptions: Sendable, Equatable {
     /// affected, only one where nothing happens at all. Default `nil` (AE#1123).
     public var nativeRemoteHLSReadinessBudgetSeconds: Double? = nil
 
+    /// The item second this HLS stream's first segment shows, for a server that restarts a remux at a
+    /// resume point and lists only what follows (Silo's `timeline_offset_seconds`). The engine presents
+    /// the stream on the item's timeline: AVPlayer's time, `currentTime`, `sourceTime`, `duration`,
+    /// seeks, `startPosition` and sidecar cue matching are all item seconds. It does that by serving every
+    /// media playlist through the local relay with `#EXT-X-GAP` entries covering `0..<origin` in front.
+    /// A seek before the origin is not performed; it is reported on `timelineGapSeek` for the host to
+    /// reopen the stream there.
+    ///
+    /// Needs `nativeRemoteHLS`, the only route that can carry the gap: a load with an origin and without
+    /// it throws `AetherEngineError.timelineOriginNeedsRemoteHLS`. nil, zero, negative and non-finite
+    /// values mean no origin. A load-identity field. Default `nil`.
+    public var timelineOrigin: Double? = nil
+
+    /// `timelineOrigin` when it is one: finite and above zero.
+    var effectiveTimelineOrigin: Double? {
+        guard let origin = timelineOrigin, origin.isFinite, origin > 0 else { return nil }
+        return origin
+    }
+
     /// Emit raw ASS event lines (`ReadOrder,Layer,Style,...,Text` including override tags) instead of plain-text extraction. Opt-in for hosts that render ASS styling themselves; pair with `TrackInfo.assHeader`. Only affects ASS / SSA codecs, on embedded and sidecar tracks alike: libavcodec normalises SubRip, WebVTT and mov_text through `ff_ass_add_rect` as well, so those carry an ASS payload the engine could emit but never does, and a session that mixes an ASS track with a SubRip one needs no reload to cross between them (AE#587). Default `false` (AetherEngine#30).
     public var preserveASSMarkup: Bool
 
@@ -1420,6 +1439,7 @@ public struct LoadOptions: Sendable, Equatable {
         nativeRemoteHLS: Bool = false,
         nativeRemoteHLSIngestFallback: Bool = true,
         nativeRemoteHLSReadinessBudgetSeconds: Double? = nil,
+        timelineOrigin: Double? = nil,
         preserveASSMarkup: Bool = false,
         prepareNativeSubtitles: Bool = false,
         recognizesBitmapSubtitleText: Bool = false,
@@ -1502,6 +1522,7 @@ public struct LoadOptions: Sendable, Equatable {
         self.nativeRemoteHLS = nativeRemoteHLS
         self.nativeRemoteHLSIngestFallback = nativeRemoteHLSIngestFallback
         self.nativeRemoteHLSReadinessBudgetSeconds = nativeRemoteHLSReadinessBudgetSeconds
+        self.timelineOrigin = timelineOrigin
         self.preserveASSMarkup = preserveASSMarkup
         self.prepareNativeSubtitles = prepareNativeSubtitles
         self.recognizesBitmapSubtitleText = recognizesBitmapSubtitleText

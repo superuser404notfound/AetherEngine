@@ -824,6 +824,8 @@ player.setNativeVideoFrameTimeObserver { frame in
 }
 ```
 
+**A stream that starts mid-item.** When a server restarts a remux at a resume point and numbers it from zero, pass the item second it starts at as [`timelineOrigin`](api.md#timelineorigin) with `nativeRemoteHLS`. The engine then reports item time throughout, and sidecar cues line up without any mapping. Subscribe to `timelineGapSeek` and reopen the stream at its target: that is a seek, from your UI or from Control Center, before the point the stream starts.
+
 **On the native path there are two timelines ("axes"), and you have to convert between them.**
 
 - Cue times, chapters and `sourceTime` are on the **source** axis (the file's own timestamps).

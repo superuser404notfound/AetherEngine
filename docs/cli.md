@@ -572,6 +572,7 @@ Other lines `play` prints:
 | `--seconds N` | Run length. See [Shared flags](#shared-flags). | 30 |
 | `--start-position S` | Resume anchor, see [Shared flags](#shared-flags). Also judged, see [Resume landing](#resume-landing-ae724). | none |
 | `--paused` | Mounts with `autoplay = false`. | off |
+| `--timeline-origin S` | `LoadOptions.timelineOrigin` with `nativeRemoteHLS`: the HLS URL shows the item from S seconds on. Each `timelineGapSeek` prints a `TIMELINEGAP` line. | off |
 | `--host-calls <list>` | Replays host calls against the session. See [Host calls](#host-calls). | none |
 | `--seek-every N` | Seeks once every N ticks past tick 10 (or past `--seek-after`). | off |
 | `--seek-after N` | The tick the seeks start after. | 10 |

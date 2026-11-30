@@ -49,6 +49,9 @@ public struct SeekEvent: Sendable, Equatable {
         case liveWithoutDVR
         /// The source can only be read forwards; a duration does not make it seekable.
         case sourceNotSeekable
+        /// The target is before a `LoadOptions.timelineOrigin` stream's first segment. The engine sent it
+        /// on `timelineGapSeek` for the host to reopen the stream there.
+        case beforeTimelineOrigin
     }
 
     public enum Outcome: Sendable, Equatable {
