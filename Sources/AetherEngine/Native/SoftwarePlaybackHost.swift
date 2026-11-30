@@ -1198,23 +1198,47 @@ final class SoftwarePlaybackHost {
     /// Before the clock is armed the lead is meaningless (the clock reads garbage), so only
     /// the backstop applies: the loop has to keep reading to produce the buffers that arm it.
     /// `targetLeadSeconds` and `parkedCap` come from `SoftwareReadGateBudget` (AE#1079).
+    ///
+    /// AE#1145: `videoLeadSeconds` is how far the last video read lies ahead of the clock. Under
+    /// `starvedVideoLeadSeconds` the audio lead does not hold the read, up to
+    /// `starvedVideoAudioCeilingSeconds`: a live source back from a stall delivered 10 s of audio
+    /// ahead of its video, the gate closed on the audio, and the picture ran 3 s behind the clock
+    /// until the audio lead was back at 4 s. nil (or not finite) leaves the audio rule alone.
     nonisolated static func shouldHoldDemuxRead(
         parkedCount: Int,
         parkedCap: Int,
         clockArmed: Bool,
         lastAudioPts: Double,
         clockSeconds: Double,
-        targetLeadSeconds: Double = AudioLookaheadPolicy.targetLeadSeconds
+        targetLeadSeconds: Double = AudioLookaheadPolicy.targetLeadSeconds,
+        videoLeadSeconds: Double? = nil
     ) -> Bool {
         if parkedCount >= parkedCap { return true }
         guard clockArmed, clockSeconds.isFinite else { return false }
-        return AudioLookaheadPolicy.decide(
+        let audioHolds = AudioLookaheadPolicy.decide(
             clockArmed: true,
             preArmPacketsFed: 0,
             lastFedAudioPTS: lastAudioPts,
             clockSeconds: clockSeconds,
             targetLeadSeconds: targetLeadSeconds
         ) == .stop
+        guard audioHolds else { return false }
+        guard let videoLead = videoLeadSeconds, videoLead.isFinite,
+              videoLead < starvedVideoLeadSeconds else { return true }
+        return lastAudioPts - clockSeconds >= max(targetLeadSeconds, starvedVideoAudioCeilingSeconds)
+    }
+
+    /// AE#1145: video read less than this far ahead of the clock keeps the read gate open.
+    nonisolated static let starvedVideoLeadSeconds = 1.0
+    /// AE#1145: how far audio may run ahead while the gate reads for starved video. It bounds the
+    /// decoded PCM the audio renderer holds (12 s of 7.1 Float32 at 48 kHz is about 18 MB).
+    nonisolated static let starvedVideoAudioCeilingSeconds = 12.0
+
+    /// AE#1145: whether a parked-video drain stops after one packet. Live hands the decoder one packet
+    /// per turn so the loop reads audio in between. A wait reads nothing in between, and there one packet
+    /// per 20 ms wait fed bwdif 17 packets a second against 25.
+    nonisolated static func parkedDrainYieldsAfterOnePacket(directLive: Bool, readsBetweenPackets: Bool) -> Bool {
+        directLive && readsBetweenPackets
     }
 
     /// Waits for space before parking another packet. An indivisible oversized packet is admitted
@@ -4231,6 +4255,12 @@ final class SoftwarePlaybackHost {
         let targetAudioLead = readGateBudget.audioLeadSeconds
         /// Compressed allocation cost; the Live limit includes side data and packet headers.
         var parkedVideoBytes = 0
+        /// AE#1145: the timestamp of the last video packet read, on the clock's axis. Live keeps reading
+        /// while it is under `starvedVideoLeadSeconds` ahead of the clock. The last one, not the newest:
+        /// a single corrupt future timestamp would otherwise hold the lead high until the next seek.
+        var lastReadVideoSec = Double.nan
+        /// AE#1145: logged once per stretch the gate stays open for starved video.
+        var readingForStarvedVideo = false
         var terminalGeneration = SoftwareTerminalGeneration()
         var lastEnqueuedAudioPtsSec = Double.nan
         var rebuffering = false
@@ -4267,6 +4297,8 @@ final class SoftwarePlaybackHost {
             }
             parkedVideo.removeAll()
             parkedVideoBytes = 0
+            lastReadVideoSec = .nan
+            readingForStarvedVideo = false
             // Freed pointers can come back from the allocator; a stale mark would flush on a stranger.
             // Every caller (seek, background, recovery) flushes the decoder itself, so a pending seam
             // goes with the packets.
@@ -4299,7 +4331,9 @@ final class SoftwarePlaybackHost {
                 clockArmed: clockArmed())
         }
 
-        func drainParkedVideoNonblocking() {
+        /// `whileWaiting` is the caller's wait condition when it drains from inside a wait: the batch
+        /// stops the moment it turns false, so a gate that opens mid-batch reads audio next (AE#1145).
+        func drainParkedVideoNonblocking(readsBetweenPackets: Bool = true, whileWaiting: () -> Bool = { true }) {
             if seekGeneration() != parkedSeekGeneration { return }
             while let head = parkedVideo.first, mayDecodeVideoPacket(head),
                   !stopRequested(), !backgroundAudioOnly() {
@@ -4327,7 +4361,9 @@ final class SoftwarePlaybackHost {
                 av_packet_unref(p)
                 av_packet_free_safe(p)
                 // One synchronous video decode/filter per turn leaves available audio a turn too.
-                if directLiveSource != nil { return }
+                if Self.parkedDrainYieldsAfterOnePacket(
+                    directLive: directLiveSource != nil, readsBetweenPackets: readsBetweenPackets) { return }
+                if !whileWaiting() { return }
             }
         }
 
@@ -4398,6 +4434,34 @@ final class SoftwarePlaybackHost {
             case drainAll
         }
 
+        /// The read gate: the Live byte limit, then `shouldHoldDemuxRead`. Live passes its video lead,
+        /// so audio far ahead of a starved picture does not stop the read (AE#1145).
+        func readGateHolds() -> Bool {
+            if let directLiveSource, parkedVideoBytes >= directLiveSource.parkedByteLimit { return true }
+            let clock = audioOutput?.currentTimeSeconds ?? .nan
+            func holds(videoLead: Double?) -> Bool {
+                Self.shouldHoldDemuxRead(
+                    parkedCount: parkedVideo.count, parkedCap: parkedVideoCap,
+                    clockArmed: clockArmed(), lastAudioPts: lastEnqueuedAudioPtsSec,
+                    clockSeconds: clock, targetLeadSeconds: targetAudioLead, videoLeadSeconds: videoLead)
+            }
+            guard directLiveSource != nil else { return holds(videoLead: nil) }
+            let videoLead = lastReadVideoSec - clock
+            let verdict = holds(videoLead: videoLead)
+            let starvedOpen = !verdict && holds(videoLead: nil)
+            if starvedOpen != readingForStarvedVideo {
+                readingForStarvedVideo = starvedOpen
+                if starvedOpen {
+                    EngineLog.emit(
+                        "[SWHost] AE#1145 read gate stays open for starved video: video lead "
+                        + String(format: "%.2f", videoLead) + " s, audio lead "
+                        + String(format: "%.2f", lastEnqueuedAudioPtsSec - clock) + " s",
+                        category: .swPlayback)
+                }
+            }
+            return verdict
+        }
+
         // The one place the loop waits on the renderer. A rebuffer hold stops the synchronizer,
         // and a stopped synchronizer never drains the renderer: this thread is the only one that
         // could lift the hold, so waiting under it waits forever (the DVR arm may wait because
@@ -4406,12 +4470,7 @@ final class SoftwarePlaybackHost {
             func stillWaiting() -> Bool {
                 switch reason {
                 case .readGate:
-                    if let directLiveSource, parkedVideoBytes >= directLiveSource.parkedByteLimit { return true }
-                    return Self.shouldHoldDemuxRead(
-                        parkedCount: parkedVideo.count, parkedCap: parkedVideoCap,
-                        clockArmed: clockArmed(), lastAudioPts: lastEnqueuedAudioPtsSec,
-                        clockSeconds: audioOutput?.currentTimeSeconds ?? .nan,
-                        targetLeadSeconds: targetAudioLead)
+                    return readGateHolds()
                 case .packetCapacity(let bytes):
                     return directLiveSource.map {
                         Self.shouldWaitForLivePacketCapacity(
@@ -4438,7 +4497,8 @@ final class SoftwarePlaybackHost {
                 }
                 releaseRebufferHold("the renderer needs a running clock to take parked video")
                 armFromParkedVideoIfStuck()
-                drainParkedVideoNonblocking()
+                // Nothing is read until the wait ends, so the renderer may take every packet it will.
+                drainParkedVideoNonblocking(readsBetweenPackets: false, whileWaiting: stillWaiting)
                 diag?.update(lastAudioPts: diagAudioPtsSec,
                              parked: parkedVideo.count, rebuffering: rebuffering,
                              generation: diagAudioPtsGeneration)
@@ -4589,12 +4649,7 @@ final class SoftwarePlaybackHost {
                     // is the memory backstop, not the pacing rule - what bounds the lead has to be
                     // the lead itself, or the effective ceiling becomes "however many seconds of
                     // video fit in 256 packets" and moves with frame rate.
-                    if (directLiveSource.map { parkedVideoBytes >= $0.parkedByteLimit } ?? false)
-                        || Self.shouldHoldDemuxRead(
-                        parkedCount: parkedVideo.count, parkedCap: parkedVideoCap,
-                        clockArmed: clockArmed(), lastAudioPts: lastEnqueuedAudioPtsSec,
-                        clockSeconds: audioOutput?.currentTimeSeconds ?? .nan,
-                        targetLeadSeconds: targetAudioLead) {
+                    if readGateHolds() {
                         waitForRenderer(.readGate)
                         return true
                     }
@@ -4859,6 +4914,7 @@ final class SoftwarePlaybackHost {
                         parkedVideoBytes += bytes
                     }
                     noteVideoPacketParked(packet)
+                    if let t = keyframeTime(of: packet) { lastReadVideoSec = t.pts }
                     if videoSeamPending {
                         videoSeamPending = false
                         seamParkedPackets.insert(packet)

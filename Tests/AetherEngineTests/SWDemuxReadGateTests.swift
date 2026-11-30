@@ -169,4 +169,66 @@ struct SWDemuxReadGateTests {
             }
         }
     }
+
+    // MARK: - Video starved behind an audio burst (AE#1145)
+
+    /// A live MPEG-TS source that comes back from a stall can deliver seconds of audio ahead of its
+    /// video. Gated on the audio lead alone, the loop stopped reading with 10 s of audio and the
+    /// parked video ran out under the clock: the picture fell 3 s behind and froze until the lead
+    /// was back at 4 s.
+    @Test("video under its floor keeps the read open although audio is past its lead")
+    func starvedVideoKeepsReading() {
+        let clock = 100.0
+        #expect(!SoftwarePlaybackHost.shouldHoldDemuxRead(
+            parkedCount: 40, parkedCap: cap, clockArmed: true,
+            lastAudioPts: clock + 9.88, clockSeconds: clock,
+            videoLeadSeconds: -0.45))
+        #expect(!SoftwarePlaybackHost.shouldHoldDemuxRead(
+            parkedCount: 0, parkedCap: cap, clockArmed: true,
+            lastAudioPts: clock + 5, clockSeconds: clock,
+            videoLeadSeconds: SoftwarePlaybackHost.starvedVideoLeadSeconds - 0.01))
+    }
+
+    @Test("video with its own lead leaves the audio rule in charge")
+    func fedVideoHoldsOnAudio() {
+        let clock = 100.0
+        #expect(SoftwarePlaybackHost.shouldHoldDemuxRead(
+            parkedCount: 40, parkedCap: cap, clockArmed: true,
+            lastAudioPts: clock + 5, clockSeconds: clock,
+            videoLeadSeconds: SoftwarePlaybackHost.starvedVideoLeadSeconds))
+    }
+
+    @Test("starved video stops reading once audio reaches the ceiling")
+    func starvedVideoAudioCeiling() {
+        let clock = 100.0
+        #expect(SoftwarePlaybackHost.shouldHoldDemuxRead(
+            parkedCount: 0, parkedCap: cap, clockArmed: true,
+            lastAudioPts: clock + SoftwarePlaybackHost.starvedVideoAudioCeilingSeconds, clockSeconds: clock,
+            videoLeadSeconds: -3))
+    }
+
+    @Test("starved video never overrides the packet cap, and an unknown video lead changes nothing")
+    func starvedVideoBackstops() {
+        let clock = 100.0
+        #expect(SoftwarePlaybackHost.shouldHoldDemuxRead(
+            parkedCount: cap, parkedCap: cap, clockArmed: true,
+            lastAudioPts: clock + 1, clockSeconds: clock,
+            videoLeadSeconds: -3))
+        #expect(SoftwarePlaybackHost.shouldHoldDemuxRead(
+            parkedCount: 0, parkedCap: cap, clockArmed: true,
+            lastAudioPts: clock + 5, clockSeconds: clock,
+            videoLeadSeconds: .nan))
+    }
+
+    /// The other half of AE#1145: while the gate holds, Live gave the decoder one parked packet per
+    /// 20 ms wait. With bwdif that is about 17 packets a second against 25, and 149 parked packets
+    /// played as 34 fields a second instead of 50. The one-packet turn exists so audio gets read in
+    /// between, which no wait does.
+    @Test("only a Live drain with reads in between yields after one packet")
+    func parkedDrainBatch() {
+        #expect(SoftwarePlaybackHost.parkedDrainYieldsAfterOnePacket(directLive: true, readsBetweenPackets: true))
+        #expect(!SoftwarePlaybackHost.parkedDrainYieldsAfterOnePacket(directLive: true, readsBetweenPackets: false))
+        #expect(!SoftwarePlaybackHost.parkedDrainYieldsAfterOnePacket(directLive: false, readsBetweenPackets: true))
+        #expect(!SoftwarePlaybackHost.parkedDrainYieldsAfterOnePacket(directLive: false, readsBetweenPackets: false))
+    }
 }

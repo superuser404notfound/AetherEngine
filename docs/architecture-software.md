@@ -581,7 +581,7 @@ Ordinary live software playback with audio uses `DirectLiveAudioReadAhead` on th
 - A forward-only memory FIFO lets audio move ahead of a full video renderer.
 - Bounded parking of compressed video, plus short consumer waits, keep already-read video ready to run when source I/O waits.
 - The short waits apply only while video is parked (no wait when the parked head may decode, 10 ms otherwise). Without parked video the consumer sleeps until source data, EOF, a failure or cancellation wakes it, or until the running clock would reach the underrun point (see below).
-- Video decoding yields between packets, so it cannot drain a whole parked batch before available audio gets a turn.
+- Video decoding yields between packets, so it cannot drain a whole parked batch before available audio gets a turn. While the read gate holds, nothing is read in between, so the renderer takes every parked packet it will until the gate opens (AE#1145). One packet per 20 ms wait fed bwdif about 17 packets a second against 25, and 1080i25 played as 34 fields a second instead of 50.
 - The audio lead target is a ceiling, not a prefill required before start.
 
 **Rebuffer on a dry source (AE#1121).** When the forward FIFO is empty and the audio lead falls under `underrunPauseLeadSeconds` (0.15 s), the loop pauses the clock and publishes `isRebuffering`. It resumes at `rebufferResumeLeadSeconds` (2 s). This is the DVR feeder's [edge rebuffer](#live-audio-look-ahead-and-edge-rebuffer) rule, with the empty FIFO standing in for the dry ring (`AudioLookaheadPolicy.directLiveClockAction`).
@@ -594,6 +594,12 @@ Ordinary live software playback with audio uses `DirectLiveAudioReadAhead` on th
 - At the end of a finite source the loop lifts the hold and waits for the parked video to drain. While playing it stops waiting once the whole tail lies behind the clock, frees it and ends (`SoftwareEndOfMediaClock.parkedTailIsBehindClock`). Such a tail is late to the last frame, and a clock that did not start again (seen on a CI runner) never takes a late frame. A tail still partly ahead of the clock is waited for, and so is a paused session. The VOD loop keeps waiting, so a slow decoder still hands its late tail over.
 - A clock that armed off video because the audio never produced a buffer (#337) has no lead to lose and never pauses.
 - There is no catch-up after the resume. A session that stalled plays behind the edge by the length of the stall, until a source reconnect lands at the edge again through the timeline fold.
+
+**Starved video keeps the read open (AE#1145).** The read gate normally holds once decoded audio leads the clock by 4 s. On this route it stays open while the last video packet read lies less than 1 s ahead of the clock (`starvedVideoLeadSeconds`), until the audio lead reaches 12 s (`starvedVideoAudioCeilingSeconds`). The parked-video cap and the 4 MiB budget still hold.
+
+- A source back from a stall can deliver seconds of audio before its video. Held on the audio alone, the loop stopped reading with 10 s of audio ahead and the parked video ran out. The picture fell 3 s behind the clock, then jumped ahead once the audio lead was back at 4 s.
+- `[SWHost] AE#1145 read gate stays open for starved video` marks each stretch with both leads.
+- Only this route passes a video lead. The VOD loop and the DVR feeder keep the audio rule.
 
 **Memory budgets.** The forward store and the parked-video queue use fixed in-memory pacing budgets, independent of `sessionCacheByteBudget`, free disk space and disk-retention claims.
 

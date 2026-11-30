@@ -10,7 +10,13 @@ the public-API contract.
 
 ## [Unreleased]
 
-_Nothing yet._
+### Fixed
+
+- **Software live without DVR keeps the picture on the clock after a stall (AE#1145).** A source that came
+  back with a burst of audio ahead of its video closed the read gate on the audio lead, so the parked video
+  ran out and the picture fell up to 3 s behind the clock in slow motion, then jumped ahead. The gate now
+  stays open while the video read is less than 1 s ahead of the clock (up to 12 s of audio), and while it
+  holds, the renderer takes every parked packet it will instead of one per 20 ms wait.
 
 ## [7.78.0] - 2026-11-30
 
