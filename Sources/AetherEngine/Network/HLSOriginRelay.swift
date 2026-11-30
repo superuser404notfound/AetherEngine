@@ -84,8 +84,14 @@ final class HLSOriginRelay: @unchecked Sendable {
     }
     private var _cappedFetchCount = 0
 
+    /// `LoadOptions.timelineOrigin`: every media playlist this relay serves gets the gap prefix that
+    /// puts the stream on the item's timeline (`RemoteHLSTimelineGap`). nil serves them as rewritten.
+    let timelineOrigin: Double?
+
     init(maximumHeldBodyBytes: Int = HLSOriginRelay.maximumHeldBodyBytes,
-         maximumPendingBytes: Int = HLSOriginRelay.maximumPendingBytes) {
+         maximumPendingBytes: Int = HLSOriginRelay.maximumPendingBytes,
+         timelineOrigin: Double? = nil) {
+        self.timelineOrigin = timelineOrigin
         heldBodyLimit = maximumHeldBodyBytes
         pendingLimit = maximumPendingBytes
         let config = URLSessionConfiguration.ephemeral
@@ -359,9 +365,13 @@ final class HLSOriginRelay: @unchecked Sendable {
                         contentType: fetched.contentType ?? "application/octet-stream",
                         contentRange: fetched.contentRange))
             }
-            let rewritten = rewritePlaylist(
+            var rewritten = rewritePlaylist(
                 String(decoding: fetched.body, as: UTF8.self), relativeTo: origin,
                 authority: Self.rewriteAuthority(host: host), port: port, token: token)
+            // After the rewrite, so the gap entries keep their relative, local-only URIs.
+            if let timelineOrigin {
+                rewritten = RemoteHLSTimelineGap.prefixed(rewritten, origin: timelineOrigin)
+            }
             // A rewritten body has a different length than the range that produced it, so the
             // partial framing cannot survive. Playlists are small and nothing ranges them.
             return .answer(

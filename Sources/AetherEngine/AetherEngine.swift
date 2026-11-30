@@ -9716,6 +9716,9 @@ public enum AetherEngineError: Error, LocalizedError {
     /// `LoadOptions.timelineOrigin` was set on a load that is not a URL on the `nativeRemoteHLS` route,
     /// the only one whose playlists the engine can put the origin's gap in front of.
     case timelineOriginNeedsRemoteHLS
+    /// The local relay that carries a `timelineOrigin` could not be stood up, so the load stops rather
+    /// than play the stream on its own clock.
+    case timelineOriginRelayUnavailable
 
     public var errorDescription: String? {
         switch self {
@@ -9734,6 +9737,8 @@ public enum AetherEngineError: Error, LocalizedError {
             return "The session cannot be rebuilt at its current position: \(refusal)"
         case .timelineOriginNeedsRemoteHLS:
             return "timelineOrigin needs LoadOptions.nativeRemoteHLS and a URL source"
+        case .timelineOriginRelayUnavailable:
+            return "The local relay for timelineOrigin could not start"
         }
     }
 }

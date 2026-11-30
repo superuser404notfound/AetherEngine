@@ -789,24 +789,37 @@ extension AetherEngine {
                 .filter { $0.value.isTextFormat }
                 .sorted { $0.key < $1.key }
                 .map { RemoteHLSSubtitleProvider.Track(externalID: $0.key, source: $0.value) }
+        // A timeline origin lives in the playlists the relay serves, so it always mounts one.
+        let timelineOrigin = options.effectiveTimelineOrigin
         // Nothing to stand in for, so the origin is never asked.
-        guard !tracks.isEmpty || mayNeedRelay else { return nil }
-        let needsRelay = mayNeedRelay
-            ? await HLSOriginRelay.systemTrustRefuses(originURL, headers: options.httpHeaders)
-            : false
+        guard !tracks.isEmpty || mayNeedRelay || timelineOrigin != nil else { return nil }
+        let needsRelay: Bool
+        if timelineOrigin != nil {
+            needsRelay = true
+        } else {
+            needsRelay = mayNeedRelay
+                ? await HLSOriginRelay.systemTrustRefuses(originURL, headers: options.httpHeaders)
+                : false
+        }
         try checkLoadCurrent(expectedGeneration)
         guard !options.isLive || needsRelay else { return nil }
         guard !tracks.isEmpty || needsRelay else { return nil }
 
         let prepared = await RemoteHLSSubtitleProxy.prepare(
             originURL: originURL, tracks: tracks, httpHeaders: options.httpHeaders,
-            needsRelay: needsRelay, resumeAt: options.isLive ? nil : startPosition,
+            needsRelay: needsRelay, timelineOrigin: timelineOrigin,
+            resumeAt: options.isLive ? nil : startPosition,
             budgetSeconds: remoteHLSStandInBudgetSeconds)
         // The playlist fetches suspend; a load()/stop() can have superseded this session meanwhile, and a
         // proxy nobody owns would keep its socket and decode task for the rest of the process.
         if loadGeneration != expectedGeneration { prepared?.tearDown() }
         try checkLoadCurrent(expectedGeneration)
-        guard let prepared else { return nil }
+        guard let prepared else {
+            // Played from the origin, the stream would run on its own clock while the host reads
+            // item time: no picture of the item is better than one off by the origin.
+            if timelineOrigin != nil { throw AetherEngineError.timelineOriginRelayUnavailable }
+            return nil
+        }
         remoteHLSSubtitleProxy = prepared
         // Audit NAT-2: the NAMEs the served master carries, which the selection and the legible-list
         // filter match against, not the names the tracks asked for (the rewriter disambiguates and
