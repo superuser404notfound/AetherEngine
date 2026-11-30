@@ -10,6 +10,10 @@ the public-API contract.
 
 ## [Unreleased]
 
+_Nothing yet._
+
+## [7.78.0] - 2026-11-30
+
 ### Added
 
 - **A remote HLS stream that starts mid-item plays on the item's timeline (`LoadOptions.timelineOrigin`).**
