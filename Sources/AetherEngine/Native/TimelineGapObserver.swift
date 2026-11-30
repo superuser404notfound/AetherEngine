@@ -26,11 +26,13 @@ final class TimelineGapObserver {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.pending?.cancel()
-                self.pending = Task { @MainActor [weak self] in
+                // Where this jump landed, read now: AVPlayer can let the clock run on in the gap, so a
+                // read after the settle would report a later point than the viewer chose.
+                let landed = self.item?.currentTime().seconds ?? .nan
+                self.pending = Task { @MainActor in
                     try? await Task.sleep(for: .seconds(Self.settleSeconds))
-                    guard !Task.isCancelled, let self,
-                          let time = self.item?.currentTime().seconds, time.isFinite,
-                          let target = AetherEngine.timelineGapTarget(seekTo: time, origin: origin)
+                    guard !Task.isCancelled, landed.isFinite,
+                          let target = AetherEngine.timelineGapTarget(seekTo: landed, origin: origin)
                     else { return }
                     onGap(target)
                 }
