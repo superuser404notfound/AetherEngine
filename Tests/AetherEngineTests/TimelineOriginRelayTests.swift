@@ -111,3 +111,26 @@ struct TimelineOriginRelayTests {
         #expect(rendition.contains("#EXTINF:90.000"))
     }
 }
+
+/// A relay is stopped while its server can still be handling a request (a stop or a reopen while
+/// AVPlayer fetches a segment). A fetch that starts after the stop must fail quietly: a task created
+/// on the invalidated session is an uncaught NSException that takes the whole app down.
+@Suite("Relay after stop", .timeLimit(.minutes(3)))
+struct RelayAfterStopTests {
+    @Test("a request that reaches a stopped relay is answered, not crashed on")
+    func requestAfterStopFailsQuietly() async throws {
+        let canned = try #require(CannedHTTPOrigin())
+        defer { canned.stop() }
+        canned.route("/hls/media.m3u8", .body("#EXTM3U\n", contentType: "application/vnd.apple.mpegurl"))
+        let relay = HLSOriginRelay(timelineOrigin: 10)
+        let server = HLSLocalServer(relay: relay)
+        try server.start()
+        defer { server.stop() }
+        let originURL = try #require(URL(string: canned.baseURL + "/hls/media.m3u8"))
+        relay.grantCredentials(to: originURL, httpHeaders: [:])
+        let local = try #require(server.relayURL(for: originURL))
+        relay.stop()
+        let (_, response) = try await URLSession.shared.data(from: local)
+        #expect((response as? HTTPURLResponse)?.statusCode == 502)
+    }
+}

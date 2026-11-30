@@ -1998,6 +1998,13 @@ public final class AetherEngine: ObservableObject {
     /// One subscription per engine, no replay.
     public let liveSourceReplayExhausted = PassthroughSubject<Void, Never>()
 
+    /// A seek before a `LoadOptions.timelineOrigin` stream's first segment, in item seconds. The engine
+    /// does not perform it: that part of the item is not in the stream, and AVPlayer parked in the gap
+    /// stays at rate 0. The host reopens the stream at the target (a new server session, a new load).
+    /// Sent for the host's own seeks and for jumps the engine did not make (AVKit, Control Center, the
+    /// lock screen). One subscription per engine, no replay.
+    public let timelineGapSeek = PassthroughSubject<Double, Never>()
+
     /// Resume a parked live source without replacing the consumer item, DVR cache or replay
     /// evidence. Returns true when the retained session accepted the retry or has a retry in flight;
     /// false when this route cannot continue it. Calls coalesce; the host owns retry timing.
@@ -3186,6 +3193,8 @@ public final class AetherEngine: ObservableObject {
     /// AE#616: measures how far AVPlayer's item time leads the presented frame on the bypass, off the
     /// injected renditions. Nil whenever `remoteHLSSubtitleProxy` serves none.
     var remoteHLSCueClock: RemoteHLSCueClockObserver?
+    /// `LoadOptions.timelineOrigin`: reports jumps into the gap the engine did not make.
+    var timelineGapObserver: TimelineGapObserver?
 
     /// AE#616: the last offset `remoteHLSCueClock` measured, subtracted from item time to publish
     /// `sourceTime`. Zero on every other path and until the first injected line is presented.
@@ -7187,6 +7196,20 @@ public final class AetherEngine: ObservableObject {
         }
     }
 
+    /// The target a seek reports instead of performing, or nil when it plays. A hair below the origin
+    /// still plays: a scrub that lands at 31.249 s on a stream starting at 31.25 s is the start.
+    nonisolated static func timelineGapTarget(seekTo target: Double, origin: Double?) -> Double? {
+        guard let origin, target < origin - 0.05 else { return nil }
+        return target
+    }
+
+    /// Where a bypass load with a timeline origin mounts: never before the origin, and never without a
+    /// start, since AVPlayer would otherwise begin in the gap.
+    nonisolated static func timelineMountStart(_ startPosition: Double?, origin: Double?) -> Double? {
+        guard let origin else { return startPosition }
+        return max(startPosition ?? 0, origin)
+    }
+
     nonisolated static func vodItemSeekTarget(sourceSeconds: Double, playlistShift: Double) -> Double {
         max(0, sourceSeconds - playlistShift)
     }
@@ -7229,6 +7252,11 @@ public final class AetherEngine: ObservableObject {
             return
         default:
             break
+        }
+        if let gap = Self.timelineGapTarget(seekTo: seconds, origin: loadedOptions.effectiveTimelineOrigin) {
+            EngineLog.emit("[AetherEngine] seek(to:\(String(format: "%.2f", gap))) is before the timeline origin; reported, not performed", category: .engine)
+            timelineGapSeek.send(gap)
+            return
         }
         // Live-only (no DVR): no rewind range; AVPlayer would stall or land on an unmaterialised segment.
         // Hosts should hide the scrubber when seekableLiveRange == nil; this guard is defence-in-depth.
@@ -8066,6 +8094,7 @@ public final class AetherEngine: ObservableObject {
         remoteHLSSubtitleProxy = nil
         injectedSubtitleRenditionNames = [:]
         detachRemoteHLSCueClock()   // AE#616
+        detachTimelineGapObserver()
         // Font attachments are session-scoped but must survive stopInternal (audio-track-switch skips the probe;
         // clearing in stopInternal would leave the session with an empty font list after any audio switch).
         // The side read that fills them (AE#1129) belongs to the item for the same reason.

@@ -73,6 +73,10 @@ final class HLSOriginRelay: @unchecked Sendable {
     /// and a lazy var raced by two of them can build two sessions where only one is ever
     /// invalidated.
     private let session: URLSession
+    /// Set by `stop()` under `stateLock` before the session is invalidated. A task created on an
+    /// invalidated session raises an uncaught NSException, and the server's threads can still be
+    /// inside a request when the relay is stopped (a stop or a reopen while AVPlayer fetches).
+    private var stopped = false
 
     private let heldBodyLimit: Int
     private let pendingLimit: Int
@@ -104,6 +108,9 @@ final class HLSOriginRelay: @unchecked Sendable {
     }
 
     func stop() {
+        stateLock.lock()
+        stopped = true
+        stateLock.unlock()
         session.invalidateAndCancel()
     }
 
@@ -457,7 +464,14 @@ final class HLSOriginRelay: @unchecked Sendable {
             self._cappedFetchCount += 1
             self.stateLock.unlock()
         }
+        // Created under the lock `stop()` takes, so no task is made on a session it invalidated.
+        stateLock.lock()
+        guard !stopped else {
+            stateLock.unlock()
+            return .failed
+        }
         let task = session.dataTask(with: request)
+        stateLock.unlock()
         task.delegate = pump
         task.resume()
         defer { pump.abandon(); task.cancel() }

@@ -450,6 +450,7 @@ extension AetherEngine {
         // No loopback producer; playhead is the raw AVPlayer clock. Shift stays 0.
         self.playlistShiftSeconds = 0
         detachRemoteHLSCueClock()
+        detachTimelineGapObserver()
         self.setPresentationAxis(PresentationAxisMap())
         if currentAVPlayer !== host.avPlayer {
             self.currentAVPlayer = host.avPlayer
@@ -660,11 +661,13 @@ extension AetherEngine {
         let inPlaceHandover = pendingInPlaceItemHandover
         pendingInPlaceItemHandover = false
         if loadGeneration == bypassGeneration { recordStartupCheckpoint(.sessionConstructed) }   // #361
+        // A timeline origin stream holds nothing before its origin, so a start there is the origin.
+        let mountStart = Self.timelineMountStart(startPosition, origin: options.effectiveTimelineOrigin)
         host.load(url: playbackURL,
-                  startPosition: startPosition,
+                  startPosition: mountStart,
                   perFrameHDR: true,
                   // AE#154: a VOD resume anchor seeks; nil keeps the live no-initial-seek contract.
-                  skipInitialSeek: startPosition == nil,
+                  skipInitialSeek: mountStart == nil,
                   inPlaceSwap: inPlaceHandover,
                   diagnosticContext: options.sourceDiagnosticsContext,
                   contract: .init(
@@ -704,6 +707,7 @@ extension AetherEngine {
         }
 
         attachRemoteHLSCueClock(host: host, expectedGeneration: bypassGeneration)
+        attachTimelineGapObserver(host: host, options: options, expectedGeneration: bypassGeneration)
 
         // AE#154: surface the item's legible AVMediaSelectionGroup as `subtitleTracks` so hosts with
         // their own picker see the external WebVTT renditions AVPlayer renders on this bypass.
@@ -749,6 +753,24 @@ extension AetherEngine {
                 guard let self, self.loadGeneration == expectedGeneration else { return }
                 self.clock.sourceTimeFollowsPicture = false
             })
+    }
+
+    /// `LoadOptions.timelineOrigin`: a jump into the gap that AVKit, Control Center or a remote made
+    /// is reported like the host's own seek there.
+    private func attachTimelineGapObserver(host: NativeAVPlayerHost, options: LoadOptions,
+                                           expectedGeneration: UInt64) {
+        detachTimelineGapObserver()
+        guard let origin = options.effectiveTimelineOrigin, let item = host.currentPlayerItem else { return }
+        timelineGapObserver = TimelineGapObserver(item: item, origin: origin) { [weak self] target in
+            guard let self, self.loadGeneration == expectedGeneration else { return }
+            EngineLog.emit("[AetherEngine] AVPlayer jumped to \(String(format: "%.2f", target)) s, before the timeline origin; reported", category: .engine)
+            self.timelineGapSeek.send(target)
+        }
+    }
+
+    func detachTimelineGapObserver() {
+        timelineGapObserver?.detach()
+        timelineGapObserver = nil
     }
 
     func detachRemoteHLSCueClock() {
