@@ -77,7 +77,7 @@ func printUsage() {
                  [--start-position S] [--switch-audio <index>[@ms]] [--live-reopen-param NAME]
                  [--teletext-page N] [--switch-teletext-page <page|auto>[@ms]]
                  [--subtitle-offset-reach SECONDS] [--subtitle-delay-reach SECONDS] [--subtitle-advance-reach SECONDS]
-                 [--audio-delay <ms>] [--switch-audio-delay <ms>[@ms]]... [--paused]
+                 [--audio-delay <ms>] [--switch-audio-delay <ms>[@ms]]... [--paused] [--timeline-origin S]
                  [--audio-shaping <spec>] [--switch-audio-shaping <spec>[@ms]]...
                  [--reload-applying <key>=<value>]... [--reload-applying-at <ms>]
                  [--drop-audio]
@@ -1170,6 +1170,8 @@ if first == "play" {
     }
     // AE#464 round 2: mount with `autoplay = false`, the shape of a host that owns transport.
     let pausedMount = takeFlag("--paused", from: &rest)
+    // LoadOptions.timelineOrigin: the HLS URL shows the item from this second on (implies nativeRemoteHLS).
+    let timelineOrigin = takeDoubleFlag("--timeline-origin", from: &rest)
     // AE#587: LoadOptions.preserveASSMarkup, documented as ASS/SSA only. The report that it leaks
     // into SubRip could only be argued from the source because no harness set the flag at all.
     let preserveASSMarkup = takeFlag("--preserve-ass-markup", from: &rest)
@@ -1342,7 +1344,7 @@ if first == "play" {
                  videoProcessing: playVideoProcessing,
                  attachSurface: playAttachSurface,
                  record: playRecord,
-                 readinessBudget: readinessBudget))
+                 readinessBudget: readinessBudget, timelineOrigin: timelineOrigin))
 }
 
 if ["probe", "serve", "validate", "swdecode", "extract", "audio", "customio"].contains(first) {
