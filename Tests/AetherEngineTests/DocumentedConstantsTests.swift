@@ -41,7 +41,7 @@ final class DocumentedConstantsTests: XCTestCase {
                        AVCOL_PRI_BT470BG)
         XCTAssertEqual(ColorDescription.standardDefinitionGuess(for: .unspecified, width: 720, height: 486)?.primaries,
                        AVCOL_PRI_SMPTE170M)
-        assertDocumented("A picture under 1280 wide and at most 576 high that declares neither primaries nor matrix",
+        assertDocumented("A stream under 1280 wide and at most 576 high that declares neither primaries nor matrix",
                          try documentation())
         assertDocumented("Its primaries are EBU above 486 lines and SMPTE-C up to 486 lines", try documentation())
     }
