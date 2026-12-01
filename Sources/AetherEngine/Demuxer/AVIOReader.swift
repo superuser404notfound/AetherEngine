@@ -816,24 +816,24 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     // its fetches complete well under this, and a genuinely slow parse fetch reconnecting is bounded by
     // the #71 rate-limit streak, far gentler than the pre-cache per-read storm).
     static let detourFetchBudgetSeconds: TimeInterval = 4
-    /// Host cap on one detour BLOCK fetch (`AetherEngine.setSourceDetourBlockBudget`), nil for the cap
-    /// above. For an origin that serves a block it already holds at once and anything else behind the
-    /// one upstream connection its own pump is on: there the fetch rode the whole 4 s while the pump's
-    /// range kept flowing, and only then did the reconnect that serves in milliseconds run. The tail
-    /// prefetch keeps the cap above; it is asked once, beside the open, and is worth its wait.
-    nonisolated(unsafe) static var hostDetourBlockBudgetSeconds: TimeInterval?
-    /// The shortest cap a host can set, so a zero or negative value cannot turn every block into a reconnect.
+    /// The shortest cap `LoadOptions.detourBlockBudgetSeconds` takes, so a zero or negative value cannot turn
+    /// every block into a reconnect.
     static let hostDetourBlockBudgetFloorSeconds: TimeInterval = 0.05
 
-    /// What a host's requested cap becomes: nil stays nil, a non-finite value is no cap, and the rest
-    /// is held at or above the floor.
+    /// What a load's requested cap becomes: nil stays nil, a non-finite value is no cap, and the rest is
+    /// held at or above the floor.
     static func hostDetourBlockBudget(requested seconds: TimeInterval?) -> TimeInterval? {
         guard let seconds, seconds.isFinite else { return nil }
         return max(hostDetourBlockBudgetFloorSeconds, seconds)
     }
 
+    /// The budget of one detour BLOCK fetch: the reader's cap, shortened by the load's
+    /// `detourBlockBudgetSeconds` and never lengthened by it. For an origin that serves a block it already
+    /// holds at once and anything else behind the one upstream connection its own pump is on: there the
+    /// fetch rode the whole 4 s while the pump's range kept flowing, and only then did the reconnect that
+    /// serves in milliseconds run.
     static func detourBlockBudget(chunkRequestTimeout: TimeInterval, cap: TimeInterval,
-                                  host: TimeInterval? = hostDetourBlockBudgetSeconds) -> TimeInterval {
+                                  host: TimeInterval?) -> TimeInterval {
         effectiveDetourBudget(chunkRequestTimeout: chunkRequestTimeout, cap: host.map { min(cap, $0) } ?? cap)
     }
 
@@ -1191,6 +1191,8 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     // The interactive cap on a detour fetch; tests that assert a block lands raise it, since 4 s is
     // a wall clock a loaded runner can spend before the fetch does.
     private let detourFetchBudget: TimeInterval
+    /// `LoadOptions.detourBlockBudgetSeconds` for this reader, already sanitised; nil for none.
+    private let detourBlockCap: TimeInterval?
     // Re-anchor run tracking (demux-thread-only): the file offset the next sequential detour read
     // would continue from, and how many contiguous bytes the current detour run has served.
     private var detourRunNextExpected: Int64 = -1
@@ -1463,7 +1465,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     /// AE#927: grows a controlled probe's sequential ranges. Demux thread only, like `position`.
     private var probeRangeGrowth: ProbeRangeGrowth?
 
-    init(url: URL, extraHeaders: [String: String] = [:], label: String = "source", chunkSize: Int = 4 * 1024 * 1024, prefetchEnabled: Bool = true, isLive: Bool = false, chunkRequestTimeout: TimeInterval = 35, chunkMaxRetries: Int = 3, boundedInitialFetch: Int64? = nil, sequentialOnly: Bool = false, connStallTimeout: TimeInterval = AVIOReader.connStallTimeoutDefault, trickleFloorBytes: Int64? = nil, windowHighWater: Int? = nil, streamHighWater: Int? = nil, detourIdleSeconds: TimeInterval? = nil, detourFetchBudget: TimeInterval? = nil, heldConnection: Bool = false, probeControl: ProbeControl? = nil, probeRequestSession: URLSession? = nil, probeRangeCeiling: Int? = nil, sourceOpenPolicy: SourceOpenPolicy = .init(), requestHeaderStore: RequestHeaderStore? = nil, backoffScale: Double = 1, pinIdleSeconds: TimeInterval = AVIOReader.pinIdleRepinSecondsDefault, liveRefusalRetryBudget: TimeInterval = AVIOReader.liveRefusalRetryBudget, persistentRequestSession: URLSession? = nil, diagnosticContext: SourceNetworkDiagnostics.Context? = SourceNetworkDiagnostics.context, routesDiscMediaType: Bool = false, liveReopenURL: (@Sendable (URL) -> URL?)? = nil) {
+    init(url: URL, extraHeaders: [String: String] = [:], label: String = "source", chunkSize: Int = 4 * 1024 * 1024, prefetchEnabled: Bool = true, isLive: Bool = false, chunkRequestTimeout: TimeInterval = 35, chunkMaxRetries: Int = 3, boundedInitialFetch: Int64? = nil, sequentialOnly: Bool = false, connStallTimeout: TimeInterval = AVIOReader.connStallTimeoutDefault, trickleFloorBytes: Int64? = nil, windowHighWater: Int? = nil, streamHighWater: Int? = nil, detourIdleSeconds: TimeInterval? = nil, detourFetchBudget: TimeInterval? = nil, detourBlockCap: TimeInterval? = nil, heldConnection: Bool = false, probeControl: ProbeControl? = nil, probeRequestSession: URLSession? = nil, probeRangeCeiling: Int? = nil, sourceOpenPolicy: SourceOpenPolicy = .init(), requestHeaderStore: RequestHeaderStore? = nil, backoffScale: Double = 1, pinIdleSeconds: TimeInterval = AVIOReader.pinIdleRepinSecondsDefault, liveRefusalRetryBudget: TimeInterval = AVIOReader.liveRefusalRetryBudget, persistentRequestSession: URLSession? = nil, diagnosticContext: SourceNetworkDiagnostics.Context? = SourceNetworkDiagnostics.context, routesDiscMediaType: Bool = false, liveReopenURL: (@Sendable (URL) -> URL?)? = nil) {
         self.diagnosticContext = diagnosticContext
         self.routesDiscMediaType = routesDiscMediaType
         self.sourceOpenPolicy = sourceOpenPolicy
@@ -1497,6 +1499,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         self.streamHighWater = max(1, streamHighWater ?? Self.streamHighWaterDefault)
         self.detourBlockIdleSeconds = detourIdleSeconds ?? Self.detourBlockIdleSecondsDefault
         self.detourFetchBudget = detourFetchBudget ?? Self.detourFetchBudgetSeconds
+        self.detourBlockCap = Self.hostDetourBlockBudget(requested: detourBlockCap)
         self.heldConnectionEnabled = heldConnection
     }
 
@@ -3415,6 +3418,17 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         return .served(n, fetched: true)
     }
 
+    /// The wait of one detour block fetch on this reader.
+    var blockFetchBudget: TimeInterval {
+        Self.detourBlockBudget(chunkRequestTimeout: chunkRequestTimeout, cap: detourFetchBudget, host: detourBlockCap)
+    }
+
+    /// The wait of the tail prefetch beside the open. The load's block cap does not reach it: it is asked
+    /// once, and is worth its wait.
+    var tailPrefetchBudget: TimeInterval {
+        Self.effectiveDetourBudget(chunkRequestTimeout: chunkRequestTimeout, cap: detourFetchBudget)
+    }
+
     /// Single Range fetch for a detour block over the pooled chunkSession. Surfaces rate limiting with
     /// its Retry-After so the caller can back off in place rather than churn the connection (#71).
     ///
@@ -3422,7 +3436,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     /// took the last slot of a two-request origin and left the inner one waiting its whole budget for
     /// a slot this same fetch was holding, +4 s per block, with a third request on the books.
     private func detourFetchBlock(from offset: Int64, size: Int) -> DetourFetch {
-        let budget = Self.detourBlockBudget(chunkRequestTimeout: chunkRequestTimeout, cap: detourFetchBudget)
+        let budget = blockFetchBudget
         let rangeEnd = offset + Int64(size) - 1
         var request = URLRequest(engineURL: requestURL())
         request.setValue("bytes=\(offset)-\(rangeEnd)", forHTTPHeaderField: "Range")
@@ -3583,7 +3597,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         }
         var request = URLRequest(engineURL: url)
         request.setValue("bytes=-\(Self.tailPrefetchBytes)", forHTTPHeaderField: "Range")
-        request.timeoutInterval = Self.effectiveDetourBudget(chunkRequestTimeout: chunkRequestTimeout, cap: detourFetchBudget)
+        request.timeoutInterval = tailPrefetchBudget
         applyExtraHeaders(&request)
 
         // A delegate rather than a completion handler, and the distinction is load-bearing: a

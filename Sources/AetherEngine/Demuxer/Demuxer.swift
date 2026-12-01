@@ -88,6 +88,10 @@ struct DemuxerOpenProfile: Sendable {
     /// distinguished them. Defaults to the pump, since every other path builds its profile explicitly.
     var readerLabel: String = "pump"
     var sourceOpenPolicy: SourceOpenPolicy = .init()
+
+    /// `LoadOptions.detourBlockBudgetSeconds`: the load's cap on one detour block fetch, for every reader
+    /// of the session that reads the origin itself, reopens included. nil keeps the reader's own cap.
+    var avioDetourBlockCap: TimeInterval? = nil
     /// Captured by the load before detached opens; retained by each fresh session reader.
     var diagnosticContext: SourceNetworkDiagnostics.Context? = nil
     /// AE#792: the session's live header set. A reader opened with one reads its headers from it per
@@ -118,6 +122,12 @@ struct DemuxerOpenProfile: Sendable {
     func withSourceOpenPolicy(_ policy: SourceOpenPolicy) -> DemuxerOpenProfile {
         var copy = self
         copy.sourceOpenPolicy = policy
+        return copy
+    }
+
+    func withDetourBlockCap(_ seconds: TimeInterval?) -> DemuxerOpenProfile {
+        var copy = self
+        copy.avioDetourBlockCap = seconds
         return copy
     }
 
@@ -1018,6 +1028,7 @@ public final class Demuxer: @unchecked Sendable {
             chunkMaxRetries: openProfile.avioMaxRetries,
             boundedInitialFetch: openProfile.boundedInitialFetch,
             sequentialOnly: openProfile.avioSequentialOnly,
+            detourBlockCap: openProfile.avioDetourBlockCap,
             heldConnection: openProfile.avioHeldConnection,
             sourceOpenPolicy: openProfile.sourceOpenPolicy,
             requestHeaderStore: openProfile.requestHeaders,

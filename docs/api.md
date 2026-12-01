@@ -897,21 +897,6 @@ When an adopted head already covers the entire source, opening it makes neither 
 
 Warms run one at a time across the process. A second `prewarm` while one is in flight waits its turn instead of being refused. That costs the origin nothing: a queued warm holds no request slot and has sent nothing. What never queues is a request against the origin.
 
-### Capping the wait for one detour block
-
-```swift
-AetherEngine.setSourceDetourBlockBudget(seconds: 0.3)   // nil restores the engine's own cap
-```
-
-A detour block is a request the reader sends beside the pump's connection, for a read outside the stream (an index at the end of the file, a sparse subtitle sample far ahead). It waits at most 4 s. Then the reader gives up on it and opens a fresh connection at that offset (the rescue reconnect, #93).
-
-Some origins answer a block they already hold at once, and anything else only behind the one upstream connection the pump is using. A local proxy that reads its provider over a single connection behaves like this. There, a block that is not held waits the whole 4 s, and the reconnect after it serves in milliseconds.
-
-- `setSourceDetourBlockBudget(seconds:)` lowers that wait for every reader in the process. It is read at each block fetch.
-- It only shortens the wait. A value above 4 s keeps 4 s.
-- Values below 0.05 s are read as 0.05 s. nil, or a non-finite value, restores the engine's cap.
-- The tail prefetch beside the open keeps the engine's cap. It is asked once and is worth its wait.
-
 ## Custom byte sources (`IOReader`)
 
 `MediaSource.custom(reader, formatHint:)` hands the engine a host-owned byte source: a memory buffer, an encrypted container, a tuner spool, anything that is not a plain URL. It plays through the same decode paths as a URL.
@@ -2644,6 +2629,7 @@ A "tuning field" is one that `reloadAtCurrentPosition(applying:)` can correct on
 | `sourceDiagnosticsContext` | nil | Optional opaque `SourceNetworkDiagnostics.Context`, kept by AVIO/HLS requests and internal reloads for host-side diagnostics. No effect on headers sent, request policy or playback. See [Source network events](#source-network-events). |
 | `maxConcurrentSourceRequests` | nil | Most requests the reader may have open against this origin at once. See [`maxConcurrentSourceRequests`](#maxconcurrentsourcerequests). |
 | `sourceOpenPolicy` | `SourceOpenPolicy()` | HTTP VOD opening budgets: `firstByteTimeout` (15 s) and `sizeProbeTimeout` (25 s). See [`sourceOpenPolicy`](#sourceopenpolicy). |
+| `detourBlockBudgetSeconds` | nil | The longest one detour block fetch waits before the reader reconnects, for this load only. nil keeps 4 s. See [`detourBlockBudgetSeconds`](#detourblockbudgetseconds). |
 | `heldSourceConnection` | false | Ask the source **once** and pull it, instead of asking again every 8 to 16 MB of drain (AE#377). **Names the session.** See [`heldSourceConnection`](#heldsourceconnection). |
 | `sequentialOrigin` | false | Declare an origin that fakes its range answers: one long-lived unranged GET, no ranged probes, a non-seekable byte source (pb). See [`sequentialOrigin`](#sequentialorigin). |
 | `declaredDurationSeconds` | nil | Trusted duration, overriding the container's. Required together with `sequentialOrigin` on VOD, where the tail read is gone. |
@@ -2816,6 +2802,19 @@ HTTP VOD opening budgets for the playback reader and its reopens.
 - Origins that allow a single request run the size probes one after another. Others run them in parallel and wait for the slower ones before playback starts.
 - When an open drops a failed ranged connection and switches to forward-only playback, the dropped connection's transport error cannot fail the replacement. A refusal or transport failure from the replacement itself still reaches the host.
 - Live, `sequentialOrigin`, remote HLS and disposable probes keep their own budgets.
+
+#### `detourBlockBudgetSeconds`
+
+A detour block is a request the reader sends beside the pump's connection, for a read outside the stream (an index at the end of the file, a sparse subtitle sample far ahead). It waits at most 4 s. Then the reader gives up on it and opens a fresh connection at that offset (the rescue reconnect, #93).
+
+Some origins answer a block they already hold at once, and anything else only behind the one upstream connection the pump is using. A local proxy that reads its provider over a single connection behaves like this. There, a block that is not held waits the whole 4 s, and the reconnect after it serves in milliseconds.
+
+- It applies to this load's playback reader, its reopens and the attachment side reader. Other loads and other engines keep 4 s.
+- It only shortens the wait. A value above 4 s keeps 4 s.
+- Values below 0.05 s are read as 0.05 s. nil, or a non-finite value, keeps the engine's cap.
+- The tail prefetch beside the open keeps 4 s. It is asked once and is worth its wait.
+- **Set it only for an origin like that.** On a normal remote origin a 4 MB block takes about 1 s. A cap below that sends every detour block to the reconnect, which re-anchors the stream and counts toward the #71 rate-limit streak.
+- It is a tuning field: a correction through `reloadAtCurrentPosition(applying:)` takes effect when the rebuild reopens the source.
 
 #### `heldSourceConnection`
 
