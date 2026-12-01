@@ -33,6 +33,19 @@ final class DocumentedConstantsTests: XCTestCase {
         assertDocumented("to the other readers of the same source for 60 s", docs)
     }
 
+    func testUntaggedStandardDefinitionBoundsMatchDocumentation() throws {
+        XCTAssertTrue(ColorAttachments.isStandardDefinition(width: 1279, height: 576))
+        XCTAssertFalse(ColorAttachments.isStandardDefinition(width: 1280, height: 576))
+        XCTAssertFalse(ColorAttachments.isStandardDefinition(width: 720, height: 577))
+        XCTAssertEqual(ColorAttachments.presented(.unspecified, width: 720, height: 487).primaries,
+                       kCVImageBufferColorPrimaries_EBU_3213)
+        XCTAssertEqual(ColorAttachments.presented(.unspecified, width: 720, height: 486).primaries,
+                       kCVImageBufferColorPrimaries_SMPTE_C)
+        assertDocumented("A picture under 1280 wide and at most 576 high that declares neither primaries nor matrix",
+                         try documentation())
+        assertDocumented("Its primaries are EBU above 486 lines and SMPTE-C up to 486 lines", try documentation())
+    }
+
     func testResidentRunParkDepthMatchesDocumentation() throws {
         XCTAssertEqual(HLSSegmentProducer.residentRunMinimumDepth, 8)
         assertDocumented("The pump parks only when the run reaches at least 8 segments past its head",

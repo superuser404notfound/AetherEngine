@@ -22,6 +22,33 @@ struct ColorAttachmentsTests {
             matrix: kCVImageBufferYCbCrMatrix_ITU_R_709_2))
     }
 
+    @Test("An untagged picture of standard-definition size is presented as BT.601, as every other player reads it")
+    func untaggedStandardDefinitionIsBT601() {
+        let pal = ColorAttachments.presented(.unspecified, width: 720, height: 576)
+        #expect(pal == ColorAttachments.Tags(
+            primaries: kCVImageBufferColorPrimaries_EBU_3213,
+            transfer: kCVImageBufferTransferFunction_ITU_R_709_2,
+            matrix: kCVImageBufferYCbCrMatrix_ITU_R_601_4))
+        let ntsc = ColorAttachments.presented(.unspecified, width: 720, height: 480)
+        #expect(ntsc.primaries == kCVImageBufferColorPrimaries_SMPTE_C)
+        #expect(ntsc.matrix == kCVImageBufferYCbCrMatrix_ITU_R_601_4)
+        #expect(ColorAttachments.presented(.unspecified, width: 1280, height: 720).matrix == kCVImageBufferYCbCrMatrix_ITU_R_709_2)
+        #expect(ColorAttachments.presented(.unspecified, width: 1920, height: 540).matrix == kCVImageBufferYCbCrMatrix_ITU_R_709_2)
+        #expect(ColorAttachments.presented(.unspecified, width: 1024, height: 600).matrix == kCVImageBufferYCbCrMatrix_ITU_R_709_2)
+    }
+
+    @Test("A standard-definition picture that declares its colour is not guessed")
+    func taggedStandardDefinitionKeepsItsTags() {
+        let said709 = ColorAttachments.presented(
+            described(AVCOL_PRI_BT709, AVCOL_TRC_BT709, AVCOL_SPC_BT709), width: 720, height: 576)
+        #expect(said709.matrix == kCVImageBufferYCbCrMatrix_ITU_R_709_2)
+        #expect(said709.primaries == kCVImageBufferColorPrimaries_ITU_R_709_2)
+        let matrixOnly = ColorAttachments.presented(
+            described(AVCOL_PRI_UNSPECIFIED, AVCOL_TRC_UNSPECIFIED, AVCOL_SPC_BT709), width: 720, height: 576)
+        #expect(matrixOnly.matrix == kCVImageBufferYCbCrMatrix_ITU_R_709_2)
+        #expect(matrixOnly.primaries == kCVImageBufferColorPrimaries_ITU_R_709_2)
+    }
+
     @Test("AE#654: a lone BT.601 matrix gets SMPTE-C primaries, as VideoToolbox fills it")
     func bt601MatrixImpliesSMPTEC() {
         let tags = ColorAttachments.presented(described(AVCOL_PRI_UNSPECIFIED, AVCOL_TRC_UNSPECIFIED, AVCOL_SPC_SMPTE170M))
