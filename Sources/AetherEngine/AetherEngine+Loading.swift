@@ -2704,7 +2704,7 @@ extension AetherEngine {
         // resumeOverride 0 restarts a title switch at the new title's head; nil keeps the current playhead.
         // AE#464 round 2: "the current playhead" is not `currentTime` while another load is in flight,
         // which has already zeroed that clock. See `AetherEngine.rebuildPosition`.
-        let resumeAt = resumeOverride ?? positionForSessionRebuild
+        var resumeAt = resumeOverride ?? positionForSessionRebuild
         let embeddedStreamToResume: Int32 = activeEmbeddedSubtitleStreamIndex
         let sidecarToResume: URL? = isSubtitleActive && activeEmbeddedSubtitleStreamIndex < 0
             ? loadedSidecarURL
@@ -2736,8 +2736,8 @@ extension AetherEngine {
         // (nothing showed) and flooded stale open-ended cues. resumeAt (== currentTime, or an explicit resume
         // override) is fresh, so map it onto the source axis for the true playhead. The switch does not move the
         // playhead, so this is the correct anchor for the reader re-arm and the preserved-cue snapshot.
-        let preSwitchSourceTime = PresentationAxis.source(displayTime: resumeAt, origin: sourcePresentationOrigin)
-        let preservedActiveImageCues = Self.activeImageCues(in: subtitleCues, at: preSwitchSourceTime)
+        var preSwitchSourceTime = PresentationAxis.source(displayTime: resumeAt, origin: sourcePresentationOrigin)
+        var preservedActiveImageCues = Self.activeImageCues(in: subtitleCues, at: preSwitchSourceTime)
         let secondaryToResume = secondarySelectionForRebuild
         EngineLog.emit(
             "[AetherEngine] reload begin: audioStream=\(audioStreamIndex.map(String.init) ?? "nil") resumeAt=\(String(format: "%.2f", resumeAt))s embeddedSub=\(embeddedStreamToResume) sidecar=\(sidecarToResume?.lastPathComponent ?? "nil")",
@@ -2820,6 +2820,24 @@ extension AetherEngine {
                 return nil
             }
         }
+        // A host seek stashed since `.loading` went up is where this rebuild has to come back to, and
+        // the teardown below would reject it. See `takeStashedSeekForRebuild`.
+        let seekCarriedAcrossTeardown = takeStashedSeekForRebuild()
+        if let carried = seekCarriedAcrossTeardown {
+            let target = Self.rebuildResumePosition(
+                planned: resumeAt, stashed: carried.pending, isLive: loadedOptions.isLive, duration: duration)
+            EngineLog.emit(
+                "[AetherEngine] reload: seek to \(String(format: "%.2f", carried.pending.seconds))s arrived before "
+                + "the teardown; resumeAt \(String(format: "%.2f", resumeAt))s -> \(String(format: "%.2f", target))s",
+                category: .engine
+            )
+            if target != resumeAt {
+                resumeAt = target
+                positionUnderReconstruction = target
+                preSwitchSourceTime = PresentationAxis.source(displayTime: target, origin: sourcePresentationOrigin)
+                preservedActiveImageCues = []
+            }
+        }
         // AE#849: read before the teardown resets it. See `MasterFallbackDecision.audioSwitchKeepsMediaRoute`.
         let keepsMediaRoute = keepsDisplayRefusedMediaRoute
             && MasterFallbackDecision.audioSwitchKeepsMediaRoute(
@@ -2828,6 +2846,7 @@ extension AetherEngine {
         stopInternal(resetDisplayCriteria: false,
                      keepNativeHost: !targetSoftwarePath && !mediaServicesWereReset,
                      keepCustomReader: true, keepCurrentItem: keepAudioSwitchItem)
+        if let carried = seekCarriedAcrossTeardown { restoreStashedSeekAfterRebuildTeardown(carried) }
         sessionCacheStatusToken &+= 1
         diagnostics.sessionCacheStatus = .inactive
         pendingInPlaceItemHandover = keepAudioSwitchItem

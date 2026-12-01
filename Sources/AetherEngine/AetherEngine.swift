@@ -437,6 +437,53 @@ public final class AetherEngine: ObservableObject {
         setDeferredSeek(inFlight: false, target: nil)
     }
 
+    /// A seek stashed while a session-preserving rebuild is still tearing its session down, lifted
+    /// out of the slots `stopInternal` clears so the teardown does not reject it. See
+    /// `takeStashedSeekForRebuild`.
+    struct RebuildCarriedSeek {
+        let pending: PendingPreReadySeek
+        let ticket: SeekTicket?
+        let publishedTarget: Double?
+    }
+
+    /// The rebuild's half of the #178 stash. `reloadWithAudioOverride` raises `.loading` before it
+    /// tears the old session down, so a host seek that lands in that window (the picture hold before
+    /// the teardown) is stashed like any loading-window seek, and `stopInternal` then rejected it with
+    /// `.noActiveSession` and cleared the slot: the rebuilt session came back at the old playhead and
+    /// the seek was gone. Taken before the teardown and put back after it by
+    /// `restoreStashedSeekAfterRebuildTeardown`, the stash resolves the way every loading-window seek
+    /// does, on the transition out of `.loading`.
+    func takeStashedSeekForRebuild() -> RebuildCarriedSeek? {
+        guard let pending = pendingPreReadySeek else { return nil }
+        let carried = RebuildCarriedSeek(
+            pending: pending, ticket: deferredSeekTicket,
+            publishedTarget: deferredSeekInFlight ? deferredSeekTarget : nil)
+        deferredSeekTicket = nil
+        return carried
+    }
+
+    func restoreStashedSeekAfterRebuildTeardown(_ carried: RebuildCarriedSeek) {
+        pendingPreReadySeek = carried.pending
+        closeSeekTicket(&deferredSeekTicket, with: .superseded)
+        deferredSeekTicket = carried.ticket
+        if let target = carried.publishedTarget {
+            setDeferredSeek(inFlight: true, target: target)
+            clock.currentTime = target
+        }
+    }
+
+    /// Where a session-preserving rebuild reopens when a seek was stashed during its teardown: at the
+    /// seek's target rather than at the playhead the rebuild sampled before it, so the rebuilt session
+    /// opens where the host asked and the stash replay that follows has nothing left to move. Live
+    /// keeps the planned position, because a live rebuild rejoins at the edge
+    /// (`LiveReloadPolicy.resumePosition`) and the replay places a DVR seek after it.
+    nonisolated static func rebuildResumePosition(
+        planned: Double, stashed: PendingPreReadySeek?, isLive: Bool, duration: Double
+    ) -> Double {
+        guard let stashed, !isLive, stashed.seconds.isFinite else { return planned }
+        return duration > 0 ? max(0, min(stashed.seconds, duration)) : max(0, stashed.seconds)
+    }
+
     /// AE#412: run `preparedSeekLanding` off the main actor. It parks on the pump while a re-cut
     /// opens its gate, and a seek must not hold the main actor for that (AE#422).
     private static func prepareSeekLanding(
