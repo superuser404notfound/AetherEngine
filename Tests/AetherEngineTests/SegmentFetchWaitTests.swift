@@ -165,6 +165,41 @@ struct SegmentFetchWaitTests {
         #expect(recorder.all.isEmpty)
     }
 
+    /// An audio switch near the end of a film reopened the session at 54.90 s, so its producer was
+    /// anchored at seg8, and AVPlayer then asked for seg6 first. The empty-cache branch read any index
+    /// within two of the anchor as a cold start and waited for the producer, which never writes below
+    /// its anchor: `seg6: cache miss after 30005ms`, 30 s of black, then the restart.
+    @Test("an empty-cache fetch below the producer's anchor restarts at once")
+    func belowAnchorColdFetchRestarts() {
+        let cache = SegmentCache(forwardWindow: 10, backwardWindow: 10)
+        defer { cache.close() }
+        let recorder = Recorder()
+        let provider = makeProvider(cache: cache, recorder: recorder, activity: .never(),
+                                    initialRestartIndex: 8, storeOnRestart: true)
+        let start = DispatchTime.now()
+        let served = provider.mediaSegment(at: 6)
+        let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1e9
+        #expect(served != nil)
+        #expect(recorder.all == [6])
+        #expect(elapsed < 5)
+    }
+
+    @Test("an empty-cache fetch just above the producer's anchor still waits for it")
+    func aboveAnchorColdFetchWaits() {
+        let cache = SegmentCache(forwardWindow: 10, backwardWindow: 10)
+        defer { cache.close() }
+        let recorder = Recorder()
+        let provider = makeProvider(cache: cache, recorder: recorder, activity: .never(),
+                                    initialRestartIndex: 8)
+        Thread.detachNewThread {
+            Thread.sleep(forTimeInterval: 0.25)
+            cache.store(index: 10, data: Data(repeating: 0x22, count: 8))
+        }
+        let served = provider.mediaSegment(at: 10)
+        #expect(served != nil)
+        #expect(recorder.all.isEmpty)
+    }
+
     @Test("without an in-flight restart the fixed-budget behavior is unchanged")
     func fixedBudgetWithoutActivity() {
         let cache = SegmentCache(forwardWindow: 10, backwardWindow: 10)
