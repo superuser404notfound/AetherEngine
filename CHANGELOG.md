@@ -24,7 +24,8 @@ the public-API contract.
 - **H.264 High 4:2:2 and 4:4:4 play through the software path on tvOS.** VideoToolbox builds a hardware session
   for the config record there, so the routing probe kept the native path, and AVPlayer played the item for 33.5 s
   before its first picture (High 4:4:4 Predictive, Apple TV 4K A10X). Profiles 122, 244 and 44 now route to
-  libavcodec ahead of the probe on tvOS. Every other platform keeps the probe's answer. Covered by
+  libavcodec ahead of the probe on tvOS for on-demand files; live H.264 does not consult the gate, so a live
+  channel keeps the native path. Every other platform keeps the probe's answer. Covered by
   `VideoRoutingPolicyTests`.
 - **Dolby Vision files with frames that carry no RPU play at full rate.** A UHD Blu-ray remux had no RPU (and no
   enhancement layer) on 11 of every 24 frames. Apple's decoder drops such frames and everything that references
