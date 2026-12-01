@@ -19,8 +19,8 @@ the public-API contract.
   by the process-wide refusal latch, and a display not eligible for HDR, are covered too; a playlist
   parse failure or a box locked to HDR output stays native. Once the media playlist
   is mounted it rebuilds the session on the software path at its playhead, as the one escalation per session.
-  HEVC, AV1 and every other platform keep the media playlist. The software path's own SSIM on that box is not
-  measured yet. Covered by `RefusedHDRMasterEscalationTests`.
+  HEVC, AV1 and every other platform keep the media playlist. On the same box the software path reads SSIM 0.87
+  (three opens), against 0.54 on the media playlist with the same judge. Covered by `RefusedHDRMasterEscalationTests`.
 - **Dolby Vision files with frames that carry no RPU play at full rate.** A UHD Blu-ray remux had no RPU (and no
   enhancement layer) on 11 of every 24 frames. Apple's decoder drops such frames and everything that references
   them, so on the native route the picture moved once a second. The producer now appends the last RPU to every

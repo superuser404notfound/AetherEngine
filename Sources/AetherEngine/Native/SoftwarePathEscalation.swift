@@ -119,7 +119,8 @@ enum SoftwarePathEscalation {
 
     /// Whether AVPlayer shows an H.264 HDR source wrongly when it plays the media playlist to a panel in
     /// SDR. Measured on an Apple TV 4K (A10X) with an H.264 Main PQ film after `-11848`: SSIM 0.82 against
-    /// the source, where the same film on a Mac reads 0.95. Only tvOS was measured, so only tvOS answers
+    /// the source, where the same film on a Mac reads 0.95. The software path on the same box reads 0.87,
+    /// against 0.54 on the media playlist with the same judge. Only tvOS was measured, so only tvOS answers
     /// yes; HEVC and AV1 HDR keep the media playlist everywhere.
     #if os(tvOS)
     static let mediaPlaylistMisconvertsH264HDR = true
