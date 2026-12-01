@@ -1231,6 +1231,7 @@ It is per engine instance, so several engines at once can be told apart without 
 | Symbol | Reading |
 | --- | --- |
 | `$videoRoute` | `VideoRoute`: which pipeline is actually serving, one of `.none`, `.remoteBypass`, `.loopback`, `.software`, `.audio`. Branch on this, above all for who draws subtitles. See the note below. |
+| `masterRefusedByDisplay` | `Bool`, read-only. True while the session plays an HDR source on the media playlist because the display refused its HDR master (`-11848` or `-11868`). Reset at every load and `stop()`, kept across an audio switch. See the note below. |
 | `$audioDelivery` | `AudioDelivery`: how the audio reaches the renderer, one of `.none`, `.noAudioInSource`, `.streamCopy`, `.bridged`, `.decoded`, `.droppedNoPipeline`, `.playerManaged`. A fallback ladder demotes on `.droppedNoPipeline` (AE#641). See [Reading whether the audio was delivered](#reading-whether-the-audio-was-delivered). |
 | `$currentAVPlayer`, `$currentAVPlayerItem` | The live AVFoundation objects, re-emitted on every reload. Both nil on `.software`, which renders into its own layer. A host that only hands `currentAVPlayer` to an `AVPlayerViewController` gets audio over an empty video plane on that route (#298). |
 | `$airPlayPictureStaysLocal` | iOS: true while a wireless AirPlay receiver holds the audio route but the session runs on the software host. See [AirPlay and the software host](#airplay-and-the-software-host). |
@@ -1239,6 +1240,7 @@ It is per engine instance, so several engines at once can be told apart without 
 | `setAirPlayReceiverShowsVideo(_:)` | iOS: tell the engine whether the AirPlay receiver on the audio route shows video. |
 
 - **`$videoRoute`.** `LoadOptions.nativeRemoteHLS` is only a request. The carriage watchdog, the remembered verdict and the HLS reroutes move a session between routes, also mid-session.
+- **`masterRefusedByDisplay`.** After that refusal AVPlayer shows the source on the media playlist, and the panel stays in SDR. For an HDR source AVPlayer converts there, that is what a host wants. Where it does not convert well, the picture plays in wrong colours. Measured on an Apple TV 4K (first generation, A10X) with an H.264 Main PQ film after `-11848`: SSIM 0.82 against the source, where the same film on a Mac reads 0.95. A host that knows this of its device can read the flag after the first frame and reload with `preferredDecodePath = .software`. The engine does not guess that itself, since most devices convert correctly.
 - **`$audioDelivery`.** `.droppedNoPipeline` is a source that HAS audio playing video-only: no pipeline could be built for it, or a live bridge decoded nothing.
 
 #### AirPlay and the software host

@@ -10,6 +10,14 @@ the public-API contract.
 
 ## [Unreleased]
 
+### Added
+
+- **A host can read whether the display refused the session's HDR master (`masterRefusedByDisplay`).** After
+  `-11848` or `-11868` the session plays its HDR source on the media playlist in SDR. On an Apple TV 4K (A10X) an
+  H.264 Main PQ film then showed wrong colours (SSIM 0.82 against the source, 0.95 for the same film on a Mac).
+  The engine already kept this fact per session (AE#849). It is now public and read-only, so a host that knows
+  its device can move such a session to the software path.
+
 ### Fixed
 
 - **An untagged standard-definition picture is shown as BT.601.** A picture under 1280 wide and at most 576 high

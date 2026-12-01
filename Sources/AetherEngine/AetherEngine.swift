@@ -3340,8 +3340,9 @@ public final class AetherEngine: ObservableObject {
     var masterFallbackUsed = false
 
     /// AE#849: this session's fallback answered a display refusal of an HDR master, which an audio
-    /// switch does not change. Per session like `masterFallbackUsed`, and reset with it.
-    var masterRefusedByDisplay = false
+    /// switch does not change. Per session like `masterFallbackUsed`, and reset with it. Public so a
+    /// host can tell a session that plays its HDR source on the media playlist after that refusal.
+    public internal(set) var masterRefusedByDisplay = false
 
     /// #93 PiP skips: AVKit-side seeks (PiP +-15s buttons) bypass the engine seek API, so a far
     /// playhead jump is detected on $renderedTime and, once settled, the native subtitle readers
