@@ -815,7 +815,27 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     // lets the reconnect serve, without tripping healthy parse-time detour fetches (#69 stays intact:
     // its fetches complete well under this, and a genuinely slow parse fetch reconnecting is bounded by
     // the #71 rate-limit streak, far gentler than the pre-cache per-read storm).
-    private static let detourFetchBudgetSeconds: TimeInterval = 4
+    static let detourFetchBudgetSeconds: TimeInterval = 4
+    /// Host cap on one detour BLOCK fetch (`AetherEngine.setSourceDetourBlockBudget`), nil for the cap
+    /// above. For an origin that serves a block it already holds at once and anything else behind the
+    /// one upstream connection its own pump is on: there the fetch rode the whole 4 s while the pump's
+    /// range kept flowing, and only then did the reconnect that serves in milliseconds run. The tail
+    /// prefetch keeps the cap above; it is asked once, beside the open, and is worth its wait.
+    nonisolated(unsafe) static var hostDetourBlockBudgetSeconds: TimeInterval?
+    /// The shortest cap a host can set, so a zero or negative value cannot turn every block into a reconnect.
+    static let hostDetourBlockBudgetFloorSeconds: TimeInterval = 0.05
+
+    /// What a host's requested cap becomes: nil stays nil, a non-finite value is no cap, and the rest
+    /// is held at or above the floor.
+    static func hostDetourBlockBudget(requested seconds: TimeInterval?) -> TimeInterval? {
+        guard let seconds, seconds.isFinite else { return nil }
+        return max(hostDetourBlockBudgetFloorSeconds, seconds)
+    }
+
+    static func detourBlockBudget(chunkRequestTimeout: TimeInterval, cap: TimeInterval,
+                                  host: TimeInterval? = hostDetourBlockBudgetSeconds) -> TimeInterval {
+        effectiveDetourBudget(chunkRequestTimeout: chunkRequestTimeout, cap: host.map { min(cap, $0) } ?? cap)
+    }
 
     /// Effective per-fetch budget for a detour block: the tight interactive cap, never exceeding the
     /// caller's chunk budget (still-extraction passes a smaller one; it never reaches this path, but
@@ -3402,7 +3422,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     /// took the last slot of a two-request origin and left the inner one waiting its whole budget for
     /// a slot this same fetch was holding, +4 s per block, with a third request on the books.
     private func detourFetchBlock(from offset: Int64, size: Int) -> DetourFetch {
-        let budget = Self.effectiveDetourBudget(chunkRequestTimeout: chunkRequestTimeout, cap: detourFetchBudget)
+        let budget = Self.detourBlockBudget(chunkRequestTimeout: chunkRequestTimeout, cap: detourFetchBudget)
         let rangeEnd = offset + Int64(size) - 1
         var request = URLRequest(engineURL: requestURL())
         request.setValue("bytes=\(offset)-\(rangeEnd)", forHTTPHeaderField: "Range")

@@ -897,6 +897,21 @@ When an adopted head already covers the entire source, opening it makes neither 
 
 Warms run one at a time across the process. A second `prewarm` while one is in flight waits its turn instead of being refused. That costs the origin nothing: a queued warm holds no request slot and has sent nothing. What never queues is a request against the origin.
 
+### Capping the wait for one detour block
+
+```swift
+AetherEngine.setSourceDetourBlockBudget(seconds: 0.3)   // nil restores the engine's own cap
+```
+
+A detour block is a request the reader sends beside the pump's connection, for a read outside the stream (an index at the end of the file, a sparse subtitle sample far ahead). It waits at most 4 s. Then the reader gives up on it and opens a fresh connection at that offset (the rescue reconnect, #93).
+
+Some origins answer a block they already hold at once, and anything else only behind the one upstream connection the pump is using. A local proxy that reads its provider over a single connection behaves like this. There, a block that is not held waits the whole 4 s, and the reconnect after it serves in milliseconds.
+
+- `setSourceDetourBlockBudget(seconds:)` lowers that wait for every reader in the process. It is read at each block fetch.
+- It only shortens the wait. A value above 4 s keeps 4 s.
+- Values below 0.05 s are read as 0.05 s. nil, or a non-finite value, restores the engine's cap.
+- The tail prefetch beside the open keeps the engine's cap. It is asked once and is worth its wait.
+
 ## Custom byte sources (`IOReader`)
 
 `MediaSource.custom(reader, formatHint:)` hands the engine a host-owned byte source: a memory buffer, an encrypted container, a tuner spool, anything that is not a plain URL. It plays through the same decode paths as a URL.
