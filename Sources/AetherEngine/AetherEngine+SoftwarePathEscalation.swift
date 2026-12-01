@@ -49,24 +49,41 @@ extension AetherEngine {
     }
 
 
-    /// After a display refusal of an H.264 HDR master, move the session to the software path where the
-    /// media playlist would show it in wrong colours (`SoftwarePathEscalation.refusedH264HDRMasterGoesToSoftware`).
-    /// The media playlist is mounted first, so the viewer gets a picture while the rebuild runs, and the
-    /// rebuild is the same one-per-session rung a CoreMedia refusal takes.
+    /// The route the native session is serving now, nil without one.
     @MainActor
-    func escalateRefusedH264HDRMasterIfDue(code: Int, expectedGeneration: UInt64) {
-        guard SoftwarePathEscalation.refusedH264HDRMasterGoesToSoftware(
-            masterRefusedByDisplay: masterRefusedByDisplay,
-            isH264: lastDetectedVideoCodec == AV_CODEC_ID_H264) else { return }
+    var currentMediaPlaylistRoute: SoftwarePathEscalation.MediaPlaylistRoute? {
+        guard let session = nativeVideoSession else { return nil }
+        return SoftwarePathEscalation.MediaPlaylistRoute(
+            isH264: lastDetectedVideoCodec == AV_CODEC_ID_H264,
+            sourceIsHDR: session.servedSourceIsHDR,
+            servingMasterPlaylist: session.servingMasterPlaylist,
+            panelPresentsHDR: session.panelPresentsHDR)
+    }
+
+    /// Move an H.264 HDR session that plays the media playlist to a panel in SDR onto the software path,
+    /// where AVPlayer would show it in wrong colours (`SoftwarePathEscalation.h264HDRMediaPlaylistGoesToSoftware`).
+    /// Asked once the route has settled at load and again after a master fallback. The media item is
+    /// already mounted when this runs, and the rebuild replaces it straight away, as the one escalation per
+    /// session a CoreMedia refusal takes. `route` and `mediaPlaylistMisconverts` are parameters so a test
+    /// on any platform can drive the decision.
+    @MainActor
+    func escalateH264HDRMediaPlaylistIfDue(
+        code: Int, expectedGeneration: UInt64,
+        route: SoftwarePathEscalation.MediaPlaylistRoute? = nil,
+        mediaPlaylistMisconverts: Bool = SoftwarePathEscalation.mediaPlaylistMisconvertsH264HDR
+    ) {
+        guard let route = route ?? currentMediaPlaylistRoute,
+              SoftwarePathEscalation.h264HDRMediaPlaylistGoesToSoftware(
+                route, mediaPlaylistMisconverts: mediaPlaylistMisconverts) else { return }
         let request = SoftwarePathEscalation.Request(
-            domain: SoftwarePathEscalation.displayRefusalErrorDomain, code: code,
-            message: "the display refused the HDR master of an H.264 source, which the media playlist "
-                + "shows in wrong colours on this platform",
+            domain: SoftwarePathEscalation.h264HDRMediaPlaylistErrorDomain, code: code,
+            message: "an H.264 HDR source plays the media playlist to a panel in SDR, which AVPlayer shows "
+                + "in wrong colours on this platform",
             positionSeconds: positionForSessionRebuild)
         guard SoftwarePathEscalation.shouldEscalate(
             errorDomain: request.domain, availability: currentEscalationAvailability) else {
             EngineLog.emit(
-                "[AetherEngine] display refused the H.264 HDR master (code=\(code)); the software path is not "
+                "[AetherEngine] H.264 HDR on the media playlist (code=\(code)); the software path is not "
                 + "on offer for this session, so it stays on the media playlist", category: .engine)
             return
         }
@@ -109,8 +126,8 @@ extension AetherEngine {
         switch request.domain {
         case SoftwarePathEscalation.liveJoinErrorDomain:
             verdict = "the native route cannot open this live bitstream"
-        case SoftwarePathEscalation.displayRefusalErrorDomain:
-            verdict = "the display refused the H.264 HDR master (code=\(request.code)), and the media playlist shows it in wrong colours here"
+        case SoftwarePathEscalation.h264HDRMediaPlaylistErrorDomain:
+            verdict = "an H.264 HDR source plays the media playlist to a panel in SDR (code=\(request.code)), which shows it in wrong colours here"
         default:
             verdict = "AVPlayer refused the media (\(request.domain)/\(request.code))"
         }

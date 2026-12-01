@@ -12,12 +12,14 @@ the public-API contract.
 
 ### Fixed
 
-- **On tvOS a refused H.264 HDR master moves to the software path.** After a display refusal (`-11848`,
-  `-11868`) the session plays the media playlist in SDR, and on an Apple TV 4K (A10X) an H.264 Main PQ film then
-  showed wrong colours: SSIM 0.82 against the source, where the same film on a Mac reads 0.95. The engine now
-  mounts the media playlist as before and then rebuilds the session on the software path at its playhead, as the
-  one escalation per session. HEVC, AV1 and every other platform keep the media playlist. Covered by
-  `RefusedHDRMasterEscalationTests`.
+- **On tvOS H.264 HDR on the media playlist moves to the software path.** After a display refusal (`-11848`,
+  `-11868`) the session plays the media playlist to a panel in SDR, and on an Apple TV 4K (A10X) an H.264 Main PQ
+  film then showed wrong colours: SSIM 0.82 against the source, where the same film on a Mac reads 0.95. The
+  engine now decides on that state, not on the refusal, so a later title routed straight to the media playlist
+  by the process-wide refusal latch, and a display that never took HDR, are covered too. Once the media playlist
+  is mounted it rebuilds the session on the software path at its playhead, as the one escalation per session.
+  HEVC, AV1 and every other platform keep the media playlist. The software path's own SSIM on that box is not
+  measured yet. Covered by `RefusedHDRMasterEscalationTests`.
 - **Dolby Vision files with frames that carry no RPU play at full rate.** A UHD Blu-ray remux had no RPU (and no
   enhancement layer) on 11 of every 24 frames. Apple's decoder drops such frames and everything that references
   them, so on the native route the picture moved once a second. The producer now appends the last RPU to every

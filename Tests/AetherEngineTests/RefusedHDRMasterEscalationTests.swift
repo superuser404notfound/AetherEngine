@@ -3,39 +3,54 @@ import Combine
 import Testing
 @testable import AetherEngine
 
-/// After `-11848` a session whose HDR master the display refused plays on the media playlist in SDR.
-/// On an Apple TV 4K (A10X) an H.264 Main PQ film then showed wrong colours: SSIM 0.82 against the
-/// source, where the same film on a Mac reads 0.95. The engine moves such a session to the software path
-/// itself, on the platform where that was measured.
+/// On an Apple TV 4K (A10X) an H.264 Main PQ film on the media playlist, with the panel in SDR after
+/// `-11848`, showed wrong colours: SSIM 0.82 against the source, where the same film on a Mac reads 0.95.
+/// The engine moves such a session to the software path itself, on the platform where that was measured,
+/// whatever left it on the media playlist.
+@Suite(.timeLimit(.minutes(3)))
 struct RefusedHDRMasterEscalationTests {
 
     private let open = SoftwarePathEscalation.Availability(
         alreadyEscalated: false, preferredDecodePath: .automatic, nativeRemoteHLS: false)
 
-    @Test("only a display-refused H.264 HDR master, and only where the media playlist misconverts it")
+    private static let h264HDROnMedia = SoftwarePathEscalation.MediaPlaylistRoute(
+        isH264: true, sourceIsHDR: true, servingMasterPlaylist: false, panelPresentsHDR: false)
+
+    private static func route(isH264: Bool = true, sourceIsHDR: Bool = true,
+                              servingMasterPlaylist: Bool = false, panelPresentsHDR: Bool = false)
+        -> SoftwarePathEscalation.MediaPlaylistRoute {
+        .init(isH264: isH264, sourceIsHDR: sourceIsHDR,
+              servingMasterPlaylist: servingMasterPlaylist, panelPresentsHDR: panelPresentsHDR)
+    }
+
+    @Test("only H.264 HDR on the media playlist to a panel in SDR, and only where that misconverts")
     func whoGoesToSoftware() {
-        #expect(SoftwarePathEscalation.refusedH264HDRMasterGoesToSoftware(
-            masterRefusedByDisplay: true, isH264: true, mediaPlaylistMisconverts: true))
-        #expect(!SoftwarePathEscalation.refusedH264HDRMasterGoesToSoftware(
-            masterRefusedByDisplay: true, isH264: false, mediaPlaylistMisconverts: true))
-        #expect(!SoftwarePathEscalation.refusedH264HDRMasterGoesToSoftware(
-            masterRefusedByDisplay: false, isH264: true, mediaPlaylistMisconverts: true))
-        #expect(!SoftwarePathEscalation.refusedH264HDRMasterGoesToSoftware(
-            masterRefusedByDisplay: true, isH264: true, mediaPlaylistMisconverts: false))
+        #expect(SoftwarePathEscalation.h264HDRMediaPlaylistGoesToSoftware(
+            Self.h264HDROnMedia, mediaPlaylistMisconverts: true))
+        #expect(!SoftwarePathEscalation.h264HDRMediaPlaylistGoesToSoftware(
+            Self.route(isH264: false), mediaPlaylistMisconverts: true))
+        #expect(!SoftwarePathEscalation.h264HDRMediaPlaylistGoesToSoftware(
+            Self.route(sourceIsHDR: false), mediaPlaylistMisconverts: true))
+        #expect(!SoftwarePathEscalation.h264HDRMediaPlaylistGoesToSoftware(
+            Self.route(servingMasterPlaylist: true), mediaPlaylistMisconverts: true))
+        #expect(!SoftwarePathEscalation.h264HDRMediaPlaylistGoesToSoftware(
+            Self.route(panelPresentsHDR: true), mediaPlaylistMisconverts: true))
+        #expect(!SoftwarePathEscalation.h264HDRMediaPlaylistGoesToSoftware(
+            Self.h264HDROnMedia, mediaPlaylistMisconverts: false))
     }
 
     @Test("only tvOS is measured to misconvert")
     func platformDefault() {
         #if os(tvOS)
-        #expect(SoftwarePathEscalation.mediaPlaylistMisconvertsRefusedH264HDR)
+        #expect(SoftwarePathEscalation.mediaPlaylistMisconvertsH264HDR)
         #else
-        #expect(!SoftwarePathEscalation.mediaPlaylistMisconvertsRefusedH264HDR)
+        #expect(!SoftwarePathEscalation.mediaPlaylistMisconvertsH264HDR)
         #endif
     }
 
-    @Test("the refusal takes the one escalation like a CoreMedia failure, under the same host rules")
+    @Test("the escalation follows the same host rules as a CoreMedia failure")
     func escalationRules() {
-        let domain = SoftwarePathEscalation.displayRefusalErrorDomain
+        let domain = SoftwarePathEscalation.h264HDRMediaPlaylistErrorDomain
         #expect(SoftwarePathEscalation.shouldEscalate(errorDomain: domain, availability: open))
 
         var declined = open
@@ -52,14 +67,52 @@ struct RefusedHDRMasterEscalationTests {
     }
 
     @MainActor
-    @Test("a session that is not a refused H.264 HDR master is left on the media playlist")
-    func nothingWithoutTheRefusal() throws {
+    private static func engineWithSession() throws -> AetherEngine {
         let engine = try AetherEngine()
+        engine.loadedURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("refused-hdr-\(UUID().uuidString).mkv")
+        return engine
+    }
+
+    @MainActor
+    @Test("an H.264 HDR session on the media playlist takes the escalation, with its own domain")
+    func h264HDROnMediaEscalates() async throws {
+        let engine = try Self.engineWithSession()
+        defer { engine.stop() }
         var events: [SoftwarePathEscalationEvent] = []
         let sub = engine.softwarePathEscalations.sink { events.append($0) }
         defer { sub.cancel() }
-        engine.masterRefusedByDisplay = false
-        engine.escalateRefusedH264HDRMasterIfDue(code: -11848, expectedGeneration: engine.loadGeneration)
+
+        engine.escalateH264HDRMediaPlaylistIfDue(
+            code: -11848, expectedGeneration: engine.loadGeneration,
+            route: Self.h264HDROnMedia, mediaPlaylistMisconverts: true)
+
+        try await waitFor { !events.isEmpty }
+        #expect(events.count == 1)
+        #expect(events.first?.absorbedFailure.underlyingDomain
+                == SoftwarePathEscalation.h264HDRMediaPlaylistErrorDomain)
+        #expect(events.first?.absorbedFailure.underlyingCode == -11848)
+    }
+
+    @MainActor
+    @Test("HEVC HDR, a master and a panel in HDR are each left where they are")
+    func othersStay() async throws {
+        let engine = try Self.engineWithSession()
+        defer { engine.stop() }
+        var events: [SoftwarePathEscalationEvent] = []
+        let sub = engine.softwarePathEscalations.sink { events.append($0) }
+        defer { sub.cancel() }
+
+        for route in [Self.route(isH264: false), Self.route(servingMasterPlaylist: true),
+                      Self.route(panelPresentsHDR: true), Self.route(sourceIsHDR: false)] {
+            engine.escalateH264HDRMediaPlaylistIfDue(
+                code: 0, expectedGeneration: engine.loadGeneration,
+                route: route, mediaPlaylistMisconverts: true)
+        }
+        engine.escalateH264HDRMediaPlaylistIfDue(
+            code: 0, expectedGeneration: engine.loadGeneration,
+            route: Self.h264HDROnMedia, mediaPlaylistMisconverts: false)
+        await Task.yield()
         #expect(events.isEmpty)
         #expect(engine.softwarePathEscalationBudget.isSpent == false)
     }

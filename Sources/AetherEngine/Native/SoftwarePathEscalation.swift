@@ -111,29 +111,40 @@ enum SoftwarePathEscalation {
     /// stream by decoding through it.
     static let liveJoinErrorDomain = "AetherEngine.LiveJoin"
 
-    /// A display refusal of an H.264 HDR master on a platform that then shows the media playlist in wrong
-    /// colours (`refusedH264HDRMasterGoesToSoftware`). A verdict on what the native route does with this
-    /// source on this display, which the software host, drawing its own tagged buffers, does not share.
-    static let displayRefusalErrorDomain = "AetherEngine.DisplayRefusal"
+    /// An H.264 HDR session playing the media playlist to a panel in SDR on a platform where AVPlayer's
+    /// conversion of it is wrong (`h264HDRMediaPlaylistGoesToSoftware`). A verdict on what the native route
+    /// does with this source on this display, which the software host, drawing its own tagged buffers, does
+    /// not share.
+    static let h264HDRMediaPlaylistErrorDomain = "AetherEngine.H264HDRMediaPlaylist"
 
-    /// Whether the media playlist a display refusal leaves an H.264 HDR session on shows it in wrong
-    /// colours. Measured on an Apple TV 4K (A10X) with an H.264 Main PQ film after `-11848`: SSIM 0.82
-    /// against the source, where the same film on a Mac reads 0.95. Only tvOS was measured, so only tvOS
-    /// answers yes; HEVC and AV1 HDR keep the media playlist everywhere.
+    /// Whether AVPlayer shows an H.264 HDR source wrongly when it plays the media playlist to a panel in
+    /// SDR. Measured on an Apple TV 4K (A10X) with an H.264 Main PQ film after `-11848`: SSIM 0.82 against
+    /// the source, where the same film on a Mac reads 0.95. Only tvOS was measured, so only tvOS answers
+    /// yes; HEVC and AV1 HDR keep the media playlist everywhere.
     #if os(tvOS)
-    static let mediaPlaylistMisconvertsRefusedH264HDR = true
+    static let mediaPlaylistMisconvertsH264HDR = true
     #else
-    static let mediaPlaylistMisconvertsRefusedH264HDR = false
+    static let mediaPlaylistMisconvertsH264HDR = false
     #endif
 
-    /// Whether a session whose HDR master the display refused moves to the software path instead of
-    /// staying on the media playlist. `masterRefusedByDisplay` already means a display refusal code of a
-    /// master serving an HDR source (AE#849).
-    static func refusedH264HDRMasterGoesToSoftware(
-        masterRefusedByDisplay: Bool, isH264: Bool,
-        mediaPlaylistMisconverts: Bool = mediaPlaylistMisconvertsRefusedH264HDR
+    /// What a native session is serving, read when the route has settled or after a fallback.
+    struct MediaPlaylistRoute: Equatable, Sendable {
+        let isH264: Bool
+        let sourceIsHDR: Bool
+        let servingMasterPlaylist: Bool
+        let panelPresentsHDR: Bool
+    }
+
+    /// Whether the session moves to the software path instead of staying on the media playlist. Decided on
+    /// the state that shows the wrong colours, not on how the session got there: a refusal in this session,
+    /// a refusal latched by an earlier title (`panelRefusedHDRMaster`) and a display that never took HDR all
+    /// leave an H.264 HDR source on the media playlist to a panel in SDR.
+    static func h264HDRMediaPlaylistGoesToSoftware(
+        _ route: MediaPlaylistRoute,
+        mediaPlaylistMisconverts: Bool = mediaPlaylistMisconvertsH264HDR
     ) -> Bool {
-        masterRefusedByDisplay && isH264 && mediaPlaylistMisconverts
+        mediaPlaylistMisconverts && route.isH264 && route.sourceIsHDR
+            && !route.servingMasterPlaylist && !route.panelPresentsHDR
     }
 
     /// Whether a failed native item is worth handing to the engine's own decoder.
@@ -155,6 +166,6 @@ enum SoftwarePathEscalation {
         // mounts AVPlayer once more, whose failure then surfaces. A live one has its own reroutes.
         guard !availability.nativeRemoteHLS || availability.finitePlaylist else { return false }
         return errorDomain == mediaErrorDomain || errorDomain == liveJoinErrorDomain
-            || errorDomain == videoConfigurationErrorDomain || errorDomain == displayRefusalErrorDomain
+            || errorDomain == videoConfigurationErrorDomain || errorDomain == h264HDRMediaPlaylistErrorDomain
     }
 }
