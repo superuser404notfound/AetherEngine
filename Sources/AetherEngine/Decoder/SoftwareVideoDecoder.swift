@@ -197,8 +197,22 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
     /// they are, and a stream VideoToolbox refuses is decoded in software. See `LoadOptions.softwarePathHardwareDecode`.
     var prefersVideoToolbox = false
 
-    nonisolated static func usesVideoToolbox(preferred: Bool, codecID: AVCodecID, singleThreaded: Bool) -> Bool {
-        preferred && !singleThreaded && (codecID == AV_CODEC_ID_H264 || codecID == AV_CODEC_ID_HEVC)
+    /// H.264 4:2:2 / 4:4:4 stays on the CPU where the routing sends it to this path because the hardware
+    /// decoder is too slow to show it (`VideoRoutingPolicy.nativeRendersNon420H264`): the hwaccel would
+    /// hand it straight back to that decoder, and a slow session never trips the failure fallback.
+    nonisolated static func usesVideoToolbox(
+        preferred: Bool, codecID: AVCodecID, singleThreaded: Bool, h264Profile: Int32 = AV_PROFILE_UNKNOWN,
+        nativeRendersNon420H264: Bool = VideoRoutingPolicy.nativeRendersNon420H264
+    ) -> Bool {
+        guard preferred, !singleThreaded else { return false }
+        switch codecID {
+        case AV_CODEC_ID_HEVC:
+            return true
+        case AV_CODEC_ID_H264:
+            return nativeRendersNon420H264 || !VideoRoutingPolicy.h264ChromaIsNot420(profile: h264Profile)
+        default:
+            return false
+        }
     }
 
     nonisolated static let videoToolboxFailuresBeforeSoftware = 6
@@ -369,7 +383,7 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
 
         var hardware = false
         if Self.usesVideoToolbox(preferred: prefersVideoToolbox, codecID: codecpar.pointee.codec_id,
-                                 singleThreaded: decodesSingleThreaded),
+                                 singleThreaded: decodesSingleThreaded, h264Profile: codecpar.pointee.profile),
            av_hwdevice_ctx_create(&videoToolboxDevice, AV_HWDEVICE_TYPE_VIDEOTOOLBOX, nil, nil, 0) >= 0,
            videoToolboxDevice != nil {
             videoToolboxParameters = avcodec_parameters_alloc()
@@ -468,6 +482,15 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
     private func releaseVideoToolbox() {
         if videoToolboxDevice != nil { av_buffer_unref(&videoToolboxDevice) }
         if videoToolboxParameters != nil { avcodec_parameters_free(&videoToolboxParameters) }
+    }
+
+    /// What one stream taught about VideoToolbox, so a reopened decoder starts the fallback afresh.
+    private func resetVideoToolboxCounters() {
+        videoToolboxFrames = 0
+        videoToolboxFailures = 0
+        loggedVideoToolboxRefusal = false
+        videoToolboxChoice.chosen = false
+        videoToolboxChoice.refused = false
     }
 
     private func leaveVideoToolboxIfItFails() {
@@ -1012,6 +1035,7 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         }
         gpuConverter = nil
         releaseVideoToolbox()
+        resetVideoToolboxCounters()
         if hardwareTransferFrame != nil { av_frame_free(&hardwareTransferFrame) }
         pixelBufferPool = nil
         poolWidth = 0

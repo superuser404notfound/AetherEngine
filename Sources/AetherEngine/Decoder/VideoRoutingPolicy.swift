@@ -228,13 +228,13 @@ enum VideoRoutingPolicy {
         }
     }
 
-    /// Whether the native path puts H.264 High 4:2:2 / High 4:4:4 on screen. The A-series decoders behind
-    /// tvOS and iOS do not, although VideoToolbox builds a hardware session for the config record; the
-    /// macOS answer stays with the probe, which is what the gate asked before.
-    #if os(macOS)
-    static let nativeRendersNon420H264 = true
-    #else
+    /// Whether the native path puts H.264 High 4:2:2 / High 4:4:4 on screen in time. Measured false on an
+    /// Apple TV 4K (A10X), although VideoToolbox builds a hardware session for the config record. Only tvOS
+    /// is ruled out; every other platform keeps the probe's answer, which is what the gate asked before.
+    #if os(tvOS)
     static let nativeRendersNon420H264 = false
+    #else
+    static let nativeRendersNon420H264 = true
     #endif
 
     /// H.264 profiles that carry 4:2:2 or 4:4:4 chroma: High 4:2:2 (122), High 4:4:4 Predictive (244) and
