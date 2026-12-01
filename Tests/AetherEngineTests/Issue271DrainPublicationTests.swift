@@ -173,14 +173,44 @@ struct Issue271DrainPublicationTests {
         #expect(cues.map(\.startTime) == cues.map(\.startTime).sorted())
     }
 
-    @Test("insertion order among cues sharing a start is unchanged by the binary-search lookup")
-    func sameStartInsertPositionUnchanged() {
+    @Test("cues sharing a start keep their decode order")
+    func sameStartInsertKeepsDecodeOrder() {
+        // Some SubRip tracks store each line of a subtitle as its own entry with the same timing, top
+        // line first; a host stacking the published cues in order needs them in that order.
         var cues: [SubtitleCue] = []
         var nextID = 0
         AetherEngine.insertCueSorted(textCue(id: 0, start: 100, end: 110, "first"), into: &cues, nextID: &nextID)
         AetherEngine.insertCueSorted(textCue(id: 0, start: 100, end: 110, "second"), into: &cues, nextID: &nextID)
         AetherEngine.insertCueSorted(textCue(id: 0, start: 100, end: 110, "third"), into: &cues, nextID: &nextID)
-        #expect(cues.map(\.text) == ["third", "second", "first"])
+        #expect(cues.map(\.text) == ["first", "second", "third"])
+    }
+
+    @Test("sorting by start keeps same-start cues in the order they were added")
+    func sortedByStartKeepsTies() {
+        // Ids out of order on purpose: the tie is broken by position, not id.
+        let cues = [textCue(id: 9, start: 5, end: 6, "top"), textCue(id: 2, start: 1, end: 2, "early"),
+                    textCue(id: 7, start: 5, end: 6, "middle"), textCue(id: 1, start: 5, end: 6, "bottom")]
+        #expect(cues.sortedByStart(\.startTime).map(\.text) == ["early", "top", "middle", "bottom"])
+        let many = (0..<500).map { textCue(id: 500 - $0, start: Double($0 % 3), end: 10, "c\($0)") }
+        let sorted = many.sortedByStart(\.startTime)
+        for start in 0..<3 {
+            let run = sorted.filter { $0.startTime == Double(start) }.map(\.text)
+            #expect(run == many.filter { $0.startTime == Double(start) }.map(\.text))
+        }
+    }
+
+    @Test("the upper bound is the end of the equal-start run, where every store inserts")
+    func upperBoundEndsTheEqualStartRun() {
+        // The CEA-608 store inserts here too, so its simultaneous captions keep decode order as well.
+        let cues = [textCue(id: 0, start: 1, end: 2, "a"), textCue(id: 1, start: 5, end: 6, "b"),
+                    textCue(id: 2, start: 5, end: 6, "c"), textCue(id: 3, start: 9, end: 10, "d")]
+        #expect(AetherEngine.lowerBoundByStartTime(5, in: cues) == 1)
+        #expect(AetherEngine.upperBoundByStartTime(5, in: cues) == 3)
+        #expect(AetherEngine.upperBoundByStartTime(5, in: cues, from: 1) == 3)
+        #expect(AetherEngine.upperBoundByStartTime(0, in: cues) == 0)
+        #expect(AetherEngine.upperBoundByStartTime(7, in: cues) == 3)
+        #expect(AetherEngine.upperBoundByStartTime(9, in: cues) == 4)
+        #expect(AetherEngine.upperBoundByStartTime(5, in: []) == 0)
     }
 
     // MARK: - Trim and prune report change

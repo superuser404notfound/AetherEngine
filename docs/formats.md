@@ -1245,6 +1245,8 @@ Those runs predate the decoder in FFmpeg. The activator still runs for a rendere
 
 Subtitle cues come from one read of the source. Every cue, whatever its codec, ends up in a single published `[SubtitleCue]` list (`subtitleCues`) that the host renders as an overlay. Each packet decodes through `avcodec_decode_subtitle2`, except in-band CEA-608, which has an in-house line-21 decoder ([below](#in-band-cea-608-closed-captions)).
 
+Some SubRip tracks store each line of a two- or three-line subtitle as its own entry with the same timing, top line first. So the list is sorted by start time, and cues that start together keep the order they were decoded in, which is the source's. A host can stack them top to bottom as they come.
+
 This section covers:
 
 - how embedded cues are collected and how far ahead they reach,

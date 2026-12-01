@@ -34,6 +34,12 @@ the public-API contract.
   directory until some later native load. Engine creation and every `load()` now schedule the same sweep off
   their path, at most once every ten minutes. It still spares live owners and directories younger than an
   hour.
+- **Subtitle lines that start together stay in the source's order.** The retained cue store put each new
+  cue in front of the cues already sharing its start, so a SubRip track that stores each line of a subtitle
+  as its own entry with the same timing reached the host bottom line first, and
+  an overlay drawing `subtitleCues` in order showed it upside down. A new cue now goes after them, in the
+  CEA-608 caption store too (`upperBoundByStartTime`). Sidecar files and the native cue store's snapshots sort
+  with ties kept in order (`sortedByStart`), and `docs/api.md` states the order under Cue retention.
 
 ## [7.78.0] - 2026-11-30
 

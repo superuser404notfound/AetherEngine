@@ -1515,8 +1515,7 @@ extension AetherEngine {
         // Index range, deliberately not an ArraySlice: a live slice keeps a second reference to the
         // array's buffer, so the insert below would copy-on-write the whole store on every call.
         let lower = lowerBoundByStartTime(cue.startTime, in: cues)
-        var upper = lower
-        while upper < cues.count, cues[upper].startTime == cue.startTime { upper += 1 }
+        let upper = upperBoundByStartTime(cue.startTime, in: cues, from: lower)
 
         // A non-image cue already present with the same start and flattened text is a re-decode of a retained
         // line, not a new one. `cue.text` flattens both `.text` and `.richText` (#107 coloured teletext pages)
@@ -1548,18 +1547,33 @@ extension AetherEngine {
                 }
             }
         }
-        cues.insert(stamped, at: lower)
+        // After the cues already sharing this start, so simultaneous lines keep the order they were
+        // decoded in, which is the source's. Some SubRip tracks store each line of a two- or three-line
+        // subtitle as its own entry with the same timing, top line first; inserting at `lower` stacked
+        // them bottom line first.
+        cues.insert(stamped, at: upper)
         return true
     }
 
     /// First index of the start-sorted retained array whose cue starts at or after `startTime`.
-    /// Also the insert position for a cue with that start: a new cue goes in front of the cues
-    /// already sharing it, which is where the pre-#271 linear insert put it too.
+    /// Not an insert position: new cues go at `upperBoundByStartTime`.
     nonisolated static func lowerBoundByStartTime(_ startTime: Double, in cues: [SubtitleCue]) -> Int {
         var lo = 0, hi = cues.count
         while lo < hi {
             let mid = (lo + hi) / 2
             if cues[mid].startTime < startTime { lo = mid + 1 } else { hi = mid }
+        }
+        return lo
+    }
+
+    /// First index, at or after `lower`, whose cue starts after `startTime`: the end of the run of cues
+    /// sharing that start. Every cue store (`insertCueSorted`, the CEA-608 store) inserts here, after the
+    /// cues already sharing the start, so simultaneous cues stay in decode order.
+    nonisolated static func upperBoundByStartTime(_ startTime: Double, in cues: [SubtitleCue], from lower: Int = 0) -> Int {
+        var lo = lower, hi = cues.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if cues[mid].startTime <= startTime { lo = mid + 1 } else { hi = mid }
         }
         return lo
     }
