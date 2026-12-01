@@ -1301,6 +1301,7 @@ Sidecars are fetched once. A text sidecar over HTTP (SRT, WebVTT, ASS/SSA, by ex
 SubRip / ASS / SSA / WebVTT / mov_text produce `SubtitleCue.body = .text(String)`, or `.richText([SubtitleTextRun])` when the cue asks for styling (#233).
 
 - **One parser.** libavcodec converts every text format into an ASS event line before the engine sees it, so one override parser serves all of them.
+- **SubRip that is not UTF-8.** libavcodec drops every event whose text is not valid UTF-8. Old SubRip muxed into Matroska is often Windows-1252 or Windows-1254, so such a track delivered packets and no cue. The decoder re-encodes such a packet to UTF-8 first (`SubtitleTextCharset`). It reads Windows-1254 for a Turkish track, or when the text has a byte only Turkish uses in that page (Ğ İ Ş ğ ı ş) and the track is not Icelandic or Faroese. Everything else is read as Windows-1252. Valid UTF-8 is never touched.
 - **Run attributes.** Inline `\b` / `\i` / `\u` / `\s` / `\c` / `\1c` / `\fn` / `\fs` / `\r` become attributes on the runs (`isBold`, `isItalic`, `isUnderlined`, `isStruckThrough`, `color`, `fontName`, `fontSize`).
 - **Plain cues stay plain.** A cue that asks for nothing stays plain `.text` with the exact string it produced before.
 - **Newlines.** `\N` becomes a real newline either way, and `cue.text` flattens both forms.

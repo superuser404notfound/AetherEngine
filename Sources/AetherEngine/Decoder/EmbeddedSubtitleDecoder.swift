@@ -65,6 +65,10 @@ final class EmbeddedSubtitleDecoder {
     /// AE#1006: a PGS track of a PQ source carries a PQ palette, converted to sRGB per display set.
     private let pqPalette: Bool
 
+    /// The stream's declared language, which picks the code page for SubRip text that is not UTF-8
+    /// (`SubtitleTextCharset`). Nil for a decoder built from parameters alone.
+    private var textLanguage: String?
+
     /// Open the subtitle decoder for `stream`. Returns `nil` if the codec couldn't be opened.
     convenience init?(stream: UnsafeMutablePointer<AVStream>, sourceVideoWidth: Int32, sourceVideoHeight: Int32, sourceIsPQ: Bool = false, preserveASSMarkup: Bool = false, teletextPage: Int? = nil) {
         guard let codecpar = stream.pointee.codecpar else { return nil }
@@ -73,6 +77,9 @@ final class EmbeddedSubtitleDecoder {
                   preserveASSMarkup: preserveASSMarkup, teletextPage: teletextPage)
         // Some demuxers default to AVDISCARD_DEFAULT and swallow packets; force NONE so everything reaches av_read_frame.
         stream.pointee.discard = AVDISCARD_NONE
+        if let entry = av_dict_get(stream.pointee.metadata, "language", nil, 0) {
+            textLanguage = String(cString: entry.pointee.value)
+        }
     }
 
     /// Open the subtitle decoder for a stream's parameters alone. #921: a bitmap sidecar keeps a
@@ -512,6 +519,14 @@ final class EmbeddedSubtitleDecoder {
             capturedPayload = Array(UnsafeBufferPointer(start: data.advanced(by: 10),
                                                         count: Int(pkt.pointee.size) - 10))
             return decodeWithStrippedPrefix(ctx: ctx, pkt: pkt, prefix: 10, sub: sub, gotSub: gotSub)
+        }
+
+        // 3. SubRip text in a single-byte code page, which libavcodec refuses as invalid UTF-8.
+        let id = ctx.pointee.codec_id
+        if id == AV_CODEC_ID_SUBRIP || id == AV_CODEC_ID_SRT,
+           let utf8 = SubtitleTextCharset.utf8Payload(
+               UnsafeBufferPointer(start: data, count: Int(pkt.pointee.size)), language: textLanguage) {
+            return decodeWithReplacedPayload(ctx: ctx, pkt: pkt, payload: utf8, sub: sub, gotSub: gotSub)
         }
 
         return avcodec_decode_subtitle2(ctx, sub, gotSub, pkt)
