@@ -8474,11 +8474,14 @@ public final class AetherEngine: ObservableObject {
             while true {
                 try? await Task.sleep(nanoseconds: UInt64(AetherEngine.airPlayProgressPollSeconds * 1_000_000_000))
                 guard let self, !Task.isCancelled, self.loadGeneration == gen,
-                      self.airPlayActive, self.airPlayServedMasterToReceiver else { return }
+                      self.airPlayActive, self.airPlayServedMasterToReceiver,
+                      let host = self.nativeHost else { return }
+                // A paused session gives no verdict: its receiver fetches nothing and its clock stands
+                // still exactly like a refusal, and the fallback would resume it against the viewer's
+                // pause. The rebuild armed this only for an autostart load for the same reason.
+                guard host.transportIntentIsPlaying else { return }
                 let now = DispatchTime.now().uptimeNanoseconds
-                let pausedAgainstIntent = self.nativeHost.map {
-                    $0.timeControlStatus == .paused && $0.transportIntentIsPlaying
-                } ?? false
+                let pausedAgainstIntent = host.timeControlStatus == .paused
                 if pausedAgainstIntent { pausedSince = pausedSince ?? now } else { pausedSince = nil }
                 let receiverRequests = self.nativeVideoSession?.receiverMediaRequestCount ?? 0
                 let verdict = AirPlayPlaylistDecision.receiverStart(
@@ -8512,7 +8515,7 @@ public final class AetherEngine: ObservableObject {
     @MainActor
     private func handleRefusedAirPlayMaster(baseline: Double, position: Double, elapsed: Double) {
         guard airPlayActive, airPlayServedMasterToReceiver else { return }
-        guard let host = nativeHost, let session = nativeVideoSession,
+        guard let host = nativeHost, host.transportIntentIsPlaying, let session = nativeVideoSession,
               let mediaURL = session.mediaPlaylistURL else { return }
         // Deliberately NOT gated on `state`: a refused session parks at paused, which is exactly the case
         // this exists for, and an earlier version guarded on `state == .playing` and therefore never fired
@@ -8550,6 +8553,7 @@ public final class AetherEngine: ObservableObject {
     private func holdExternalPlaybackEdgesForItemSwap() {
         airPlayItemSwapSettle?.cancel()
         airPlayItemSwapSettling = true
+        let gen = loadGeneration
         airPlayItemSwapSettle = Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(AetherEngine.airPlayItemSwapSettleSeconds * 1_000_000_000))
             guard let self, !Task.isCancelled else { return }
@@ -8557,6 +8561,11 @@ public final class AetherEngine: ObservableObject {
             self.airPlayItemSwapSettle = nil
             // A rebuild that started meanwhile owns the held edge and reconciles when it ends.
             guard !self.sessionPreservingReloadInFlight else { return }
+            // Any other load since the swap read the route for itself; the edge was the old session's.
+            guard self.loadGeneration == gen else {
+                self.externalPlaybackEdgeHeld = false
+                return
+            }
             self.reconcileExternalPlaybackAfterReload()
         }
     }

@@ -571,18 +571,18 @@ final class HLSLocalServer: @unchecked Sendable {
         return receiverMediaRequests
     }
 
-    private func noteMediaRequest(fd: Int32) {
+    private func noteMediaRequest(peer: String?) {
         stateLock.lock(); servedMediaBytes = true; stateLock.unlock()
-        guard let peer = Self.peerAddress(of: fd),
-              Self.isReceiverPeer(peer, ownAddresses: Self.ownIPAddresses()) else { return }
+        guard let peer, Self.isReceiverPeer(peer, ownAddresses: Self.ownIPAddresses()) else { return }
         stateLock.lock(); receiverMediaRequests += 1; stateLock.unlock()
     }
 
-    /// Whether a peer is another device: not loopback, not one of `ownAddresses` (AE#1150).
-    static func isReceiverPeer(_ peer: String, ownAddresses: Set<String>) -> Bool {
+    /// Whether a peer is another device: not loopback, not one of `ownAddresses` (AE#1150). The
+    /// addresses are read only for a peer that is not loopback, so local playback walks no interfaces.
+    static func isReceiverPeer(_ peer: String, ownAddresses: @autoclosure () -> Set<String>) -> Bool {
         let bare = bareAddress(peer)
         if bare.hasPrefix("127.") || bare == "::1" { return false }
-        return !ownAddresses.contains(bare)
+        return !ownAddresses().contains(bare)
     }
 
     /// The address without an IPv6 zone and without the IPv4-mapped prefix, so both sides compare.
@@ -1154,7 +1154,8 @@ final class HLSLocalServer: @unchecked Sendable {
         EngineLog.emit("[HLSLocalServer] \(loggedRequest) fd=\(fd)", category: .hlsServer)
         // #227 diag: name each distinct client once, so an AirPlay session shows whether the receiver fetches
         // for itself (its own LAN address appears) or the sender pulls everything (only 127.0.0.1 / own IP).
-        if let peer = Self.peerAddress(of: fd) {
+        let peer = Self.peerAddress(of: fd)
+        if let peer {
             stateLock.lock()
             let isNewPeer = loggedPeers.insert(peer).inserted
             stateLock.unlock()
@@ -1380,7 +1381,7 @@ final class HLSLocalServer: @unchecked Sendable {
             return send200(fd: fd, path: normalizedPath, data: data, contentType: "video/mp4")
 
         case "/init.mp4":
-            noteMediaRequest(fd: fd)
+            noteMediaRequest(peer: peer)
             let data = provider?.initSegment() ?? Data()
             if data.isEmpty {
                 return send404(fd: fd, path: normalizedPath,
@@ -1406,7 +1407,7 @@ final class HLSLocalServer: @unchecked Sendable {
             }
             if normalizedPath.hasPrefix("/seg"),
                normalizedPath.hasSuffix(".mp4") {
-                noteMediaRequest(fd: fd)
+                noteMediaRequest(peer: peer)
                 let indexStr = normalizedPath.dropFirst(4).dropLast(4)
                 if let index = Int(indexStr), index >= 0 {
                     // AE#418 round 7: every exit from this branch says what became of the request, so
