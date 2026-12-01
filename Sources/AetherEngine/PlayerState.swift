@@ -1330,6 +1330,11 @@ public struct LoadOptions: Sendable, Equatable {
     /// `InverseTelecineMode`.
     public var inverseTelecine: InverseTelecineMode = .auto
 
+    /// H.264 and HEVC that play on the software path decode through libavcodec's VideoToolbox hwaccel
+    /// instead of on the CPU. libavcodec keeps parsing the stream, so A53 captions, timestamps and the
+    /// deinterlacer work as before; a stream VideoToolbox refuses is decoded in software. Default false.
+    public var softwarePathHardwareDecode: Bool = false
+
     /// AE#461: which decode path this session runs on when the host needs to overrule the engine's
     /// own routing. `.automatic` (default) leaves the routing alone. `.software` serves the source
     /// through `SoftwarePlaybackHost` (libavcodec / dav1d) whatever the routing concluded, scoped to

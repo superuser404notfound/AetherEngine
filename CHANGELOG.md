@@ -10,6 +10,14 @@ the public-API contract.
 
 ## [Unreleased]
 
+### Added
+
+- **Hardware decode for H.264 and HEVC on the software path (`LoadOptions.softwarePathHardwareDecode`).**
+  `SoftwareVideoDecoder` then decodes those codecs through libavcodec's VideoToolbox hwaccel, so captions,
+  timestamp repair and the deinterlacer stay as they are. A stream VideoToolbox refuses is decoded in software,
+  and one it accepts but fails before its first frame reopens in software at the next keyframe. Off by default.
+  The case it is for: a 2160p50 HEVC live channel on an Apple TV 4K (A10X) reached 35 to 38 fps decoded on the CPU.
+
 ### Fixed
 
 - **Dolby Vision files with frames that carry no RPU play at full rate.** A UHD Blu-ray remux had no RPU (and no
