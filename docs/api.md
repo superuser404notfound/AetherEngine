@@ -367,6 +367,8 @@ options.escalatesToSoftwarePath  // default true; false declines the rebuild
 
 **Opting out.** A host that re-plans a failing title with its own ladder (a transcode rung, a second player) sets `escalatesToSoftwarePath = false` and gets the failure as `.error`. It is a tuning field, correctable through `reloadAtCurrentPosition(applying:)`.
 
+**A display refusal of an H.264 HDR master on tvOS.** After `-11848` or `-11868` refuses the HDR master of an H.264 source, the media playlist shows the picture in wrong colours on tvOS. The engine takes the same step there, after the media playlist is mounted. The absorbed failure carries the domain `AetherEngine.DisplayRefusal` and the refusal code. See [formats › HDR routing](formats.md#hdr-routing).
+
 **Live joins.** A live join takes the same step when the source delivers video for the whole keyframe wait (15 s), but no picture the native route can start a segment on: no IDR, and no recovery point with `recovery_frame_cnt` 0. A feed that carries only gradual intra refresh looks like this (AE#627). Reopening would join the same bitstream, so the first join does not spend its reopen cycles on it.
 
 - The absorbed failure carries the domain `AetherEngine.LiveJoin`.

@@ -111,6 +111,31 @@ enum SoftwarePathEscalation {
     /// stream by decoding through it.
     static let liveJoinErrorDomain = "AetherEngine.LiveJoin"
 
+    /// A display refusal of an H.264 HDR master on a platform that then shows the media playlist in wrong
+    /// colours (`refusedH264HDRMasterGoesToSoftware`). A verdict on what the native route does with this
+    /// source on this display, which the software host, drawing its own tagged buffers, does not share.
+    static let displayRefusalErrorDomain = "AetherEngine.DisplayRefusal"
+
+    /// Whether the media playlist a display refusal leaves an H.264 HDR session on shows it in wrong
+    /// colours. Measured on an Apple TV 4K (A10X) with an H.264 Main PQ film after `-11848`: SSIM 0.82
+    /// against the source, where the same film on a Mac reads 0.95. Only tvOS was measured, so only tvOS
+    /// answers yes; HEVC and AV1 HDR keep the media playlist everywhere.
+    #if os(tvOS)
+    static let mediaPlaylistMisconvertsRefusedH264HDR = true
+    #else
+    static let mediaPlaylistMisconvertsRefusedH264HDR = false
+    #endif
+
+    /// Whether a session whose HDR master the display refused moves to the software path instead of
+    /// staying on the media playlist. `masterRefusedByDisplay` already means a display refusal code of a
+    /// master serving an HDR source (AE#849).
+    static func refusedH264HDRMasterGoesToSoftware(
+        masterRefusedByDisplay: Bool, isH264: Bool,
+        mediaPlaylistMisconverts: Bool = mediaPlaylistMisconvertsRefusedH264HDR
+    ) -> Bool {
+        masterRefusedByDisplay && isH264 && mediaPlaylistMisconverts
+    }
+
     /// Whether a failed native item is worth handing to the engine's own decoder.
     ///
     /// The domain is the discriminator. A CoreMedia failure is a verdict on the MEDIA, which is the
@@ -130,6 +155,6 @@ enum SoftwarePathEscalation {
         // mounts AVPlayer once more, whose failure then surfaces. A live one has its own reroutes.
         guard !availability.nativeRemoteHLS || availability.finitePlaylist else { return false }
         return errorDomain == mediaErrorDomain || errorDomain == liveJoinErrorDomain
-            || errorDomain == videoConfigurationErrorDomain
+            || errorDomain == videoConfigurationErrorDomain || errorDomain == displayRefusalErrorDomain
     }
 }

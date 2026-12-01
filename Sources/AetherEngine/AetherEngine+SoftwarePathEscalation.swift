@@ -1,4 +1,5 @@
 import Foundation
+import AetherLibavcodec
 
 /// AE#561: the rung under every native recovery, taken when AVPlayer refuses the media itself.
 ///
@@ -48,6 +49,32 @@ extension AetherEngine {
     }
 
 
+    /// After a display refusal of an H.264 HDR master, move the session to the software path where the
+    /// media playlist would show it in wrong colours (`SoftwarePathEscalation.refusedH264HDRMasterGoesToSoftware`).
+    /// The media playlist is mounted first, so the viewer gets a picture while the rebuild runs, and the
+    /// rebuild is the same one-per-session rung a CoreMedia refusal takes.
+    @MainActor
+    func escalateRefusedH264HDRMasterIfDue(code: Int, expectedGeneration: UInt64) {
+        guard SoftwarePathEscalation.refusedH264HDRMasterGoesToSoftware(
+            masterRefusedByDisplay: masterRefusedByDisplay,
+            isH264: lastDetectedVideoCodec == AV_CODEC_ID_H264) else { return }
+        let request = SoftwarePathEscalation.Request(
+            domain: SoftwarePathEscalation.displayRefusalErrorDomain, code: code,
+            message: "the display refused the HDR master of an H.264 source, which the media playlist "
+                + "shows in wrong colours on this platform",
+            positionSeconds: positionForSessionRebuild)
+        guard SoftwarePathEscalation.shouldEscalate(
+            errorDomain: request.domain, availability: currentEscalationAvailability) else {
+            EngineLog.emit(
+                "[AetherEngine] display refused the H.264 HDR master (code=\(code)); the software path is not "
+                + "on offer for this session, so it stays on the media playlist", category: .engine)
+            return
+        }
+        Task { @MainActor in
+            await self.escalateToSoftwarePath(request, expectedGeneration: expectedGeneration)
+        }
+    }
+
     /// Rebuild this session on the software path, once, because the native one refused the media.
     /// `expectedGeneration` is the session the failure was raised under (audit LIF-103).
     @MainActor
@@ -78,9 +105,15 @@ extension AetherEngine {
         // reporter's box), so the event and the rebuild disagreed by that gap.
         let resumesAt = positionForSessionRebuild
 
-        let verdict = request.domain == SoftwarePathEscalation.liveJoinErrorDomain
-            ? "the native route cannot open this live bitstream"
-            : "AVPlayer refused the media (\(request.domain)/\(request.code))"
+        let verdict: String
+        switch request.domain {
+        case SoftwarePathEscalation.liveJoinErrorDomain:
+            verdict = "the native route cannot open this live bitstream"
+        case SoftwarePathEscalation.displayRefusalErrorDomain:
+            verdict = "the display refused the H.264 HDR master (code=\(request.code)), and the media playlist shows it in wrong colours here"
+        default:
+            verdict = "AVPlayer refused the media (\(request.domain)/\(request.code))"
+        }
         EngineLog.emit(
             "[AetherEngine] #561 \(verdict) at "
             + "\(String(format: "%.2f", resumesAt))s; rebuilding this session on the "

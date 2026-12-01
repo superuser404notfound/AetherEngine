@@ -3591,6 +3591,7 @@ public final class AetherEngine: ObservableObject {
         // Resume only a viewer who was playing; the host's intent (#122) survives the in-place swap.
         // A paused title refused behind the tvOS screensaver used to start itself and wake it.
         if host.transportIntentIsPlaying { host.play() }
+        escalateRefusedH264HDRMasterIfDue(code: rejection.code, expectedGeneration: expectedGeneration)
     }
 
     /// #35 readiness-gate settle windows. Generous enough that a slow-but-healthy cold start reads as
@@ -3880,6 +3881,7 @@ public final class AetherEngine: ObservableObject {
                 // the host's startup path -- no false-negative terminal error, still bounded.
                 _ = await host.awaitStartupReadiness(timeoutSeconds: Self.startupGateMediaSeconds)
                 try checkLoadCurrent(gen)
+                if let refusal { escalateRefusedH264HDRMasterIfDue(code: refusal.code, expectedGeneration: gen) }
                 return
 
             case .giveUp:
