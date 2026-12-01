@@ -9,6 +9,7 @@ import Testing
 /// the rebuild sampled before the seek. Measured on an Apple TV: reload begin `resumeAt=47.10s`,
 /// `seek(to:15.25) stashed during load`, the deferred ticket rejected, the rebuilt item loaded at
 /// 47.10 s and played on from there.
+@Suite(.timeLimit(.minutes(3)))
 struct RebuildCarriesStashedSeekTests {
 
     private static let hostSeek = AetherEngine.PendingPreReadySeek(seconds: 15.25, origin: .host)
@@ -91,14 +92,14 @@ struct RebuildCarriesStashedSeekTests {
         #expect(!engine.isSeeking)
     }
 
-    /// The kept stash resolves the way every loading-window seek does: once the rebuild settles, the
-    /// deferred ticket hands over (`.superseded`) to the replayed seek, whose `.began` follows. Neither
-    /// event exists when the teardown rejected the stash.
+    /// The kept stash resolves the way every loading-window seek does: the transition out of `.loading`
+    /// replays it as a seek of its own. The engine here has no host to land that seek on, so it is sent
+    /// into an ended session, where it ends at once with a standalone rejection carrying the stash's
+    /// target. Without the carry the teardown already rejected the stash and nothing is replayed.
     @MainActor
     @Test("the kept stash replays once the rebuild settles")
     func keptStashReplaysOnSettle() async throws {
         let engine = try AetherEngine()
-        engine.loadedURL = URL(string: "http://127.0.0.1:9/source.mkv")
         engine.state = .loading
         var events: [SeekEvent] = []
         let sub = engine.seekEvents.sink { events.append($0) }
@@ -108,12 +109,13 @@ struct RebuildCarriesStashedSeekTests {
         let deferredID = try #require(events.first?.id)
         engine.stopInternal(resetDisplayCriteria: false, keepCustomReader: true, keepsStashedSeek: true)
         engine.state = .playing
+        #expect(engine.pendingPreReadySeek == nil)
+        engine.state = .idle
 
         try await waitFor {
-            events.contains { $0.id == deferredID && $0.outcome == .superseded }
-                && events.contains { $0.id != deferredID && $0.outcome == .began && $0.target == 15.25 }
+            events.contains { $0.id != deferredID && $0.outcome == .rejected(.noActiveSession) && $0.target == 15.25 }
         }
-        #expect(engine.pendingPreReadySeek == nil)
+        #expect(!events.contains { $0.id == deferredID && $0.outcome == .rejected(.noActiveSession) })
     }
 
     @MainActor
