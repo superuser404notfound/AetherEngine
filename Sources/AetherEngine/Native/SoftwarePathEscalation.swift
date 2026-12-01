@@ -132,7 +132,18 @@ enum SoftwarePathEscalation {
         let isH264: Bool
         let sourceIsHDR: Bool
         let servingMasterPlaylist: Bool
-        let panelPresentsHDR: Bool
+        /// The panel is known to be in SDR: a display refused this session's HDR master
+        /// (`masterRefusedByDisplay`), an earlier refusal is latched for the process (`panelRefusedHDRMaster`),
+        /// or the display is not eligible for HDR. Not the FEL fold gate's flag, which a playlist parse
+        /// failure also clears and which starts false on a box locked to HDR output.
+        let panelKnownInSDR: Bool
+    }
+
+    /// `MediaPlaylistRoute.panelKnownInSDR` from what the engine knows. An unknown display (`nil`) is not
+    /// evidence of SDR.
+    static func panelKnownInSDR(masterRefusedByDisplay: Bool, refusalLatched: Bool,
+                                displayEligibleForHDR: Bool?) -> Bool {
+        masterRefusedByDisplay || refusalLatched || displayEligibleForHDR == false
     }
 
     /// Whether the session moves to the software path instead of staying on the media playlist. Decided on
@@ -144,7 +155,7 @@ enum SoftwarePathEscalation {
         mediaPlaylistMisconverts: Bool = mediaPlaylistMisconvertsH264HDR
     ) -> Bool {
         mediaPlaylistMisconverts && route.isH264 && route.sourceIsHDR
-            && !route.servingMasterPlaylist && !route.panelPresentsHDR
+            && !route.servingMasterPlaylist && route.panelKnownInSDR
     }
 
     /// Whether a failed native item is worth handing to the engine's own decoder.

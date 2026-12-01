@@ -14,16 +14,16 @@ struct RefusedHDRMasterEscalationTests {
         alreadyEscalated: false, preferredDecodePath: .automatic, nativeRemoteHLS: false)
 
     private static let h264HDROnMedia = SoftwarePathEscalation.MediaPlaylistRoute(
-        isH264: true, sourceIsHDR: true, servingMasterPlaylist: false, panelPresentsHDR: false)
+        isH264: true, sourceIsHDR: true, servingMasterPlaylist: false, panelKnownInSDR: true)
 
     private static func route(isH264: Bool = true, sourceIsHDR: Bool = true,
-                              servingMasterPlaylist: Bool = false, panelPresentsHDR: Bool = false)
+                              servingMasterPlaylist: Bool = false, panelKnownInSDR: Bool = true)
         -> SoftwarePathEscalation.MediaPlaylistRoute {
         .init(isH264: isH264, sourceIsHDR: sourceIsHDR,
-              servingMasterPlaylist: servingMasterPlaylist, panelPresentsHDR: panelPresentsHDR)
+              servingMasterPlaylist: servingMasterPlaylist, panelKnownInSDR: panelKnownInSDR)
     }
 
-    @Test("only H.264 HDR on the media playlist to a panel in SDR, and only where that misconverts")
+    @Test("only H.264 HDR on the media playlist to a panel known to be in SDR, and only where that misconverts")
     func whoGoesToSoftware() {
         #expect(SoftwarePathEscalation.h264HDRMediaPlaylistGoesToSoftware(
             Self.h264HDROnMedia, mediaPlaylistMisconverts: true))
@@ -34,9 +34,23 @@ struct RefusedHDRMasterEscalationTests {
         #expect(!SoftwarePathEscalation.h264HDRMediaPlaylistGoesToSoftware(
             Self.route(servingMasterPlaylist: true), mediaPlaylistMisconverts: true))
         #expect(!SoftwarePathEscalation.h264HDRMediaPlaylistGoesToSoftware(
-            Self.route(panelPresentsHDR: true), mediaPlaylistMisconverts: true))
+            Self.route(panelKnownInSDR: false), mediaPlaylistMisconverts: true))
         #expect(!SoftwarePathEscalation.h264HDRMediaPlaylistGoesToSoftware(
             Self.h264HDROnMedia, mediaPlaylistMisconverts: false))
+    }
+
+    @Test("the panel counts as SDR only on a refusal, the latch or an ineligible display")
+    func panelKnownInSDR() {
+        #expect(SoftwarePathEscalation.panelKnownInSDR(
+            masterRefusedByDisplay: true, refusalLatched: false, displayEligibleForHDR: true))
+        #expect(SoftwarePathEscalation.panelKnownInSDR(
+            masterRefusedByDisplay: false, refusalLatched: true, displayEligibleForHDR: true))
+        #expect(SoftwarePathEscalation.panelKnownInSDR(
+            masterRefusedByDisplay: false, refusalLatched: false, displayEligibleForHDR: false))
+        #expect(!SoftwarePathEscalation.panelKnownInSDR(
+            masterRefusedByDisplay: false, refusalLatched: false, displayEligibleForHDR: true))
+        #expect(!SoftwarePathEscalation.panelKnownInSDR(
+            masterRefusedByDisplay: false, refusalLatched: false, displayEligibleForHDR: nil))
     }
 
     @Test("only tvOS is measured to misconvert")
@@ -95,7 +109,7 @@ struct RefusedHDRMasterEscalationTests {
     }
 
     @MainActor
-    @Test("HEVC HDR, a master and a panel in HDR are each left where they are")
+    @Test("HEVC HDR, a master and a panel not known to be in SDR are each left where they are")
     func othersStay() async throws {
         let engine = try Self.engineWithSession()
         defer { engine.stop() }
@@ -104,7 +118,7 @@ struct RefusedHDRMasterEscalationTests {
         defer { sub.cancel() }
 
         for route in [Self.route(isH264: false), Self.route(servingMasterPlaylist: true),
-                      Self.route(panelPresentsHDR: true), Self.route(sourceIsHDR: false)] {
+                      Self.route(panelKnownInSDR: false), Self.route(sourceIsHDR: false)] {
             engine.escalateH264HDRMediaPlaylistIfDue(
                 code: 0, expectedGeneration: engine.loadGeneration,
                 route: route, mediaPlaylistMisconverts: true)

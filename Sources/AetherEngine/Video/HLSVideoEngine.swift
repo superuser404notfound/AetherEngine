@@ -1613,8 +1613,6 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// readout, cleared by a refused master (`notePanelPresentsHDR(_:)`).
     private let panelPresentsHDRFlag: OSAllocatedUnfairLock<Bool>
 
-    var panelPresentsHDR: Bool { panelPresentsHDRFlag.withLock { $0 } }
-
     func notePanelPresentsHDR(_ presents: Bool) {
         let changed = panelPresentsHDRFlag.withLock { flag -> Bool in
             defer { flag = presents }

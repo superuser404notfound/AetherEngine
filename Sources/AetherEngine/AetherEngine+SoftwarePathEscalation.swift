@@ -57,7 +57,9 @@ extension AetherEngine {
             isH264: lastDetectedVideoCodec == AV_CODEC_ID_H264,
             sourceIsHDR: session.servedSourceIsHDR,
             servingMasterPlaylist: session.servingMasterPlaylist,
-            panelPresentsHDR: session.panelPresentsHDR)
+            panelKnownInSDR: SoftwarePathEscalation.panelKnownInSDR(
+                masterRefusedByDisplay: masterRefusedByDisplay, refusalLatched: Self.panelRefusedHDRMaster,
+                displayEligibleForHDR: sessionObservedDisplayCaps?.supportsHDR))
     }
 
     /// Move an H.264 HDR session that plays the media playlist to a panel in SDR onto the software path,

@@ -16,7 +16,8 @@ the public-API contract.
   `-11868`) the session plays the media playlist to a panel in SDR, and on an Apple TV 4K (A10X) an H.264 Main PQ
   film then showed wrong colours: SSIM 0.82 against the source, where the same film on a Mac reads 0.95. The
   engine now decides on that state, not on the refusal, so a later title routed straight to the media playlist
-  by the process-wide refusal latch, and a display that never took HDR, are covered too. Once the media playlist
+  by the process-wide refusal latch, and a display not eligible for HDR, are covered too; a playlist
+  parse failure or a box locked to HDR output stays native. Once the media playlist
   is mounted it rebuilds the session on the software path at its playhead, as the one escalation per session.
   HEVC, AV1 and every other platform keep the media playlist. The software path's own SSIM on that box is not
   measured yet. Covered by `RefusedHDRMasterEscalationTests`.
