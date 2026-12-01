@@ -15,7 +15,7 @@ the public-API contract.
 - **Dolby Vision files with frames that carry no RPU play at full rate.** A UHD Blu-ray remux had no RPU (and no
   enhancement layer) on 11 of every 24 frames. Apple's decoder drops such frames and everything that references
   them, so on the native route the picture moved once a second. The producer now appends the last RPU to every
-  frame without one: 28 frames in 30 s before, 696 after.
+  frame without one, until a keyframe arrives without one: 28 frames in 30 s before, 693 to 696 after.
 - **Software live without DVR keeps the picture on the clock after a stall (AE#1145).** A source that came
   back with a burst of audio ahead of its video closed the read gate on the audio lead, so the parked video
   ran out and the picture fell up to 3 s behind the clock in slow motion, then jumped ahead. The gate now

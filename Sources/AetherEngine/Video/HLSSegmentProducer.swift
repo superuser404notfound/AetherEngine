@@ -1327,6 +1327,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
         }
         discardPregateScanState()
         fieldJoiner?.reset()
+        rpuGapFiller?.reset()
         #if DolbyVisionFelCurves
         felLookahead?.reset()
         #endif
@@ -4789,14 +4790,16 @@ final class HLSSegmentProducer: @unchecked Sendable {
                             if !loggedP7ConversionFailure {
                                 loggedP7ConversionFailure = true
                                 EngineLog.emit(
-                                    "[HLSSegmentProducer] DV P7->8.1 conversion failed for a packet; dropped the RPU, "
-                                    + "degrading affected frames to the HDR10 base",
+                                    "[HLSSegmentProducer] DV P7->8.1 conversion failed for a packet; dropped the RPU. "
+                                    + "Inside a Dolby Vision run the frame carries the previous RPU, "
+                                    + "else it degrades to the HDR10 base",
                                     category: .session
                                 )
                             }
                         }
                     }
-                    if rpuGapFiller?.process(packet) == .filled, !loggedRPUGapFill {
+                    if rpuGapFiller?.process(packet, isKeyframe: (packet.pointee.flags & AV_PKT_FLAG_KEY) != 0) == .filled,
+                       !loggedRPUGapFill {
                         loggedRPUGapFill = true
                         EngineLog.emit(
                             "[HLSSegmentProducer] Dolby Vision frame without an RPU (pts=\(packet.pointee.pts)); "
@@ -5120,6 +5123,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
             + "packetsRead=\(packetsRead) "
             + "packetsWritten=\(packetsWrittenCount) lastError=\(lastError) "
             + "elapsed=\(String(format: "%.0f", elapsedMs))ms cacheCount=\(cache.count)"
+            + ((rpuGapFiller?.filledCount ?? 0) > 0 ? " rpuGapFills=\(rpuGapFiller!.filledCount)" : "")
             + (frameGrid.map { " frameGrid=1/\($0.outputTimeBase.den)x\($0.frameTicks) "
                 + "onGrid=\(griddedVideoPackets) offGrid=\(offGridVideoPackets)"
                 + (pulldownRetimer == nil ? "" : " pulldownRetimed=\(retimedVideoPackets)") } ?? ""),

@@ -12,21 +12,28 @@ import AetherLibavcodec
 /// a stall.
 ///
 /// Runs after the P7 to 8.1 conversion, so the carried RPU is already in the output profile. Packets
-/// before the first RPU stay untouched, as does a framing this cannot rebuild.
+/// before the first RPU stay untouched, as does a framing this cannot rebuild. A keyframe without an RPU
+/// ends the carry: from there on the stream is not Dolby Vision (a spliced HDR10 or SDR part), and a
+/// stale RPU would reshape it.
 struct DoviRpuGapFiller {
     enum Outcome: Equatable {
         /// The packet carries its own RPU, which is now the one carried forward.
         case hasRPU
         /// The packet had none and now carries the previous one.
         case filled
-        /// No RPU seen yet, or the packet could not be rebuilt; left as it was.
+        /// No RPU to carry (none seen yet, or a keyframe without one ended the carry), or the packet could
+        /// not be rebuilt; left as it was.
         case untouched
     }
 
     private static let nalTypeRPU: UInt8 = 62
 
     let framing: VideoNALFraming
-    private var lastRPU: [UInt8]?
+    /// The last RPU NAL behind its start code or length field, ready to append. Kept in one buffer that is
+    /// overwritten in place, since nearly every frame of a healthy stream carries an RPU.
+    private var carried: [UInt8] = []
+    private var carrying = false
+    /// Frames filled over this filler's life, for the producer's end-of-pump line.
     private(set) var filledCount = 0
 
     init(framing: VideoNALFraming) {
@@ -35,33 +42,30 @@ struct DoviRpuGapFiller {
 
     /// Clears the carried RPU. A seek or restart reads from an IRAP onward, where nothing older applies.
     mutating func reset() {
-        lastRPU = nil
+        carrying = false
     }
 
-    mutating func process(_ packet: UnsafeMutablePointer<AVPacket>) -> Outcome {
+    mutating func process(_ packet: UnsafeMutablePointer<AVPacket>, isKeyframe: Bool) -> Outcome {
         guard let data = packet.pointee.data, packet.pointee.size > 0 else { return .untouched }
-        let size = Int(packet.pointee.size)
 
-        var found: [UInt8]?
-        A53SEIParser.forEachNAL(UnsafePointer(data), size, framing) { nal, len in
+        var found: (UnsafePointer<UInt8>, Int)?
+        A53SEIParser.forEachNAL(UnsafePointer(data), Int(packet.pointee.size), framing) { nal, len in
             guard len >= 2, (nal[0] >> 1) & 0x3F == Self.nalTypeRPU else { return }
-            found = Array(UnsafeBufferPointer(start: nal, count: len))
+            found = (nal, len)
         }
-        if let found {
-            lastRPU = found
+        if let (nal, len) = found {
+            if let prefix = Self.prefix(for: len, framing: framing) {
+                carried.removeAll(keepingCapacity: true)
+                carried.append(contentsOf: prefix)
+                carried.append(contentsOf: UnsafeBufferPointer(start: nal, count: len))
+                carrying = true
+            } else {
+                carrying = false
+            }
             return .hasRPU
         }
-        guard let rpu = lastRPU, let prefix = Self.prefix(for: rpu.count, framing: framing) else {
-            return .untouched
-        }
-
-        let extra = prefix.count + rpu.count
-        guard av_grow_packet(packet, Int32(extra)) == 0, let grown = packet.pointee.data else {
-            return .untouched
-        }
-        let tail = grown + size
-        prefix.withUnsafeBufferPointer { tail.update(from: $0.baseAddress!, count: prefix.count) }
-        rpu.withUnsafeBufferPointer { (tail + prefix.count).update(from: $0.baseAddress!, count: rpu.count) }
+        if isKeyframe { carrying = false }
+        guard carrying, BluRayDolbyVisionLayers.append(carried, to: packet) else { return .untouched }
         filledCount += 1
         return .filled
     }

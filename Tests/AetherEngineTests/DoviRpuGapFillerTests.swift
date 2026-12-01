@@ -36,8 +36,8 @@ struct DoviRpuGapFillerTests {
         Array(UnsafeBufferPointer(start: packet.pointee.data, count: Int(packet.pointee.size)))
     }
 
-    private func run(_ filler: inout DoviRpuGapFiller, _ input: [UInt8]) -> (DoviRpuGapFiller.Outcome, [UInt8])? {
-        withPacket(input) { pkt in (filler.process(pkt), bytes(of: pkt)) }
+    private func run(_ filler: inout DoviRpuGapFiller, _ input: [UInt8], keyframe: Bool = false) -> (DoviRpuGapFiller.Outcome, [UInt8])? {
+        withPacket(input) { pkt in (filler.process(pkt, isKeyframe: keyframe), bytes(of: pkt)) }
     }
 
     @Test("Annex B: a gap after an RPU gets that RPU appended behind a start code", .timeLimit(.minutes(3)))
@@ -86,6 +86,21 @@ struct DoviRpuGapFillerTests {
         #expect(filler.filledCount == 0)
     }
 
+    @Test("A keyframe without an RPU ends the carry, and the next RPU starts it again", .timeLimit(.minutes(3)))
+    func keyframeWithoutRPUEndsTheCarry() throws {
+        var filler = DoviRpuGapFiller(framing: .annexB)
+        _ = try #require(run(&filler, annexB([slice, rpuA]), keyframe: true))
+        let splice = try #require(run(&filler, annexB([slice]), keyframe: true))
+        #expect(splice.0 == .untouched)
+        #expect(splice.1 == annexB([slice]))
+        let afterSplice = try #require(run(&filler, annexB([slice])))
+        #expect(afterSplice.0 == .untouched)
+
+        _ = try #require(run(&filler, annexB([slice, rpuB]), keyframe: true))
+        let gap = try #require(run(&filler, annexB([slice])))
+        #expect(gap.1 == annexB([slice, rpuB]))
+    }
+
     @Test("A 2-byte length field is left alone rather than rebuilt", .timeLimit(.minutes(3)))
     func shortLengthFieldIsUntouched() throws {
         var filler = DoviRpuGapFiller(framing: .lengthPrefixed(size: 2))
@@ -110,7 +125,7 @@ struct DoviRpuGapFillerTests {
         gapBytes.withUnsafeBytes { _ = memcpy(src.pointee.data, $0.baseAddress, gapBytes.count) }
         #expect(av_packet_ref(ref, src) == 0)
 
-        #expect(filler.process(ref) == .filled)
+        #expect(filler.process(ref, isKeyframe: false) == .filled)
         #expect(bytes(of: ref) == annexB([slice, rpuA]))
         #expect(bytes(of: src) == gapBytes)
     }
