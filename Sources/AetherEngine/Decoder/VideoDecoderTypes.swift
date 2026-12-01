@@ -144,17 +144,9 @@ enum ColorAttachments {
     /// on VideoToolbox's output (`ColorInfoGuessedBy`): nothing declared reads as BT.709 in all three,
     /// at 720x480 and 720x576 as much as at 1080p and for MPEG-2 as much as H.264, and a lone BT.601
     /// matrix gets SMPTE-C primaries and the BT.709 curve.
-    ///
-    /// One gap is not filled VideoToolbox's way: a picture of standard-definition size that declares
-    /// neither primaries nor matrix. Broadcast and DVD SD is BT.601 by convention and every other
-    /// player reads it so (mpv's `mp_csp_guess_colorspace`, swscale's default, Android, the sets); read
-    /// as BT.709 an untagged 720x576 MPEG-2 film showed its reds with a cast of 9 against the source.
-    /// The size is the frame's; a caller that does not know it gets the VideoToolbox answer.
-    static func presented(_ d: ColorDescription, width: Int32 = 0, height: Int32 = 0) -> Tags {
+    static func presented(_ d: ColorDescription) -> Tags {
         let declaredPrimaries = primaries(d.primaries)
         let declaredMatrix = matrix(d.matrix)
-        let guessedSD = declaredPrimaries == nil && declaredMatrix == nil
-            && isStandardDefinition(width: width, height: height)
         let bt709 = kCVImageBufferColorPrimaries_ITU_R_709_2
         let bt601Matrix = kCVImageBufferYCbCrMatrix_ITU_R_601_4
         let bt2020Matrix = kCVImageBufferYCbCrMatrix_ITU_R_2020
@@ -166,26 +158,20 @@ enum ColorAttachments {
             switch declaredMatrix {
             case bt601Matrix?:  smpteC
             case bt2020Matrix?: bt2020Primaries
-            default:            guessedSD ? (height > 486 ? ebu : smpteC) : bt709
+            default:            bt709
             }
         }()
         let resolvedMatrix: CFString = declaredMatrix ?? {
             switch declaredPrimaries {
             case smpteC?, ebu?:     bt601Matrix
             case bt2020Primaries?:  bt2020Matrix
-            default:                guessedSD ? bt601Matrix : kCVImageBufferYCbCrMatrix_ITU_R_709_2
+            default:                kCVImageBufferYCbCrMatrix_ITU_R_709_2
             }
         }()
         return Tags(
             primaries: resolvedPrimaries,
             transfer: transfer(d.transfer) ?? kCVImageBufferTransferFunction_ITU_R_709_2,
             matrix: resolvedMatrix)
-    }
-
-    /// Standard definition as the other players draw the line: under 1280 wide and at most 576 high.
-    /// A size nobody stated is not standard definition.
-    static func isStandardDefinition(width: Int32, height: Int32) -> Bool {
-        width > 0 && height > 0 && width < 1280 && height <= 576
     }
 
     /// The colour space CoreVideo manages a buffer with these tags in, i.e. the one playback shows the

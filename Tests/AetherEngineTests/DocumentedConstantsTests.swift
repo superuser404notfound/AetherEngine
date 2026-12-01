@@ -34,13 +34,13 @@ final class DocumentedConstantsTests: XCTestCase {
     }
 
     func testUntaggedStandardDefinitionBoundsMatchDocumentation() throws {
-        XCTAssertTrue(ColorAttachments.isStandardDefinition(width: 1279, height: 576))
-        XCTAssertFalse(ColorAttachments.isStandardDefinition(width: 1280, height: 576))
-        XCTAssertFalse(ColorAttachments.isStandardDefinition(width: 720, height: 577))
-        XCTAssertEqual(ColorAttachments.presented(.unspecified, width: 720, height: 487).primaries,
-                       kCVImageBufferColorPrimaries_EBU_3213)
-        XCTAssertEqual(ColorAttachments.presented(.unspecified, width: 720, height: 486).primaries,
-                       kCVImageBufferColorPrimaries_SMPTE_C)
+        XCTAssertTrue(ColorDescription.isStandardDefinition(width: 1279, height: 576))
+        XCTAssertFalse(ColorDescription.isStandardDefinition(width: 1280, height: 576))
+        XCTAssertFalse(ColorDescription.isStandardDefinition(width: 720, height: 577))
+        XCTAssertEqual(ColorDescription.standardDefinitionGuess(for: .unspecified, width: 720, height: 487)?.primaries,
+                       AVCOL_PRI_BT470BG)
+        XCTAssertEqual(ColorDescription.standardDefinitionGuess(for: .unspecified, width: 720, height: 486)?.primaries,
+                       AVCOL_PRI_SMPTE170M)
         assertDocumented("A picture under 1280 wide and at most 576 high that declares neither primaries nor matrix",
                          try documentation())
         assertDocumented("Its primaries are EBU above 486 lines and SMPTE-C up to 486 lines", try documentation())

@@ -12,11 +12,12 @@ the public-API contract.
 
 ### Fixed
 
-- **An untagged standard-definition picture is shown as BT.601.** A picture under 1280 wide and at most 576 high
-  that declares neither primaries nor matrix was tagged BT.709, like VideoToolbox's own output. An untagged
-  720x576 MPEG-2 film then showed a colour cast against its source (Cb -5.6, Cr -7.3). Such a picture now gets
-  the BT.601 matrix with EBU primaries (SMPTE-C up to 486 lines), on the software host's frames and in stills
-  alike. A declared description and every larger picture are untouched. Covered by `ColorAttachmentsTests`.
+- **An untagged standard-definition stream is shown as BT.601 on every route.** A stream under 1280 wide and at
+  most 576 high that declares neither primaries nor matrix played as BT.709, like VideoToolbox's own output. An
+  untagged 720x576 MPEG-2 film then showed a colour cast against its source (Cb -5.6, Cr -7.3). The demuxer now
+  marks such a stream BT.601 in `codecpar`, with EBU primaries (SMPTE-C up to 486 lines), so the native route,
+  both software-host decoders and stills read the same tags. A declared description and every larger stream are
+  untouched. Covered by `UntaggedStandardDefinitionColorTests`.
 - **Dolby Vision files with frames that carry no RPU play at full rate.** A UHD Blu-ray remux had no RPU (and no
   enhancement layer) on 11 of every 24 frames. Apple's decoder drops such frames and everything that references
   them, so on the native route the picture moved once a second. The producer now appends the last RPU to every

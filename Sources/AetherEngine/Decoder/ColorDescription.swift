@@ -122,3 +122,31 @@ extension ColorDescription {
         return max(0, Int(bitsPerRawSample))
     }
 }
+
+// MARK: - Untagged standard definition
+
+extension ColorDescription {
+
+    /// Standard definition as the other players draw the line: under 1280 wide and at most 576 high.
+    /// A size nobody stated is not standard definition.
+    static func isStandardDefinition(width: Int32, height: Int32) -> Bool {
+        width > 0 && height > 0 && width < 1280 && height <= 576
+    }
+
+    /// The description an untagged standard-definition stream is read with: BT.601, with EBU primaries
+    /// above 486 lines and SMPTE-C up to 486, on the BT.601 curve, which CoreVideo names BT.709. Broadcast
+    /// and DVD SD is made so, and mpv (`mp_csp_guess_colorspace`), swscale and TV sets read it so; read
+    /// as BT.709, an untagged 720x576 MPEG-2 film showed a colour cast against its source (Cb -5.6,
+    /// Cr -7.3). Only a stream that declares neither primaries nor matrix is touched, a declared transfer
+    /// and range are kept, and nil means the stream keeps what it says.
+    static func standardDefinitionGuess(for declared: ColorDescription, width: Int32, height: Int32) -> ColorDescription? {
+        guard declared.primaries == AVCOL_PRI_UNSPECIFIED, declared.matrix == AVCOL_SPC_UNSPECIFIED,
+              isStandardDefinition(width: width, height: height) else { return nil }
+        let pal = height > 486
+        return ColorDescription(
+            primaries: pal ? AVCOL_PRI_BT470BG : AVCOL_PRI_SMPTE170M,
+            transfer: declared.transfer == AVCOL_TRC_UNSPECIFIED ? AVCOL_TRC_SMPTE170M : declared.transfer,
+            matrix: pal ? AVCOL_SPC_BT470BG : AVCOL_SPC_SMPTE170M,
+            range: declared.range)
+    }
+}
