@@ -17,7 +17,8 @@ the public-API contract.
   (`seek#N deferred rejected(noActiveSession)`). The rebuilt session came back at the old playhead: measured on an
   Apple TV, a seek to 15.25 s during a switch at 47.10 s played on from 47.10 s. The stash now survives the
   teardown, a VOD rebuild reopens at the seek's target, and the stash resolves on the way out of `.loading` like
-  any seek during a load. Covered by `RebuildCarriesStashedSeekTests`.
+  any seek during a load. A title switch and the engine's own live rejoin keep the old behaviour. Covered by
+  `RebuildCarriesStashedSeekTests`.
 - **Dolby Vision files with frames that carry no RPU play at full rate.** A UHD Blu-ray remux had no RPU (and no
   enhancement layer) on 11 of every 24 frames. Apple's decoder drops such frames and everything that references
   them, so on the native route the picture moved once a second. The producer now appends the last RPU to every

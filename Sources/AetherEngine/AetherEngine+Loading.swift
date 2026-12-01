@@ -2821,13 +2821,14 @@ extension AetherEngine {
             }
         }
         // A host seek stashed since `.loading` went up is where this rebuild has to come back to, and
-        // the teardown below would reject it. See `takeStashedSeekForRebuild`.
-        let seekCarriedAcrossTeardown = takeStashedSeekForRebuild()
-        if let carried = seekCarriedAcrossTeardown {
+        // the teardown below would reject it. See `rebuildKeepsStashedSeek`.
+        let keepsStashedSeek = Self.rebuildKeepsStashedSeek(
+            pendingPreReadySeek, resumeOverride: resumeOverride, discTitleIDOverride: discTitleIDOverride)
+        if keepsStashedSeek, let carried = pendingPreReadySeek {
             let target = Self.rebuildResumePosition(
-                planned: resumeAt, stashed: carried.pending, isLive: loadedOptions.isLive, duration: duration)
+                planned: resumeAt, stashed: carried, isLive: loadedOptions.isLive, duration: duration)
             EngineLog.emit(
-                "[AetherEngine] reload: seek to \(String(format: "%.2f", carried.pending.seconds))s arrived before "
+                "[AetherEngine] reload: seek to \(String(format: "%.2f", carried.seconds))s arrived before "
                 + "the teardown; resumeAt \(String(format: "%.2f", resumeAt))s -> \(String(format: "%.2f", target))s",
                 category: .engine
             )
@@ -2845,8 +2846,8 @@ extension AetherEngine {
                 outgoingMasterRefusedByDisplay: masterRefusedByDisplay)
         stopInternal(resetDisplayCriteria: false,
                      keepNativeHost: !targetSoftwarePath && !mediaServicesWereReset,
-                     keepCustomReader: true, keepCurrentItem: keepAudioSwitchItem)
-        if let carried = seekCarriedAcrossTeardown { restoreStashedSeekAfterRebuildTeardown(carried) }
+                     keepCustomReader: true, keepCurrentItem: keepAudioSwitchItem,
+                     keepsStashedSeek: keepsStashedSeek)
         sessionCacheStatusToken &+= 1
         diagnostics.sessionCacheStatus = .inactive
         pendingInPlaceItemHandover = keepAudioSwitchItem

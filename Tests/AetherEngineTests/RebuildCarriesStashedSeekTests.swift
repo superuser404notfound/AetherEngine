@@ -11,11 +11,12 @@ import Testing
 /// 47.10 s and played on from there.
 struct RebuildCarriesStashedSeekTests {
 
+    private static let hostSeek = AetherEngine.PendingPreReadySeek(seconds: 15.25, origin: .host)
+
     @Test("a VOD rebuild reopens at the stashed seek's target")
     func vodRebuildResumesAtStash() {
-        let stash = AetherEngine.PendingPreReadySeek(seconds: 15.25, origin: .host)
         #expect(AetherEngine.rebuildResumePosition(
-            planned: 47.10, stashed: stash, isLive: false, duration: 120) == 15.25)
+            planned: 47.10, stashed: Self.hostSeek, isLive: false, duration: 120) == 15.25)
     }
 
     @Test("the stashed target is clamped to the title")
@@ -32,38 +33,50 @@ struct RebuildCarriesStashedSeekTests {
 
     @Test("no stash, or a live session, keeps the planned position")
     func plannedPositionKept() {
-        let stash = AetherEngine.PendingPreReadySeek(seconds: 15.25, origin: .host)
         #expect(AetherEngine.rebuildResumePosition(
             planned: 47.10, stashed: nil, isLive: false, duration: 120) == 47.10)
         #expect(AetherEngine.rebuildResumePosition(
-            planned: 47.10, stashed: stash, isLive: true, duration: 120) == 47.10)
+            planned: 47.10, stashed: Self.hostSeek, isLive: true, duration: 120) == 47.10)
+    }
+
+    @Test("only a same-title rebuild keeps the stash, and only a seek bound by the host's contract")
+    func whichRebuildKeepsTheStash() {
+        #expect(AetherEngine.rebuildKeepsStashedSeek(Self.hostSeek, resumeOverride: nil, discTitleIDOverride: nil))
+        let remote = AetherEngine.PendingPreReadySeek(seconds: 30, origin: .remoteCommand)
+        #expect(AetherEngine.rebuildKeepsStashedSeek(remote, resumeOverride: nil, discTitleIDOverride: nil))
+        // A title switch starts the new title at its head; the old title's target means nothing there.
+        #expect(!AetherEngine.rebuildKeepsStashedSeek(Self.hostSeek, resumeOverride: 0, discTitleIDOverride: nil))
+        #expect(!AetherEngine.rebuildKeepsStashedSeek(Self.hostSeek, resumeOverride: nil, discTitleIDOverride: 3))
+        // The engine's own rejoin was armed against placement state the teardown resets.
+        let rejoin = AetherEngine.PendingPreReadySeek(seconds: 30, origin: .liveRejoin)
+        #expect(!AetherEngine.rebuildKeepsStashedSeek(rejoin, resumeOverride: nil, discTitleIDOverride: nil))
+        #expect(!AetherEngine.rebuildKeepsStashedSeek(nil, resumeOverride: nil, discTitleIDOverride: nil))
     }
 
     @MainActor
-    @Test("the rebuild's teardown no longer rejects a seek stashed before it")
+    @Test("a teardown that keeps the stash rejects nothing and never drops isSeeking")
     func teardownKeepsTheStash() async throws {
         let engine = try AetherEngine()
         engine.state = .loading
         var events: [SeekEvent] = []
+        var seekingSeen: [Bool] = []
         let sub = engine.seekEvents.sink { events.append($0) }
-        defer { sub.cancel() }
-
         await engine.seek(to: 15.25)
-        let carried = engine.takeStashedSeekForRebuild()
-        engine.stopInternal(resetDisplayCriteria: false, keepCustomReader: true)
-        if let carried { engine.restoreStashedSeekAfterRebuildTeardown(carried) }
+        let seeking = engine.$isSeeking.sink { seekingSeen.append($0) }
+        defer { sub.cancel(); seeking.cancel() }
 
-        #expect(carried != nil)
+        engine.stopInternal(resetDisplayCriteria: false, keepCustomReader: true, keepsStashedSeek: true)
+
         #expect(events.map(\.outcome) == [.began])
         #expect(engine.pendingPreReadySeek?.seconds == 15.25)
         #expect(engine.isSeeking)
         #expect(engine.seekTarget == 15.25)
-        #expect(engine.clock.currentTime == 15.25)
+        #expect(!seekingSeen.contains(false))
     }
 
     @MainActor
-    @Test("without the carry the teardown rejects the stash, which is the defect")
-    func teardownRejectsUncarriedStash() async throws {
+    @Test("a teardown that does not keep the stash rejects it, as before")
+    func teardownRejectsUnkeptStash() async throws {
         let engine = try AetherEngine()
         engine.state = .loading
         var events: [SeekEvent] = []
@@ -75,30 +88,37 @@ struct RebuildCarriesStashedSeekTests {
 
         #expect(events.map(\.outcome) == [.began, .rejected(.noActiveSession)])
         #expect(engine.pendingPreReadySeek == nil)
+        #expect(!engine.isSeeking)
     }
 
+    /// The kept stash resolves the way every loading-window seek does: once the rebuild settles, the
+    /// deferred ticket hands over (`.superseded`) to the replayed seek, whose `.began` follows. Neither
+    /// event exists when the teardown rejected the stash.
     @MainActor
-    @Test("the carried stash resolves like any loading-window seek once the rebuild settles")
-    func carriedStashReplaysOnSettle() async throws {
+    @Test("the kept stash replays once the rebuild settles")
+    func keptStashReplaysOnSettle() async throws {
         let engine = try AetherEngine()
+        engine.loadedURL = URL(string: "http://127.0.0.1:9/source.mkv")
         engine.state = .loading
-        await engine.seek(to: 15.25)
-        let carried = engine.takeStashedSeekForRebuild()
-        engine.stopInternal(resetDisplayCriteria: false, keepCustomReader: true)
-        if let carried { engine.restoreStashedSeekAfterRebuildTeardown(carried) }
+        var events: [SeekEvent] = []
+        let sub = engine.seekEvents.sink { events.append($0) }
+        defer { sub.cancel() }
 
+        await engine.seek(to: 15.25)
+        let deferredID = try #require(events.first?.id)
+        engine.stopInternal(resetDisplayCriteria: false, keepCustomReader: true, keepsStashedSeek: true)
         engine.state = .playing
-        for _ in 0..<50 {
-            if engine.pendingPreReadySeek == nil { break }
-            await Task.yield()
+
+        try await waitFor {
+            events.contains { $0.id == deferredID && $0.outcome == .superseded }
+                && events.contains { $0.id != deferredID && $0.outcome == .began && $0.target == 15.25 }
         }
         #expect(engine.pendingPreReadySeek == nil)
-        #expect(engine.clock.currentTime == 15.25)
     }
 
     @MainActor
-    @Test("a rebuild that dies after the teardown still rejects the carried stash")
-    func carriedStashDiscardedOnFailure() async throws {
+    @Test("a rebuild that dies after the teardown still rejects the kept stash")
+    func keptStashDiscardedOnFailure() async throws {
         let engine = try AetherEngine()
         engine.state = .loading
         var events: [SeekEvent] = []
@@ -106,21 +126,11 @@ struct RebuildCarriesStashedSeekTests {
         defer { sub.cancel() }
 
         await engine.seek(to: 15.25)
-        let carried = engine.takeStashedSeekForRebuild()
-        engine.stopInternal(resetDisplayCriteria: false, keepCustomReader: true)
-        if let carried { engine.restoreStashedSeekAfterRebuildTeardown(carried) }
+        engine.stopInternal(resetDisplayCriteria: false, keepCustomReader: true, keepsStashedSeek: true)
         engine.state = .error("reload failed")
 
         #expect(engine.pendingPreReadySeek == nil)
         #expect(events.map(\.outcome) == [.began, .rejected(.noActiveSession)])
         #expect(events.map(\.id).count == 2 && events[0].id == events[1].id)
-    }
-
-    @MainActor
-    @Test("nothing to carry when no seek was stashed")
-    func nothingToCarry() async throws {
-        let engine = try AetherEngine()
-        engine.state = .loading
-        #expect(engine.takeStashedSeekForRebuild() == nil)
     }
 }
