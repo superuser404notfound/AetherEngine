@@ -556,6 +556,7 @@ Notes:
 | `HEVCConformanceCrop.swift` | tvOS native path on AppleTV18 and later: clears the SPS conformance window of HEVC coded 3840x2176 and cropped to 2160, in the init segment and in-band, because that Apple TV restarts on it; the muxer crops with `clap` instead (PR #1072). Older models keep the window, since the `clap` does not crop PQ HDR (AE#1094). |
 | `FelCurves/` | `DolbyVisionFelCurves` trait. See note. |
 | `DoviRpuConverter.swift` | libdovi RPU surgery for both routes. See note. |
+| `DoviRpuGapFiller.swift` | Native path: appends the last RPU to Dolby Vision frames that carry none, which Apple's decoder drops along with every frame that references them. |
 | `DoviRpuConverter+Probe.swift` | Diagnostic DV-conversion probe (`doviConvertProbe` / `DoviConvertProbeResult`); backs `aetherctl dovitest`. |
 | `HEVCPictureOrderCount.swift` | H.265 picture order count (8.3.1) of one layer from parameter sets and first slice headers, without decoding; nil for anything it cannot follow (#702). |
 | `DoviDisplayMetadata.swift` | Software FEL path (`DualLayerDolbyVision` trait): sets `DolbyVisionRPUData` (the Profile 8.1 RPU without its NAL header) and `DolbyCompatibilityID` (the CFString "1", never a number) on every emitted buffer, or clears both. tvOS consumes them in backboardd. |

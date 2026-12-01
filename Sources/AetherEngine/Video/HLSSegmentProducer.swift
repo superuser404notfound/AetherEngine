@@ -584,6 +584,11 @@ final class HLSSegmentProducer: @unchecked Sendable {
     private var loggedEnhancementLayerType = false
     /// Latched false at SSAI program switch (ad creatives are H.264; mirrors muxer's isReinit ? false : videoConfig.convertP7ToProfile81).
     private var convertP7Active: Bool = false
+    /// Carries the last RPU onto Dolby Vision frames that have none, which Apple's decoder drops along
+    /// with everything referencing them. Set for an HEVC source with a Dolby Vision record the output
+    /// keeps; nil otherwise, and from an SSAI program switch on.
+    private var rpuGapFiller: DoviRpuGapFiller?
+    private var loggedRPUGapFill = false
     /// `LoadOptions.foldsDolbyVisionFEL`; only `felLookaheadForRead()` reads it.
     private let foldsDolbyVisionFEL: Bool
     #if DolbyVisionFelCurves
@@ -1322,6 +1327,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
         }
         discardPregateScanState()
         fieldJoiner?.reset()
+        rpuGapFiller?.reset()
         #if DolbyVisionFelCurves
         felLookahead?.reset()
         #endif
@@ -1721,6 +1727,9 @@ final class HLSSegmentProducer: @unchecked Sendable {
             if let extra { vodH264Configuration = H264ConfigurationTracker(avcC: extra) }
         }
         self.convertP7Active = video.convertP7ToProfile81
+        if a53CodecKind == .hevc, video.doviConfig != .strip, Self.hasDolbyVisionRecord(video.codecpar) {
+            rpuGapFiller = DoviRpuGapFiller(framing: a53NALFraming)
+        }
         self.audioConfig = audio
         self.configuredAudioSourceStreamIndex = audio?.sourceStreamIndex
         self.cache = cache
@@ -3679,6 +3688,11 @@ final class HLSSegmentProducer: @unchecked Sendable {
 
     // MARK: - Pump
 
+    private static func hasDolbyVisionRecord(_ codecpar: UnsafePointer<AVCodecParameters>) -> Bool {
+        guard let side = codecpar.pointee.coded_side_data else { return false }
+        return (0..<Int(codecpar.pointee.nb_coded_side_data)).contains { side[$0].type == AV_PKT_DATA_DOVI_CONF }
+    }
+
     private func runPumpLoop() {
         // AE#286: a (re)started pump always begins latency-critical. Nothing has been produced for
         // this epoch yet, and both of its entry reasons, cold start and a seek landing, have the
@@ -3700,6 +3714,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
         if restartTargetVideoPts > Int64.min {
             bumpRestartCount()
         }
+        rpuGapFiller?.reset()
         if let position = positionBeforeFirstRead {
             positionBeforeFirstRead = nil
             if !checkShouldStop() { position() }
@@ -3852,6 +3867,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                     pendingAdVideoConfig = adConfig
                     activeMuxerVideoExtradata = adConfig.extradata  // #133 follow-up: rebaseline for same-PID PS-change detection
                     convertP7Active = false  // ad creatives are H.264
+                    rpuGapFiller = nil
                     if lastLiveSegmentFinalizeAt != nil { stampLiveSegmentFinalize() }
                     audioFollowSeamSinceBound = true
                     // pendingDiscontinuityFlag / pendingForceCutFlag set by the rebase below.
@@ -4774,12 +4790,23 @@ final class HLSSegmentProducer: @unchecked Sendable {
                             if !loggedP7ConversionFailure {
                                 loggedP7ConversionFailure = true
                                 EngineLog.emit(
-                                    "[HLSSegmentProducer] DV P7->8.1 conversion failed for a packet; dropped the RPU, "
-                                    + "degrading affected frames to the HDR10 base",
+                                    "[HLSSegmentProducer] DV P7->8.1 conversion failed for a packet; dropped the RPU. "
+                                    + "Inside a Dolby Vision run the frame carries the previous RPU, "
+                                    + "else it degrades to the HDR10 base",
                                     category: .session
                                 )
                             }
                         }
+                    }
+                    if rpuGapFiller?.process(packet, isKeyframe: (packet.pointee.flags & AV_PKT_FLAG_KEY) != 0) == .filled,
+                       !loggedRPUGapFill {
+                        loggedRPUGapFill = true
+                        EngineLog.emit(
+                            "[HLSSegmentProducer] Dolby Vision frame without an RPU (pts=\(packet.pointee.pts)); "
+                            + "carrying the previous RPU onto it and every later gap, or AVPlayer drops the frame "
+                            + "and all that reference it",
+                            category: .session
+                        )
                     }
                     // Live: keyframe cutter uses shifted pts. VOD: unused; routing uses prev.dts at look-behind site.
                     let isVideoKeyframe = (packet.pointee.flags & AV_PKT_FLAG_KEY) != 0
@@ -5096,6 +5123,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
             + "packetsRead=\(packetsRead) "
             + "packetsWritten=\(packetsWrittenCount) lastError=\(lastError) "
             + "elapsed=\(String(format: "%.0f", elapsedMs))ms cacheCount=\(cache.count)"
+            + ((rpuGapFiller?.filledCount ?? 0) > 0 ? " rpuGapFills=\(rpuGapFiller!.filledCount)" : "")
             + (frameGrid.map { " frameGrid=1/\($0.outputTimeBase.den)x\($0.frameTicks) "
                 + "onGrid=\(griddedVideoPackets) offGrid=\(offGridVideoPackets)"
                 + (pulldownRetimer == nil ? "" : " pulldownRetimed=\(retimedVideoPackets)") } ?? ""),
