@@ -31,11 +31,12 @@ struct Issue1087DataStreamProbeParkingTests {
         let plain = try reach(SyntheticTS.broadcast(accessUnits: 3000, audio: .ac4))
         let withData = try reach(SyntheticTS.broadcast(accessUnits: 3000, audio: .ac4, data: .sparse))
         #expect(withData <= plain)
+        #expect(withData < 1_000_000)
     }
 
-    @Test("the data track survives the probe with the appropriate discard policy",
+    @Test("the data track retains its metadata and stays discarded after the probe",
           arguments: [false, true])
-    func dataTrackIsKept(isLive: Bool) throws {
+    func dataTrackRetainsMetadata(isLive: Bool) throws {
         let ts = SyntheticTS.broadcast(accessUnits: 3000, audio: .ac4, data: .sparse)
         let reader = ProbeReachReader(data: ts)
         let demuxer = Demuxer()
@@ -45,7 +46,7 @@ struct Issue1087DataStreamProbeParkingTests {
         let data = try #require(demuxer.stream(at: 2))
         #expect(data.pointee.codecpar.pointee.codec_type == AVMEDIA_TYPE_DATA)
         #expect(data.pointee.codecpar.pointee.codec_id == AV_CODEC_ID_BIN_DATA)
-        #expect(data.pointee.discard == (isLive ? AVDISCARD_ALL : AVDISCARD_DEFAULT))
+        #expect(data.pointee.discard == AVDISCARD_ALL)
 
         let video = try #require(demuxer.stream(at: 0)?.pointee.codecpar)
         #expect(demuxer.videoStreamIndex == 0)
@@ -61,15 +62,30 @@ struct Issue1087DataStreamProbeParkingTests {
         try demuxer.open(reader: reader, formatHint: "mpegts", profile: .playback, isLive: true)
         defer { demuxer.close() }
 
-        // The next data PES arrives at access unit 500, beyond the startup probe.
-        // Reading across it must not make libavformat consume the rest of the stream to resolve it.
+        try expectVideoAcrossSparseData(demuxer)
+        #expect(reader.highWaterMark < ts.count / 2)
+    }
+
+    @Test("a local recording skips sparse data during playback (AE#1087)")
+    func recordingSkipsSparseData() throws {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ae1087-\(UUID().uuidString).ts")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try SyntheticTS.broadcast(accessUnits: 3000, data: .sparse).write(to: url)
+        let demuxer = Demuxer()
+        defer { demuxer.close() }
+        try demuxer.open(url: url)
+        try expectVideoAcrossSparseData(demuxer)
+    }
+
+    private func expectVideoAcrossSparseData(_ demuxer: Demuxer) throws {
+        // The sparse track sends another PES at access unit 500, beyond the startup probe.
         for _ in 0..<1200 {
             let packet = try #require(try demuxer.readPacket())
             var owned: UnsafeMutablePointer<AVPacket>? = packet
             defer { trackedPacketFree(&owned) }
             #expect(packet.pointee.stream_index == demuxer.videoStreamIndex)
         }
-        #expect(reader.highWaterMark < ts.count / 2)
     }
 
     private func reach(_ ts: Data) throws -> Int {

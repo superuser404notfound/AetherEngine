@@ -12,9 +12,10 @@ the public-API contract.
 
 ### Fixed
 
-- **Live MPEG-TS keeps playing when an unidentified data track sends a packet (AE#1087 follow-up).**
+- **MPEG-TS keeps playing when an unidentified data track sends a packet (AE#1087 follow-up).**
   On the software path, restoring that track after stream analysis let FFmpeg hold audio and video
-  while it tried to identify the track. Live MPEG-TS now keeps the track discarded after the analysis.
+  while it tried to identify the track. MPEG-TS now keeps the track discarded after the analysis,
+  both on live sources and in recordings.
 - **AirPlay to a receiver that refuses an HDR master starts in about 3 s instead of 8 or never (AE#1150).**
   Three things added up on an iPhone sending a 4K HDR10 title to a Mac mini on an SDR display. Going onto the
   receiver rebuilt the session, which reopened the source for 2.3 s; it now swaps the player's item onto the

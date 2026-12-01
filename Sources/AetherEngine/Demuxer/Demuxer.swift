@@ -1216,7 +1216,7 @@ public final class Demuxer: @unchecked Sendable {
         reportOpenStage(.containerOpened)   // #361
         declareDiscSubpictureStreams(ctxPtr!)
 
-        try probeStreams(ctxPtr!, isLive: isLive)
+        try probeStreams(ctxPtr!)
         accessLock.lock()
         refreshStreamTableLocked()
         accessLock.unlock()
@@ -1360,7 +1360,7 @@ public final class Demuxer: @unchecked Sendable {
         attachedPictureStreamsReclassified = count
     }
 
-    private func probeStreams(_ ctx: UnsafeMutablePointer<AVFormatContext>, isLive: Bool = false) throws {
+    private func probeStreams(_ ctx: UnsafeMutablePointer<AVFormatContext>) throws {
         unresolvableAudioStreams = []
         unnamedAttachmentsParked = 0
         // #87: the subtitle side demuxer opts out of find_stream_info. avformat_open_input already
@@ -1386,7 +1386,7 @@ public final class Demuxer: @unchecked Sendable {
         unparkUnresolvableAudio(ctx, parked)
         unparkPGSSubtitles(ctx, parkedPGS)
         let isMPEGTS = ctx.pointee.iformat.map { String(cString: $0.pointee.name) == "mpegts" } ?? false
-        if !(isLive && isMPEGTS) {
+        if !isMPEGTS {
             unparkUnnamedDataStreams(ctx, parkedData)
         }
         unparkUnnamedAttachments(ctx, parkedAttachments)
@@ -1602,9 +1602,9 @@ public final class Demuxer: @unchecked Sendable {
     /// Keep unnamed data streams out of the probe with `AVDISCARD_ALL`, which `mpegts.c` checks at
     /// every PES start, so none of their packets enters the queue the sniff would hold. Reclassifying
     /// them like the audio and PGS parks would not help: the hold is keyed on the pending sniff, not
-    /// on the media type. Live MPEG-TS keeps these streams discarded after the probe, since the
+    /// on the media type. MPEG-TS keeps these streams discarded after the probe, since the
     /// software playback host does not prune them and their first packet can stall audio and video
-    /// during playback. Other opens restore the previous discard after the probe. (#1087)
+    /// during playback. Other containers restore the previous discard after the probe. (#1087)
     ///
     /// The cost is the sniff itself: a private stream no descriptor names is never identified from
     /// its content, so an undescribed audio track in such a mux stays `bin_data` instead of turning
