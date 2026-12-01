@@ -33,25 +33,43 @@ struct Issue1087DataStreamProbeParkingTests {
         #expect(withData <= plain)
     }
 
-    @Test("the data track survives the probe unchanged and readable")
-    func dataTrackIsKept() throws {
+    @Test("the data track survives the probe with the appropriate discard policy",
+          arguments: [false, true])
+    func dataTrackIsKept(isLive: Bool) throws {
         let ts = SyntheticTS.broadcast(accessUnits: 3000, audio: .ac4, data: .sparse)
-        #expect(ts.count > 5_000_000)
         let reader = ProbeReachReader(data: ts)
         let demuxer = Demuxer()
-        try demuxer.open(reader: reader, formatHint: "mpegts", profile: .playback, isLive: true)
+        try demuxer.open(reader: reader, formatHint: "mpegts", profile: .playback, isLive: isLive)
         defer { demuxer.close() }
 
-        #expect(reader.highWaterMark < 1_000_000)
         let data = try #require(demuxer.stream(at: 2))
         #expect(data.pointee.codecpar.pointee.codec_type == AVMEDIA_TYPE_DATA)
         #expect(data.pointee.codecpar.pointee.codec_id == AV_CODEC_ID_BIN_DATA)
-        #expect(data.pointee.discard == AVDISCARD_DEFAULT)
+        #expect(data.pointee.discard == (isLive ? AVDISCARD_ALL : AVDISCARD_DEFAULT))
 
         let video = try #require(demuxer.stream(at: 0)?.pointee.codecpar)
         #expect(demuxer.videoStreamIndex == 0)
         #expect(video.pointee.width == 64)
         #expect(video.pointee.height == 64)
+    }
+
+    @Test("live video keeps flowing when a sparse data packet arrives after the probe (AE#1087)")
+    func liveVideoDoesNotReadAheadToResolveSparseData() throws {
+        let ts = SyntheticTS.broadcast(accessUnits: 3000, data: .sparse)
+        let reader = ProbeReachReader(data: ts)
+        let demuxer = Demuxer()
+        try demuxer.open(reader: reader, formatHint: "mpegts", profile: .playback, isLive: true)
+        defer { demuxer.close() }
+
+        // The next data PES arrives at access unit 500, beyond the startup probe.
+        // Reading across it must not make libavformat consume the rest of the stream to resolve it.
+        for _ in 0..<1200 {
+            let packet = try #require(try demuxer.readPacket())
+            var owned: UnsafeMutablePointer<AVPacket>? = packet
+            defer { trackedPacketFree(&owned) }
+            #expect(packet.pointee.stream_index == demuxer.videoStreamIndex)
+        }
+        #expect(reader.highWaterMark < ts.count / 2)
     }
 
     private func reach(_ ts: Data) throws -> Int {
