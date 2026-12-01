@@ -2075,6 +2075,7 @@ public final class Demuxer: @unchecked Sendable {
     /// the VideoToolbox format description, the libavcodec frame backfill and stills all read it from
     /// there, so every route shows one untagged file the same way (AE#654).
     private func applyStandardDefinitionColor() {
+        guard !openProfile.skipStreamInfo else { return }
         let index = videoStreamIndex
         guard let guessed = withStream(at: index, { stream -> ColorDescription? in
             guard stream.pointee.discard != AVDISCARD_ALL, let par = stream.pointee.codecpar,
