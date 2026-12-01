@@ -94,7 +94,7 @@ struct RebuildCarriesStashedSeekTests {
 
     /// The kept stash resolves the way every loading-window seek does: the transition out of `.loading`
     /// replays it as a seek of its own. The engine here has no host to land that seek on, so it is sent
-    /// into an ended session, where it ends at once with a standalone rejection carrying the stash's
+    /// into an idle session, where it ends at once with a standalone rejection carrying the stash's
     /// target. Without the carry the teardown already rejected the stash and nothing is replayed.
     @MainActor
     @Test("the kept stash replays once the rebuild settles")
