@@ -77,9 +77,7 @@ final class EmbeddedSubtitleDecoder {
                   preserveASSMarkup: preserveASSMarkup, teletextPage: teletextPage)
         // Some demuxers default to AVDISCARD_DEFAULT and swallow packets; force NONE so everything reaches av_read_frame.
         stream.pointee.discard = AVDISCARD_NONE
-        if let entry = av_dict_get(stream.pointee.metadata, "language", nil, 0) {
-            textLanguage = String(cString: entry.pointee.value)
-        }
+        textLanguage = SubtitleTextCharset.declaredLanguage(of: stream)
     }
 
     /// Open the subtitle decoder for a stream's parameters alone. #921: a bitmap sidecar keeps a
@@ -490,7 +488,8 @@ final class EmbeddedSubtitleDecoder {
         // 1. zlib-wrapped (RFC 1950), `78 01/5E/9C/DA` magic.
         if data[0] == 0x78,
            data[1] == 0x01 || data[1] == 0x5E || data[1] == 0x9C || data[1] == 0xDA {
-            if let decompressed = inflateZlibBlock(data, size: Int(pkt.pointee.size)) {
+            if let inflated = inflateZlibBlock(data, size: Int(pkt.pointee.size)) {
+                let decompressed = textPayload(inflated, codecID: ctx.pointee.codec_id)
                 capturedPayload = decompressed
                 return decodeWithReplacedPayload(
                     ctx: ctx, pkt: pkt, payload: decompressed,
@@ -502,7 +501,8 @@ final class EmbeddedSubtitleDecoder {
         // 1b. gzip-wrapped (RFC 1952), `1F 8B` magic.
         if pkt.pointee.size > 18,
            data[0] == 0x1F, data[1] == 0x8B {
-            if let decompressed = inflateGzipBlock(data, size: Int(pkt.pointee.size)) {
+            if let inflated = inflateGzipBlock(data, size: Int(pkt.pointee.size)) {
+                let decompressed = textPayload(inflated, codecID: ctx.pointee.codec_id)
                 capturedPayload = decompressed
                 return decodeWithReplacedPayload(
                     ctx: ctx, pkt: pkt, payload: decompressed,
@@ -522,14 +522,17 @@ final class EmbeddedSubtitleDecoder {
         }
 
         // 3. SubRip text in a single-byte code page, which libavcodec refuses as invalid UTF-8.
-        let id = ctx.pointee.codec_id
-        if id == AV_CODEC_ID_SUBRIP || id == AV_CODEC_ID_SRT,
-           let utf8 = SubtitleTextCharset.utf8Payload(
-               UnsafeBufferPointer(start: data, count: Int(pkt.pointee.size)), language: textLanguage) {
+        if let utf8 = SubtitleTextCharset.reencodedPayload(of: pkt, codecID: ctx.pointee.codec_id, language: textLanguage) {
             return decodeWithReplacedPayload(ctx: ctx, pkt: pkt, payload: utf8, sub: sub, gotSub: gotSub)
         }
 
         return avcodec_decode_subtitle2(ctx, sub, gotSub, pkt)
+    }
+
+    /// An inflated SubRip payload in a single-byte code page, re-encoded like an uncompressed one.
+    private func textPayload(_ inflated: [UInt8], codecID: AVCodecID) -> [UInt8] {
+        guard SubtitleTextCharset.isSubRip(codecID) else { return inflated }
+        return SubtitleTextCharset.utf8Payload(inflated, language: textLanguage) ?? inflated
     }
 
     private func inflateGzipBlock(_ src: UnsafePointer<UInt8>, size: Int) -> [UInt8]? {
@@ -606,20 +609,7 @@ final class EmbeddedSubtitleDecoder {
         sub: UnsafeMutablePointer<AVSubtitle>,
         gotSub: UnsafeMutablePointer<Int32>
     ) -> Int32 {
-        let paddingSize = 64
-        var buffer = payload
-        buffer.append(contentsOf: repeatElement(0, count: paddingSize))
-        return buffer.withUnsafeMutableBufferPointer { bufPtr -> Int32 in
-            var temp = AVPacket()
-            temp.data = bufPtr.baseAddress
-            temp.size = Int32(payload.count)
-            temp.pts = pkt.pointee.pts
-            temp.dts = pkt.pointee.dts
-            temp.duration = pkt.pointee.duration
-            temp.stream_index = pkt.pointee.stream_index
-            temp.flags = pkt.pointee.flags
-            return avcodec_decode_subtitle2(ctx, sub, gotSub, &temp)
-        }
+        SubtitleTextCharset.decode(payload, as: pkt, ctx: ctx, sub: sub, gotSub: gotSub)
     }
 
     private func decodeWithStrippedPrefix(

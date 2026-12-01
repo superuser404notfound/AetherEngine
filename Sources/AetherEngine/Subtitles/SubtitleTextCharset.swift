@@ -1,4 +1,6 @@
 import Foundation
+import AetherLibavcodec
+import AetherLibavformat
 
 /// SubRip text that is not UTF-8, re-encoded before libavcodec sees it. libavcodec drops every event of a
 /// text subtitle whose decoded text is not valid UTF-8 ("Invalid UTF-8 in decoded subtitles text") unless
@@ -71,5 +73,42 @@ enum SubtitleTextCharset {
     static func utf8Payload<Bytes: Collection>(_ bytes: Bytes, language: String?) -> [UInt8]? where Bytes.Element == UInt8 {
         guard !isUTF8(bytes) else { return nil }
         return Array(decode(bytes, page: page(for: bytes, language: language)).utf8)
+    }
+
+    /// Whether `codecID` is SubRip, the one text codec whose payload is the cue text as it was written.
+    static func isSubRip(_ codecID: AVCodecID) -> Bool {
+        codecID == AV_CODEC_ID_SUBRIP || codecID == AV_CODEC_ID_SRT
+    }
+
+    /// The payload a SubRip packet decodes from: its UTF-8 re-encoding when it is not UTF-8, else nil.
+    static func reencodedPayload(of pkt: UnsafePointer<AVPacket>, codecID: AVCodecID, language: String?) -> [UInt8]? {
+        guard isSubRip(codecID), let data = pkt.pointee.data, pkt.pointee.size > 0 else { return nil }
+        return utf8Payload(UnsafeBufferPointer(start: data, count: Int(pkt.pointee.size)), language: language)
+    }
+
+    /// Decodes `payload` in place of `pkt`'s own bytes, with `pkt`'s timing. Shared by the embedded and the
+    /// sidecar text decoders.
+    static func decode(
+        _ payload: [UInt8], as pkt: UnsafePointer<AVPacket>, ctx: UnsafeMutablePointer<AVCodecContext>,
+        sub: UnsafeMutablePointer<AVSubtitle>, gotSub: UnsafeMutablePointer<Int32>
+    ) -> Int32 {
+        var buffer = payload
+        buffer.append(contentsOf: repeatElement(0, count: Int(AV_INPUT_BUFFER_PADDING_SIZE)))
+        return buffer.withUnsafeMutableBufferPointer { bytes -> Int32 in
+            var temp = AVPacket()
+            temp.data = bytes.baseAddress
+            temp.size = Int32(payload.count)
+            temp.pts = pkt.pointee.pts
+            temp.dts = pkt.pointee.dts
+            temp.duration = pkt.pointee.duration
+            temp.stream_index = pkt.pointee.stream_index
+            temp.flags = pkt.pointee.flags
+            return avcodec_decode_subtitle2(ctx, sub, gotSub, &temp)
+        }
+    }
+
+    /// The language a stream declares, which picks the code page for its SubRip text.
+    static func declaredLanguage(of stream: UnsafePointer<AVStream>) -> String? {
+        av_dict_get(stream.pointee.metadata, "language", nil, 0).map { String(cString: $0.pointee.value) }
     }
 }

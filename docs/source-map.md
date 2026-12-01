@@ -512,7 +512,7 @@ Live recording (AE#560): `AetherEngine+Recording.swift` starts it; these files c
 | `NativeSubtitleCueStore.swift` | Owns the decoded-cue array behind a native WebVTT subtitle rendition and the overlay tap feed. Deduplicated; filled by the pump tap (embedded) or one whole-file decode (load-declared external, #88) (#55, Sodalite#32). |
 | `SidecarBitmapSource.swift` | A bitmap sidecar's packets in a store of their own, drained around the playhead like an embedded track (#921). |
 | `SubtitleRectText.swift` | Plain-text and raw ASS event-line extraction from subtitle rects, shared by the inline and sidecar decoders. |
-| `SubtitleTextCharset.swift` | Re-encodes a SubRip packet that is not UTF-8 from Windows-1252 or Windows-1254 before libavcodec, which drops invalid UTF-8 text. |
+| `SubtitleTextCharset.swift` | Re-encodes a SubRip packet that is not UTF-8 from Windows-1252 or Windows-1254 before libavcodec, which drops invalid UTF-8 text. Used by the embedded and the sidecar decoder. |
 | `WebVTTBuilder.swift` | Builds a plain-text WebVTT body (ASS markup stripped) on the AVPlayer timeline for the separate HLS SUBTITLES rendition, so AVKit renders subtitles in PiP (#15, #55). |
 | `SubtitlePacketStore.swift` | Session-long store of compressed subtitle packets harvested from the owning host's demux pump (#112 rework). See note. |
 | `SubtitleHarvestCoverage.swift` | Which spans of the source the harvest runs actually read (#416). See note. |

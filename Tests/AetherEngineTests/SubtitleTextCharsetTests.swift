@@ -71,4 +71,24 @@ struct SubtitleTextCharsetTests {
         #expect(text.contains("Şimdi çay içelim"))
         #expect(text.contains("İstanbul"))
     }
+
+    /// A downloaded `.srt` in Windows-1252 is the commonest case of all, and the sidecar decoder sent its
+    /// bytes to libavcodec unchanged: no cue, and under a preparation policy the first packet ended the decode.
+    @Test("a Windows-1252 SubRip sidecar decodes to cues")
+    func sidecarSubRipInWindows1252() async throws {
+        var file = Array("1\r\n00:00:01,000 --> 00:00:02,500\r\nCaf".utf8)
+        file += [0xE9, 0x20]
+        file += Array("d".utf8) + [0xE9] + Array("j".utf8) + [0xE0]
+        file += Array(" vu\r\n\r\n".utf8)
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("windows-1252-\(UUID().uuidString).srt")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try Data(file).write(to: url)
+
+        let cues = try await SubtitleDecoder.decodeFile(url: url).cues
+
+        #expect(cues.count == 1)
+        #expect(cues.first?.text == "Caf\u{00E9} d\u{00E9}j\u{00E0} vu")
+        #expect(cues.first?.startTime == 1)
+    }
 }
