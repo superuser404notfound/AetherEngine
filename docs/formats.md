@@ -1555,10 +1555,11 @@ While an iOS session plays to a wireless AirPlay receiver, the engine reloads it
 
 How the session moves onto the LAN address depends on whether it can be reopened where it is:
 
-- A session that can be reopened is rebuilt at the playhead.
-- A sequential origin (which could only be read again from byte 0), and a live session on the engine's own HLS ingest (a forward-only source that cannot be rebuilt at all, #526), swap the player's item onto the new address instead and carry on serving. The live one rejoins its playlist at the player's join point, as a live reload does.
+- An on-demand session going onto a receiver swaps the player's item onto the LAN address and carries on serving. The server already listens on every interface and keeps its segments, so only the address changes (AE#1150). A rebuild reopened the source for nothing, 2.3 s on a cloud MKV.
+- A sequential origin (which could only be read again from byte 0) and a live session on the engine's own HLS ingest (a forward-only source that cannot be rebuilt at all, #526) swap both ways. The live one rejoins its playlist at the player's join point, as a live reload does.
+- Every other hop is a rebuild at the playhead: the way back to the device, which picks the playlist and display criteria for the local panel again, and a live URL session, which rejoins at the edge.
 
-Both cross back onto the loopback the same way when the receiver lets go.
+A swap replays the subtitle pick onto the new item, as the rebuild carried it over. It also holds external-playback edges for 2 s: replacing the item reads as a passing "AirPlay ended", and acting on it would swap back and forth the way #227 once rebuilt in a loop. After the hold, the engine reads the audio route once and acts on that.
 
 **HDR and Dolby Vision over AirPlay.** Whether an HDR or Dolby Vision master is accepted is the receiver's decision, and it turns on the receiver's own output mode (measured 2026-07-27, iPhone 17 Pro to an Apple TV 4K, DV P8.1 4K source):
 
@@ -1569,7 +1570,10 @@ This is the same rule the engine already applies locally: an HDR source on a pan
 
 **Catching the silent refusal.** The refusal is silent, so the engine catches it by watching progress. There is no `-11868` and no failed item. The rate flickers to `playing` for a single tick, so even `hasEverPlayed` latches. The picture never starts, while AVKit shows its "not playable on this display" sign.
 
-- Five seconds without a segment fetched, on a master handed to a receiver, reloads the LAN media playlist, which every receiver takes.
+- On a master handed to a receiver, the engine looks four times a second. The receiver counts as started once it fetches a segment or the clock moves 0.5 s.
+- It counts as refused when the player has sat paused against the viewer's play intent for 2.5 s with the receiver fetching nothing, or after 5 s in any case. A refusal drops the sender's player to paused within about 0.14 s. Either way the LAN media playlist goes in, which every receiver takes (AE#1150).
+- A session the viewer has paused gets no verdict. Its receiver fetches nothing and its clock stands still just like a refusal, and the fallback would resume it against the pause.
+- Only fetches from the receiver count: a peer that is neither loopback nor one of the device's own addresses. The sender's own player fetches from the same server over the LAN address, which used to read as the receiver starting.
 - That receiver is remembered by route UID for the rest of the process, so it goes straight to media from then on.
 - A second master attempt, to exploit the output switch the first one triggers, was tried on device and only doubled the wait.
 

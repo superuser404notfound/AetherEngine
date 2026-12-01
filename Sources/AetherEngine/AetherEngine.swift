@@ -8318,6 +8318,17 @@ public final class AetherEngine: ObservableObject {
     /// the playlist, so this is generous without making a parked receiver wait for nothing.
     static let airPlayProgressWatchdogSeconds: Double = 5.0
 
+    /// AE#1150: how often the watchdog looks. A refusal shows within 0.14 s as a pause against the play
+    /// intent, so a flat five-second wait cost most of the delay.
+    static let airPlayProgressPollSeconds: Double = 0.25
+
+    /// AE#1150: how long external-playback edges are held after an AirPlay item swap. The swap replaces
+    /// the item the KVO watches, which reads as a passing `false`; acted on, it would swap back to the
+    /// loopback and the next `true` forward again, the loop #227 fixed for the rebuild.
+    static let airPlayItemSwapSettleSeconds: Double = 2.0
+    private var airPlayItemSwapSettling = false
+    private var airPlayItemSwapSettle: Task<Void, Never>?
+
     /// Master attempts on a wireless AirPlay hop before the media fallback (#227). Two, matching the #35
     /// gate: the first attempt is what makes a Match-Dynamic-Range receiver switch its output to HDR, and
     /// the second is the one that can be accepted once it has.
@@ -8454,11 +8465,42 @@ public final class AetherEngine: ObservableObject {
         airPlayProgressWatchdog = nil
         guard airPlayActive, airPlayServedMasterToReceiver else { return }
         let baseline = currentTime
+        let receiverRequestsAtArm = nativeVideoSession?.receiverMediaRequestCount ?? 0
         airPlayProgressWatchdog = Task { @MainActor [weak self] in
-            let seconds = AetherEngine.airPlayProgressWatchdogSeconds
-            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
-            guard let self, !Task.isCancelled, self.loadGeneration == gen else { return }
-            self.handleRefusedAirPlayMaster(baseline: baseline, position: position)
+            // AE#1150: polled instead of one flat wait. A receiver that refuses drops the player to
+            // paused at once, so the refusal is called after `refusalGraceSeconds` of that.
+            let armedAt = DispatchTime.now().uptimeNanoseconds
+            var pausedSince: UInt64?
+            while true {
+                try? await Task.sleep(nanoseconds: UInt64(AetherEngine.airPlayProgressPollSeconds * 1_000_000_000))
+                guard let self, !Task.isCancelled, self.loadGeneration == gen,
+                      self.airPlayActive, self.airPlayServedMasterToReceiver,
+                      let host = self.nativeHost else { return }
+                // A paused session gives no verdict: its receiver fetches nothing and its clock stands
+                // still exactly like a refusal, and the fallback would resume it against the viewer's
+                // pause. The rebuild armed this only for an autostart load for the same reason.
+                guard host.transportIntentIsPlaying else { return }
+                let now = DispatchTime.now().uptimeNanoseconds
+                let pausedAgainstIntent = host.timeControlStatus == .paused
+                if pausedAgainstIntent { pausedSince = pausedSince ?? now } else { pausedSince = nil }
+                let receiverRequests = self.nativeVideoSession?.receiverMediaRequestCount ?? 0
+                let verdict = AirPlayPlaylistDecision.receiverStart(
+                    elapsed: Double(now - armedAt) / 1e9,
+                    clockAdvanced: self.currentTime - baseline,
+                    receiverFetchedSegment: receiverRequests > receiverRequestsAtArm,
+                    pausedAgainstIntentFor: pausedSince.map { Double(now - $0) / 1e9 } ?? 0,
+                    deadline: AetherEngine.airPlayProgressWatchdogSeconds)
+                switch verdict {
+                case .keepWatching:
+                    continue
+                case .started:
+                    return
+                case .refused:
+                    self.handleRefusedAirPlayMaster(baseline: baseline, position: position,
+                                                    elapsed: Double(now - armedAt) / 1e9)
+                    return
+                }
+            }
         }
     }
 
@@ -8471,17 +8513,16 @@ public final class AetherEngine: ObservableObject {
     /// only doubled the wait before the picture appeared, so the honest answer for such a receiver is the
     /// media playlist plus a host telling the user to set the format to HDR or Dolby Vision.
     @MainActor
-    private func handleRefusedAirPlayMaster(baseline: Double, position: Double) {
+    private func handleRefusedAirPlayMaster(baseline: Double, position: Double, elapsed: Double) {
         guard airPlayActive, airPlayServedMasterToReceiver else { return }
-        guard let host = nativeHost, let session = nativeVideoSession,
+        guard let host = nativeHost, host.transportIntentIsPlaying, let session = nativeVideoSession,
               let mediaURL = session.mediaPlaylistURL else { return }
         // Deliberately NOT gated on `state`: a refused session parks at paused, which is exactly the case
         // this exists for, and an earlier version guarded on `state == .playing` and therefore never fired
         // (device log 2026-07-27, where the #65 wedge recovery then nudged six times and gave up). The
-        // honest discriminator is the server's: a receiver that refuses the manifest fetches playlists and
-        // never a single segment, while a merely paused session has long since fetched its init segment.
+        // verdict is the watchdog's (`AirPlayPlaylistDecision.receiverStart`): a receiver that refuses the
+        // manifest fetches playlists and never a segment, while one that took it fetched its init segment.
         let advanced = currentTime - baseline
-        guard advanced < 0.5, !session.hasServedMediaSegment else { return }
 
         let receiverUID = Self.currentAirPlayReceiverUID()
         if let receiverUID, session.servedSourceIsHDR {
@@ -8489,7 +8530,7 @@ public final class AetherEngine: ObservableObject {
         }
         EngineLog.emit(
             "[AirPlay] receiver did not start in "
-            + "\(String(format: "%.0f", Self.airPlayProgressWatchdogSeconds))s (clock advanced "
+            + "\(String(format: "%.1f", elapsed))s (clock advanced "
             + "\(String(format: "%.2f", advanced))s, no segment fetched); the playlist it was handed is "
             + "refused, falling back to the LAN media playlist (subtitle renditions dropped"
             + (receiverUID != nil && session.servedSourceIsHDR
@@ -8500,10 +8541,39 @@ public final class AetherEngine: ObservableObject {
         airPlayServedMasterToReceiver = false
         // A live session rejoins its playlist at the player's join point (`LiveReloadPolicy`): a seek to the
         // armed position would point the item at the start of the window.
+        holdExternalPlaybackEdgesForItemSwap()
         host.swapItem(url: airPlayHostSwapped(mediaURL),
                       startPosition: loadedOptions.isLive ? nil : position,
                       skipInitialSeek: LiveReloadPolicy.skipInitialSeek(isLive: loadedOptions.isLive, isRejoin: true))
         host.play()
+    }
+
+    /// AE#1150: hold external-playback edges while an AirPlay item swap settles, then read the route once.
+    @MainActor
+    private func holdExternalPlaybackEdgesForItemSwap() {
+        airPlayItemSwapSettle?.cancel()
+        airPlayItemSwapSettling = true
+        let gen = loadGeneration
+        airPlayItemSwapSettle = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(AetherEngine.airPlayItemSwapSettleSeconds * 1_000_000_000))
+            guard let self, !Task.isCancelled else { return }
+            self.airPlayItemSwapSettling = false
+            self.airPlayItemSwapSettle = nil
+            // A rebuild that started meanwhile owns the held edge and reconciles when it ends.
+            guard !self.sessionPreservingReloadInFlight else { return }
+            // Any other load since the swap read the route for itself; the edge was the old session's.
+            guard self.loadGeneration == gen else {
+                self.externalPlaybackEdgeHeld = false
+                return
+            }
+            self.reconcileExternalPlaybackAfterReload()
+        }
+    }
+
+    private func endAirPlayItemSwapHold() {
+        airPlayItemSwapSettle?.cancel()
+        airPlayItemSwapSettle = nil
+        airPlayItemSwapSettling = false
     }
 
     private func handleExternalPlaybackChange(active: Bool) {
@@ -8521,6 +8591,13 @@ public final class AetherEngine: ObservableObject {
             externalPlaybackEdgeHeld = true
             EngineLog.emit("[AirPlay] external playback \(active) during a session-preserving reload; "
                            + "holding the edge until the rebuilt item settles", category: .engine)
+            return
+        }
+        // AE#1150: an item swap replaces the watched item the same way, for `airPlayItemSwapSettleSeconds`.
+        if airPlayItemSwapSettling {
+            externalPlaybackEdgeHeld = true
+            EngineLog.emit("[AirPlay] external playback \(active) during an item swap; "
+                           + "holding the edge until the swapped item settles", category: .engine)
             return
         }
         // #315: an already-ready session that only now loses the picture to an external screen gets no further
@@ -8614,7 +8691,8 @@ public final class AetherEngine: ObservableObject {
             sequentialOrigin: loadedOptions.sequentialOrigin,
             isLive: loadedOptions.isLive,
             isCustomSource: isCustomSource,
-            customSourceIsSeekable: customSourceIsSeekable)
+            customSourceIsSeekable: customSourceIsSeekable,
+            toWirelessReceiver: airPlayActive)
         guard hop == .swapItem, !loadedOptions.nativeRemoteHLS,
               let host = nativeHost, let session = nativeVideoSession,
               let loopback = session.servingMasterPlaylist
@@ -8626,15 +8704,23 @@ public final class AetherEngine: ObservableObject {
         nativeSubtitleRenditionsServed = served.subtitleRenditionsServed
         let reason = loadedOptions.sequentialOrigin && !loadedOptions.isLive
             ? "the source cannot be reopened past byte 0"
-            : "a forward-only custom source cannot be rebuilt, #526"
+            : loadedOptions.isLive
+                ? "a forward-only custom source cannot be rebuilt, #526"
+                : "only the address changes on the way to a receiver, AE#1150"
         EngineLog.emit(
             "[AirPlay] external playback \(airPlayActive ? "active (wireless)" : "ended") -> item swap to "
             + "\(served.url.absoluteString) "
             + (position.map { "at \(String(format: "%.2f", $0))s" } ?? "at the player's live join point")
             + " (\(reason))",
             category: .engine)
+        holdExternalPlaybackEdgesForItemSwap()
         host.swapItem(url: served.url, startPosition: position,
                       skipInitialSeek: LiveReloadPolicy.skipInitialSeek(isLive: loadedOptions.isLive, isRejoin: true))
+        // The rebuild carried the subtitle pick over; a swap hands the fresh item nothing, so replay it
+        // the way the #65 recovery does. The receiver shows the rendition when the master carries it.
+        if served.subtitleRenditionsServed, let ordinal = nativeSubtitleReapplyOrdinal {
+            applyNativeSubtitleSelection(track: ordinal)
+        }
         armAirPlayProgressWatchdog(gen: loadGeneration, position: position ?? 0)
         return true
     }
@@ -9519,6 +9605,7 @@ public final class AetherEngine: ObservableObject {
         dolbyVisionConversion = nil
         airPlayProgressWatchdog?.cancel()
         airPlayProgressWatchdog = nil
+        endAirPlayItemSwapHold()
         displayModeDiagnostic?.cancel()
         displayModeDiagnostic = nil
         playbackPanelProbe?.cancel()
