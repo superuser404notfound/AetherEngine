@@ -2889,11 +2889,12 @@ final class SoftwarePlaybackHost {
     }
 
     /// AE#1153: closes the still decoder while playback goes on, for `releaseScrubPreviewDecoders()`.
-    /// The next still builds it again. The close runs on the still queue, behind any decode already
-    /// queued, so it never frees a codec context a decode is using; a request that still holds the
-    /// old extractor finds it closed and answers nil.
+    /// The next still builds it again. The close runs on the still queue, so it never frees a codec
+    /// context a decode is using. Taking a ticket first makes the stills still queued in front of it
+    /// stale, so they bail out instead of decoding pictures nobody will see.
     func releaseStillDecoder() async {
         guard let extractor = stillExtractorSlot.release() else { return }
+        _ = stillRequests.next()
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             stillQueue.async {
                 extractor.close()

@@ -1,4 +1,6 @@
-/// AE#595: a value built at most once, on first use, and never rebuilt after a failure.
+/// AE#595: a value built on first use and never rebuilt after a failure. It is built once per session
+/// unless its owner calls `release()` (AE#1153), after which a value read earlier from `current` may
+/// already be closed.
 ///
 /// The shape a lazily built session resource needs, and the second half is the one that bites. A
 /// held scrub asks for a still about sixteen times a second, so a build that cannot succeed must be
@@ -39,9 +41,7 @@ struct OneShotSlot<Value> {
     /// source that cannot open sixteen times a second.
     @discardableResult
     mutating func release() -> Value? {
-        guard let held = value else { return nil }
-        value = nil
-        attempted = false
-        return held
+        guard value != nil else { return nil }
+        return reset()
     }
 }
