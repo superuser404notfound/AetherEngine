@@ -12,6 +12,13 @@ the public-API contract.
 
 ### Fixed
 
+- **A Resume after a paused restore reuses the kept segments (AE#1143 retest).** `autoplay` no longer
+  counts when a load is matched against the parked session of AE#1095. A restore from the background
+  mounts paused and the next start plays, so the two never matched and the next start fetched again.
+- **The readiness gate's media fallback line no longer claims an HDR10 base for Profile 5 (AE#1143
+  retest).** It names what the media playlist gives up: the DV upgrade only when the master carried DV in
+  `SUPPLEMENTAL-CODECS`, the subtitle renditions always.
+
 - **AirPlay to a receiver that refuses an HDR master starts in about 3 s instead of 8 or never (AE#1150).**
   Three things added up on an iPhone sending a 4K HDR10 title to a Mac mini on an SDR display. Going onto the
   receiver rebuilt the session, which reopened the source for 2.3 s; it now swaps the player's item onto the

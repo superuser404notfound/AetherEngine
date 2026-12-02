@@ -226,6 +226,11 @@ struct Issue1095ParkedSessionCacheTests {
         labelled.sourceDiagnosticsContext = .init(playbackID: UUID(), attemptID: UUID())
         #expect(try key(LoadOptions()) == key(labelled))
 
+        // AE#1143 retest: a restore after the background mounts paused, the next Resume plays.
+        var pausedMount = LoadOptions()
+        pausedMount.autoplay = false
+        #expect(try key(LoadOptions()) == key(pausedMount))
+
         var bridged = LoadOptions()
         bridged.audioBridgeMode = .lossless
         #expect(try key(LoadOptions()).firstDifference(from: key(bridged)) == "load options")
