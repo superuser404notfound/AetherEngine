@@ -38,6 +38,7 @@ The host contracts come first. A mistake there costs a shipped app a bug report,
 | [Live: a resume that had to move](#live-a-resume-that-had-to-move) | Tell the viewer when `liveResumeClamped` fires |
 | [The system asks for captions](#the-system-asks-for-captions) | Select a matching track on `systemCaptionRequest` |
 | [The engine moves a refused session onto the software path](#the-engine-moves-a-refused-session-onto-the-software-path) | Observe `softwarePathEscalations`, or opt out |
+| [A host that watches its own items](#a-host-that-watches-its-own-items) | Ask `failureDisposition(of:event:)` before acting on an item failure |
 | [The audio tap ends with its session](#the-audio-tap-ends-with-its-session) | Re-install the tap when its stream ends |
 | [Correcting a `LoadOption` without restarting the item](#correcting-a-loadoption-without-restarting-the-item) | Use `reloadAtCurrentPosition(applying:)`, handle its refusals |
 | [Rotating a credential without a rebuild](#rotating-a-credential-without-a-rebuild) | Call `updateRequestHeaders(_:)`, watch `sourceAuthorizationRefused` |
@@ -69,6 +70,7 @@ The event subjects below (`liveSourceReset`, `liveSourceReplayExhausted`, `liveR
 | A newer `load()` or a `stop()` superseded this one | throws `CancellationError` | belongs to the successor, untouched |
 | The Task awaiting it was cancelled while it ran (Sodalite#173) | throws `CancellationError` | `.idle`; the native host is kept for the next load, as with a newer `load()` |
 | AVPlayer refused the media during startup, and the engine rebuilt the session on the software path (AE#561) | keeps waiting, then returns (or throws what the rebuild threw) | whatever the rebuilt session reaches; `softwarePathEscalations` fires with `duringStartup` |
+| The readiness gate's last fallback, the media playlist, died too (AE#1151) | throws | `.error(message)` with the failure the gate held |
 | A custom `IOReader` whose initial probe failed | throws | `.error` |
 | Dolby Vision with no compatible base layer on the software path | throws `AetherEngineError.dolbyVisionUnplayableOnSoftwarePath(profile:)` | `.error` |
 | An HLS playlist handed to the raw live path by a custom reader | throws `AetherEngineError.hlsPlaylistOnRawLivePath` | `.error` |
@@ -372,6 +374,31 @@ options.escalatesToSoftwarePath  // default true; false declines the rebuild
 - The absorbed failure carries the domain `AetherEngine.LiveJoin`.
 - With `escalatesToSoftwarePath = false`, or when the step is not on offer, the join ends as `liveSourceReset` right there. The reopen cycles would have ended it the same way a minute later.
 - A starvation after the session has produced segments keeps its reopens.
+
+### A host that watches its own items
+
+**What the host must do:** nothing, if it only watches `state`. A host that observes `currentAVPlayer`'s items itself asks the engine before it acts on a failure.
+
+```swift
+// in your AVPlayerItem.status or failedToPlayToEndTimeNotification handler, on the main actor
+switch player.failureDisposition(of: item, event: .statusFailed) {   // or .failedToPlayToEnd
+case .notCurrentItem: handleItYourself()
+case .absorbed, .confirming, .surfaced: break   // the engine recovers, or publishes state = .error
+}
+```
+
+**Why it exists (AE#1151).** A host's observer and the engine's see the same KVO change about a millisecond apart, and the host's often runs first. So a failure the engine was about to recover in place looked like one it had left to the host. On an Apple TV behind a panel that refuses HDR, a host rebuilt a session the engine had already moved to the media playlist: ready came after 10.4 s instead of about 5 s, and the AE#1095 parked session was lost.
+
+**Why the order does not matter.** The verdict is decided once per item and event, by whichever asks first, and the other reads the same one. That holds even where the engine consumes one-shot state on the way (the 2D fallback, the origin reroute).
+
+| Answer | Meaning |
+| --- | --- |
+| `.absorbed(reason)` | The engine took the failure over: `.readinessGate`, `.displayRejection`, `.originRefusal`, `.stereoRefusal` or `.softwarePath`. A new item follows, or `state = .error` if the recovery fails. |
+| `.confirming` | The engine watches for 5 s whether the player recovers by itself, then clears the failure, recovers, or publishes `state = .error`. |
+| `.surfaced` | The engine publishes `state = .error` for it. |
+| `.notCurrentItem` | Not the item the engine plays: one it replaced already, or any item while the session runs on the software path. |
+
+Every failure of the engine's current item ends in a recovered item or in `state = .error`. Two used to end in neither, which is why hosts kept their own observers. A loopback `failedToPlayToEndTime` before the first frame was only logged; it is now confirmed over the same 5 s window and then handled as a startup failure, with the error the notification carried. And the readiness gate's last fallback, the media playlist, discarded its own outcome while the host had held the item's `.failed` for the gate; a dead media item now ends the load.
 
 ### The audio tap ends with its session
 
@@ -1232,6 +1259,7 @@ It is per engine instance, so several engines at once can be told apart without 
 | --- | --- |
 | `$videoRoute` | `VideoRoute`: which pipeline is actually serving, one of `.none`, `.remoteBypass`, `.loopback`, `.software`, `.audio`. Branch on this, above all for who draws subtitles. See the note below. |
 | `$audioDelivery` | `AudioDelivery`: how the audio reaches the renderer, one of `.none`, `.noAudioInSource`, `.streamCopy`, `.bridged`, `.decoded`, `.droppedNoPipeline`, `.playerManaged`. A fallback ladder demotes on `.droppedNoPipeline` (AE#641). See [Reading whether the audio was delivered](#reading-whether-the-audio-was-delivered). |
+| `failureDisposition(of:event:)`, `ItemFailureDisposition`, `ItemFailureEvent` | Whether a failure of an item the host observes is the engine's to recover or the host's. See [A host that watches its own items](#a-host-that-watches-its-own-items). |
 | `$currentAVPlayer`, `$currentAVPlayerItem` | The live AVFoundation objects, re-emitted on every reload. Both nil on `.software`, which renders into its own layer. A host that only hands `currentAVPlayer` to an `AVPlayerViewController` gets audio over an empty video plane on that route (#298). |
 | `$airPlayPictureStaysLocal` | iOS: true while a wireless AirPlay receiver holds the audio route but the session runs on the software host. See [AirPlay and the software host](#airplay-and-the-software-host). |
 | `$airPlayPictureCanMoveToReceiver` | iOS: true while the picture stays local and `setAirPlayReceiverShowsVideo(true)` would move it to the receiver. |

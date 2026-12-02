@@ -10,8 +10,19 @@ the public-API contract.
 
 ## [Unreleased]
 
+### Added
+
+- **`failureDisposition(of:event:)` says whether an item failure is the engine's (AE#1151).** A host that
+  observes `currentAVPlayer`'s items saw a failure a millisecond before the engine claimed it, and rebuilt a
+  session the engine was already recovering in place (ready after 10.4 s instead of about 5 s). The answer is
+  decided once per item and event, so the host and the engine agree whichever asks first.
+
 ### Fixed
 
+- **Two item failures no longer end in silence (AE#1151).** A loopback `failedToPlayToEndTime` before the
+  first frame was only logged, and a media playlist that died as the readiness gate's last fallback was
+  discarded. The first is now confirmed and handled as a startup failure, the second ends the load with the
+  failure the gate held.
 - **A Resume after a paused restore reuses the kept segments (AE#1143 retest).** `autoplay` no longer
   counts when a load is matched against the parked session of AE#1095. A restore from the background
   mounts paused and the next start plays, so the two never matched and the next start fetched again.

@@ -44,6 +44,18 @@ final class NativeAVPlayerHost {
     @Published private(set) var failure: PlaybackErrorInfo?
     /// #50: monotonic token; bumped on each deferred .failed so a superseding failure or item swap cancels the in-flight confirmation.
     private var failureConfirmToken: Int = 0
+    /// AE#1151: the verdict on the current item's failure, decided once by whoever asks first, the
+    /// engine's own handler or a host through `AetherEngine.failureDisposition(of:event:)`. Both
+    /// observe the same KVO change about a millisecond apart, and the verdict consumes one-shot
+    /// state (the 2D fallback, the origin reroute), so a second classification could disagree.
+    /// One slot per event, so a remote-live start that fires both `.failed` and failedToPlayToEnd keeps
+    /// both verdicts. `framed` is whether the item had shown a frame when the verdict was made: an item
+    /// can die before its first frame, recover, and die again later, and that second death is a
+    /// different one.
+    private var routedFailures: [ItemFailureEvent: (item: ObjectIdentifier, framed: Bool, route: ItemFailureRoute)] = [:]
+    /// AE#1151: the item whose pre-frame end failure is being confirmed. A repeat death of the same item
+    /// joins that window instead of restarting it, or a source dying every 3 s would never be decided.
+    private var startupEndConfirmItem: ObjectIdentifier?
     /// AE#495: what the AE#495 relay knows about the origin's certificate, when the item this host
     /// plays is served by one. Set by the engine at mount, read only while classifying a failure.
     var upstreamTrustRefusal: (@Sendable () -> Int?)?
@@ -165,7 +177,18 @@ final class NativeAVPlayerHost {
         await recoverFromPrematureEnd()
     }
 
+    /// AE#1151: stands an unmounted item in as the current one, so the failure routing can be read
+    /// without a playing session.
+    func adoptItemForTesting(_ item: AVPlayerItem) {
+        playerItem = item
+        routedFailures = [:]
+        startupEndConfirmItem = nil
+    }
+
+    func markPlayedForTesting() { hasEverPlayed = true }
+
     /// Stands in for an item that reports a seekable range, without opening media.
+
     func setSeekableRangeForTesting(start: Double, end: Double) {
         seekableStart = start
         seekableEnd = end
@@ -768,6 +791,8 @@ final class NativeAVPlayerHost {
             self.consumeDiagnostics(snapshot, request: request, reader: diagnostics, sid: sid)
         }
         failure = nil
+        routedFailures = [:]
+        startupEndConfirmItem = nil
         pendingDisplayRejection = nil
         pendingSoftwarePathEscalation = nil
         pendingStereoRefusal = nil
@@ -1001,29 +1026,19 @@ final class NativeAVPlayerHost {
             // Capture only Sendable values (sid: Int, desc: String) across the actor hop; reach the item via
             // self.playerItem on the main actor (the notification/item are non-Sendable). The sid==sessionID
             // guard rejects a stale notification from a since-replaced session.
-            let desc = err?.localizedDescription
-                ?? "The live stream stopped (the source could not continue)."
+            let errorText = err?.localizedDescription
             // Delivered on .main (queue: .main above), so assert MainActor to reach @MainActor state.
             MainActor.assumeIsolated {
                 guard let self = self, self.sessionID == sid,
                       let current = self.playerItem else { return }
-                if self.surfaceEndFailures {
-                    // AVPlayer gave up on this item (rate 0, no more segments) and `.failed` may never fire
-                    // (item.status can stay readyToPlay). Route into the same deferred confirmation as a .failed
-                    // KVO: a transient that resumes within the window self-clears; a dead upstream (live IPTV
-                    // token expiry, persistent segment 404) surfaces .error so the host can retune / show it.
-                    self.handleItemFailed(desc, item: current)
-                } else if Self.shouldCountEndFailureForRevive(
-                    surfaceEndFailures: false, hasEverPlayed: self.hasEverPlayed,
-                    hasPresentedFrame: current.presentationSize != .zero) {
-                    // #93 round 3: loopback path. Count the death for the engine's revive
-                    // escalation; a startup death before the first frame stays with the startup watchdogs.
-                    self.endFailureCount += 1
-                } else {
-                    EngineLog.emit(
-                        "[NativeAVPlayerHost] #\(sid) failedToPlayToEndTime before the first frame; "
-                        + "left to the startup watchdogs", category: .engine)
-                }
+                let desc = errorText ?? (self.surfaceEndFailures
+                    ? "The live stream stopped (the source could not continue)."
+                    : "Playback stopped (the source could not continue).")
+                // Remote live (`surfaceEndFailures`): AVPlayer gave up and `.failed` may never fire, so
+                // this takes the `.failed` path's deferred confirmation. Loopback: a death after the
+                // first frame counts for the #93 revive escalation, one before it is confirmed and then
+                // handled as a startup failure (AE#1151). `handleItemFailed` routes all three.
+                self.handleItemFailed(desc, item: current, event: .failedToPlayToEnd, error: err)
             }
         }
         notificationObservers.append(failedToEndObs)
@@ -1217,8 +1232,8 @@ final class NativeAVPlayerHost {
 
     /// #93 round 3, pure decision: does a `failedToPlayToEndTime` count toward the loopback
     /// revive escalation? The lean remote-live path (`surfaceEndFailures`) keeps its own
-    /// deferred-failure contract; a startup death before the first frame stays with the
-    /// startup watchdogs.
+    /// deferred-failure contract; a death before the first frame is confirmed and then decided as a
+    /// startup failure (AE#1151, `confirmStartupEndFailure`).
     ///
     /// AE#1043: "past startup" is the first frame, not the first `.playing`. The startup readiness
     /// gate declares the item ready on a non-zero presentation size, so a death between that frame
@@ -1239,14 +1254,11 @@ final class NativeAVPlayerHost {
         reason == .setRateCalled ? rate != 0 : current
     }
 
-    /// #50: AVPlayer fires .failed for self-healing transients (loopback 404, AVIOReader reconnect) while playback advances uninterrupted (rrgomes: tcs=playing at .failed).
-    /// Discriminates on hasEverPlayed, not instantaneous timeControlStatus: .failed and timeControlStatus KVOs are unsynchronized (426b45c: still published terminal failure at 27.3s while AVPlayer played smoothly).
-    /// Before first .playing: surface promptly (genuine startup failure). After: defer 5s and confirm -- clear if .playing or clock advanced, surface if both stopped.
-    @MainActor
     /// AE#561: offer a failure to the engine's own decoder before making it terminal. True when the
     /// offer was made, in which case nothing is surfaced here and the engine rebuilds the session.
-    private func offerToSoftwarePath(_ desc: String, item: AVPlayerItem, position: Double) -> Bool {
-        let nsError = item.error as NSError?
+    private func offerToSoftwarePath(_ desc: String, item: AVPlayerItem, position: Double,
+                                     error: NSError? = nil) -> Bool {
+        let nsError = error ?? item.error as NSError?
         guard SoftwarePathEscalation.shouldEscalate(
             errorDomain: nsError?.domain,
             availability: softwarePathAvailability?()
@@ -1267,81 +1279,215 @@ final class NativeAVPlayerHost {
         return true
     }
 
-    private func handleItemFailed(_ desc: String, item: AVPlayerItem) {
+    /// AE#1151: true when `item` is the one this host plays, the only item whose failure it routes.
+    func isCurrentItem(_ item: AVPlayerItem) -> Bool { playerItem === item }
+
+    /// AE#1151: the verdict on a failure of the current item, decided once per item and event. The
+    /// engine's handler and `AetherEngine.failureDisposition(of:event:)` both read it through here.
+    func failureRoute(for item: AVPlayerItem, event: ItemFailureEvent) -> ItemFailureRoute {
+        let id = ObjectIdentifier(item)
+        let framed = hasEverPlayed || item.presentationSize != .zero
+        if let routed = routedFailures[event], routed.item == id,
+           event == .statusFailed || routed.framed == framed {
+            return routed.route
+        }
+        let route = classifyFailure(of: item, event: event)
+        routedFailures[event] = (id, framed, route)
+        return route
+    }
+
+    private func classifyFailure(of item: AVPlayerItem, event: ItemFailureEvent) -> ItemFailureRoute {
+        if event == .failedToPlayToEnd, !surfaceEndFailures {
+            if Self.shouldCountEndFailureForRevive(
+                surfaceEndFailures: false, hasEverPlayed: hasEverPlayed,
+                hasPresentedFrame: item.presentationSize != .zero) {
+                return .reviveEndFailure
+            }
+            // Never `.readinessGate`, even while the gate runs: the gate's poll only sees `.failed`, and
+            // this death leaves the status at readyToPlay, so a gate-held one reached no one.
+            return .confirmStartupEndFailure
+        }
+        // #50: after the first .playing a failure may be a self-healing transient, so it is confirmed
+        // before anything acts on it.
+        if hasEverPlayed { return .confirmAfterPlayback }
+        return classifyStartupFailure(of: item)
+    }
+
+    /// A failure before the first .playing, in the order the engine takes them over.
+    /// `error` stands in when the item carries none: a failedToPlayToEnd brings its error in the
+    /// notification, and the item's own `error` usually stays nil.
+    private func classifyStartupFailure(of item: AVPlayerItem, error: NSError? = nil) -> ItemFailureRoute {
+        // #35: while the cold-DV-master readiness gate drives the retry loop it owns ALL startup
+        // failures (a display rejection AND the -11819 "Cannot Complete Action" cold handshake).
+        if startupReadinessGateActive { return .readinessGate }
+        let nsError = item.error as NSError? ?? error
+        // AE#363: the origin refused this client. The engine's own fetcher may well be allowed to
+        // serve the session, so it is rerouted instead of surfaced.
+        if let nsError, RemoteHLSIngestFallback.shouldRerouteOnOriginRefusal(
+            domain: nsError.domain, code: nsError.code,
+            armed: ingestFallbackArmed, alreadyRerouted: remoteHLSOriginRefused) {
+            return .originRefusal
+        }
+        // #98: a display rejection of the served master; the engine reloads the media playlist.
+        if let nsError {
+            let withheld = iFramePlaylistWithheld?() ?? false
+            if MasterFallbackDecision.isMasterRejection(nsError,
+                mediaErrorCodes: item.errorLog()?.events.map(\.errorStatusCode) ?? [],
+                iFramePlaylistWithheld: withheld) {
+                return .displayRejection(code: MasterFallbackDecision.rejectionCode(
+                    for: nsError, iFramePlaylistWithheld: withheld))
+            }
+        }
+        // A 3D session the system refuses at startup still has its 2D form. Measured with Dolby
+        // Vision Profile 20 over HLS: the macOS 27 and visionOS 27 simulator AVPlayers fail the stereo
+        // master with -12927 while the same init and segments play as a local file. Asked before the
+        // software path, which cannot present stereo either.
+        if stereoRefusalFallbackArmed { return .stereoRefusal }
+        // AE#561: a startup failure on the media itself (a segment Apple's parser refuses) is not the
+        // end of the source, only of this consumer's opinion of it.
+        if SoftwarePathEscalation.shouldEscalate(
+            errorDomain: nsError?.domain, availability: softwarePathAvailability?()) {
+            return .softwarePath
+        }
+        return .surface
+    }
+
+    private func handleItemFailed(_ desc: String, item: AVPlayerItem,
+                                  event: ItemFailureEvent = .statusFailed, error: NSError? = nil) {
         // Ignore a late `.failed` KVO from an item we have already replaced.
         guard playerItem === item else { return }
+
+        let route = failureRoute(for: item, event: event)
+        if route == .reviveEndFailure {
+            // #93 round 3: loopback path. Count the death for the engine's revive escalation. It
+            // leaves the deferred `.failed` confirmation alone, as it always did.
+            endFailureCount += 1
+            return
+        }
+        if route == .confirmStartupEndFailure, startupEndConfirmItem == ObjectIdentifier(item) {
+            EngineLog.emit(
+                "[NativeAVPlayerHost] #\(sessionID) failedToPlayToEndTime again before the first frame; "
+                + "the running confirmation decides it", category: .engine)
+            return
+        }
 
         failureConfirmToken &+= 1
         let token = failureConfirmToken
 
-        // Startup failure: never reached .playing, so nothing to recover here. A display-rejection
-        // of the served master (#98) is instead handed to the engine, which reloads the media
-        // playlist; only a non-rejection startup failure surfaces immediately.
-        if !hasEverPlayed {
-            let code = (item.error as NSError?)?.code
-            // #35: while the cold-DV-master readiness gate drives the retry loop it owns ALL startup
-            // failures (a display rejection AND the -11819 "Cannot Complete Action" cold handshake).
+        switch route {
+        case .confirmAfterPlayback:
+            confirmFailureAfterPlayback(desc, item: item, token: token)
+        case .confirmStartupEndFailure:
+            confirmStartupEndFailure(desc, item: item, token: token, error: error)
+        default:
+            actOnStartupFailure(desc, item: item, route: route, error: error)
+        }
+    }
+
+    /// Carries out a startup verdict. Every route but `.surface` hands the session to the engine.
+    private func actOnStartupFailure(_ desc: String, item: AVPlayerItem, route: ItemFailureRoute,
+                                     error: NSError? = nil) {
+        let failureError = item.error as NSError? ?? error
+        let code = failureError?.code
+        switch route {
+        case .readinessGate:
             // Stash the message and stay silent; the gate polls item state and reloads the master /
             // falls back to media / surfaces a terminal error itself. Publishing here would race it.
-            if startupReadinessGateActive {
-                lastSuppressedStartupFailure = desc
-                EngineLog.emit(
-                    "[NativeAVPlayerHost] #\(sessionID) startup .failed (code=\(code.map(String.init) ?? "?")) "
-                    + "held by the readiness gate"
-                    + (displayRejectionCode(of: item).map { ", a display refusal (code=\($0))" } ?? "")
-                    + ": \(desc)",
-                    category: .engine)
-                return
-            }
-            // AE#363: the origin refused this client. Publishing a terminal failure here ends a live
-            // session the engine's own fetcher may well be allowed to serve, so signal the reroute
-            // instead of surfacing, the same way a master rejection is handed to the engine below.
-            if let nsError = item.error as NSError?,
-               RemoteHLSIngestFallback.shouldRerouteOnOriginRefusal(
-                   domain: nsError.domain, code: nsError.code,
-                   armed: ingestFallbackArmed, alreadyRerouted: remoteHLSOriginRefused) {
-                EngineLog.emit(
-                    "[NativeAVPlayerHost] #\(sessionID) origin refused the native mount "
-                    + "(\(nsError.domain)/\(nsError.code)); handing the session to the live ingest (AE#363)",
-                    category: .engine)
-                remoteHLSOriginRefused = true
-                return
-            }
-            if let error = item.error as NSError?, MasterFallbackDecision.isMasterRejection(error,
-                mediaErrorCodes: item.errorLog()?.events.map(\.errorStatusCode) ?? [],
-                iFramePlaylistWithheld: iFramePlaylistWithheld?() ?? false) {
-                let code = MasterFallbackDecision.rejectionCode(for: error,
-                    iFramePlaylistWithheld: iFramePlaylistWithheld?() ?? false)
-                EngineLog.emit(
-                    "[NativeAVPlayerHost] #\(sessionID) startup .failed is a master rejection "
-                    + "(code=\(code)); signalling engine for media fallback instead of surfacing",
-                    category: .engine)
-                pendingDisplayRejection = DisplayRejection(code: code,
-                                                           message: desc,
-                                                           domain: (item.error as NSError?)?.domain)
-                return
-            }
-            // A 3D session the system refuses at startup still has its 2D form. Measured with Dolby
-            // Vision Profile 20 over HLS: the macOS 27 and visionOS 27 simulator AVPlayers fail the stereo
-            // master with -12927 while the same init and segments play as a local file. Asked before the
-            // software path, which cannot present stereo either.
-            if stereoRefusalFallbackArmed {
-                stereoRefusalFallbackArmed = false
-                EngineLog.emit(
-                    "[NativeAVPlayerHost] #\(sessionID) startup .failed on a 3D session "
-                    + "(code=\(code.map(String.init) ?? "?")); handing it to the engine to rebuild in 2D: \(desc)",
-                    category: .engine)
-                pendingStereoRefusal = desc
-                return
-            }
-            // AE#561: a startup failure on the media itself (a segment Apple's parser refuses) is
-            // not the end of the source, only of this consumer's opinion of it.
-            if offerToSoftwarePath(desc, item: item, position: renderedTime) { return }
-            failure = Self.itemFailureInfo(desc: desc, itemError: item.error,
-                                           relayRefusalCode: upstreamTrustRefusal?())
-            return
+            lastSuppressedStartupFailure = desc
+            EngineLog.emit(
+                "[NativeAVPlayerHost] #\(sessionID) startup failure (code=\(code.map(String.init) ?? "?")) "
+                + "held by the readiness gate"
+                + (displayRejectionCode(of: item).map { ", a display refusal (code=\($0))" } ?? "")
+                + ": \(desc)",
+                category: .engine)
+        case .originRefusal:
+            let nsError = failureError
+            EngineLog.emit(
+                "[NativeAVPlayerHost] #\(sessionID) origin refused the native mount "
+                + "(\(nsError?.domain ?? "?")/\(nsError?.code ?? 0)); handing the session to the live ingest (AE#363)",
+                category: .engine)
+            remoteHLSOriginRefused = true
+        case .displayRejection(let rejection):
+            EngineLog.emit(
+                "[NativeAVPlayerHost] #\(sessionID) startup .failed is a master rejection "
+                + "(code=\(rejection)); signalling engine for media fallback instead of surfacing",
+                category: .engine)
+            pendingDisplayRejection = DisplayRejection(code: rejection,
+                                                       message: desc,
+                                                       domain: failureError?.domain)
+        case .stereoRefusal:
+            stereoRefusalFallbackArmed = false
+            EngineLog.emit(
+                "[NativeAVPlayerHost] #\(sessionID) startup .failed on a 3D session "
+                + "(code=\(code.map(String.init) ?? "?")); handing it to the engine to rebuild in 2D: \(desc)",
+                category: .engine)
+            pendingStereoRefusal = desc
+        case .softwarePath:
+            if offerToSoftwarePath(desc, item: item, position: renderedTime, error: failureError) { return }
+            surfaceStartupFailure(desc, error: failureError)
+        case .surface, .confirmAfterPlayback, .reviveEndFailure, .confirmStartupEndFailure:
+            surfaceStartupFailure(desc, error: failureError)
         }
+    }
 
+    private func surfaceStartupFailure(_ desc: String, error: NSError?) {
+        failure = Self.itemFailureInfo(desc: desc, itemError: error,
+                                       relayRefusalCode: upstreamTrustRefusal?())
+    }
+
+    /// AE#1151: a loopback `failedToPlayToEndTime` before the first frame. Nothing published it before,
+    /// so the session sat on a black screen and only a host watching the item itself could tell.
+    /// Confirmed over the same window as a `.failed` after playback: a transient that starts playing
+    /// clears, one that reached a frame meanwhile joins the #93 revive escalation, and one still without
+    /// a frame is decided as a startup failure. While the readiness gate runs, the decision waits for
+    /// it: the gate may still replace the item, and if it returns with this one, it is decided then.
+    private func confirmStartupEndFailure(_ desc: String, item: AVPlayerItem, token: Int, error: NSError?) {
+        let id = ObjectIdentifier(item)
+        startupEndConfirmItem = id
+        let countAtFailure = endFailureCount
+        EngineLog.emit(
+            "[NativeAVPlayerHost] #\(sessionID) failedToPlayToEndTime before the first frame; "
+            + "confirming before it is treated as a startup failure: \(desc)",
+            category: .engine)
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(Self.deferredFailureConfirmSeconds * 1_000_000_000))
+            // The gate is bounded, so this wait is too.
+            while let self, self.startupReadinessGateActive,
+                  self.failureConfirmToken == token, self.playerItem === item {
+                try? await Task.sleep(nanoseconds: 250_000_000)
+            }
+            guard let self else { return }
+            defer { if self.startupEndConfirmItem == id { self.startupEndConfirmItem = nil } }
+            guard self.failureConfirmToken == token, self.playerItem === item else { return }
+            if self.hasEverPlayed || self.avPlayer.timeControlStatus == .playing {
+                EngineLog.emit(
+                    "[NativeAVPlayerHost] #\(self.sessionID) startup end failure cleared: player recovered",
+                    category: .engine)
+                return
+            }
+            if item.presentationSize != .zero {
+                // A death after the frame was counted already, and one count is enough.
+                guard self.endFailureCount == countAtFailure else { return }
+                EngineLog.emit(
+                    "[NativeAVPlayerHost] #\(self.sessionID) startup end failure reached a frame but no "
+                    + "motion; counting it for the item revive", category: .engine)
+                self.endFailureCount += 1
+                return
+            }
+            let route = self.classifyStartupFailure(of: item, error: error)
+            EngineLog.emit(
+                "[NativeAVPlayerHost] #\(self.sessionID) startup end failure confirmed without a frame; "
+                + "handled as a startup failure (\(route))", category: .engine)
+            self.actOnStartupFailure(desc, item: item, route: route, error: error)
+        }
+    }
+
+    /// #50: AVPlayer fires .failed for self-healing transients (loopback 404, AVIOReader reconnect) while
+    /// playback advances uninterrupted (rrgomes: tcs=playing at .failed). The route discriminates on
+    /// hasEverPlayed, not instantaneous timeControlStatus: .failed and timeControlStatus KVOs are
+    /// unsynchronized (426b45c: still published terminal failure at 27.3s while AVPlayer played smoothly).
+    /// Defer and confirm: clear if .playing or the clock advanced, surface if both stopped.
+    private func confirmFailureAfterPlayback(_ desc: String, item: AVPlayerItem, token: Int) {
         let clockAtFailure = renderedTime
         EngineLog.emit(
             "[NativeAVPlayerHost] #\(sessionID) item.status=.failed after playback established "
@@ -1350,7 +1496,7 @@ final class NativeAVPlayerHost {
             category: .engine
         )
         Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            try? await Task.sleep(nanoseconds: UInt64(Self.deferredFailureConfirmSeconds * 1_000_000_000))
             guard let self = self,
                   self.failureConfirmToken == token,
                   self.playerItem === item else { return }
@@ -1380,6 +1526,9 @@ final class NativeAVPlayerHost {
         }
     }
 
+    /// How long a failure that may heal by itself is watched before anything acts on it.
+    static let deferredFailureConfirmSeconds: Double = 5
+
     /// #35: poll the current item after `play()` until it becomes playable, dies, or the settle
     /// window elapses. `.ready` as soon as the item reports a non-zero presentation size or actually
     /// starts playing (`hasEverPlayed`); `.dead` on `item.status == .failed`; `.timedOut` if neither
@@ -1396,6 +1545,9 @@ final class NativeAVPlayerHost {
             try? await Task.sleep(nanoseconds: tickMs * 1_000_000)
         }
         if let item = playerItem, hasEverPlayed || item.presentationSize != .zero { return .ready }
+        // AE#1151: a failure in the last tick. Read as a timeout, the gate's media fallback returned
+        // with a dead item whose `.failed` it had held.
+        if playerItem?.status == .failed { return .dead }
         // #169: distinguish an unserved first segment (no media loaded -> still producing over a slow
         // link, keep waiting) from a served-but-0-tracks master (the cold DV/HDCP decode park).
         let loaded = playerItem.map { Self.hasLoadedMedia($0.loadedTimeRanges) } ?? false
@@ -2718,6 +2870,8 @@ final class NativeAVPlayerHost {
         notificationObservers.removeAll()
         // Clear terminal flags: keepNativeHost reload reuses the host and @Published replays on subscribe; stale failure/didReachEnd corrupt the new session (issue #15).
         failure = nil
+        routedFailures = [:]
+        startupEndConfirmItem = nil
         // Audit Vcore-102: the same replay would hand the successor's sinks this item's refusal.
         pendingDisplayRejection = nil
         pendingSoftwarePathEscalation = nil
