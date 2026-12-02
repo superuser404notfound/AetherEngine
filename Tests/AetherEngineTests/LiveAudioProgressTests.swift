@@ -133,6 +133,13 @@ struct LiveAudioProgressTests {
         try await waitFor { host.parkedVideoCountForTesting >= 256 || engine.errorInfo != nil }
         try #require(engine.errorInfo == nil)
         try #require(host.parkedVideoCountForTesting >= 256)
+        // The premise is a gate that HOLDS, not a read still running past the cap: the queue stands still.
+        var standing = -1
+        while host.parkedVideoCountForTesting != standing, engine.errorInfo == nil {
+            standing = host.parkedVideoCountForTesting
+            try await Task.sleep(for: .milliseconds(300))
+        }
+        try #require(engine.errorInfo == nil)
         let beforeBackground = delivered.value
 
         // Act - keep video closed while changing only the host's background mode.

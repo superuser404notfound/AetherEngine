@@ -1205,12 +1205,15 @@ final class SoftwarePlaybackHost {
     /// ahead of its video, the gate closed on the audio, and the picture ran 3 s behind the clock
     /// until the audio lead was back at 4 s. nil (or not finite) leaves the audio rule alone.
     ///
-    /// AE#1152: `parkedBytes` is what the parked video costs, passed by VOD only. With it, the packet
-    /// cap holds only while audio has its lead (or the clock is unarmed, for #337's arming exit). Audio
-    /// short of its lead reads past the cap up to `starvedAudioParkedByteCeiling`, because the next
-    /// audio packet lies further on in the file: a Matroska file read 501 video packets between two
-    /// audio packets, the cap held at 256, and the clock crawled behind rebuffer pauses for good.
-    /// nil keeps the cap absolute, as Live does under its own byte limit.
+    /// AE#1152: `pastCap` is passed by VOD only. With it, the packet cap holds only while audio has its
+    /// lead (or the clock is unarmed, for #337's arming exit). Audio short of its lead reads past the
+    /// cap, because the next audio packet lies further on in the file: a Matroska file read 501 video
+    /// packets between two audio packets, the cap held at 256, and the clock crawled behind rebuffer
+    /// pauses for good. The read past the cap stops at `starvedAudioParkedByteCeiling`, once the last
+    /// video read lies `starvedAudioVideoLeadCeilingSeconds` ahead of the clock, or once the oldest
+    /// parked packet falls `pastCapHeadLagLimitSeconds` behind it (the renderer is not taking video).
+    /// An unknown lead or lag stops it too, so audio that never comes costs a bounded span. nil keeps
+    /// the cap absolute, as Live does under its own byte limit.
     nonisolated static func shouldHoldDemuxRead(
         parkedCount: Int,
         parkedCap: Int,
@@ -1219,31 +1222,56 @@ final class SoftwarePlaybackHost {
         clockSeconds: Double,
         targetLeadSeconds: Double = AudioLookaheadPolicy.targetLeadSeconds,
         videoLeadSeconds: Double? = nil,
-        parkedBytes: Int? = nil
+        pastCap: PastCapRead? = nil
     ) -> Bool {
+        func audioHasItsLead() -> Bool {
+            // No audio fed since the clock armed counts as lead 0, the most starved state there is.
+            AudioLookaheadPolicy.decide(
+                clockArmed: true,
+                preArmPacketsFed: 0,
+                lastFedAudioPTS: lastAudioPts,
+                clockSeconds: clockSeconds,
+                targetLeadSeconds: targetLeadSeconds
+            ) == .stop
+        }
         if parkedCount >= parkedCap {
-            guard let parkedBytes, clockArmed, clockSeconds.isFinite,
-                  parkedBytes < starvedAudioParkedByteCeiling else { return true }
-            // Not finite: no audio fed since the clock armed, which is as starved as it gets.
-            return lastAudioPts.isFinite && lastAudioPts - clockSeconds >= targetLeadSeconds
+            guard let pastCap, clockArmed, clockSeconds.isFinite,
+                  pastCap.parkedBytes < starvedAudioParkedByteCeiling,
+                  pastCap.videoLeadSeconds.isFinite,
+                  pastCap.videoLeadSeconds < starvedAudioVideoLeadCeilingSeconds,
+                  pastCap.headBehindClockSeconds.isFinite,
+                  pastCap.headBehindClockSeconds < pastCapHeadLagLimitSeconds else { return true }
+            return audioHasItsLead()
         }
         guard clockArmed, clockSeconds.isFinite else { return false }
-        let audioHolds = AudioLookaheadPolicy.decide(
-            clockArmed: true,
-            preArmPacketsFed: 0,
-            lastFedAudioPTS: lastAudioPts,
-            clockSeconds: clockSeconds,
-            targetLeadSeconds: targetLeadSeconds
-        ) == .stop
+        let audioHolds = audioHasItsLead()
         guard audioHolds else { return false }
         guard let videoLead = videoLeadSeconds, videoLead.isFinite,
               videoLead < starvedVideoLeadSeconds else { return true }
         return lastAudioPts - clockSeconds >= max(targetLeadSeconds, starvedVideoAudioCeilingSeconds)
     }
 
+    /// AE#1152: what a VOD read past the packet cap is bounded by.
+    struct PastCapRead: Equatable, Sendable {
+        /// Compressed cost of the parked video, packet headers and side data included.
+        var parkedBytes: Int
+        /// How far the last video packet read lies ahead of the clock.
+        var videoLeadSeconds: Double
+        /// How far the oldest parked packet lies behind the clock. Past `pastCapHeadLagLimitSeconds` the
+        /// renderer is what stopped taking video, and reading on would only park more of it.
+        var headBehindClockSeconds: Double
+    }
+
     /// AE#1152: how much parked video a VOD read may hold while it looks for audio past the packet cap.
     /// The reporting file needed 35 s of 36 Mbit/s video, about 150 MB.
     nonisolated static let starvedAudioParkedByteCeiling = 192 << 20
+    /// AE#1152: how far ahead of the clock that read may go. The reporting file ran its video up to
+    /// 34.6 s ahead of its audio; this keeps a low-bitrate file whose audio never comes from parking
+    /// minutes of video under the byte ceiling.
+    nonisolated static let starvedAudioVideoLeadCeilingSeconds = 60.0
+    /// AE#1152: a parked head this far behind the clock means a renderer that does not take video, not
+    /// audio further on in the file. A closed renderer with a running clock parked without end.
+    nonisolated static let pastCapHeadLagLimitSeconds = 1.0
 
     /// AE#1145: video read less than this far ahead of the clock keeps the read gate open.
     nonisolated static let starvedVideoLeadSeconds = 1.0
@@ -4293,8 +4321,8 @@ final class SoftwarePlaybackHost {
         var readingForStarvedVideo = false
         /// AE#1152: logged once per stretch a VOD read runs past the packet cap for audio.
         var readingPastCapForAudio = false
-        /// AE#1152: the ceiling line, once per session.
-        var pastCapCeilingLogged = false
+        /// AE#1152: the bound line, once per stretch past the cap.
+        var pastCapBoundLogged = false
         var terminalGeneration = SoftwareTerminalGeneration()
         var lastEnqueuedAudioPtsSec = Double.nan
         var rebuffering = false
@@ -4474,21 +4502,24 @@ final class SoftwarePlaybackHost {
         func readGateHolds() -> Bool {
             if let directLiveSource, parkedVideoBytes >= directLiveSource.parkedByteLimit { return true }
             let clock = audioOutput?.currentTimeSeconds ?? .nan
-            func holds(videoLead: Double?) -> Bool {
+            func holds(videoLead: Double?, pastCap: PastCapRead? = nil) -> Bool {
                 Self.shouldHoldDemuxRead(
                     parkedCount: parkedVideo.count, parkedCap: parkedVideoCap,
                     clockArmed: clockArmed(), lastAudioPts: lastEnqueuedAudioPtsSec,
-                    clockSeconds: clock, targetLeadSeconds: targetAudioLead, videoLeadSeconds: videoLead)
+                    clockSeconds: clock, targetLeadSeconds: targetAudioLead, videoLeadSeconds: videoLead,
+                    pastCap: pastCap)
             }
             guard directLiveSource != nil else {
-                let verdict = Self.shouldHoldDemuxRead(
-                    parkedCount: parkedVideo.count, parkedCap: parkedVideoCap,
-                    clockArmed: clockArmed(), lastAudioPts: lastEnqueuedAudioPtsSec,
-                    clockSeconds: clock, targetLeadSeconds: targetAudioLead, parkedBytes: parkedVideoBytes)
+                let videoLead = lastReadVideoSec - clock
+                let headPts = parkedVideo.first.flatMap { keyframeTime(of: $0)?.pts } ?? .nan
+                let verdict = holds(videoLead: nil, pastCap: PastCapRead(
+                    parkedBytes: parkedVideoBytes, videoLeadSeconds: videoLead,
+                    headBehindClockSeconds: clock - headPts))
                 // One line when a stretch past the cap starts, one when the FIFO is back under it, and one
-                // if the ceiling stops it. The lead target wobbles the verdict every few packets meanwhile.
+                // when a bound stops it. The lead target wobbles the verdict every few packets meanwhile.
                 if !readingPastCapForAudio, !verdict, parkedVideo.count >= parkedVideoCap {
                     readingPastCapForAudio = true
+                    pastCapBoundLogged = false
                     EngineLog.emit(
                         "[SWHost] AE#1152 read passes the \(parkedVideoCap)-packet cap to reach audio: audio lead "
                         + String(format: "%.2f", lastEnqueuedAudioPtsSec - clock) + " s",
@@ -4497,13 +4528,15 @@ final class SoftwarePlaybackHost {
                     readingPastCapForAudio = false
                     EngineLog.emit("[SWHost] AE#1152 parked video back under the packet cap", category: .swPlayback)
                 }
-                if readingPastCapForAudio, verdict, parkedVideoBytes >= Self.starvedAudioParkedByteCeiling,
-                   !pastCapCeilingLogged {
-                    pastCapCeilingLogged = true
+                if readingPastCapForAudio, verdict, !pastCapBoundLogged,
+                   !holds(videoLead: nil, pastCap: PastCapRead(parkedBytes: 0, videoLeadSeconds: 0, headBehindClockSeconds: 0)) {
+                    // Held only by a bound, not by the lead: the audio is further away than the bounds reach.
+                    pastCapBoundLogged = true
                     EngineLog.emit(
-                        "[SWHost] AE#1152 parked video reached its \(Self.starvedAudioParkedByteCeiling >> 20) MB "
-                        + "ceiling with \(parkedVideo.count) packets, audio lead "
-                        + String(format: "%.2f", lastEnqueuedAudioPtsSec - clock) + " s",
+                        "[SWHost] AE#1152 read past the cap stopped at its bound: \(parkedVideo.count) packets, "
+                        + "\(parkedVideoBytes >> 20) MB parked, video lead " + String(format: "%.2f", videoLead)
+                        + " s, parked head " + String(format: "%.2f", clock - headPts) + " s behind the clock"
+                        + ", audio lead " + String(format: "%.2f", lastEnqueuedAudioPtsSec - clock) + " s",
                         category: .swPlayback)
                 }
                 return verdict

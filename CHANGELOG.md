@@ -22,7 +22,8 @@ the public-API contract.
 - **A file that runs its video far ahead of its audio plays on the software path (AE#1152).** A Matroska file
   read 501 video packets between two audio packets, and the 256-packet cap held the read short of the next
   audio. The clock crawled at a third of real time behind endless rebuffer pauses. On VOD the read now goes past
-  the cap while audio is short of its lead, up to 192 MB of parked video.
+  the cap while audio is short of its lead, up to 192 MB or 60 s of parked video, and only while the renderer
+  keeps taking it.
 - **Two item failures no longer end in silence (AE#1151).** A loopback `failedToPlayToEndTime` before the
   first frame was only logged, and a media playlist that died as the readiness gate's last fallback was
   discarded. The first is now confirmed and handled as a startup failure, the second ends the load with the
