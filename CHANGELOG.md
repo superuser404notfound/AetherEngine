@@ -92,6 +92,28 @@ the public-API contract.
   turned the rendition back on with nothing feeding it. Measured with aetherctl (`nativerender@8,subsoff@8`):
   `selected=English engineActive=nil` before, `selected=none` after.
 
+### Performance
+
+- **Live channels start faster without loosening probe safety or origin caps.** Raw live MPEG-TS over HTTP
+  used to wait on FFmpeg's multi-kilobyte format probe and 20-frame frame-rate probe, cold loads serialized
+  `AVAudioSession` and `DisplayCapabilities` ahead of the network open, and the tvOS `.brief` display gate
+  spent its full 200 ms after session setup. Live opens now pass an explicit `mpegts` format when the initial
+  HTTP bytes carry at least three aligned 188-byte TS or 192-byte M2TS packets with valid TS headers and a
+  non-text `Content-Type`. Live video uses a 50 MiB / 15 s probe profile (`fps_probe_size = 6`), while
+  audio-only live HLS and companion audio renditions use 8 MiB / 5 s. Startup probes now overlap audio-session
+  and display-capability setup, detach `Demuxer` `close()` calls off `MainActor` on supersession, and credit
+  elapsed time since the engine's synchronous criteria write against Stage 1's `.brief` grace while keeping an
+  immediate entry poll.
+- **Live HLS ingest isolates per-tune sessions, overlaps uncapped audio and keys, and hardens origin caps.**
+  `HLSLiveIngestReader` allocates one ephemeral `URLSession` per tune (64 connections per host, private
+  in-memory cookie store merged with any caller `Cookie` header), shared with its companion audio reader and
+  in-session live reopen along with a tune-scoped AES-128 key cache. Demuxed companion audio starts eagerly on
+  uncapped or multi-slot origins, and cold AES-128 key fetches coalesce and overlap only when all participating
+  origins are uncapped and unpaced. Destination and parent playlist origins are reserved atomically under a
+  10 s per-attempt wait retried within the 60 s contention budget, multi-slot caps partition across active
+  video and companion audio, parked `OriginRequestBudget` waits wake immediately on close or cancellation, and
+  the tune transport invalidates on failed loads, `stop()`, and background pipeline release.
+
 ## [7.77.0] - 2026-11-28
 
 ### Added

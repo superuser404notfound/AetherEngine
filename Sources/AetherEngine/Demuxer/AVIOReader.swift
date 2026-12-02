@@ -1221,6 +1221,9 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     /// AE#860: the open's response declared a disc image, or served `application/octet-stream` over
     /// a body with a volume signature at sector 16. winCond-guarded, set once by `open()`.
     private var openSuggestsDisc = false
+    /// Live HTTP open observed aligned MPEG-TS or M2TS sync bytes in the initial bytes already
+    /// received from the origin. winCond-guarded, set once by `open()`.
+    private var openLiveMPEGTSPrefix = false
     private var headSpanServeLogged = false
 
     // MARK: Fragment headers of a fragmented MP4
@@ -1675,6 +1678,11 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                 close()
                 throw AVIOReaderError.dashManifest
             }
+            if isLive, gotData,
+               Self.allowsMPEGTSPrefixFastPath(contentType: openResponseContentType),
+               Self.bodyBeginsWithMPEGTS(openPrefix) {
+                noteOpenedLiveMPEGTSPrefix(true)
+            }
             if !isLive, routesDiscMediaType, gotData {
                 let contentType = openResponseContentType
                 var discPrefix: [UInt8] = []
@@ -1858,6 +1866,11 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             markClosed()
             close()
             throw AVIOReaderError.dashManifest
+        }
+        if isStreaming, isLive,
+           Self.allowsMPEGTSPrefixFastPath(contentType: openResponseContentType),
+           Self.bodyBeginsWithMPEGTS(streamPrefix) {
+            noteOpenedLiveMPEGTSPrefix(true)
         }
 
         // #126: a VOD source that finishes open() without a resolved size runs the forward-only
@@ -2043,6 +2056,29 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         winCond.unlock()
     }
 
+    func noteOpenResponseContentType(_ value: String?) {
+        guard let value else { return }
+        winCond.lock()
+        if openContentType == nil { openContentType = value }
+        winCond.unlock()
+    }
+
+    /// True when `open()` on a live HTTP source verified aligned MPEG-TS (188-byte) or M2TS
+    /// (192-byte) sync bytes in the initial bytes already received from the origin. `Demuxer`
+    /// uses this to pass an explicit `mpegts` input format to `avformat_open_input` instead of
+    /// waiting for `av_probe_input_buffer2` to read a multi-kilobyte probe buffer.
+    var openedLiveMPEGTSPrefix: Bool {
+        winCond.lock()
+        defer { winCond.unlock() }
+        return openLiveMPEGTSPrefix
+    }
+
+    private func noteOpenedLiveMPEGTSPrefix(_ matched: Bool) {
+        winCond.lock()
+        openLiveMPEGTSPrefix = matched
+        winCond.unlock()
+    }
+
     /// How long the open waits for sector 16 of an `application/octet-stream` body (AE#860). The
     /// bytes are already on their way on the opening connection, so this is normally one window
     /// fill; a slower origin just goes unsniffed.
@@ -2088,6 +2124,94 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         let tag = Array("#EXTM3U".utf8)
         guard bytes.count - i >= tag.count else { return false }
         return Array(bytes[i..<(i + tag.count)]) == tag
+    }
+
+    static let mpegtsPacketStride = 188
+    static let m2tsPacketStride = 192
+    static let m2tsSyncOffset = 4
+    static let mpegtsSyncByte: UInt8 = 0x47
+    static let mpegtsMinimumSyncMarkers = 3
+
+    /// False when the HTTP `Content-Type` explicitly names a non-TS audio, manifest, or text format.
+    static func allowsMPEGTSPrefixFastPath(contentType: String?) -> Bool {
+        guard let raw = contentType?
+            .split(separator: ";", maxSplits: 1).first?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased(),
+              !raw.isEmpty else {
+            return true
+        }
+        if raw == "audio/mp2t" || raw == "audio/mp2ts" { return true }
+        if raw.hasPrefix("audio/") || raw.hasPrefix("text/") { return false }
+        switch raw {
+        case "application/json", "application/xml", "application/dash+xml",
+             "application/vnd.apple.mpegurl", "application/x-mpegurl",
+             "video/mp4":
+            return false
+        default:
+            return true
+        }
+    }
+
+    /// True when a body's leading bytes carry aligned MPEG-TS (188-byte) or M2TS (192-byte,
+    /// 4-byte arrival timestamp + 188-byte TS packet) sync bytes (`0x47`) with valid ISO/IEC 13818-1
+    /// header fields across at least three consecutive packets (377 bytes for TS, 389 for M2TS) and
+    /// every additional full stride in `bytes`, while rejecting known audio/text/container signatures.
+    static func bodyBeginsWithMPEGTS(_ bytes: [UInt8]) -> Bool {
+        guard !beginsWithKnownNonMPEGTSPayload(bytes) else { return false }
+        return matchesMPEGTSSync(bytes, syncOffset: 0, packetStride: mpegtsPacketStride)
+            || matchesMPEGTSSync(bytes, syncOffset: m2tsSyncOffset, packetStride: m2tsPacketStride)
+    }
+
+    private static func beginsWithKnownNonMPEGTSPayload(_ bytes: [UInt8]) -> Bool {
+        guard !bytes.isEmpty else { return true }
+        // ADTS AAC / MPEG audio frame syncword (11 set bits: 0xFF followed by 0b111x_xxxx).
+        if bytes.count >= 2, bytes[0] == 0xFF, (bytes[1] & 0xE0) == 0xE0 {
+            return true
+        }
+        // ID3v2, FLAC, Ogg container headers.
+        if bytes.count >= 3, bytes[0] == 0x49, bytes[1] == 0x44, bytes[2] == 0x33 { return true }
+        if bytes.count >= 4 {
+            if bytes[0] == 0x66, bytes[1] == 0x4C, bytes[2] == 0x61, bytes[3] == 0x43 { return true }
+            if bytes[0] == 0x4F, bytes[1] == 0x67, bytes[2] == 0x67, bytes[3] == 0x53 { return true }
+        }
+        // Optional UTF-8 BOM + ASCII whitespace followed by text/JSON/XML/M3U8 delimiters.
+        var i = 0
+        if bytes.count >= 3, bytes[0] == 0xEF, bytes[1] == 0xBB, bytes[2] == 0xBF { i = 3 }
+        while i < bytes.count,
+              bytes[i] == 0x20 || bytes[i] == 0x09 || bytes[i] == 0x0A || bytes[i] == 0x0D {
+            i += 1
+        }
+        if i < bytes.count {
+            let lead = bytes[i]
+            if lead == 0x23 || lead == 0x7B || lead == 0x5B || lead == 0x3C {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func matchesMPEGTSSync(
+        _ bytes: [UInt8],
+        syncOffset: Int,
+        packetStride: Int
+    ) -> Bool {
+        let minimumLastSync = syncOffset + (mpegtsMinimumSyncMarkers - 1) * packetStride
+        guard bytes.count > minimumLastSync else { return false }
+        var offset = syncOffset
+        while offset < bytes.count {
+            guard bytes[offset] == mpegtsSyncByte else { return false }
+            // ISO/IEC 13818-1: transport_error_indicator (bit 7 of byte 1) must be 0 on clean sync packets,
+            // and adaptation_field_control (bits 5..4 of byte 3) value 0b00 is reserved/invalid.
+            if offset + 1 < bytes.count, (bytes[offset + 1] & 0x80) != 0 {
+                return false
+            }
+            if offset + 3 < bytes.count, (bytes[offset + 3] & 0x30) == 0 {
+                return false
+            }
+            offset += packetStride
+        }
+        return true
     }
 
     /// Under a single winCond critical section: snapshot whether the optimistic open-time
@@ -4813,7 +4937,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             fileSize = 0
             adoptedWarmSize = nil
         }
-        if generation == connGeneration, !isLive, isOK, openContentType == nil {
+        if generation == connGeneration, isOK, openContentType == nil {
             openContentType = http.value(forHTTPHeaderField: "Content-Type")
         }
         if generation == connGeneration, !isLive, fileSize <= 0, !rangeIgnoredAtOpen,
@@ -6439,10 +6563,23 @@ final class SuffixRangeSupport: @unchecked Sendable {
     private var denied: [String: String] = [:]      // origin -> how it declined, for the log line
     private var transportFailures: [String: Int] = [:]
 
-    /// Scheme + host + port. Suffix-range support is a property of the server, not of one file.
+    /// Scheme + host + port (RFC 6454 canonicalized: lowercased scheme/host, default 80/443 folded).
+    /// Suffix-range support and origin request budgets are properties of the server, not of one file.
     static func originKey(for url: URL) -> String? {
-        guard let host = url.host else { return nil }
-        return "\(url.scheme ?? "http")://\(host):\(url.port.map(String.init) ?? "-")"
+        guard let rawHost = url.host, !rawHost.isEmpty else { return nil }
+        let scheme = (url.scheme ?? "http").lowercased()
+        let host = rawHost.lowercased()
+        let effectivePort: Int?
+        if let port = url.port {
+            if (scheme == "http" && port == 80) || (scheme == "https" && port == 443) {
+                effectivePort = nil
+            } else {
+                effectivePort = port
+            }
+        } else {
+            effectivePort = nil
+        }
+        return "\(scheme)://\(host):\(effectivePort.map(String.init) ?? "-")"
     }
 
     /// How this origin declined, or nil if it has not (yet) declined.

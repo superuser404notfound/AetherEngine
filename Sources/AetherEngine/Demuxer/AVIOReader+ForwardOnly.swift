@@ -136,6 +136,9 @@ extension AVIOReader {
                 // Advisory length for the EOF/EIO distinction; -1 (chunked / unknown) leaves the
                 // clean-end path as the only EOF source.
                 guard let self else { return }
+                if let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode) {
+                    self.noteOpenResponseContentType(http.value(forHTTPHeaderField: "Content-Type"))
+                }
                 let expected = response.expectedContentLength
                 guard expected > 0 else { return }
                 self.streamLock.lock()

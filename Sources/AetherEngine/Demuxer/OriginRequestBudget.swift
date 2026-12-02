@@ -175,12 +175,99 @@ final class OriginRequestBudget: @unchecked Sendable {
         var waiting: Int
     }
 
+    enum OvercommitPolicy: Sendable {
+        /// Proceed (counted in `inflight`) if either the pacer or the concurrency-slot wait expires.
+        case allow
+        /// Return `nil` if either the pacer wait or the concurrency-slot wait expires.
+        case never
+        /// Never exceed `limit` when all concurrency slots stay full past `timeout` (return `nil`),
+        /// but if `waitForPacerToken` spends `timeout` (`case .spent`), fall through to the
+        /// concurrency-slot check so a free slot (`inflight < limit`, or `limit == nil`) is still granted
+        /// instead of failing an unbooked origin on pacer delay alone.
+        case pacerOnly
+        /// Proceed on timeout only when every participating bucket with an explicit `hostLimit` still has
+        /// free capacity (`inflight < hostLimit`); never overcommits a host-declared ceiling.
+        case learnedOnly
+    }
+
+    /// Thread-safe abort signal that wakes any parked pacer or concurrency-slot wait immediately on `abort()`.
+    final class AbortSignal: @unchecked Sendable {
+        private let lock = NSLock()
+        private var aborted = false
+        private var waiters: [DispatchSemaphore] = []
+
+        init() {}
+
+        var isAborted: Bool {
+            lock.lock(); defer { lock.unlock() }
+            return aborted
+        }
+
+        func abort() {
+            lock.lock()
+            if aborted {
+                lock.unlock()
+                return
+            }
+            aborted = true
+            let toSignal = waiters
+            waiters.removeAll()
+            lock.unlock()
+            for waiter in toSignal {
+                waiter.signal()
+            }
+        }
+
+        /// Registers `semaphore` to be signalled on `abort()`. Returns `false` if already aborted
+        /// so the caller avoids parking.
+        fileprivate func register(_ semaphore: DispatchSemaphore) -> Bool {
+            lock.lock(); defer { lock.unlock() }
+            if aborted { return false }
+            waiters.append(semaphore)
+            return true
+        }
+
+        fileprivate func unregister(_ semaphore: DispatchSemaphore) {
+            lock.lock(); defer { lock.unlock() }
+            if let index = waiters.firstIndex(where: { $0 === semaphore }) {
+                waiters.remove(at: index)
+            }
+        }
+    }
+
+    private final class SingleWaiter {
+        let seq: UInt64
+        let semaphore = DispatchSemaphore(value: 0)
+        var active = true
+
+        init(seq: UInt64) {
+            self.seq = seq
+        }
+    }
+
+    private final class MultiWaiter {
+        let seq: UInt64
+        let rawKeys: [String]
+        let label: String
+        let semaphore = DispatchSemaphore(value: 0)
+        var grantedTickets: [Ticket]?
+        var seenFree: Set<String> = []
+        var active = true
+
+        init(seq: UInt64, rawKeys: [String], label: String) {
+            self.seq = seq
+            self.rawKeys = rawKeys
+            self.label = label
+        }
+    }
+
     private struct OriginState {
         var inflight = 0
         var peakInflight = 0
-        /// nil = count only. Set by the host, or learned from a refusal.
+        /// nil = count only. Effective ceiling (`hostLimit ?? learnedLimit`).
         var limit: Int?
         var hostLimit: Int?
+        var learnedLimit: Int?
         var refusals = 0
         var lastRefusalAt: DispatchTime?
         /// nil `quietUntil` means the request-rate pacer is inert. The bucket remains untouched
@@ -191,7 +278,7 @@ final class OriginRequestBudget: @unchecked Sendable {
         var refusalStreak = 0
         /// FIFO of waiters. Front is served first, so the pump cannot re-take the slot it just
         /// released ahead of a detour that has been waiting.
-        var waiters: [DispatchSemaphore] = []
+        var waiters: [SingleWaiter] = []
         /// #377 round 5: targets this chain resolved to and then DROPPED for refusals, by origin
         /// key, until one is seen answering again. Kept HERE rather than on the reader because the
         /// reader is the one thing in this picture that does not survive: a metered revive builds a
@@ -206,6 +293,8 @@ final class OriginRequestBudget: @unchecked Sendable {
 
     private let lock = NSLock()
     private var origins: [String: OriginState] = [:]
+    private var multiWaiters: [MultiWaiter] = []
+    private var nextWaiterSeq: UInt64 = 0
     /// #388: member origin key -> the key its chain is kept under. A redirect target is not a
     /// second origin as far as a request budget is concerned: every request keyed on either end is
     /// answered by the same server, so both ends share one set of books.
@@ -268,11 +357,9 @@ final class OriginRequestBudget: @unchecked Sendable {
             merged.inflight += joining.inflight
             merged.peakInflight = max(max(merged.peakInflight, joining.peakInflight), merged.inflight)
             merged.refusals += joining.refusals
-            merged.limit = Self.tighter(merged.limit, joining.limit)
+            merged.learnedLimit = Self.tighter(merged.learnedLimit, joining.learnedLimit)
             merged.hostLimit = Self.tighter(merged.hostLimit, joining.hostLimit)
-            if let hostLimit = merged.hostLimit {
-                merged.limit = Self.tighter(merged.limit, hostLimit)
-            }
+            merged.limit = merged.hostLimit ?? Self.tighter(merged.learnedLimit, Self.tighter(merged.limit, joining.limit))
             if let theirs = joining.lastRefusalAt {
                 merged.lastRefusalAt = merged.lastRefusalAt.map { max($0, theirs) } ?? theirs
             }
@@ -301,7 +388,9 @@ final class OriginRequestBudget: @unchecked Sendable {
         chainHead[targetHead] = head
         origins[head] = merged
         let limit = merged.limit
+        let woken = tryGrantWaitersLocked()
         lock.unlock()
+        for sem in woken { sem.signal() }
 
         // #377 round 4: this fires on a target's FIRST fold and never again, because the chain is
         // process-wide and only ever grows. Read as "a fresh target was reached just now" it says
@@ -355,15 +444,197 @@ final class OriginRequestBudget: @unchecked Sendable {
     }
 
     private enum PacerWait {
-        case passed(milliseconds: Double)
+        case passed(milliseconds: Double, consumedRefusalEpoch: Int?)
         /// `timeout` measured from `started` ran out first.
         case spent
-        /// The caller's `shouldAbort` fired before a token was taken. Nothing was consumed.
+        /// The caller's `abortSignal` or `shouldAbort` fired before a token was taken. Nothing was consumed.
         case aborted
     }
 
+    private func refundPacerTokensLocked(_ consumed: [(raw: String, refusalsAtConsume: Int)]) {
+        for entry in consumed {
+            let key = headLocked(entry.raw)
+            guard var state = origins[key],
+                  state.quietUntil != nil,
+                  state.refusals == entry.refusalsAtConsume else { continue }
+            state.tokens = min(Self.pacerCapacity, state.tokens + 1)
+            origins[key] = state
+        }
+    }
+
+    private func resolveUniqueHeadsLocked(_ rawKeys: [String]) -> [(head: String, raw: String)] {
+        var repByHead: [String: String] = [:]
+        for raw in rawKeys {
+            let head = headLocked(raw)
+            if repByHead[head] == nil {
+                repByHead[head] = raw
+            }
+        }
+        return repByHead.keys.sorted().compactMap { head in
+            repByHead[head].map { (head: head, raw: $0) }
+        }
+    }
+
+    private func canOvercommitLearnedLocked(_ pairs: [(head: String, raw: String)]) -> Bool {
+        for (head, _) in pairs {
+            guard let state = origins[head], let hostLimit = state.hostLimit else { continue }
+            if state.inflight >= hostLimit { return false }
+        }
+        return true
+    }
+
+    private func grantAllLocked(_ pairs: [(head: String, raw: String)], label: String,
+                                waitedMs: Double, granted: Bool) -> [Ticket] {
+        var tickets: [Ticket] = []
+        tickets.reserveCapacity(pairs.count)
+        for (head, raw) in pairs {
+            var state = origins[head] ?? OriginState()
+            state.inflight += 1
+            state.peakInflight = max(state.peakInflight, state.inflight)
+            origins[head] = state
+            tickets.append(Ticket(key: raw, label: label, waitedMs: waitedMs, granted: granted))
+        }
+        return tickets
+    }
+
+    private enum QueuedWaiter {
+        case single(head: String, waiter: SingleWaiter)
+        case multi(waiter: MultiWaiter)
+
+        var seq: UInt64 {
+            switch self {
+            case .single(_, let w): return w.seq
+            case .multi(let mw): return mw.seq
+            }
+        }
+    }
+
+    private func availableCapacityLocked(for head: String, in cache: inout [String: Int]) -> Int {
+        if let cached = cache[head] { return cached }
+        let state = origins[head] ?? OriginState()
+        let avail = max(0, (state.limit ?? Int.max) - state.inflight)
+        cache[head] = avail
+        return avail
+    }
+
+    private func simulateWaiterReservationsLocked() -> [String: Int] {
+        var allWaiters: [QueuedWaiter] = []
+        for (headKey, state) in origins {
+            for w in state.waiters where w.active {
+                allWaiters.append(.single(head: headKey, waiter: w))
+            }
+        }
+        for mw in multiWaiters where mw.active {
+            allWaiters.append(.multi(waiter: mw))
+        }
+        guard !allWaiters.isEmpty else { return [:] }
+        allWaiters.sort { $0.seq < $1.seq }
+        var availCache: [String: Int] = [:]
+        for item in allWaiters {
+            switch item {
+            case .single(let head, _):
+                let cur = availableCapacityLocked(for: head, in: &availCache)
+                if cur > 0 { availCache[head] = cur - 1 }
+            case .multi(let mw):
+                let mwPairs = resolveUniqueHeadsLocked(mw.rawKeys)
+                var seenHeads = Set(mw.seenFree.map { headLocked($0) })
+                for (head, _) in mwPairs where availableCapacityLocked(for: head, in: &availCache) >= 1 {
+                    seenHeads.insert(head)
+                    mw.seenFree.insert(head)
+                }
+                if mwPairs.allSatisfy({ seenHeads.contains($0.head) }) {
+                    for (head, _) in mwPairs {
+                        let cur = availableCapacityLocked(for: head, in: &availCache)
+                        if cur > 0 { availCache[head] = cur - 1 }
+                    }
+                }
+            }
+        }
+        return availCache
+    }
+
+    private func canFastPathGrantLocked(_ pairs: [(head: String, raw: String)],
+                                        remainingOut: inout [String: Int]) -> Bool {
+        for (head, _) in pairs {
+            let state = origins[head] ?? OriginState()
+            if state.inflight >= (state.limit ?? Int.max) {
+                remainingOut = simulateWaiterReservationsLocked()
+                return false
+            }
+        }
+        var availCache = simulateWaiterReservationsLocked()
+        let ok = pairs.allSatisfy { availableCapacityLocked(for: $0.head, in: &availCache) >= 1 }
+        remainingOut = availCache
+        return ok
+    }
+
+    private func canFastPathGrantLocked(_ pairs: [(head: String, raw: String)]) -> Bool {
+        var unused: [String: Int] = [:]
+        return canFastPathGrantLocked(pairs, remainingOut: &unused)
+    }
+
+    private func tryGrantWaitersLocked() -> [DispatchSemaphore] {
+        var allWaiters: [QueuedWaiter] = []
+        for (headKey, var state) in origins {
+            state.waiters.removeAll { !$0.active }
+            origins[headKey] = state
+            for w in state.waiters {
+                allWaiters.append(.single(head: headKey, waiter: w))
+            }
+        }
+        multiWaiters.removeAll { !$0.active }
+        for mw in multiWaiters {
+            allWaiters.append(.multi(waiter: mw))
+        }
+        guard !allWaiters.isEmpty else { return [] }
+        allWaiters.sort { $0.seq < $1.seq }
+
+        var availCache: [String: Int] = [:]
+        var woken: [DispatchSemaphore] = []
+        for item in allWaiters {
+            switch item {
+            case .single(let head, let w):
+                guard w.active else { continue }
+                let cur = availableCapacityLocked(for: head, in: &availCache)
+                if cur >= 1 {
+                    w.active = false
+                    var state = origins[head] ?? OriginState()
+                    state.waiters.removeAll { $0 === w }
+                    state.inflight += 1
+                    state.peakInflight = max(state.peakInflight, state.inflight)
+                    origins[head] = state
+                    availCache[head] = cur - 1
+                    woken.append(w.semaphore)
+                }
+            case .multi(let mw):
+                guard mw.active else { continue }
+                let pairs = resolveUniqueHeadsLocked(mw.rawKeys)
+                var seenHeads = Set(mw.seenFree.map { headLocked($0) })
+                for (head, _) in pairs where availableCapacityLocked(for: head, in: &availCache) >= 1 {
+                    seenHeads.insert(head)
+                    mw.seenFree.insert(head)
+                }
+                if pairs.allSatisfy({ availableCapacityLocked(for: $0.head, in: &availCache) >= 1 }) {
+                    mw.active = false
+                    multiWaiters.removeAll { $0 === mw }
+                    mw.grantedTickets = grantAllLocked(pairs, label: mw.label, waitedMs: 0, granted: true)
+                    for (head, _) in pairs {
+                        availCache[head] = max(0, (availCache[head] ?? 1) - 1)
+                    }
+                    woken.append(mw.semaphore)
+                } else if pairs.allSatisfy({ seenHeads.contains($0.head) }) {
+                    for (head, _) in pairs {
+                        let cur = availableCapacityLocked(for: head, in: &availCache)
+                        if cur > 0 { availCache[head] = cur - 1 }
+                    }
+                }
+            }
+        }
+        return woken
+    }
+
     /// Wait until this origin's pacer allows one more request, or until `timeout` measured from
-    /// `started` runs out, or until `shouldAbort` says the caller no longer wants it (audit DMX-112:
+    /// `started` runs out, or until `abortSignal`/`shouldAbort` says the caller no longer wants it (audit DMX-112:
     /// a pump parked here for a session that has been torn down must not take the next session's
     /// token, so the check comes before a token is consumed, every slice).
     ///
@@ -373,11 +644,16 @@ final class OriginRequestBudget: @unchecked Sendable {
     /// every other path behind it for the whole quiet period, and a suite full of readers doing that
     /// blocked enough threads that unrelated tests could not get one.
     private func waitForPacerToken(raw: String, label: String, started: DispatchTime,
-                                   timeout: TimeInterval, shouldAbort: (() -> Bool)?) -> PacerWait {
+                                   timeout: TimeInterval, abortSignal: AbortSignal?,
+                                   shouldAbort: (() -> Bool)?) -> PacerWait {
         var pacingStarted: DispatchTime?
         let sleeper = DispatchSemaphore(value: 0)
+        if let abortSignal, !abortSignal.register(sleeper) {
+            return .aborted
+        }
+        defer { abortSignal?.unregister(sleeper) }
         while true {
-            if shouldAbort?() == true { return .aborted }
+            if abortSignal?.isAborted == true || shouldAbort?() == true { return .aborted }
             let instant = now()
             lock.lock()
             let key = headLocked(raw)
@@ -387,7 +663,8 @@ final class OriginRequestBudget: @unchecked Sendable {
             guard let quietUntil = state.quietUntil else {
                 origins[key] = state
                 lock.unlock()
-                return .passed(milliseconds: pacedMilliseconds(since: pacingStarted, label: label, spent: false))
+                return .passed(milliseconds: pacedMilliseconds(since: pacingStarted, label: label, spent: false),
+                               consumedRefusalEpoch: nil)
             }
 
             let waitNeeded: TimeInterval
@@ -397,9 +674,11 @@ final class OriginRequestBudget: @unchecked Sendable {
                 refillPacerLocked(&state, at: instant)
                 if state.tokens >= 1 {
                     state.tokens -= 1
+                    let epoch = state.refusals
                     origins[key] = state
                     lock.unlock()
-                    return .passed(milliseconds: pacedMilliseconds(since: pacingStarted, label: label, spent: false))
+                    return .passed(milliseconds: pacedMilliseconds(since: pacingStarted, label: label, spent: false),
+                                   consumedRefusalEpoch: epoch)
                 }
                 waitNeeded = (1 - state.tokens) / Self.pacerRefillPerSecond
             }
@@ -419,6 +698,7 @@ final class OriginRequestBudget: @unchecked Sendable {
             // moves without the wall clock cannot shorten a wait already entered.
             let slice = min(remaining, max(0.001, min(waitNeeded, Self.pacerWaitSliceSeconds)))
             _ = sleeper.wait(timeout: .now() + slice)
+            if abortSignal?.isAborted == true || shouldAbort?() == true { return .aborted }
         }
     }
 
@@ -435,64 +715,99 @@ final class OriginRequestBudget: @unchecked Sendable {
     /// Take a slot for one request against `url`, waiting up to `timeout` when the origin is
     /// capped and full, or after a refusal while its request-rate pacer has no token.
     ///
-    /// Always returns a ticket. A caller that could not be given room within its budget gets one
-    /// with `granted == false` and proceeds: the budget is a throttle over an origin's tolerance,
-    /// not a correctness barrier, and blocking a read forever to honour a guess about someone
-    /// else's rate limiter trades a slow session for a dead one. The un-granted case is counted
-    /// and logged, because a budget that is being routinely overrun is worth seeing.
+    /// By default (`overcommit: .allow` via `allowOvercommit: true`), a caller that could not be
+    /// given room within its budget gets a ticket with `granted == false` and proceeds: the budget
+    /// is a throttle over an origin's tolerance, not a correctness barrier, and blocking a read
+    /// forever to honour a guess about someone else's rate limiter trades a slow session for a dead
+    /// one. The un-granted case is counted and logged, because a budget that is being routinely
+    /// overrun is worth seeing.
     ///
-    /// `shouldAbort` (audit DMX-112) is polled once per `pacerWaitSliceSeconds` in both waits, and a
-    /// caller that has been torn down while parked gets nil back with nothing consumed: no pacer
+    /// `abortSignal` wakes any parked pacer or concurrency-slot wait immediately on `abort()`,
+    /// whereas `shouldAbort` (audit DMX-112) is polled once per `pacerWaitSliceSeconds`. Either way,
+    /// a caller that has been torn down while parked gets nil back with nothing consumed: no pacer
     /// token, no slot, and its place in the FIFO given up, so it cannot take what the next session
     /// is waiting for. nil is also what an unkeyable URL returns, so a caller that passes
-    /// `shouldAbort` tells the two apart by asking its own abort state.
-    /// `allowOvercommit: false` returns nil when the wait budget is spent. Metadata discovery
-    /// uses this mode so its fallback requests cannot exceed an origin's known concurrency limit.
+    /// `abortSignal` or `shouldAbort` tells the two apart by asking its own abort state.
+    /// `overcommit` (or `allowOvercommit: false`, which maps to `.never`) controls timeout behavior:
+    /// `.never` refuses both pacer and concurrency overcommit, while `.pacerOnly` falls through on
+    /// pacer timeout so a free concurrency slot can still be granted without exceeding `limit`.
     func acquire(for url: URL, label: String, timeout: TimeInterval,
                  allowOvercommit: Bool = true,
+                 overcommit: OvercommitPolicy? = nil,
+                 abortSignal: AbortSignal? = nil,
                  shouldAbort: (() -> Bool)? = nil) -> Ticket? {
+        if abortSignal?.isAborted == true || shouldAbort?() == true { return nil }
         guard let raw = Self.originKey(for: url) else { return nil }
 
+        let policy = overcommit ?? (allowOvercommit ? .allow : .never)
         let started = DispatchTime.now()
+        let checkAbort: (() -> Bool)? = (abortSignal != nil || shouldAbort != nil)
+            ? { (abortSignal?.isAborted == true) || (shouldAbort?() == true) }
+            : nil
         // Rate before concurrency. The two rules bind different things and only this order lets a
         // caller wait for the rate rule without holding the concurrency one.
         let pacedMs: Double
+        var consumedPacerKeys: [(raw: String, refusalsAtConsume: Int)] = []
         switch waitForPacerToken(raw: raw, label: label, started: started,
-                                 timeout: timeout, shouldAbort: shouldAbort) {
+                                 timeout: timeout, abortSignal: abortSignal,
+                                 shouldAbort: shouldAbort) {
         case .aborted:
             return nil
-        case .passed(let milliseconds):
+        case .passed(let milliseconds, let consumedEpoch):
+            if let consumedEpoch {
+                consumedPacerKeys.append((raw: raw, refusalsAtConsume: consumedEpoch))
+            }
+            if checkAbort?() == true {
+                if !consumedPacerKeys.isEmpty {
+                    lock.lock(); refundPacerTokensLocked(consumedPacerKeys); lock.unlock()
+                }
+                return nil
+            }
             pacedMs = milliseconds
         case .spent:
-            guard allowOvercommit else { return nil }
-            // The pacer alone spent the caller's budget. Proceed uncounted-for, the same answer the
-            // slot timeout below gives, and stay honest about being on the link.
-            lock.lock()
-            let spentKey = headLocked(raw)
-            var spent = origins[spentKey] ?? OriginState()
-            spent.inflight += 1
-            spent.peakInflight = max(spent.peakInflight, spent.inflight)
-            origins[spentKey] = spent
-            lock.unlock()
-            let waitedMs = Self.elapsedSeconds(from: started, to: DispatchTime.now()) * 1_000
-            EngineLog.emit(
-                "[OriginBudget] \(label) proceeded without waiting the pacer out after "
-                + "\(Int(waitedMs))ms", category: .demux)
-            return Ticket(key: raw, label: label, waitedMs: waitedMs, granted: false)
+            if checkAbort?() == true { return nil }
+            switch policy {
+            case .never:
+                return nil
+            case .allow, .learnedOnly:
+                lock.lock()
+                let spentKey = headLocked(raw)
+                var spent = origins[spentKey] ?? OriginState()
+                if policy == .learnedOnly, let hostLimit = spent.hostLimit, spent.inflight >= hostLimit {
+                    lock.unlock()
+                    return nil
+                }
+                spent.inflight += 1
+                spent.peakInflight = max(spent.peakInflight, spent.inflight)
+                origins[spentKey] = spent
+                lock.unlock()
+                let waitedMs = Self.elapsedSeconds(from: started, to: DispatchTime.now()) * 1_000
+                EngineLog.emit(
+                    "[OriginBudget] \(label) proceeded without waiting the pacer out after "
+                    + "\(Int(waitedMs))ms", category: .demux)
+                return Ticket(key: raw, label: label, waitedMs: waitedMs, granted: false)
+            case .pacerOnly:
+                // Fall through so an unbooked or non-full origin can still grant a free concurrency
+                // slot instead of failing on pacer delay alone.
+                pacedMs = Self.elapsedSeconds(from: started, to: DispatchTime.now()) * 1_000
+            }
         }
 
         lock.lock()
         let key = headLocked(raw)
         var state = origins[key] ?? OriginState()
-        if state.limit == nil || state.inflight < (state.limit ?? Int.max) {
+        if canFastPathGrantLocked([(head: key, raw: raw)]) {
+            state = origins[key] ?? state
             state.inflight += 1
             state.peakInflight = max(state.peakInflight, state.inflight)
             origins[key] = state
             lock.unlock()
             return Ticket(key: raw, label: label, waitedMs: pacedMs, granted: true)
         }
-        let semaphore = DispatchSemaphore(value: 0)
-        state.waiters.append(semaphore)
+        nextWaiterSeq += 1
+        let waiter = SingleWaiter(seq: nextWaiterSeq)
+        let semaphore = waiter.semaphore
+        state.waiters.append(waiter)
         origins[key] = state
         lock.unlock()
 
@@ -501,14 +816,24 @@ final class OriginRequestBudget: @unchecked Sendable {
         let slotBudget = max(0, timeout - Self.elapsedSeconds(from: started, to: DispatchTime.now()))
         var signalled = false
         var aborted = false
-        if let shouldAbort {
-            let deadline = DispatchTime.now() + slotBudget
-            while true {
-                let slice = min(Self.elapsedSeconds(from: DispatchTime.now(), to: deadline),
-                                Self.pacerWaitSliceSeconds)
-                if semaphore.wait(timeout: .now() + slice) == .success { signalled = true; break }
-                if shouldAbort() { aborted = true; break }
-                if DispatchTime.now() >= deadline { break }
+        if let checkAbort {
+            if let abortSignal, !abortSignal.register(semaphore) {
+                aborted = true
+            } else {
+                defer { abortSignal?.unregister(semaphore) }
+                let deadline = DispatchTime.now() + slotBudget
+                while true {
+                    if checkAbort() { aborted = true; break }
+                    let remaining = Self.elapsedSeconds(from: DispatchTime.now(), to: deadline)
+                    let slice = shouldAbort != nil ? min(remaining, Self.pacerWaitSliceSeconds) : remaining
+                    if semaphore.wait(timeout: .now() + slice) == .success {
+                        if checkAbort() { aborted = true; break }
+                        signalled = true
+                        break
+                    }
+                    if checkAbort() { aborted = true; break }
+                    if DispatchTime.now() >= deadline { break }
+                }
             }
         } else {
             signalled = semaphore.wait(timeout: .now() + slotBudget) == .success
@@ -518,13 +843,16 @@ final class OriginRequestBudget: @unchecked Sendable {
         if aborted {
             lock.lock()
             let keyNow = headLocked(raw)
-            var parked = origins[keyNow] ?? OriginState()
-            if let i = parked.waiters.firstIndex(where: { $0 === semaphore }) {
-                parked.waiters.remove(at: i)
+            if waiter.active {
+                waiter.active = false
+                var parked = origins[keyNow] ?? OriginState()
+                parked.waiters.removeAll { $0 === waiter }
                 origins[keyNow] = parked
+                refundPacerTokensLocked(consumedPacerKeys)
                 lock.unlock()
                 return nil
             }
+            refundPacerTokensLocked(consumedPacerKeys)
             lock.unlock()
             // A release counted the slot in and signalled between the last slice and this lock, so
             // the slot is ours already; it goes back rather than to a caller that has left.
@@ -544,23 +872,41 @@ final class OriginRequestBudget: @unchecked Sendable {
         // chain, and the bucket it queued on is then kept under the chain's key.
         let keyNow = headLocked(raw)
         var timedOut = origins[keyNow] ?? OriginState()
-        if let i = timedOut.waiters.firstIndex(where: { $0 === semaphore }) {
-            timedOut.waiters.remove(at: i)
-            if !allowOvercommit {
+        if waiter.active {
+            waiter.active = false
+            timedOut.waiters.removeAll { $0 === waiter }
+            let canProceedOnTimeout: Bool = {
+                switch policy {
+                case .allow: return true
+                case .learnedOnly:
+                    guard let hostLimit = timedOut.hostLimit else { return true }
+                    return timedOut.inflight < hostLimit
+                case .never, .pacerOnly:
+                    return false
+                }
+            }()
+            if checkAbort?() == true || !canProceedOnTimeout {
                 origins[keyNow] = timedOut
+                let woken = tryGrantWaitersLocked()
+                refundPacerTokensLocked(consumedPacerKeys)
                 lock.unlock()
+                for sem in woken { sem.signal() }
                 return nil
             }
             timedOut.inflight += 1   // proceeding anyway; stay honest about what is on the link
-        } else if !allowOvercommit {
+        } else {
             // The release raced the deadline and already granted this caller a real slot.
-            lock.unlock()
-            return Ticket(key: raw, label: label, waitedMs: waitedMs, granted: true)
+            if checkAbort?() == true {
+                refundPacerTokensLocked(consumedPacerKeys)
+                lock.unlock()
+                release(Ticket(key: raw, label: label, waitedMs: waitedMs, granted: true))
+                return nil
+            }
+            if policy != .allow && policy != .learnedOnly {
+                lock.unlock()
+                return Ticket(key: raw, label: label, waitedMs: waitedMs, granted: true)
+            }
         }
-        // The `else` is the race where a release signalled us between the timeout firing and this
-        // lock: it already removed us from the queue AND counted the slot in, so there is nothing
-        // to add. Counting again here would inflate `inflight` by one permanently, since the
-        // matching `release` only ever subtracts one.
         timedOut.peakInflight = max(timedOut.peakInflight, timedOut.inflight)
         let limitDesc = timedOut.limit.map(String.init) ?? "none"
         origins[keyNow] = timedOut
@@ -584,10 +930,11 @@ final class OriginRequestBudget: @unchecked Sendable {
         var state = origins[key] ?? OriginState()
         let instant = now()
         disarmPacerIfQuietLocked(&state, at: instant)
-        guard state.inflight < (state.limit ?? Int.max) else {
-            origins[key] = state
+        origins[key] = state
+        guard canFastPathGrantLocked([(head: key, raw: raw)]) else {
             return nil
         }
+        state = origins[key] ?? state
         if let quietUntil = state.quietUntil {
             guard instant >= quietUntil else {
                 origins[key] = state
@@ -614,19 +961,10 @@ final class OriginRequestBudget: @unchecked Sendable {
         let key = headLocked(ticket.key)
         guard var state = origins[key] else { lock.unlock(); return }
         state.inflight = max(0, state.inflight - 1)
-        // Hand the slot straight to the front of the queue rather than dropping the count and
-        // letting whoever locks first take it: without that, a pump reconnecting at a range
-        // boundary beats a detour that has been waiting since the last one.
-        if !state.waiters.isEmpty, state.inflight < (state.limit ?? Int.max) {
-            let next = state.waiters.removeFirst()
-            state.inflight += 1
-            origins[key] = state
-            lock.unlock()
-            next.signal()
-            return
-        }
         origins[key] = state
+        let woken = tryGrantWaitersLocked()
         lock.unlock()
+        for sem in woken { sem.signal() }
     }
 
     // MARK: - Learning the limit
@@ -667,12 +1005,9 @@ final class OriginRequestBudget: @unchecked Sendable {
             state.quietUntil = instant + (quietPeriodCapForTesting.map { min(asked, $0) } ?? asked)
         }
         let previous = state.limit
-        if let hostLimit = state.hostLimit {
-            state.limit = hostLimit
-        } else {
-            let basis = state.limit ?? max(1, state.peakInflight)
-            state.limit = max(1, basis / 2)
-        }
+        let basis = state.learnedLimit ?? state.limit ?? max(1, state.peakInflight)
+        state.learnedLimit = max(1, basis / 2)
+        state.limit = state.hostLimit ?? state.learnedLimit
         let limitNow = state.limit
         let peak = state.peakInflight
         origins[key] = state
@@ -789,12 +1124,35 @@ final class OriginRequestBudget: @unchecked Sendable {
     /// for the engine to be refused a few times to find that out.
     func setHostLimit(_ limit: Int?, for url: URL) {
         guard let raw = Self.originKey(for: url) else { return }
-        lock.lock(); defer { lock.unlock() }
+        lock.lock()
         let key = headLocked(raw)
         var state = origins[key] ?? OriginState()
         state.hostLimit = limit.map { max(1, $0) }
-        if let hostLimit = state.hostLimit { state.limit = hostLimit }
+        state.limit = state.hostLimit ?? state.learnedLimit
         origins[key] = state
+        let woken = tryGrantWaitersLocked()
+        lock.unlock()
+        for sem in woken { sem.signal() }
+    }
+
+    /// True when the host explicitly set `maxConcurrentSourceRequests` on this origin's chain.
+    func hasExplicitHostLimit(for url: URL) -> Bool {
+        guard let raw = Self.originKey(for: url) else { return false }
+        lock.lock(); defer { lock.unlock() }
+        return origins[headLocked(raw)]?.hostLimit != nil
+    }
+
+    /// True when any participating bucket has an explicit `hostLimit` that is currently full (`inflight >= hostLimit`).
+    func isBlockedByExplicitHostLimit(for destination: URL, parents: [URL]) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        for url in [destination] + parents {
+            guard let raw = Self.originKey(for: url) else { continue }
+            let head = headLocked(raw)
+            if let state = origins[head], let hostLimit = state.hostLimit, state.inflight >= hostLimit {
+                return true
+            }
+        }
+        return false
     }
 
     /// The effective ceiling for this origin, or nil while it is uncapped. On a redirect chain that
@@ -804,6 +1162,212 @@ final class OriginRequestBudget: @unchecked Sendable {
         guard let raw = Self.originKey(for: url) else { return nil }
         lock.lock(); defer { lock.unlock() }
         return origins[headLocked(raw)]?.limit
+    }
+
+    /// Acquire distinct buckets in the same order across readers. Always account for the
+    /// destination, plus any capped or paced parent (for example an IPTV portal).
+    func admissionOrigins(for destination: URL, parents: [URL]) -> [URL] {
+        lock.lock(); defer { lock.unlock() }
+        var buckets: [String: URL] = [:]
+        for url in [destination] + parents {
+            guard let raw = Self.originKey(for: url) else { continue }
+            let key = headLocked(raw)
+            if url == destination || origins[key]?.limit != nil || origins[key]?.quietUntil != nil {
+                buckets[key] = url
+            }
+        }
+        return buckets.keys.sorted().compactMap { buckets[$0] }
+    }
+
+    /// Atomically reserve slots across `destination` and any capped or paced `parents`.
+    ///
+    /// Pacer waits complete before claiming any concurrency slot, and concurrency slots are claimed
+    /// atomically under `lock` across all dynamically resolved chain heads only when every required
+    /// bucket has room, so a parent/portal slot is never held idle while waiting on a destination
+    /// pacer or semaphore and concurrent `noteRedirect` chain folds cannot invert lock order.
+    func acquireAll(for destination: URL, parents: [URL], label: String, timeout: TimeInterval,
+                    overcommit: OvercommitPolicy = .pacerOnly,
+                    abortSignal: AbortSignal? = nil,
+                    shouldAbort: (() -> Bool)? = nil) -> [Ticket]? {
+        if abortSignal?.isAborted == true || shouldAbort?() == true { return nil }
+        guard let destRaw = Self.originKey(for: destination) else { return nil }
+
+        let rawKeys: [String] = {
+            lock.lock(); defer { lock.unlock() }
+            var seenHeads: Set<String> = []
+            var selected: [String] = []
+            let destHead = headLocked(destRaw)
+            seenHeads.insert(destHead)
+            selected.append(destRaw)
+            for parent in parents {
+                guard let pRaw = Self.originKey(for: parent) else { continue }
+                let pHead = headLocked(pRaw)
+                guard origins[pHead]?.limit != nil || origins[pHead]?.quietUntil != nil else { continue }
+                if seenHeads.insert(pHead).inserted {
+                    selected.append(pRaw)
+                }
+            }
+            return selected
+        }()
+
+        if rawKeys.count == 1 {
+            return acquire(
+                for: destination, label: label, timeout: timeout,
+                overcommit: overcommit, abortSignal: abortSignal, shouldAbort: shouldAbort
+            ).map { [$0] }
+        }
+
+        let checkAbort: (() -> Bool)? = (abortSignal != nil || shouldAbort != nil)
+            ? { (abortSignal?.isAborted == true) || (shouldAbort?() == true) }
+            : nil
+        let started = DispatchTime.now()
+        var totalPacedMs = 0.0
+        var consumedPacerKeys: [(raw: String, refusalsAtConsume: Int)] = []
+        var pacerSpent = false
+
+        for raw in rawKeys {
+            switch waitForPacerToken(raw: raw, label: label, started: started,
+                                     timeout: timeout, abortSignal: abortSignal,
+                                     shouldAbort: shouldAbort) {
+            case .aborted:
+                if !consumedPacerKeys.isEmpty {
+                    lock.lock(); refundPacerTokensLocked(consumedPacerKeys); lock.unlock()
+                }
+                return nil
+            case .passed(let ms, let consumedEpoch):
+                if let consumedEpoch {
+                    consumedPacerKeys.append((raw: raw, refusalsAtConsume: consumedEpoch))
+                }
+                totalPacedMs += ms
+                if checkAbort?() == true {
+                    if !consumedPacerKeys.isEmpty {
+                        lock.lock(); refundPacerTokensLocked(consumedPacerKeys); lock.unlock()
+                    }
+                    return nil
+                }
+            case .spent:
+                if checkAbort?() == true {
+                    if !consumedPacerKeys.isEmpty {
+                        lock.lock(); refundPacerTokensLocked(consumedPacerKeys); lock.unlock()
+                    }
+                    return nil
+                }
+                switch overcommit {
+                case .never:
+                    if !consumedPacerKeys.isEmpty {
+                        lock.lock(); refundPacerTokensLocked(consumedPacerKeys); lock.unlock()
+                    }
+                    return nil
+                case .allow, .learnedOnly:
+                    pacerSpent = true
+                case .pacerOnly:
+                    totalPacedMs = Self.elapsedSeconds(from: started, to: DispatchTime.now()) * 1_000
+                }
+            }
+            if pacerSpent { break }
+        }
+
+        if pacerSpent {
+            lock.lock()
+            let pairs = resolveUniqueHeadsLocked(rawKeys)
+            if overcommit == .learnedOnly && !canOvercommitLearnedLocked(pairs) {
+                refundPacerTokensLocked(consumedPacerKeys)
+                lock.unlock()
+                return nil
+            }
+            let waitedMs = Self.elapsedSeconds(from: started, to: DispatchTime.now()) * 1_000
+            let tickets = grantAllLocked(pairs, label: label, waitedMs: waitedMs, granted: false)
+            lock.unlock()
+            return tickets
+        }
+
+        lock.lock()
+        let initialPairs = resolveUniqueHeadsLocked(rawKeys)
+        var initialRemaining: [String: Int] = [:]
+        if canFastPathGrantLocked(initialPairs, remainingOut: &initialRemaining) {
+            let tickets = grantAllLocked(initialPairs, label: label, waitedMs: totalPacedMs, granted: true)
+            lock.unlock()
+            return tickets
+        }
+        nextWaiterSeq += 1
+        let mw = MultiWaiter(seq: nextWaiterSeq, rawKeys: rawKeys, label: label)
+        for (head, _) in initialPairs where availableCapacityLocked(for: head, in: &initialRemaining) >= 1 {
+            mw.seenFree.insert(head)
+        }
+        multiWaiters.append(mw)
+        lock.unlock()
+
+        let slotBudget = max(0, timeout - Self.elapsedSeconds(from: started, to: DispatchTime.now()))
+        var signalled = false
+        var aborted = false
+        if let checkAbort {
+            if let abortSignal, !abortSignal.register(mw.semaphore) {
+                aborted = true
+            } else {
+                defer { abortSignal?.unregister(mw.semaphore) }
+                let deadline = DispatchTime.now() + slotBudget
+                while true {
+                    if checkAbort() { aborted = true; break }
+                    let remaining = Self.elapsedSeconds(from: DispatchTime.now(), to: deadline)
+                    let slice = shouldAbort != nil ? min(remaining, Self.pacerWaitSliceSeconds) : remaining
+                    if mw.semaphore.wait(timeout: .now() + slice) == .success {
+                        if checkAbort() { aborted = true; break }
+                        signalled = true
+                        break
+                    }
+                    if checkAbort() { aborted = true; break }
+                    if DispatchTime.now() >= deadline { break }
+                }
+            }
+        } else {
+            signalled = mw.semaphore.wait(timeout: .now() + slotBudget) == .success
+        }
+
+        let waitedMs = Double(DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds) / 1_000_000
+
+        lock.lock()
+        if mw.active {
+            mw.active = false
+            multiWaiters.removeAll(where: { $0 === mw })
+            let pairs = resolveUniqueHeadsLocked(rawKeys)
+            let canProceedOnTimeout: Bool = {
+                switch overcommit {
+                case .allow: return true
+                case .learnedOnly: return canOvercommitLearnedLocked(pairs)
+                case .never, .pacerOnly: return false
+                }
+            }()
+            if aborted || checkAbort?() == true || !canProceedOnTimeout {
+                let woken = tryGrantWaitersLocked()
+                refundPacerTokensLocked(consumedPacerKeys)
+                lock.unlock()
+                for sem in woken { sem.signal() }
+                return nil
+            }
+            let tickets = grantAllLocked(pairs, label: label, waitedMs: waitedMs, granted: false)
+            lock.unlock()
+            return tickets
+        } else {
+            let granted = mw.grantedTickets ?? []
+            if aborted || checkAbort?() == true {
+                refundPacerTokensLocked(consumedPacerKeys)
+                lock.unlock()
+                for t in granted { release(t) }
+                return nil
+            }
+            lock.unlock()
+            _ = signalled
+            return granted.map { Ticket(key: $0.key, label: $0.label, waitedMs: waitedMs, granted: $0.granted) }
+        }
+    }
+
+    /// True when `lhs` and `rhs` resolve to the same origin budget bucket (directly or through a
+    /// recorded redirect chain).
+    func sharesBudget(between lhs: URL, and rhs: URL) -> Bool {
+        guard let leftRaw = Self.originKey(for: lhs),
+              let rightRaw = Self.originKey(for: rhs) else { return false }
+        lock.lock(); defer { lock.unlock() }
+        return headLocked(leftRaw) == headLocked(rightRaw)
     }
 
     /// True when this origin is down to one request at a time. The reader asks this to switch OFF
@@ -840,19 +1404,36 @@ final class OriginRequestBudget: @unchecked Sendable {
         let since = state.lastRefusalAt.map {
             Self.elapsedSeconds(from: $0, to: instant)
         }
+        let blockedHere = state.inflight >= (state.limit ?? Int.max)
+        let activeSingleCount = state.waiters.filter(\.active).count
+        let multiBlockedCount = blockedHere ? multiWaiters.filter { mw in
+            mw.active && mw.rawKeys.contains(where: { headLocked($0) == key })
+        }.count : 0
         return Snapshot(inflight: state.inflight, peakInflight: state.peakInflight,
                         limit: state.limit, paced: state.quietUntil != nil,
                         refusals: state.refusals,
-                        secondsSinceLastRefusal: since, waiting: state.waiters.count)
+                        secondsSinceLastRefusal: since,
+                        waiting: activeSingleCount + multiBlockedCount)
     }
 
     func resetForTesting() {
-        lock.lock(); defer { lock.unlock() }
+        lock.lock()
+        var toWake: [DispatchSemaphore] = []
         for (_, state) in origins {
-            for waiter in state.waiters { waiter.signal() }
+            for w in state.waiters where w.active {
+                w.active = false
+                toWake.append(w.semaphore)
+            }
         }
+        for mw in multiWaiters where mw.active {
+            mw.active = false
+            toWake.append(mw.semaphore)
+        }
+        multiWaiters.removeAll()
         origins.removeAll()
         chainHead.removeAll()
+        lock.unlock()
+        for sem in toWake { sem.signal() }
     }
 }
 

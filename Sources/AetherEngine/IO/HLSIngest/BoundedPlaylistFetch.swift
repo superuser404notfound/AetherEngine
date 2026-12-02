@@ -10,11 +10,20 @@ enum BoundedPlaylistFetch {
 
     /// The body and response of `request`. A non-2xx answer comes back with an empty body: every
     /// caller throws on the status alone, so its body is not worth reading.
-    static func data(for request: URLRequest, session: URLSession, limit: Int) async throws
-        -> (Data, URLResponse)
-    {
+    static func data(
+        for request: URLRequest,
+        session: URLSession,
+        limit: Int,
+        mergesIsolatedCookieJar: Bool = false
+    ) async throws -> (Data, URLResponse) {
         do {
-            return try await BoundedFetch.data(for: request, session: session, limit: limit, role: .hlsPlaylist)
+            return try await BoundedFetch.data(
+                for: request,
+                session: session,
+                limit: limit,
+                role: .hlsPlaylist,
+                mergesIsolatedCookieJar: mergesIsolatedCookieJar
+            )
         } catch let error as BoundedFetch.Exceeded {
             throw HLSIngestError.playlistInvalid(reason: "playlist exceeds \(error.limit) bytes")
         }
@@ -83,10 +92,19 @@ enum BoundedFetch {
 
     /// The body and response of `request`. A non-2xx answer comes back with an empty body, since every
     /// caller decides on the status alone. Throws `Exceeded` for a body over `limit`.
-    static func data(for request: URLRequest, session: URLSession, limit: Int, role: SourceNetworkDiagnostics.Role = .boundedBody) async throws
-        -> (Data, URLResponse)
-    {
-        let delegate = BoundedBodyDelegate(limit: limit, role: role, context: SourceNetworkDiagnostics.context(for: request))
+    static func data(
+        for request: URLRequest,
+        session: URLSession,
+        limit: Int,
+        role: SourceNetworkDiagnostics.Role = .boundedBody,
+        mergesIsolatedCookieJar: Bool = false
+    ) async throws -> (Data, URLResponse) {
+        let delegate = BoundedBodyDelegate(
+            limit: limit,
+            role: role,
+            context: SourceNetworkDiagnostics.context(for: request),
+            mergesIsolatedCookieJar: mergesIsolatedCookieJar
+        )
         defer { withExtendedLifetime(delegate) {} }
         let task = session.dataTask(with: request)
         task.delegate = delegate
@@ -137,10 +155,15 @@ private final class BoundedBodyDelegate: EngineTLS.RedirectScrubbingDelegate, UR
     private var onOutcome: ((Outcome) -> Void)?
     private var landed: Outcome?
 
-    init(limit: Int, role: SourceNetworkDiagnostics.Role, context: SourceNetworkDiagnostics.Context?) {
+    init(
+        limit: Int,
+        role: SourceNetworkDiagnostics.Role,
+        context: SourceNetworkDiagnostics.Context?,
+        mergesIsolatedCookieJar: Bool = false
+    ) {
         self.limit = limit
         trace = .init(role: role, context: context)
-        super.init()
+        super.init(mergesIsolatedCookieJar: mergesIsolatedCookieJar)
     }
 
     func installOutcomeHandler(_ handler: @escaping (Outcome) -> Void) {

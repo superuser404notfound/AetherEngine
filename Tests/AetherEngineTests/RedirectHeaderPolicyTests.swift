@@ -72,10 +72,68 @@ struct RedirectHeaderPolicyTests {
                 "X-Emby-Token": "d",
                 "X-Emby-Authorization": "e",
                 "X-MediaBrowser-Token": "f",
+                "X-Plex-Token": "g",
+                "X-Api-Key": "h",
+                "Api-Key": "i",
             ],
             originalURL: url("https://media.example/x"),
             redirectURL: url("https://other.example/x"))
         #expect(out.isEmpty)
+    }
+
+    @Test("X-Plex-Token and X-Api-Key survive same-origin hops and are scrubbed on cross-origin redirects and TLS downgrades")
+    func plexAndApiKeyHeadersScrubbedOnCrossOriginAndSchemeDowngrade() {
+        let creds = [
+            "X-Plex-Token": "plex-secret",
+            "X-Api-Key": "api-secret",
+            "Api-Key": "alt-api-secret",
+            "User-Agent": "AetherTest/1.0",
+        ]
+        // Same-origin (including implicit/explicit :443) preserves tokens.
+        let sameOrigin = RedirectHeaderPolicy.scoped(
+            creds,
+            grantedFor: url("https://portal.example/live/master.m3u8"),
+            sentTo: url("https://portal.example:443/live/seg1.ts")
+        )
+        #expect(sameOrigin["X-Plex-Token"] == "plex-secret")
+        #expect(sameOrigin["X-Api-Key"] == "api-secret")
+        #expect(sameOrigin["Api-Key"] == "alt-api-secret")
+
+        // Cross-origin URI scoping strips tokens while preserving User-Agent.
+        let crossOrigin = RedirectHeaderPolicy.scoped(
+            creds,
+            grantedFor: url("https://portal.example:8443/live/master.m3u8"),
+            sentTo: url("https://cdn.other.example/live/seg1.ts")
+        )
+        #expect(crossOrigin["X-Plex-Token"] == nil)
+        #expect(crossOrigin["X-Api-Key"] == nil)
+        #expect(crossOrigin["Api-Key"] == nil)
+        #expect(crossOrigin["User-Agent"] == "AetherTest/1.0")
+
+        // URLSession carried-over headers on cross-host 302 and https->http downgrade are scrubbed.
+        var carriedCrossHost = URLRequest(url: url("https://cdn.other.example/live/seg1.ts"))
+        carriedCrossHost.setValue("plex-secret", forHTTPHeaderField: "X-Plex-Token")
+        carriedCrossHost.setValue("api-secret", forHTTPHeaderField: "X-Api-Key")
+        carriedCrossHost.setValue("alt-api-secret", forHTTPHeaderField: "Api-Key")
+        let scrubbedRedirect = RedirectHeaderPolicy.redirectRequest(
+            carriedCrossHost,
+            originalURL: url("https://portal.example:8443/live/master.m3u8"),
+            originalRange: nil,
+            extraHeaders: creds
+        )
+        #expect(scrubbedRedirect.value(forHTTPHeaderField: "X-Plex-Token") == nil)
+        #expect(scrubbedRedirect.value(forHTTPHeaderField: "X-Api-Key") == nil)
+        #expect(scrubbedRedirect.value(forHTTPHeaderField: "Api-Key") == nil)
+        #expect(scrubbedRedirect.value(forHTTPHeaderField: "User-Agent") == "AetherTest/1.0")
+
+        let downgraded = RedirectHeaderPolicy.headersToReplay(
+            extraHeaders: creds,
+            originalURL: url("https://portal.example/live/master.m3u8"),
+            redirectURL: url("http://192.168.1.20/live/seg1.ts")
+        )
+        #expect(downgraded["X-Plex-Token"] == nil)
+        #expect(downgraded["X-Api-Key"] == nil)
+        #expect(downgraded["Api-Key"] == nil)
     }
 
     @Test("Credential header names match case-insensitively")
@@ -203,5 +261,47 @@ struct RedirectHeaderPolicyTests {
         #expect(RedirectHeaderPolicy.atsAllowsPlainHTTP(to: "example.org", in: exceptions))
         #expect(!RedirectHeaderPolicy.atsAllowsPlainHTTP(to: "strict.example", in: exceptions))
         #expect(!RedirectHeaderPolicy.atsAllowsPlainHTTP(to: "other.example", in: exceptions))
+    }
+
+    @Test("Cross-origin and cross-port redirects disable automatic HTTPCookieStorage injection while same-origin keeps it")
+    func crossOriginRedirectDisablesAutomaticCookies() {
+        let sameOrigin = RedirectHeaderPolicy.redirectRequest(
+            URLRequest(url: url("https://portal.example:443/live/media.m3u8")),
+            originalURL: url("https://portal.example/live/start.m3u8"),
+            originalRange: nil,
+            extraHeaders: [:]
+        )
+        #expect(sameOrigin.httpShouldHandleCookies)
+
+        let crossPort = RedirectHeaderPolicy.redirectRequest(
+            URLRequest(url: url("http://127.0.0.1:8081/seg0.ts")),
+            originalURL: url("http://127.0.0.1:8080/start.m3u8"),
+            originalRange: nil,
+            extraHeaders: [:]
+        )
+        #expect(!crossPort.httpShouldHandleCookies)
+
+        let crossHost = RedirectHeaderPolicy.redirectRequest(
+            URLRequest(url: url("https://cdn.example.org/seg0.ts")),
+            originalURL: url("https://portal.example.org/start.m3u8"),
+            originalRange: nil,
+            extraHeaders: [:]
+        )
+        #expect(!crossHost.httpShouldHandleCookies)
+    }
+
+    @Test("mergeCookieHeader preserves '=' on empty-valued RFC 6265 cookies")
+    func mergeCookieHeaderPreservesEqualsOnEmptyCookieValues() throws {
+        let clearedCookie = try #require(HTTPCookie(properties: [
+            .domain: "portal.example",
+            .path: "/",
+            .name: "auth",
+            .value: "",
+        ]))
+        let merged = RedirectHeaderPolicy.mergeCookieHeader(
+            callerCookieHeader: "auth=oldtoken; theme=dark; empty_caller=",
+            jarCookies: [clearedCookie]
+        )
+        #expect(merged == "auth=; theme=dark; empty_caller=")
     }
 }

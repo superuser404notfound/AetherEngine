@@ -1376,12 +1376,25 @@ public final class HLSVideoEngine: @unchecked Sendable {
         self.sequentialOrigin = sequentialOrigin
         self.heldSourceConnection = heldSourceConnection
         self.declaredDurationSeconds = declaredDurationSeconds
-        // Caller-bounded find_stream_info budget (#68); nil keeps the .playback default. Applied only to the
-        // fallback open / live reopen here; the happy path reuses the already-budgeted preopenedDemuxer.
+        // Caller-bounded find_stream_info budget (#68); nil keeps the live or playback default.
+        // Applied to the fallback open, companion audio open, and live reopen; the happy path
+        // reuses the already-budgeted preopenedDemuxer.
         // #377: the held transport is carried too. It is chosen at open time, so a reopen that leaves
         // it out puts the session silently back on ranged requests against the one kind of origin the
         // host turned it on for, and the flag reads as having stopped working half way through.
-        self.openProfile = DemuxerOpenProfile.playback.withProbeBudget(
+        let baseOpenProfile: DemuxerOpenProfile = isLiveSession ? .livePlayback : .playback
+        self.openProfile = baseOpenProfile.withProbeBudget(
+            probesize: probesize, maxAnalyzeDuration: maxAnalyzeDuration)
+            .withSequentialOrigin(sequentialOrigin, declaredDuration: declaredDurationSeconds)
+            .withHeldSourceConnection(heldSourceConnection)
+            .skippingAttachments()
+            .withSourceOpenPolicy(sourceOpenPolicy)
+            .withUntaggedVideoColor(untaggedVideoColor)
+            .withDiagnosticContext(diagnosticContext)
+        let companionBaseProfile: DemuxerOpenProfile = companionAudioReader is HLSLiveIngestReader
+            ? .liveHLSAudioIngest
+            : baseOpenProfile
+        self.companionOpenProfile = companionBaseProfile.withProbeBudget(
             probesize: probesize, maxAnalyzeDuration: maxAnalyzeDuration)
             .withSequentialOrigin(sequentialOrigin, declaredDuration: declaredDurationSeconds)
             .withHeldSourceConnection(heldSourceConnection)
@@ -1552,7 +1565,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         }
         let side = Demuxer()
         do {
-            try side.open(reader: companion, formatHint: formatHint, isLive: true)
+            try side.open(reader: companion, formatHint: formatHint, profile: companionOpenProfile, isLive: true)
         } catch {
             throw HLSVideoEngineError.openFailed(reason: "demuxed-audio companion open failed (\(error))")
         }
@@ -1637,10 +1650,14 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// Consumed in `start()`; unconsumed instances are closed by `stop()`.
     private var preopenedDemuxer: Demuxer?
 
-    /// Open profile carrying the caller-bounded probe budget (#68) for the fallback open and live reopen;
-    /// `.playback` unless the caller set `LoadOptions.probesize` / `maxAnalyzeDuration`. Read in the
-    /// `+LiveReopen` extension, so it cannot be file-private.
+    /// Open profile carrying the probe budget (#68) for the fallback open and live reopen:
+    /// `.livePlayback` for live sessions and `.playback` for VOD, unless the caller set
+    /// `LoadOptions.probesize` / `maxAnalyzeDuration`. Read in the `+LiveReopen` extension, so it
+    /// cannot be file-private.
     let openProfile: DemuxerOpenProfile
+    /// Open profile for `openCompanionAudio`: `.liveHLSAudioIngest` when backed by `HLSLiveIngestReader`
+    /// (with caller overrides preserved), matching `openProfile` otherwise.
+    let companionOpenProfile: DemuxerOpenProfile
     /// #377: opt-in held source transport, carried onto every open this session makes itself.
     let heldSourceConnection: Bool
 
@@ -2413,14 +2430,18 @@ public final class HLSVideoEngine: @unchecked Sendable {
         //     server-muxed. With it the session keeps the muxed track, which is what it played before.
         let audioDem: Demuxer
         if isLiveSession, let companion = companionAudioReader {
-            let muxedFallback = dem.audioStreamIndex >= 0 ? dem : nil
+            let muxedFallback = (dem.audioStreamIndex >= 0 || dem.firstAudioStreamIndexByType >= 0) ? dem : nil
             do {
                 audioDem = try openCompanionAudio(companion)
             } catch let error as HLSVideoEngineError {
+                companion.close()
                 guard let muxedFallback else { throw error }
+                let fallbackStream = muxedFallback.audioStreamIndex >= 0
+                    ? muxedFallback.audioStreamIndex
+                    : muxedFallback.firstAudioStreamIndexByType
                 EngineLog.emit(
                     "[HLSVideoEngine] demuxed-audio companion unusable (\(error)); keeping the audio "
-                    + "muxed into the variant (stream \(muxedFallback.audioStreamIndex))",
+                    + "muxed into the variant (stream \(fallbackStream))",
                     category: .session)
                 audioDem = muxedFallback
             }
@@ -2476,24 +2497,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
 
         if audioStreamIndex >= 0, let audioStream = audioDem.stream(at: audioStreamIndex) {
             let codecID = audioStream.pointee.codecpar.pointee.codec_id
-            // Live MPEG-TS probe (KiKA repro): find_stream_info bails before decoding an audio frame,
-            // leaving sample_rate=0. ASC synthesis and stream-copy both fail, silently degrading to
-            // video-only. Fill 48 kHz stereo AAC-LC (Jellyfin live transcode + DVB/IPTV ADTS default).
-            if isLiveSession, codecID == AV_CODEC_ID_AAC,
-               audioStream.pointee.codecpar.pointee.sample_rate == 0 {
-                audioStream.pointee.codecpar.pointee.sample_rate = 48000
-                if audioStream.pointee.codecpar.pointee.ch_layout.nb_channels <= 0 {
-                    av_channel_layout_default(&audioStream.pointee.codecpar.pointee.ch_layout, 2)
-                }
-                if audioStream.pointee.codecpar.pointee.profile < 0 {
-                    audioStream.pointee.codecpar.pointee.profile = 1  // FF_PROFILE_AAC_LOW
-                }
-                EngineLog.emit(
-                    "[HLSVideoEngine] audio: AAC stream had no codec parameters from the live "
-                    + "probe; assuming 48 kHz stereo AAC-LC (Jellyfin live transcode default)",
-                    category: .session
-                )
-            }
+            applyLiveEmptyAACDefaultIfNeeded(audioDem, streamIndex: audioStreamIndex)
             resolveUnlabelledTrueHDAtmos(
                 audioStream: audioStream, audioDemuxer: audioDem, streamIndex: audioStreamIndex)
             let compat = AudioCodecCompat.from(codecID)
@@ -3971,8 +3975,13 @@ public final class HLSVideoEngine: @unchecked Sendable {
         // The restart that opened it closes it once it sees the epoch moved.
         restartReopening?.markClosed()
         // Close before waitForFinish: cancels the reader's FIFO so a pump parked in a blocking
-        // custom-IO read unblocks (mirrors markClosed for URL demuxers).
-        reopenReader?.close()
+        // custom-IO read unblocks (mirrors markClosed for URL demuxers). Permanent session stop
+        // also invalidates any reopen ingest reader's tune-scoped URLSession.
+        if let ingestReopen = reopenReader as? HLSLiveIngestReader {
+            ingestReopen.invalidateTransport()
+        } else {
+            reopenReader?.close()
+        }
 
         p?.stop()
 
