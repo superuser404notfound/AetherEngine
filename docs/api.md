@@ -2573,7 +2573,7 @@ Measured with `aetherctl play --host-calls stopreopen@25` on a 1080p MKV from an
 
 **When it is reused.** Only when all of these hold. Anything else deletes the kept session, and the load runs as it does today.
 
-- The URL is the same, and the `LoadOptions` are equal apart from `sourceDiagnosticsContext` and `progressiveSegmentDelivery`. A different signature in a signed URL is a different source.
+- The URL is the same, and the `LoadOptions` are equal apart from `sourceDiagnosticsContext`, `progressiveSegmentDelivery` and `autoplay`. A paused mount and a playing one share the kept session. A different signature in a signed URL is a different source.
 - What the engine derives on top (display capabilities, the audio stream, the Dolby Vision handling, the audio delay and shaping) is the same.
 - The source gives the same segment plan.
 
@@ -3023,6 +3023,7 @@ Serves the HDR master to an HDR-eligible display whose panel state is unproven. 
 
 - A panel that already proves HDR through the headroom skips the attempt.
 - A refusal costs one in-place media fallback, measured at 223 ms end to end (`-11868` after 54 ms, zero `errorLog` events, position kept, no visible black frame). It is remembered for the process, so a truly SDR display pays it once, not per title.
+- A panel that refuses silently costs more. The refusal then only shows when the withheld i-frame playlist times out, about 3.2 s on an Apple TV 4K over a cable that cannot carry the HDR link (AE#1143). A return from the background clears the latch, so such a panel pays that once per foregrounding.
 - Live tries too: the refusal arrives before the first frame, so the live fallback's rejoin at the edge (#130) lands where the session was joining anyway.
 - An ATTEMPT does not change the published `videoFormat`. An ACCEPTANCE does: a master AVFoundation has not refused after the settle window publishes the presented format. That is a stronger reading than the headroom, not a replacement for it.
 

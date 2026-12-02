@@ -66,6 +66,16 @@ enum StartupReadinessGate {
     /// falls through to reload/fallback instead of waiting forever.
     static let maxDataWaitRounds = 8
 
+    /// What the media playlist gives up against the master, for the gate's fallback line. Only a
+    /// master with DV in `SUPPLEMENTAL-CODECS` has an HDR10 base under a DV upgrade. A Profile 5
+    /// master (`dvh1.05`, no base) or a plain HDR10 one plays the same video from the media playlist,
+    /// and the old wording claimed an HDR10 base that P5 does not have (AE#1143 retest).
+    static func mediaFallbackLoss(masterCarriesSupplementalCodecs: Bool) -> String {
+        masterCarriesSupplementalCodecs
+            ? "HDR10 base; DV upgrade and subtitle renditions dropped this session"
+            : "same video; subtitle renditions dropped this session"
+    }
+
     /// Classify a settle-window timeout: no media loaded means the first segment has not been served
     /// (slow production, `awaitingData`); media loaded but still 0 tracks is the cold decode park
     /// (`timedOut`).

@@ -1236,7 +1236,7 @@ public struct LoadOptions: Sendable, Equatable {
     ///
     /// One stopped session is kept per process, as long as the process lives, in the same disk budget
     /// it had while playing. It is reused only when the next `load()` names the exact same URL with
-    /// options that are equal apart from `sourceDiagnosticsContext` and `progressiveSegmentDelivery`, the engine derives the same
+    /// options that are equal apart from `sourceDiagnosticsContext`, `progressiveSegmentDelivery` and `autoplay`, the engine derives the same
     /// output (display, audio stream, Dolby Vision handling) and the source yields the same segment
     /// plan. Any other load deletes it, so does the end of the process, and so does a crash or kill
     /// after the next session's stale sweep (one hour). `AetherEngine.discardRetainedSessionCache()`
@@ -1249,12 +1249,16 @@ public struct LoadOptions: Sendable, Equatable {
     public var retainsSessionCacheAfterStop: Bool = false
 
     /// The options a parked session is matched on: everything but the diagnostics label, which every
-    /// load carries a fresh one of, and the fragment cadence (`progressiveSegmentDelivery`), which
-    /// changes how a segment reaches AVPlayer but not which bytes it holds.
+    /// load carries a fresh one of, the fragment cadence (`progressiveSegmentDelivery`), which
+    /// changes how a segment reaches AVPlayer but not which bytes it holds, and `autoplay`, which only
+    /// says whether the mount ends playing or paused. A host that restores paused after the
+    /// background and resumes with a playing start would otherwise never reuse its own segments
+    /// (AE#1143 retest).
     var normalizedForSessionParking: LoadOptions {
         var copy = self
         copy.sourceDiagnosticsContext = nil
         copy.progressiveSegmentDelivery = true
+        copy.autoplay = true
         return copy
     }
 

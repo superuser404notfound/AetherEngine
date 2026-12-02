@@ -2164,9 +2164,12 @@ public final class AetherEngine: ObservableObject {
     /// publishing cues to a window nobody can see. An Apple TV holds one app process for days, so that
     /// bill runs until a force-quit the user has no reason to suspect.
     ///
-    /// What the clear costs when the panel really does refuse again: one in-place media fallback,
-    /// measured at 223 ms with no visible black frame, at the next HDR load after a foregrounding
-    /// rather than once per process. The latch keeps its whole job inside a viewing session, which is
+    /// What the clear costs when the panel really does refuse again: one in-place media fallback at
+    /// the next HDR load after a foregrounding, rather than once per process. A panel that refuses
+    /// at once costs 223 ms with no visible black frame. A refusal that only shows once the
+    /// withheld i-frame playlist times out costs that whole withhold, measured at 3.2 s on an Apple
+    /// TV 4K over a cable that cannot carry the HDR link (AE#1143 retest). Kept anyway: a stale
+    /// latch costs every title until a force-quit, the re-ask costs one start per foregrounding. The latch keeps its whole job inside a viewing session, which is
     /// where the per-title repetition it was built to prevent would have happened.
     ///
     /// Deliberately not keyed to a fingerprint of the display configuration, which would be more
@@ -3893,8 +3896,10 @@ public final class AetherEngine: ObservableObject {
                 EngineLog.emit(
                     "[AetherEngine] #35 readiness gate: \(masterVerdict) after \(attempt) "
                     + "attempt\(attempt == 1 ? "" : "s"); falling back to the media "
-                    + "playlist at \(String(format: "%.2f", position))s (HDR10 base, DV upgrade "
-                    + "dropped this session)",
+                    + "playlist at \(String(format: "%.2f", position))s ("
+                    + StartupReadinessGate.mediaFallbackLoss(
+                        masterCarriesSupplementalCodecs: session.masterCarriesSupplementalCodecs)
+                    + ")",
                     category: .session)
                 host.swapItem(url: gateItemURL(mediaURL), startPosition: position)
                 host.play()
