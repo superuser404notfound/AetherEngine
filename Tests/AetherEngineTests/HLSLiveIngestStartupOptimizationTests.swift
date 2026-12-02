@@ -8,7 +8,13 @@ import Testing
 ///   single-request origins so video keeps the sole slot).
 /// - Overlapping AES-128 key fetch with segment download, deduplicating concurrent misses for the
 ///   same key URI, keeping failed key fetches uncached, and preserving 404 segment skip semantics.
-@Suite("Live HLS ingest startup optimizations", .timeLimit(.minutes(3)))
+///
+/// The whole suite runs off the cooperative pool. Its readers park on origins of their own, and a
+/// reader waiting on an explicit host limit gives up after `refreshRetryBudget` (60 s) of real time.
+/// On the pool a starved runner left a test's poll unscheduled past that, so the companion it was
+/// waiting to see had already given up and the wait never ended (red on main from PR #1147 on;
+/// reproduced with LIBDISPATCH_COOPERATIVE_POOL_STRICT=1).
+@Suite("Live HLS ingest startup optimizations", .timeLimit(.minutes(3)), .offCooperativePool)
 struct HLSLiveIngestStartupOptimizationTests {
 
     // MARK: - Loopback origin
@@ -250,7 +256,7 @@ struct HLSLiveIngestStartupOptimizationTests {
 
     // MARK: - Companion audio eager startup
 
-    @Test("companion audio starts eagerly while main video is still fetching", .offCooperativePool)
+    @Test("companion audio starts eagerly while main video is still fetching")
     func companionAudioStartsEagerlyWhileMainVideoFetches() async throws {
         let v1 = Self.makeTSSegment(tag: 1)
         let v2 = Self.makeTSSegment(tag: 2)
@@ -302,7 +308,7 @@ struct HLSLiveIngestStartupOptimizationTests {
         reader.close()
     }
 
-    @Test("companion audio does not start eagerly when origin budget is 1", .offCooperativePool)
+    @Test("companion audio does not start eagerly when origin budget is 1")
     func companionAudioDoesNotStartEagerlyWhenOriginBudgetIsOne() async throws {
         let v1 = Self.makeTSSegment(tag: 1)
         let v2 = Self.makeTSSegment(tag: 2)
@@ -669,7 +675,7 @@ struct HLSLiveIngestStartupOptimizationTests {
         #expect(reader.joinIsSpent)
     }
 
-    @Test("closing a companion on muxed-audio fallback unblocks joinIsSpent and frees buffered bytes", .offCooperativePool)
+    @Test("closing a companion on muxed-audio fallback unblocks joinIsSpent and frees buffered bytes")
     func closedCompanionOnMuxedFallbackUnblocksJoinIsSpentAndFreesBuffer() async throws {
         let v1 = Self.makeTSSegment(tag: 1)
         let v2 = Self.makeTSSegment(tag: 2)
@@ -1988,7 +1994,7 @@ struct HLSLiveIngestStartupOptimizationTests {
         #expect(budget.snapshot(for: segURL)?.inflight == 1)
     }
 
-    @Test("makeFreshMainReader() suppresses companion audio creation on demuxed master playlists", .offCooperativePool)
+    @Test("makeFreshMainReader() suppresses companion audio creation on demuxed master playlists")
     func makeFreshMainReaderSuppressesCompanionAudio() async throws {
         let v1 = Self.makeTSSegment(tag: 1)
         let v2 = Self.makeTSSegment(tag: 2)
