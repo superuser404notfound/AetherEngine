@@ -873,6 +873,9 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
 
     /// Synchronous teardown + relaunch at the given absolute segment index.
     private let restartHandler: ((Int) -> Void)?
+    /// A folded index AVPlayer reached by playing on into it (`foldReanchorContinuesRun`): the session
+    /// moves playback past the damage instead of rebuilding the index. nil falls back to the re-anchor.
+    private let continuousFoldHandler: ((Int) -> Void)?
     /// Called with a plan index the consumer wants and no pump will ever open (#358).
     private let unrecoverableGapHandler: ((Int) -> Void)?
     /// True while the engine's restart coalescer has an in-flight run (#93 residual): waiting
@@ -1149,6 +1152,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         blockingReloadOverride: Bool? = nil,
         liveCadencePolicy: LiveCadencePolicy? = nil,
         restartHandler: ((Int) -> Void)? = nil,
+        continuousFoldHandler: ((Int) -> Void)? = nil,
         unrecoverableGapHandler: ((Int) -> Void)? = nil,
         restartActivity: (() -> Bool)? = nil,
         activeProducerBase: (() -> Int?)? = nil,
@@ -1208,6 +1212,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         self.audioIsAtmosStreamCopy = audioIsAtmosStreamCopy
         self.videoLayout = videoLayout
         self.restartHandler = restartHandler
+        self.continuousFoldHandler = continuousFoldHandler
         self.unrecoverableGapHandler = unrecoverableGapHandler
         self.restartActivity = restartActivity
         self.activeProducerBase = activeProducerBase
@@ -1821,6 +1826,23 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         return index != previousTarget
     }
 
+    /// Whether AVPlayer reached a folded index by playing on into it, rather than by seeking there.
+    ///
+    /// A fold in the middle of a run means the source lost the keyframe at that boundary, usually to
+    /// damaged bytes: the segment before it already carries everything up to the hole, and nothing
+    /// can be put in the folded index that joins both sides of it. Rebuilding it there, by re-aiming
+    /// below the boundary (AE#408) or by stitching the run across the hole on a shifted axis, handed
+    /// AVPlayer media it had already enqueued or an axis it did not follow, and the sound went first:
+    /// on an Apple TV 4K (2nd generation) with a Matroska file whose clusters read as zeros at about
+    /// 1188 s and 1316 s, the output fell to -38 dB, then silence, or drifted far out of sync while the
+    /// picture played on. A seek past the hole is a fresh run on the path every seek takes, with its
+    /// placement measured (AE#418): a short cut, then picture, sound and subtitles together.
+    ///
+    /// A seek onto a folded index already is that fresh run, so it keeps the re-anchor.
+    static func foldReanchorContinuesRun(index: Int, previousTarget: Int) -> Bool {
+        previousTarget >= 0 && index == previousTarget + 1
+    }
+
     static func foldedTargetDecision(folds: Int, alreadyReanchoredHere: Bool) -> FoldedTargetDecision {
         guard folds > 0 else { return .wait }
         if folds >= HLSVideoEngine.foldsProvingUnrecoverableGap { return .fail }
@@ -1877,6 +1899,17 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
                 unrecoverableGapHandler?(index)
                 return
             case .reanchor:
+                if Self.foldReanchorContinuesRun(index: index, previousTarget: previousTarget),
+                   let skip = continuousFoldHandler {
+                    EngineLog.emit(
+                        "[VideoSegmentProvider] #358 seg\(index) was folded away by the cutter and AVPlayer "
+                        + "played on into it; moving playback past the damage instead of rebuilding it",
+                        category: .session
+                    )
+                    lastRestartIndex = index
+                    skip(index)
+                    return
+                }
                 guard let restart = restartHandler else { break }
                 EngineLog.emit(
                     "[VideoSegmentProvider] #358 seg\(index) was folded away by the cutter; "

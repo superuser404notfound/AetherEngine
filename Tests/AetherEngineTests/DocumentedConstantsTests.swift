@@ -33,6 +33,16 @@ final class DocumentedConstantsTests: XCTestCase {
         assertDocumented("to the other readers of the same source for 60 s", docs)
     }
 
+    /// docs/formats.md states when a jump in stream-copied audio counts as a hole, and how far ahead of a
+    /// damaged stretch the skip is taken.
+    func testDamagedStretchThresholdsMatchDocumentation() throws {
+        let docs = try documentation()
+        XCTAssertEqual(HLSSegmentProducer.audioHoleThresholdSeconds, 0.25)
+        XCTAssertEqual(AetherEngine.DamagedStretch.leadSeconds, 0.25)
+        assertDocumented("jumps by more than a quarter of a second", docs)
+        assertDocumented("comes within a quarter second before it", docs)
+    }
+
     func testResidentRunParkDepthMatchesDocumentation() throws {
         XCTAssertEqual(HLSSegmentProducer.residentRunMinimumDepth, 8)
         assertDocumented("The pump parks only when the run reaches at least 8 segments past its head",

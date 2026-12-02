@@ -54,4 +54,34 @@ struct FoldedSegmentTargetTests {
         // raising it (which would restore the freeze) becomes a visible test break.
         #expect(HLSVideoEngine.foldsProvingUnrecoverableGap == 2)
     }
+
+    // A folded index reached by playing on: the source lost the keyframe there, so playback moves past
+    // the hole with a seek. Rebuilding it in place left the sound silent or far out of sync on an
+    // Apple TV while the picture played on.
+    @Test("Playing on into a folded index continues the run")
+    func playingOnContinuesRun() {
+        #expect(VideoSegmentProvider.foldReanchorContinuesRun(index: 297, previousTarget: 296))
+    }
+
+    @Test("Seeking onto a folded index starts a fresh run")
+    func seekStartsFreshRun() {
+        #expect(!VideoSegmentProvider.foldReanchorContinuesRun(index: 297, previousTarget: 120))
+        #expect(!VideoSegmentProvider.foldReanchorContinuesRun(index: 297, previousTarget: 300))
+        #expect(!VideoSegmentProvider.foldReanchorContinuesRun(index: 297, previousTarget: 297))
+        #expect(!VideoSegmentProvider.foldReanchorContinuesRun(index: 0, previousTarget: -1))
+    }
+
+    @Test("The skip lands on the segment after the one the fold landed in")
+    func skipLandsPastLanding() {
+        // Field file: seg297 (1188 s) folded into seg298, which opened late at 1193.96 s; seg299 at 1196 s.
+        #expect(HLSVideoEngine.skipTargetIndex(folded: 297, segmentCount: 645, isFolded: { $0 == 297 }) == 299)
+        // A fold of two indices lands in the third.
+        #expect(HLSVideoEngine.skipTargetIndex(folded: 31, segmentCount: 75, isFolded: { $0 == 31 || $0 == 32 }) == 34)
+    }
+
+    @Test("Nothing past the end of the plan to skip to")
+    func skipPastEnd() {
+        #expect(HLSVideoEngine.skipTargetIndex(folded: 72, segmentCount: 75, isFolded: { $0 == 72 }) == 74)
+        #expect(HLSVideoEngine.skipTargetIndex(folded: 73, segmentCount: 75, isFolded: { $0 == 73 }) == nil)
+    }
 }

@@ -1175,6 +1175,65 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// host to re-engage the consumer (zero-tolerance nudge seek, the same effect a manual
     /// back-out had). Fired at most once per re-anchor attempt; the re-anchor cap bounds the storm.
     var onConsumerReengageNeeded: (@Sendable (Double) -> Void)?
+
+    /// Asks the host to seek AVPlayer to this source time, past a hole in the source that AVPlayer
+    /// played on into (`VideoSegmentProvider.foldReanchorContinuesRun`).
+    var onSkipPastDamage: (@Sendable (Double) -> Void)?
+
+    /// A damaged stretch of the source ahead of the playhead, on the item axis: where it starts, and the
+    /// start of the first plan segment after it, which opens on a random-access point the plan was built
+    /// on. The host seeks there when its playhead reaches the stretch (`AetherEngine.damagedStretches`).
+    var onDamagedStretch: (@Sendable (_ fromItemSeconds: Double, _ resumeItemSeconds: Double) -> Void)?
+
+    /// The first plan segment start at or after `itemSeconds`, nil past the plan's end.
+    static func resumeItemSeconds(after itemSeconds: Double, segmentStarts: [Double]) -> Double? {
+        segmentStarts.first { $0 >= itemSeconds }
+    }
+
+    func noteDamagedStretch(fromItemSeconds from: Double, toItemSeconds to: Double) {
+        restartLock.lock()
+        let starts = segmentPlan.map(\.startSeconds)
+        restartLock.unlock()
+        guard let resume = Self.resumeItemSeconds(after: to, segmentStarts: starts) else { return }
+        EngineLog.emit(
+            "[HLSVideoEngine] damaged stretch at " + String(format: "%.3f-%.3f", from, to)
+            + "s; playback will skip to " + String(format: "%.3f", resume) + "s when it gets there",
+            category: .session
+        )
+        onDamagedStretch?(from, resume)
+    }
+
+    /// Where playback resumes past a folded index: the segment after the one the fold landed in. The
+    /// cutter opened that one on the first keyframe behind the hole, somewhere inside its plan span, so
+    /// it starts late and with no media at its advertised start; the next one starts on its own plan
+    /// boundary, a random-access point the plan was built on. nil when the plan has nothing past it.
+    static func skipTargetIndex(folded index: Int, segmentCount: Int, isFolded: (Int) -> Bool) -> Int? {
+        var landed = index + 1
+        while landed < segmentCount, isFolded(landed) { landed += 1 }
+        let target = landed + 1
+        return target < segmentCount ? target : nil
+    }
+
+    func skipPastFold(at idx: Int) {
+        restartLock.lock()
+        let boundaries = segmentPlan.map { Double($0.startPts) * sourceVideoTbSeconds }
+        restartLock.unlock()
+        let cache = self.cache
+        guard sourceVideoTbSeconds > 0,
+              let target = Self.skipTargetIndex(folded: idx, segmentCount: boundaries.count,
+                                                isFolded: { (cache?.foldCount($0) ?? 0) > 0 }) else {
+            EngineLog.emit("[HLSVideoEngine] #358 seg\(idx): nothing past the damage to skip to; re-anchoring there",
+                           category: .session)
+            requestRestart(at: idx)
+            return
+        }
+        EngineLog.emit(
+            "[HLSVideoEngine] #358 seg\(idx): skipping the damage to seg\(target) at "
+            + String(format: "%.3f", boundaries[target]) + "s",
+            category: .session
+        )
+        onSkipPastDamage?(boundaries[target])
+    }
     static let consumerReengageGraceSeconds: TimeInterval = 6.0
 
     /// Locked snapshot/compare of the session epoch so detached watchdogs can verify the session
@@ -2772,6 +2831,9 @@ public final class HLSVideoEngine: @unchecked Sendable {
             restartHandler: isLiveSession ? nil : { [weak self] idx in
                 self?.requestRestart(at: idx)
             },
+            continuousFoldHandler: isLiveSession ? nil : { [weak self] idx in
+                self?.skipPastFold(at: idx)
+            },
             // #358: a plan index no keyframe can open, asked for twice. Nothing downstream recovers
             // from it, so the session ends with an error the host can act on instead of a picture
             // that never moves again while the engine still reports playing.
@@ -4287,6 +4349,9 @@ public final class HLSVideoEngine: @unchecked Sendable {
         prod.sourceAnnouncesDiscontinuities = liveSourceAnnouncesDiscontinuities
         prod.onFirstHDR10PlusDetected = { [weak self] in
             self?.notifyHDR10PlusOnce()
+        }
+        prod.onAudioHole = { [weak self] from, to in
+            self?.noteDamagedStretch(fromItemSeconds: from, toItemSeconds: to)
         }
         prod.onVideoShiftKnown = { [weak self] shiftPts, firstItemTfdtPts, normalizationShiftPts in
             self?.handleVideoShiftKnown(

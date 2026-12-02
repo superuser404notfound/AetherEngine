@@ -1418,6 +1418,8 @@ final class HLSSegmentProducer: @unchecked Sendable {
     /// its shift applies. Everything below it on the item axis was muxed by an earlier producer under an earlier
     /// shift and may still be in AVPlayer's buffer, so a consumer needs the pair, not the shift alone (#260).
     var onVideoShiftKnown: (@Sendable (_ shiftPts: Int64, _ firstItemTfdtPts: Int64, _ normalizationShiftPts: Int64) -> Void)?
+    /// A hole in a file's audio, on the item axis in seconds, found while muxing (`fillAudioHole`).
+    var onAudioHole: (@Sendable (_ fromItemSeconds: Double, _ toItemSeconds: Double) -> Void)?
 
     /// Fires at live program boundary with updated videoShiftPts and seamOutputSeconds (AVPlayer clock position of the seam).
     /// Distinct from onVideoShiftKnown: the new shift is at the producer edge, AVPlayer renders it buffer+holdback later.
@@ -5211,6 +5213,57 @@ final class HLSSegmentProducer: @unchecked Sendable {
         }
     }
 
+    /// A hole in a file's audio (damaged bytes the demuxer skipped, Matroska clusters that read as zeros)
+    /// is filled with silence in the track's own codec before the first packet after it.
+    ///
+    /// Left alone, the fMP4 muxer takes each sample's duration from the next one's decode time, so the
+    /// last frame before the hole was written as lasting the whole hole: one AAC frame of 6.4 s on a
+    /// fixture whose clusters were zeroed for that long. It still decodes to 21 ms of sound, so AVPlayer
+    /// played everything after it that much early, and the sound stayed ahead of the picture and the
+    /// subtitles for the rest of the session (heard on an Apple TV 4K, 2nd generation, at every damaged
+    /// stretch of a Matroska file). Silence that decodes to exactly the span it covers keeps the track
+    /// on its timestamps: a brief cut in the sound, then the picture, sound and subtitles together.
+    private func fillAudioHole(before packet: UnsafeMutablePointer<AVPacket>, audio: AudioConfig,
+                               muxer: MP4SegmentMuxer) {
+        let audioTb = muxer.muxerAudioTimeBase
+        guard audioTb.den > 0, muxer.writtenAudioEndPts != Int64.min, packet.pointee.dts != Int64.min,
+              audio.bridge == nil,
+              let span = Self.audioHoleSpan(writtenEnd: muxer.writtenAudioEndPts, nextDts: packet.pointee.dts,
+                                            timeBase: audioTb) else { return }
+        var written = 0
+        let outcome = AudioTailPadding.streamSilence(codecpar: audio.codecpar, startTicks: span.start,
+                                                     endTicks: span.end, timeBase: audioTb, write: { silent in
+            silent.pointee.stream_index = muxer.audioOutputStreamIndex
+            if muxer.writePacket(silent).rc >= 0 { written += 1 }
+            var pkt: UnsafeMutablePointer<AVPacket>? = silent
+            trackedPacketFree(&pkt)
+        })
+        let from = Double(span.start) * av_q2d(audioTb)
+        let to = Double(span.end) * av_q2d(audioTb)
+        onAudioHole?(from, to)
+        switch outcome {
+        case .unavailable(let reason):
+            EngineLog.emit("[HLSSegmentProducer] audio hole \(String(format: "%.3f", from))-\(String(format: "%.3f", to))s "
+                           + "not filled: \(reason)", category: .session)
+        case .streamed(let encoder, _):
+            EngineLog.emit("[HLSSegmentProducer] audio hole \(String(format: "%.3f", from))-\(String(format: "%.3f", to))s "
+                           + "filled with \(written) silent \(encoder) frame(s)", category: .session)
+        }
+    }
+
+    /// The stretch between the end of the written audio and the next packet, in `timeBase`, when it is
+    /// long enough to be a hole rather than the jitter of millisecond container timestamps. Capped like
+    /// the tail fill, so a corrupt timestamp cannot ask for hours of silence.
+    static func audioHoleSpan(writtenEnd: Int64, nextDts: Int64, timeBase: AVRational) -> (start: Int64, end: Int64)? {
+        guard timeBase.den > 0, timeBase.num > 0, nextDts > writtenEnd else { return nil }
+        let seconds = Double(nextDts - writtenEnd) * av_q2d(timeBase)
+        guard seconds >= audioHoleThresholdSeconds, seconds <= AudioTailPadding.maxFillSeconds else { return nil }
+        return (writtenEnd, nextDts)
+    }
+
+    /// Far above the 1 ms rounding of Matroska timestamps and the odd dropped frame, well below a hole.
+    static let audioHoleThresholdSeconds = 0.25
+
     /// The segment a held stream-copy audio packet belongs to: the index recorded when it was read on a
     /// live or video-cut-following session, else its own presentation time against the plan. The loop
     /// and the end-of-stream flush share it, so they cannot route the last packet differently (audit SEG-R203).
@@ -5434,6 +5487,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
 
         packet.pointee.stream_index = muxer.audioOutputStreamIndex
         av_packet_rescale_ts(packet, audio.inputTimeBase, muxer.muxerAudioTimeBase)
+        if !isLive { fillAudioHole(before: packet, audio: audio, muxer: muxer) }
         let prime = copyAudioPrimeCandidate(packet)
         let corrupt = (packet.pointee.flags & AV_PKT_FLAG_CORRUPT) != 0
         if muxer.writePacket(packet).rc >= 0, let prime {

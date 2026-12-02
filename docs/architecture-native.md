@@ -150,6 +150,8 @@ So the gate compares a packet on the plan's own axis (`PlanBoundaryAxis`, picked
 
 `PlanBoundaryAxisTests` pins this with one HEVC stream muxed into both containers, where only the timestamps differ.
 
+**A folded index reached by playing on.** When damaged bytes take the keyframe at a boundary, the cutter keeps writing the segment before it up to the media after the hole, and the folded index never opens (#358). A request for it straight after its predecessor (`VideoSegmentProvider.foldReanchorContinuesRun`) does not rebuild it there. Re-aiming below the boundary would hand AVPlayer, in the middle of its run, media it had already queued. On an Apple TV the picture absorbed that, and the sound fell to dropouts, then silence. The engine instead seeks to the segment after the one the fold landed in, which starts on its own boundary. A seek onto a folded index starts a fresh run, so it keeps the re-anchor. See [Damaged stretches in a file](formats.md#damaged-stretches-in-a-file).
+
 ### AVC configuration changes
 
 **AVC VOD configuration changes are judged before native muxing.** Some H.264 (AVC) VOD streams change their decoder configuration mid-title. The engine does not rely on a static VOD playlist refreshing an `EXT-X-MAP` (the init segment that carries the configuration) after AVPlayer has already loaded it. Instead, `H264ConfigurationTracker` catches the change before the changed sample reaches the native muxer, and hands the session to the software path.
