@@ -48,7 +48,10 @@ final class NativeAVPlayerHost {
     /// engine's own handler or a host through `AetherEngine.failureDisposition(of:event:)`. Both
     /// observe the same KVO change about a millisecond apart, and the verdict consumes one-shot
     /// state (the 2D fallback, the origin reroute), so a second classification could disagree.
-    private var routedFailure: (item: ObjectIdentifier, event: ItemFailureEvent, route: ItemFailureRoute)?
+    /// `framed` is whether the item had shown a frame when the verdict was made: an item can die before
+    /// its first frame, recover, and die again later, and that second death is a different one.
+    private var routedFailure: (item: ObjectIdentifier, event: ItemFailureEvent, framed: Bool,
+                                route: ItemFailureRoute)?
     /// AE#495: what the AE#495 relay knows about the origin's certificate, when the item this host
     /// plays is served by one. Set by the engine at mount, read only while classifying a failure.
     var upstreamTrustRefusal: (@Sendable () -> Int?)?
@@ -177,6 +180,8 @@ final class NativeAVPlayerHost {
         playerItem = item
         routedFailure = nil
     }
+
+    func markPlayedForTesting() { hasEverPlayed = true }
 
     func setSeekableRangeForTesting(start: Double, end: Double) {
         seekableStart = start
@@ -1273,9 +1278,13 @@ final class NativeAVPlayerHost {
     /// engine's handler and `AetherEngine.failureDisposition(of:event:)` both read it through here.
     func failureRoute(for item: AVPlayerItem, event: ItemFailureEvent) -> ItemFailureRoute {
         let id = ObjectIdentifier(item)
-        if let routed = routedFailure, routed.item == id, routed.event == event { return routed.route }
+        let framed = hasEverPlayed || item.presentationSize != .zero
+        if let routed = routedFailure, routed.item == id, routed.event == event,
+           event == .statusFailed || routed.framed == framed {
+            return routed.route
+        }
         let route = classifyFailure(of: item, event: event)
-        routedFailure = (id, event, route)
+        routedFailure = (id, event, framed, route)
         return route
     }
 

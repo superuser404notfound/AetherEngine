@@ -105,6 +105,21 @@ struct Issue1151FailureDispositionTests {
         #expect(engine.failureDisposition(of: gated, event: .failedToPlayToEnd) == .absorbed(.readinessGate))
     }
 
+    /// An item can die before its first frame, recover, and die again once it plays. The second death
+    /// belongs to the #93 revive, not to the verdict the first one got.
+    @Test("a death after the item played is judged anew, not by the pre-frame verdict")
+    func laterDeathIsJudgedAnew() throws {
+        let engine = try AetherEngine()
+        let host = NativeAVPlayerHost()
+        let current = item()
+        host.adoptItemForTesting(current)
+        engine.nativeHost = host
+        #expect(engine.failureDisposition(of: current, event: .failedToPlayToEnd) == .confirming)
+        #expect(host.failureRoute(for: current, event: .failedToPlayToEnd) == .confirmStartupEndFailure)
+        host.markPlayedForTesting()
+        #expect(host.failureRoute(for: current, event: .failedToPlayToEnd) == .reviveEndFailure)
+    }
+
     @Test("every route maps to the disposition a host should read")
     func routeMapping() {
         #expect(ItemFailureRoute.displayRejection(code: -11848).disposition == .absorbed(.displayRejection))
