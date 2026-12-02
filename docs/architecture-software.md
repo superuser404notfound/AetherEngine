@@ -201,6 +201,21 @@ A seek closes the arm again. Why both conditions:
 
 **The read gate follows the source's interleave.** The gate assumes a source that interleaves audio and video tightly, within the 4 s lead and the 256-packet cap. A source that interleaves in larger pieces gets a gate sized from that geometry (`SoftwareReadGateBudget`, AE#1079). Otherwise the next piece of the other track sits behind a held read. Then the picture freezes while the sound plays on, or the clock stalls on a full queue. Only DASH reports its interleave today (the subsegment durations from its `sidx`, see [MPEG-DASH](formats.md#mpeg-dash-on-demand)). Every other source keeps 4 s and 256 packets.
 
+**On VOD, missing audio reads past the packet cap (AE#1152).** The 256-packet cap holds only while audio has its lead or the clock is not armed yet. When audio is short of its lead, the next audio packet lies further on in the file, so the loop keeps reading and parks more video.
+
+- Why: a Matroska file held 501 video packets (20.9 s at 23.976 fps) between two audio packets, and up to 829 an hour in. The cap stopped the read at 256 with the last audio at 0.05 s. The clock then crawled at about a third of real time behind rebuffer pauses that never ended.
+- Three bounds stop the read past the cap. Then the cap holds again, and such a file falls back to the old crawl.
+
+| Bound | Value | What it guards |
+|---|---|---|
+| Parked bytes | 192 MB (`starvedAudioParkedByteCeiling`) | Memory. The reporting file needs about 150 MB (35 s of 36 Mbit/s video). A UHD remux at 80 Mbit/s with the same interleave would need more and still crawls. |
+| Last video read ahead of the clock | 60 s (`starvedAudioVideoLeadCeilingSeconds`) | A low-bitrate file whose audio never comes. At 2 Mbit/s the byte bound alone would allow 13 minutes. |
+| Clock time without the decoder taking a parked packet | 1 s (`pastCapDrainStallSeconds`) | A renderer that takes no video while audio runs the clock. The read sits about 4 s ahead of the clock there, so the other two never trip, and the queue grew for as long as the sound played. It is measured on the clock, not on timestamps: a rebuffer pause adds nothing, and a slow decoder, a seek's preroll from an earlier keyframe or packets without a PTS still drain. |
+
+- An unreadable value counts as past its bound. The video lead reads the packet's PTS, or its DTS when it has none.
+- Live keeps the absolute cap under its own 4 MiB budget.
+- `[SWHost] AE#1152 read passes the 256-packet cap to reach audio` marks each stretch, `parked video back under the packet cap` its end, and `read past the cap held by its <bytes|video lead|renderer> bound` a bound that holds the read at the cap while audio is short, with all three readings.
+
 **The resume.** After such a pause the clock restarts through the video preroll, and a full layer counts as ready there (`SampleBufferRenderer.prerollSatisfied`).
 
 - Why: the frames already handed over sit at or behind the stopped clock, and nothing more fits until it runs. Without this rule the gate would wait out `AudioOutput.prerollTimeout`, and the clock would stand 2 s longer with the phase already back at `.playing`.

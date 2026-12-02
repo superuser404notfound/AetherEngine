@@ -1204,6 +1204,16 @@ final class SoftwarePlaybackHost {
     /// `starvedVideoAudioCeilingSeconds`: a live source back from a stall delivered 10 s of audio
     /// ahead of its video, the gate closed on the audio, and the picture ran 3 s behind the clock
     /// until the audio lead was back at 4 s. nil (or not finite) leaves the audio rule alone.
+    ///
+    /// AE#1152: `pastCap` is passed by VOD only. With it, the packet cap holds only while audio has its
+    /// lead (or the clock is unarmed, for #337's arming exit). Audio short of its lead reads past the
+    /// cap, because the next audio packet lies further on in the file: a Matroska file read 501 video
+    /// packets between two audio packets, the cap held at 256, and the clock crawled behind rebuffer
+    /// pauses for good. The read past the cap stops at `starvedAudioParkedByteCeiling`, once the last
+    /// video read lies `starvedAudioVideoLeadCeilingSeconds` ahead of the clock, or once the clock ran
+    /// `pastCapDrainStallSeconds` without the decoder taking a parked packet (the renderer is not taking video).
+    /// An unknown lead or lag stops it too, so audio that never comes costs a bounded span. nil keeps
+    /// the cap absolute, as Live does under its own byte limit.
     nonisolated static func shouldHoldDemuxRead(
         parkedCount: Int,
         parkedCap: Int,
@@ -1211,22 +1221,58 @@ final class SoftwarePlaybackHost {
         lastAudioPts: Double,
         clockSeconds: Double,
         targetLeadSeconds: Double = AudioLookaheadPolicy.targetLeadSeconds,
-        videoLeadSeconds: Double? = nil
+        videoLeadSeconds: Double? = nil,
+        pastCap: PastCapRead? = nil
     ) -> Bool {
-        if parkedCount >= parkedCap { return true }
+        func audioHasItsLead() -> Bool {
+            AudioLookaheadPolicy.leadReached(
+                lastFedAudioPTS: lastAudioPts, clockSeconds: clockSeconds, targetLeadSeconds: targetLeadSeconds)
+        }
+        if parkedCount >= parkedCap {
+            guard let pastCap, clockArmed, clockSeconds.isFinite, pastCapBound(pastCap) == nil else { return true }
+            return audioHasItsLead()
+        }
         guard clockArmed, clockSeconds.isFinite else { return false }
-        let audioHolds = AudioLookaheadPolicy.decide(
-            clockArmed: true,
-            preArmPacketsFed: 0,
-            lastFedAudioPTS: lastAudioPts,
-            clockSeconds: clockSeconds,
-            targetLeadSeconds: targetLeadSeconds
-        ) == .stop
+        let audioHolds = audioHasItsLead()
         guard audioHolds else { return false }
         guard let videoLead = videoLeadSeconds, videoLead.isFinite,
               videoLead < starvedVideoLeadSeconds else { return true }
         return lastAudioPts - clockSeconds >= max(targetLeadSeconds, starvedVideoAudioCeilingSeconds)
     }
+
+    /// AE#1152: what a VOD read past the packet cap is bounded by.
+    struct PastCapRead: Equatable, Sendable {
+        /// Compressed cost of the parked video, packet headers and side data included.
+        var parkedBytes: Int
+        /// How far the last video packet read lies ahead of the clock.
+        var videoLeadSeconds: Double
+        /// Clock seconds since the decoder last took a parked packet. Past `pastCapDrainStallSeconds` the
+        /// renderer is what stopped taking video, and reading on would only park more of it. A stopped
+        /// clock (a rebuffer pause) does not add to it, and a slow decoder still takes packets.
+        var clockSinceDrainSeconds: Double
+    }
+
+    /// AE#1152: which bound ends a VOD read past the packet cap, nil while none does. One evaluation for
+    /// the gate and its log line. An unreadable value counts as past its bound.
+    nonisolated static func pastCapBound(_ read: PastCapRead) -> String? {
+        if read.parkedBytes >= starvedAudioParkedByteCeiling { return "bytes" }
+        if !(read.videoLeadSeconds < starvedAudioVideoLeadCeilingSeconds) { return "video lead" }
+        if !(read.clockSinceDrainSeconds < pastCapDrainStallSeconds) { return "renderer" }
+        return nil
+    }
+
+    /// AE#1152: how much parked video a VOD read may hold while it looks for audio past the packet cap.
+    /// The reporting file needed 35 s of 36 Mbit/s video, about 150 MB.
+    nonisolated static let starvedAudioParkedByteCeiling = 192 << 20
+    /// AE#1152: how far ahead of the clock that read may go. The reporting file ran its video up to
+    /// 34.6 s ahead of its audio; this keeps a low-bitrate file whose audio never comes from parking
+    /// minutes of video under the byte ceiling.
+    nonisolated static let starvedAudioVideoLeadCeilingSeconds = 60.0
+    /// AE#1152: this much clock time without the decoder taking a parked packet means a renderer that does
+    /// not take video, not audio further on in the file. A closed renderer with the clock running on audio
+    /// parked without end. Measured on the clock rather than on timestamps: a slow decoder, a seek's
+    /// preroll from an earlier keyframe and packets without a PTS all lag the clock while still draining.
+    nonisolated static let pastCapDrainStallSeconds = 1.0
 
     /// AE#1145: video read less than this far ahead of the clock keeps the read gate open.
     nonisolated static let starvedVideoLeadSeconds = 1.0
@@ -4265,7 +4311,8 @@ final class SoftwarePlaybackHost {
         var parkedVideo: [UnsafeMutablePointer<AVPacket>] = []
         let parkedVideoCap = readGateBudget.parkedVideoCap
         let targetAudioLead = readGateBudget.audioLeadSeconds
-        /// Compressed allocation cost; the Live limit includes side data and packet headers.
+        /// Compressed allocation cost, side data and packet headers included: the Live limit and the
+        /// VOD ceiling for a read past the packet cap (AE#1152).
         var parkedVideoBytes = 0
         /// AE#1145: the timestamp of the last video packet read, on the clock's axis. Live keeps reading
         /// while it is under `starvedVideoLeadSeconds` ahead of the clock. The last one, not the newest:
@@ -4273,6 +4320,14 @@ final class SoftwarePlaybackHost {
         var lastReadVideoSec = Double.nan
         /// AE#1145: logged once per stretch the gate stays open for starved video.
         var readingForStarvedVideo = false
+        /// AE#1152: logged once per stretch a VOD read runs past the packet cap for audio.
+        var readingPastCapForAudio = false
+        /// AE#1152: the bound line, once per stretch at the cap.
+        var pastCapBoundLogged = false
+        /// AE#1152: the clock when the decoder last took a parked packet, or when the wait for one began.
+        var clockAtLastDrain = Double.nan
+        /// AE#1152: the last video packet read, by PTS or else DTS, for the time bound past the cap.
+        var lastReadVideoAnySec = Double.nan
         var terminalGeneration = SoftwareTerminalGeneration()
         var lastEnqueuedAudioPtsSec = Double.nan
         var rebuffering = false
@@ -4311,6 +4366,10 @@ final class SoftwarePlaybackHost {
             parkedVideoBytes = 0
             lastReadVideoSec = .nan
             readingForStarvedVideo = false
+            readingPastCapForAudio = false
+            pastCapBoundLogged = false
+            clockAtLastDrain = .nan
+            lastReadVideoAnySec = .nan
             // Freed pointers can come back from the allocator; a stale mark would flush on a stranger.
             // Every caller (seek, background, recovery) flushes the decoder itself, so a pending seam
             // goes with the packets.
@@ -4362,7 +4421,8 @@ final class SoftwarePlaybackHost {
                 // once it has read the new generation.
                 if seekGeneration() != parkedSeekGeneration { return }
                 let p = parkedVideo.removeFirst()
-                if directLiveSource != nil { parkedVideoBytes -= DirectLiveAudioReadAhead.packetBytes(p) }
+                parkedVideoBytes -= DirectLiveAudioReadAhead.packetBytes(p)
+                clockAtLastDrain = audioOutput?.currentTimeSeconds ?? .nan
                 let verdict = recoveryGate(p)
                 if verdict != .drop {
                     setDecodeGeneration(parkedSeekGeneration)
@@ -4451,13 +4511,54 @@ final class SoftwarePlaybackHost {
         func readGateHolds() -> Bool {
             if let directLiveSource, parkedVideoBytes >= directLiveSource.parkedByteLimit { return true }
             let clock = audioOutput?.currentTimeSeconds ?? .nan
-            func holds(videoLead: Double?) -> Bool {
+            func holds(videoLead: Double?, pastCap: PastCapRead? = nil) -> Bool {
                 Self.shouldHoldDemuxRead(
                     parkedCount: parkedVideo.count, parkedCap: parkedVideoCap,
                     clockArmed: clockArmed(), lastAudioPts: lastEnqueuedAudioPtsSec,
-                    clockSeconds: clock, targetLeadSeconds: targetAudioLead, videoLeadSeconds: videoLead)
+                    clockSeconds: clock, targetLeadSeconds: targetAudioLead, videoLeadSeconds: videoLead,
+                    pastCap: pastCap)
             }
-            guard directLiveSource != nil else { return holds(videoLead: nil) }
+            guard directLiveSource != nil else {
+                // An empty FIFO, or a clock that stands or went back (a rebuffer pause, a seek), starts the
+                // drain measurement afresh.
+                if parkedVideo.isEmpty || !clockAtLastDrain.isFinite || clock < clockAtLastDrain {
+                    clockAtLastDrain = clock
+                }
+                let pastCap = PastCapRead(
+                    parkedBytes: parkedVideoBytes, videoLeadSeconds: lastReadVideoAnySec - clock,
+                    clockSinceDrainSeconds: clock - clockAtLastDrain)
+                let verdict = holds(videoLead: nil, pastCap: pastCap)
+                let atCap = parkedVideo.count >= parkedVideoCap
+                // One line when a stretch past the cap starts, one when the FIFO is back under it, and one
+                // when a bound holds it at the cap. The lead target wobbles the verdict meanwhile.
+                if !readingPastCapForAudio, !verdict, atCap {
+                    readingPastCapForAudio = true
+                    EngineLog.emit(
+                        "[SWHost] AE#1152 read passes the \(parkedVideoCap)-packet cap to reach audio: audio lead "
+                        + String(format: "%.2f", lastEnqueuedAudioPtsSec - clock) + " s",
+                        category: .swPlayback)
+                } else if !atCap {
+                    if readingPastCapForAudio {
+                        EngineLog.emit("[SWHost] AE#1152 parked video back under the packet cap", category: .swPlayback)
+                    }
+                    readingPastCapForAudio = false
+                    pastCapBoundLogged = false
+                }
+                if atCap, verdict, !pastCapBoundLogged, clockArmed(),
+                   !AudioLookaheadPolicy.leadReached(lastFedAudioPTS: lastEnqueuedAudioPtsSec,
+                                                     clockSeconds: clock, targetLeadSeconds: targetAudioLead),
+                   let bound = Self.pastCapBound(pastCap) {
+                    pastCapBoundLogged = true
+                    EngineLog.emit(
+                        "[SWHost] AE#1152 read past the cap held by its \(bound) bound: \(parkedVideo.count) packets, "
+                        + "\(parkedVideoBytes >> 20) MB parked, video lead "
+                        + String(format: "%.2f", pastCap.videoLeadSeconds) + " s, "
+                        + String(format: "%.2f", pastCap.clockSinceDrainSeconds) + " s since the last drain, audio lead "
+                        + String(format: "%.2f", lastEnqueuedAudioPtsSec - clock) + " s",
+                        category: .swPlayback)
+                }
+                return verdict
+            }
             let videoLead = lastReadVideoSec - clock
             let verdict = holds(videoLead: videoLead)
             let starvedOpen = !verdict && holds(videoLead: nil)
@@ -4914,8 +5015,8 @@ final class SoftwarePlaybackHost {
                 if decoupleAudio {
                     // Park; the drains at the iteration top and the bounded-park gate feed the
                     // renderer. Ownership moves to the FIFO - no free here.
+                    let bytes = DirectLiveAudioReadAhead.packetBytes(packet)
                     if directLiveSource != nil {
-                        let bytes = DirectLiveAudioReadAhead.packetBytes(packet)
                         waitForRenderer(.packetCapacity(bytes))
                         // A capacity wait can cross stop, foreground or generation changes.
                         guard admitsRead(genBeforeRead), !backgroundAudioOnly() else {
@@ -4923,10 +5024,14 @@ final class SoftwarePlaybackHost {
                             av_packet_free_safe(packet)
                             return !stopRequested()
                         }
-                        parkedVideoBytes += bytes
                     }
+                    parkedVideoBytes += bytes
                     noteVideoPacketParked(packet)
                     if let t = keyframeTime(of: packet) { lastReadVideoSec = t.pts }
+                    let readTs = packet.pointee.pts != Int64.min ? packet.pointee.pts : packet.pointee.dts
+                    if readTs != Int64.min, videoTimeBaseSeconds > 0 {
+                        lastReadVideoAnySec = Double(readTs) * videoTimeBaseSeconds
+                    }
                     if videoSeamPending {
                         videoSeamPending = false
                         seamParkedPackets.insert(packet)
