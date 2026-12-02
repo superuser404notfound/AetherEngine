@@ -180,17 +180,17 @@ struct SWDemuxReadGateTests {
         let clock = 1.13
         #expect(!SoftwarePlaybackHost.shouldHoldDemuxRead(
             parkedCount: 256, parkedCap: cap, clockArmed: true,
-            lastAudioPts: 0.05, clockSeconds: clock, pastCap: SoftwarePlaybackHost.PastCapRead(parkedBytes: 40 << 20, videoLeadSeconds: 21, headBehindClockSeconds: -0.3)))
+            lastAudioPts: 0.05, clockSeconds: clock, pastCap: SoftwarePlaybackHost.PastCapRead(parkedBytes: 40 << 20, videoLeadSeconds: 21, clockSinceDrainSeconds: 0.04)))
         #expect(!SoftwarePlaybackHost.shouldHoldDemuxRead(
             parkedCount: 829, parkedCap: cap, clockArmed: true,
-            lastAudioPts: clock + 1, clockSeconds: clock, pastCap: SoftwarePlaybackHost.PastCapRead(parkedBytes: 120 << 20, videoLeadSeconds: 34.6, headBehindClockSeconds: -0.3)))
+            lastAudioPts: clock + 1, clockSeconds: clock, pastCap: SoftwarePlaybackHost.PastCapRead(parkedBytes: 120 << 20, videoLeadSeconds: 34.6, clockSinceDrainSeconds: 0.04)))
     }
 
     @Test("on VOD, an armed clock with no audio fed yet reads past the packet cap")
     func noAudioYetReadsPastTheCap() {
         #expect(!SoftwarePlaybackHost.shouldHoldDemuxRead(
             parkedCount: 256, parkedCap: cap, clockArmed: true,
-            lastAudioPts: .nan, clockSeconds: 10, pastCap: SoftwarePlaybackHost.PastCapRead(parkedBytes: 40 << 20, videoLeadSeconds: 21, headBehindClockSeconds: -0.3)))
+            lastAudioPts: .nan, clockSeconds: 10, pastCap: SoftwarePlaybackHost.PastCapRead(parkedBytes: 40 << 20, videoLeadSeconds: 21, clockSinceDrainSeconds: 0.04)))
     }
 
     @Test("the byte ceiling holds a starved read")
@@ -198,10 +198,10 @@ struct SWDemuxReadGateTests {
         let ceiling = SoftwarePlaybackHost.starvedAudioParkedByteCeiling
         #expect(SoftwarePlaybackHost.shouldHoldDemuxRead(
             parkedCount: 4_000, parkedCap: cap, clockArmed: true,
-            lastAudioPts: 0.05, clockSeconds: 1, pastCap: SoftwarePlaybackHost.PastCapRead(parkedBytes: ceiling, videoLeadSeconds: 20, headBehindClockSeconds: -0.3)))
+            lastAudioPts: 0.05, clockSeconds: 1, pastCap: SoftwarePlaybackHost.PastCapRead(parkedBytes: ceiling, videoLeadSeconds: 20, clockSinceDrainSeconds: 0.04)))
         #expect(!SoftwarePlaybackHost.shouldHoldDemuxRead(
             parkedCount: 4_000, parkedCap: cap, clockArmed: true,
-            lastAudioPts: 0.05, clockSeconds: 1, pastCap: SoftwarePlaybackHost.PastCapRead(parkedBytes: ceiling - 1, videoLeadSeconds: 20, headBehindClockSeconds: -0.3)))
+            lastAudioPts: 0.05, clockSeconds: 1, pastCap: SoftwarePlaybackHost.PastCapRead(parkedBytes: ceiling - 1, videoLeadSeconds: 20, clockSinceDrainSeconds: 0.04)))
     }
 
     @Test("the video lead ceiling holds a starved read, and an unknown video lead holds it too")
@@ -210,7 +210,7 @@ struct SWDemuxReadGateTests {
         func holds(_ lead: Double) -> Bool {
             SoftwarePlaybackHost.shouldHoldDemuxRead(
                 parkedCount: 4_000, parkedCap: cap, clockArmed: true,
-                lastAudioPts: .nan, clockSeconds: 1, pastCap: SoftwarePlaybackHost.PastCapRead(parkedBytes: 10 << 20, videoLeadSeconds: lead, headBehindClockSeconds: -0.3))
+                lastAudioPts: .nan, clockSeconds: 1, pastCap: SoftwarePlaybackHost.PastCapRead(parkedBytes: 10 << 20, videoLeadSeconds: lead, clockSinceDrainSeconds: 0.04))
         }
         #expect(holds(ceiling))
         #expect(!holds(ceiling - 0.1))
@@ -218,21 +218,34 @@ struct SWDemuxReadGateTests {
         #expect(holds(.infinity))
     }
 
-    /// A renderer that takes no video with the clock running on audio: the head falls behind the clock and
-    /// the read must stop at the cap, or it parks for as long as the sound plays.
-    @Test("a parked head behind the clock holds a starved read at the cap")
+    /// A renderer that takes no video with the clock running on audio: the read sits about 4 s ahead of the
+    /// clock, so neither other bound trips, and it must stop at the cap or park for as long as the sound plays.
+    @Test("a clock that runs without a drain holds a starved read at the cap")
     func stalledRendererHoldsAtTheCap() {
-        let limit = SoftwarePlaybackHost.pastCapHeadLagLimitSeconds
-        func holds(_ lag: Double) -> Bool {
+        let limit = SoftwarePlaybackHost.pastCapDrainStallSeconds
+        func holds(_ sinceDrain: Double) -> Bool {
             SoftwarePlaybackHost.shouldHoldDemuxRead(
                 parkedCount: 300, parkedCap: cap, clockArmed: true,
                 lastAudioPts: 13, clockSeconds: 10,
                 pastCap: SoftwarePlaybackHost.PastCapRead(
-                    parkedBytes: 10 << 20, videoLeadSeconds: 4, headBehindClockSeconds: lag))
+                    parkedBytes: 10 << 20, videoLeadSeconds: 4, clockSinceDrainSeconds: sinceDrain))
         }
         #expect(holds(limit))
         #expect(!holds(limit - 0.1))
         #expect(holds(.nan))
+    }
+
+    @Test("the bound that ends a read past the cap is named, and none while all hold")
+    func pastCapBoundNames() {
+        typealias Read = SoftwarePlaybackHost.PastCapRead
+        #expect(SoftwarePlaybackHost.pastCapBound(Read(parkedBytes: 1, videoLeadSeconds: 1, clockSinceDrainSeconds: 0)) == nil)
+        #expect(SoftwarePlaybackHost.pastCapBound(Read(
+            parkedBytes: SoftwarePlaybackHost.starvedAudioParkedByteCeiling, videoLeadSeconds: 1,
+            clockSinceDrainSeconds: 0)) == "bytes")
+        #expect(SoftwarePlaybackHost.pastCapBound(Read(parkedBytes: 1, videoLeadSeconds: .nan, clockSinceDrainSeconds: 0))
+            == "video lead")
+        #expect(SoftwarePlaybackHost.pastCapBound(Read(parkedBytes: 1, videoLeadSeconds: 1, clockSinceDrainSeconds: 5))
+            == "renderer")
     }
 
     /// #337 still needs the cap before the clock is armed: that is where the parked-video arming exit runs.
@@ -241,13 +254,13 @@ struct SWDemuxReadGateTests {
         let clock = 100.0
         #expect(SoftwarePlaybackHost.shouldHoldDemuxRead(
             parkedCount: cap, parkedCap: cap, clockArmed: true,
-            lastAudioPts: clock + AudioLookaheadPolicy.targetLeadSeconds, clockSeconds: clock, pastCap: SoftwarePlaybackHost.PastCapRead(parkedBytes: 1 << 20, videoLeadSeconds: 5, headBehindClockSeconds: -0.3)))
+            lastAudioPts: clock + AudioLookaheadPolicy.targetLeadSeconds, clockSeconds: clock, pastCap: SoftwarePlaybackHost.PastCapRead(parkedBytes: 1 << 20, videoLeadSeconds: 5, clockSinceDrainSeconds: 0.04)))
         #expect(SoftwarePlaybackHost.shouldHoldDemuxRead(
             parkedCount: cap, parkedCap: cap, clockArmed: false,
-            lastAudioPts: .nan, clockSeconds: 0, pastCap: SoftwarePlaybackHost.PastCapRead(parkedBytes: 1 << 20, videoLeadSeconds: 5, headBehindClockSeconds: -0.3)))
+            lastAudioPts: .nan, clockSeconds: 0, pastCap: SoftwarePlaybackHost.PastCapRead(parkedBytes: 1 << 20, videoLeadSeconds: 5, clockSinceDrainSeconds: 0.04)))
         #expect(SoftwarePlaybackHost.shouldHoldDemuxRead(
             parkedCount: cap, parkedCap: cap, clockArmed: true,
-            lastAudioPts: 0.05, clockSeconds: .nan, pastCap: SoftwarePlaybackHost.PastCapRead(parkedBytes: 1 << 20, videoLeadSeconds: 5, headBehindClockSeconds: -0.3)))
+            lastAudioPts: 0.05, clockSeconds: .nan, pastCap: SoftwarePlaybackHost.PastCapRead(parkedBytes: 1 << 20, videoLeadSeconds: 5, clockSinceDrainSeconds: 0.04)))
     }
 
     // MARK: - Video starved behind an audio burst (AE#1145)

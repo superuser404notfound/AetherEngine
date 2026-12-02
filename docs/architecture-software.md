@@ -210,11 +210,11 @@ A seek closes the arm again. Why both conditions:
 |---|---|---|
 | Parked bytes | 192 MB (`starvedAudioParkedByteCeiling`) | Memory. The reporting file needs about 150 MB (35 s of 36 Mbit/s video). A UHD remux at 80 Mbit/s with the same interleave would need more and still crawls. |
 | Last video read ahead of the clock | 60 s (`starvedAudioVideoLeadCeilingSeconds`) | A low-bitrate file whose audio never comes. At 2 Mbit/s the byte bound alone would allow 13 minutes. |
-| Oldest parked packet behind the clock | 1 s (`pastCapHeadLagLimitSeconds`) | A renderer that takes no video while audio runs the clock. The read sits about 4 s ahead of the clock there, so the other two never trip, and the queue grew for as long as the sound played. |
+| Clock time without the decoder taking a parked packet | 1 s (`pastCapDrainStallSeconds`) | A renderer that takes no video while audio runs the clock. The read sits about 4 s ahead of the clock there, so the other two never trip, and the queue grew for as long as the sound played. It is measured on the clock, not on timestamps: a rebuffer pause adds nothing, and a slow decoder, a seek's preroll from an earlier keyframe or packets without a PTS still drain. |
 
-- An unknown lead or lag counts as past the bound.
+- An unreadable value counts as past its bound. The video lead reads the packet's PTS, or its DTS when it has none.
 - Live keeps the absolute cap under its own 4 MiB budget.
-- `[SWHost] AE#1152 read passes the 256-packet cap to reach audio` marks each stretch, `parked video back under the packet cap` its end, and `read past the cap stopped at its bound` a stretch a bound ended, with all three readings.
+- `[SWHost] AE#1152 read passes the 256-packet cap to reach audio` marks each stretch, `parked video back under the packet cap` its end, and `read past the cap held by its <bytes|video lead|renderer> bound` a bound that holds the read at the cap while audio is short, with all three readings.
 
 **The resume.** After such a pause the clock restarts through the video preroll, and a full layer counts as ready there (`SampleBufferRenderer.prerollSatisfied`).
 
