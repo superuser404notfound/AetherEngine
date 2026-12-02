@@ -156,6 +156,7 @@ struct HLSLiveIngestSessionConfigTests {
         #expect(HLSLiveIngestReader.Deadlines.shipped.request == 10)
         #expect(HLSLiveIngestReader.Deadlines.shipped.resource == 30)
         #expect(HLSLiveIngestReader.Deadlines.shipped.admissionRetry == HLSLiveIngestReader.refreshRetryBudget)
+        #expect(HLSLiveIngestReader.Deadlines.shipped.slotWait == HLSLiveIngestReader.budgetSlotWaitSeconds)
 
         let url = URL(string: "http://127.0.0.1:9/media.m3u8")!
         let patient = HLSLiveIngestReader.Deadlines(request: 600, resource: 700, admissionRetry: 800)

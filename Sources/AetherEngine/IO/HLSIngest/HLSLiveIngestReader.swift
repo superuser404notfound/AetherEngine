@@ -535,19 +535,23 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, @uncheck
 
     /// The real-time limits a tune runs under. Production always uses the shipped values.
     ///
-    /// Tests that hold a request at a gated origin set longer ones through `deadlinesForTesting`: a
+    /// Tests that hold a request at a gated origin set longer ones through `deadlinesForTesting`. A
     /// held request with no bytes ends after `request` seconds, and a CI runner can leave a test
     /// unscheduled for longer than that between holding it and looking at what the reader did.
     struct Deadlines: Sendable, Equatable {
         var request: TimeInterval = 10
         var resource: TimeInterval = 30
         var admissionRetry: TimeInterval = HLSLiveIngestReader.refreshRetryBudget
+        /// One admission wait. Past it a learned cap may be gone over. `budgetSlotWaitSecondsForTesting`
+        /// still wins where a test sets it.
+        var slotWait: TimeInterval = HLSLiveIngestReader.budgetSlotWaitSeconds
 
         static let shipped = Deadlines()
     }
 
     /// Read once, when a tune's transport is built, on the task that builds it. Companion readers and
-    /// in-session reopens share or inherit that transport, so they keep the same limits.
+    /// in-session reopens share or inherit that transport, so they keep the same limits. A reader
+    /// built off that task (a detached thread or task, a dispatch queue) gets the shipped limits.
     @TaskLocal static var deadlinesForTesting: Deadlines?
 
     /// Configuration factory for a tune's ephemeral `URLSession`. Internal so tests can verify the
@@ -1514,7 +1518,7 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, @uncheck
         let parents = [budgetOriginURL, credentialOrigin]
         let abortSignal = OriginRequestBudget.AbortSignal()
         let abortID = try registerBudgetAbort(abortSignal)
-        let slotWait = budgetSlotWaitSecondsForTesting ?? Self.budgetSlotWaitSeconds
+        let slotWait = budgetSlotWaitSecondsForTesting ?? transport.deadlines.slotWait
         let overcommit: OriginRequestBudget.OvercommitPolicy = allowLeafOvercommit ? .learnedOnly : .pacerOnly
         let tickets: [OriginRequestBudget.Ticket]?
         do {

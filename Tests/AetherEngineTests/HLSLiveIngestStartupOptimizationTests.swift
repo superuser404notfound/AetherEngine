@@ -11,7 +11,7 @@ import Testing
 ///
 /// The tests hold requests at gated origins and look at what the reader did meanwhile, so the
 /// reader's real-time limits must not run out first. Shipped, a held request with no bytes ends
-/// after 10 s and frees its slot, and a CI runner left a test unscheduled for longer than that: main
+/// after 10 s and frees its slot, and a CI runner left a test unscheduled for longer than that. Main
 /// was red from PR #1147 on with an "overlap" that was the slot of a timed-out request. The suite
 /// runs with limits past its time limit (`.patientLiveIngest`), and off the cooperative pool so a
 /// starved pool does not add to the delay. A real hang is then reported by the time limit.
@@ -2604,22 +2604,4 @@ struct HLSLiveIngestStartupOptimizationTests {
         #expect(reopenedDrain.data == vSeg)
         #expect(keyOrigin.hitCount(for: "/shared.key") == 1)
     }
-}
-
-/// Gives every live ingest reader a test builds request, resource and admission limits past the
-/// three minute time limit (`HLSLiveIngestReader.deadlinesForTesting`).
-struct PatientLiveIngestTrait: SuiteTrait, TestTrait, TestScoping {
-    var isRecursive: Bool { true }
-
-    static let deadlines = HLSLiveIngestReader.Deadlines(request: 600, resource: 600, admissionRetry: 600)
-
-    func provideScope(for test: Test, testCase: Test.Case?,
-                      performing function: @Sendable () async throws -> Void) async throws {
-        guard testCase != nil else { return try await function() }
-        try await HLSLiveIngestReader.$deadlinesForTesting.withValue(Self.deadlines) { try await function() }
-    }
-}
-
-extension Trait where Self == PatientLiveIngestTrait {
-    static var patientLiveIngest: Self { Self() }
 }
