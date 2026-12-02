@@ -8,8 +8,8 @@ import Testing
 /// rebuilt the session. `failureDisposition(of:event:)` tells it, and the verdict is decided once per
 /// item and event, so the host and the engine's own handler read the same answer in either order.
 @MainActor
-@Suite("AE#1151: a host can tell which item failures the engine absorbs", .timeLimit(.minutes(3)))
-struct Issue1151FailureDispositionTests {
+@Suite("A host can tell which item failures the engine absorbs (AE#1151)", .timeLimit(.minutes(3)))
+struct ItemFailureDispositionTests {
 
     private func item() -> AVPlayerItem {
         AVPlayerItem(url: URL(string: "http://127.0.0.1:9/never.m3u8")!)
@@ -73,6 +73,22 @@ struct Issue1151FailureDispositionTests {
         #expect(engine.failureDisposition(of: current, event: .statusFailed) == .absorbed(.stereoRefusal))
     }
 
+    /// A remote-live start can fire both signals for one item. Each keeps its verdict, so a host asking
+    /// about the second after the engine consumed one-shot state on the first still hears the same.
+    @Test("the two events of one item keep separate verdicts (AE#1151)")
+    func eventsKeepSeparateVerdicts() throws {
+        let engine = try AetherEngine()
+        let host = NativeAVPlayerHost()
+        let current = item()
+        host.adoptItemForTesting(current)
+        engine.nativeHost = host
+        host.armStereoRefusalFallback(true)
+        #expect(engine.failureDisposition(of: current, event: .statusFailed) == .absorbed(.stereoRefusal))
+        host.armStereoRefusalFallback(false)
+        #expect(engine.failureDisposition(of: current, event: .failedToPlayToEnd) == .confirming)
+        #expect(engine.failureDisposition(of: current, event: .statusFailed) == .absorbed(.stereoRefusal))
+    }
+
     @Test("a new item starts without a verdict")
     func newItemClearsTheVerdict() throws {
         let engine = try AetherEngine()
@@ -90,7 +106,7 @@ struct Issue1151FailureDispositionTests {
     }
 
     /// The first of the two gaps in the issue: this death was only logged, so nothing followed.
-    @Test("a loopback death before the first frame is confirmed, or held by an active gate")
+    @Test("a loopback death before the first frame is confirmed, even while the gate runs (AE#1151)")
     func preFrameEndFailureIsOwned() throws {
         let engine = try AetherEngine()
         let host = NativeAVPlayerHost()
@@ -102,7 +118,8 @@ struct Issue1151FailureDispositionTests {
         let gated = item()
         host.adoptItemForTesting(gated)
         host.startupReadinessGateActive = true
-        #expect(engine.failureDisposition(of: gated, event: .failedToPlayToEnd) == .absorbed(.readinessGate))
+        // The gate's poll only sees `.failed`, so it could never have answered this death.
+        #expect(engine.failureDisposition(of: gated, event: .failedToPlayToEnd) == .confirming)
     }
 
     /// An item can die before its first frame, recover, and die again once it plays. The second death

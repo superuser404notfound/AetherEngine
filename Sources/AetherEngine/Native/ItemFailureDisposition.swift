@@ -1,7 +1,7 @@
 import Foundation
 
 /// Which AVPlayerItem signal a host is asking about (AE#1151).
-public enum ItemFailureEvent: Sendable, Equatable {
+public enum ItemFailureEvent: Sendable, Hashable {
     /// `AVPlayerItem.status` turned `.failed`.
     case statusFailed
     /// `AVPlayerItem.failedToPlayToEndTimeNotification` arrived. The item's status can still read

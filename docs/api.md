@@ -398,7 +398,7 @@ case .absorbed, .confirming, .surfaced: break   // the engine recovers, or publi
 | `.surfaced` | The engine publishes `state = .error` for it. |
 | `.notCurrentItem` | Not the item the engine plays: one it replaced already, or any item while the session runs on the software path. |
 
-Every failure of the engine's current item ends in a recovered item or in `state = .error`. Two used to end in neither, which is why hosts kept their own observers. A loopback `failedToPlayToEndTime` before the first frame was only logged; it is now confirmed over the same 5 s window and then handled as a startup failure. And the readiness gate's last fallback, the media playlist, discarded its own outcome while the host had held the item's `.failed` for the gate; a dead media item now ends the load.
+Every failure of the engine's current item ends in a recovered item or in `state = .error`. Two used to end in neither, which is why hosts kept their own observers. A loopback `failedToPlayToEndTime` before the first frame was only logged; it is now confirmed over the same 5 s window and then handled as a startup failure, with the error the notification carried. And the readiness gate's last fallback, the media playlist, discarded its own outcome while the host had held the item's `.failed` for the gate; a dead media item now ends the load.
 
 ### The audio tap ends with its session
 
