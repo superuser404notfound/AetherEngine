@@ -75,4 +75,41 @@ struct Issue595LazyStillExtractorTests {
         #expect(slot.current == nil)
         #expect(slot.reset() == nil)
     }
+
+    /// AE#1153: `releaseScrubPreviewDecoders()` closes the still decoder mid-session, and the next
+    /// scrub must be able to build it again.
+    @Test("a released slot builds again on the next ask (#1153)")
+    func releasedSlotBuildsAgain() {
+        let counter = Counter()
+        var slot = OneShotSlot<String>()
+        _ = slot.resolve { counter.record(); return "first" }
+
+        #expect(slot.release() == "first")
+        #expect(slot.current == nil)
+        #expect(slot.resolve { counter.record(); return "second" } == "second")
+        #expect(counter.calls == 2)
+    }
+
+    /// A release must not turn a source that cannot open into one that is retried on every request.
+    @Test("a release keeps a failed build failed (#1153)")
+    func releaseKeepsFailure() {
+        let counter = Counter()
+        var slot = OneShotSlot<String>()
+        _ = slot.resolve { counter.record(); return nil }
+
+        #expect(slot.release() == nil)
+        #expect(slot.resolve { counter.record(); return "retry" } == nil,
+                "a release after a failed build let the next ask build again")
+        #expect(counter.calls == 1)
+    }
+
+    @Test("a release of an empty slot builds nothing (#1153)")
+    func releaseOfIdleSlot() {
+        let counter = Counter()
+        var slot = OneShotSlot<String>()
+
+        #expect(slot.release() == nil)
+        #expect(slot.resolve { counter.record(); return "built" } == "built")
+        #expect(counter.calls == 1)
+    }
 }

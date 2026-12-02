@@ -19,6 +19,9 @@ the public-API contract.
 
 ### Fixed
 
+- **`releaseScrubPreviewDecoders()` also closes the software session's still decoder (AE#1153).** The decoder
+  that serves scrub stills from the packet cache or the live DVR ring stayed open after one hover until playback
+  stopped. It now closes with the others while playback goes on, and the next still opens it again.
 - **A file that runs its video far ahead of its audio plays on the software path (AE#1152).** A Matroska file
   read 501 video packets between two audio packets, and the 256-packet cap held the read short of the next
   audio. The clock crawled at a third of real time behind endless rebuffer pauses. On VOD the read now goes past

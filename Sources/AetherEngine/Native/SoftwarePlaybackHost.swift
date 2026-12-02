@@ -2888,7 +2888,23 @@ final class SoftwarePlaybackHost {
         )
     }
 
-    /// AE#595: the extractor, built on the first ask and kept for the rest of the session.
+    /// AE#1153: closes the still decoder while playback goes on, for `releaseScrubPreviewDecoders()`.
+    /// The next still builds it again. The close runs on the still queue, so it never frees a codec
+    /// context a decode is using. Taking a ticket first makes the stills still queued in front of it
+    /// stale, so they bail out instead of decoding pictures nobody will see.
+    func releaseStillDecoder() async {
+        guard let extractor = stillExtractorSlot.release() else { return }
+        _ = stillRequests.next()
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            stillQueue.async {
+                extractor.close()
+                continuation.resume()
+            }
+        }
+    }
+
+    /// AE#595: the extractor, built on the first ask and kept until teardown or until
+    /// `releaseStillDecoder()` closes it (AE#1153).
     ///
     /// The stream pointer is re-read from the demuxer rather than held from session start: the
     /// demuxer is assigned once and closed once, both on this actor, so it is valid for exactly as
@@ -2910,9 +2926,10 @@ final class SoftwarePlaybackHost {
                     videoStreamIndex: videoStreamIndex,
                     timeBaseSeconds: videoTimeBaseSeconds,
                     deinterlace: stillDeinterlace)
-                // Once per session, and its absence is the point: a session that never scrubs
-                // should never print it, which is the whole of AE#595 stated as an observable.
-                EngineLog.emit("[SWHost] #595 still extractor built on the first request",
+                // Its absence is the point: a session that never scrubs should never print it,
+                // which is the whole of AE#595 stated as an observable. It prints again after a
+                // release (AE#1153).
+                EngineLog.emit("[SWHost] #595 still extractor built on request",
                                category: .swPlayback)
                 return built
             } catch {
