@@ -295,6 +295,21 @@ final class OriginRequestBudget: @unchecked Sendable {
     private var origins: [String: OriginState] = [:]
     private var multiWaiters: [MultiWaiter] = []
     private var nextWaiterSeq: UInt64 = 0
+
+    /// A request's place in the wait queue, kept across its retries. A caller that waits, times out
+    /// and asks again with the same position is served in the order it first asked, instead of
+    /// behind every request that arrived while it slept. Read and written only under `lock`.
+    final class QueuePosition: @unchecked Sendable {
+        fileprivate var seq: UInt64?
+        init() {}
+    }
+
+    private func enqueueSeqLocked(_ position: QueuePosition?) -> UInt64 {
+        if let seq = position?.seq { return seq }
+        nextWaiterSeq += 1
+        position?.seq = nextWaiterSeq
+        return nextWaiterSeq
+    }
     /// #388: member origin key -> the key its chain is kept under. A redirect target is not a
     /// second origin as far as a request budget is concerned: every request keyed on either end is
     /// answered by the same server, so both ends share one set of books.
@@ -517,14 +532,16 @@ final class OriginRequestBudget: @unchecked Sendable {
         return avail
     }
 
-    private func simulateWaiterReservationsLocked() -> [String: Int] {
+    /// What each head has left once the parked waiters ahead of `bound` took theirs (all of them
+    /// when `bound` is nil, a request that has no place in the queue yet).
+    private func simulateWaiterReservationsLocked(before bound: UInt64? = nil) -> [String: Int] {
         var allWaiters: [QueuedWaiter] = []
-        for (headKey, state) in origins {
-            for w in state.waiters where w.active {
+        for (headKey, state) in origins where !state.waiters.isEmpty {
+            for w in state.waiters where w.active && bound.map({ w.seq < $0 }) ?? true {
                 allWaiters.append(.single(head: headKey, waiter: w))
             }
         }
-        for mw in multiWaiters where mw.active {
+        for mw in multiWaiters where mw.active && bound.map({ mw.seq < $0 }) ?? true {
             allWaiters.append(.multi(waiter: mw))
         }
         guard !allWaiters.isEmpty else { return [:] }
@@ -543,44 +560,65 @@ final class OriginRequestBudget: @unchecked Sendable {
                     mw.seenFree.insert(head)
                 }
                 if mwPairs.allSatisfy({ seenHeads.contains($0.head) }) {
-                    for (head, _) in mwPairs {
-                        let cur = availableCapacityLocked(for: head, in: &availCache)
-                        if cur > 0 { availCache[head] = cur - 1 }
-                    }
+                    reserveDestinationLocked(of: mw, in: &availCache)
                 }
             }
         }
         return availCache
     }
 
+    /// A multi-origin waiter that has seen every head free keeps its destination's free slot from
+    /// newer requests, so it is not starved there. It never holds a parent (the portal) that way:
+    /// with the destination full, that slot would sit idle while the portal's own playlist
+    /// refreshes wait behind it.
+    private func reserveDestinationLocked(of mw: MultiWaiter, in availCache: inout [String: Int]) {
+        guard let destRaw = mw.rawKeys.first else { return }
+        let head = headLocked(destRaw)
+        let cur = availableCapacityLocked(for: head, in: &availCache)
+        if cur > 0 { availCache[head] = cur - 1 }
+    }
+
     private func canFastPathGrantLocked(_ pairs: [(head: String, raw: String)],
-                                        remainingOut: inout [String: Int]) -> Bool {
+                                        remainingOut: inout [String: Int],
+                                        before bound: UInt64? = nil) -> Bool {
         for (head, _) in pairs {
             let state = origins[head] ?? OriginState()
             if state.inflight >= (state.limit ?? Int.max) {
-                remainingOut = simulateWaiterReservationsLocked()
+                remainingOut = simulateWaiterReservationsLocked(before: bound)
                 return false
             }
         }
-        var availCache = simulateWaiterReservationsLocked()
+        var availCache = simulateWaiterReservationsLocked(before: bound)
         let ok = pairs.allSatisfy { availableCapacityLocked(for: $0.head, in: &availCache) >= 1 }
         remainingOut = availCache
         return ok
     }
 
-    private func canFastPathGrantLocked(_ pairs: [(head: String, raw: String)]) -> Bool {
+    private func canFastPathGrantLocked(_ pairs: [(head: String, raw: String)],
+                                        before bound: UInt64? = nil) -> Bool {
         var unused: [String: Int] = [:]
-        return canFastPathGrantLocked(pairs, remainingOut: &unused)
+        return canFastPathGrantLocked(pairs, remainingOut: &unused, before: bound)
     }
 
     private func tryGrantWaitersLocked() -> [DispatchSemaphore] {
+        // Read the books first and write back only the heads that dropped a waiter. Writing every
+        // state back inside the loop copied the whole dictionary on each release, and `origins`
+        // keeps every origin this process has seen.
         var allWaiters: [QueuedWaiter] = []
-        for (headKey, var state) in origins {
-            state.waiters.removeAll { !$0.active }
-            origins[headKey] = state
+        var pruned: [String] = []
+        for (headKey, state) in origins where !state.waiters.isEmpty {
+            var hasInactive = false
             for w in state.waiters {
-                allWaiters.append(.single(head: headKey, waiter: w))
+                if w.active {
+                    allWaiters.append(.single(head: headKey, waiter: w))
+                } else {
+                    hasInactive = true
+                }
             }
+            if hasInactive { pruned.append(headKey) }
+        }
+        for headKey in pruned {
+            origins[headKey]?.waiters.removeAll { !$0.active }
         }
         multiWaiters.removeAll { !$0.active }
         for mw in multiWaiters {
@@ -623,10 +661,7 @@ final class OriginRequestBudget: @unchecked Sendable {
                     }
                     woken.append(mw.semaphore)
                 } else if pairs.allSatisfy({ seenHeads.contains($0.head) }) {
-                    for (head, _) in pairs {
-                        let cur = availableCapacityLocked(for: head, in: &availCache)
-                        if cur > 0 { availCache[head] = cur - 1 }
-                    }
+                    reserveDestinationLocked(of: mw, in: &availCache)
                 }
             }
         }
@@ -735,7 +770,8 @@ final class OriginRequestBudget: @unchecked Sendable {
                  allowOvercommit: Bool = true,
                  overcommit: OvercommitPolicy? = nil,
                  abortSignal: AbortSignal? = nil,
-                 shouldAbort: (() -> Bool)? = nil) -> Ticket? {
+                 shouldAbort: (() -> Bool)? = nil,
+                 position: QueuePosition? = nil) -> Ticket? {
         if abortSignal?.isAborted == true || shouldAbort?() == true { return nil }
         guard let raw = Self.originKey(for: url) else { return nil }
 
@@ -796,7 +832,7 @@ final class OriginRequestBudget: @unchecked Sendable {
         lock.lock()
         let key = headLocked(raw)
         var state = origins[key] ?? OriginState()
-        if canFastPathGrantLocked([(head: key, raw: raw)]) {
+        if canFastPathGrantLocked([(head: key, raw: raw)], before: position?.seq) {
             state = origins[key] ?? state
             state.inflight += 1
             state.peakInflight = max(state.peakInflight, state.inflight)
@@ -804,8 +840,7 @@ final class OriginRequestBudget: @unchecked Sendable {
             lock.unlock()
             return Ticket(key: raw, label: label, waitedMs: pacedMs, granted: true)
         }
-        nextWaiterSeq += 1
-        let waiter = SingleWaiter(seq: nextWaiterSeq)
+        let waiter = SingleWaiter(seq: enqueueSeqLocked(position))
         let semaphore = waiter.semaphore
         state.waiters.append(waiter)
         origins[key] = state
@@ -1135,13 +1170,6 @@ final class OriginRequestBudget: @unchecked Sendable {
         for sem in woken { sem.signal() }
     }
 
-    /// True when the host explicitly set `maxConcurrentSourceRequests` on this origin's chain.
-    func hasExplicitHostLimit(for url: URL) -> Bool {
-        guard let raw = Self.originKey(for: url) else { return false }
-        lock.lock(); defer { lock.unlock() }
-        return origins[headLocked(raw)]?.hostLimit != nil
-    }
-
     /// True when any participating bucket has an explicit `hostLimit` that is currently full (`inflight >= hostLimit`).
     func isBlockedByExplicitHostLimit(for destination: URL, parents: [URL]) -> Bool {
         lock.lock(); defer { lock.unlock() }
@@ -1164,19 +1192,27 @@ final class OriginRequestBudget: @unchecked Sendable {
         return origins[headLocked(raw)]?.limit
     }
 
-    /// Acquire distinct buckets in the same order across readers. Always account for the
-    /// destination, plus any capped or paced parent (for example an IPTV portal).
-    func admissionOrigins(for destination: URL, parents: [URL]) -> [URL] {
-        lock.lock(); defer { lock.unlock() }
-        var buckets: [String: URL] = [:]
-        for url in [destination] + parents {
-            guard let raw = Self.originKey(for: url) else { continue }
-            let key = headLocked(raw)
-            if url == destination || origins[key]?.limit != nil || origins[key]?.quietUntil != nil {
-                buckets[key] = url
+    /// The origin keys `acquireAll` charges: the destination first, then each capped or paced parent
+    /// (an IPTV portal) whose chain is not already in the list.
+    private func admissionKeysLocked(destination destRaw: String, parents: [URL]) -> [String] {
+        var seenHeads: Set<String> = [headLocked(destRaw)]
+        var selected = [destRaw]
+        for parent in parents {
+            guard let pRaw = Self.originKey(for: parent) else { continue }
+            let pHead = headLocked(pRaw)
+            guard origins[pHead]?.limit != nil || origins[pHead]?.quietUntil != nil else { continue }
+            if seenHeads.insert(pHead).inserted {
+                selected.append(pRaw)
             }
         }
-        return buckets.keys.sorted().compactMap { buckets[$0] }
+        return selected
+    }
+
+    /// The origin keys `acquireAll` would charge for this request. Internal for tests.
+    func admissionKeys(for destination: URL, parents: [URL]) -> [String] {
+        guard let destRaw = Self.originKey(for: destination) else { return [] }
+        lock.lock(); defer { lock.unlock() }
+        return admissionKeysLocked(destination: destRaw, parents: parents)
     }
 
     /// Atomically reserve slots across `destination` and any capped or paced `parents`.
@@ -1188,32 +1224,21 @@ final class OriginRequestBudget: @unchecked Sendable {
     func acquireAll(for destination: URL, parents: [URL], label: String, timeout: TimeInterval,
                     overcommit: OvercommitPolicy = .pacerOnly,
                     abortSignal: AbortSignal? = nil,
-                    shouldAbort: (() -> Bool)? = nil) -> [Ticket]? {
+                    shouldAbort: (() -> Bool)? = nil,
+                    position: QueuePosition? = nil) -> [Ticket]? {
         if abortSignal?.isAborted == true || shouldAbort?() == true { return nil }
         guard let destRaw = Self.originKey(for: destination) else { return nil }
 
         let rawKeys: [String] = {
             lock.lock(); defer { lock.unlock() }
-            var seenHeads: Set<String> = []
-            var selected: [String] = []
-            let destHead = headLocked(destRaw)
-            seenHeads.insert(destHead)
-            selected.append(destRaw)
-            for parent in parents {
-                guard let pRaw = Self.originKey(for: parent) else { continue }
-                let pHead = headLocked(pRaw)
-                guard origins[pHead]?.limit != nil || origins[pHead]?.quietUntil != nil else { continue }
-                if seenHeads.insert(pHead).inserted {
-                    selected.append(pRaw)
-                }
-            }
-            return selected
+            return admissionKeysLocked(destination: destRaw, parents: parents)
         }()
 
         if rawKeys.count == 1 {
             return acquire(
                 for: destination, label: label, timeout: timeout,
-                overcommit: overcommit, abortSignal: abortSignal, shouldAbort: shouldAbort
+                overcommit: overcommit, abortSignal: abortSignal, shouldAbort: shouldAbort,
+                position: position
             ).map { [$0] }
         }
 
@@ -1284,13 +1309,12 @@ final class OriginRequestBudget: @unchecked Sendable {
         lock.lock()
         let initialPairs = resolveUniqueHeadsLocked(rawKeys)
         var initialRemaining: [String: Int] = [:]
-        if canFastPathGrantLocked(initialPairs, remainingOut: &initialRemaining) {
+        if canFastPathGrantLocked(initialPairs, remainingOut: &initialRemaining, before: position?.seq) {
             let tickets = grantAllLocked(initialPairs, label: label, waitedMs: totalPacedMs, granted: true)
             lock.unlock()
             return tickets
         }
-        nextWaiterSeq += 1
-        let mw = MultiWaiter(seq: nextWaiterSeq, rawKeys: rawKeys, label: label)
+        let mw = MultiWaiter(seq: enqueueSeqLocked(position), rawKeys: rawKeys, label: label)
         for (head, _) in initialPairs where availableCapacityLocked(for: head, in: &initialRemaining) >= 1 {
             mw.seenFree.insert(head)
         }

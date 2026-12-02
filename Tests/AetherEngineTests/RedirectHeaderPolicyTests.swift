@@ -263,7 +263,7 @@ struct RedirectHeaderPolicyTests {
         #expect(!RedirectHeaderPolicy.atsAllowsPlainHTTP(to: "other.example", in: exceptions))
     }
 
-    @Test("Cross-origin and cross-port redirects disable automatic HTTPCookieStorage injection while same-origin keeps it")
+    @Test("A cross-port hop on the same host gets no jar cookies, another host and the same origin keep them")
     func crossOriginRedirectDisablesAutomaticCookies() {
         let sameOrigin = RedirectHeaderPolicy.redirectRequest(
             URLRequest(url: url("https://portal.example:443/live/media.m3u8")),
@@ -287,7 +287,10 @@ struct RedirectHeaderPolicyTests {
             originalRange: nil,
             extraHeaders: [:]
         )
-        #expect(!crossHost.httpShouldHandleCookies)
+        // Domain matching already limits the jar to the CDN's own cookies, and a CDN that set a
+        // session cookie refuses every request without it.
+        #expect(crossHost.httpShouldHandleCookies)
+        #expect(crossHost.value(forHTTPHeaderField: "Cookie") == nil)
     }
 
     @Test("mergeCookieHeader preserves '=' on empty-valued RFC 6265 cookies")

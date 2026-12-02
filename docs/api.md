@@ -1610,7 +1610,12 @@ Hosts can supply other positive limits. Ordinary subtitle selection behaves as b
 
 **Timestamp resets.** When the origin resets its timestamps on the native loopback path, `currentTime`, the seekable range, item placement and seek targets keep the session's initial timeline shift, so the displayed time stays continuous. `clock.sourceTime` stays the presented frame's source PTS for cue matching. So the two differ after a reset, on purpose.
 
-**`HLSLiveIngestReader`.** Allocates one ephemeral `URLSession` per tune (64 connections per host, private in-memory cookie store), shared by its companion audio reader and live reopen. The headers go with the playlist, every segment and every AES key, because a tokenized IPTV origin checks them per request. Credential headers (`Authorization`, `Cookie`, `X-Emby-Token`, `X-Plex-Token`, `X-Api-Key`, `Api-Key` and the like) go only to the playlist's own origin, never downgraded from https to http. When a caller passes a `Cookie` header, per-tune `Set-Cookie` jar entries merge with it instead of being suppressed. A URI the playlist points at another host gets the non-credential headers without them, the same rule a redirect follows. `cancel()` delegates to `close()` because the underlying FIFO is one-shot, and a failed `load()`, `stop()` or `releaseVideoPipelineForBackground()` closes the reader and invalidates its tune transport; supply a fresh instance to retune. Unsupported shapes surface a typed `HLSIngestError`.
+**`HLSLiveIngestReader`.** Allocates one ephemeral `URLSession` per tune (64 connections per host, private in-memory cookie store), shared by its companion audio reader and live reopen. Unsupported shapes surface a typed `HLSIngestError`.
+
+- **Headers.** They go with the playlist, every segment and every AES key, because a tokenized IPTV origin checks them per request.
+- **Credentials.** Credential headers (`Authorization`, `Cookie`, `X-Emby-Token`, `X-Plex-Token`, `X-Api-Key`, `Api-Key` and the like) go only to the playlist's own origin, never downgraded from https to http. A URI the playlist points at another host gets the non-credential headers without them, the same rule a redirect follows.
+- **Cookies.** When a caller passes a `Cookie` header, the tune's stored `Set-Cookie` values merge with it instead of being suppressed. Another host gets the cookies it set itself (a CDN session cookie such as Akamai `hdntl`). Another port or plain http on the playlist's host gets no stored cookies, since cookies are not scoped by port.
+- **Lifetime.** `cancel()` is `close()`, because the underlying FIFO is one-shot. A failed `load()`, `stop()` or `releaseVideoPipelineForBackground()` closes the reader and invalidates its tune transport; supply a fresh instance to retune.
 
 ### DVR limits
 
@@ -2638,7 +2643,7 @@ A "tuning field" is one that `reloadAtCurrentPosition(applying:)` can correct on
 | `skipsContainerAttachments` | false | Never read a Matroska source's attached files (AE#956). See [`skipsContainerAttachments`](#skipscontainerattachments). |
 | `readsContainerAttachmentsAtOpen` | false | Read a Matroska source's attached files while it opens, before the first frame, instead of after it (AE#1129). See [`readsContainerAttachmentsAtOpen`](#readscontainerattachmentsatopen). |
 
-**`probesize`, `maxAnalyzeDuration`.** They fail **open** as long as some stream resolves: a budget that is too tight loads, with late-resolving tracks silently missing. If you tighten them, check that the tracks you need are there. A budget within which no stream resolves throws. Do not pass `0` for `maxAnalyzeDuration`; FFmpeg maps it to a shorter heuristic. Live loads default to 50 MiB / 15 s with a 6-frame `fps_probe_size` cap. That skips FFmpeg's 20-frame frame-rate wait on MPEG-TS while keeping mid-GOP HEVC headroom. By default, audio-only live HLS and companion audio renditions default to 8 MiB / 5 s with the same 6-frame cap. Raw live HTTP streams whose initial bytes carry at least three aligned 188-byte TS or 192-byte M2TS packets with valid TS headers and a non-text `Content-Type` open directly as `mpegts`.
+**`probesize`, `maxAnalyzeDuration`.** They fail **open** as long as some stream resolves: a budget that is too tight loads, with late-resolving tracks silently missing. If you tighten them, check that the tracks you need are there. A budget within which no stream resolves throws. Do not pass `0` for `maxAnalyzeDuration`; FFmpeg maps it to a shorter heuristic. Live loads default to 50 MiB / 15 s with a 6-frame `fps_probe_size` cap. That skips FFmpeg's 20-frame frame-rate wait on MPEG-TS while keeping mid-GOP HEVC headroom. Audio-only live HLS and companion audio renditions default to 8 MiB / 5 s with the same 6-frame cap. Raw live HTTP streams whose initial bytes carry at least three aligned 188-byte TS or 192-byte M2TS packets with valid TS headers and a non-text `Content-Type` open directly as `mpegts`.
 
 ### Buffering and caching
 
@@ -2791,8 +2796,9 @@ The most requests the reader may have open against this origin at once. It count
 - It counts **requests**, not TCP connections. Over HTTP/2 a session carries every request on one connection, but the origin still counts each one (AE#377).
 - It is also the only ceiling. Several engines playing from one origin are bounded by this value and by what the origin refuses, not by a transport pool underneath (AE#450).
 - **Live HLS ingest (`HLSLiveIngestReader`):**
-  - When local slot contention outlasts the retry window (about 70 s from the first blocked request), a learned cap goes over its limit once; an explicit cap that stays full ends the session with a timeout (`URLError.timedOut`) instead of exceeding the declared ceiling.
-  - Each fetch uses a 10 s per-attempt admission wait and retries local slot contention within the 60 s contention budget without burning the 12 s network-unreachable budget.
+  - An explicit cap that stays full ends the session with a timeout (`URLError.timedOut`) after about 70 s; the declared ceiling is never exceeded. Each fetch uses a 10 s per-attempt admission wait and retries within the 60 s contention budget, without spending the 12 s network-unreachable budget.
+  - A learned cap goes over its limit once, after the first 10 s wait. Live playback cannot sit out 70 s for a limit the engine only guessed.
+  - A fetch keeps its place in the wait queue across those retries, so requests that arrive while it waits between attempts do not pass it.
   - Destination and parent playlist origins are reserved atomically, so a blocked media or key CDN never holds a capped portal slot idle.
   - Multi-slot caps partition across main video and an active companion audio reader.
 

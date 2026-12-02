@@ -65,7 +65,9 @@ the public-API contract.
   the tune transport invalidates on failed loads, `stop()`, and background pipeline release.
   Behaviour change: an explicit `maxConcurrentSourceRequests` ceiling that stays full now ends the ingest
   with `URLError.timedOut` after about 70 s (10 s wait plus the 60 s contention budget). Before, the ingest
-  went over the ceiling after 10 s and kept playing. A learned cap still goes over once.
+  went over the ceiling after 10 s and kept playing. A learned cap still goes over after the first 10 s
+  wait, and a fetch keeps its place in the wait queue across retries. A CDN on another host gets back the
+  cookies it set itself; only another port or plain http on the playlist's host gets none.
 
 ## [7.78.0] - 2026-11-30
 

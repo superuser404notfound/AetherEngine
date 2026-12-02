@@ -408,7 +408,7 @@ struct OriginRequestBudgetAbortTests {
 
         budget.setHostLimit(1, for: implicit)
         #expect(budget.sharesBudget(between: implicit, and: explicit))
-        #expect(budget.admissionOrigins(for: explicit, parents: [implicit]).count == 1)
+        #expect(budget.admissionKeys(for: explicit, parents: [implicit]).count == 1)
         #expect(budget.limit(for: explicit) == 1)
 
         // Clearing host limit on an unrefused origin restores nil limit.
@@ -601,5 +601,80 @@ struct OriginRequestBudgetAbortTests {
         for t in fallback ?? [] { budget.release(t) }
         budget.release(c1)
         budget.release(holdPortal)
+    }
+
+    @Test("a retry that keeps its queue position is served before a request that queued while it slept",
+          .timeLimit(.minutes(3)))
+    func retryKeepsQueuePosition() async throws {
+        let budget = OriginRequestBudget()
+        budget.setHostLimit(1, for: url)
+        let holder = try #require(budget.tryAcquire(for: url, label: "holder"))
+
+        let position = OriginRequestBudget.QueuePosition()
+        let firstTry = budget.acquire(for: url, label: "retry", timeout: 0.05,
+                                      allowOvercommit: false, position: position)
+        #expect(firstTry == nil)
+
+        let newer = Result()
+        Thread.detachNewThread {
+            newer.finish(budget.acquire(for: url, label: "newer", timeout: 30, allowOvercommit: false))
+        }
+        try await waitFor { budget.snapshot(for: url)?.waiting == 1 }
+
+        let retry = Result()
+        Thread.detachNewThread {
+            retry.finish(budget.acquire(for: url, label: "retry", timeout: 30,
+                                        allowOvercommit: false, position: position))
+        }
+        try await waitFor { budget.snapshot(for: url)?.waiting == 2 }
+
+        budget.release(holder)
+        try await waitFor { retry.done }
+        #expect(retry.ticket != nil)
+        #expect(!newer.done)
+
+        budget.release(retry.ticket)
+        try await waitFor { newer.done }
+        #expect(newer.ticket != nil)
+        budget.release(newer.ticket)
+    }
+
+    @Test("a multi-origin waiter that saw every head free never holds the portal slot while its CDN is full",
+          .timeLimit(.minutes(3)))
+    func multiWaiterNeverReservesPortal() async throws {
+        let budget = OriginRequestBudget()
+        let portal = URL(string: "https://a-portal.example/master.m3u8")!
+        let cdn = URL(string: "https://z-video-cdn.example/v1.ts")!
+        budget.setHostLimit(1, for: portal)
+        budget.setHostLimit(1, for: cdn)
+
+        let cdnHolder = try #require(budget.tryAcquire(for: cdn, label: "cdn-holder"))
+        let abortSignal = OriginRequestBudget.AbortSignal()
+        let multiDone = Flag()
+        Thread.detachNewThread {
+            let tickets = budget.acquireAll(for: cdn, parents: [portal], label: "video", timeout: 30,
+                                            overcommit: .pacerOnly, abortSignal: abortSignal)
+            for ticket in tickets ?? [] { budget.release(ticket) }
+            multiDone.set()
+        }
+        try await waitFor { budget.snapshot(for: cdn)?.waiting == 1 }
+
+        // The waiter saw the portal free when it queued; it sees the CDN free on this release while
+        // the portal is busy, so it has now seen every head free.
+        let portalHolder = try #require(budget.tryAcquire(for: portal, label: "portal-holder"))
+        budget.release(cdnHolder)
+        // Something else takes the CDN past the waiter (an overcommit after its own wait).
+        let cdnOvercommit = budget.acquire(for: cdn, label: "overcommit", timeout: 0.05, allowOvercommit: true)
+        #expect(cdnOvercommit != nil)
+        budget.release(portalHolder)
+
+        // The CDN is full again, so the portal's free slot must stay usable.
+        let refresh = budget.tryAcquire(for: portal, label: "companion-playlist")
+        #expect(refresh?.granted == true)
+        budget.release(refresh)
+
+        abortSignal.abort()
+        try await waitFor { multiDone.value }
+        budget.release(cdnOvercommit)
     }
 }

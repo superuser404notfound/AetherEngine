@@ -1893,7 +1893,7 @@ The optional `AetherEngineSMB` product plays media off an SMB share (SMB 2.0.2 a
 
 A live HLS upstream can be ingested directly via `HLSLiveIngestReader` (a public forward-only `IOReader`), with no media server in the data path. A video segment need not start at a keyframe, so the ingest uses the same probe budget as raw live video before choosing the playback path. Audio rendition URIs must name media playlists, not another master playlist.
 
-- **Cookies.** Each tune has a private in-memory cookie store. Its audio rendition and live reopen reuse that store; a different tune starts empty.
+- **Cookies.** Each tune has a private in-memory cookie store. Its audio rendition and live reopen reuse that store; a different tune starts empty. A CDN on another host gets back the cookies it set itself; another port on the playlist's host gets none.
 - **Prefetch (#177).** Segments are fetched through a bounded prefetch pipeline: up to 4 in flight, committed to the byte stream strictly in playlist order. Requests count against both the destination and a capped playlist origin, including when companion audio uses a different host. So the connection and TTFB (time to first byte) latency of each segment overlaps with the others, and high-bitrate channels buffer ahead of real time.
 - **Supported:**
   - MPEG-TS segments, whole or as `EXT-X-BYTERANGE` sub-ranges of one resource (fetched with a `Range` request; an origin that answers 200 has the sub-range cut from the whole body),

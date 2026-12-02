@@ -405,7 +405,7 @@ final class DocumentedConstantsTests: XCTestCase {
         XCTAssertEqual(DemuxerOpenProfile.liveHLSAudioIngest.probesize, 8 * 1024 * 1024, "documented as 8 MiB")
         XCTAssertEqual(DemuxerOpenProfile.liveHLSAudioIngest.maxAnalyzeDuration, 5 * 1_000_000, "documented as 5 s")
         XCTAssertEqual(DemuxerOpenProfile.liveHLSAudioIngest.fpsProbeSize, 6, "documented as 6-frame")
-        assertDocumented("audio-only live HLS and companion audio renditions default to 8 MiB / 5 s", docs)
+        assertDocumented("Audio-only live HLS and companion audio renditions default to 8 MiB / 5 s", docs)
         assertDocumented("with the same 6-frame cap", docs)
         assertDocumented("(50 MiB / 15 s on live, 50 MiB / 60 s on VOD)", docs)
     }
@@ -437,7 +437,8 @@ final class DocumentedConstantsTests: XCTestCase {
         assertDocumented("up to 4 segments in flight", docs)
         assertDocumented("10 s per-attempt admission wait", docs)
         assertDocumented("within the 60 s contention budget", docs)
-        assertDocumented("a learned cap goes over its limit once; an explicit cap that stays full ends the session with a timeout", docs)
+        assertDocumented("An explicit cap that stays full ends the session with a timeout (`URLError.timedOut`) after about 70 s", docs)
+        assertDocumented("A learned cap goes over its limit once, after the first 10 s wait", docs)
         assertDocumented("three aligned 188-byte TS or 192-byte M2TS packets", docs)
     }
 
