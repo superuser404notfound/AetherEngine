@@ -118,10 +118,9 @@ enum SoftwarePathEscalation {
     static let h264HDRMediaPlaylistErrorDomain = "AetherEngine.H264HDRMediaPlaylist"
 
     /// Whether AVPlayer shows an H.264 HDR source wrongly when it plays the media playlist to a panel in
-    /// SDR. Measured on an Apple TV 4K (A10X) with an H.264 Main PQ film after `-11848`: SSIM 0.82 against
-    /// the source, where the same film on a Mac reads 0.95. The software path on the same box reads 0.87,
-    /// against 0.54 on the media playlist with the same judge. Only tvOS was measured, so only tvOS answers
-    /// yes; HEVC and AV1 HDR keep the media playlist everywhere.
+    /// SDR. Measured on an Apple TV 4K (A10X) with an H.264 Main PQ film after `-11848`: SSIM 0.54 against the
+    /// source on the media playlist, 0.87 on the software path with the same judge (docs/measurements.md).
+    /// Only tvOS was measured, so only tvOS answers yes; HEVC and AV1 HDR keep the media playlist everywhere.
     #if os(tvOS)
     static let mediaPlaylistMisconvertsH264HDR = true
     #else
@@ -133,18 +132,17 @@ enum SoftwarePathEscalation {
         let isH264: Bool
         let sourceIsHDR: Bool
         let servingMasterPlaylist: Bool
-        /// The panel is known to be in SDR: a display refused this session's HDR master
-        /// (`masterRefusedByDisplay`), an earlier refusal is latched for the process (`panelRefusedHDRMaster`),
-        /// or the display is not eligible for HDR. Not the FEL fold gate's flag, which a playlist parse
-        /// failure also clears and which starts false on a box locked to HDR output.
+        /// The panel is known to be in SDR: a display refusal the engine trusted enough to latch for the
+        /// process (`panelRefusedHDRMaster`, this session's or an earlier one), or a display not eligible for
+        /// HDR. A refusal the latch distrusts (a host asserting `panelIsInHDRMode`, a display switch in
+        /// progress, an ineligible display at the refusal) is not, and neither is the FEL fold gate's flag.
         let panelKnownInSDR: Bool
     }
 
     /// `MediaPlaylistRoute.panelKnownInSDR` from what the engine knows. An unknown display (`nil`) is not
     /// evidence of SDR.
-    static func panelKnownInSDR(masterRefusedByDisplay: Bool, refusalLatched: Bool,
-                                displayEligibleForHDR: Bool?) -> Bool {
-        masterRefusedByDisplay || refusalLatched || displayEligibleForHDR == false
+    static func panelKnownInSDR(refusalLatched: Bool, displayEligibleForHDR: Bool?) -> Bool {
+        refusalLatched || displayEligibleForHDR == false
     }
 
     /// Whether the session moves to the software path instead of staying on the media playlist. Decided on

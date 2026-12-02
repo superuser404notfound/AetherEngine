@@ -13,14 +13,12 @@ the public-API contract.
 ### Fixed
 
 - **On tvOS H.264 HDR on the media playlist moves to the software path.** After a display refusal (`-11848`,
-  `-11868`) the session plays the media playlist to a panel in SDR, and on an Apple TV 4K (A10X) an H.264 Main PQ
-  film then showed wrong colours: SSIM 0.82 against the source, where the same film on a Mac reads 0.95. The
-  engine now decides on that state, not on the refusal, so a later title routed straight to the media playlist
-  by the process-wide refusal latch, and a display not eligible for HDR, are covered too; a playlist
-  parse failure or a box locked to HDR output stays native. Once the media playlist
-  is mounted it rebuilds the session on the software path at its playhead, as the one escalation per session.
-  HEVC, AV1 and every other platform keep the media playlist. On the same box the software path reads SSIM 0.87
-  (three opens), against 0.54 on the media playlist with the same judge. Covered by `RefusedHDRMasterEscalationTests`.
+  `-11868`) an H.264 Main PQ film on the media playlist of an Apple TV 4K (A10X) showed wrong colours: SSIM 0.54
+  against the source, where the software path reads 0.87 with the same judge. The engine now decides on that
+  state, not on the refusal: a refusal the latch trusts, this session's or an earlier title's, or a display not
+  eligible for HDR. A refusal the latch distrusts and a playlist parse failure stay native. Once the media
+  playlist is mounted it rebuilds the session on the software path at its playhead, as the one escalation per
+  session. HEVC, AV1 and every other platform keep the media playlist. Covered by `RefusedHDRMasterEscalationTests`.
 - **Dolby Vision files with frames that carry no RPU play at full rate.** A UHD Blu-ray remux had no RPU (and no
   enhancement layer) on 11 of every 24 frames. Apple's decoder drops such frames and everything that references
   them, so on the native route the picture moved once a second. The producer now appends the last RPU to every

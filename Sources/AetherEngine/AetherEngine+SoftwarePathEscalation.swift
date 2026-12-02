@@ -58,7 +58,7 @@ extension AetherEngine {
             sourceIsHDR: session.servedSourceIsHDR,
             servingMasterPlaylist: session.servingMasterPlaylist,
             panelKnownInSDR: SoftwarePathEscalation.panelKnownInSDR(
-                masterRefusedByDisplay: masterRefusedByDisplay, refusalLatched: Self.panelRefusedHDRMaster,
+                refusalLatched: Self.panelRefusedHDRMaster,
                 displayEligibleForHDR: sessionObservedDisplayCaps?.supportsHDR))
     }
 

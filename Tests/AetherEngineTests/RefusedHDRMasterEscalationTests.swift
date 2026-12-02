@@ -39,18 +39,12 @@ struct RefusedHDRMasterEscalationTests {
             Self.h264HDROnMedia, mediaPlaylistMisconverts: false))
     }
 
-    @Test("the panel counts as SDR only on a refusal, the latch or an ineligible display")
+    @Test("the panel counts as SDR only on a latched refusal or an ineligible display")
     func panelKnownInSDR() {
-        #expect(SoftwarePathEscalation.panelKnownInSDR(
-            masterRefusedByDisplay: true, refusalLatched: false, displayEligibleForHDR: true))
-        #expect(SoftwarePathEscalation.panelKnownInSDR(
-            masterRefusedByDisplay: false, refusalLatched: true, displayEligibleForHDR: true))
-        #expect(SoftwarePathEscalation.panelKnownInSDR(
-            masterRefusedByDisplay: false, refusalLatched: false, displayEligibleForHDR: false))
-        #expect(!SoftwarePathEscalation.panelKnownInSDR(
-            masterRefusedByDisplay: false, refusalLatched: false, displayEligibleForHDR: true))
-        #expect(!SoftwarePathEscalation.panelKnownInSDR(
-            masterRefusedByDisplay: false, refusalLatched: false, displayEligibleForHDR: nil))
+        #expect(SoftwarePathEscalation.panelKnownInSDR(refusalLatched: true, displayEligibleForHDR: true))
+        #expect(SoftwarePathEscalation.panelKnownInSDR(refusalLatched: false, displayEligibleForHDR: false))
+        #expect(!SoftwarePathEscalation.panelKnownInSDR(refusalLatched: false, displayEligibleForHDR: true))
+        #expect(!SoftwarePathEscalation.panelKnownInSDR(refusalLatched: false, displayEligibleForHDR: nil))
     }
 
     @Test("only tvOS is measured to misconvert")

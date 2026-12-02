@@ -861,6 +861,19 @@ There is no other tick budget (#941 round 3). Ticks once ran on wall time and ex
 
 **The landing after a seek.** A hole behind the playhead has a third face: the landing itself. The gate that reconstructs the active line at a seek target seeds it from the newest set decoded behind the playhead, and that set is the active line only if nothing on its stream happened in between. The store's silence is read as that proof, and over a stretch nobody read, it proves nothing. A run re-aimed just after it harvested a set leaves that set's own clear on the far side of the skipped ground. The set then decodes at the landing looking unclosed and publishes over the new scene, ending at the next stored packet, which is the far side of the authored silence rather than its own successor (report: a two-second sound-effect caption standing ten seconds over the wrong scene, on both an Apple TV 4K and a Mac).
 
+### H.264 HDR on the media playlist on tvOS
+
+Measured: on an Apple TV 4K (A10X, tvOS 26.6.1) an H.264 Main PQ 2160p film whose HDR master was refused with `-11848` showed wrong colours on the media playlist, and the right colours on the software path. That decided that tvOS moves such a session to the software path.
+
+Current rule: [formats.md › HDR routing](formats.md#hdr-routing).
+
+All figures are SSIM of the shown picture against the source, read by one host's picture judge (Playova's round tool):
+
+- 2026-11-29, engine 7.66.0 with host patches: the media playlist read 0.54; a build that reloads on the software path after the refusal read 0.87 the same morning, the colour judged right (that run kept no log of the path).
+- 2026-12-01, this rule on main with five other open fixes: 0.873, then 0.868 and 0.871 for two more opens in the same process, the second of them routed media-direct by the latch and moved at load (`code=0`). An HEVC HDR10 film in the same state stayed native, the colour right.
+- The box was locked to HDR output (Format 4K HDR, Match Content off). In the same process it had just accepted an HEVC HDR master, and the H.264 HDR master was still refused, so on the A10X the refusal comes from the H.264 PQ master, not from a panel in SDR.
+- An earlier judge, on 2026-11-22, read the media playlist at 0.82 against the source and the same film on a Mac at 0.95. Those two are not comparable with the figures above.
+
 ## Host API
 
 Measurements and API history behind [api.md](api.md).
