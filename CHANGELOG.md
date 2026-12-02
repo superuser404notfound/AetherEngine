@@ -16,6 +16,12 @@ the public-API contract.
   observes `currentAVPlayer`'s items saw a failure a millisecond before the engine claimed it, and rebuilt a
   session the engine was already recovering in place (ready after 10.4 s instead of about 5 s). The answer is
   decided once per item and event, so the host and the engine agree whichever asks first.
+- **Hosts can read the 3D layout a source declares (AE PR #1154).** `sourceVideoStereoLayout` publishes a
+  `VideoStereoLayout` at load: side by side or over-under (with the right view first when the container
+  says so), MV-HEVC, frame sequence (a 3D Blu-ray MVC remux), another packing, or 2D. Before, only the
+  visionOS stereo session used the declaration, so a host that badges a 3D title or draws the views
+  itself had to guess from the file name. It reads the same on every system and under every
+  `stereoPresentation`, and is nil when the source declares nothing.
 
 ### Fixed
 
@@ -110,12 +116,6 @@ the public-API contract.
   following AVKit's menu could not tell from the viewer picking Off. `nativeSubtitleSelectionState` reads
   `idle`, `preparing`, `selected` or `refused` (`NativeSubtitleSelectionState`), and
   `emptySelectionMeansOff` holds the rule. A refused pick, empty at the playhead, was silent before.
-- **Hosts can read the 3D layout a source declares.** `sourceVideoStereoLayout` publishes a
-  `VideoStereoLayout` at load: side by side or over-under (with the right view first when the container
-  says so), MV-HEVC, frame sequence (a 3D Blu-ray MVC remux), another packing, or 2D. Before, only the
-  visionOS stereo session used the declaration, so a host that badges a 3D title or draws the views
-  itself had to guess from the file name. It reads the same on every system and under every
-  `stereoPresentation`, and is nil when the source declares nothing.
 
 ### Fixed
 
