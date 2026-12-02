@@ -161,6 +161,11 @@ final class AudioPlaybackHost {
         startPosition: Double?,
         audioSourceStreamIndex: Int32?
     ) async throws {
+        if stopRequested {
+            dem.markClosed()
+            BlockingWork.detached { dem.close() }
+            throw CancellationError()
+        }
         self.demuxer = dem
         self.duration = dem.duration
 
@@ -352,6 +357,12 @@ final class AudioPlaybackHost {
     }
 
     func stop() {
+        let held = stopDetachingDemuxer()
+        held?.close()
+    }
+
+    func stopDetachingDemuxer() -> Demuxer? {
+        demuxer?.markClosed()
         stopRequested = true
         isPlaying = false
         seekInFlight = false
@@ -362,10 +373,11 @@ final class AudioPlaybackHost {
         audioOutput = nil
         audioDecoder?.close()
         audioDecoder = nil
-        demuxer?.close()
+        let heldDemuxer = demuxer
         demuxer = nil
 
         isReady = false
+        return heldDemuxer
     }
 
     /// #660: held here, not only on the output, because the engine sets it before `load()` builds one.

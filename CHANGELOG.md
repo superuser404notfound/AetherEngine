@@ -10,12 +10,38 @@ the public-API contract.
 
 ## [Unreleased]
 
+### Added
+
+- **`failureDisposition(of:event:)` says whether an item failure is the engine's (AE#1151).** A host that
+  observes `currentAVPlayer`'s items saw a failure a millisecond before the engine claimed it, and rebuilt a
+  session the engine was already recovering in place (ready after 10.4 s instead of about 5 s). The answer is
+  decided once per item and event, so the host and the engine agree whichever asks first.
+
 ### Fixed
 
 - **MPEG-TS keeps playing when an unidentified data track sends a packet (AE#1087 follow-up).**
   On the software path, restoring that track after stream analysis let FFmpeg hold audio and video
   while it tried to identify the track. MPEG-TS now keeps the track discarded after the analysis,
   both on live sources and in recordings.
+- **`releaseScrubPreviewDecoders()` also closes the software session's still decoder (AE#1153).** The decoder
+  that serves scrub stills from the packet cache or the live DVR ring stayed open after one hover until playback
+  stopped. It now closes with the others while playback goes on, and the next still opens it again.
+- **A file that runs its video far ahead of its audio plays on the software path (AE#1152).** A Matroska file
+  read 501 video packets between two audio packets, and the 256-packet cap held the read short of the next
+  audio. The clock crawled at a third of real time behind endless rebuffer pauses. On VOD the read now goes past
+  the cap while audio is short of its lead, up to 192 MB or 60 s of parked video, and only while the renderer
+  keeps taking it.
+- **Two item failures no longer end in silence (AE#1151).** A loopback `failedToPlayToEndTime` before the
+  first frame was only logged, and a media playlist that died as the readiness gate's last fallback was
+  discarded. The first is now confirmed and handled as a startup failure, the second ends the load with the
+  failure the gate held.
+- **A Resume after a paused restore reuses the kept segments (AE#1143 retest).** `autoplay` no longer
+  counts when a load is matched against the parked session of AE#1095. A restore from the background
+  mounts paused and the next start plays, so the two never matched and the next start fetched again.
+- **The readiness gate's media fallback line no longer claims an HDR10 base for Profile 5 (AE#1143
+  retest).** It names what the media playlist gives up: the DV upgrade only when the master carried DV in
+  `SUPPLEMENTAL-CODECS`, the subtitle renditions always.
+
 - **AirPlay to a receiver that refuses an HDR master starts in about 3 s instead of 8 or never (AE#1150).**
   Three things added up on an iPhone sending a 4K HDR10 title to a Mac mini on an SDR display. Going onto the
   receiver rebuilt the session, which reopened the source for 2.3 s; it now swaps the player's item onto the
@@ -44,6 +70,35 @@ the public-API contract.
   an overlay drawing `subtitleCues` in order showed it upside down. A new cue now goes after them, in the
   CEA-608 caption store too (`upperBoundByStartTime`). Sidecar files and the native cue store's snapshots sort
   with ties kept in order (`sortedByStart`), and `docs/api.md` states the order under Cue retention.
+
+### Performance
+
+- **Live channels start faster without loosening probe safety or origin caps.** Raw live MPEG-TS over HTTP
+  used to wait on FFmpeg's multi-kilobyte format probe and 20-frame frame-rate probe, cold loads serialized
+  `AVAudioSession` and `DisplayCapabilities` ahead of the network open, and the tvOS `.brief` display gate
+  spent its full 200 ms after session setup. Live opens now pass an explicit `mpegts` format when the initial
+  HTTP bytes carry at least three aligned 188-byte TS or 192-byte M2TS packets with valid TS headers and a
+  non-text `Content-Type`. Live video uses a 50 MiB / 15 s probe profile (`fps_probe_size = 6`), while
+  audio-only live HLS and companion audio renditions use 8 MiB / 5 s. Startup probes now overlap audio-session
+  and display-capability setup, detach `Demuxer` `close()` calls off `MainActor` on supersession, and credit
+  elapsed time since the engine's synchronous criteria write against Stage 1's `.brief` grace while keeping an
+  immediate entry poll. On the tvOS Simulator `avformat_open_input` for a live IPTV channel went from 491 ms
+  to 56 ms (PR #1147); Apple TV hardware is not measured yet.
+- **Live HLS ingest isolates per-tune sessions, overlaps uncapped audio and keys, and hardens origin caps.**
+  `HLSLiveIngestReader` allocates one ephemeral `URLSession` per tune (64 connections per host, private
+  in-memory cookie store merged with any caller `Cookie` header), shared with its companion audio reader and
+  in-session live reopen along with a tune-scoped AES-128 key cache. Demuxed companion audio starts eagerly on
+  uncapped or multi-slot origins, and cold AES-128 key fetches coalesce and overlap only when all participating
+  origins are uncapped and unpaced. Destination and parent playlist origins are reserved atomically under a
+  10 s per-attempt wait retried within the 60 s contention budget, multi-slot caps partition across active
+  video and companion audio, parked `OriginRequestBudget` waits wake immediately on close or cancellation, and
+  the tune transport invalidates on failed loads, `stop()`, and background pipeline release.
+  Behaviour change: an explicit `maxConcurrentSourceRequests` ceiling that stays full now ends the ingest
+  with `URLError.timedOut` after about 70 s (10 s wait plus the 60 s contention budget). Before, the ingest
+  went over the ceiling after 10 s and kept playing. A learned cap still goes over after the first 10 s
+  wait, and a fetch keeps its place in the wait queue across retries. A CDN on another host gets the stored
+  cookies scoped to it, such as its own session cookie; only another port or plain http on the playlist's
+  host gets none.
 
 ## [7.78.0] - 2026-11-30
 

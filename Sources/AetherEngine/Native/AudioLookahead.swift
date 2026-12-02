@@ -126,6 +126,13 @@ enum AudioLookaheadPolicy {
         return max(untilUnderrun, directLiveMinimumWaitSeconds)
     }
 
+    /// Whether fed audio holds `targetLeadSeconds` over an armed clock: `decide`'s stop. No audio fed yet
+    /// counts as lead 0, the most starved state there is.
+    static func leadReached(lastFedAudioPTS: Double, clockSeconds: Double, targetLeadSeconds: Double) -> Bool {
+        decide(clockArmed: true, preArmPacketsFed: 0, lastFedAudioPTS: lastFedAudioPTS,
+               clockSeconds: clockSeconds, targetLeadSeconds: targetLeadSeconds) == .stop
+    }
+
     static func decide(
         clockArmed: Bool,
         preArmPacketsFed: Int,

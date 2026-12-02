@@ -1599,6 +1599,8 @@ The separate `#35` cold-DV-start readiness gate (its scenario is an HDR TV) trie
 
 **The gate learns a refusal too (#1143).** A display refusal inside the `#35` gate (`-11868`, `-11848`, or the 404 of a withheld I-frame playlist, which stands in for `-11848`) skips the master reload. The gate then tries the reduced master only when it differs from the refused one (the master carried Dolby Vision in `SUPPLEMENTAL-CODECS`), and otherwise goes straight to the media playlist. That fallback latches like the reactive one, judged on the display state at the moment of the refusal. Before, the gate fell back without latching, so behind a cable that could not carry the HDR link every HDR start took 14 to 26 s. A cold start that only failed (`-11819`) or parked without tracks still gets its master reload and latches nothing, so the next title keeps Dolby Vision once the link is warm. The reduced master's own outcome latches nothing: one that starts is an HDR master the panel took, and one refused after a cold master failure may be the link still warming.
 
+**A media playlist that dies in the gate ends the load (AE#1151).** The media playlist is the gate's last fallback, and the gate used to return whatever came of it. A slow start or a park still returns and plays on. A dead item now throws the failure the gate held, because the host held that item's `.failed` for the gate and the status does not change again afterwards, so nothing else would ever have reported it.
+
 #### Timing
 
 Served cues are on the AVPlayer clock axis, and producer restarts are timeline-exact (see [architecture](architecture.md)), so cues stay in sync with the picture across seeks and restarts.
@@ -1891,15 +1893,16 @@ The optional `AetherEngineSMB` product plays media off an SMB share (SMB 2.0.2 a
 
 ### HLS live ingest
 
-A live HLS upstream can be ingested directly via `HLSLiveIngestReader` (a public forward-only `IOReader`), with no media server in the data path.
+A live HLS upstream can be ingested directly via `HLSLiveIngestReader` (a public forward-only `IOReader`), with no media server in the data path. A video segment need not start at a keyframe, so the ingest uses the same probe budget as raw live video before choosing the playback path. Audio rendition URIs must name media playlists, not another master playlist.
 
-- **Prefetch (#177).** Segments are fetched through a bounded prefetch pipeline: up to 4 in flight, committed to the byte stream strictly in playlist order. So the connection and TTFB (time to first byte) latency of each segment overlaps with the others, and high-bitrate channels buffer ahead of real time.
+- **Cookies.** Each tune has a private in-memory cookie store. Its audio rendition and live reopen reuse that store; a different tune starts empty. A CDN on another host gets the stored cookies scoped to it, such as its own session cookie; another port on the playlist's host gets none.
+- **Prefetch (#177).** Segments are fetched through a bounded prefetch pipeline: up to 4 in flight, committed to the byte stream strictly in playlist order. Requests count against both the destination and a capped playlist origin, including when companion audio uses a different host. So the connection and TTFB (time to first byte) latency of each segment overlaps with the others, and high-bitrate channels buffer ahead of real time.
 - **Supported:**
   - MPEG-TS segments, whole or as `EXT-X-BYTERANGE` sub-ranges of one resource (fetched with a `Range` request; an origin that answers 200 has the sub-range cut from the whole body),
   - demuxed-audio variants (`EXT-X-MEDIA` audio groups, fetched by a companion reader and merged by DTS), on the native path only. The rendition is the session's audio even when the variant's segments carry audio of their own, as RFC 8216 asks and AVPlayer does. The software path has no side-audio merge and keeps the variant's muxed audio,
   - packed-audio renditions (raw ADTS framed by ID3 timestamps),
   - AES-128 clear-key segments (below).
-- **AES-128.** Clear-key segments (`EXT-X-KEY:METHOD=AES-128`, the standard FAST-channel scheme) are decrypted in-line by `HLSSegmentDecryptor`. The key is fetched once per clip and memoised, and each segment is decrypted (AES-128-CBC / PKCS7) before demux. This is standard HLS clear-key, not FairPlay / Widevine.
+- **AES-128.** Clear-key segments (`EXT-X-KEY:METHOD=AES-128`, the standard FAST-channel scheme) are decrypted in-line by `HLSSegmentDecryptor`. The key is fetched once per clip and memoised, and each segment is decrypted (AES-128-CBC / PKCS7) before demux. When the segment or key origin has a request cap, each segment fetch finishes before its key request starts. This is standard HLS clear-key, not FairPlay / Widevine.
 - **Refused** with a typed `HLSIngestError`, so the host can fall back to a server-mediated URL: SAMPLE-AES, keyless AES-128 (no `URI`), fMP4 playlists (`EXT-X-MAP`), and a key-fetch / decrypt failure.
 
 ### Server-side ad insertion (SSAI)
@@ -1921,7 +1924,7 @@ The live path's sliding-window eviction (which bounds resident memory) and DVR r
 
 ### Raw live MPEG-TS and the live join
 
-Raw live MPEG-TS over HTTP (a tuner, a tuner proxy, or an IPTV panel's continuous form of a channel) is routed like any live source: the native loopback path, unless the codec, declared interlace or a host override sends it to the software path.
+Raw live MPEG-TS over HTTP (a tuner, a tuner proxy, or an IPTV panel's continuous form of a channel) is routed like any live source: the native loopback path, unless the codec, declared interlace or a host override sends it to the software path. When the initial live HTTP bytes already received carry aligned 188-byte TS or 192-byte M2TS sync bytes (`0x47`), `Demuxer` passes an explicit `mpegts` input format to `avformat_open_input` and skips FFmpeg's multi-kilobyte format probe while keeping `#EXTM3U`, MPD, JSON and MP4 classification intact.
 
 **Software join on raw MPEG-TS.** Such a stream opens with whatever the origin holds of the channel, sent at link speed (8 to 18 s on one IPTV panel). A software session that started on the first packet of that burst would run the whole burst behind the broadcast for as long as it played. So once the burst has landed, the live feeder places the start `SoftwareLiveJoinPolicy.leadSeconds` (4 s) behind the newest media, on a keyframe, and the burst stays in the rewind ring. (The native path's AVPlayer already sits a holdback behind the newest segment.)
 
@@ -1944,7 +1947,7 @@ With a fixed 4 s lead instead, the buffer runs dry before every 10 s segment and
 
 Measured with `aetherctl play --live` against an origin that sends MPEG-2 + AC-3 in real time, PAT and PMT in the first packets: `open_input` went from 3.07 s to 20 ms at 0.68 Mbit/s and from 0.44 s to 2 ms at 4.8 Mbit/s.
 
-**A PAT program that never sends its PMT.** The TS demuxer only knows its stream list is complete once every program its PAT lists has sent a PMT. Until then `avformat_find_stream_info` cannot take its "all info found" exit. Some IPTV panels and restreamers pass on a multiplex fragment whose PAT still lists a program they do not carry. Without a release, such a channel reads the whole playback budget (50 MiB / 60 s) after every stream it has is resolved.
+**A PAT program that never sends its PMT.** The TS demuxer only knows its stream list is complete once every program its PAT lists has sent a PMT. Until then `avformat_find_stream_info` cannot take its "all info found" exit. Some IPTV panels and restreamers pass on a multiplex fragment whose PAT still lists a program they do not carry. Without a release, such a channel reads the whole playback budget (50 MiB / 15 s on live, 50 MiB / 60 s on VOD) after every stream it has is resolved.
 
 - The engine releases that wait once the stream analysis has received data for 2.5 s while one program still has no PMT and another has its PMT and an audio or video stream. 2.5 s is five missed repetitions of the 0.5 s PMT interval ETSI TR 101 290 expects.
 - A program whose PMT declares only data, SCTE-35 or teletext streams does not count. Those pass the analysis at once, so a release next to one would end it on the audio and video the demuxer guessed from their packets, before the TV program's PMT has declared its streams, their languages and its subtitle tracks.

@@ -51,7 +51,7 @@ protocol LiveIngestSourceInfo: AnyObject, Sendable {
     /// TARGETDURATION but push segments in irregular batches (AetherEngine#167).
     var observedLiveCadenceSeconds: Double? { get }
 
-    /// Companion reader for a demuxed audio rendition (ARD-style: video-only variant + separate EXT-X-MEDIA:TYPE=AUDIO,URI=... playlist). nil means muxed audio. Installed before the first main-stream FIFO byte so any consumer that has received main bytes can trust nil to mean muxed. The companion is lazy (starts on its first read()) and closed by the main reader's close().
+    /// Companion reader for a demuxed audio rendition (ARD-style: video-only variant + separate EXT-X-MEDIA:TYPE=AUDIO,URI=... playlist). nil means muxed audio. Installed before the first main-stream FIFO byte so any consumer that has received main bytes can trust nil to mean muxed. Prefetches eagerly when `OriginRequestBudget` allows overlap (otherwise starts on its first `read()`), and is closed by the main reader's `close()`.
     var companionAudioReader: IOReader? { get }
 
     /// SUBTITLES renditions the picked variant declares, empty when the master offers none or the

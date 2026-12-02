@@ -38,6 +38,7 @@ The host contracts come first. A mistake there costs a shipped app a bug report,
 | [Live: a resume that had to move](#live-a-resume-that-had-to-move) | Tell the viewer when `liveResumeClamped` fires |
 | [The system asks for captions](#the-system-asks-for-captions) | Select a matching track on `systemCaptionRequest` |
 | [The engine moves a refused session onto the software path](#the-engine-moves-a-refused-session-onto-the-software-path) | Observe `softwarePathEscalations`, or opt out |
+| [A host that watches its own items](#a-host-that-watches-its-own-items) | Ask `failureDisposition(of:event:)` before acting on an item failure |
 | [The audio tap ends with its session](#the-audio-tap-ends-with-its-session) | Re-install the tap when its stream ends |
 | [Correcting a `LoadOption` without restarting the item](#correcting-a-loadoption-without-restarting-the-item) | Use `reloadAtCurrentPosition(applying:)`, handle its refusals |
 | [Rotating a credential without a rebuild](#rotating-a-credential-without-a-rebuild) | Call `updateRequestHeaders(_:)`, watch `sourceAuthorizationRefused` |
@@ -69,6 +70,7 @@ The event subjects below (`liveSourceReset`, `liveSourceReplayExhausted`, `liveR
 | A newer `load()` or a `stop()` superseded this one | throws `CancellationError` | belongs to the successor, untouched |
 | The Task awaiting it was cancelled while it ran (Sodalite#173) | throws `CancellationError` | `.idle`; the native host is kept for the next load, as with a newer `load()` |
 | AVPlayer refused the media during startup, and the engine rebuilt the session on the software path (AE#561) | keeps waiting, then returns (or throws what the rebuild threw) | whatever the rebuilt session reaches; `softwarePathEscalations` fires with `duringStartup` |
+| The readiness gate's last fallback, the media playlist, died too (AE#1151) | throws | `.error(message)` with the failure the gate held |
 | A custom `IOReader` whose initial probe failed | throws | `.error` |
 | Dolby Vision with no compatible base layer on the software path | throws `AetherEngineError.dolbyVisionUnplayableOnSoftwarePath(profile:)` | `.error` |
 | An HLS playlist handed to the raw live path by a custom reader | throws `AetherEngineError.hlsPlaylistOnRawLivePath` | `.error` |
@@ -372,6 +374,31 @@ options.escalatesToSoftwarePath  // default true; false declines the rebuild
 - The absorbed failure carries the domain `AetherEngine.LiveJoin`.
 - With `escalatesToSoftwarePath = false`, or when the step is not on offer, the join ends as `liveSourceReset` right there. The reopen cycles would have ended it the same way a minute later.
 - A starvation after the session has produced segments keeps its reopens.
+
+### A host that watches its own items
+
+**What the host must do:** nothing, if it only watches `state`. A host that observes `currentAVPlayer`'s items itself asks the engine before it acts on a failure.
+
+```swift
+// in your AVPlayerItem.status or failedToPlayToEndTimeNotification handler, on the main actor
+switch player.failureDisposition(of: item, event: .statusFailed) {   // or .failedToPlayToEnd
+case .notCurrentItem: handleItYourself()
+case .absorbed, .confirming, .surfaced: break   // the engine recovers, or publishes state = .error
+}
+```
+
+**Why it exists (AE#1151).** A host's observer and the engine's see the same KVO change about a millisecond apart, and the host's often runs first. So a failure the engine was about to recover in place looked like one it had left to the host. On an Apple TV behind a panel that refuses HDR, a host rebuilt a session the engine had already moved to the media playlist: ready came after 10.4 s instead of about 5 s, and the AE#1095 parked session was lost.
+
+**Why the order does not matter.** The verdict is decided once per item and event, by whichever asks first, and the other reads the same one. That holds even where the engine consumes one-shot state on the way (the 2D fallback, the origin reroute).
+
+| Answer | Meaning |
+| --- | --- |
+| `.absorbed(reason)` | The engine took the failure over: `.readinessGate`, `.displayRejection`, `.originRefusal`, `.stereoRefusal` or `.softwarePath`. A new item follows, or `state = .error` if the recovery fails. |
+| `.confirming` | The engine watches for 5 s whether the player recovers by itself, then clears the failure, recovers, or publishes `state = .error`. |
+| `.surfaced` | The engine publishes `state = .error` for it. |
+| `.notCurrentItem` | Not the item the engine plays: one it replaced already, or any item while the session runs on the software path. |
+
+Every failure of the engine's current item ends in a recovered item or in `state = .error`. Two used to end in neither, which is why hosts kept their own observers. A loopback `failedToPlayToEndTime` before the first frame was only logged; it is now confirmed over the same 5 s window and then handled as a startup failure, with the error the notification carried. And the readiness gate's last fallback, the media playlist, discarded its own outcome while the host had held the item's `.failed` for the gate; a dead media item now ends the load.
 
 ### The audio tap ends with its session
 
@@ -1232,6 +1259,7 @@ It is per engine instance, so several engines at once can be told apart without 
 | --- | --- |
 | `$videoRoute` | `VideoRoute`: which pipeline is actually serving, one of `.none`, `.remoteBypass`, `.loopback`, `.software`, `.audio`. Branch on this, above all for who draws subtitles. See the note below. |
 | `$audioDelivery` | `AudioDelivery`: how the audio reaches the renderer, one of `.none`, `.noAudioInSource`, `.streamCopy`, `.bridged`, `.decoded`, `.droppedNoPipeline`, `.playerManaged`. A fallback ladder demotes on `.droppedNoPipeline` (AE#641). See [Reading whether the audio was delivered](#reading-whether-the-audio-was-delivered). |
+| `failureDisposition(of:event:)`, `ItemFailureDisposition`, `ItemFailureEvent` | Whether a failure of an item the host observes is the engine's to recover or the host's. See [A host that watches its own items](#a-host-that-watches-its-own-items). |
 | `$currentAVPlayer`, `$currentAVPlayerItem` | The live AVFoundation objects, re-emitted on every reload. Both nil on `.software`, which renders into its own layer. A host that only hands `currentAVPlayer` to an `AVPlayerViewController` gets audio over an empty video plane on that route (#298). |
 | `$airPlayPictureStaysLocal` | iOS: true while a wireless AirPlay receiver holds the audio route but the session runs on the software host. See [AirPlay and the software host](#airplay-and-the-software-host). |
 | `$airPlayPictureCanMoveToReceiver` | iOS: true while the picture stays local and `setAirPlayReceiverShowsVideo(true)` would move it to the receiver. |
@@ -1610,7 +1638,12 @@ Hosts can supply other positive limits. Ordinary subtitle selection behaves as b
 
 **Timestamp resets.** When the origin resets its timestamps on the native loopback path, `currentTime`, the seekable range, item placement and seek targets keep the session's initial timeline shift, so the displayed time stays continuous. `clock.sourceTime` stays the presented frame's source PTS for cue matching. So the two differ after a reset, on purpose.
 
-**`HLSLiveIngestReader`.** The headers go with the playlist, every segment and every AES key, because a tokenized IPTV origin checks them per request. Credential headers (`Authorization`, `Cookie`, `X-Emby-Token` and the like) go only to the playlist's own origin, never downgraded from https to http. A URI the playlist points at another host gets the other headers without them, the same rule a redirect follows. Unsupported shapes surface a typed `HLSIngestError`.
+**`HLSLiveIngestReader`.** Allocates one ephemeral `URLSession` per tune (64 connections per host, private in-memory cookie store), shared by its companion audio reader and live reopen. Unsupported shapes surface a typed `HLSIngestError`.
+
+- **Headers.** They go with the playlist, every segment and every AES key, because a tokenized IPTV origin checks them per request.
+- **Credentials.** Credential headers (`Authorization`, `Cookie`, `X-Emby-Token`, `X-Plex-Token`, `X-Api-Key`, `Api-Key` and the like) go only to the playlist's own origin, never downgraded from https to http. A URI the playlist points at another host gets the non-credential headers without them, the same rule a redirect follows.
+- **Cookies.** When a caller passes a `Cookie` header, the tune's stored `Set-Cookie` values merge with it instead of being suppressed. Another host gets the stored cookies scoped to it: the ones it set itself (a CDN session cookie such as Akamai `hdntl`) and any a server set for a shared parent domain. Another port or plain http on the playlist's host gets no stored cookies, since cookies are not scoped by port.
+- **Lifetime.** `cancel()` is `close()`, because the underlying FIFO is one-shot. A failed `load()`, `stop()` or `releaseVideoPipelineForBackground()` closes the reader and invalidates its tune transport; supply a fresh instance to retune.
 
 ### DVR limits
 
@@ -2160,7 +2193,7 @@ Two families: cache-backed stills from the active session (no second connection)
 | `scrubPreviewDrawsInView`, `showScrubPreview(atSeconds:in:)`, `AetherScrubPreviewView`, `ScrubPreviewPlacement` | The scrub preview for Dolby Vision without a displayable base layer. See [Scrub previews for Dolby Vision Profile 5](#scrub-previews-for-dolby-vision-profile-5). |
 | `scrubPreviewSourceGeneration` | A fresh `UUID` on every teardown, distinct across engine instances, so a host can fence a preview that resolved after its source went away. |
 | `clearResidentPreviewFrames()` | Cancels in-flight resident previews and drops their cached approximations; playback media is untouched. |
-| `releaseScrubPreviewDecoders()` | Closes every still decoder and returns once they are closed. Call it when a scrub ends. Cached stills stay. See [Memory while scrubbing](#memory-while-scrubbing). |
+| `releaseScrubPreviewDecoders()` | Closes every still decoder and returns once they are closed, the software session's own still decoder included. Playback goes on. Call it when a scrub ends. Cached stills stay. See [Memory while scrubbing](#memory-while-scrubbing). |
 
 1. **`scrubThumbnail`** works on single-connection sources where a second demuxer is refused (debrid / torrent links, IPTV accounts capped at one request). A native session decodes from its segment cache; a software session from its packet cache (VOD, AE#605) or its DVR packet ring (live, #544). A VOD target outside what is retained returns nil, not the nearest retained frame. A still whose session ended while it decoded (a `stop()`, a new `load()`) also returns nil, so a zap never puts the old item's picture on the new timeline.
 2. **The two variants** also serve software sessions. The live one reads the DVR packet ring (#544). The VOD one reads the packet cache its seeks land in (AE#605), from keyframe to target, on the same axis `seek(to:)` takes.
@@ -2190,6 +2223,7 @@ A still decoder costs memory in proportion to the video's size. On an Apple TV 4
 - Before a decoder opens, the older ones close, so the budget holds at the peak and not only after it.
 - A resident segment's decoder closes by itself after 3 s without a request.
 - Call `releaseScrubPreviewDecoders()` when the scrub ends to close the rest at once.
+- A software session decodes its stills from the packet cache or the DVR ring with one decoder of its own. It opens on the first still request and stays open until the session stops or `releaseScrubPreviewDecoders()` closes it. The next still opens it again (AE#1153).
 
 **The keyframe still ladder.** On a native VOD session, a position no resident segment covers is answered from the keyframe still ladder instead of nil. The ladder is a sparse set of keyframe stills the engine collects in the background.
 
@@ -2568,7 +2602,7 @@ Measured with `aetherctl play --host-calls stopreopen@25` on a 1080p MKV from an
 
 **When it is reused.** Only when all of these hold. Anything else deletes the kept session, and the load runs as it does today.
 
-- The URL is the same, and the `LoadOptions` are equal apart from `sourceDiagnosticsContext` and `progressiveSegmentDelivery`. A different signature in a signed URL is a different source.
+- The URL is the same, and the `LoadOptions` are equal apart from `sourceDiagnosticsContext`, `progressiveSegmentDelivery` and `autoplay`. A paused mount and a playing one share the kept session. A different signature in a signed URL is a different source.
 - What the engine derives on top (display capabilities, the audio stream, the Dolby Vision handling, the audio delay and shaping) is the same.
 - The source gives the same segment plan.
 
@@ -2634,11 +2668,11 @@ A "tuning field" is one that `reloadAtCurrentPosition(applying:)` can correct on
 | `heldSourceConnection` | false | Ask the source **once** and pull it, instead of asking again every 8 to 16 MB of drain (AE#377). **Names the session.** See [`heldSourceConnection`](#heldsourceconnection). |
 | `sequentialOrigin` | false | Declare an origin that fakes its range answers: one long-lived unranged GET, no ranged probes, a non-seekable byte source (pb). See [`sequentialOrigin`](#sequentialorigin). |
 | `declaredDurationSeconds` | nil | Trusted duration, overriding the container's. Required together with `sequentialOrigin` on VOD, where the tail read is gone. |
-| `probesize`, `maxAnalyzeDuration` | nil | Caller-bounded open-time probe budget (defaults 50 MB / 60 s). `probesize` is in bytes, `maxAnalyzeDuration` in **microseconds** (60 s is `60_000_000`). See the note below. |
+| `probesize`, `maxAnalyzeDuration` | nil | Caller-bounded open-time probe budget (defaults 50 MiB / 60 s on VOD, 50 MiB / 15 s on live). `probesize` is in bytes, `maxAnalyzeDuration` in **microseconds** (60 s is `60_000_000`). See the note below. |
 | `skipsContainerAttachments` | false | Never read a Matroska source's attached files (AE#956). See [`skipsContainerAttachments`](#skipscontainerattachments). |
 | `readsContainerAttachmentsAtOpen` | false | Read a Matroska source's attached files while it opens, before the first frame, instead of after it (AE#1129). See [`readsContainerAttachmentsAtOpen`](#readscontainerattachmentsatopen). |
 
-**`probesize`, `maxAnalyzeDuration`.** They fail **open** as long as some stream resolves: a budget that is too tight loads, with late-resolving tracks silently missing. If you tighten them, check that the tracks you need are there. A budget within which no stream resolves throws. Do not pass `0` for `maxAnalyzeDuration`; FFmpeg maps it to a shorter heuristic.
+**`probesize`, `maxAnalyzeDuration`.** They fail **open** as long as some stream resolves: a budget that is too tight loads, with late-resolving tracks silently missing. If you tighten them, check that the tracks you need are there. A budget within which no stream resolves throws. Do not pass `0` for `maxAnalyzeDuration`; FFmpeg maps it to a shorter heuristic. Live loads default to 50 MiB / 15 s with a 6-frame `fps_probe_size` cap. That skips FFmpeg's 20-frame frame-rate wait on MPEG-TS while keeping mid-GOP HEVC headroom. Audio-only live HLS and companion audio renditions default to 8 MiB / 5 s with the same 6-frame cap. Raw live HTTP streams whose initial bytes carry at least three aligned 188-byte TS or 192-byte M2TS packets with valid TS headers and a non-text `Content-Type` open directly as `mpegts`.
 
 ### Buffering and caching
 
@@ -2790,6 +2824,12 @@ The most requests the reader may have open against this origin at once. It count
 - Set it when the provider states a limit. `1` also turns off the speculative parallel paths, which exist only to overlap with the pump.
 - It counts **requests**, not TCP connections. Over HTTP/2 a session carries every request on one connection, but the origin still counts each one (AE#377).
 - It is also the only ceiling. Several engines playing from one origin are bounded by this value and by what the origin refuses, not by a transport pool underneath (AE#450).
+- **Live HLS ingest (`HLSLiveIngestReader`):**
+  - An explicit cap that stays full ends the session with a timeout (`URLError.timedOut`) after about 70 s; the declared ceiling is never exceeded. Each fetch uses a 10 s per-attempt admission wait and retries within the 60 s contention budget, without spending the 12 s network-unreachable budget.
+  - A learned cap goes over its limit once, after the first 10 s wait. Live playback cannot sit out 70 s for a limit the engine only guessed.
+  - A fetch keeps its place in the wait queue across those retries, so requests that arrive while it waits between attempts do not pass it.
+  - Destination and parent playlist origins are reserved atomically, so a blocked media or key CDN never holds a capped portal slot idle.
+  - Multi-slot caps partition across main video and an active companion audio reader.
 
 #### `sourceOpenPolicy`
 
@@ -2982,7 +3022,8 @@ Serves an I-frame rendition next to the master, so a stock `AVPlayerViewControll
 | `.avKit` | AVKit's write from the item. |
 | `.host` | A host that writes its own criteria before `load()`, or none, so the panel stays in the output format chosen in tvOS Settings (a Dynamic Range "System" setting). See the note below. |
 
-- **`.host`.** The engine never writes, and clears only criteria it left applied itself. It uses the brief play-gate budget instead of AVKit's one second, reads the panel as on its own path, and still waits out a switch it sees running.
+- **`.engine`.** A primary engine load credits elapsed load time since its synchronous criteria write against the 200 ms brief play-gate grace, while still running an immediate entry poll before starting playback.
+- **`.host`.** The engine never writes, and clears only criteria it left applied itself. It uses the full 200 ms brief play-gate budget instead of AVKit's one second, reads the panel as on its own path, and still waits out a switch it sees running.
 - `.avKit` and `.host` win over `suppressDisplayCriteria`. A `.secondary` engine never writes.
 
 **`suppressDisplayCriteria`.** The engine writes no display criteria because AVKit does (`AVPlayerViewController.appliesPreferredDisplayCriteriaAutomatically`). It is the older spelling of `displayCriteriaOwner = .avKit`, and the setting for previews and headless runs.
@@ -3011,6 +3052,7 @@ Serves the HDR master to an HDR-eligible display whose panel state is unproven. 
 
 - A panel that already proves HDR through the headroom skips the attempt.
 - A refusal costs one in-place media fallback, measured at 223 ms end to end (`-11868` after 54 ms, zero `errorLog` events, position kept, no visible black frame). It is remembered for the process, so a truly SDR display pays it once, not per title.
+- A panel that refuses silently costs more. The refusal then only shows when the withheld i-frame playlist times out, about 3.2 s on an Apple TV 4K over a cable that cannot carry the HDR link (AE#1143). A return from the background clears the latch, so such a panel pays that once per foregrounding.
 - Live tries too: the refusal arrives before the first frame, so the live fallback's rejoin at the edge (#130) lands where the session was joining anyway.
 - An ATTEMPT does not change the published `videoFormat`. An ACCEPTANCE does: a master AVFoundation has not refused after the settle window publishes the presented format. That is a stronger reading than the headroom, not a replacement for it.
 

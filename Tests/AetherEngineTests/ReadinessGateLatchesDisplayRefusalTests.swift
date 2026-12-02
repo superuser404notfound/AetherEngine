@@ -140,4 +140,13 @@ struct ReadinessGateLatchesDisplayRefusalTests {
         #expect(!gate.contains("airPlayHostSwapped("))
         #expect(gate.contains("gateItemURL("))
     }
+
+    @Test("the media fallback line names only what the media playlist gives up", .timeLimit(.minutes(3)))
+    func fallbackLineMatchesTheMaster() {
+        // A Profile 5 master has no HDR10 base; the media playlist plays the same dvh1 video.
+        #expect(StartupReadinessGate.mediaFallbackLoss(masterCarriesSupplementalCodecs: false)
+                == "same video; subtitle renditions dropped this session")
+        #expect(StartupReadinessGate.mediaFallbackLoss(masterCarriesSupplementalCodecs: true)
+                .hasPrefix("HDR10 base; DV upgrade"))
+    }
 }

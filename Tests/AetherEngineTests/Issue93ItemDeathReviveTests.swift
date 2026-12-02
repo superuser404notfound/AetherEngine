@@ -100,7 +100,7 @@ struct Issue93ItemDeathReviveTests {
             surfaceEndFailures: true, hasEverPlayed: false, hasPresentedFrame: true))
     }
 
-    @Test("startup death before the first frame stays with the startup watchdogs")
+    @Test("a startup death before the first frame is not a revive death (AE#1151 confirms it as a startup failure)")
     func startupDeathNotCounted() {
         #expect(!NativeAVPlayerHost.shouldCountEndFailureForRevive(
             surfaceEndFailures: false, hasEverPlayed: false, hasPresentedFrame: false))

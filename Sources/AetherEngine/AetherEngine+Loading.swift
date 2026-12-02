@@ -13,10 +13,24 @@ extension AetherEngine {
         hostIndex >= 0 ? Int(hostIndex) : requested.map { Int($0) }
     }
 
+    nonisolated static func basePlaybackOpenProfile(
+        isLive: Bool,
+        isHLSAudioOnly: Bool
+    ) -> DemuxerOpenProfile {
+        guard isLive else { return .playback }
+        return isHLSAudioOnly ? .liveHLSAudioIngest : .livePlayback
+    }
+
     /// The open profile every playback open uses (the probe, the loaders and the reload rebuild), so a
     /// new profile field reaches all of them. Audit LOAD-R202.
-    func playbackOpenProfile(options: LoadOptions) -> DemuxerOpenProfile {
-        DemuxerOpenProfile.playback.withProbeBudget(
+    func playbackOpenProfile(options: LoadOptions, reader: IOReader? = nil) -> DemuxerOpenProfile {
+        // Before probing, only an explicit audio-only request makes video parameters unnecessary.
+        let activeReader = reader ?? customReader
+        let profile = Self.basePlaybackOpenProfile(
+            isLive: options.isLive,
+            isHLSAudioOnly: options.audioOnly && activeReader is HLSLiveIngestReader
+        )
+        return profile.withProbeBudget(
             probesize: options.probesize, maxAnalyzeDuration: options.maxAnalyzeDuration)
             .withSequentialOrigin(options.sequentialOrigin, declaredDuration: options.declaredDurationSeconds)
             .withHeldSourceConnection(options.heldSourceConnection)
@@ -982,12 +996,11 @@ extension AetherEngine {
         }
         let upstreamSelfReportedTargetDuration = liveIngest?.upstreamTargetDuration
         // #199: in-engine reopen transport for live ingest sessions. Only HLSLiveIngestReader main
-        // readers are reconstructible blind (immutable URL + headers, hint always "mpegts"); the
-        // demuxed-audio shape is excluded because a reopen would also have to rebuild the side audio
-        // demuxer over the fresh companion. Other custom readers (disc, SMB) have no transport and
-        // keep the host-retune contract.
+        // readers are reconstructible blind (immutable URL + headers, hint always "mpegts"). Active
+        // side-audio sessions gate out reopen dynamically inside HLSVideoEngine (`sideAudioDemuxer == nil`),
+        // so a demuxed session whose companion failed over to muxed variant audio at startup keeps live reopen.
         let ingestReopenFactory: HLSVideoEngine.CustomSourceReopenFactory?
-        if isLive, let ingestReader = customReader as? HLSLiveIngestReader, companionAudioReader == nil {
+        if isLive, let ingestReader = customReader as? HLSLiveIngestReader {
             ingestReopenFactory = {
                 ingestReader.makeFreshMainReader().map { (reader: $0 as IOReader, formatHint: "mpegts") }
             }
@@ -2202,7 +2215,20 @@ extension AetherEngine {
         elType: String? = nil,
         audioOutputWaitsForPlayGate: Bool = false
     ) async throws {
+        var unconsumedDemuxer = preopenedDemuxer
+        defer {
+            if let dem = unconsumedDemuxer {
+                dem.markClosed()
+                BlockingWork.detached { dem.close() }
+            }
+        }
+        if let hook = beforeSoftwareHostBuildForTesting {
+            await hook()
+        }
         try checkLoadCurrent(generation)
+        // Software playback never merges a live companion audio rendition; close any unconsumed
+        // companion reader on reload/escalation paths as well as initial load.
+        (customReader as? LiveIngestSourceInfo)?.companionAudioReader?.close()
         sessionCacheStatusToken &+= 1
         diagnostics.sessionCacheStatus = .inactive
         let deinterlaceMode = loadedOptions.deinterlaceMode
@@ -2437,33 +2463,45 @@ extension AetherEngine {
         let packetCacheStorage = loadedOptions.softwarePacketCacheStorage
         let dvrRetention = loadedOptions.softwareDVRRetention
         let liveDVRByteBudget = loadedOptions.liveDVRByteBudget
-        try await BlockingWork.detached(priority: .userInitiated) {
-            [host, preopenedDemuxer, url, sourceHTTPHeaders, openProfile, isLive, dvrWindowSeconds, networkPhaseSink] in
-            let dem: Demuxer
-            if let pre = preopenedDemuxer {
-                dem = pre
-            } else {
-                dem = Demuxer()
-                try dem.open(url: url, extraHeaders: sourceHTTPHeaders, profile: openProfile, isLive: isLive)
+        let handedOffDemuxer = unconsumedDemuxer
+        unconsumedDemuxer = nil
+        do {
+            try await BlockingWork.detached(priority: .userInitiated) {
+                [host, handedOffDemuxer, url, sourceHTTPHeaders, openProfile, isLive, dvrWindowSeconds, networkPhaseSink] in
+                let dem: Demuxer
+                if let pre = handedOffDemuxer {
+                    dem = pre
+                } else {
+                    dem = Demuxer()
+                    try dem.open(url: url, extraHeaders: sourceHTTPHeaders, profile: openProfile, isLive: isLive)
+                }
+                dem.onNetworkPhaseChanged = networkPhaseSink
+                try await host.load(
+                    demuxer: dem,
+                    startPosition: startPosition,
+                    audioSourceStreamIndex: audioSourceStreamIndex,
+                    isLive: isLive,
+                    dvrWindowSeconds: dvrWindowSeconds,
+                    dvrRetention: dvrRetention,
+                    liveDVRByteBudget: liveDVRByteBudget,
+                    forwardBufferSegments: forwardBufferSegments,
+                    packetCacheStorage: packetCacheStorage,
+                    sessionCacheByteBudget: sessionCacheByteBudget
+                )
+            }.value
+            if loadGeneration != generation {
+                if let dem = host.stopDetachingDemuxer() {
+                    BlockingWork.detached { dem.close() }
+                }
+                if self.softwareHost === host { self.softwareHost = nil }
+                try checkLoadCurrent(generation)
             }
-            dem.onNetworkPhaseChanged = networkPhaseSink
-            try await host.load(
-                demuxer: dem,
-                startPosition: startPosition,
-                audioSourceStreamIndex: audioSourceStreamIndex,
-                isLive: isLive,
-                dvrWindowSeconds: dvrWindowSeconds,
-                dvrRetention: dvrRetention,
-                liveDVRByteBudget: liveDVRByteBudget,
-                forwardBufferSegments: forwardBufferSegments,
-                packetCacheStorage: packetCacheStorage,
-                sessionCacheByteBudget: sessionCacheByteBudget
-            )
-        }.value
-        // Superseded: stop idempotently to tear down the demuxer the detached closure opened, then unwind.
-        if loadGeneration != generation {
-            host.stop()
-            try checkLoadCurrent(generation)
+        } catch {
+            if let dem = host.stopDetachingDemuxer() {
+                BlockingWork.detached { dem.close() }
+            }
+            if self.softwareHost === host { self.softwareHost = nil }
+            throw error
         }
         #if DEBUG
         softwareHostLoadedForTesting?(host)
@@ -2485,6 +2523,16 @@ extension AetherEngine {
         preopenedDemuxer: Demuxer?,
         generation: UInt64
     ) async throws {
+        var unconsumedDemuxer = preopenedDemuxer
+        defer {
+            if let dem = unconsumedDemuxer {
+                dem.markClosed()
+                BlockingWork.detached { dem.close() }
+            }
+        }
+        if let hook = beforeAudioHostBuildForTesting {
+            await hook()
+        }
         await activateRendererAudioSession(audioSourceStreamIndex: audioSourceStreamIndex)
         try checkLoadCurrent(generation)
         let host = AudioPlaybackHost()
@@ -2526,26 +2574,38 @@ extension AetherEngine {
             self?.hop(for: generation) { [weak self] in self?.setReaderNetworkPhase(phase) }   // audit Vcore-101
         }
         if loadGeneration == generation { recordStartupCheckpoint(.sessionConstructed) }   // #361
-        try await BlockingWork.detached(priority: .userInitiated) {
-            [host, preopenedDemuxer, url, sourceHTTPHeaders, openProfile, networkPhaseSink] in
-            let dem: Demuxer
-            if let pre = preopenedDemuxer {
-                dem = pre
-            } else {
-                dem = Demuxer()
-                try dem.open(url: url, extraHeaders: sourceHTTPHeaders, profile: openProfile)
+        let handedOffDemuxer = unconsumedDemuxer
+        unconsumedDemuxer = nil
+        do {
+            try await BlockingWork.detached(priority: .userInitiated) {
+                [host, handedOffDemuxer, url, sourceHTTPHeaders, openProfile, networkPhaseSink] in
+                let dem: Demuxer
+                if let pre = handedOffDemuxer {
+                    dem = pre
+                } else {
+                    dem = Demuxer()
+                    try dem.open(url: url, extraHeaders: sourceHTTPHeaders, profile: openProfile)
+                }
+                dem.onNetworkPhaseChanged = networkPhaseSink
+                try await host.load(
+                    demuxer: dem,
+                    startPosition: startPosition,
+                    audioSourceStreamIndex: audioSourceStreamIndex
+                )
+            }.value
+            if loadGeneration != generation {
+                if let dem = host.stopDetachingDemuxer() {
+                    BlockingWork.detached { dem.close() }
+                }
+                if self.audioHost === host { self.audioHost = nil }
+                try checkLoadCurrent(generation)
             }
-            dem.onNetworkPhaseChanged = networkPhaseSink
-            try await host.load(
-                demuxer: dem,
-                startPosition: startPosition,
-                audioSourceStreamIndex: audioSourceStreamIndex
-            )
-        }.value
-        // Superseded: re-stop detached host, then throw.
-        if loadGeneration != generation {
-            host.stop()
-            try checkLoadCurrent(generation)
+        } catch {
+            if let dem = host.stopDetachingDemuxer() {
+                BlockingWork.detached { dem.close() }
+            }
+            if self.audioHost === host { self.audioHost = nil }
+            throw error
         }
     }
 

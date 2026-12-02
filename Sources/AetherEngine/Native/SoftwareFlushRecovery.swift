@@ -148,9 +148,10 @@ final class SWKeyframeLedger: @unchecked Sendable {
     private var awaitingKeyframe = false
     private var droppedWhileAwaiting = 0
 
-    /// A keyframe sits in the parked-packet FIFO of at most `parkedVideoCap` packets (256), so no more
-    /// than that many can be pending; the bound only guards a decoder that stops taking packets.
-    static let capacity = 256
+    /// A keyframe sits in the parked-packet FIFO until the decoder takes it. Past the packet cap a VOD read
+    /// may park up to 60 s of video (AE#1152), which for an all-intra stream at 240 fps is 14,400
+    /// keyframes; the bound only guards a decoder that stops taking packets.
+    static let capacity = 16_384
 
     /// A source whose keyframes carry no flag would otherwise lose its video for good; after this many
     /// dropped packets the gate lets the next one through.

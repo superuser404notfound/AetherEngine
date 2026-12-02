@@ -70,6 +70,13 @@ public enum EngineTLS {
     /// (AVIOReader, SourcePrewarmFetcher) still answers for its task; one that
     /// does not (the relay's pump) falls back to this.
     class RedirectScrubbingDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+        let mergesIsolatedCookieJar: Bool
+
+        init(mergesIsolatedCookieJar: Bool = false) {
+            self.mergesIsolatedCookieJar = mergesIsolatedCookieJar
+            super.init()
+        }
+
         func urlSession(
             _ session: URLSession,
             task: URLSessionTask,
@@ -78,15 +85,55 @@ public enum EngineTLS {
             completionHandler: @escaping (URLRequest?) -> Void
         ) {
             let original = task.originalRequest
-            completionHandler(RedirectHeaderPolicy.redirectRequest(
+            // CFNetwork strips Authorization / Proxy-Authorization before calling willPerformHTTPRedirection
+            // even on same-origin 302s; pass them as extraHeaders so RedirectHeaderPolicy keeps them on
+            // same-origin redirects and scrubs them on cross-origin hops.
+            var originalAuthHeaders: [String: String] = [:]
+            if let auth = original?.value(forHTTPHeaderField: "Authorization") {
+                originalAuthHeaders["Authorization"] = auth
+            }
+            if let proxyAuth = original?.value(forHTTPHeaderField: "Proxy-Authorization") {
+                originalAuthHeaders["Proxy-Authorization"] = proxyAuth
+            }
+            var redirected = RedirectHeaderPolicy.redirectRequest(
                 request,
                 originalURL: original?.url,
                 originalRange: original?.value(forHTTPHeaderField: "Range"),
-                extraHeaders: [:]))
+                extraHeaders: originalAuthHeaders)
+            if mergesIsolatedCookieJar,
+               session.configuration.httpShouldSetCookies,
+               session.configuration.httpCookieAcceptPolicy != .never,
+               let cookieStorage = session.configuration.httpCookieStorage,
+               cookieStorage !== HTTPCookieStorage.shared {
+                if let responseURL = response.url,
+                   let headerFields = response.allHeaderFields as? [String: String] {
+                    let received = HTTPCookie.cookies(withResponseHeaderFields: headerFields, for: responseURL)
+                    if !received.isEmpty {
+                        cookieStorage.setCookies(received, for: responseURL, mainDocumentURL: nil)
+                    }
+                }
+                if RedirectHeaderPolicy.credentialsAllowed(from: original?.url, to: redirected.url),
+                   let callerCookieHeader = redirected.value(forHTTPHeaderField: "Cookie"),
+                   let targetURL = redirected.url {
+                    let jarCookies = cookieStorage.cookies(for: targetURL) ?? []
+                    if !jarCookies.isEmpty {
+                        redirected.setValue(
+                            RedirectHeaderPolicy.mergeCookieHeader(
+                                callerCookieHeader: callerCookieHeader, jarCookies: jarCookies),
+                            forHTTPHeaderField: "Cookie"
+                        )
+                    }
+                }
+            }
+            completionHandler(redirected)
         }
     }
 
     final class SessionTrustDelegate: RedirectScrubbingDelegate, @unchecked Sendable {
+        override init(mergesIsolatedCookieJar: Bool = false) {
+            super.init(mergesIsolatedCookieJar: mergesIsolatedCookieJar)
+        }
+
         func urlSession(
             _ session: URLSession,
             didReceive challenge: URLAuthenticationChallenge,

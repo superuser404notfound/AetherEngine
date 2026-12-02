@@ -1,4 +1,3 @@
-import Combine
 import Foundation
 import Testing
 import AetherLibavcodec
@@ -96,12 +95,12 @@ struct SupersededProbeGeometryTests {
         defer { origin.stop() }
         let engine = try AetherEngine()
         defer { engine.stop() }
-        // The open's last stage hops to the main actor ahead of the open's own continuation, so
-        // every request from here on is the audit's.
-        let sub = engine.$startupProgress.sink { progress in
-            if progress?.checkpoint == .streamsProbed { origin.holdLaterRequests() }
-        }
-        defer { sub.cancel() }
+        // The probe task ends on its own thread before the load reads its result, so every request
+        // from here on is the audit's. A `.streamsProbed` sink used to set the hold. Once the probe
+        // started ahead of the audio-session wait (PR #1147), that sink's main-actor hop could come
+        // after the audit's request under CPU load: the audit went out unheld and the wait below
+        // spun until the time limit (sampled: parked in `waitFor { origin.held.entered }`).
+        engine.probeTaskCompletedForTesting = { origin.holdLaterRequests() }
 
         let superseded = Task { @MainActor in
             try await engine.load(url: try #require(URL(string: "http://127.0.0.1:\(origin.port)/p5.mp4")))

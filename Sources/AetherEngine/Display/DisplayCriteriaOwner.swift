@@ -27,4 +27,10 @@ extension LoadOptions {
     /// Whether a criteria write may still land inside the load, from a writer whose timing the engine does
     /// not control. Only AVKit's does; the engine's and the host's happened before the item was built.
     var awaitsInboundCriteriaWrite: Bool { effectiveDisplayCriteriaOwner == .avKit }
+
+    /// Whether the engine wrote criteria synchronously before building the session and can therefore credit
+    /// elapsed load time against Stage 1's `.brief` (200 ms) start grace.
+    var creditsElapsedLoadTimeAgainstBriefPlayGate: Bool {
+        engineWritesDisplayCriteria && !awaitsInboundCriteriaWrite
+    }
 }

@@ -15,6 +15,9 @@ enum RedirectHeaderPolicy {
         "x-emby-token",
         "x-emby-authorization",
         "x-mediabrowser-token",
+        "x-plex-token",
+        "x-api-key",
+        "api-key",
     ]
 
     static func headersToReplay(
@@ -56,6 +59,9 @@ enum RedirectHeaderPolicy {
         if let originalRange {
             updated.setValue(originalRange, forHTTPHeaderField: "Range")
         }
+        if !jarCookiesAllowed(from: originalURL, to: updated.url) {
+            updated.httpShouldHandleCookies = false
+        }
         if !credentialsAllowed(from: originalURL, to: updated.url) {
             for name in credentialHeaders {
                 updated.setValue(nil, forHTTPHeaderField: name)
@@ -67,6 +73,41 @@ enum RedirectHeaderPolicy {
             updated.setValue(value, forHTTPHeaderField: name)
         }
         return updated
+    }
+
+    /// Merges a caller-supplied `Cookie` header with cookies stored in a session's `HTTPCookieStorage`
+    /// for the destination URL. `Set-Cookie` jar values win on same-name collisions so rotated tokens
+    /// replace stale caller values while non-colliding caller cookies stay intact.
+    static func mergeCookieHeader(callerCookieHeader: String, jarCookies: [HTTPCookie]) -> String {
+        var orderedNames: [String] = []
+        var entriesByName: [String: (value: String, hasEquals: Bool)] = [:]
+        for rawPair in callerCookieHeader.split(separator: ";") {
+            let trimmed = rawPair.trimmingCharacters(in: .whitespaces)
+            guard !trimmed.isEmpty else { continue }
+            if let eq = trimmed.firstIndex(of: "=") {
+                let name = String(trimmed[..<eq]).trimmingCharacters(in: .whitespaces)
+                let value = String(trimmed[trimmed.index(after: eq)...]).trimmingCharacters(in: .whitespaces)
+                guard !name.isEmpty else { continue }
+                if entriesByName[name] == nil { orderedNames.append(name) }
+                entriesByName[name] = (value, true)
+            } else {
+                if entriesByName[trimmed] == nil { orderedNames.append(trimmed) }
+                entriesByName[trimmed] = ("", false)
+            }
+        }
+        for cookie in jarCookies {
+            if entriesByName[cookie.name] == nil {
+                orderedNames.append(cookie.name)
+            }
+            entriesByName[cookie.name] = (cookie.value, true)
+        }
+        return orderedNames.compactMap { name in
+            guard let entry = entriesByName[name] else { return nil }
+            if entry.value.isEmpty {
+                return entry.hasEquals ? "\(name)=" : name
+            }
+            return "\(name)=\(entry.value)"
+        }.joined(separator: "; ")
     }
 
     /// An https source redirected to plain http on a public host: App Transport Security refuses
@@ -142,6 +183,20 @@ enum RedirectHeaderPolicy {
                 .max { $0.key.count < $1.key.count }
             return parent?.value.allowsInsecureHTTP ?? arbitraryLoads
         }
+    }
+
+    /// Whether the session's cookie store may add its cookies to a request for `target`. Cookies are
+    /// scoped by host, not by port or scheme, so on another port or a plain-http hop of the same host
+    /// the store would hand over the origin's own cookies; those hops get none. Another host keeps
+    /// the store and gets what cookie domain matching gives it: the cookies it set itself, plus any
+    /// a server scoped to a shared parent domain on purpose. A CDN that authenticates with a session
+    /// cookie (Akamai `hdntl`, CloudFront signed cookies) refuses every request without it.
+    static func jarCookiesAllowed(from original: URL?, to target: URL?) -> Bool {
+        if credentialsAllowed(from: original, to: target) { return true }
+        guard let fromHost = original?.host?.lowercased(), let toHost = target?.host?.lowercased() else {
+            return false
+        }
+        return fromHost != toHost
     }
 
     /// Same host and no TLS downgrade. Ports may differ only across an http -> https
