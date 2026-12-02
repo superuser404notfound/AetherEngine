@@ -33,4 +33,15 @@ struct OneShotSlot<Value> {
         attempted = false
         return held
     }
+
+    /// Hands back a built value and lets the next `resolve` build it again, inside the same session
+    /// (AE#1153). A build that failed stays failed, so a scrub after a release does not retry a
+    /// source that cannot open sixteen times a second.
+    @discardableResult
+    mutating func release() -> Value? {
+        guard let held = value else { return nil }
+        value = nil
+        attempted = false
+        return held
+    }
 }

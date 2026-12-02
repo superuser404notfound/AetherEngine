@@ -462,7 +462,7 @@ On-demand MPEG-DASH (AE#859): one static Period, each representation a single `S
 | `SoftwareStillExtractor.swift` | #544: decodes one still from the software live path's packet window with a real `SoftwareVideoDecoder`. |
 | `PausedFirstFrame.swift` | Sodalite#104: a pause before the first frame still decodes and shows that frame instead of black. |
 | `SeekWindow.swift` | AE#491: the stretch between a seek's request and its completion, and what reads mean inside it. |
-| `OneShotSlot.swift` | AE#595: a value built at most once on first use and never retried after a failure. |
+| `OneShotSlot.swift` | AE#595: a value built at most once on first use and never retried after a failure. `release()` lets a built value be rebuilt after a close (AE#1153). |
 | `AudibleSelectionReadback.swift` | AE#458: what AVFoundation resolved from the served audio, as one log line. |
 | `RemoteHLSCueClock.swift` | AE#616: the offset between AVPlayer's item time and presented media time on the bypass, from the engine's own renditions. |
 | `RemoteHLSCueClockObserver.swift` | AE#616: feeds `RemoteHLSCueClock` from a non-suppressing legible output on the bypass item. |

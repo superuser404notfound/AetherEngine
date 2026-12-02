@@ -23,12 +23,18 @@ extension AetherEngine {
 
     /// Closes every scrub-still decoder now and returns once they are closed. Call it when the
     /// scrub ends. The extractors and their cached stills stay, so the next request answers from
-    /// the cache or reopens its decoder. Playback is untouched (AE#1059).
+    /// the cache or reopens its decoder. Playback is untouched (AE#1059). On a software session this
+    /// includes the decoder that serves stills from the packet cache or the live DVR ring, which the
+    /// next still builds again (AE#1153).
     public func releaseScrubPreviewDecoders() async {
         let extractors = scrubThumbnailExtractors.map(\.extractor)
+        let host = softwareHost
         await withTaskGroup(of: Void.self) { group in
             for extractor in extractors {
                 group.addTask { await extractor.releaseDecoder() }
+            }
+            if let host {
+                group.addTask { await host.releaseStillDecoder() }
             }
         }
     }
