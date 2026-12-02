@@ -27,7 +27,7 @@ struct SWDemuxReadGateTests {
             lastAudioPts: clock + 1.0, clockSeconds: clock) == false)
     }
 
-    @Test("the packet cap holds the read on its own")
+    @Test("without a byte count (Live), the packet cap holds the read on its own")
     func capIsTheBackstop() {
         let clock = 100.0
         #expect(SoftwarePlaybackHost.shouldHoldDemuxRead(
@@ -168,6 +168,55 @@ struct SWDemuxReadGateTests {
                 #expect(w >= 0.005 && w <= 0.020)
             }
         }
+    }
+
+    // MARK: - Video laid out far ahead of audio (AE#1152)
+
+    /// A Matroska file read 501 video packets (20.9 s at 23.976 fps) between two audio packets. The
+    /// cap held the read at 256 with the last audio at 0.05 s, so no read could ever reach the next
+    /// one: the clock crawled at a third of real time behind rebuffer pauses and never resumed.
+    @Test("on VOD, audio short of its lead reads past the packet cap")
+    func starvedAudioReadsPastTheCap() {
+        let clock = 1.13
+        #expect(!SoftwarePlaybackHost.shouldHoldDemuxRead(
+            parkedCount: 256, parkedCap: cap, clockArmed: true,
+            lastAudioPts: 0.05, clockSeconds: clock, parkedBytes: 40 << 20))
+        #expect(!SoftwarePlaybackHost.shouldHoldDemuxRead(
+            parkedCount: 829, parkedCap: cap, clockArmed: true,
+            lastAudioPts: clock + 1, clockSeconds: clock, parkedBytes: 120 << 20))
+    }
+
+    @Test("on VOD, an armed clock with no audio fed yet reads past the packet cap")
+    func noAudioYetReadsPastTheCap() {
+        #expect(!SoftwarePlaybackHost.shouldHoldDemuxRead(
+            parkedCount: 256, parkedCap: cap, clockArmed: true,
+            lastAudioPts: .nan, clockSeconds: 10, parkedBytes: 40 << 20))
+    }
+
+    @Test("the byte ceiling holds a starved read")
+    func starvedAudioByteCeiling() {
+        let ceiling = SoftwarePlaybackHost.starvedAudioParkedByteCeiling
+        #expect(SoftwarePlaybackHost.shouldHoldDemuxRead(
+            parkedCount: 4_000, parkedCap: cap, clockArmed: true,
+            lastAudioPts: 0.05, clockSeconds: 1, parkedBytes: ceiling))
+        #expect(!SoftwarePlaybackHost.shouldHoldDemuxRead(
+            parkedCount: 4_000, parkedCap: cap, clockArmed: true,
+            lastAudioPts: 0.05, clockSeconds: 1, parkedBytes: ceiling - 1))
+    }
+
+    /// #337 still needs the cap before the clock is armed: that is where the parked-video arming exit runs.
+    @Test("past the cap, a met lead or an unarmed clock still holds")
+    func capStillHoldsWithoutStarvation() {
+        let clock = 100.0
+        #expect(SoftwarePlaybackHost.shouldHoldDemuxRead(
+            parkedCount: cap, parkedCap: cap, clockArmed: true,
+            lastAudioPts: clock + AudioLookaheadPolicy.targetLeadSeconds, clockSeconds: clock, parkedBytes: 1 << 20))
+        #expect(SoftwarePlaybackHost.shouldHoldDemuxRead(
+            parkedCount: cap, parkedCap: cap, clockArmed: false,
+            lastAudioPts: .nan, clockSeconds: 0, parkedBytes: 1 << 20))
+        #expect(SoftwarePlaybackHost.shouldHoldDemuxRead(
+            parkedCount: cap, parkedCap: cap, clockArmed: true,
+            lastAudioPts: 0.05, clockSeconds: .nan, parkedBytes: 1 << 20))
     }
 
     // MARK: - Video starved behind an audio burst (AE#1145)

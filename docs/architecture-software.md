@@ -201,6 +201,14 @@ A seek closes the arm again. Why both conditions:
 
 **The read gate follows the source's interleave.** The gate assumes a source that interleaves audio and video tightly, within the 4 s lead and the 256-packet cap. A source that interleaves in larger pieces gets a gate sized from that geometry (`SoftwareReadGateBudget`, AE#1079). Otherwise the next piece of the other track sits behind a held read. Then the picture freezes while the sound plays on, or the clock stalls on a full queue. Only DASH reports its interleave today (the subsegment durations from its `sidx`, see [MPEG-DASH](formats.md#mpeg-dash-on-demand)). Every other source keeps 4 s and 256 packets.
 
+**On VOD, missing audio reads past the packet cap (AE#1152).** The 256-packet cap holds only while audio has its lead or the clock is not armed yet. When audio is short of its lead, the next audio packet lies further on in the file, so the loop keeps reading and parks video until the parked bytes reach 192 MB (`starvedAudioParkedByteCeiling`).
+
+- Why: a Matroska file held 501 video packets (20.9 s at 23.976 fps) between two audio packets, and up to 829 an hour in. The cap stopped the read at 256 with the last audio at 0.05 s. The clock then crawled at about a third of real time behind rebuffer pauses that never ended.
+- Cost: the parked video stays in memory for as long as the file runs that far ahead. That file needs about 150 MB (35 s of 36 Mbit/s video). A source that never delivers audio parks up to the ceiling too.
+- At the ceiling the cap holds again, and playback falls back to the old crawl.
+- Live keeps the absolute cap under its own 4 MiB budget.
+- `[SWHost] AE#1152 read passes the 256-packet cap to reach audio` marks each stretch, `parked video back under the packet cap` its end, and `reached its 192 MB ceiling` a source past the ceiling.
+
 **The resume.** After such a pause the clock restarts through the video preroll, and a full layer counts as ready there (`SampleBufferRenderer.prerollSatisfied`).
 
 - Why: the frames already handed over sit at or behind the stopped clock, and nothing more fits until it runs. Without this rule the gate would wait out `AudioOutput.prerollTimeout`, and the clock would stand 2 s longer with the phase already back at `.playing`.
