@@ -764,6 +764,13 @@ public final class AetherEngine: ObservableObject {
     /// settles it. Whether a deinterlacer actually runs is `decodedVideoFormat?.deinterlace`.
     @Published public internal(set) var sourceVideoScan: VideoScan = .unknown
 
+    /// The 3D layout the source declares, read at load: the video stream's `AV_PKT_DATA_STEREO3D` (Matroska
+    /// `StereoMode`, an MP4's `st3d` or `vexu`) and its multilayer disposition (MV-HEVC), the declaration
+    /// `StereoPresentation.automatic` acts on. The same on every system and under every presentation, so a
+    /// host that draws the views itself under `.mono` reads it too. nil before load, without video, when the
+    /// source declares nothing and on the probe-free remote-HLS bypass.
+    @Published public internal(set) var sourceVideoStereoLayout: VideoStereoLayout? = nil
+
     /// Declared source video bitrate in bits/second (0 when the container declares none). From the video
     /// stream's `codecpar.bit_rate`, or the Matroska `BPS` statistics tag when that is 0 (mkvmerge). Static
     /// container info for Stats-for-Nerds; the live per-second rate lives in `LiveTelemetry`.
@@ -5436,6 +5443,7 @@ public final class AetherEngine: ObservableObject {
         var measuredFrameRate: AVRational? = nil
         var detectedVideoBitrate: Int64 = 0
         var detectedVideoStreamFormat: VideoStreamFormat? = nil
+        var detectedVideoStereoLayout: VideoStereoLayout? = nil
         var detectedDVProfile: Bool = false
         // `dolbyVisionHandling = .baseLayerOnly` resolved against this source: the two halves the
         // format clamp, the criteria request and the software-path guard below all read.
@@ -5629,6 +5637,9 @@ public final class AetherEngine: ObservableObject {
                 probedGeometry = (width, height, sar.map { Double($0.num) / Double($0.den) })
                 detectedVideoBitrate = probe.declaredBitrate(stream: stream)
                 detectedVideoStreamFormat = VideoStreamFormat(codecpar: stream.pointee.codecpar)
+                detectedVideoStereoLayout = VideoStereoLayout.resolve(
+                    multilayer: (stream.pointee.disposition & AV_DISPOSITION_MULTILAYER) != 0,
+                    containerStereo: StereoVideoSignal.containerStereo(stream.pointee.codecpar))
             }
             probedAudioTracks = probe.audioTrackInfos()
             probedSubtitleTracks = probe.subtitleTrackInfos()
@@ -5794,6 +5805,7 @@ public final class AetherEngine: ObservableObject {
         sourceVideoFrameRate = detectedRate
         sourceVideoBitrate = detectedVideoBitrate
         sourceVideoStreamFormat = detectedVideoStreamFormat
+        sourceVideoStereoLayout = detectedVideoStereoLayout
         sourceVideoCodecName = detectedCodecID == AV_CODEC_ID_NONE
             ? nil
             : avcodec_get_name(detectedCodecID).map { String(cString: $0) }
@@ -8228,6 +8240,7 @@ public final class AetherEngine: ObservableObject {
         sourceVideoScan = .unknown
         sourceVideoBitrate = 0
         sourceVideoStreamFormat = nil
+        sourceVideoStereoLayout = nil
         decodedVideoFormat = nil
         sourceVideoCodecName = nil
         sourceContainerFormat = nil
