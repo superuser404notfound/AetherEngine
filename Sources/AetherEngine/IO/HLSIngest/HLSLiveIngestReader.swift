@@ -492,7 +492,7 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, @uncheck
     /// audio reader's lifetime is owned by its parent and never reopens independently.
     func makeFreshMainReader() -> HLSLiveIngestReader? {
         guard role == .mainVideo else { return nil }
-        let activeTransport = transport.isInvalidated ? TuneTransport() : transport
+        let activeTransport = transport.isInvalidated ? TuneTransport(deadlines: transport.deadlines) : transport
         let fresh = HLSLiveIngestReader(playlistURL: playlistURL, httpHeaders: currentHeaders, role: .mainVideo,
                                         partnerCoordination: nil, transport: activeTransport,
                                         allowsCompanionAudio: false, diagnosticContext: diagnosticContext,
@@ -533,17 +533,34 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, @uncheck
     /// OriginRequestBudget enforces provider limits across tunes.
     static let sharedSessionConnectionsPerHost = 64
 
+    /// The real-time limits a tune runs under. Production always uses the shipped values.
+    ///
+    /// Tests that hold a request at a gated origin set longer ones through `deadlinesForTesting`: a
+    /// held request with no bytes ends after `request` seconds, and a CI runner can leave a test
+    /// unscheduled for longer than that between holding it and looking at what the reader did.
+    struct Deadlines: Sendable, Equatable {
+        var request: TimeInterval = 10
+        var resource: TimeInterval = 30
+        var admissionRetry: TimeInterval = HLSLiveIngestReader.refreshRetryBudget
+
+        static let shipped = Deadlines()
+    }
+
+    /// Read once, when a tune's transport is built, on the task that builds it. Companion readers and
+    /// in-session reopens share or inherit that transport, so they keep the same limits.
+    @TaskLocal static var deadlinesForTesting: Deadlines?
+
     /// Configuration factory for a tune's ephemeral `URLSession`. Internal so tests can verify the
     /// exact shipped per-tune connection pool and private cookie-jar settings directly.
-    static func makeSharedSessionConfiguration() -> URLSessionConfiguration {
+    static func makeSharedSessionConfiguration(deadlines: Deadlines = .shipped) -> URLSessionConfiguration {
         let config = URLSessionConfiguration.ephemeral
         config.httpMaximumConnectionsPerHost = sharedSessionConnectionsPerHost
         config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
         config.urlCache = nil
         config.urlCredentialStorage = nil
-        config.timeoutIntervalForRequest = 10
+        config.timeoutIntervalForRequest = deadlines.request
         // 30s resource ceiling: one-shot fetches must fail fast so the host can fall back. The c7592ed no-ceiling lesson applies to long-lived stream connections, not bounded one-shot fetches.
-        config.timeoutIntervalForResource = 30
+        config.timeoutIntervalForResource = deadlines.resource
         return config
     }
 
@@ -560,9 +577,12 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, @uncheck
         var keyCacheOrder: [String] = []
         var inFlightKeyFetches: [String: InFlightKeyFetch] = [:]
         var nextKeyFetchID: UInt64 = 0
+        let deadlines: HLSLiveIngestReader.Deadlines
 
-        init() {
-            let config = HLSLiveIngestReader.makeSharedSessionConfiguration()
+        init(deadlines: HLSLiveIngestReader.Deadlines? = nil) {
+            let deadlines = deadlines ?? HLSLiveIngestReader.deadlinesForTesting ?? .shipped
+            self.deadlines = deadlines
+            let config = HLSLiveIngestReader.makeSharedSessionConfiguration(deadlines: deadlines)
             self.cookieStorage = (config.httpShouldSetCookies
                 && config.httpCookieAcceptPolicy != .never
                 && config.httpCookieStorage !== HTTPCookieStorage.shared) ? config.httpCookieStorage : nil
@@ -1306,6 +1326,9 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, @uncheck
         private(set) var allowLeafOvercommit = false
         private var startedAt: Date?
         private var attempts = 0
+        private let retryBudget: TimeInterval
+
+        init(retryBudget: TimeInterval) { self.retryBudget = retryBudget }
 
         mutating func next(after admission: BudgetAdmissionTimeoutError, slotWaitOverride: TimeInterval?) -> Next {
             if !admission.hasExplicitHostLimit, !allowLeafOvercommit {
@@ -1316,7 +1339,7 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, @uncheck
             startedAt = start
             attempts += 1
             let delay = HLSLiveIngestReader.admissionRetryDelay(attempt: attempts, slotWaitOverride: slotWaitOverride)
-            guard Date().addingTimeInterval(delay) < start.addingTimeInterval(HLSLiveIngestReader.refreshRetryBudget)
+            guard Date().addingTimeInterval(delay) < start.addingTimeInterval(retryBudget)
             else { return .giveUp }
             return .after(delay)
         }
@@ -1334,7 +1357,7 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, @uncheck
     /// `refreshRetryBudget` so a previous session unwinding or a single-slot companion overlap does not
     /// kill the new tune on its first admission wait, while keeping HTTP/parse failures fail-fast.
     private func fetchInitialPlaylist(_ url: URL) async throws -> (HLSPlaylist, URL) {
-        var contention = AdmissionRetry()
+        var contention = AdmissionRetry(retryBudget: transport.deadlines.admissionRetry)
         while true {
             try Task.checkCancellation()
             do {
@@ -1360,7 +1383,7 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, @uncheck
     /// once. Returns the playlist and the URL it was read from, which later refreshes use.
     private func refreshMediaPlaylist(_ mediaURL: URL, canReresolve: Bool) async throws -> (HLSMediaPlaylist, URL) {
         var networkStartedAt: Date?
-        var contention = AdmissionRetry()
+        var contention = AdmissionRetry(retryBudget: transport.deadlines.admissionRetry)
         var budget = Self.unreachableRetryBudget
         var url = mediaURL
         var failures = 0
@@ -1624,7 +1647,7 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, @uncheck
         var lastFailure: Error = HLSIngestError.playlistUnreachable(status: -1)
         let limit = BoundedFetch.segmentLimit(forDuration: duration)
         var networkStartedAt: Date?
-        var contention = AdmissionRetry()
+        var contention = AdmissionRetry(retryBudget: transport.deadlines.admissionRetry)
         var budget = Self.unreachableRetryBudget
         var attempt = 0
         while true {
@@ -1769,7 +1792,7 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, @uncheck
         initialAttempt: (() async throws -> Data)? = nil
     ) async throws -> Data {
         var networkStartedAt: Date?
-        var contention = AdmissionRetry()
+        var contention = AdmissionRetry(retryBudget: transport.deadlines.admissionRetry)
         var budget = Self.unreachableRetryBudget
         var attempt = 0
         var usedInitialAttempt = false

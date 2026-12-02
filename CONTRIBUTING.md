@@ -53,6 +53,8 @@ A suite or test with `.offCooperativePoolOneLane` needs a `.timeLimit` of at lea
 
 The lane is for long CPU or GPU loops. A suite whose cases take milliseconds takes `.offCooperativePool` instead, which keeps it off the cooperative pool without the queue.
 
+A test that holds a request at a gated origin must not race the engine's own clocks. The same rule as 2 applies to the code under test: a live ingest reader ends a request that sends no bytes after 10 s, and a CI runner can leave a test unscheduled for longer than that, so the reader frees the slot before the test looks. Such a test runs under `.patientLiveIngest`, which sets the reader's request, resource and admission limits past the time limit through `HLSLiveIngestReader.deadlinesForTesting`. A test whose subject is one of those limits leaves the trait off. Main was red for half a day over this (PR #1147).
+
 ## Where playback bugs get fixed
 
 A bug that reproduces in a host app but traces back to decoding, demuxing, the audio bridge, or display routing gets fixed **in the engine**, not worked around in the host. If a change starts adding host-side compensation for engine behavior, that is a signal the fix belongs here instead. PRs that move logic in the right direction are very welcome.
