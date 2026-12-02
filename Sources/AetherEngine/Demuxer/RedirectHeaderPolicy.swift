@@ -185,14 +185,12 @@ enum RedirectHeaderPolicy {
         }
     }
 
-    /// Same host and no TLS downgrade. Ports may differ only across an http -> https
-    /// upgrade (Emby-style 8096 -> 8920); within the same scheme a port change is a
-    /// different origin.
     /// Whether the session's cookie store may add its cookies to a request for `target`. Cookies are
     /// scoped by host, not by port or scheme, so on another port or a plain-http hop of the same host
     /// the store would hand over the origin's own cookies; those hops get none. Another host keeps
-    /// the store: domain matching already limits it to that host's cookies, and a CDN that set a
-    /// session cookie (Akamai `hdntl`, CloudFront signed cookies) refuses every request without it.
+    /// the store and gets what cookie domain matching gives it: the cookies it set itself, plus any
+    /// a server scoped to a shared parent domain on purpose. A CDN that authenticates with a session
+    /// cookie (Akamai `hdntl`, CloudFront signed cookies) refuses every request without it.
     static func jarCookiesAllowed(from original: URL?, to target: URL?) -> Bool {
         if credentialsAllowed(from: original, to: target) { return true }
         guard let fromHost = original?.host?.lowercased(), let toHost = target?.host?.lowercased() else {
@@ -201,6 +199,9 @@ enum RedirectHeaderPolicy {
         return fromHost != toHost
     }
 
+    /// Same host and no TLS downgrade. Ports may differ only across an http -> https
+    /// upgrade (Emby-style 8096 -> 8920); within the same scheme a port change is a
+    /// different origin.
     static func credentialsAllowed(from original: URL?, to redirect: URL?) -> Bool {
         guard let original, let redirect,
               let fromHost = original.host?.lowercased(),

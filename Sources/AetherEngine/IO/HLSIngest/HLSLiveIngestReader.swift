@@ -1302,7 +1302,7 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, @uncheck
     private struct AdmissionRetry {
         enum Next { case now, after(TimeInterval), giveUp }
 
-        let position = OriginRequestBudget.QueuePosition()
+        private(set) var position = OriginRequestBudget.QueuePosition()
         private(set) var allowLeafOvercommit = false
         private var startedAt: Date?
         private var attempts = 0
@@ -1321,7 +1321,9 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, @uncheck
             return .after(delay)
         }
 
+        /// After an admitted attempt: the next wait is a new request and queues as one.
         mutating func reset() {
+            position = OriginRequestBudget.QueuePosition()
             startedAt = nil
             attempts = 0
             allowLeafOvercommit = false
@@ -1781,7 +1783,8 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, @uncheck
                     usedInitialAttempt = true
                     return try await initialAttempt()
                 }
-                return try await fetchKeyInternal(url, allowLeafOvercommit: contention.allowLeafOvercommit)
+                return try await fetchKeyInternal(
+                    url, allowLeafOvercommit: contention.allowLeafOvercommit, position: contention.position)
             } catch let admission as BudgetAdmissionTimeoutError {
                 switch contention.next(after: admission, slotWaitOverride: budgetSlotWaitSecondsForTesting) {
                 case .now: continue
@@ -1849,7 +1852,9 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, @uncheck
         }
     }
 
-    private func fetchKeyInternal(_ url: URL, allowLeafOvercommit: Bool) async throws -> Data {
+    private func fetchKeyInternal(
+        _ url: URL, allowLeafOvercommit: Bool, position: OriginRequestBudget.QueuePosition? = nil
+    ) async throws -> Data {
         try Task.checkCancellation()
         let cacheKey = url.absoluteString
 
@@ -1884,7 +1889,7 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, @uncheck
                     }
                     do {
                         let data = try await activeReader.fetchKeyUncached(
-                            url, cacheKey: cacheKey, allowLeafOvercommit: allowLeafOvercommit)
+                            url, cacheKey: cacheKey, allowLeafOvercommit: allowLeafOvercommit, position: position)
                         result = .success(data)
                         break
                     } catch is CancellationError where !Task.isCancelled && activeReader.isClosed {
@@ -1926,12 +1931,15 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, @uncheck
         }
     }
 
-    private func fetchKeyUncached(_ url: URL, cacheKey: String, allowLeafOvercommit: Bool) async throws -> Data {
+    private func fetchKeyUncached(
+        _ url: URL, cacheKey: String, allowLeafOvercommit: Bool,
+        position: OriginRequestBudget.QueuePosition? = nil
+    ) async throws -> Data {
         let data: Data
         let response: URLResponse
         do {
             (data, response) = try await budgeted(
-                url, label: "ingest-key", allowLeafOvercommit: allowLeafOvercommit
+                url, label: "ingest-key", allowLeafOvercommit: allowLeafOvercommit, position: position
             ) {
                 try await BoundedFetch.data(
                     for: self.makeRequest(url),

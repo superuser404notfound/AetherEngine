@@ -247,7 +247,9 @@ final class OriginRequestBudget: @unchecked Sendable {
 
     private final class MultiWaiter {
         let seq: UInt64
+        /// Destination first, then the parents (`admissionKeysLocked`).
         let rawKeys: [String]
+        var destinationKey: String { rawKeys[0] }
         let label: String
         let semaphore = DispatchSemaphore(value: 0)
         var grantedTickets: [Ticket]?
@@ -572,8 +574,7 @@ final class OriginRequestBudget: @unchecked Sendable {
     /// with the destination full, that slot would sit idle while the portal's own playlist
     /// refreshes wait behind it.
     private func reserveDestinationLocked(of mw: MultiWaiter, in availCache: inout [String: Int]) {
-        guard let destRaw = mw.rawKeys.first else { return }
-        let head = headLocked(destRaw)
+        let head = headLocked(mw.destinationKey)
         let cur = availableCapacityLocked(for: head, in: &availCache)
         if cur > 0 { availCache[head] = cur - 1 }
     }
