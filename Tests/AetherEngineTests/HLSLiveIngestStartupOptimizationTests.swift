@@ -9,12 +9,13 @@ import Testing
 /// - Overlapping AES-128 key fetch with segment download, deduplicating concurrent misses for the
 ///   same key URI, keeping failed key fetches uncached, and preserving 404 segment skip semantics.
 ///
-/// The whole suite runs off the cooperative pool. Its readers park on origins of their own, and a
-/// reader waiting on an explicit host limit gives up after `refreshRetryBudget` (60 s) of real time.
-/// On the pool a starved runner left a test's poll unscheduled past that, so the companion it was
-/// waiting to see had already given up and the wait never ended (red on main from PR #1147 on;
-/// reproduced with LIBDISPATCH_COOPERATIVE_POOL_STRICT=1).
-@Suite("Live HLS ingest startup optimizations", .timeLimit(.minutes(3)), .offCooperativePool)
+/// The tests hold requests at gated origins and look at what the reader did meanwhile, so the
+/// reader's real-time limits must not run out first. Shipped, a held request with no bytes ends
+/// after 10 s and frees its slot, and a CI runner left a test unscheduled for longer than that. Main
+/// was red from PR #1147 on with an "overlap" that was the slot of a timed-out request. The suite
+/// runs with limits past its time limit (`.patientLiveIngest`), and off the cooperative pool so a
+/// starved pool does not add to the delay. A real hang is then reported by the time limit.
+@Suite("Live HLS ingest startup optimizations", .timeLimit(.minutes(3)), .offCooperativePool, .patientLiveIngest)
 struct HLSLiveIngestStartupOptimizationTests {
 
     // MARK: - Loopback origin
