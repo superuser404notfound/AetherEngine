@@ -1353,6 +1353,7 @@ It is per engine instance, so several engines at once can be told apart without 
 - A packed frame does not declare whether each view keeps full or half size. The frame size and `sourceVideoPixelAspectRatio` tell.
 - It is the declaration, not the presentation. It reads the same under every `stereoPresentation` and on every system, those that play 3D in 2D included.
 - nil before load, without video, when the source declares nothing, and on the probe-free remote-HLS bypass.
+- Only the container's declaration counts. A frame packing SEI in the H.264 or HEVC bitstream, a Matroska anaglyph `StereoMode` (FFmpeg reports no layout for it) and a 3D Blu-ray played from its BDMV folder or ISO all read nil.
 - Kept across reloads, reset on stop. A disc title switch does not re-read it, since a disc's MPEG-TS or PS declares no stereo.
 
 #### Dolby Vision base layer
