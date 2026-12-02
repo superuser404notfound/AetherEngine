@@ -61,7 +61,7 @@ struct FrameExtractorCancellationTests {
     func residentCacheHitSupersedesRefinement() async throws {
         let reader = StillGateReader(data: try LongGOPTransportStreamFixture.data(), maxReadSize: 1_024)
         let extractor = FrameExtractor(residentReader: reader, formatHint: "mpegts", identity: "resident-cancellation",
-                                       residentBudget: .seconds(60))
+                                       residentBudget: stillBudgetBeyondTimeLimit)
         let cached = try #require(await extractor.residentPreview(
             rawTarget: 2, refined: false, maxWidth: 16, isCancelled: { false }))
         reader.arm()
@@ -81,7 +81,7 @@ struct FrameExtractorCancellationTests {
     func rejectedResidentRequestsDoNotSupersedeRefinement() async throws {
         let reader = StillGateReader(data: try LongGOPTransportStreamFixture.data(), maxReadSize: 1_024)
         let extractor = FrameExtractor(residentReader: reader, formatHint: "mpegts", identity: "resident-guards",
-                                       residentBudget: .seconds(60))
+                                       residentBudget: stillBudgetBeyondTimeLimit)
         _ = try #require(await extractor.residentPreview(
             rawTarget: 2, refined: false, maxWidth: 16, isCancelled: { false }))
         reader.arm()
