@@ -34,7 +34,7 @@ struct Issue1059ScrubDecoderBudgetTests {
     func releaseKeepsCachedStill() async throws {
         let extractor = FrameExtractor(
             residentReader: DataIOReader(data: try LongGOPTransportStreamFixture.data()),
-            formatHint: "mpegts", identity: "release-keeps-cache", residentBudget: .seconds(60))
+            formatHint: "mpegts", identity: "release-keeps-cache", residentBudget: stillBudgetBeyondTimeLimit)
         // A loaded runner can take longer than the 3 s resident idle close between two steps.
         await extractor.setIdleIntervalForTesting(.seconds(600))
         let first = try #require(await extractor.residentPreview(
@@ -62,7 +62,7 @@ struct Issue1059ScrubDecoderBudgetTests {
     func releaseCoversAFirstOpenInFlight() async throws {
         let reader = StillGateReader(data: try LongGOPTransportStreamFixture.data())
         let extractor = FrameExtractor(residentReader: reader, formatHint: "mpegts",
-                                       identity: "release-in-flight", residentBudget: .seconds(60))
+                                       identity: "release-in-flight", residentBudget: stillBudgetBeyondTimeLimit)
         await extractor.setIdleIntervalForTesting(.seconds(600))
         reader.arm()
         let pending = Task {
@@ -100,7 +100,7 @@ struct Issue1059ScrubDecoderBudgetTests {
         let data = try LongGOPTransportStreamFixture.data()
         for segmentIndex in 0..<2 {
             let extractor = FrameExtractor(residentReader: DataIOReader(data: data), formatHint: "mpegts",
-                                           identity: "release-\(segmentIndex)", residentBudget: .seconds(60))
+                                           identity: "release-\(segmentIndex)", residentBudget: stillBudgetBeyondTimeLimit)
             #expect(await extractor.residentPreview(
                 rawTarget: 2, refined: false, maxWidth: 16, isCancelled: { false }) != nil)
             engine.scrubThumbnailExtractors.append((segmentIndex, extractor))
@@ -125,7 +125,7 @@ struct Issue1059ScrubDecoderBudgetTests {
         var extractors: [FrameExtractor] = []
         for segmentIndex in 0..<3 {
             let extractor = FrameExtractor(residentReader: DataIOReader(data: data), formatHint: "mpegts",
-                                           identity: "budget-\(segmentIndex)", residentBudget: .seconds(60))
+                                           identity: "budget-\(segmentIndex)", residentBudget: stillBudgetBeyondTimeLimit)
             await extractor.setIdleIntervalForTesting(.seconds(600))
             #expect(await extractor.residentPreview(
                 rawTarget: 2, refined: false, maxWidth: 16, isCancelled: { false }) != nil)
