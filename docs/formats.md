@@ -1599,6 +1599,8 @@ The separate `#35` cold-DV-start readiness gate (its scenario is an HDR TV) trie
 
 **The gate learns a refusal too (#1143).** A display refusal inside the `#35` gate (`-11868`, `-11848`, or the 404 of a withheld I-frame playlist, which stands in for `-11848`) skips the master reload. The gate then tries the reduced master only when it differs from the refused one (the master carried Dolby Vision in `SUPPLEMENTAL-CODECS`), and otherwise goes straight to the media playlist. That fallback latches like the reactive one, judged on the display state at the moment of the refusal. Before, the gate fell back without latching, so behind a cable that could not carry the HDR link every HDR start took 14 to 26 s. A cold start that only failed (`-11819`) or parked without tracks still gets its master reload and latches nothing, so the next title keeps Dolby Vision once the link is warm. The reduced master's own outcome latches nothing: one that starts is an HDR master the panel took, and one refused after a cold master failure may be the link still warming.
 
+**A media playlist that dies in the gate ends the load (AE#1151).** The media playlist is the gate's last fallback, and the gate used to return whatever came of it. A slow start or a park still returns and plays on. A dead item now throws the failure the gate held, because the host held that item's `.failed` for the gate and the status does not change again afterwards, so nothing else would ever have reported it.
+
 #### Timing
 
 Served cues are on the AVPlayer clock axis, and producer restarts are timeline-exact (see [architecture](architecture.md)), so cues stay in sync with the picture across seeks and restarts.

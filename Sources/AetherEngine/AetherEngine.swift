@@ -3903,11 +3903,15 @@ public final class AetherEngine: ObservableObject {
                     category: .session)
                 host.swapItem(url: gateItemURL(mediaURL), startPosition: position)
                 host.play()
-                // Best-effort readiness confirm; the media playlist is the universal-compatible route.
-                // Clearing the gate (defer) lets a genuine residual media failure surface normally via
-                // the host's startup path -- no false-negative terminal error, still bounded.
-                _ = await host.awaitStartupReadiness(timeoutSeconds: Self.startupGateMediaSeconds)
+                // The media playlist is the universal-compatible route, so only a dead item ends the
+                // load here. A slow start or a park returns and plays on. AE#1151: a death has to be
+                // answered here, because the host held its `.failed` for the gate and the status KVO
+                // does not fire again once the gate clears. Discarded, it reached no one.
+                let mediaOutcome = await host.awaitStartupReadiness(timeoutSeconds: Self.startupGateMediaSeconds)
                 try checkLoadCurrent(gen)
+                if mediaOutcome == .dead {
+                    throw StartupGateFailure(message: startupGateFailureMessage(host))
+                }
                 return
 
             case .giveUp:
