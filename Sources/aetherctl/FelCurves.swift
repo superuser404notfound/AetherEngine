@@ -14,7 +14,7 @@ func runFelCurves(url: URL, outPath: String) -> Int32 {
         }
         try file.write(to: URL(fileURLWithPath: outPath))
         print("frames \(r.rpus.count) scenes fitted \(r.scenesFitted) without residual \(r.scenesWithoutResidual) "
-              + "failed \(r.scenesFailed) in \(String(format: "%.1f", r.seconds)) s")
+              + "failed \(r.scenesFailed) refitted \(r.scenesRefitted) in \(String(format: "%.1f", r.seconds)) s")
         return 0
     } catch {
         print("felcurves failed: \(error)")

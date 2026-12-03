@@ -19,12 +19,17 @@ import Foundation
 ///
 /// A scene's luma residual comes from one picture pair: the base and enhancement layers are decoded from
 /// the GOP's keyframe up to the scene's first frame, sampled (`FelCurveSampler`) and fitted (`FelCurveFit`).
-/// It is then added to every frame's own luma polynomial for the whole scene, also across GOPs. A scene
+/// It is then added to every frame's own luma polynomial for the whole scene, also across GOPs. At each later
+/// keyframe of the scene that keyframe's pair is decoded too, and a curve that has drifted from it by more
+/// than `refitDrift` is replaced by one fitted there (AE#1156). A scene
 /// without a usable residual (`disable_residual_flag`, an MEL RPU), or whose picture could not be decoded,
 /// keeps the stream's mapping as it is.
 final class FelCurveLookahead {
     /// A GOP longer than this many packets is released without a fit for the scenes that start in it.
     static let maxBufferedPackets = 1_200
+    /// The drift (`FelCurveFit.drift`) past which a carried scene curve is fitted again at a keyframe, in
+    /// 12-bit VDR codes. Four is one 10-bit code.
+    static let refitDrift = 8.0
 
     private let videoStreamIndex: Int32
     private let stream: UnsafeMutablePointer<AVStream>
@@ -55,6 +60,7 @@ final class FelCurveLookahead {
     private(set) var scenesFitted = 0
     private(set) var scenesWithoutResidual = 0
     private(set) var scenesFailed = 0
+    private(set) var scenesRefitted = 0
     private(set) var conversionFailures = 0
 
     /// True while the folded curves cannot reach the picture (AE#1018: a tvOS panel presenting HDR10 without
@@ -230,7 +236,12 @@ final class FelCurveLookahead {
         }
 
         var fitted: [Int: SceneFold?] = [:]
+        // A scene carried in from an earlier GOP is checked at this GOP's keyframe: its curve was fitted on
+        // the scene's first picture, and a scene that brightens or darkens later drifts away from it.
+        let check: Int? = carriedValid && !starts.contains(0) && frames[0].info?.carriesResidual == true
+            && frames[0].info?.luma != nil ? 0 : nil
         let needPictures = starts.filter { frames[$0].info?.carriesResidual == true && frames[$0].info?.luma != nil }
+            + (check.map { [$0] } ?? [])
         let decoded = needPictures.isEmpty ? [:] : decode(frames, wanted: Set(needPictures.map { frames[$0].pts }), spacing: spacing)
         for index in starts {
             guard let info = frames[index].info else {
@@ -255,9 +266,14 @@ final class FelCurveLookahead {
             }
         }
 
+        var startSet = Set(starts)
+        if let check, let refit = recheck(carried, at: frames[check], picture: decoded[frames[check].pts]) {
+            fitted[check] = .some(refit)
+            startSet.insert(check)
+        }
+
         var result = [SceneFold?](repeating: nil, count: frames.count)
         var current = carried
-        let startSet = Set(starts)
         for index in display {
             if startSet.contains(index), let curves = fitted[index] { current = curves }
             result[index] = current
@@ -265,6 +281,23 @@ final class FelCurveLookahead {
         carried = current
         carriedValid = true
         return result
+    }
+
+    /// The carried curve's drift on `frame`, at most `refitDrift` VDR codes keeps it (nil); past that the
+    /// scene continues from a curve fitted to this picture. A scene whose first picture could not be fitted
+    /// gets that curve here as well.
+    private func recheck(_ carried: SceneFold?, at frame: Frame, picture: PicturePair?) -> SceneFold? {
+        guard let info = frame.info, let nlq = info.nlq?.first, let luma = info.luma, let picture,
+              let samples = FelCurveSampler.samples(base: picture.base, enhancement: picture.enhancement,
+                                                    nlq: nlq, elBits: info.elBits) else { return nil }
+        let fresh = FelCurveFit.lumaResidual(samples, pivots: luma.pivots, vdrBits: info.vdrBits)
+        if let carried {
+            let drift = FelCurveFit.drift(of: carried.residual, against: fresh, on: samples, vdrBits: info.vdrBits)
+            guard drift > Self.refitDrift else { return nil }
+        }
+        guard let folded = luma.adding(fresh) else { return nil }
+        scenesRefitted += 1
+        return SceneFold(residual: fresh, fallbackLuma: folded)
     }
 
     // MARK: - Decoding

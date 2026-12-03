@@ -73,6 +73,42 @@ struct FelCurveTests {
         }
     }
 
+    /// Base codes spread over the picture, each with the residual `residual(code)` plus a deterministic
+    /// texture of +-`noise` VDR codes that no curve can follow.
+    static func samples(_ residual: (Float) -> Float, noise: Float = 0) -> FelCurveSamples {
+        var samples = FelCurveSamples()
+        var state: UInt64 = 7
+        for i in 0..<20_000 {
+            state = state &* 6364136223846793005 &+ 1
+            let code = Float(64 + Int(state >> 33) % 880)
+            samples.base.append(code)
+            samples.residual.append(residual(code) + (i % 2 == 0 ? noise : -noise))
+        }
+        return samples
+    }
+
+    @Test("a scene curve that still fits its later keyframe shows no drift, whatever the texture")
+    func driftIgnoresTexture() {
+        let pivots = FelCurve.uniform(pieces: 8)
+        let scene = FelCurveFit.lumaResidual(Self.samples({ _ in 40 }), pivots: pivots)
+        let later = Self.samples({ _ in 40 }, noise: 12)
+        let fresh = FelCurveFit.lumaResidual(later, pivots: pivots)
+        #expect(FelCurveFit.drift(of: scene, against: fresh, on: later) < 0.5)
+    }
+
+    @Test("a scene that brightens past its first picture drifts by the residual it no longer gets")
+    func driftMeasuresBias() {
+        let pivots = FelCurve.uniform(pieces: 8)
+        // The first picture needs 40 codes everywhere; later on, everything above code 512 needs 60 more.
+        let scene = FelCurveFit.lumaResidual(Self.samples({ _ in 40 }), pivots: pivots)
+        let later = Self.samples({ $0 >= 512 ? 100 : 40 }, noise: 12)
+        let fresh = FelCurveFit.lumaResidual(later, pivots: pivots)
+        let drift = FelCurveFit.drift(of: scene, against: fresh, on: later)
+        // About half the samples lie above code 512 and miss 60 codes: sqrt(0.5 * 60^2) is about 42.
+        #expect(drift > 35 && drift < 50)
+        #expect(drift > FelCurveLookahead.refitDrift)
+    }
+
     @Test("without samples the residual is zero and the stream's luma is unchanged")
     func noResidual() {
         let stream = FelCurve(pivots: [0, 512, 1023], coefs: [0.01, 0.9, 0.05, -0.02, 1.0, 0.0])

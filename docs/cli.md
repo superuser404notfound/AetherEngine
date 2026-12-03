@@ -13,7 +13,7 @@
 - Play and measure: [play](#play), [swdecode](#swdecode), [seektest](#seektest), [extract](#extract), [scrubpreview](#scrubpreview), [dualsubs](#dualsubs), [audio](#audio), [audiotap](#audiotap), [bgaudio](#bgaudio)
 - Custom byte sources: [customio](#customio), [smbtest](#smbtest)
 - Live: [live](#live), [dvr](#dvr), [hlsfixture](#hlsfixture), [hlslive](#hlslive)
-- Dolby Vision: [dovitest](#dovitest), [feltest](#feltest), [dvsurvey](#dvsurvey), [eltype](#eltype), [elsurvey](#elsurvey), [elframe](#elframe), [felcurves](#felcurves), [dmpass](#dmpass)
+- Dolby Vision: [dovitest](#dovitest), [feltest](#feltest), [dvsurvey](#dvsurvey), [eltype](#eltype), [elsurvey](#elsurvey), [elframe](#elframe), [felcurves](#felcurves), [felcheck](#felcheck), [dmpass](#dmpass)
 - Performance: [bench](#bench)
 - [Fixtures](#fixtures)
 
@@ -31,7 +31,7 @@ swift run --enable-all-traits aetherctl …     # every trait, DolbyVisionFelCur
 | `TrueHDObjectAudio`, `DTSXObjectAudio` | `--atmos-bed` |
 | `DualLayerDolbyVision` | `play --fel`, `--cycle-el`, `--dv-pin`, `feltest`, `elsurvey`, `elframe`, `dmpass` |
 | `DolbyVisionStillReshaping` | Profile 5 / 10.0 stills in `extract` and `play --host-calls` (without it those stills print as nil). Leave it out for the default `scrubpreview` mode, which fails with it. `--enable-all-traits` turns it on too. |
-| `DolbyVisionFelCurves` | `felcurves` |
+| `DolbyVisionFelCurves` | `felcurves`; `felcheck` with `DualLayerDolbyVision` as well |
 
 Some drills (`bgaudio`, `play --host-calls stallclock`, `play --dv-pin`) use DEBUG-only engine hooks. Build a debug binary for them with `swift build --product aetherctl`.
 
@@ -93,6 +93,7 @@ Thirty subcommands plus the bare-URL `serve` alias.
 | [`elsurvey`](#elsurvey) | Measure what each title's enhancement layer does to the picture. |
 | [`elframe <url>`](#elframe) | Write one FEL keyframe composed with and without its residual. |
 | [`felcurves <url> <out.rpu>`](#felcurves) | Fold a FEL source into per-scene Profile 8.1 curves. |
+| [`felcheck <url>`](#felcheck) | Measure the curve fold frame by frame against the composed FEL picture. |
 | [`dmpass <url>`](#dmpass) | Check that the FEL route keeps the display-management metadata. |
 | [`bench`](#bench) | Time the software path's per-frame work and compare it with a baseline. |
 | `<url>` | Alias for `serve`. The alias takes no flags. |
@@ -2240,6 +2241,52 @@ swift run --traits DolbyVisionFelCurves aetherctl felcurves <p7-fel-source> /tmp
 | 0 | The RPU file was written. |
 | 1 | An error. |
 | 64 | Built without the `DolbyVisionFelCurves` trait, or not exactly two arguments. |
+
+## felcheck
+
+Measures how close the curve fold gets to the real FEL picture, frame by frame (`AetherEngine.felCheck`). Use it on a whole film to see whether the fold helps a title or hurts it.
+
+It runs the source through the fold exactly as playback does, then decodes it again and compares three pictures with the picture composed from both layers:
+
+- **base layer**: what an HDR10 display shows.
+- **mapping, no fold**: the stream's own mapping without the residual. This is the Profile 8.1 conversion with the fold off (`foldsDolbyVisionFEL = false`).
+- **mapping + fold**: what the fold hands the platform decoder.
+
+The distance is Delta E ITP (ITU-R BT.2124). About 1 is the smallest difference a viewer can see side by side.
+
+It prints:
+
+- the median, 95th and 99th percentile and maximum of the per-frame means, over the picture between letterbox bars and over the whole picture;
+- the same for each frame's 99th-percentile pixel and for each scene's mean;
+- the share of frames and scenes where the fold is worse than the mapping without it (by more than 0, 0.5 and 1), and the frame where it loses most;
+- the fold's scene counts, including how many scenes were fitted again at a later keyframe.
+
+The reference picture is composed on the GPU by the dual-layer composer, so it needs both the `DolbyVisionFelCurves` and the `DualLayerDolbyVision` trait. Without them the subcommand exits 64 and says so. It is a measuring tool only; playback never composes that picture.
+
+**Usage:** `aetherctl felcheck [--every N] [--step N] [--json FILE] <p7-fel-source>`
+
+| Flag | Meaning | Default |
+|---|---|---|
+| `--every N` | Measure one frame in N. Every frame is still decoded, so scenes and the fold are exactly as in playback. | 1 |
+| `--step N` | Compare every Nth pixel in both directions. | 2 |
+| `--json FILE` | Writes every measured frame (time, scene, the three errors) as JSON. | off |
+
+Build it in release mode: a debug build measures about one frame per three seconds. On an M1, release, `--every 2 --step 4` takes a little over two minutes per minute of UHD video.
+
+For a whole film, `--every 23 --step 4` measures about one frame per second and takes about 30 s per minute of video. Pick a step that does not divide the GOP length. UHD Blu-rays often have a fixed 24-frame GOP, so `--every 24` measures only keyframes, and those came out worse than the frames between them (fold median 2.05 at keyframes against 1.31 over all frames on one sample).
+
+```bash
+swift build -c release --product aetherctl --traits DolbyVisionFelCurves,DualLayerDolbyVision
+.build/release/aetherctl felcheck --every 23 --step 4 --json film.json <p7-fel-source>
+```
+
+**Exit codes**
+
+| Exit | Meaning |
+|---|---|
+| 0 | At least one frame was measured. |
+| 1 | An error, or no frame could be measured (not a FEL source). |
+| 64 | Built without both traits. |
 
 ## dmpass
 

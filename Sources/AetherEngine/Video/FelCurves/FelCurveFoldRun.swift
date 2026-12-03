@@ -10,9 +10,13 @@ public struct FelCurveFoldResult: Sendable {
     /// The Profile 8.1 RPU of every video frame in presentation order, as unspec62 NAL payloads without
     /// their 2-byte NAL header (the layout of a dovi_tool RPU file entry).
     public let rpus: [[UInt8]]
+    /// The presentation time of each entry in `rpus`, in the video stream's time base.
+    public let pts: [Int64]
     public let scenesFitted: Int
     public let scenesWithoutResidual: Int
     public let scenesFailed: Int
+    /// Scenes whose curve stopped fitting at a later keyframe and was fitted again there.
+    public let scenesRefitted: Int
     public let seconds: Double
 }
 
@@ -45,9 +49,10 @@ extension AetherEngine {
             }
         }
         out.sort { $0.0 < $1.0 }
-        return FelCurveFoldResult(rpus: out.map(\.1), scenesFitted: lookahead.scenesFitted,
+        return FelCurveFoldResult(rpus: out.map(\.1), pts: out.map(\.0), scenesFitted: lookahead.scenesFitted,
                                   scenesWithoutResidual: lookahead.scenesWithoutResidual,
-                                  scenesFailed: lookahead.scenesFailed, seconds: Date().timeIntervalSince(start))
+                                  scenesFailed: lookahead.scenesFailed,
+                                  scenesRefitted: lookahead.scenesRefitted, seconds: Date().timeIntervalSince(start))
     }
 }
 #endif

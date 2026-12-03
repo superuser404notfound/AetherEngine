@@ -23,8 +23,20 @@ the public-API contract.
   itself had to guess from the file name. It reads the same on every system and under every
   `stereoPresentation`, and is nil when the source declares nothing.
 
+- **`aetherctl felcheck` measures the FEL curve fold frame by frame (AE#1156).** It compares the base layer,
+  the stream's mapping without the fold and the fold with the picture composed from both layers, in Delta E
+  ITP, and prints percentiles, the worst frames and scenes, and how often the fold is worse than leaving it
+  off. Needs the `DolbyVisionFelCurves` and `DualLayerDolbyVision` traits. The measurements on nine FEL clips
+  are in [Dolby Vision FEL › Curve fold](docs/dolby-vision-fel.md#7-curve-fold-on-the-native-route).
+
 ### Fixed
 
+- **The FEL curve fold checks each scene's curve at every later keyframe (AE#1156).** The curve was fitted on
+  a scene's first picture and kept for the whole scene, so a scene that brightened later drifted away from it.
+  Now a curve that misses a later keyframe by more than two 10-bit codes is fitted again there. On a Minions
+  battle clip the fold's 95th-percentile frame went from 3.25 to 2.07 Delta E ITP against the real FEL
+  picture. Clips without such a scene come out unchanged. A scene whose first picture could not be decoded
+  now gets its curve at the next keyframe.
 - **`releaseScrubPreviewDecoders()` also closes the software session's still decoder (AE#1153).** The decoder
   that serves scrub stills from the packet cache or the live DVR ring stayed open after one hover until playback
   stopped. It now closes with the others while playback goes on, and the next still opens it again.

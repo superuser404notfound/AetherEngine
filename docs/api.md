@@ -3496,6 +3496,7 @@ These are public for the CLI, the test suite, or a diagnostic overlay, and are o
   | `DoviResidualSurveyResult` / `DoviResidualFrame` / `doviResidualSurvey` | `elsurvey` | `DualLayerDolbyVision` trait only |
   | `DoviRpuSurvey` / `DoviRpuSurveyResult` / `DoviRpuFrameSurvey` / `doviRpuSurvey` | `dvsurvey` | |
   | `FelCurveFoldResult` / `felCurveFold` | `felcurves` | `DolbyVisionFelCurves` trait only |
+  | `FelCheckResult` / `FelCheckFrame` / `FelCheckError` / `felCheck` | `felcheck` | `DolbyVisionFelCurves` and `DualLayerDolbyVision` traits |
   | `armDolbyVisionPinTest` / `dolbyVisionPinIsArmed` / `dolbyVisionPinIsActive` | `play --dv-pin` | `DEBUG` builds with the `DualLayerDolbyVision` trait only |
 
 - **AV1 Dolby Vision 10.1 switches**: `attachesAV1DolbyVisionRPU` (default on; off shows the route's HDR10 base layer for A/B viewing, from the next frame on) and `decodesAV1DolbyVisionInSoftware` (default off; on uses dav1d even where VideoToolbox decodes AV1, so a Mac reproduces the Apple TV route). Hosts set neither: the route has no host option ([formats › Dolby Vision signaling](formats.md#dolby-vision-signaling)).

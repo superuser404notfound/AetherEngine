@@ -128,6 +128,9 @@ func printUsage() {
       aetherctl elsurvey [--parallel N] [--points N]   (label<TAB>url lines on stdin; DualLayerDolbyVision trait)
       aetherctl elframe --at SECONDS --out DIR <url>   (DualLayerDolbyVision trait)
       aetherctl felcurves <url> <out.rpu>              (FEL folded into per-scene P8.1 curves; DolbyVisionFelCurves trait)
+      aetherctl felcheck [--every N] [--step N] [--json FILE] <url>
+                                                       (fold vs mapping vs base layer, Delta E ITP per frame against the
+                                                        composed FEL picture; DolbyVisionFelCurves + DualLayerDolbyVision)
       aetherctl extract [--at <sec>] [--preview|--snapshot] [--width <px>] [--loops <n>] <url>
       aetherctl audio [--seconds N] <url>
       aetherctl audiotap [--duration S] [--out PATH.wav] [--remote | --software] [--dialogue] <url>
@@ -672,6 +675,28 @@ if first == "felcurves" {
 #else
 if first == "felcurves" {
     print("ERROR: felcurves needs the DolbyVisionFelCurves trait (swift build --traits DolbyVisionFelCurves)")
+    exit(64)
+}
+#endif
+
+#if DolbyVisionFelCurves && DualLayerDolbyVision
+// The fold measured frame by frame against the composed FEL picture: felcheck [--every N] [--step N] [--json FILE] <url>.
+if first == "felcheck" {
+    var rest = Array(args.dropFirst(2))
+    let every = takeIntFlag("--every", from: &rest) ?? 1
+    let step = takeIntFlag("--step", from: &rest) ?? 2
+    let json = takeStringFlag("--json", from: &rest)
+    guard let urlArg = rest.first(where: { !$0.hasPrefix("--") }) else {
+        print("Usage: aetherctl felcheck [--every N] [--step N] [--json FILE] <url>")
+        exit(64)
+    }
+    rest.removeAll { $0 == urlArg }
+    rejectStrayFlags(rest, subcommand: "felcheck")
+    exit(runFelCheck(url: parseSourceURL(urlArg), every: every, step: step, jsonPath: json))
+}
+#else
+if first == "felcheck" {
+    print("ERROR: felcheck needs the DolbyVisionFelCurves and DualLayerDolbyVision traits")
     exit(64)
 }
 #endif
