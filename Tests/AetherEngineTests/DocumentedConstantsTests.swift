@@ -33,6 +33,14 @@ final class DocumentedConstantsTests: XCTestCase {
         assertDocumented("to the other readers of the same source for 60 s", docs)
     }
 
+    func testDetourBlockBudgetMatchesDocumentation() throws {
+        let docs = try documentation()
+        XCTAssertEqual(AVIOReader.detourFetchBudgetSeconds, 4)
+        XCTAssertEqual(AVIOReader.hostDetourBlockBudgetFloorSeconds, 0.05)
+        assertDocumented("It waits at most 4 s. Then the reader gives up on it", docs)
+        assertDocumented("Values below 0.05 s are read as 0.05 s.", docs)
+    }
+
     func testResidentRunParkDepthMatchesDocumentation() throws {
         XCTAssertEqual(HLSSegmentProducer.residentRunMinimumDepth, 8)
         assertDocumented("The pump parks only when the run reaches at least 8 segments past its head",

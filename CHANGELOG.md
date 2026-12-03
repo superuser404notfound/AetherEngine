@@ -43,6 +43,14 @@ the public-API contract.
   off. Needs the `DolbyVisionFelCurves` and `DualLayerDolbyVision` traits. The measurements on nine FEL clips
   are in [Dolby Vision FEL › Curve fold](docs/dolby-vision-fel.md#7-curve-fold-on-the-native-route).
 
+- **A load can cap the wait for one detour block (`LoadOptions.detourBlockBudgetSeconds`).** A detour block
+  waits up to 4 s before the reader reconnects at its offset. Behind a local proxy that reads its provider over
+  one connection, a block the proxy does not hold can only wait behind the pump's own range: a 4K MP4 whose sparse
+  `mov_text` track puts a sample for time 0 at 51 MB opened 4 s late (`detour=0(4005ms,1fetch)`), and the
+  reconnect after it served in 5 ms. The cap reaches only that load's readers, only shortens the wait, and the tail
+  prefetch keeps 4 s.
+  Covered by `DetourBlockBudgetTests`.
+
 ### Fixed
 
 - **An https redirect to http on the same origin is followed over https, whatever ATS allows (AE#1159).**
@@ -89,6 +97,13 @@ the public-API contract.
   LAN address. The watchdog waited a flat 5 s; it now calls a refusal after 2.5 s paused against the play
   intent with nothing fetched. And it counted the sender's own segment fetches over the LAN address as the
   receiver starting, so the media fallback could never come; only fetches from another device count now.
+
+- **A segment request just below the producer's anchor restarts at once instead of waiting 30 s.** With an
+  empty cache, any request within two segments of the anchor counted as a cold start and waited for the
+  producer, but a producer never writes below its anchor. An audio switch near the end of a film reopened at
+  54.90 s on seg8, AVPlayer asked for seg6 first, and the picture stayed black for 30 s
+  (`seg6: cache miss after 30005ms`). Only a request at or up to two segments past the anchor waits now.
+  Covered by `SegmentFetchWaitTests`.
 - **Dolby Vision files with frames that carry no RPU play at full rate.** A UHD Blu-ray remux had no RPU (and no
   enhancement layer) on 11 of every 24 frames. Apple's decoder drops such frames and everything that references
   them, so on the native route the picture moved once a second. The producer now appends the last RPU to every

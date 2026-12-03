@@ -36,6 +36,7 @@ extension AetherEngine {
             .withHeldSourceConnection(options.heldSourceConnection)
             .skippingAttachments(!attachmentReadPlan.readsAtOpen)
             .withSourceOpenPolicy(options.sourceOpenPolicy)
+            .withDetourBlockCap(options.detourBlockBudgetSeconds)
             .withUntaggedVideoColor(options.untaggedVideoColor)
             .withDiagnosticContext(options.sourceDiagnosticsContext)
             .withRequestHeaders(sessionRequestHeaders)
@@ -1039,6 +1040,7 @@ extension AetherEngine {
             // path only for the host's explicit fastZap profile.
             liveJoinProfile: loadedOptions.liveJoinProfile,
             sourceOpenPolicy: loadedOptions.sourceOpenPolicy,
+            detourBlockBudgetSeconds: loadedOptions.detourBlockBudgetSeconds,
             untaggedVideoColor: loadedOptions.untaggedVideoColor,
             diagnosticContext: loadedOptions.sourceDiagnosticsContext,
             liveStartupGraceSeconds: loadedOptions.liveStartupGraceSeconds,

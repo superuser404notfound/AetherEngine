@@ -298,6 +298,7 @@ The reader's open window still drains after the pump parks, a few MB in the meas
 - Lazy native subtitle readers wait while a restart runs.
 - A native subtitle reader that fails mid-read (a transport error, not EOF) restarts under the same budget as the forward prefetcher (#231). Only a real EOF marks a whole-program store finished. When the budget runs out the store is marked failed and serves what it has, so a truncated file is never taken for a complete one.
 - The first producer of a resumed session anchors directly at the resume segment, instead of producing seg0 into an immediate teardown.
+- With nothing in the cache, a request at the producer's anchor or up to 2 segments past it waits for that producer (a cold start). A request below the anchor restarts at once, because a producer never writes below where it was anchored.
 
 **Holes in the cache.** Scrubbing leaves retained bands of segments with gaps between them, inside the cache's stored min/max index range. So an index inside that range is no proof the segment exists. A fetch inside the range waits (2 s) only when the active producer's forward march actually covers the requested index. Otherwise it restarts at once (#129).
 
@@ -930,7 +931,7 @@ The engine publishes the system Now-Playing card and answers the remote commands
 
 ## Source connections
 
-`AVIOReader` (`Demuxer/`) reads the engine's HTTP sources. Four mechanisms change how it treats an origin (the server a source comes from). The host contracts are in api.md.
+`AVIOReader` (`Demuxer/`) reads the engine's HTTP sources. Five mechanisms change how it treats an origin (the server a source comes from). The host contracts are in api.md.
 
 - **One request budget per origin.** `OriginRequestBudget` counts requests, not TCP connections, across every path a reader fetches on: the pump's ranges, detour blocks (out-of-order reads, for example an index at the end of the file), size probes and the side readers.
 
@@ -944,6 +945,7 @@ The engine publishes the system Now-Playing card and answers the remote commands
 - **Prewarm** ([Warming a source](api.md#warming-a-source-before-it-is-loaded), #551). Prewarm fetches a source's first bytes before the host loads it, so the start is faster. `AetherEngine.prewarm(url:httpHeaders:byteBudget:)` is static and needs no engine.
 
   `SourcePrewarmFetcher` issues one ranged GET from byte zero, plus a tail request only where `SourcePrewarmPlan` says the open will look there. `SourcePrewarmStore` keeps the bytes in memory, keyed by URL and headers, and the next `load()` of that URL takes them.
+- **Detour block budget** ([`detourBlockBudgetSeconds`](api.md#detourblockbudgetseconds)). A detour block waits at most 4 s before the reader gives up on it and reconnects at that offset (#93). A host whose origin serves only the blocks it already holds at once can lower that wait for one load. `DemuxerOpenProfile` carries it to the playback reader and every reopen.
 
 These apply to the software host too: it reads through the same `AVIOReader`.
 

@@ -87,6 +87,7 @@ extension AetherEngine {
         deferredAttachmentToken = token
         let profile = DemuxerOpenProfile.attachmentSideReader
             .withSourceOpenPolicy(loadedOptions.sourceOpenPolicy)
+            .withDetourBlockCap(loadedOptions.detourBlockBudgetSeconds)
             .withDiagnosticContext(loadedOptions.sourceDiagnosticsContext)
             .withRequestHeaders(sessionRequestHeaders)
         let headers = loadedOptions.httpHeaders
