@@ -91,7 +91,8 @@ struct Issue1018FelFoldGateTests {
           .enabled(if: HeavyDualLayerSuites.DoviFelRealFileTests.available("fel-clip-a.mkv"),
                    HeavyDualLayerSuites.DoviFelRealFileTests.needsClips))
     func togglesBothWaysInOrder() throws {
-        let limit = 900
+        // Counted in video packets: a remux with several audio tracks hands out mostly audio.
+        let videoLimit = 600
         let demuxer = Demuxer()
         try demuxer.open(url: HeavyDualLayerSuites.DoviFelRealFileTests.url("fel-clip-a.mkv"))
         defer { demuxer.close() }
@@ -103,7 +104,7 @@ struct Issue1018FelFoldGateTests {
                                           foldIsUnseen: { videoRead >= 150 && videoRead < 450 })
         var out: [Stamp] = []
         var states: [Bool] = []
-        while out.count < limit, let packet = try lookahead.next(read: {
+        while videoRead < videoLimit, let packet = try lookahead.next(read: {
             let p = try demuxer.readPacket()
             if let p, p.pointee.stream_index == index { videoRead += 1 }
             return p

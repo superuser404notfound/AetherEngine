@@ -956,7 +956,7 @@ A display that takes Dolby Vision and a Mac apply it as well. So the fold pauses
 
 **Switching it off per load.** `LoadOptions.foldsDolbyVisionFEL` (default `true`) turns the fold off for one load, for a title a viewer reports or an A/B check on one build. It is a tuning field that `reloadAtCurrentPosition(applying:)` carries. Without the trait it is ignored. The load logs `[FelCurves] fold not armed: <reason>` when a Profile 7 conversion runs without the fold.
 
-**What the fold is doing now** (AE#1158). `AetherEngine.dolbyVisionFoldState` publishes it, so a host can show it next to `dolbyVisionConversion`. Only `.active` changes the picture; every other case plays the stream's mapping.
+**What the fold is doing now** (AE#1158). `AetherEngine.dolbyVisionFoldState` publishes it, so a host can show it next to `dolbyVisionConversion`. Only `.active` changes the picture; every other case plays the stream's mapping. `.off` carries a `DolbyVisionFoldState.OffReason`, `.paused` a `DolbyVisionFoldState.PauseReason`.
 
 | Value | Meaning |
 |---|---|
