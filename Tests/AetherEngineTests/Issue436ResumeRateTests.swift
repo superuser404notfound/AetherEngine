@@ -145,6 +145,41 @@ struct Issue436ResumeRateTests {
         #expect(host.avPlayer.defaultRate == 1.5)
     }
 
+    // MARK: - AE#1187: a speed set on a paused mount that is still loading
+
+    @Test("AE#1187: a speed set on a paused mount before readiness does not start playback")
+    func speedOnPausedMountBeforeReadinessStaysPaused() throws {
+        let engine = try AetherEngine()
+        let host = NativeAVPlayerHost()
+        engine.nativeHost = host
+        var options = LoadOptions()
+        options.autoplay = false
+        engine.setLoadedOptionsForTesting(options)
+        // Where `load(autoplay: false)` can return: the item is not ready yet, so readiness has not
+        // settled the session `.paused`.
+        engine.state = .loading
+
+        engine.setRate(1)
+        #expect(!host.transportIntentIsPlaying, "a speed change must not be a play press")
+        #expect(host.avPlayer.rate == 0)
+        #expect(host.avPlayer.defaultRate == 1)
+        #expect(engine.desiredRate == 1)
+        #expect(engine.state == .loading)
+    }
+
+    @Test("AE#1187: a speed set while an autostarting load is still loading reaches the transport")
+    func speedOnAutostartingLoadReRates() throws {
+        let engine = try AetherEngine()
+        let host = NativeAVPlayerHost()
+        engine.nativeHost = host
+        engine.setLoadedOptionsForTesting(LoadOptions())
+        engine.state = .loading
+
+        engine.setRate(1.5)
+        #expect(host.transportIntentIsPlaying)
+        #expect(host.avPlayer.defaultRate == 1.5)
+    }
+
     @Test("a speed set while playing still re-rates the transport")
     func speedWhilePlayingReRates() throws {
         let engine = try AetherEngine()
