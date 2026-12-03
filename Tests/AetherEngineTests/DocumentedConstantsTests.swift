@@ -45,13 +45,15 @@ final class DocumentedConstantsTests: XCTestCase {
         XCTAssertTrue(ColorDescription.isStandardDefinition(width: 1279, height: 576))
         XCTAssertFalse(ColorDescription.isStandardDefinition(width: 1280, height: 576))
         XCTAssertFalse(ColorDescription.isStandardDefinition(width: 720, height: 577))
-        XCTAssertEqual(ColorDescription.standardDefinitionGuess(for: .unspecified, width: 720, height: 487)?.primaries,
+        XCTAssertEqual(ColorDescription.standardDefinitionGuess(for: .unspecified, width: 720, height: 576)?.primaries,
                        AVCOL_PRI_BT470BG)
         XCTAssertEqual(ColorDescription.standardDefinitionGuess(for: .unspecified, width: 720, height: 486)?.primaries,
                        AVCOL_PRI_SMPTE170M)
-        assertDocumented("A stream under 1280 wide and at most 576 high that declares neither primaries nor matrix",
-                         try documentation())
-        assertDocumented("Its primaries are EBU above 486 lines and SMPTE-C up to 486 lines", try documentation())
+        XCTAssertEqual(ColorDescription.standardDefinitionGuess(for: .unspecified, width: 720, height: 540)?.primaries,
+                       AVCOL_PRI_BT709)
+        let docs = try documentation()
+        assertDocumented("A stream under 1280 wide and at most 576 high that declares neither primaries nor matrix", docs)
+        assertDocumented("EBU primaries at 576 lines, SMPTE-C at 480 and 486 lines, and BT.709 primaries at any other size", docs)
     }
 
     func testResidentRunParkDepthMatchesDocumentation() throws {

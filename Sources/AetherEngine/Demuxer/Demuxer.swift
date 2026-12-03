@@ -2152,23 +2152,54 @@ public final class Demuxer: @unchecked Sendable {
     /// An untagged standard-definition stream is BT.601 (`ColorDescription.standardDefinitionGuess`).
     /// Written into `codecpar` after `applyUntaggedVideoColor`, for the same reason: the muxer's `colr`,
     /// the VideoToolbox format description, the libavcodec frame backfill and stills all read it from
-    /// there, so every route shows one untagged file the same way (AE#654).
+    /// there, so every route that demuxes the stream shows one untagged file the same way (AE#654).
+    /// An RGB picture has no YCbCr matrix to guess, and a Dolby Vision stream is described by its
+    /// record or its RPU (a Profile 5 VUI says nothing by design), so both keep what they declare.
     private func applyStandardDefinitionColor() {
         guard !openProfile.skipStreamInfo else { return }
         let index = videoStreamIndex
-        guard let guessed = withStream(at: index, { stream -> ColorDescription? in
+        typealias Candidate = (guess: ColorDescription, hevcFraming: VideoNALFraming?)
+        guard let candidate = withStream(at: index, { stream -> Candidate? in
             guard stream.pointee.discard != AVDISCARD_ALL, let par = stream.pointee.codecpar,
+                  !Self.isRGBPixelFormat(par.pointee.format),
+                  AetherEngine.dvConfig(stream: stream) == nil,
                   let guess = ColorDescription.standardDefinitionGuess(
                       for: ColorDescription(codecpar: par), width: par.pointee.width, height: par.pointee.height)
             else { return nil }
-            par.pointee.color_primaries = guess.primaries
-            par.pointee.color_trc = guess.transfer
-            par.pointee.color_space = guess.matrix
-            return guess
+            // Profile 5 is 10-bit HEVC; an 8-bit stream cannot be one, so only a deeper one pays for the peek.
+            let depth = ColorDescription.bitDepth(
+                pixelFormat: par.pointee.format, bitsPerRawSample: par.pointee.bits_per_raw_sample)
+            let framing = par.pointee.codec_id == AV_CODEC_ID_HEVC && depth >= 10
+                ? A53SEIParser.nalFraming(codec: .hevc, extradata: par.pointee.extradata,
+                                          size: Int(par.pointee.extradata_size))
+                : nil
+            return (guess, framing)
         }) ?? nil else { return }
-        let name = guessed.primaries == AVCOL_PRI_BT470BG ? "EBU" : "SMPTE-C"
+        if let framing = candidate.hevcFraming, firstVideoPacketsCarryRPU(index: index, framing: framing) {
+            EngineLog.emit("[Demuxer] stream=\(index): untagged standard-definition video carries a Dolby Vision "
+                           + "RPU, not read as BT.601", category: .demux)
+            return
+        }
+        let guessed = candidate.guess
+        _ = withStream(at: index) { stream in
+            guard let par = stream.pointee.codecpar else { return }
+            par.pointee.color_primaries = guessed.primaries
+            par.pointee.color_trc = guessed.transfer
+            par.pointee.color_space = guessed.matrix
+        }
+        let name = switch guessed.primaries {
+        case AVCOL_PRI_BT470BG: "EBU"
+        case AVCOL_PRI_SMPTE170M: "SMPTE-C"
+        default: "BT.709"
+        }
         EngineLog.emit("[Demuxer] stream=\(index): untagged standard-definition video read as BT.601 (\(name) primaries)",
                        category: .demux)
+    }
+
+    /// Packed or planar RGB, where a YCbCr matrix means nothing. An unknown format is not RGB.
+    static func isRGBPixelFormat(_ format: Int32) -> Bool {
+        guard format >= 0, let desc = av_pix_fmt_desc_get(AVPixelFormat(rawValue: format)) else { return false }
+        return desc.pointee.flags & UInt64(AV_PIX_FMT_FLAG_RGB) != 0
     }
 
     /// Whether one of the first video packets holds an unspec62 NAL, the Dolby Vision RPU. Same budget

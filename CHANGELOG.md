@@ -112,12 +112,13 @@ the public-API contract.
   any seek during a load. A title switch, a live session and the engine's own stashed seeks keep the old
   behaviour, and a target within 2 s of the end reopens at the old playhead and lets the replay end playback.
   Covered by `RebuildCarriesStashedSeekTests`.
-- **An untagged standard-definition stream is shown as BT.601 on every route.** A stream under 1280 wide and at
+- **An untagged standard-definition stream is shown as BT.601 (PR #1162).** A stream under 1280 wide and at
   most 576 high that declares neither primaries nor matrix played as BT.709, like VideoToolbox's own output. An
   untagged 720x576 MPEG-2 film then showed a colour cast against its source (Cb -5.6, Cr -7.3). The demuxer now
-  marks such a stream BT.601 in `codecpar`, with EBU primaries (SMPTE-C up to 486 lines), so the native route,
-  both software-host decoders and stills read the same tags. A declared description and every larger stream are
-  untouched. Covered by `UntaggedStandardDefinitionColorTests`.
+  marks such a stream BT.601 in `codecpar`, with mpv's primaries (EBU at 576 lines, SMPTE-C at 480 and 486,
+  BT.709 otherwise), so the native route, both software-host decoders and stills read the same tags. A declared
+  description, a PQ or HLG transfer, RGB, Dolby Vision and every larger stream are untouched, and the
+  probe-free remote-HLS bypass leaves the reading to AVPlayer. Covered by `UntaggedStandardDefinitionColorTests`.
 - **Dolby Vision files with frames that carry no RPU play at full rate.** A UHD Blu-ray remux had no RPU (and no
   enhancement layer) on 11 of every 24 frames. Apple's decoder drops such frames and everything that references
   them, so on the native route the picture moved once a second. The producer now appends the last RPU to every
