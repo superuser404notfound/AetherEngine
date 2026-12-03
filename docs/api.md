@@ -749,6 +749,22 @@ try await player.reloadAtCurrentPosition()
 
 A custom source (`IOReader`, the disc-folder readers) is described under [Custom byte sources](#custom-byte-sources-ioreader).
 
+### A DASH manifest the host builds
+
+An API that returns separate video and audio URLs with `SegmentBase` ranges, and no MPD, can still play (AE#1181). Write an on-demand MPD for them to a local file ending in `.mpd`, and load its `file://` URL like any other.
+
+```swift
+let mpd = FileManager.default.temporaryDirectory.appendingPathComponent("item.mpd")
+try manifestXML.write(to: mpd, atomically: true, encoding: .utf8)
+var options = LoadOptions()
+options.httpHeaders = ["Referer": "https://example.com/"]
+try await player.load(url: mpd, options: options)
+```
+
+- Give the MPD element an absolute http(s) `BaseURL`. Representation URLs resolve against it, and credential headers in `httpHeaders` go only to its origin. Every other header goes to every representation host.
+- Keep the file until the session ends. The engine reads it again when a route change or a reload reopens the source.
+- The same profile and refusals apply as for a remote MPD. See [formats.md, MPEG-DASH](formats.md#mpeg-dash-on-demand).
+
 ### Reloading at the current position
 
 `reloadAtCurrentPosition()` is session-preserving:
@@ -2220,7 +2236,7 @@ Two families: cache-backed stills from the active session (no second connection)
 1. **`scrubThumbnail`** works on single-connection sources where a second demuxer is refused (debrid / torrent links, IPTV accounts capped at one request). A native session decodes from its segment cache; a software session from its packet cache (VOD, AE#605) or its DVR packet ring (live, #544). A VOD target outside what is retained returns nil, not the nearest retained frame. A still whose session ended while it decoded (a `stop()`, a new `load()`) also returns nil, so a zap never puts the old item's picture on the new timeline.
 2. **The two variants** also serve software sessions. The live one reads the DVR packet ring (#544). The VOD one reads the packet cache its seeks land in (AE#605), from keyframe to target, on the same axis `seek(to:)` takes.
 
-**`supportsCacheBackedStills`** is true for any native session, a software live session, a software VOD session reading a remote source, and one playing a local file. False before load.
+**`supportsCacheBackedStills`** is true for any native session, a software live session, a software VOD session reading a remote source, and one playing a local file. A local `.mpd` counts as a remote source: its media is remote. False before load.
 
 - Show or hide the scrub-preview feature based on it. It reports capability, not whether a given frame is available. A brief nil from `scrubThumbnail` while a segment is still being produced, or for a position the cache does not hold, is expected and means "time only, no image".
 - A software session playing a local file keeps no packet cache, so a `FrameExtractor` decodes its stills from the file. No connection is opened. `scrubPreviewFrame` honours `isCancelled` and the 750 ms / 900 packet bound, and reports the decoded frame's own time as `actualSeconds`. A Dolby Vision Profile 7 title shows its base layer. A file URL on a network mount opens a second file handle to that mount.

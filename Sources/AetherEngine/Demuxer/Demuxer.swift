@@ -825,7 +825,8 @@ public final class Demuxer: @unchecked Sendable {
 
     /// Open a media URL and probe its streams.
     /// - Parameters:
-    ///   - extraHeaders: Attached to every HTTP request (ignored for file:// URLs).
+    ///   - extraHeaders: Attached to every HTTP request (ignored for file:// URLs, except a `.mpd`
+    ///     file's representation requests).
     ///   - isLive: Suppresses EOF synthesis and surfaces terminal error on reconnect cap.
     func open(url: URL, extraHeaders: [String: String] = [:], profile: DemuxerOpenProfile = .playback, isLive: Bool = false, selectTitleID: Int? = nil) throws {
         if isCloseRequested { throw DemuxerError.openFailed(code: -1) }
@@ -836,6 +837,10 @@ public final class Demuxer: @unchecked Sendable {
 
         if isHTTP {
             try openHTTP(url: url, extraHeaders: extraHeaders, isLive: isLive, selectTitleID: selectTitleID)
+        } else if url.isFileURL, !isLive, Self.isDASHManifestURL(url) {
+            // AE#1181: a manifest the host wrote to a file. FFmpeg has no DASH demuxer, so it takes
+            // the same opener as a remote one; only the manifest read differs.
+            try openDASH(manifestURL: url, extraHeaders: extraHeaders)
         } else {
             // Route a local DVD ISO through the disc adapter (FileIOReader keeps it
             // out of RAM). Falls back to the normal local open when not a disc.
@@ -1076,6 +1081,7 @@ public final class Demuxer: @unchecked Sendable {
     }
 
     /// AE#859: an MPEG-DASH manifest by URL extension, opened as DASH without a first look at the body.
+    /// Remote, or a local file the host wrote (AE#1181).
     static func isDASHManifestURL(_ url: URL) -> Bool {
         url.pathExtension.lowercased() == "mpd"
     }

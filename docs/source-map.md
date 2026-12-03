@@ -385,7 +385,7 @@ On-demand MPEG-DASH (AE#859): one static Period, each representation a single `S
 | File | What it does |
 | --- | --- |
 | `DASHManifest.swift` | MPD parser and representation selection; anything outside the supported profile is refused with a `DASHSourceError`. |
-| `DASHSourceOpener.swift` | Turns an MPD URL into a `DASHVirtualMP4Reader`: fetches the manifest, init segments and segment indexes, no media. |
+| `DASHSourceOpener.swift` | Turns an MPD URL (remote, or a local `.mpd` the host wrote) into a `DASHVirtualMP4Reader`: reads the manifest, fetches init segments and segment indexes, no media. Decides which origin gets credentials. |
 | `DASHVirtualMP4.swift` | The virtual layout: MP4 box helpers, init and `sidx` parsing, and the fragment patcher. |
 | `DASHVirtualMP4Reader.swift` | Serves the layout as one seekable byte stream, each range read from its representation file through a block cache. |
 
