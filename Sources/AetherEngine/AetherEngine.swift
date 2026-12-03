@@ -7372,6 +7372,13 @@ public final class AetherEngine: ObservableObject {
             // the replay rejected it, after a host following `seekEvents` had already moved on.
             if let gap = Self.timelineGapTarget(seekTo: seconds, origin: loadedOptions.effectiveTimelineOrigin) {
                 EngineLog.emit("[AetherEngine] seek(to:\(String(format: "%.2f", gap))) is before the timeline origin; reported, not performed (during load)", category: .engine)
+                // It supersedes an earlier stashed seek, as the slot keeps only the latest target: the
+                // host is about to reopen at the gap target, so the replay must not jump anywhere after.
+                if let stashed = pendingPreReadySeek {
+                    pendingPreReadySeek = nil
+                    if let back = positionUnderReconstruction ?? stashed.departure { clock.currentTime = back }
+                }
+                endDeferredSeek(.superseded)
                 emitSeekRejected(.beforeTimelineOrigin, target: seconds, origin: eventOrigin, departure: departure)
                 timelineGapSeek.send(gap)
                 return

@@ -164,6 +164,13 @@ struct TimelineOriginPlaybackTests {
         // A seek past the origin is still stashed as before (#178).
         await engine.seek(to: 40)
         #expect(engine.pendingPreReadySeek?.seconds == 40)
+        // A later gap seek supersedes that stash, so the replay goes nowhere.
+        outcomes.removeAll()
+        await engine.seek(to: 12)
+        #expect(engine.pendingPreReadySeek == nil)
+        #expect(outcomes == [.superseded, .rejected(.beforeTimelineOrigin)])
+        #expect(engine.currentTime == clockBefore)
+        #expect(!engine.isSeeking)
     }
 
     @Test("a finite MPEG-TS stream with an origin stays on the bypass, even decoding in software")
