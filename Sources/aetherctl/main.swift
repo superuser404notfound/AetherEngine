@@ -78,6 +78,7 @@ func printUsage() {
                  [--teletext-page N] [--switch-teletext-page <page|auto>[@ms]]
                  [--subtitle-offset-reach SECONDS] [--subtitle-delay-reach SECONDS] [--subtitle-advance-reach SECONDS]
                  [--audio-delay <ms>] [--switch-audio-delay <ms>[@ms]]... [--paused] [--timeline-origin S]
+                 [--decryption-key [KID:]KEY]...
                  [--audio-shaping <spec>] [--switch-audio-shaping <spec>[@ms]]...
                  [--reload-applying <key>=<value>]... [--reload-applying-at <ms>]
                  [--drop-audio]
@@ -1267,6 +1268,41 @@ if first == "play" {
         playHeaders[String(spec[..<colon]).trimmingCharacters(in: .whitespaces)] =
             String(spec[spec.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
     }
+    // AE#1180: LoadOptions.decryption, repeatable as `--decryption-key [KID:]KEY` (32 hex digits each).
+    // Without a key ID it is the default key.
+    func hexData(_ text: Substring) -> Data? {
+        guard text.count.isMultiple(of: 2) else { return nil }
+        var bytes = Data()
+        var index = text.startIndex
+        while index < text.endIndex {
+            let next = text.index(index, offsetBy: 2)
+            guard let byte = UInt8(text[index..<next], radix: 16) else { return nil }
+            bytes.append(byte)
+            index = next
+        }
+        return bytes
+    }
+    var playDefaultKey: Data?
+    var playKeysByKeyID: [Data: Data] = [:]
+    while let spec = takeStringFlag("--decryption-key", from: &rest) {
+        let parts = spec.split(separator: ":", omittingEmptySubsequences: false).map(hexData)
+        switch (parts.count, parts.first ?? nil, parts.last ?? nil) {
+        case (1, let key?, _): playDefaultKey = key
+        case (2, let keyID?, let key?): playKeysByKeyID[keyID] = key
+        default:
+            print("ERROR: --decryption-key expects KEY or KID:KEY in hex")
+            exit(64)
+        }
+    }
+    let playDecryption: ClearKeyDecryption?
+    if playDefaultKey == nil, playKeysByKeyID.isEmpty {
+        playDecryption = nil
+    } else if let keys = ClearKeyDecryption(defaultKey: playDefaultKey, keysByKeyID: playKeysByKeyID) {
+        playDecryption = keys
+    } else {
+        print("ERROR: --decryption-key: every key and key ID is 16 bytes (32 hex digits)")
+        exit(64)
+    }
     // AE#551: warm the source before loading it, which is what a host does for the next episode.
     // Bare `--prewarm` takes the engine's default budget, `--prewarm-bytes N` names one. Measuring
     // this needs a real origin: against loopback the round trip it removes costs nothing to begin
@@ -1327,6 +1363,7 @@ if first == "play" {
                  rendersDTSX: playRendersDTSX,
                  declaredDuration: declaredDuration,
                  httpHeaders: playHeaders,
+                 decryption: playDecryption,
                  deinterlaceFieldRate: playFieldRate,
                  inverseTelecine: playInverseTelecine,
                  assertDolbyVision: playAssertDV,

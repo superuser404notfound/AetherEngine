@@ -15,7 +15,7 @@ extension AetherEngine {
     ///
     /// - Parameters:
     ///   - url: Media source (`file://`, `http://`, or `https://`).
-    ///   - options: Read for `httpHeaders`, `skipsContainerAttachments` and `untaggedVideoColor`; other flags ignored (no playback session).
+    ///   - options: Read for `httpHeaders`, `skipsContainerAttachments`, `untaggedVideoColor` and `decryption`; other flags ignored (no playback session).
     ///   - limits: Optional shared input, packet and monotonic time limits.
     ///   - cancellation: Optional one-shot token, callable from another thread or a task cancellation handler.
     /// - Throws: Open errors, `ProbeError` for a controlled stop, or `CancellationError`.
@@ -233,6 +233,8 @@ extension AetherEngine {
             try control?.check()
         } catch {
             try control?.check()
+            // AE#1180: the typed refusal a host can branch on, not the demuxer's internal error.
+            if case .encryptedWithoutKey? = error as? DemuxerError { throw AetherEngineError.encryptedWithoutKey }
             throw error
         }
 
@@ -326,6 +328,7 @@ extension AetherEngine {
     private nonisolated static func probeOpenProfile(limits: ProbeLimits?, options: LoadOptions) -> DemuxerOpenProfile {
         let base = DemuxerOpenProfile.playback.skippingAttachments(options.skipsContainerAttachments)
             .withUntaggedVideoColor(options.untaggedVideoColor)
+            .withDecryption(options.decryption)
         guard let limits else { return base }
         var profile = base
         // FFmpeg has a minimum probe size. The input seam still enforces smaller caller limits.

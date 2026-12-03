@@ -457,6 +457,40 @@ public enum UntaggedVideoColor: Sendable, Equatable {
     case hlg
 }
 
+/// Clear-key CENC keys for an MP4 or fragmented MP4 source (ISO/IEC 23001-7). See
+/// `LoadOptions.decryption` (AE#1180).
+///
+/// Every key and key ID is 16 bytes. The initializer returns nil for any other length, and when no key
+/// is given at all. A key is a secret: `description`, `debugDescription` and the mirror say how many
+/// keys there are and never their bytes.
+public struct ClearKeyDecryption: Sendable, Equatable, CustomStringConvertible,
+                                  CustomDebugStringConvertible, CustomReflectable {
+    /// The key for every sample whose key ID is not in `keysByKeyID`.
+    public let defaultKey: Data?
+    /// Keys by the key ID the track's `tenc` box (or a sample's encryption info) names.
+    public let keysByKeyID: [Data: Data]
+
+    public init?(defaultKey: Data? = nil, keysByKeyID: [Data: Data] = [:]) {
+        guard defaultKey != nil || !keysByKeyID.isEmpty,
+              defaultKey.map({ $0.count == Self.byteCount }) ?? true,
+              keysByKeyID.allSatisfy({ $0.key.count == Self.byteCount && $0.value.count == Self.byteCount })
+        else { return nil }
+        self.defaultKey = defaultKey
+        self.keysByKeyID = keysByKeyID
+    }
+
+    /// The length of a CENC key and of a key ID.
+    static let byteCount = 16
+
+    public var description: String {
+        "ClearKeyDecryption(defaultKey: \(defaultKey == nil ? "none" : "set"), keyIDs: \(keysByKeyID.count))"
+    }
+
+    public var debugDescription: String { description }
+
+    public var customMirror: Mirror { Mirror(self, children: [], displayStyle: .struct) }
+}
+
 public struct LoadOptions: Sendable, Equatable {
     /// Diagnostic identity only; retained with the source across internal reloads.
     public var sourceDiagnosticsContext: SourceNetworkDiagnostics.Context? = nil
@@ -472,6 +506,12 @@ public struct LoadOptions: Sendable, Equatable {
     public var displayCriteriaOwner: DisplayCriteriaOwner = .engine
     /// Extra HTTP headers for HEAD probe, Range chunks, side-demuxer fetches. On the loopback paths they are NOT forwarded to AVPlayer (it hits the local server); on `nativeRemoteHLS` they ride into the AVURLAsset so header-enforcing origins (IPTV Referer / User-Agent / Authorization) work (#119). Forwarded to `selectSidecarSubtitle` by default; pass explicit headers to override (#32). Default empty.
     public var httpHeaders: [String: String]
+    /// Clear-key CENC keys for an encrypted MP4 or fragmented MP4 source (AE#1180). The demuxer
+    /// decrypts every sample before either route sees it, so the native and the software path both get
+    /// clear media. Without keys, a source whose audio or video is encrypted fails the load with
+    /// `AetherEngineError.encryptedWithoutKey` instead of decoding ciphertext. Names the session.
+    /// Default nil.
+    public var decryption: ClearKeyDecryption? = nil
 
     /// Opt-in decoded-frame diagnostics for SDR native loopback playback. Default off.
     /// Samples an additional AVPlayerItemVideoOutput; reports output gaps, not physical display
@@ -1408,6 +1448,7 @@ public struct LoadOptions: Sendable, Equatable {
         suppressDisplayCriteria: Bool = false,
         displayCriteriaOwner: DisplayCriteriaOwner = .engine,
         httpHeaders: [String: String] = [:],
+        decryption: ClearKeyDecryption? = nil,
         keepDvh1TagWithoutDV: Bool = false,
         forceDolbyVisionOnNonDVDisplay: Bool = false,
         preferHDR10PlusOverForcedDolbyVision: Bool = false,
@@ -1491,6 +1532,7 @@ public struct LoadOptions: Sendable, Equatable {
         self.suppressDisplayCriteria = suppressDisplayCriteria
         self.displayCriteriaOwner = displayCriteriaOwner
         self.httpHeaders = httpHeaders
+        self.decryption = decryption
         self.keepDvh1TagWithoutDV = keepDvh1TagWithoutDV
         self.forceDolbyVisionOnNonDVDisplay = forceDolbyVisionOnNonDVDisplay
         self.preferHDR10PlusOverForcedDolbyVision = preferHDR10PlusOverForcedDolbyVision

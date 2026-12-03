@@ -21,6 +21,7 @@ The audio columns describe the native path. The software host decodes every trac
 | --- | --- | --- |
 | MKV, WebM | Yes | |
 | MP4, MOV, 3GP / 3G2 | Yes | Broken timestamp tables are repaired ([Files with broken timestamps or bitstreams](#files-with-broken-timestamps-or-bitstreams)) |
+| MP4 and fragmented MP4 with CENC encryption | With the keys | Clear keys only, no DRM ([Encrypted MP4](#encrypted-mp4-clear-key-cenc)) |
 | MPEG-TS, M2TS | Yes | |
 | MPEG-PS (DVD VOB) | Yes | |
 | AVI, OGG / OGV, FLV | Yes | |
@@ -199,6 +200,16 @@ When the file ends in an `mfra`, the engine avoids that in one of two ways:
 - **Fragment header fetch** (any FFmpegBuild). The open walks every fragment as before, but `AVIOReader` fetches the ranges that hold the `moof` headers side by side, up to eight at a time within the origin's request budget, from the offsets the `mfra` lists, and answers the walk from them. Each `moof` it fetched is also offered to the other readers of the same source for 60 s, so the I-frame reader's walk as the session starts does not refetch them; a reader that opens later fetches its own. If the origin allows only one request at a time, the tail is not prefetched and the walk reads as before.
 
 The `mfra` decides where the plan may cut and which bytes are fetched early, never what a seek returns: the demuxer still reads and checks every `moof` it uses. A file without an `mfra`, or with one the engine cannot use (no video `tfra`, more than one video track, times that go backwards), is opened as before.
+
+### Encrypted MP4 (clear-key CENC)
+
+An MP4 or fragmented MP4 whose samples are encrypted with Common Encryption (ISO/IEC 23001-7) plays when the host passes the keys in `LoadOptions.decryption` ([api.md › `decryption`](api.md#decryption)). The tracks have `encv` / `enca` sample entries and a `tenc` box that names the key ID.
+
+- **Where it happens.** movdec decrypts each sample as it reads it (its `decryption_key` and `decryption_keys` options). Both routes therefore get clear samples. The native route remuxes them into fMP4 with ordinary sample entries, so AVPlayer never sees the encryption.
+- **Schemes.** movdec decrypts `cenc` (AES-CTR), `cbc1`, `cens` and `cbcs`. The engine's tests cover `cenc`, the scheme FFmpeg's muxer writes.
+- **Without keys.** movdec gives no stream-level sign of encryption (`frma` restores the clear `codec_tag`), only per-sample encryption info. The engine reads the first packets of every audio and video track while the source opens, and a sample that carries that info fails the load with `encryptedWithoutKey`. Any later read of such a sample fails the same way, so no decoder and no segment ever gets ciphertext.
+- **Making test files with FFmpeg.** `ffmpeg -i clear.mp4 -c copy -encryption_scheme cenc-aes-ctr -encryption_key <hex> -encryption_kid <hex> enc.mp4` writes a valid file. With `-movflags +frag_keyframe+empty_moov` and more than one track, FFmpeg's muxer (n8.1.3 and 9.0.1) resets the sample encryption info at a fragment boundary only for the track that started the fragment. Every other track's later fragments then carry the wrong IVs and decrypt to noise in any reader. Make a fragmented test file with one track, or with a packager.
+- Not covered: encrypted HLS, DASH `ContentProtection`, and DRM (FairPlay, Widevine).
 
 ### Hardware decode
 

@@ -1,0 +1,177 @@
+import Foundation
+import Testing
+import AetherLibavformat
+import AetherLibavcodec
+@testable import AetherEngine
+
+/// AE#1180: `LoadOptions.decryption` decrypts a clear-key CENC MP4 or fragmented MP4 in the demuxer, so
+/// both routes get clear samples, and a source loaded without keys fails with a typed error instead of
+/// feeding ciphertext to a decoder. The clips are made per test with fresh random keys.
+@Suite("AE#1180: clear-key CENC decryption", .serialized, .timeLimit(.minutes(3)))
+struct ClearKeyCENCDecryptionTests {
+
+    private static func isRefusal(_ error: any Error) -> Bool {
+        if case .encryptedWithoutKey? = error as? DemuxerError { return true }
+        if case .encryptedWithoutKey? = error as? AetherEngineError { return true }
+        return false
+    }
+
+    // MARK: The keys
+
+    @Test("AE#1180: a key or key ID that is not 16 bytes, or no key at all, is refused")
+    func keysAreSixteenBytes() {
+        let sixteen = Data(repeating: 1, count: 16)
+        let fifteen = Data(repeating: 1, count: 15)
+        #expect(ClearKeyDecryption() == nil)
+        #expect(ClearKeyDecryption(defaultKey: fifteen) == nil)
+        #expect(ClearKeyDecryption(keysByKeyID: [fifteen: sixteen]) == nil)
+        #expect(ClearKeyDecryption(keysByKeyID: [sixteen: fifteen]) == nil)
+        #expect(ClearKeyDecryption(defaultKey: sixteen, keysByKeyID: [sixteen: fifteen]) == nil)
+        #expect(ClearKeyDecryption(defaultKey: sixteen) != nil)
+        #expect(ClearKeyDecryption(keysByKeyID: [sixteen: sixteen]) != nil)
+    }
+
+    @Test("AE#1180: no description of the keys or of the options carries a key's bytes")
+    func keysAreNeverDescribed() throws {
+        let key = Data((0..<16).map { UInt8(0xA0 + $0) })
+        let keyID = Data((0..<16).map { UInt8(0x10 + $0) })
+        let keys = try #require(ClearKeyDecryption(defaultKey: key, keysByKeyID: [keyID: key]))
+        let options = LoadOptions(decryption: keys)
+        var dumped = ""
+        dump(options, to: &dumped)
+        let texts = [keys.description, keys.debugDescription, String(describing: keys),
+                     String(reflecting: keys), String(describing: options), String(reflecting: options), dumped]
+        let hex = EncryptedMP4Fixture.hex(key)
+        for text in texts {
+            #expect(!text.lowercased().contains(hex))
+            #expect(!text.contains("160, 161"))   // the bytes as a decimal array
+        }
+        #expect(keys.description == "ClearKeyDecryption(defaultKey: set, keyIDs: 1)")
+    }
+
+    @Test("AE#1180: the keys name the session, so a reload that changes them is refused")
+    func changingKeysNeedsALoad() throws {
+        let base = LoadOptions()
+        var keyed = base
+        keyed.decryption = try #require(ClearKeyDecryption(defaultKey: Data(repeating: 7, count: 16)))
+        #expect(SessionOptionCorrection.refusedFields(from: base, to: keyed) == ["decryption"])
+        #expect(SessionOptionCorrection.loadIdentityFields.contains("decryption"))
+    }
+
+    // MARK: The demuxer
+
+    @Test("AE#1180: without keys the open refuses an encrypted MP4", arguments: [false, true])
+    func openRefusesWithoutKey(fragmented: Bool) throws {
+        let clip = try EncryptedMP4Fixture.make(fragmented: fragmented, from: fragmented ? .nativeVideo : .videoAndAudio)
+        let demuxer = Demuxer()
+        defer { demuxer.close() }
+        #expect {
+            try demuxer.open(reader: DataIOReader(data: clip.data), formatHint: "mp4")
+        } throws: { Self.isRefusal($0) }
+    }
+
+    @Test("AE#1180: with the default key or the key by its ID, every sample comes out as the clear source's",
+          arguments: [(false, false), (false, true), (true, false), (true, true)])
+    func decryptedSamplesMatchTheClearSource(fragmented: Bool, byKeyID: Bool) throws {
+        let clip = try EncryptedMP4Fixture.make(fragmented: fragmented, from: fragmented ? .nativeVideo : .videoAndAudio)
+        let keys = try #require(byKeyID
+            ? ClearKeyDecryption(keysByKeyID: [clip.keyID: clip.key])
+            : ClearKeyDecryption(defaultKey: clip.key))
+        let demuxer = Demuxer()
+        defer { demuxer.close() }
+        try demuxer.open(reader: DataIOReader(data: clip.data), formatHint: "mp4",
+                         profile: DemuxerOpenProfile.playback.withDecryption(keys))
+        let decrypted = try EncryptedMP4Fixture.payloads(of: demuxer)
+        let reference = Demuxer()
+        defer { reference.close() }
+        try reference.open(reader: DataIOReader(data: clip.clear), formatHint: "mp4")
+        let clear = try EncryptedMP4Fixture.payloads(of: reference)
+        #expect(clear.count == (fragmented ? 1 : 3))
+        #expect(decrypted.count == clear.count)
+        for (stream, payloads) in clear {
+            #expect(decrypted[stream] == payloads, "stream \(stream) differs from the clear source")
+        }
+    }
+
+    @Test("AE#1180: an open that skips the check still never hands out an encrypted sample")
+    func readGuardCoversEveryOpen() throws {
+        let clip = try EncryptedMP4Fixture.make(fragmented: false)
+        let demuxer = Demuxer()
+        defer { demuxer.close() }
+        // The side readers skip the stream analysis, and with it the open-time check.
+        try demuxer.open(reader: DataIOReader(data: clip.data), formatHint: "mp4",
+                         profile: .subtitleSideDemuxer(callerProbesize: nil, callerMaxAnalyzeDuration: nil))
+        #expect { _ = try demuxer.readPacket() } throws: { Self.isRefusal($0) }
+    }
+
+    // MARK: The public surface
+
+    @Test("AE#1180: probe(url:) without keys throws the typed error, with keys it reads the streams")
+    func probeNeedsTheKey() throws {
+        let clip = try EncryptedMP4Fixture.make(fragmented: true, from: .nativeVideo)
+        let url = try clip.writeToTemporaryFile()
+        defer { try? FileManager.default.removeItem(at: url) }
+        #expect { _ = try AetherEngine.probe(url: url) } throws: {
+            if case .encryptedWithoutKey? = $0 as? AetherEngineError { return true }
+            return false
+        }
+        let keys = try #require(ClearKeyDecryption(defaultKey: clip.key))
+        let probe = try AetherEngine.probe(url: url, options: LoadOptions(decryption: keys))
+        #expect(probe.videoCodecName == "h264")
+        #expect(probe.videoWidth == 128)
+    }
+
+    @MainActor
+    @Test("AE#1180: load() without keys throws encryptedWithoutKey and publishes its kind")
+    func loadWithoutKeyFails() async throws {
+        let clip = try EncryptedMP4Fixture.make(fragmented: false)
+        let url = try clip.writeToTemporaryFile()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let engine = try AetherEngine()
+        defer { engine.stop() }
+        do {
+            try await engine.load(url: url, options: LoadOptions(autoplay: false))
+            Issue.record("the load of an encrypted source without keys returned")
+        } catch AetherEngineError.encryptedWithoutKey {
+        } catch {
+            Issue.record("expected encryptedWithoutKey, got \(error)")
+        }
+        #expect(engine.errorInfo?.kind == .encryptedWithoutKey)
+    }
+
+    @MainActor
+    @Test("AE#1180: with keys both routes show a picture", arguments: [DecodePath.automatic, .software])
+    func bothRoutesPlayWithTheKey(path: DecodePath) async throws {
+        let clip = try EncryptedMP4Fixture.make(fragmented: true, from: .nativeVideo)
+        let url = try clip.writeToTemporaryFile()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let engine = try AetherEngine()
+        defer { engine.stop() }
+        var options = LoadOptions(decryption: ClearKeyDecryption(keysByKeyID: [clip.keyID: clip.key]))
+        options.preferredDecodePath = path
+        try await engine.load(url: url, options: options)
+        #expect(engine.playbackBackend == (path == .software ? .software : .native))
+        try await waitFor { engine.hasFirstFrameReadyForDisplay }
+    }
+
+    @Test("AE#1180: the native route serves clear fMP4: no protection boxes, and a segment decodes alone",
+          .offCooperativePool)
+    func nativeSegmentsAreClear() throws {
+        let clip = try EncryptedMP4Fixture.make(fragmented: false, from: .nativeVideo)
+        let url = try clip.writeToTemporaryFile()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let session = HLSVideoEngine(url: url, dvModeAvailable: false,
+                                     decryption: ClearKeyDecryption(defaultKey: clip.key))
+        _ = try session.start()
+        defer { session.stop() }
+        let provider = try #require(session.provider)
+        let initSegment = try #require(provider.initSegment())
+        let segment = try #require(provider.mediaSegment(at: 0))
+        for box in ["encv", "enca", "sinf", "tenc", "senc"] {
+            #expect(initSegment.range(of: Data(box.utf8)) == nil, "init segment carries \(box)")
+            #expect(segment.range(of: Data(box.utf8)) == nil, "segment carries \(box)")
+        }
+        let decoded = try AetherEngine.swDecodeProbe(data: initSegment + segment)
+        #expect(decoded.framesDecoded > 0)
+    }
+}

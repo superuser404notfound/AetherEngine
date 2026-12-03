@@ -60,6 +60,9 @@ public struct PlaybackErrorKind: RawRepresentable, Sendable, Equatable, Hashable
     public static let dolbyVisionRequiresHardware = PlaybackErrorKind(rawValue: "dolbyVisionRequiresHardware")
     /// A demuxed-audio live source on a codec path that cannot carry one.
     public static let demuxedAudioLiveUnsupported = PlaybackErrorKind(rawValue: "demuxedAudioLiveUnsupported")
+    /// A CENC-encrypted MP4 source loaded without `LoadOptions.decryption` keys for it (AE#1180). Not a
+    /// retry: load it again with the keys.
+    public static let encryptedWithoutKey = PlaybackErrorKind(rawValue: "encryptedWithoutKey")
 
     // MARK: Session, after the load returned
 

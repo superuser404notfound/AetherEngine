@@ -115,6 +115,7 @@ extension AetherEngine {
             // needs an independent reader; nil (scrub skipped) if the source can't clone.
             guard let clone = customReader?.makeIndependentReader() else { return nil }
             return FrameExtractor(reader: clone, formatHint: customFormatHint,
+                                  decryption: loadedOptions.decryption,
                                   yieldWhile: sessionYieldSignal())
         }
         guard let url = loadedURL else { return nil }
@@ -123,6 +124,7 @@ extension AetherEngine {
         // extractor when the disc title changes.
         return FrameExtractor(url: url, requestHeaderStore: sessionRequestHeaders,
                               selectTitleID: activeDiscTitleID,
+                              decryption: loadedOptions.decryption,
                               yieldWhile: sessionYieldSignal())
     }
 

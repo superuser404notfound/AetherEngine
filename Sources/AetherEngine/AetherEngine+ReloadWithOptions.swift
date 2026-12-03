@@ -380,6 +380,7 @@ enum SessionOptionCorrection {
         "heldSourceConnection",
         "sharedOutputRole",
         "timelineOrigin",
+        "decryption",
     ]
 
     /// The fields a running SESSION owns, which a correction may name and the rebuild then decides
@@ -441,6 +442,8 @@ enum SessionOptionCorrection {
         if proposed.effectiveTimelineOrigin != current.effectiveTimelineOrigin {
             refused.append("timelineOrigin")
         }
+        // AE#1180: the keys belong to the source, and a session opened without them has already failed.
+        if proposed.decryption != current.decryption { refused.append("decryption") }
         return refused
     }
 
@@ -585,7 +588,7 @@ enum SessionOptionCorrection {
     /// deliberately. Update this list and, if the field names the session, `loadIdentityFields`.
     static let knownFields: [String] = [
         "sourceDiagnosticsContext",
-        "omitCriteriaColorExtensions", "suppressDisplayCriteria", "displayCriteriaOwner", "httpHeaders", "nativeVideoFrameDiagnostics", "nativeVideoFrameRecovery", "hostRetriesExhaustedLiveReplay",
+        "omitCriteriaColorExtensions", "suppressDisplayCriteria", "displayCriteriaOwner", "httpHeaders", "decryption", "nativeVideoFrameDiagnostics", "nativeVideoFrameRecovery", "hostRetriesExhaustedLiveReplay",
         "keepDvh1TagWithoutDV", "forceDolbyVisionOnNonDVDisplay", "preferHDR10PlusOverForcedDolbyVision", "dolbyVisionHandling", "untaggedVideoColor", "preferDualLayerDolbyVision", "dualLayerRoute", "foldsDolbyVisionFEL", "upscalesLowResolutionVideo", "upscaleScaler", "upscalesFullHDVideo", "videoProcessing", "matchContentEnabled",
         "panelIsInHDRMode", "attemptsHDRMasterOnUnprovenPanel", "panelPresentsDolbyVision",
         "audioBridgeMode", "objectAudioRendering", "rendersDTSXObjectAudio", "stereoPresentation", "isLive", "audioOnly",
