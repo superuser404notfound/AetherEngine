@@ -474,6 +474,7 @@ By default AetherEngine does not tone-map (convert HDR to SDR, or to a dimmer di
 - Left alone: a stream that declares its primaries or its matrix, one that declares a PQ or HLG transfer, an RGB picture, Dolby Vision (a record, or an RPU in the first packets), and every larger stream.
 - A host's `untaggedVideoColor` takes precedence: a 10-bit untagged SD stream with that option set is marked HDR, not BT.601. Side readers (subtitles, attachments) open without stream info and skip the guess.
 - The guess is made once, from the size at open. A stream that later switches to an untagged HD picture keeps the BT.601 tags for the rest of the session.
+- The still extractor opens without the host's `untaggedVideoColor`. For an untagged SD stream the host marks HDR, stills therefore show BT.601 while playback shows HDR.
 
 ### Tone map to the display's peak
 
