@@ -125,8 +125,11 @@ final class FelCurveLookahead {
                 if isFolding == true {
                     EngineLog.emit("[FelCurves] FEL source: mapping kept in the Profile 8.1 RPU, enhancement-layer "
                                    + "luma residual folded into its luma curve per scene", category: .session)
-                    // A source opening on an unseen panel reports paused, never active first.
-                    if packet.pointee.flags & AV_PKT_FLAG_KEY != 0 { updateBypass() }
+                    // Decided before the first report: a source opening on an unseen panel reports paused, and a
+                    // base decoder that cannot open reports failed, never active first. Nothing is held yet,
+                    // so the gate may start here even off a keyframe.
+                    updateBypass()
+                    if !bypassing { _ = openBaseDecoder() }
                 }
                 reportState()
             }

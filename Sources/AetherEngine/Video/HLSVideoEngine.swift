@@ -4290,8 +4290,10 @@ public final class HLSVideoEngine: @unchecked Sendable {
         prod.onFirstHDR10PlusDetected = { [weak self] in
             self?.notifyHDR10PlusOnce()
         }
+        // A replaced producer's late toggle must not overwrite the installed one's state.
         prod.onFelFoldState = { [weak self] state in
-            self?.onDolbyVisionFoldState?(state)
+            guard let self, self.isInstalledProducer(producerEpoch) else { return }
+            self.onDolbyVisionFoldState?(state)
         }
         prod.onVideoShiftKnown = { [weak self] shiftPts, firstItemTfdtPts, normalizationShiftPts in
             self?.handleVideoShiftKnown(

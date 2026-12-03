@@ -8,7 +8,7 @@ import AetherLibavcodec
 @Suite("AE#1018 FEL fold gate")
 struct Issue1018FelFoldGateTests {
 
-    @Test("only a tvOS panel proven in HDR, without Dolby Vision and off the Profile 5 route, hides the fold",
+    @Test("only a tvOS panel proven in HDR, without Dolby Vision and off the Profile 5 route, hides the fold", .timeLimit(.minutes(3)),
           arguments: [
               (true, false, false, true, true),
               (false, false, false, true, false),   // a Mac applies the RPU
@@ -21,7 +21,7 @@ struct Issue1018FelFoldGateTests {
                                                panelPresentsHDR: row.3) == row.4)
     }
 
-    @Test("an HDR write with range matching on counts as HDR from the start, unless the display refused one",
+    @Test("an HDR write with range matching on counts as HDR from the start, unless the display refused one", .timeLimit(.minutes(3)),
           arguments: [
               (false, true, true, false, true),
               (false, true, true, true, false),     // the display refused an HDR master in this process
@@ -87,7 +87,7 @@ struct Issue1018FelFoldGateTests {
         return out
     }
 
-    @Test("the fold leaves and rejoins at keyframes during playback, in read order",
+    @Test("the fold leaves and rejoins at keyframes during playback, in read order", .timeLimit(.minutes(3)),
           .enabled(if: HeavyDualLayerSuites.DoviFelRealFileTests.available("fel-clip-a.mkv"),
                    HeavyDualLayerSuites.DoviFelRealFileTests.needsClips))
     func togglesBothWaysInOrder() throws {
@@ -122,7 +122,7 @@ struct Issue1018FelFoldGateTests {
         #expect(transitions == 2)
     }
 
-    @Test("while the fold is unseen the lookahead holds nothing back",
+    @Test("while the fold is unseen the lookahead holds nothing back", .timeLimit(.minutes(3)),
           .enabled(if: HeavyDualLayerSuites.DoviFelRealFileTests.available("fel-clip-a.mkv"),
                    HeavyDualLayerSuites.DoviFelRealFileTests.needsClips))
     func bypassHoldsNothing() throws {

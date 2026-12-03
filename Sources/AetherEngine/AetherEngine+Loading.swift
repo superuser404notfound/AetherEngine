@@ -1117,7 +1117,11 @@ extension AetherEngine {
             self?.hop(for: generation) { [weak self] in self?.handleHDR10PlusDetected() }
         }
         session.onDolbyVisionFoldState = { [weak self] state in
-            self?.hop(for: generation) { [weak self] in self?.dolbyVisionFoldState = state }
+            self?.hop(for: generation) { [weak self] in
+                // Every rebuilt producer reports again; an unchanged value must not wake observers.
+                guard let self, self.dolbyVisionFoldState != state else { return }
+                self.dolbyVisionFoldState = state
+            }
         }
         installPlaylistShiftRelay(on: session, generation: generation)
         session.onSeekStateChanged = { [weak self] inFlight, playlistTime in

@@ -665,9 +665,10 @@ public final class AetherEngine: ObservableObject {
     /// base layer, whatever the display; `sourceDVProfile` keeps 7.
     @Published public internal(set) var dolbyVisionConversion: DolbyVisionConversion? = nil
 
-    /// What the FEL curve fold does in this session (AE#1158), nil without a Profile 7 conversion and, with the
-    /// `DolbyVisionFelCurves` trait, until the first video packet says MEL or FEL. It follows pause and resume,
-    /// and a seek or track switch that rebuilds the stream keeps the last value until the new one is decided.
+    /// What the FEL curve fold does in this session (AE#1158), nil without a Profile 7 conversion and until the
+    /// fold is decided. `.off` is decided before any packet is read, so it reads the same for a MEL; `.active`,
+    /// `.paused` and `.notApplicable` follow the first video packet. It follows pause and resume, and a seek or
+    /// track switch that rebuilds the stream keeps the last value until the new one is decided.
     @Published public internal(set) var dolbyVisionFoldState: DolbyVisionFoldState? = nil
 
     /// A HDR10+ (ST 2094-40) T.35 payload was seen in this session's video, whatever the source's format.

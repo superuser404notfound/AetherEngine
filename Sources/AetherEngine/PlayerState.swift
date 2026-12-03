@@ -1600,13 +1600,14 @@ public enum DolbyVisionFoldState: Sendable, Equatable {
     case notBuilt
     /// The enhancement layer is not a FEL (a MEL, or no RPU), so there is nothing to fold.
     case notApplicable
-    /// The fold was not armed for this session.
+    /// The fold was not armed for this session. Decided before the source is read, so a MEL reads this too.
     case off(OffReason)
     /// A FEL's enhancement layer is folded into the luma curve of every scene.
     case active
     /// Armed, but standing aside until the next keyframe after the reason clears.
     case paused(PauseReason)
-    /// The base-layer decoder the fold samples from did not open, so every scene keeps the stream's mapping.
+    /// The fold could not run (its base-layer decoder did not open, or no video stream to sample), so every
+    /// scene keeps the stream's mapping.
     case failed
 
     public enum OffReason: Sendable, Equatable {

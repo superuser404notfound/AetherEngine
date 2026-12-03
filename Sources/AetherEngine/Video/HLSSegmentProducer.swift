@@ -3508,7 +3508,12 @@ final class HLSSegmentProducer: @unchecked Sendable {
             onFelFoldState?(.off(skip.reason))
             return nil
         }
-        guard let stream = demuxer.stream(at: videoStreamIndex) else { return nil }
+        guard let stream = demuxer.stream(at: videoStreamIndex) else {
+            EngineLog.emit("[FelCurves] fold not armed: no video stream to read; a FEL source keeps the mode 2 "
+                           + "mapping", category: .session)
+            onFelFoldState?(.failed)
+            return nil
+        }
         let unseen = felFoldUnseenProvider
         felLookahead = FelCurveLookahead(videoStreamIndex: videoStreamIndex, stream: stream, framing: a53NALFraming,
                                          foldIsUnseen: { unseen?() ?? false }, onState: onFelFoldState)

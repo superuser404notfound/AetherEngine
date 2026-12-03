@@ -960,14 +960,14 @@ A display that takes Dolby Vision and a Mac apply it as well. So the fold pauses
 
 | Value | Meaning |
 |---|---|
-| nil | No Profile 7 conversion, or the first video packet has not been read yet |
+| nil | No Profile 7 conversion, or the fold is not decided yet |
 | `.notBuilt` | The engine was built without `DolbyVisionFelCurves` |
 | `.notApplicable` | A MEL (or no RPU): nothing to fold |
-| `.off(.loadOption)` | `foldsDolbyVisionFEL` is false for this load |
+| `.off(.loadOption)` | `foldsDolbyVisionFEL` is false for this load. Decided before the source is read, so a MEL reads this too |
 | `.off(.liveSource)`, `.off(.enhancementRouteTap)`, `.off(.separateAudioSource)` | A session the fold does not run on |
 | `.active` | Folding |
 | `.paused(.displayWithoutDolbyVision)` | The panel presents HDR without Dolby Vision; it resumes at the next keyframe after that ends |
-| `.failed` | The base-layer decoder did not open, so every scene keeps the stream's mapping |
+| `.failed` | The base-layer decoder did not open (or no video stream to sample), so every scene keeps the stream's mapping |
 
 It resets to nil on every load and stop. A seek or track switch that rebuilds the stream keeps the last value until the new stream has decided. A packet whose RPU fails to convert does not change the state; that frame shows its HDR10 base, as without the fold.
 
