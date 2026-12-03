@@ -283,7 +283,8 @@ Notes:
   - The playback open parks known PGS tracks (whose width only a decoded composition segment can supply) and undecodable audio as ATTACHMENT for the duration of `find_stream_info`, so neither holds the pass to its byte ceiling (#466, #858).
   - It also sets data streams the demuxer could only call `bin_data` to `AVDISCARD_ALL` for the pass, because libavformat queues every packet behind such a stream's first one until its content sniff ends (#1087).
 - **`RedirectHeaderPolicy.swift`.** Applies to `AVIOReader`'s URLSession delegates and, through `EngineTLS`'s session-level delegate, to every other engine session (audit NET-108).
-  - Range and non-credential extra headers survive cross-host redirects (header-dependent proxies, #8). Credential headers (Authorization, Cookie, Emby/Jellyfin tokens) are replayed only to a same-host target with no TLS downgrade, and removed otherwise, so presigned redirect targets neither 400 on conflicting auth nor see the media-server token (#126).
+  - Range and non-credential extra headers survive cross-host redirects (header-dependent proxies, #8). Credential headers (Authorization, Cookie, Emby/Jellyfin, Plex, API-key and `X-Profile-Token` headers) are replayed only to a same-host target with no TLS downgrade, and removed otherwise, so presigned redirect targets neither 400 on conflicting auth nor see the media-server token (#126).
+  - `upgradedDowngrade` asks for an https source's http redirect over https: always when it leads back to the origin of the hop that redirected, unless it is that hop's own URL (AE#1159), otherwise only for a public name the app's ATS settings would refuse (#954).
   - `CredentialScope` applies the same rule to every URI a playlist names: the relay, the #316 subtitle proxy, the audio tap and the live rendition fetch send the credentials only to the URL the host handed over, and allowing a fetch never grants them (audit NET-109).
 
 ## `Diagnostics/`

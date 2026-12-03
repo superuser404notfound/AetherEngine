@@ -6057,6 +6057,7 @@ final class DetourBlockCache: @unchecked Sendable {
 /// RedirectHeaderPolicy (#126): same-host destinations only, never cross-origin.
 func redirectPreservingHeaders(
     task: URLSessionTask,
+    response: HTTPURLResponse,
     newRequest request: URLRequest,
     extraHeaders: [String: String]
 ) -> URLRequest {
@@ -6068,6 +6069,7 @@ func redirectPreservingHeaders(
     let next = RedirectHeaderPolicy.redirectRequest(
         request,
         originalURL: task.originalRequest?.url,
+        redirectedBy: response.url,
         originalRange: task.originalRequest?.value(forHTTPHeaderField: "Range"),
         extraHeaders: extraHeaders)
     if let from = task.originalRequest?.url, let to = next.url {
@@ -6278,7 +6280,7 @@ private final class PersistentReadDelegate: NSObject, URLSessionDataDelegate, @u
     ) {
         sourceTrace.redirect(task: task, response: response, request: request)
         completionHandler(redirectPreservingHeaders(
-            task: task, newRequest: request, extraHeaders: extraHeaders))
+            task: task, response: response, newRequest: request, extraHeaders: extraHeaders))
     }
 
     func urlSession(
@@ -6387,7 +6389,7 @@ private final class ChunkFetchDelegate: NSObject, URLSessionDataDelegate, @unche
     ) {
         sourceTrace.redirect(task: task, response: response, request: request)
         completionHandler(redirectPreservingHeaders(
-            task: task, newRequest: request, extraHeaders: extraHeaders))
+            task: task, response: response, newRequest: request, extraHeaders: extraHeaders))
     }
 
     func urlSession(
@@ -6502,7 +6504,7 @@ private final class ProbeDelegate: NSObject, URLSessionDataDelegate, @unchecked 
     ) {
         sourceTrace.redirect(task: task, response: response, request: request)
         completionHandler(redirectPreservingHeaders(
-            task: task, newRequest: request, extraHeaders: extraHeaders))
+            task: task, response: response, newRequest: request, extraHeaders: extraHeaders))
     }
 
     func urlSession(
@@ -6677,7 +6679,7 @@ private final class TailPrefetchDelegate: NSObject, URLSessionDataDelegate, @unc
         // to another host (the #126 cross-origin token replay).
         sourceTrace.redirect(task: task, response: response, request: request)
         completionHandler(redirectPreservingHeaders(
-            task: task, newRequest: request, extraHeaders: extraHeaders))
+            task: task, response: response, newRequest: request, extraHeaders: extraHeaders))
     }
 
     func urlSession(

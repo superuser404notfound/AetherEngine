@@ -904,8 +904,12 @@ A cold open costs time. On a non-fast-start MP4 it takes two to three sequential
 **Where the bytes live.** A warm also hands the load the resolved location:
 
 - A resolver URL that answers 302 with a temporary edge target is resolved once, by the warm. The session starts at that target and does not resolve the chain again. If that lease has run out by then, it falls back to the source URL through the same ladder a mid-session expiry uses.
-- Credential headers (`Authorization`, `Cookie`, `X-Emby-Token` and the rest of the #126 set) never travel to a cross-origin target, whether reached through a redirect or pinned from a warm.
-- An https source that redirects to plain http on a public name is followed over https instead (#954), because App Transport Security would refuse the http hop. Local names, IP literals and hosts the app's own `NSAppTransportSecurity` already allows over http keep the redirect as sent. The engine's own HTTP/1.1 transports are not bound by ATS and follow the hop as sent, without credentials.
+- Credential headers never travel to a cross-origin target, whether reached through a redirect or pinned from a warm.
+- A credential header is one of `Authorization`, `Proxy-Authorization`, `Cookie`, `X-Emby-Token`, `X-Emby-Authorization`, `X-MediaBrowser-Token`, `X-Plex-Token`, `X-Api-Key`, `Api-Key` and `X-Profile-Token` (added in AE#1159), case ignored. Any other header goes to every target, like `User-Agent`, because a header-dependent proxy (#8) needs it there.
+- An https source that redirects to plain http is followed over https instead (#954). That holds on every transport the engine runs, its own HTTP/1.1 ones included.
+- A hop back to the origin that sent the redirect (same host, and the same port once upgraded) is always upgraded, whatever the app's ATS settings allow, because that origin just answered over TLS (AE#1159). Before, an app with `NSAllowsArbitraryLoads` followed it over plain http.
+- The exception is the redirecting URL itself sent to http. That server means it, and asking again over https would only loop, so the next rule decides.
+- A hop to any other origin is upgraded when it is a public name, because App Transport Security would refuse the http hop. Local names, IP literals and hosts the app's own `NSAppTransportSecurity` already allows over http keep that redirect as sent, without credentials.
 
 **Remote disc images** (`.iso` / `.img` / `.udf` over HTTP) adopt a warm too (#647).
 
@@ -1668,7 +1672,7 @@ Hosts can supply other positive limits. Ordinary subtitle selection behaves as b
 **`HLSLiveIngestReader`.** Allocates one ephemeral `URLSession` per tune (64 connections per host, private in-memory cookie store), shared by its companion audio reader and live reopen. Unsupported shapes surface a typed `HLSIngestError`.
 
 - **Headers.** They go with the playlist, every segment and every AES key, because a tokenized IPTV origin checks them per request.
-- **Credentials.** Credential headers (`Authorization`, `Cookie`, `X-Emby-Token`, `X-Plex-Token`, `X-Api-Key`, `Api-Key` and the like) go only to the playlist's own origin, never downgraded from https to http. A URI the playlist points at another host gets the non-credential headers without them, the same rule a redirect follows.
+- **Credentials.** Credential headers (the set listed under [Warming a source before it is loaded](#warming-a-source-before-it-is-loaded)) go only to the playlist's own origin, never downgraded from https to http. A URI the playlist points at another host gets the non-credential headers without them, the same rule a redirect follows.
 - **Cookies.** When a caller passes a `Cookie` header, the tune's stored `Set-Cookie` values merge with it instead of being suppressed. Another host gets the stored cookies scoped to it: the ones it set itself (a CDN session cookie such as Akamai `hdntl`) and any a server set for a shared parent domain. Another port or plain http on the playlist's host gets no stored cookies, since cookies are not scoped by port.
 - **Lifetime.** `cancel()` is `close()`, because the underlying FIFO is one-shot. A failed `load()`, `stop()` or `releaseVideoPipelineForBackground()` closes the reader and invalidates its tune transport; supply a fresh instance to retune.
 

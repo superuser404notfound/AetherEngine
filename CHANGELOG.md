@@ -45,6 +45,15 @@ the public-API contract.
 
 ### Fixed
 
+- **An https redirect to http on the same origin is followed over https, whatever ATS allows (AE#1159).**
+  The upgrade from #954 stood down for every host the app's ATS settings let through, so an app with
+  `NSAllowsArbitraryLoads` followed a TLS-terminating proxy's `http://` link to its own public host in the
+  clear, body and any token in the Location included. The redirecting URL itself sent to http is still
+  followed as sent, so a server that means it does not loop. The URLSession paths now judge each hop by the
+  URL that redirected, as the HTTP/1.1 transports already did, not by the first URL of the chain.
+- **`X-Profile-Token` no longer follows a cross-origin redirect (AE#1159).** It joined the credential header
+  list next to `X-Plex-Token` and `X-Api-Key`.
+
 - **A seek before `timelineOrigin` during a load or rebuild is refused at once.** It was held for after the
   load like any early seek, so `seekEvents` said `.began`, the clock jumped into the gap, and the refusal only
   came with the replay. Seen as a flaky `TimelineOriginPlaybackTests` run under a busy test machine.
