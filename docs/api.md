@@ -452,7 +452,7 @@ The call hands back a `SessionOptionCorrectionOutcome`:
 - `sessionOwned`: the fields the session owns and kept
 - `rebuilt`: whether the session was torn down at all
 
-A field the session owns costs no rebuild, because there is nothing for a rebuild to carry (AE#464 round 4). Two empty lists with `rebuilt` true mean the session was already running on that correction; that case does rebuild.
+A field the session owns costs no rebuild, because there is nothing for a rebuild to carry (AE#464 round 4). Neither does a `dolbyVisionHandling` change that resolves to the handling the source already plays under (AE#1157); it comes back in `applied` with `rebuilt` false. Two empty lists with `rebuilt` true mean the session was already running on that correction; that case does rebuild.
 
 ```swift
 let outcome = try await player.reloadAtCurrentPosition { $0.autoplay = false }
@@ -1367,6 +1367,8 @@ It is per engine instance, so several engines at once can be told apart without 
 - They are assigned before `sourceVideoFormat` and `sourceDVProfile`, so they are already current inside a `$sourceDVProfile` or `$sourceVideoFormat` callback. This snapshot has no notification of its own.
 - The profile alone is not enough: a contradicted P5 record may have a presentable YCbCr base, while an IPT-only source does not.
 - Hosts still honour the engine's reload refusals. Neither field changes routing or enables FEL.
+
+`sessionDolbyVisionHandling` is the `dolbyVisionHandling` the session plays under, resolved against the loaded source: `.automatic` or `.baseLayerOnly`, never `.baseLayerOnlyForProfile7` (AE#1157). Read it after `load` returns. It counts a Profile 5 record its RPU corrected to 7, which `sourceDVProfile` does not show. It is current inside a `$sourceDVProfile` callback too.
 
 #### Stream and decoded format
 
@@ -3129,10 +3131,10 @@ How a 3D source is presented where the system shows stereo (visionOS; every othe
 **Profile 7 only.** `.baseLayerOnlyForProfile7` (AE#1157) is `.baseLayerOnly` for a Profile 7 source and `.automatic` for every other profile. It is for a host that offers "play Profile 7 as HDR10" next to the FEL curve fold (`foldsDolbyVisionFEL = true`) and the plain 8.1 conversion (`false`), without taking Dolby Vision away from streaming-style 8.1, 8.4, 10.x or Profile 5 titles.
 
 - The load decides it once the source is open, so it costs no second open and no extra mode switch.
-- The profile is the one the session routes as. A Profile 5 record whose own RPU reads Profile 7 ([#532](formats.md#a-profile-5-record-its-own-rpu-contradicts-532)) counts as Profile 7.
-- The `[AetherEngine] dolbyVisionHandling=baseLayerOnlyForProfile7 resolved to ...` log line says which way it went.
-- `DolbyVisionHandling.resolved(forDolbyVisionProfile:)` gives the same answer to a host that wants to show it before loading.
-- Also a tuning field. Switching between it and `.baseLayerOnly` on a Profile 7 title moves nothing.
+- The profile is the one the session routes as. A Profile 5 record whose own RPU reads Profile 7 ([#532](formats.md#a-profile-5-record-its-own-rpu-contradicts-532)) counts as Profile 7. That check runs only for a VOD URL source, so on a custom reader or a live source such a record stays Profile 5 and keeps its route.
+- `AetherEngine.sessionDolbyVisionHandling` says what it resolved to, `.automatic` or `.baseLayerOnly`, once `load` returns. Read that rather than resolving `sourceDVProfile` yourself, which shows the record, not the #532 correction.
+- The `[AetherEngine] dolbyVisionHandling=baseLayerOnlyForProfile7 resolved to ...` log line says the same.
+- Also a tuning field. A correction that resolves to the handling the title already plays under (`.baseLayerOnly` to `.baseLayerOnlyForProfile7` on a Profile 7, `.automatic` to it on an 8.1) is installed without a rebuild, and the outcome reads `rebuilt: false`.
 
 See [formats.md](formats.md#dolby-vision-signaling).
 

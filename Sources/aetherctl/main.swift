@@ -192,13 +192,13 @@ func printUsage() {
                      record over a BT.2020 YCbCr VUI (a relabelled P7 /
                      P8 remux); a genuine P5 has no base layer and keeps
                      its route. Also accepted by `play`.
-      --dv-base-layer-p7
-                     play only. LoadOptions.dolbyVisionHandling =
-                     .baseLayerOnlyForProfile7 (AE#1157): the base layer
-                     for a Profile 7 source, every other profile as
-                     without the flag.
 
     Flags (play only):
+      --dv-base-layer-p7
+                     LoadOptions.dolbyVisionHandling =
+                     .baseLayerOnlyForProfile7 (AE#1157): the base layer
+                     for a Profile 7 source, every other profile as
+                     without the flag. Not with --dv-base-layer.
       --assert-dv    AE#493: set LoadOptions.panelPresentsDolbyVision,
                      the host's assertion that this display presents
                      Dolby Vision. macOS has no per-mode capability API
@@ -953,7 +953,12 @@ if first == "play" {
     // Dolby Vision left out of the container. The harness for a record the bitstream contradicts.
     // AE#1157: `--dv-base-layer-p7` is the same, for a Profile 7 source only.
     let playDVBaseLayerP7 = takeFlag("--dv-base-layer-p7", from: &rest)
-    let playDVHandling: DolbyVisionHandling = takeFlag("--dv-base-layer", from: &rest)
+    let playDVBaseLayer = takeFlag("--dv-base-layer", from: &rest)
+    if playDVBaseLayer && playDVBaseLayerP7 {
+        print("ERROR: --dv-base-layer and --dv-base-layer-p7 exclude each other")
+        exit(64)
+    }
+    let playDVHandling: DolbyVisionHandling = playDVBaseLayer
         ? .baseLayerOnly : (playDVBaseLayerP7 ? .baseLayerOnlyForProfile7 : .automatic)
     // AE#560: record the live source to a file from the session's existing connection.
     let playRecord = takeStringFlag("--record", from: &rest).map { URL(fileURLWithPath: $0) }

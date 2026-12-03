@@ -385,22 +385,25 @@ enum VideoRoutingPolicy {
         blCompatID: Int?,
         presentsBaseLayer: Bool
     ) -> String? {
-        let profile = routedProfile ?? 0
+        let source = routedProfile.map { "DV Profile \($0)" } ?? "DV source without a profile record"
         switch option.resolved(forDolbyVisionProfile: routedProfile) {
         case .baseLayerOnly:
-            let resolution = option == .baseLayerOnly ? "" : " resolved to baseLayerOnly for DV Profile 7"
+            let resolution = option == .baseLayerOnly ? "" : " resolved to baseLayerOnly"
             if presentsBaseLayer {
-                return "[AetherEngine] dolbyVisionHandling=\(option.rawValue)\(resolution): DV Profile "
-                    + "\(profile) presents its base layer; the format clamp and the criteria request leave "
-                    + "Dolby Vision unclaimed"
+                return "[AetherEngine] dolbyVisionHandling=\(option.rawValue)\(resolution): \(source) "
+                    + "presents its base layer; the format clamp and the criteria request leave Dolby Vision "
+                    + "unclaimed"
             }
-            return "[AetherEngine] dolbyVisionHandling=\(option.rawValue)\(resolution) ignored: DV Profile "
-                + "\(profile) compat=\(blCompatID ?? 0) has no base layer to present (IPT-PQ-c2, VUI "
-                + "unspecified); keeping the Dolby Vision route"
+            // Compatibility 0 is the IPT-PQ-c2 base the docs name; anything else simply has no base layer
+            // the engine can serve on its own (a codec other than HEVC or AV1).
+            let reason = blCompatID == 0 || blCompatID == nil
+                ? "(IPT-PQ-c2, VUI unspecified)" : "(not an HEVC / AV1 YCbCr HDR base)"
+            return "[AetherEngine] dolbyVisionHandling=\(option.rawValue)\(resolution) ignored: \(source) "
+                + "compat=\(blCompatID ?? 0) has no base layer to present \(reason); keeping the Dolby Vision route"
         case .automatic, .baseLayerOnlyForProfile7:
             guard option != .automatic else { return nil }
-            return "[AetherEngine] dolbyVisionHandling=\(option.rawValue) resolved to automatic: DV Profile "
-                + "\(profile) keeps its Dolby Vision route"
+            return "[AetherEngine] dolbyVisionHandling=\(option.rawValue) resolved to automatic: \(source) "
+                + "keeps its Dolby Vision route"
         }
     }
 

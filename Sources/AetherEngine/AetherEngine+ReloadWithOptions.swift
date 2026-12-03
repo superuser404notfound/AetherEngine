@@ -236,6 +236,22 @@ extension AetherEngine {
                 applied: applied, sessionOwned: sessionOwned + loadDecided, rebuilt: false)
         }
 
+        // AE#1157: a `dolbyVisionHandling` change that resolves to the handling this source already
+        // plays under (`.baseLayerOnly` to `.baseLayerOnlyForProfile7` on a Profile 7, `.automatic` to it
+        // on an 8.1) would rebuild into the route the session is on. Install it and keep the session.
+        if !resumesTornDownSession, sessionOwned.isEmpty, loadDecided.isEmpty,
+           SessionOptionCorrection.handlingChangeKeepsRoute(
+               applied: applied, current: loadedOptions, proposed: proposed, routedProfile: routedDVProfile) {
+            setLoadedDolbyVisionHandling(proposed.dolbyVisionHandling)
+            EngineLog.emit(
+                "[AetherEngine] #460: correction complete without a rebuild, dolbyVisionHandling="
+                + "\(proposed.dolbyVisionHandling.rawValue) resolves to the handling this DV Profile "
+                + "\(routedDVProfile ?? 0) source already plays under (AE#1157)",
+                category: .engine
+            )
+            return SessionOptionCorrectionOutcome(applied: applied, sessionOwned: [], rebuilt: false)
+        }
+
         // Install BEFORE the rebuild, not through it: the URL branch carries these options into
         // `load`, but the custom-source branch reaches `reloadWithAudioOverride`, which reads
         // `loadedOptions` field by field at reload time and never takes a struct. One write covers
@@ -289,8 +305,9 @@ public struct SessionOptionCorrectionOutcome: Sendable, Equatable {
     /// transport.
     public let sessionOwned: [String]
 
-    /// Whether the session was torn down and rebuilt at the playhead. False only when every changed
-    /// field was the session's own, where the rebuild would have carried nothing.
+    /// Whether the session was torn down and rebuilt at the playhead. False when every changed field
+    /// was the session's own, where the rebuild would have carried nothing, and when the only change
+    /// is a `dolbyVisionHandling` that resolves to the handling the source already plays under (AE#1157).
     public let rebuilt: Bool
 
     public init(applied: [String], sessionOwned: [String], rebuilt: Bool) {
@@ -488,6 +505,17 @@ enum SessionOptionCorrection {
     /// A live source whose audio arrives through a companion reader, which only the native path merges.
     static func isDemuxedAudioLive(isLive: Bool, hasCompanionAudioReader: Bool) -> Bool {
         isLive && hasCompanionAudioReader
+    }
+
+    /// AE#1157: true when a correction changes nothing but `dolbyVisionHandling`, and both values resolve
+    /// to the same handling for the profile the session routes as. The rebuild would land on the route
+    /// the session already plays, so the correction is installed without one.
+    static func handlingChangeKeepsRoute(
+        applied: [String], current: LoadOptions, proposed: LoadOptions, routedProfile: Int?
+    ) -> Bool {
+        applied == ["dolbyVisionHandling"]
+            && current.dolbyVisionHandling.resolved(forDolbyVisionProfile: routedProfile)
+                == proposed.dolbyVisionHandling.resolved(forDolbyVisionProfile: routedProfile)
     }
 
     /// Why a `preferDualLayerDolbyVision` or `dolbyVisionHandling` correction cannot be honoured, or nil

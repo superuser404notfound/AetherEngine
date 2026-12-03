@@ -5,9 +5,9 @@ import Testing
 /// AE#1157: `dolbyVisionHandling = .baseLayerOnlyForProfile7` presents the HDR10 base layer of a Profile 7
 /// source and leaves every other profile on `.automatic`. The load resolves it once the source is open, and
 /// every route below that point reads the resolved value, never the option itself.
-@Suite("Issue 1157: a Profile 7-only base-layer option", .serialized, .timeLimit(.minutes(3)))
+@Suite("AE#1157: a Profile 7-only base-layer option", .serialized, .timeLimit(.minutes(3)))
 @MainActor
-struct Issue1157Profile7BaseLayerTests {
+struct DolbyVisionProfile7BaseLayerOptionTests {
 
     @Test("Resolves to the base layer for Profile 7 and to automatic for everything else")
     func resolution() {
@@ -26,9 +26,19 @@ struct Issue1157Profile7BaseLayerTests {
     func logLine() {
         let p7 = VideoRoutingPolicy.dolbyVisionHandlingLogLine(
             option: .baseLayerOnlyForProfile7, routedProfile: 7, blCompatID: 6, presentsBaseLayer: true)
-        #expect(p7 == "[AetherEngine] dolbyVisionHandling=baseLayerOnlyForProfile7 resolved to baseLayerOnly "
-            + "for DV Profile 7: DV Profile 7 presents its base layer; the format clamp and the criteria "
-            + "request leave Dolby Vision unclaimed")
+        #expect(p7 == "[AetherEngine] dolbyVisionHandling=baseLayerOnlyForProfile7 resolved to baseLayerOnly: "
+            + "DV Profile 7 presents its base layer; the format clamp and the criteria request leave Dolby "
+            + "Vision unclaimed")
+        // A Profile 7 record over a codec with no servable base: not the IPT-PQ-c2 reason.
+        #expect(VideoRoutingPolicy.dolbyVisionHandlingLogLine(
+            option: .baseLayerOnlyForProfile7, routedProfile: 7, blCompatID: 6, presentsBaseLayer: false)
+            == "[AetherEngine] dolbyVisionHandling=baseLayerOnlyForProfile7 resolved to baseLayerOnly ignored: "
+            + "DV Profile 7 compat=6 has no base layer to present (not an HEVC / AV1 YCbCr HDR base); keeping "
+            + "the Dolby Vision route")
+        #expect(VideoRoutingPolicy.dolbyVisionHandlingLogLine(
+            option: .baseLayerOnlyForProfile7, routedProfile: nil, blCompatID: nil, presentsBaseLayer: false)
+            == "[AetherEngine] dolbyVisionHandling=baseLayerOnlyForProfile7 resolved to automatic: DV source "
+            + "without a profile record keeps its Dolby Vision route")
         let p8 = VideoRoutingPolicy.dolbyVisionHandlingLogLine(
             option: .baseLayerOnlyForProfile7, routedProfile: 8, blCompatID: 1, presentsBaseLayer: false)
         #expect(p8 == "[AetherEngine] dolbyVisionHandling=baseLayerOnlyForProfile7 resolved to automatic: "
@@ -63,6 +73,38 @@ struct Issue1157Profile7BaseLayerTests {
         #expect(engine.sessionDolbyVisionHandling == .baseLayerOnly)
         engine.sourceDolbyVisionRPUProfile = nil
         #expect(engine.sessionDolbyVisionHandling == .automatic)
+    }
+
+    @Test("A handling change that resolves the same is told apart from one that moves the route")
+    func handlingChangeKeepsRoute() {
+        let bl = LoadOptions(dolbyVisionHandling: .baseLayerOnly)
+        let p7 = LoadOptions(dolbyVisionHandling: .baseLayerOnlyForProfile7)
+        let auto = LoadOptions(dolbyVisionHandling: .automatic)
+        let field = ["dolbyVisionHandling"]
+        #expect(SessionOptionCorrection.handlingChangeKeepsRoute(
+            applied: field, current: bl, proposed: p7, routedProfile: 7))
+        #expect(SessionOptionCorrection.handlingChangeKeepsRoute(
+            applied: field, current: auto, proposed: p7, routedProfile: 8))
+        #expect(!SessionOptionCorrection.handlingChangeKeepsRoute(
+            applied: field, current: auto, proposed: p7, routedProfile: 7))
+        #expect(!SessionOptionCorrection.handlingChangeKeepsRoute(
+            applied: field, current: bl, proposed: p7, routedProfile: 8))
+        // Another field riding along still needs the rebuild.
+        #expect(!SessionOptionCorrection.handlingChangeKeepsRoute(
+            applied: field + ["foldsDolbyVisionFEL"], current: bl, proposed: p7, routedProfile: 7))
+    }
+
+    @Test("A correction to the same resolved handling keeps the playing session")
+    func correctionWithoutRebuild() async throws {
+        let engine = try await loadNative(profile: 7, compat: 6, handling: .baseLayerOnly)
+        defer { engine.stop() }
+        let session = engine.nativeVideoSession
+        let outcome = try await engine.reloadAtCurrentPosition { $0.dolbyVisionHandling = .baseLayerOnlyForProfile7 }
+        #expect(outcome.applied == ["dolbyVisionHandling"])
+        #expect(!outcome.rebuilt)
+        #expect(engine.nativeVideoSession === session)
+        #expect(engine.loadedOptions.dolbyVisionHandling == .baseLayerOnlyForProfile7)
+        #expect(engine.sessionDolbyVisionHandling == .baseLayerOnly)
     }
 
     @Test("Switching between the two base-layer cases on a Profile 7 title does not move the route")

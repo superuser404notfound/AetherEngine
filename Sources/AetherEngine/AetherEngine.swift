@@ -690,10 +690,12 @@ public final class AetherEngine: ObservableObject {
     /// RPU could not be read. Held for the same reason as `sourceDVBLCompatID`: a reload has to judge the
     /// source after the probe that measured it is gone.
     var sourceDolbyVisionRPUProfile: Int? = nil
-    /// AE#1157: `loadedOptions.dolbyVisionHandling` resolved against the loaded source, `.automatic` or
-    /// `.baseLayerOnly`. What a rebuild hands the routes, so `.baseLayerOnlyForProfile7` reaches none of
-    /// them. The profile is the one the load routed as (AE#532 correction included).
-    var sessionDolbyVisionHandling: DolbyVisionHandling {
+    /// The `LoadOptions.dolbyVisionHandling` this session plays under, resolved against the loaded
+    /// source (AE#1157): `.automatic` or `.baseLayerOnly`, never `.baseLayerOnlyForProfile7`. A host that
+    /// shows what the Profile 7-only choice did reads this after `load` returns; it already counts a
+    /// Profile 5 record its own RPU corrected to 7 (AE#532), which `sourceDVProfile` does not show.
+    /// Every rebuild hands this to the routes.
+    public var sessionDolbyVisionHandling: DolbyVisionHandling {
         loadedOptions.dolbyVisionHandling.resolved(forDolbyVisionProfile: routedDVProfile)
     }
     /// The Dolby Vision profile the loaded session routes as: the record's, or the one its own RPU
@@ -2941,6 +2943,11 @@ public final class AetherEngine: ObservableObject {
     /// #853: the narrow write for a correction of `inverseTelecine`. The session keeps its own decision;
     /// the loads the engine later builds from these options (a title switch, the ingest reroute) take this.
     func setLoadedInverseTelecine(_ mode: InverseTelecineMode) { loadedOptions.inverseTelecine = mode }
+
+    /// AE#1157: the narrow write for a handling correction that keeps the session's route.
+    func setLoadedDolbyVisionHandling(_ handling: DolbyVisionHandling) {
+        loadedOptions.dolbyVisionHandling = handling
+    }
 
     /// AE#923: the narrow write for `setAudioShaping`, for the same reason as the delay above.
     func setLoadedAudioShaping(_ shaping: AudioShaping) { loadedOptions.audioShaping = shaping }
@@ -5819,9 +5826,10 @@ public final class AetherEngine: ObservableObject {
         // The capability pair is assigned before its publishing peers so their sinks read it current.
         sourceDVBLCompatID = detectedDVBLCompatIDNum
         sourceDolbyVisionBaseLayerPresentable = detectedDVBaseLayerPresentable
+        // Before `sourceDVProfile`: its sinks may read `sessionDolbyVisionHandling`, which needs both.
+        sourceDolbyVisionRPUProfile = detectedDVRPUProfile
         sourceVideoFormat = detectedFormat
         sourceDVProfile = detectedDVProfileNum
-        sourceDolbyVisionRPUProfile = detectedDVRPUProfile
         sourceMeasuredFrameRate = measuredFrameRate
         sourceVideoFrameRate = detectedRate
         sourceVideoBitrate = detectedVideoBitrate

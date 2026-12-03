@@ -609,7 +609,7 @@ Served as `dvh1.05`, the decoder reads YCbCr as IPT and the picture is green / v
 
 A Profile 5 whose VUI is unspecified has no base layer to present and keeps its route.
 
-**Profile 7 only.** `dolbyVisionHandling = .baseLayerOnlyForProfile7` (AE#1157) serves a Profile 7 source as its base layer and leaves every other profile on the default route. The load resolves it after the open, against the profile the session routes as (a #532-corrected Profile 5 counts as 7), so it needs no probe ahead of the load.
+**Profile 7 only.** `dolbyVisionHandling = .baseLayerOnlyForProfile7` (AE#1157) serves a Profile 7 source as its base layer and leaves every other profile on the default route. The load resolves it after the open, against the profile the session routes as (a #532-corrected Profile 5 counts as 7, on a VOD URL source where that check runs), so it needs no probe ahead of the load. `AetherEngine.sessionDolbyVisionHandling` reads the outcome.
 
 #### A Profile 5 record its own RPU contradicts (#532)
 
