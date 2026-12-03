@@ -6584,19 +6584,31 @@ public final class AetherEngine: ObservableObject {
             // AE#883: called in place rather than through a stored closure. Swift 6.2 infers a stored local
             // closure main-actor and rejects it capturing `codecpar` ("sending risks causing data races");
             // a non-escaping argument is not sent.
+            let h264AheadOfProbe = detectedCodecID == AV_CODEC_ID_H264 && VideoRoutingPolicy.routesH264AheadOfProbe(
+                profile: codecpar.pointee.profile, pixelFormat: codecpar.pointee.format)
             var routesSoftware = VideoRoutingPolicy.forcesSoftwareForUndecodableFormat(
                 codecID: detectedCodecID, dvProfile: gateDVProfile, h264Profile: codecpar.pointee.profile,
+                pixelFormat: codecpar.pointee.format,
                 canHardwareDecode: { VTCapabilityProbe.canHardwareDecode(codecpar: codecpar) })
             // AE#348: with the pre-flight gate beside the load, this probe's throwaway session can open while
             // the panel switches, which the serial order never did. Only a refusal changes the route, so a
             // refusal taken then is asked again once the panel has settled, where the serial order asked it.
-            if routesSoftware, !panelRoutingSettled {
+            // The tvOS 4:2:2 / 4:4:4 rule asks no probe, so it has nothing to ask again.
+            if routesSoftware, !h264AheadOfProbe, !panelRoutingSettled {
                 try await settlePanelRouting(ownsProbe: true)
                 routesSoftware = VideoRoutingPolicy.forcesSoftwareForUndecodableFormat(
                     codecID: detectedCodecID, dvProfile: gateDVProfile, h264Profile: codecpar.pointee.profile,
+                    pixelFormat: codecpar.pointee.format,
                     canHardwareDecode: { VTCapabilityProbe.canHardwareDecode(codecpar: codecpar) })
             }
-            if routesSoftware {
+            if routesSoftware, h264AheadOfProbe {
+                useSoftwarePath = true
+                EngineLog.emit(
+                    "[AetherEngine] H.264 profile=\(codecpar.pointee.profile) is 4:2:2 or 4:4:4, which the native "
+                    + "path on tvOS shows only after a long wait; routing to the software path",
+                    category: .engine
+                )
+            } else if routesSoftware {
                 useSoftwarePath = true
                 EngineLog.emit(
                     "[AetherEngine] codec=\(detectedCodecID.rawValue) not hardware-decodable by "

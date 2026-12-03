@@ -213,13 +213,15 @@ enum VideoRoutingPolicy {
         codecID: AVCodecID,
         dvProfile: Int?,
         h264Profile: Int32 = AV_PROFILE_UNKNOWN,
+        pixelFormat: Int32 = -1,
         nativeRendersNon420H264: Bool = VideoRoutingPolicy.nativeRendersNon420H264,
         canHardwareDecode: () -> Bool
     ) -> Bool {
         switch codecID {
         case AV_CODEC_ID_HEVC where hevcDolbyVisionHasIPTBase(dvProfile):
             return false
-        case AV_CODEC_ID_H264 where !nativeRendersNon420H264 && h264ChromaIsNot420(profile: h264Profile):
+        case AV_CODEC_ID_H264 where routesH264AheadOfProbe(
+            profile: h264Profile, pixelFormat: pixelFormat, nativeRendersNon420H264: nativeRendersNon420H264):
             return true
         case AV_CODEC_ID_H264, AV_CODEC_ID_HEVC, AV_CODEC_ID_AV1:
             return !canHardwareDecode()
@@ -237,10 +239,24 @@ enum VideoRoutingPolicy {
     static let nativeRendersNon420H264 = true
     #endif
 
-    /// H.264 profiles that carry 4:2:2 or 4:4:4 chroma: High 4:2:2 (122), High 4:4:4 Predictive (244) and
-    /// CAVLC 4:4:4 Intra (44), with or without libavcodec's Intra flag (`AV_PROFILE_H264_INTRA`, 0x800).
-    /// An unknown profile is not evidence of anything and keeps the probe's answer.
-    static func h264ChromaIsNot420(profile: Int32) -> Bool {
+    /// Whether the tvOS rule sends this H.264 stream to software without asking the probe. The load uses it
+    /// to skip the AE#348 re-ask after the panel settles, which only a probe answer needs.
+    static func routesH264AheadOfProbe(
+        profile: Int32, pixelFormat: Int32 = -1,
+        nativeRendersNon420H264: Bool = VideoRoutingPolicy.nativeRendersNon420H264
+    ) -> Bool {
+        !nativeRendersNon420H264 && h264ChromaIsNot420(profile: profile, pixelFormat: pixelFormat)
+    }
+
+    /// Whether H.264 carries 4:2:2 or 4:4:4 chroma. The pixel format decides when the probe found one:
+    /// x264 writes High 4:4:4 Predictive (244) for lossless 4:2:0 too, and High 4:2:2 (122) can carry 4:2:0.
+    /// Without a pixel format the profile stands in: 122, 244 and CAVLC 4:4:4 Intra (44), with or without
+    /// libavcodec's Intra flag (`AV_PROFILE_H264_INTRA`, 0x800). An unknown profile keeps the probe's answer.
+    static func h264ChromaIsNot420(profile: Int32, pixelFormat: Int32 = -1) -> Bool {
+        if pixelFormat >= 0, let desc = av_pix_fmt_desc_get(AVPixelFormat(rawValue: pixelFormat)) {
+            return desc.pointee.nb_components >= 3
+                && (desc.pointee.log2_chroma_w != 1 || desc.pointee.log2_chroma_h != 1)
+        }
         guard profile >= 0 else { return false }
         switch profile & ~0x800 {
         case 122, 244, 44: return true

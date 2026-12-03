@@ -34,6 +34,27 @@ struct SoftwareDecoderVideoToolboxTests {
             nativeRendersNon420H264: false))
     }
 
+    /// libavcodec only enables hardware for HEVC, so a refused config record would open Apple's software
+    /// HEVC decoder through the hwaccel, which is slower than libavcodec and never trips the fallback.
+    @Test("HEVC VideoToolbox refused a hardware session for stays on the CPU")
+    func refusedHEVCStaysOnTheCPU() {
+        #expect(!SoftwareVideoDecoder.usesVideoToolbox(
+            preferred: true, codecID: AV_CODEC_ID_HEVC, singleThreaded: false, hevcHardwareRefused: true))
+        #expect(SoftwareVideoDecoder.usesVideoToolbox(
+            preferred: true, codecID: AV_CODEC_ID_H264, singleThreaded: false, hevcHardwareRefused: true))
+    }
+
+    /// x264 writes High 4:4:4 Predictive for lossless 4:2:0, so the pixel format decides over the profile.
+    @Test("a 4:2:0 picture under a 4:4:4 profile number still goes to VideoToolbox")
+    func pixelFormatOverridesTheProfile() {
+        #expect(SoftwareVideoDecoder.usesVideoToolbox(
+            preferred: true, codecID: AV_CODEC_ID_H264, singleThreaded: false, h264Profile: 244,
+            pixelFormat: AV_PIX_FMT_YUV420P.rawValue, nativeRendersNon420H264: false))
+        #expect(!SoftwareVideoDecoder.usesVideoToolbox(
+            preferred: true, codecID: AV_CODEC_ID_H264, singleThreaded: false, h264Profile: 100,
+            pixelFormat: AV_PIX_FMT_YUV422P10LE.rawValue, nativeRendersNon420H264: false))
+    }
+
     @Test("the decoder leaves VideoToolbox only after repeated failures and before any hardware frame")
     func whenItLeaves() {
         let limit = SoftwareVideoDecoder.videoToolboxFailuresBeforeSoftware

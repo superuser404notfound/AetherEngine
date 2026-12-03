@@ -200,16 +200,23 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
     /// H.264 4:2:2 / 4:4:4 stays on the CPU where the routing sends it to this path because the hardware
     /// decoder is too slow to show it (`VideoRoutingPolicy.nativeRendersNon420H264`): the hwaccel would
     /// hand it straight back to that decoder, and a slow session never trips the failure fallback.
+    ///
+    /// HEVC whose config record VideoToolbox refused a hardware session for stays on the CPU too. libavcodec
+    /// only ENABLES hardware for HEVC (`videotoolbox.c`, every other codec REQUIRES it), so the hwaccel would
+    /// open Apple's single-session software HEVC decoder, which produces frames and never trips the fallback,
+    /// below real time where multi-threaded libavcodec keeps up (HEVC Rext on an A10X or an Intel Mac).
     nonisolated static func usesVideoToolbox(
         preferred: Bool, codecID: AVCodecID, singleThreaded: Bool, h264Profile: Int32 = AV_PROFILE_UNKNOWN,
+        pixelFormat: Int32 = -1, hevcHardwareRefused: Bool = false,
         nativeRendersNon420H264: Bool = VideoRoutingPolicy.nativeRendersNon420H264
     ) -> Bool {
         guard preferred, !singleThreaded else { return false }
         switch codecID {
         case AV_CODEC_ID_HEVC:
-            return true
+            return !hevcHardwareRefused
         case AV_CODEC_ID_H264:
-            return nativeRendersNon420H264 || !VideoRoutingPolicy.h264ChromaIsNot420(profile: h264Profile)
+            return nativeRendersNon420H264
+                || !VideoRoutingPolicy.h264ChromaIsNot420(profile: h264Profile, pixelFormat: pixelFormat)
         default:
             return false
         }
@@ -237,7 +244,6 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
     private static let choosesVideoToolbox: @convention(c) (UnsafeMutablePointer<AVCodecContext>?, UnsafePointer<AVPixelFormat>?) -> AVPixelFormat = { ctx, fmts in
         guard let fmts else { return AV_PIX_FMT_NONE }
         let choice = ctx?.pointee.opaque.map { Unmanaged<VideoToolboxChoice>.fromOpaque($0).takeUnretainedValue() }
-        var software = AV_PIX_FMT_NONE
         var i = 0
         while fmts[i] != AV_PIX_FMT_NONE {
             if fmts[i] == AV_PIX_FMT_VIDEOTOOLBOX {
@@ -245,11 +251,10 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
                 choice?.refused = false
                 return fmts[i]
             }
-            if software == AV_PIX_FMT_NONE { software = fmts[i] }
             i += 1
         }
         choice?.refused = true
-        return software == AV_PIX_FMT_NONE ? AV_PIX_FMT_YUV420P : software
+        return FFmpegDecoderContext.softwareOnlyGetFormat(ctx, fmts)
     }
 
     /// Decode threads on a playback path: one per core, at most 16.
@@ -383,15 +388,26 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
 
         var hardware = false
         if Self.usesVideoToolbox(preferred: prefersVideoToolbox, codecID: codecpar.pointee.codec_id,
-                                 singleThreaded: decodesSingleThreaded, h264Profile: codecpar.pointee.profile),
+                                 singleThreaded: decodesSingleThreaded, h264Profile: codecpar.pointee.profile,
+                                 pixelFormat: codecpar.pointee.format,
+                                 hevcHardwareRefused: prefersVideoToolbox && codecpar.pointee.codec_id == AV_CODEC_ID_HEVC
+                                    && VTCapabilityProbe.hardwareDecodeVerdict(codecpar: codecpar) == .unsupported),
            av_hwdevice_ctx_create(&videoToolboxDevice, AV_HWDEVICE_TYPE_VIDEOTOOLBOX, nil, nil, 0) >= 0,
            videoToolboxDevice != nil {
             videoToolboxParameters = avcodec_parameters_alloc()
             hardware = videoToolboxParameters.map { avcodec_parameters_copy($0, codecpar) >= 0 } ?? false
         }
+        var hardwareContext: UnsafeMutablePointer<AVCodecContext>?
+        if hardware {
+            do { hardwareContext = try openCodecContext(codec: codec, codecpar: codecpar, hardware: true) }
+            catch {
+                EngineLog.emit("[SWDecoder] VideoToolbox hwaccel did not open (\(error)); "
+                               + "libavcodec decodes in software", category: .swPlayback)
+            }
+        }
         let ctx: UnsafeMutablePointer<AVCodecContext>
-        if hardware, let opened = try? openCodecContext(codec: codec, codecpar: codecpar, hardware: true) {
-            ctx = opened
+        if let hardwareContext {
+            ctx = hardwareContext
         } else {
             releaseVideoToolbox()
             ctx = try openCodecContext(codec: codec, codecpar: codecpar, hardware: false)
@@ -453,7 +469,10 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
                     ctx.pointee.get_format = FFmpegDecoderContext.softwareOnlyGetFormat
                 }
 
-                if decodesSingleThreaded {
+                if decodesSingleThreaded || hardware {
+                    // The VideoToolbox hwaccel is not thread-safe, so frame threading serialises it and only
+                    // adds a frame of delay and a hardware surface in flight per thread. One thread also keeps
+                    // get_format on the calling thread, under `lock`, where the choice it writes is read.
                     // #544: a still run is one short GOP decoded once. Frame-level threading buys throughput
                     // nobody is waiting for and costs output delay plus a second worker pool.
                     ctx.pointee.thread_count = 1
@@ -509,7 +528,8 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
     }
 
     private func noteVideoToolboxFailure() {
-        guard videoToolboxParameters != nil, videoToolboxFrames == 0, videoToolboxChoice.chosen else { return }
+        guard videoToolboxParameters != nil, videoToolboxFrames == 0, videoToolboxChoice.chosen,
+              !videoToolboxChoice.refused else { return }
         videoToolboxFailures += 1
     }
 
@@ -607,7 +627,8 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
             // Audit DEC-1: the drain drops the lock between frames, so a flush can land in it.
             if let epoch, epoch != _feedEpoch { lock.unlock(); return }
             sendStart = DispatchTime.now().uptimeNanoseconds
-            sendRet = codecContext == nil ? FFmpegErr.einval : avcodec_send_packet(ctx, packet)
+            // The VideoToolbox fallback can replace the context, so compare identity, not presence.
+            sendRet = codecContext != ctx ? FFmpegErr.einval : avcodec_send_packet(ctx, packet)
             if deinterlacer.isActive { deinterlaceTiming.addDecode(ms: Self.elapsedMs(since: sendStart)) }
             lock.unlock()
         }
@@ -640,7 +661,7 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
 
         while true {
             lock.lock()
-            guard codecContext != nil else { lock.unlock(); break }
+            guard codecContext == ctx else { lock.unlock(); break }
             let receiveStart = DispatchTime.now().uptimeNanoseconds
             let ret = avcodec_receive_frame(ctx, f)
             let receiveMs = Self.elapsedMs(since: receiveStart)

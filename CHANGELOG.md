@@ -55,7 +55,9 @@ the public-API contract.
   `SoftwareVideoDecoder` then decodes those codecs through libavcodec's VideoToolbox hwaccel, so captions,
   timestamp repair and the deinterlacer stay as they are. A stream VideoToolbox refuses is decoded in software,
   and one it accepts but fails before its first frame reopens in software at the next keyframe. H.264 4:2:2 /
-  4:4:4 stays on the CPU on tvOS (see below). Off by default.
+  4:4:4 stays on the CPU on tvOS (see below), and so does HEVC VideoToolbox refused a hardware session for, since
+  the hwaccel would otherwise open Apple's slower software HEVC decoder. The hardware context runs on one thread.
+  Off by default.
   The case it is for: a 2160p50 HEVC live channel on an Apple TV 4K (A10X) reached 35 to 38 fps decoded on the CPU.
 
 ### Fixed
@@ -128,8 +130,8 @@ the public-API contract.
   probe-free remote-HLS bypass leaves the reading to AVPlayer. Covered by `UntaggedStandardDefinitionColorTests`.
 - **H.264 High 4:2:2 and 4:4:4 play through the software path on tvOS (PR #1163).** VideoToolbox builds a hardware session
   for the config record there, so the routing probe kept the native path, and AVPlayer played the item for 33.5 s
-  before its first picture (High 4:4:4 Predictive, Apple TV 4K A10X). Profiles 122, 244 and 44 now route to
-  libavcodec ahead of the probe on tvOS for on-demand files; live H.264 does not consult the gate, so a live
+  before its first picture (High 4:4:4 Predictive, Apple TV 4K A10X). H.264 whose pixel format is 4:2:2 or 4:4:4 now
+  routes to libavcodec ahead of the probe on tvOS for on-demand files (lossless 4:2:0 under profile 244 stays native); live H.264 does not consult the gate, so a live
   channel keeps the native path. Every other platform keeps the probe's answer. Covered by
   `VideoRoutingPolicyTests`.
 - **Dolby Vision files with frames that carry no RPU play at full rate.** A UHD Blu-ray remux had no RPU (and no
