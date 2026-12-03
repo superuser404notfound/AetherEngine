@@ -25,6 +25,8 @@ the public-API contract.
 
 ### Fixed
 
+- **Closing companion audio during an encrypted live tune cancels its pending key lookup.**
+  If video still needs the same key, its request completes normally.
 - **`releaseScrubPreviewDecoders()` also closes the software session's still decoder (AE#1153).** The decoder
   that serves scrub stills from the packet cache or the live DVR ring stayed open after one hover until playback
   stopped. It now closes with the others while playback goes on, and the next still opens it again.

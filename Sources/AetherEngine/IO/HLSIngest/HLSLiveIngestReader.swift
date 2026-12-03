@@ -163,66 +163,47 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, @uncheck
     /// continuations are always resumed outside the lock. Cancelling one waiter wakes only that waiter
     /// while sibling segments or companion readers still wait on the shared fetch; cancelling the last
     /// active waiter aborts the fetch task too so a hung key URI does not hold an origin slot.
-    private final class InFlightKeyFetch: @unchecked Sendable {
+    final class InFlightKeyFetch: @unchecked Sendable {
         let id: UInt64
         var task: Task<Void, Never>?
         private var result: Result<Data, Error>?
-        private var waiters: [UInt64: CheckedContinuation<Data, Error>] = [:]
-        private var waiterOwners: [UInt64: ObjectIdentifier] = [:]
-        private var waiterReaders: [UInt64: WeakReader] = [:]
-        private var cancelledWaiters: Set<UInt64> = []
+        private var waiters: [UInt64: Waiter] = [:]
         private var nextWaiterID: UInt64 = 0
-        private var activeWaiters = 0
 
-        private struct WeakReader {
-            weak var value: HLSLiveIngestReader?
+        private struct Waiter {
+            let owner: ObjectIdentifier
+            weak var reader: HLSLiveIngestReader?
+            var continuation: CheckedContinuation<Data, Error>?
         }
 
         init(id: UInt64) { self.id = id }
 
         func reserveWaiterID(owner: HLSLiveIngestReader) -> UInt64 {
             nextWaiterID &+= 1
-            activeWaiters += 1
-            waiterOwners[nextWaiterID] = ObjectIdentifier(owner)
-            waiterReaders[nextWaiterID] = WeakReader(value: owner)
+            waiters[nextWaiterID] = Waiter(owner: ObjectIdentifier(owner), reader: owner)
             return nextWaiterID
         }
 
         func attachWaiter(_ waiterID: UInt64, continuation: CheckedContinuation<Data, Error>) -> Result<Data, Error>? {
-            if cancelledWaiters.remove(waiterID) != nil {
-                waiterOwners.removeValue(forKey: waiterID)
-                waiterReaders.removeValue(forKey: waiterID)
+            guard waiters[waiterID] != nil else {
                 return .failure(CancellationError())
             }
             if let result {
-                waiterOwners.removeValue(forKey: waiterID)
-                waiterReaders.removeValue(forKey: waiterID)
+                waiters.removeValue(forKey: waiterID)
                 return result
             }
-            waiters[waiterID] = continuation
+            waiters[waiterID]?.continuation = continuation
             return nil
         }
 
         func cancelWaiter(_ waiterID: UInt64) -> (continuation: CheckedContinuation<Data, Error>?, shouldAbortTask: Bool) {
-            guard result == nil else { return (nil, false) }
-            // A waiter that `cancelWaiters(forOwner:)` already took out is cancelled again by its
-            // task's onCancel; counting it twice aborted the fetch a sibling reader still waits on.
-            guard waiterOwners.removeValue(forKey: waiterID) != nil else { return (nil, false) }
-            waiterReaders.removeValue(forKey: waiterID)
-            if let continuation = waiters.removeValue(forKey: waiterID) {
-                activeWaiters = max(0, activeWaiters - 1)
-                return (continuation, activeWaiters == 0)
-            }
-            if cancelledWaiters.insert(waiterID).inserted {
-                activeWaiters = max(0, activeWaiters - 1)
-                return (nil, activeWaiters == 0)
-            }
-            return (nil, false)
+            guard result == nil, let waiter = waiters.removeValue(forKey: waiterID) else { return (nil, false) }
+            return (waiter.continuation, waiters.isEmpty)
         }
 
         func cancelWaiters(forOwner owner: ObjectIdentifier) -> (continuations: [CheckedContinuation<Data, Error>], shouldAbortTask: Bool) {
             guard result == nil else { return ([], false) }
-            let matchingIDs = waiterOwners.compactMap { $0.value == owner ? $0.key : nil }
+            let matchingIDs = waiters.compactMap { $0.value.owner == owner ? $0.key : nil }
             guard !matchingIDs.isEmpty else { return ([], false) }
             var cancelled: [CheckedContinuation<Data, Error>] = []
             var abortTask = false
@@ -235,8 +216,8 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, @uncheck
         }
 
         func anyOpenReader() -> HLSLiveIngestReader? {
-            for box in waiterReaders.values {
-                if let reader = box.value, !reader.isClosed {
+            for waiter in waiters.values {
+                if let reader = waiter.reader, !reader.isClosed {
                     return reader
                 }
             }
@@ -246,12 +227,9 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, @uncheck
         func finish(with result: Result<Data, Error>) -> [CheckedContinuation<Data, Error>] {
             guard self.result == nil else { return [] }
             self.result = result
-            activeWaiters = 0
-            cancelledWaiters.removeAll()
-            waiterOwners.removeAll()
-            waiterReaders.removeAll()
-            let pending = Array(waiters.values)
-            waiters.removeAll()
+            let pending = waiters.values.compactMap(\.continuation)
+            // A reserved waiter may attach after completion; only a still-registered ID gets the result.
+            waiters = waiters.filter { $0.value.continuation == nil }
             return pending
         }
     }
@@ -1747,7 +1725,6 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, @uncheck
                         if transport.inFlightKeyFetches[cacheKey]?.id == entry.id {
                             transport.inFlightKeyFetches.removeValue(forKey: cacheKey)
                         }
-                        _ = entry.finish(with: .failure(CancellationError()))
                         if let task = entry.task { tasks.append(task) }
                     }
                 }
@@ -1781,7 +1758,6 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, @uncheck
                     if transport.inFlightKeyFetches[cacheKey]?.id == entry.id {
                         transport.inFlightKeyFetches.removeValue(forKey: cacheKey)
                     }
-                    _ = entry.finish(with: .failure(CancellationError()))
                     return (outcome.continuation, entry.task)
                 }
             taskToAbort?.cancel()

@@ -1262,6 +1262,50 @@ struct HLSLiveIngestStartupOptimizationTests {
         #expect(origin.hitCount(for: "/hung-key.bin") == 2)
     }
 
+    @Test("Closing a companion and cancelling its key task leaves the main key waiter intact",
+          arguments: [false, true])
+    @MainActor
+    func companionKeyWaiterCancelledTwice(attachBeforeClose: Bool) async throws {
+        let url = URL(fileURLWithPath: "/shared.key")
+        let main = HLSLiveIngestReader(playlistURL: url)
+        let companion = HLSLiveIngestReader(playlistURL: url)
+        defer { main.close(); companion.close() }
+        let entry = HLSLiveIngestReader.InFlightKeyFetch(id: 1)
+        let mainID = entry.reserveWaiterID(owner: main)
+        let companionID = entry.reserveWaiterID(owner: companion)
+        let key = Data(repeating: 0x71, count: 16)
+
+        var mainAttached = false
+        let mainTask = Task { @MainActor in
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Data, Error>) in
+                if let result = entry.attachWaiter(mainID, continuation: continuation) {
+                    continuation.resume(with: result)
+                }
+                mainAttached = true
+            }
+        }
+        try await waitFor { mainAttached }
+
+        await #expect(throws: CancellationError.self) {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Data, Error>) in
+                if attachBeforeClose {
+                    #expect(entry.attachWaiter(companionID, continuation: continuation) == nil)
+                }
+                let close = entry.cancelWaiters(forOwner: ObjectIdentifier(companion))
+                #expect(!close.shouldAbortTask)
+                let duplicate = entry.cancelWaiter(companionID)
+                #expect(!duplicate.shouldAbortTask)
+                #expect(duplicate.continuation == nil)
+                for waiter in close.continuations { waiter.resume(throwing: CancellationError()) }
+                for waiter in entry.finish(with: .success(key)) { waiter.resume(returning: key) }
+                if !attachBeforeClose, let result = entry.attachWaiter(companionID, continuation: continuation) {
+                    continuation.resume(with: result)
+                }
+            }
+        }
+        #expect(try await mainTask.value == key)
+    }
+
     @Test("Int.max origin slots split between main video and companion without overflow")
     func effectiveReaderSlotLimitSplitsIntMaxWithoutOverflow() {
         let main = HLSLiveIngestReader.effectiveReaderSlotLimit(
