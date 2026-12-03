@@ -437,6 +437,35 @@ public final class AetherEngine: ObservableObject {
         setDeferredSeek(inFlight: false, target: nil)
     }
 
+    /// Whether a session-preserving rebuild keeps a seek stashed since its `.loading` went up. The audio
+    /// switch raises `.loading` before it tears the old session down, so a host seek in that window was
+    /// stashed (#178) and then rejected by the teardown, and the rebuilt session came back at the old
+    /// playhead. Only a rebuild of the SAME title at the playhead keeps it: a title switch
+    /// (`resumeOverride`, `discTitleIDOverride`) starts elsewhere on purpose, and a target measured on the
+    /// old title means nothing there. Only a seek bound by the host's contract is kept: the engine's own
+    /// `.liveRejoin` was armed against placement state the teardown resets.
+    nonisolated static func rebuildKeepsStashedSeek(
+        _ stashed: PendingPreReadySeek?, resumeOverride: Double?, discTitleIDOverride: Int?
+    ) -> Bool {
+        guard let stashed else { return false }
+        return resumeOverride == nil && discTitleIDOverride == nil && stashed.origin.followsHostContract
+    }
+
+    /// Where a session-preserving rebuild reopens when a seek was stashed during its teardown: at the
+    /// seek's target rather than at the playhead the rebuild sampled before it, so the rebuilt session
+    /// opens where the host asked. Live keeps the planned position, because a live rebuild rejoins at
+    /// the edge (`LiveReloadPolicy.resumePosition`) and the replay places a DVR seek after it.
+    ///
+    /// The stash still replays on VOD once the rebuild settles, as a seek to where the item already
+    /// opened. That replay is what ends the host's seek with `.landed`: a rebuilt item reports no landing
+    /// of its own that the stashed ticket could be closed on.
+    nonisolated static func rebuildResumePosition(
+        planned: Double, stashed: PendingPreReadySeek?, isLive: Bool, duration: Double
+    ) -> Double {
+        guard let stashed, !isLive, stashed.seconds.isFinite else { return planned }
+        return duration > 0 ? max(0, min(stashed.seconds, duration)) : max(0, stashed.seconds)
+    }
+
     /// AE#412: run `preparedSeekLanding` off the main actor. It parks on the pump while a re-cut
     /// opens its gate, and a seek must not hold the main actor for that (AE#422).
     private static func prepareSeekLanding(
@@ -9619,7 +9648,7 @@ public final class AetherEngine: ObservableObject {
     ///   black-screen latency per audio switch on the old fixed 5 s
     ///   poll; capped at ~2 s since #117, but still worth skipping).
     func stopInternal(resetDisplayCriteria: Bool = true, keepNativeHost: Bool = false, keepCustomReader: Bool = false, keepCurrentItem: Bool = false, finalTeardown: Bool = false,
-                      cacheCleanupReason: SessionCacheCleanupReason = .sourceChanged) {
+                      cacheCleanupReason: SessionCacheCleanupReason = .sourceChanged, keepsStashedSeek: Bool = false) {
         // AE#560: a recording never outlives its session. This covers stop(), a new load() and
         // every reload, all of which pass through here before the demuxer goes away.
         endRecordingIfRunning(reason: .sessionEnded)
@@ -9748,7 +9777,7 @@ public final class AetherEngine: ObservableObject {
         // over the new source's whole join.
         hasTransportRolled = false
         sessionPublishesVideoDisplaySignal = false
-        pendingPreReadySeek = nil
+        if !keepsStashedSeek { pendingPreReadySeek = nil }
         liveItemAxisOffsetSeconds = 0
         liveItemAxisOffsetGeneration = -1
         liveRejoinPlacementGeneration = -1
@@ -9876,16 +9905,18 @@ public final class AetherEngine: ObservableObject {
         // give-up path (recovery intent) dies here too: the session it aimed at no longer exists.
         closeSeekTicket(&programmaticSeekTicket, with: .rejected(.noActiveSession))
         closeSeekTicket(&nativeScrubSeekTicket, with: .rejected(.noActiveSession))
-        closeSeekTicket(&deferredSeekTicket, with: .rejected(.noActiveSession))
+        // A rebuild that keeps a stashed seek (`rebuildKeepsStashedSeek`) keeps its ticket and its published
+        // target too, so `isSeeking` does not drop to false between the teardown and the rebuild.
+        if !keepsStashedSeek { closeSeekTicket(&deferredSeekTicket, with: .rejected(.noActiveSession)) }
         pendingScrubLanding = nil
         scrubLandingWatchdog?.cancel()
         scrubLandingWatchdog = nil
         programmaticSeekInFlight = false
         nativeScrubSeekInFlight = false
-        deferredSeekInFlight = false
+        if !keepsStashedSeek { deferredSeekInFlight = false }
         programmaticSeekTarget = nil
         nativeScrubSeekTarget = nil
-        deferredSeekTarget = nil
+        if !keepsStashedSeek { deferredSeekTarget = nil }
         // Through the recompute rather than assigning the two properties: it also releases the #240 side
         // reader link gate, which a stop landing mid-seek otherwise leaves owned by the video path for the
         // whole next session (the gate is per engine, not per session).
