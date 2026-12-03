@@ -690,6 +690,18 @@ public final class AetherEngine: ObservableObject {
     /// RPU could not be read. Held for the same reason as `sourceDVBLCompatID`: a reload has to judge the
     /// source after the probe that measured it is gone.
     var sourceDolbyVisionRPUProfile: Int? = nil
+    /// AE#1157: `loadedOptions.dolbyVisionHandling` resolved against the loaded source, `.automatic` or
+    /// `.baseLayerOnly`. What a rebuild hands the routes, so `.baseLayerOnlyForProfile7` reaches none of
+    /// them. The profile is the one the load routed as (AE#532 correction included).
+    var sessionDolbyVisionHandling: DolbyVisionHandling {
+        loadedOptions.dolbyVisionHandling.resolved(forDolbyVisionProfile: routedDVProfile)
+    }
+    /// The Dolby Vision profile the loaded session routes as: the record's, or the one its own RPU
+    /// corrected it to (AE#532).
+    var routedDVProfile: Int? {
+        DolbyVisionRecordAudit.correctedProfile(record: sourceDVProfile, rpu: sourceDolbyVisionRPUProfile)
+            ?? sourceDVProfile
+    }
     /// Sodalite#236: the frame rate the load measured on packets in place of an odd declared one, held
     /// so a reload builds the same frame grid without the probe that measured it.
     var sourceMeasuredFrameRate: AVRational? = nil
@@ -5455,6 +5467,8 @@ public final class AetherEngine: ObservableObject {
         // format clamp, the criteria request and the software-path guard below all read.
         var detectedDVBaseLayerPresentable = false
         var presentsDolbyVisionBaseLayer = false
+        // `.automatic` or `.baseLayerOnly`: the option resolved against this source's profile (AE#1157).
+        var sessionDVHandling = options.dolbyVisionHandling.resolved(forDolbyVisionProfile: nil)
         // AE#532: what this source's own RPU says, and the profile the route should believe instead of
         // the record. Both stay nil for every source but a Profile 5 record over a BT.2020 YCbCr HDR VUI.
         var detectedDVRPUProfile: Int? = nil
@@ -5559,8 +5573,6 @@ public final class AetherEngine: ObservableObject {
                     dvBlCompatID: detectedDVBLCompatIDNum,
                     colorTransfer: stream.pointee.codecpar.pointee.color_trc,
                     colorMatrix: stream.pointee.codecpar.pointee.color_space)
-                presentsDolbyVisionBaseLayer = options.dolbyVisionHandling == .baseLayerOnly
-                    && detectedDVBaseLayerPresentable
                 // AE#532: a Profile 5 record over a VUI that contradicts it is the one claim in a
                 // container worth checking against the bitstream, because a Profile 5 RPU cannot carry a
                 // residual or an NLQ and the RPU is therefore proof rather than a guess. Gated on that
@@ -5587,16 +5599,19 @@ public final class AetherEngine: ObservableObject {
                               + "; the record stands"),
                         category: .engine)
                 }
-                if options.dolbyVisionHandling == .baseLayerOnly, detectedFormat == .dolbyVision {
-                    EngineLog.emit(
-                        presentsDolbyVisionBaseLayer
-                            ? "[AetherEngine] dolbyVisionHandling=baseLayerOnly: DV Profile "
-                              + "\(detectedDVProfileNum ?? 0) presents its base layer; the format clamp and the "
-                              + "criteria request leave Dolby Vision unclaimed"
-                            : "[AetherEngine] dolbyVisionHandling=baseLayerOnly ignored: DV Profile "
-                              + "\(detectedDVProfileNum ?? 0) compat=\(detectedDVBLCompatIDNum ?? 0) has no base "
-                              + "layer to present (IPT-PQ-c2, VUI unspecified); keeping the Dolby Vision route",
-                        category: .engine)
+                // AE#1157: resolved against the profile the session routes as, so a Profile 5 record the
+                // RPU corrected to 7 counts as 7. Every route decision below reads `sessionDVHandling`.
+                sessionDVHandling = options.dolbyVisionHandling.resolved(
+                    forDolbyVisionProfile: correctedDVProfile ?? detectedDVProfileNum)
+                presentsDolbyVisionBaseLayer = sessionDVHandling == .baseLayerOnly
+                    && detectedDVBaseLayerPresentable
+                if detectedFormat == .dolbyVision,
+                   let line = VideoRoutingPolicy.dolbyVisionHandlingLogLine(
+                       option: options.dolbyVisionHandling,
+                       routedProfile: correctedDVProfile ?? detectedDVProfileNum,
+                       blCompatID: detectedDVBLCompatIDNum,
+                       presentsBaseLayer: presentsDolbyVisionBaseLayer) {
+                    EngineLog.emit(line, category: .engine)
                 }
                 effectiveFormat = Self.effectiveVideoFormat(
                     detected: detectedFormat, stream: stream,
@@ -6269,7 +6284,7 @@ public final class AetherEngine: ObservableObject {
            VideoRoutingPolicy.dualLayerRouteIsWanted(
                codecID: detectedCodecID,
                dvProfile: detectedDVProfileNum,
-               dolbyVisionHandling: options.dolbyVisionHandling,
+               dolbyVisionHandling: sessionDVHandling,
                preferDualLayerDolbyVision: options.preferDualLayerDolbyVision,
                canHardwareDecode: nil) {
             probe.enableDolbyVisionEnhancementLayerJoin()
@@ -6283,7 +6298,7 @@ public final class AetherEngine: ObservableObject {
         if !panelRoutingSettled, VideoRoutingPolicy.dualLayerRouteIsWanted(
                codecID: detectedCodecID,
                dvProfile: detectedDVProfileNum,
-               dolbyVisionHandling: options.dolbyVisionHandling,
+               dolbyVisionHandling: sessionDVHandling,
                preferDualLayerDolbyVision: options.preferDualLayerDolbyVision,
                canHardwareDecode: nil) {
             try await settlePanelRouting(ownsProbe: true)
@@ -6292,7 +6307,7 @@ public final class AetherEngine: ObservableObject {
            VideoRoutingPolicy.dualLayerRouteIsWanted(
                codecID: detectedCodecID,
                dvProfile: detectedDVProfileNum,
-               dolbyVisionHandling: options.dolbyVisionHandling,
+               dolbyVisionHandling: sessionDVHandling,
                preferDualLayerDolbyVision: options.preferDualLayerDolbyVision,
                canHardwareDecode: nil) {
             let vIdx = probe.videoStreamIndex
@@ -6342,7 +6357,7 @@ public final class AetherEngine: ObservableObject {
         if DualLayerRouteDecision.blockingReasonBeforeProbe(
             codecID: detectedCodecID,
             dvProfile: detectedDVProfileNum,
-            dolbyVisionHandling: options.dolbyVisionHandling,
+            dolbyVisionHandling: sessionDVHandling,
             preferDualLayerDolbyVision: options.preferDualLayerDolbyVision,
             isLive: options.isLive,
             isSourceSeekable: dualLayerSeekable,
@@ -6373,7 +6388,7 @@ public final class AetherEngine: ObservableObject {
         let dualLayerDecision = DualLayerRouteDecision.decide(
             codecID: detectedCodecID,
             dvProfile: detectedDVProfileNum,
-            dolbyVisionHandling: options.dolbyVisionHandling,
+            dolbyVisionHandling: sessionDVHandling,
             preferDualLayerDolbyVision: options.preferDualLayerDolbyVision,
             isLive: options.isLive,
             isSourceSeekable: dualLayerSeekable,
@@ -6414,7 +6429,7 @@ public final class AetherEngine: ObservableObject {
             spsIndicatesInterlaced: spsIndicatesInterlaced,
             stereo3DType: containerStereoType,
             dvProfile: detectedDVProfileNum,
-            dolbyVisionHandling: options.dolbyVisionHandling,
+            dolbyVisionHandling: sessionDVHandling,
             preferDualLayerDolbyVision: options.preferDualLayerDolbyVision,
             canHardwareDecode: opensHardwareHEVC,
             elType: runsOnAVPlayerOutput ? nil : elType
@@ -6832,7 +6847,7 @@ public final class AetherEngine: ObservableObject {
                        forceDolbyVisionOnNonDVDisplay: options.forceDolbyVisionOnNonDVDisplay,
                        preferHDR10Plus: options.preferHDR10PlusOverForcedDolbyVision,
                        displayTakesDolbyVision: sessionDisplayCaps.supportsDolbyVision,
-                       dolbyVisionHandling: options.dolbyVisionHandling,
+                       dolbyVisionHandling: sessionDVHandling,
                        codecID: detectedCodecID,
                        dvProfile: detectedDVProfileNum,
                        dvBLCompatID: detectedDVBLCompatIDNum,
@@ -6876,7 +6891,7 @@ public final class AetherEngine: ObservableObject {
                     keepDvh1TagWithoutDV: options.keepDvh1TagWithoutDV,
                     forceDolbyVisionOnNonDVDisplay: options.forceDolbyVisionOnNonDVDisplay,
                     forcedDolbyVisionYieldsToHDR10Plus: forcedDVYieldsToHDR10Plus,
-                    dolbyVisionHandling: options.dolbyVisionHandling,
+                    dolbyVisionHandling: sessionDVHandling,
                     dolbyVisionRPUProfile: detectedDVRPUProfile,
                     measuredFrameRate: measuredFrameRate,
                     matchContentEnabled: options.matchContentEnabled,

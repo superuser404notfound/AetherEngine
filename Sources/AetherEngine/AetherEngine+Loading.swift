@@ -2280,7 +2280,7 @@ extension AetherEngine {
             optionOn: sourceUpscalePlan.map { UpscaleSizePolicy(loadedOptions).covers($0) } ?? false,
             disabled: sourceUpscaleDisabled)
         host.configuredDVProfile = sourceDVProfile
-        host.dolbyVisionHandling = loadedOptions.dolbyVisionHandling
+        host.dolbyVisionHandling = sessionDolbyVisionHandling
         host.preferDualLayerDolbyVision = loadedOptions.preferDualLayerDolbyVision
         host.upscalePlan = upscaleRebuild.plan
         host.upscaleSizePolicy = UpscaleSizePolicy(loadedOptions)
@@ -3167,7 +3167,7 @@ extension AetherEngine {
                     forcedDolbyVisionYieldsToHDR10Plus: ForcedDolbyVisionHDR10Plus.yieldsToHDR10Plus(
                         preferHDR10Plus: loadedOptions.preferHDR10PlusOverForcedDolbyVision,
                         sourceCarriesHDR10Plus: sourceCarriesHDR10PlusMetadata),
-                    dolbyVisionHandling: loadedOptions.dolbyVisionHandling,
+                    dolbyVisionHandling: sessionDolbyVisionHandling,
                     // AE#532: the verdict the load reached, not a second audit: the source has not
                     // changed and the probe that could answer it is gone.
                     dolbyVisionRPUProfile: sourceDolbyVisionRPUProfile,

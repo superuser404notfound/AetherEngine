@@ -2799,7 +2799,7 @@ Neither live startup option (`liveStartupGraceSeconds`, `liveStartupSingleSegmen
 
 | Option | Default | What it does |
 | --- | --- | --- |
-| `dolbyVisionHandling` | `.automatic` | A `DolbyVisionHandling`. `.baseLayerOnly` presents the HDR10 / HLG base layer of a Dolby Vision source, and leaves Dolby Vision out of the container on every display. See [`dolbyVisionHandling`](#dolbyvisionhandling). |
+| `dolbyVisionHandling` | `.automatic` | A `DolbyVisionHandling`. `.baseLayerOnly` presents the HDR10 / HLG base layer of a Dolby Vision source, and leaves Dolby Vision out of the container on every display. `.baseLayerOnlyForProfile7` does that for Profile 7 sources only (AE#1157). See [`dolbyVisionHandling`](#dolbyvisionhandling). |
 | `forceDolbyVisionOnNonDVDisplay` | false | **Experimental (AE#455).** Serve an HEVC Profile 8.1 source as Profile 5 on a display with no Dolby Vision of its own. See [`forceDolbyVisionOnNonDVDisplay`](#forcedolbyvisiononnondvdisplay). |
 | `preferHDR10PlusOverForcedDolbyVision` | false | Sodalite#245. A source that carries HDR10+ skips the `forceDolbyVisionOnNonDVDisplay` route and keeps its HDR10+. Set it when the panel takes HDR10+. See [`preferHDR10PlusOverForcedDolbyVision`](#preferhdr10plusoverforceddolbyvision). |
 | `preferDualLayerDolbyVision` | false | Opt in to composing Profile 7 FEL sources on the GPU. Not recommended for a distributed app. See [`preferDualLayerDolbyVision`](#preferduallayerdolbyvision). |
@@ -3125,6 +3125,14 @@ How a 3D source is presented where the system shows stereo (visionOS; every othe
 
 - Takes precedence over `forceDolbyVisionOnNonDVDisplay`.
 - A tuning field, correctable through `reloadAtCurrentPosition(applying:)`. Under it, a Profile 5 record the VUI contradicts also stops refusing the software path.
+
+**Profile 7 only.** `.baseLayerOnlyForProfile7` (AE#1157) is `.baseLayerOnly` for a Profile 7 source and `.automatic` for every other profile. It is for a host that offers "play Profile 7 as HDR10" next to the FEL curve fold (`foldsDolbyVisionFEL = true`) and the plain 8.1 conversion (`false`), without taking Dolby Vision away from streaming-style 8.1, 8.4, 10.x or Profile 5 titles.
+
+- The load decides it once the source is open, so it costs no second open and no extra mode switch.
+- The profile is the one the session routes as. A Profile 5 record whose own RPU reads Profile 7 ([#532](formats.md#a-profile-5-record-its-own-rpu-contradicts-532)) counts as Profile 7.
+- The `[AetherEngine] dolbyVisionHandling=baseLayerOnlyForProfile7 resolved to ...` log line says which way it went.
+- `DolbyVisionHandling.resolved(forDolbyVisionProfile:)` gives the same answer to a host that wants to show it before loading.
+- Also a tuning field. Switching between it and `.baseLayerOnly` on a Profile 7 title moves nothing.
 
 See [formats.md](formats.md#dolby-vision-signaling).
 

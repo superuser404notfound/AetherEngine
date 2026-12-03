@@ -445,6 +445,24 @@ public enum DolbyVisionHandling: String, Sendable, Equatable, CaseIterable {
     /// A Profile 5 or AV1 Profile 10.0 whose VUI says nothing carries IPT-PQ-c2 and has no base layer to
     /// present, so it keeps its Dolby Vision route and the engine says so in the log.
     case baseLayerOnly
+    /// `.baseLayerOnly` for a Profile 7 source, `.automatic` for every other profile (AE#1157). The
+    /// choice a host offers as "Profile 7: HDR10 base layer" next to the FEL fold and the plain 8.1
+    /// conversion, without taking Dolby Vision away from 8.1, 8.4, 10.x or Profile 5 titles.
+    ///
+    /// The profile is the one the session routes as: a Profile 5 record whose own RPU reads Profile 7
+    /// (AE#532) counts as Profile 7. The load resolves it once the source is open, so it costs no
+    /// second open and no mode switch, and the `[AetherEngine] dolbyVisionHandling=` log line says
+    /// which way it went.
+    case baseLayerOnlyForProfile7
+
+    /// The handling a source of Dolby Vision profile `dvProfile` gets: `.automatic` or `.baseLayerOnly`,
+    /// never `.baseLayerOnlyForProfile7`. Every route decision reads this, not the option itself.
+    public func resolved(forDolbyVisionProfile dvProfile: Int?) -> DolbyVisionHandling {
+        switch self {
+        case .automatic, .baseLayerOnly: return self
+        case .baseLayerOnlyForProfile7: return dvProfile == 7 ? .baseLayerOnly : .automatic
+        }
+    }
 }
 
 /// What an untagged video stream is shown as. See `LoadOptions.untaggedVideoColor` (AE#1103).
@@ -548,6 +566,10 @@ public struct LoadOptions: Sendable, Equatable {
     /// `forceDolbyVisionOnNonDVDisplay`, which asks for the opposite. The software path decodes the base
     /// layer alone in any case, so there it only lifts the Profile 5 refusal (#176) for a record the VUI
     /// contradicts.
+    ///
+    /// `.baseLayerOnlyForProfile7` (AE#1157) is `.baseLayerOnly` for a Profile 7 source and `.automatic`
+    /// for every other one, decided once the source is open. It is the per-library form of the same
+    /// choice: "play my UHD Blu-ray rips as HDR10" without losing Dolby Vision on streaming-style 8.1.
     public var dolbyVisionHandling: DolbyVisionHandling
 
     /// What to show a video stream as when it carries no colour description at all (AE#1103). Some

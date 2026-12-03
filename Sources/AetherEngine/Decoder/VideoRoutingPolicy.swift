@@ -376,6 +376,34 @@ enum VideoRoutingPolicy {
         return hdrTransfer && ycbcrMatrix
     }
 
+    /// The `[AetherEngine] dolbyVisionHandling=` line for a Dolby Vision source, or nil for `.automatic`,
+    /// which changes nothing. Says which way the option resolved (AE#1157) and whether the base layer is
+    /// shown, so a log tells a Profile 7-only choice that passed a title by from one that took it.
+    static func dolbyVisionHandlingLogLine(
+        option: DolbyVisionHandling,
+        routedProfile: Int?,
+        blCompatID: Int?,
+        presentsBaseLayer: Bool
+    ) -> String? {
+        let profile = routedProfile ?? 0
+        switch option.resolved(forDolbyVisionProfile: routedProfile) {
+        case .baseLayerOnly:
+            let resolution = option == .baseLayerOnly ? "" : " resolved to baseLayerOnly for DV Profile 7"
+            if presentsBaseLayer {
+                return "[AetherEngine] dolbyVisionHandling=\(option.rawValue)\(resolution): DV Profile "
+                    + "\(profile) presents its base layer; the format clamp and the criteria request leave "
+                    + "Dolby Vision unclaimed"
+            }
+            return "[AetherEngine] dolbyVisionHandling=\(option.rawValue)\(resolution) ignored: DV Profile "
+                + "\(profile) compat=\(blCompatID ?? 0) has no base layer to present (IPT-PQ-c2, VUI "
+                + "unspecified); keeping the Dolby Vision route"
+        case .automatic, .baseLayerOnlyForProfile7:
+            guard option != .automatic else { return nil }
+            return "[AetherEngine] dolbyVisionHandling=\(option.rawValue) resolved to automatic: DV Profile "
+                + "\(profile) keeps its Dolby Vision route"
+        }
+    }
+
     /// `LoadOptions.dolbyVisionHandling` resolved against the source: true when the host asked for the
     /// base layer AND the source has one to present. Both halves are here so the format clamp, the
     /// criteria request, the codec route and the software-path guard read one answer.

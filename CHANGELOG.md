@@ -12,6 +12,10 @@ the public-API contract.
 
 ### Added
 
+- **`dolbyVisionHandling = .baseLayerOnlyForProfile7` plays only Profile 7 as its HDR10 base layer (AE#1157).**
+  `.baseLayerOnly` also took Dolby Vision away from every 8.1, 8.4 and 10.x title, so a host that offered
+  "Profile 7 as HDR10" had to probe each source first or reload after the load and switch modes twice. The
+  load now decides it once the source is open, and the `dolbyVisionHandling=` log line says which way it went.
 - **`dolbyVisionFoldState` says what the FEL curve fold is doing (AE#1158).** A host could show what it asked
   for (`foldsDolbyVisionFEL`) but not what happened: whether the fold runs, waits on a display without Dolby
   Vision, was not armed and why, found a MEL with nothing to fold, or lost its decoder. That was only in the

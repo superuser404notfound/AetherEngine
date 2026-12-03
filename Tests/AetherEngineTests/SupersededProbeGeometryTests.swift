@@ -17,6 +17,12 @@ struct SupersededProbeGeometryTests {
     /// The 64x64 HDR10 fixture with a Dolby Vision Profile 5 record added: the one pairing the
     /// AE#532 audit reads the bitstream for.
     static func dolbyVisionProfile5OverHDR10() throws -> Data {
+        try dolbyVisionRecordOverHDR10(profile: 5, blCompatID: 0)
+    }
+
+    /// The 64x64 HDR10 fixture under a Dolby Vision record of any profile and compatibility ID. The
+    /// samples carry no RPU, so only the record and the VUI speak for the source.
+    static func dolbyVisionRecordOverHDR10(profile: UInt8, blCompatID: UInt8) throws -> Data {
         let video = Demuxer()
         defer { video.close() }
         try video.open(reader: DataIOReader(data: ProbeTestFixtures.hdr10Plus()), formatHint: "mp4")
@@ -47,11 +53,11 @@ struct SupersededProbeGeometryTests {
         var recordSize = 0
         let record = try #require(av_dovi_alloc(&recordSize))
         record.pointee.dv_version_major = 1
-        record.pointee.dv_profile = 5
+        record.pointee.dv_profile = profile
         record.pointee.dv_level = 1
         record.pointee.rpu_present_flag = 1
         record.pointee.bl_present_flag = 1
-        record.pointee.dv_bl_signal_compatibility_id = 0
+        record.pointee.dv_bl_signal_compatibility_id = blCompatID
         guard av_packet_side_data_add(&codecpar.pointee.coded_side_data, &codecpar.pointee.nb_coded_side_data,
                                       AV_PKT_DATA_DOVI_CONF, UnsafeMutableRawPointer(record), recordSize, 0) != nil else {
             av_free(record)

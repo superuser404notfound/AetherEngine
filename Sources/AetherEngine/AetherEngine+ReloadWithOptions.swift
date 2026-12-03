@@ -97,13 +97,13 @@ extension AetherEngine {
             codecID: lastDetectedVideoCodec,
             // AE#532: what the source is, not what its record claimed. A Profile 5 record the RPU
             // corrected is representable in software, so a flip to it is not refused.
-            dvProfile: DolbyVisionRecordAudit.correctedProfile(
-                record: sourceDVProfile, rpu: sourceDolbyVisionRPUProfile) ?? sourceDVProfile,
+            dvProfile: routedDVProfile,
             dvBLCompatID: sourceDVBLCompatID,
             // The proposal's handling against the loaded source's base layer: a correction that turns
             // the base layer on and moves to software in one step is honoured, one that keeps the
             // Dolby Vision on a Profile 5 record is refused as before.
-            presentsDolbyVisionBaseLayer: proposed.dolbyVisionHandling == .baseLayerOnly
+            presentsDolbyVisionBaseLayer: proposed.dolbyVisionHandling.resolved(
+                forDolbyVisionProfile: routedDVProfile) == .baseLayerOnly
                 && sourceDolbyVisionBaseLayerPresentable,
             isLive: loadedOptions.isLive,
             hasCompanionAudioReader: (customReader as? LiveIngestSourceInfo)?.companionAudioReader != nil
@@ -124,8 +124,7 @@ extension AetherEngine {
             isCustomSource: isCustomSource,
             current: loadedOptions,
             proposed: proposed,
-            dvProfile: DolbyVisionRecordAudit.correctedProfile(
-                record: sourceDVProfile, rpu: sourceDolbyVisionRPUProfile) ?? sourceDVProfile
+            dvProfile: routedDVProfile
         ) {
             EngineLog.emit(
                 "[AetherEngine] DV P7 dual-layer: preferDualLayerDolbyVision / dualLayerRoute / dolbyVisionHandling correction refused, "
@@ -512,7 +511,10 @@ enum SessionOptionCorrection {
     ) -> SessionReloadRefusal? {
         guard DualLayerRouteDecision.isBuiltIn, isCustomSource, dvProfile == 7 else { return nil }
         let preferenceChanged = proposed.preferDualLayerDolbyVision != current.preferDualLayerDolbyVision
-        let handlingMovesRoute = proposed.dolbyVisionHandling != current.dolbyVisionHandling
+        // AE#1157: compared as this Profile 7 source resolves them, so `.baseLayerOnly` and
+        // `.baseLayerOnlyForProfile7` are the same route here.
+        let handlingMovesRoute = proposed.dolbyVisionHandling.resolved(forDolbyVisionProfile: 7)
+            != current.dolbyVisionHandling.resolved(forDolbyVisionProfile: 7)
             && proposed.preferDualLayerDolbyVision
         let routeMoves = proposed.dualLayerRoute != current.dualLayerRoute && proposed.preferDualLayerDolbyVision
         guard preferenceChanged || handlingMovesRoute || routeMoves else { return nil }

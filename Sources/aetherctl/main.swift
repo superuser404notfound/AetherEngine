@@ -73,7 +73,7 @@ func printUsage() {
       aetherctl bench [--iterations N] [--json out.json] [--baseline base.json] [--tolerance PCT]
       aetherctl bench --compare <base.json> <new.json> [--tolerance PCT]
       aetherctl play [--fel [--fel-output]] [--upscale [--line-art]] [--tone-map NITS] [--surface | --window] [--cycle-el SECONDS] [--dv-pin SPEC] [--seconds N] [--live] [--no-sw-escalation] [--standard-join] [--live-start-immediately] [--live-cushion SECONDS] [--live-join-at-start] [--dvr-window N] [--subs <codec-or-lang>]
-                 [--assert-dv] [--dv-base-layer]
+                 [--assert-dv] [--dv-base-layer | --dv-base-layer-p7]
                  [--start-position S] [--switch-audio <index>[@ms]] [--live-reopen-param NAME]
                  [--teletext-page N] [--switch-teletext-page <page|auto>[@ms]]
                  [--subtitle-offset-reach SECONDS] [--subtitle-delay-reach SECONDS] [--subtitle-advance-reach SECONDS]
@@ -192,6 +192,11 @@ func printUsage() {
                      record over a BT.2020 YCbCr VUI (a relabelled P7 /
                      P8 remux); a genuine P5 has no base layer and keeps
                      its route. Also accepted by `play`.
+      --dv-base-layer-p7
+                     play only. LoadOptions.dolbyVisionHandling =
+                     .baseLayerOnlyForProfile7 (AE#1157): the base layer
+                     for a Profile 7 source, every other profile as
+                     without the flag.
 
     Flags (play only):
       --assert-dv    AE#493: set LoadOptions.panelPresentsDolbyVision,
@@ -946,7 +951,10 @@ if first == "play" {
     let playAssertDV = takeFlag("--assert-dv", from: &rest)
     // `LoadOptions.dolbyVisionHandling = .baseLayerOnly`: the base layer of a Dolby Vision source, the
     // Dolby Vision left out of the container. The harness for a record the bitstream contradicts.
-    let playDVHandling: DolbyVisionHandling = takeFlag("--dv-base-layer", from: &rest) ? .baseLayerOnly : .automatic
+    // AE#1157: `--dv-base-layer-p7` is the same, for a Profile 7 source only.
+    let playDVBaseLayerP7 = takeFlag("--dv-base-layer-p7", from: &rest)
+    let playDVHandling: DolbyVisionHandling = takeFlag("--dv-base-layer", from: &rest)
+        ? .baseLayerOnly : (playDVBaseLayerP7 ? .baseLayerOnlyForProfile7 : .automatic)
     // AE#560: record the live source to a file from the session's existing connection.
     let playRecord = takeStringFlag("--record", from: &rest).map { URL(fileURLWithPath: $0) }
     // Dolby Vision Profile 7 FEL dual-layer decoding, opt-in like the engine's own

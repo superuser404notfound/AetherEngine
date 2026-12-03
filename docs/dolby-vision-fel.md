@@ -345,7 +345,7 @@ The load probes the first RPU's `el_type` (`DolbyVisionRecordAudit.probeEnhancem
 | P7, `el_type` FEL | `.automatic` | true (opt-in; the default is false) | VideoToolbox HEVC hardware + Metal | software host, `DualLayerVideoDecoder` |
 | P7, `el_type` FEL | `.automatic` | false (the default), a build without the `DualLayerDolbyVision` trait, or no VideoToolbox HEVC hardware decode | any | native (8.1 conversion where the display takes Dolby Vision, otherwise the HDR10 base layer) |
 | P7, `el_type` MEL | `.automatic` | any | any | native (as above; the conversion loses nothing for MEL) |
-| P7, any | `.baseLayerOnly` | any | any | HDR10 base layer |
+| P7, any | `.baseLayerOnly` or `.baseLayerOnlyForProfile7` | any | any | HDR10 base layer |
 
 The software host instantiates `DualLayerVideoDecoder` only for the first row. A Profile 7 forced onto the software path by any other combination gets a plain `HardwareVideoDecoder` for the base layer.
 
