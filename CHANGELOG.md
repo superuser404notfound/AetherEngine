@@ -45,6 +45,11 @@ the public-API contract.
 
 ### Fixed
 
+- **An audio-only session starts at a speed set right after `load` (AE#1186).** The FFmpeg audio host
+  kept the speed from when `play()` ran and armed its clock at it on the first decoded sample, so a
+  `setRate` in between was lost: the clock ran at 1.0 while `rate` said 2.0. It now reads the speed when the
+  clock arms.
+
 - **A seek before `timelineOrigin` during a load or rebuild is refused at once.** It was held for after the
   load like any early seek, so `seekEvents` said `.began`, the clock jumped into the gap, and the refusal only
   came with the replay. Seen as a flaky `TimelineOriginPlaybackTests` run under a busy test machine.

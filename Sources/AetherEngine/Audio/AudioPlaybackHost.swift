@@ -62,7 +62,12 @@ final class AudioPlaybackHost {
     /// 250 ms mirror of currentTimeSeconds into published currentTime (matches SoftwarePlaybackHost).
     private var timeTimer: AnyCancellable?
 
-    private var lastRate: Float = 1.0
+    /// The speed the clock runs at. Locked because the demux loop reads it when it arms the clock.
+    nonisolated(unsafe) private var _lastRate: Float = 1.0
+    nonisolated private var lastRate: Float {
+        get { flagsLock.lock(); defer { flagsLock.unlock() }; return _lastRate }
+        set { flagsLock.lock(); _lastRate = newValue; flagsLock.unlock() }
+    }
 
     /// Source-position seconds the host opened at; the demux loop resolves the master clock's anchor from it
     /// and the first decoded sample's PTS (`clockAnchor`). `.zero` on cold start, resume offset on a
@@ -418,7 +423,9 @@ final class AudioPlaybackHost {
         let aIdx = audioStreamIndex
         let condition = demuxCondition
         let initialClock = initialClockTime
-        let initialRate = lastRate
+        // Read when the clock arms, not when the loop starts: a host setRate between play() and the
+        // first decoded sample is the speed the clock has to start at (same rule as the software host).
+        let armingRate: @Sendable () -> Float = { [weak self] in self?.lastRate ?? 1.0 }
         let getIsPlaying: @Sendable () -> Bool = { [weak self] in self?.isPlaying ?? false }
         let getStopRequested: @Sendable () -> Bool = { [weak self] in self?.stopRequested ?? true }
         let getClockArmed: @Sendable () -> Bool = { [weak self] in self?.clockArmed ?? true }
@@ -447,7 +454,7 @@ final class AudioPlaybackHost {
                 audioStreamIndex: aIdx,
                 condition: condition,
                 initialClockTime: initialClock,
-                initialRate: initialRate,
+                armingRate: armingRate,
                 isPlaying: getIsPlaying,
                 stopRequested: getStopRequested,
                 clockArmed: getClockArmed,
@@ -469,7 +476,7 @@ final class AudioPlaybackHost {
         audioStreamIndex: Int32,
         condition: NSCondition,
         initialClockTime: CMTime,
-        initialRate: Float,
+        armingRate: @Sendable () -> Float,
         isPlaying: @Sendable () -> Bool,
         stopRequested: @Sendable () -> Bool,
         clockArmed: @Sendable () -> Bool,
@@ -631,7 +638,7 @@ final class AudioPlaybackHost {
                         // Before the clock moves, so no tick can publish the raw position in between.
                         onClockAnchored(resolved.sessionZeroSeconds)
                     }
-                    aOut.seekClock(to: resolved.anchor, rate: initialRate)
+                    aOut.seekClock(to: resolved.anchor, rate: armingRate())
                     armClock()
                 }
             }
