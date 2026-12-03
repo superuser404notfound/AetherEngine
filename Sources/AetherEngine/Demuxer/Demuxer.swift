@@ -899,6 +899,7 @@ public final class Demuxer: @unchecked Sendable {
         reportOpenStage(.streamsProbed)
         promoteAlternativeTransferHLG()
         applyUntaggedVideoColor()
+        applyStandardDefinitionColor()
     }
 
     /// Open a custom `IOReader` source. `formatHint` disambiguates probing when
@@ -1303,6 +1304,7 @@ public final class Demuxer: @unchecked Sendable {
         avioProvider?.markOpenPhaseFinished()
         promoteAlternativeTransferHLG()
         applyUntaggedVideoColor()
+        applyStandardDefinitionColor()
     }
 
     /// AE#585: bracket the host's bounded index pass (the cue prewarm and the cursor reset that
@@ -2145,6 +2147,28 @@ public final class Demuxer: @unchecked Sendable {
         EngineLog.emit(
             "[Demuxer] AE#1103 stream=\(index): untagged \(reading.depth)-bit video shown as \(name) "
             + "(untaggedVideoColor)", category: .demux)
+    }
+
+    /// An untagged standard-definition stream is BT.601 (`ColorDescription.standardDefinitionGuess`).
+    /// Written into `codecpar` after `applyUntaggedVideoColor`, for the same reason: the muxer's `colr`,
+    /// the VideoToolbox format description, the libavcodec frame backfill and stills all read it from
+    /// there, so every route shows one untagged file the same way (AE#654).
+    private func applyStandardDefinitionColor() {
+        guard !openProfile.skipStreamInfo else { return }
+        let index = videoStreamIndex
+        guard let guessed = withStream(at: index, { stream -> ColorDescription? in
+            guard stream.pointee.discard != AVDISCARD_ALL, let par = stream.pointee.codecpar,
+                  let guess = ColorDescription.standardDefinitionGuess(
+                      for: ColorDescription(codecpar: par), width: par.pointee.width, height: par.pointee.height)
+            else { return nil }
+            par.pointee.color_primaries = guess.primaries
+            par.pointee.color_trc = guess.transfer
+            par.pointee.color_space = guess.matrix
+            return guess
+        }) ?? nil else { return }
+        let name = guessed.primaries == AVCOL_PRI_BT470BG ? "EBU" : "SMPTE-C"
+        EngineLog.emit("[Demuxer] stream=\(index): untagged standard-definition video read as BT.601 (\(name) primaries)",
+                       category: .demux)
     }
 
     /// Whether one of the first video packets holds an unspec62 NAL, the Dolby Vision RPU. Same budget

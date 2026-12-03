@@ -41,6 +41,19 @@ final class DocumentedConstantsTests: XCTestCase {
         assertDocumented("Values below 0.05 s are read as 0.05 s.", docs)
     }
 
+    func testUntaggedStandardDefinitionBoundsMatchDocumentation() throws {
+        XCTAssertTrue(ColorDescription.isStandardDefinition(width: 1279, height: 576))
+        XCTAssertFalse(ColorDescription.isStandardDefinition(width: 1280, height: 576))
+        XCTAssertFalse(ColorDescription.isStandardDefinition(width: 720, height: 577))
+        XCTAssertEqual(ColorDescription.standardDefinitionGuess(for: .unspecified, width: 720, height: 487)?.primaries,
+                       AVCOL_PRI_BT470BG)
+        XCTAssertEqual(ColorDescription.standardDefinitionGuess(for: .unspecified, width: 720, height: 486)?.primaries,
+                       AVCOL_PRI_SMPTE170M)
+        assertDocumented("A stream under 1280 wide and at most 576 high that declares neither primaries nor matrix",
+                         try documentation())
+        assertDocumented("Its primaries are EBU above 486 lines and SMPTE-C up to 486 lines", try documentation())
+    }
+
     func testResidentRunParkDepthMatchesDocumentation() throws {
         XCTAssertEqual(HLSSegmentProducer.residentRunMinimumDepth, 8)
         assertDocumented("The pump parks only when the run reaches at least 8 segments past its head",
