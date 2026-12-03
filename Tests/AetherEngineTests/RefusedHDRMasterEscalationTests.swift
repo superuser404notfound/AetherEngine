@@ -4,7 +4,8 @@ import Testing
 @testable import AetherEngine
 
 /// On an Apple TV 4K (A10X) an H.264 Main PQ film on the media playlist, with the panel in SDR after
-/// `-11848`, showed wrong colours: SSIM 0.82 against the source, where the same film on a Mac reads 0.95.
+/// `-11848`, showed wrong colours: SSIM 0.54 against the source, and 0.87 once moved to the software path,
+/// one picture judge for both (docs/measurements.md, "H.264 HDR on the media playlist on tvOS").
 /// The engine moves such a session to the software path itself, on the platform where that was measured,
 /// whatever left it on the media playlist.
 @Suite(.timeLimit(.minutes(3)))
