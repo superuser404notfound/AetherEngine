@@ -205,6 +205,91 @@ struct SoftwareDecoderSelectionTests {
             canHardwareDecode: false, dvProfile: nil) is SoftwareVideoDecoder)
     }
 
+    @MainActor
+    @Test("Progressive 8-bit H.264 selects HardwareVideoDecoder; interlaced and 10-bit stay software")
+    func h264HardwareEligibilityAndAnnexBConversion() throws {
+        let host = SoftwarePlaybackHost()
+        #expect(host.selectVideoDecoder(codecID: AV_CODEC_ID_H264,
+            canHardwareDecode: true, dvProfile: nil) is HardwareVideoDecoder)
+        #expect(host.selectVideoDecoder(codecID: AV_CODEC_ID_H264,
+            canHardwareDecode: false, dvProfile: nil) is SoftwareVideoDecoder)
+
+        let ctx = try #require(avformat_alloc_context())
+        defer { avformat_free_context(ctx) }
+        let stream = try #require(avformat_new_stream(ctx, nil))
+        let p = try #require(stream.pointee.codecpar)
+        p.pointee.codec_id = AV_CODEC_ID_H264
+        p.pointee.codec_type = AVMEDIA_TYPE_VIDEO
+        p.pointee.width = 1280
+        p.pointee.height = 720
+        p.pointee.format = AV_PIX_FMT_YUV420P.rawValue
+        p.pointee.field_order = AV_FIELD_PROGRESSIVE
+        #expect(VideoToolboxVideoFormat.h264SupportsHardware(codecpar: UnsafePointer(p)))
+
+        // Interlaced H.264 must stay on SoftwareVideoDecoder for bwdif_videotoolbox deinterlacing.
+        p.pointee.field_order = AV_FIELD_TT
+        #expect(!VideoToolboxVideoFormat.h264SupportsHardware(codecpar: UnsafePointer(p)))
+
+        // 10-bit High 10 must stay on SoftwareVideoDecoder.
+        p.pointee.field_order = AV_FIELD_PROGRESSIVE
+        p.pointee.profile = AV_PROFILE_H264_HIGH_10
+        #expect(!VideoToolboxVideoFormat.h264SupportsHardware(codecpar: UnsafePointer(p)))
+
+        // Annex-B -> AVCC conversion extracts SPS/PPS, strips AUD, and writes 4-byte lengths.
+        let sps: [UInt8] = [0x67, 0x64, 0x00, 0x20, 0xAC]
+        let pps: [UInt8] = [0x68, 0xEE, 0x3C, 0x80]
+        let idr: [UInt8] = [0x65, 0x88, 0x84, 0x21]
+        let annexB: [UInt8] = [0, 0, 0, 1, 0x09, 0x10] // AUD
+            + [0, 0, 0, 1] + sps
+            + [0, 0, 1] + pps
+            + [0, 0, 0, 1] + idr
+        let converted = annexB.withUnsafeBufferPointer { buf in
+            VideoToolboxVideoFormat.convertH264AnnexBToAVCC(data: buf.baseAddress!, count: buf.count)
+        }
+        #expect(converted.sps == [Data(sps)])
+        #expect(converted.pps == [Data(pps)])
+        #expect(converted.avccData == Data([0, 0, 0, 4] + idr))
+
+        let avcc = try #require(VideoToolboxVideoFormat.buildAVCCRecord(sps: converted.sps, pps: converted.pps))
+        #expect(avcc[0] == 0x01)
+        #expect(avcc[1] == 0x64)
+        #expect(avcc[4] == 0xFF)
+
+        let parsedRecord = try #require(VideoToolboxVideoFormat.extractH264ParameterSets(fromAVCCRecord: avcc))
+        #expect(parsedRecord.sps == [Data(sps)])
+        #expect(parsedRecord.pps == [Data(pps)])
+        #expect(parsedRecord.nalLengthSize == 4)
+
+        let avccPacket = converted.sps.reduce(into: Data()) { buf, nal in
+            var len = UInt32(nal.count).bigEndian
+            withUnsafeBytes(of: &len) { buf.append(contentsOf: $0) }
+            buf.append(nal)
+        } + converted.pps.reduce(into: Data()) { buf, nal in
+            var len = UInt32(nal.count).bigEndian
+            withUnsafeBytes(of: &len) { buf.append(contentsOf: $0) }
+            buf.append(nal)
+        } + converted.avccData
+        let inlineFound = avccPacket.withUnsafeBytes { raw in
+            VideoToolboxVideoFormat.extractH264AVCCPacketParameterSets(
+                data: raw.bindMemory(to: UInt8.self).baseAddress!,
+                count: avccPacket.count,
+                nalLengthSize: 4
+            )
+        }
+        #expect(inlineFound.sps == [Data(sps)])
+        #expect(inlineFound.pps == [Data(pps)])
+
+        let sliceOnly = converted.avccData.withUnsafeBytes { raw in
+            VideoToolboxVideoFormat.extractH264AVCCPacketParameterSets(
+                data: raw.bindMemory(to: UInt8.self).baseAddress!,
+                count: converted.avccData.count,
+                nalLengthSize: 4
+            )
+        }
+        #expect(sliceOnly.sps.isEmpty)
+        #expect(sliceOnly.pps.isEmpty)
+    }
+
     private func withVP9Stream(_ body: (UnsafeMutablePointer<AVStream>) throws -> Void) throws {
         let context = try #require(avformat_alloc_context())
         defer { avformat_free_context(context) }
