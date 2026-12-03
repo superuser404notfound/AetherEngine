@@ -1591,6 +1591,42 @@ public enum DolbyVisionConversion: Sendable, Equatable {
     case profile7ToProfile81
 }
 
+/// What the Profile 7 FEL curve fold does in the current session (`AetherEngine.dolbyVisionFoldState`, AE#1158).
+///
+/// Only `.active` changes the picture. Every other case serves the Profile 8.1 conversion with the stream's own
+/// mapping, which is what a FEL looks like without the fold.
+public enum DolbyVisionFoldState: Sendable, Equatable {
+    /// The engine was built without the `DolbyVisionFelCurves` trait.
+    case notBuilt
+    /// The enhancement layer is not a FEL (a MEL, or no RPU), so there is nothing to fold.
+    case notApplicable
+    /// The fold was not armed for this session.
+    case off(OffReason)
+    /// A FEL's enhancement layer is folded into the luma curve of every scene.
+    case active
+    /// Armed, but standing aside until the next keyframe after the reason clears.
+    case paused(PauseReason)
+    /// The base-layer decoder the fold samples from did not open, so every scene keeps the stream's mapping.
+    case failed
+
+    public enum OffReason: Sendable, Equatable {
+        /// `LoadOptions.foldsDolbyVisionFEL` is false.
+        case loadOption
+        /// A live source has no GOP to hold back.
+        case liveSource
+        /// The enhancement-route tap needs the enhancement layer intact.
+        case enhancementRouteTap
+        /// The session merges audio from a second source, a path the fold does not run on.
+        case separateAudioSource
+    }
+
+    public enum PauseReason: Sendable, Equatable {
+        /// The panel presents HDR without Dolby Vision, so the RPU, and with it the fold, never reaches the
+        /// picture (tvOS).
+        case displayWithoutDolbyVision
+    }
+}
+
 /// One-shot container + stream metadata from `AetherEngine.probe(url:options:)`. No HLS server, no decoders.
 public struct SourceProbe: Sendable {
     public let url: URL

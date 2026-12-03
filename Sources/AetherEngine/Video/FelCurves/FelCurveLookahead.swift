@@ -73,9 +73,23 @@ final class FelCurveLookahead {
     /// Pass-through while `foldIsUnseen` held at the last GOP boundary; folding resumes at a keyframe.
     private(set) var bypassing = false
 
+    /// AE#1158: told the fold's state whenever it changes, once the first video packet has said MEL or FEL.
+    private let onState: ((DolbyVisionFoldState) -> Void)?
+    private var reportedState: DolbyVisionFoldState?
+
+    /// What the fold does now; nil before the first video packet.
+    var state: DolbyVisionFoldState? {
+        guard let isFolding else { return nil }
+        if !isFolding { return .notApplicable }
+        if bypassing { return .paused(.displayWithoutDolbyVision) }
+        return baseDecoderFailed ? .failed : .active
+    }
+
     init(videoStreamIndex: Int32, stream: UnsafeMutablePointer<AVStream>, framing: VideoNALFraming,
-         foldIsUnseen: @escaping () -> Bool = { false }) {
+         foldIsUnseen: @escaping () -> Bool = { false },
+         onState: ((DolbyVisionFoldState) -> Void)? = nil) {
         self.foldIsUnseen = foldIsUnseen
+        self.onState = onState
         self.videoStreamIndex = videoStreamIndex
         self.stream = stream
         self.framing = framing
@@ -111,7 +125,10 @@ final class FelCurveLookahead {
                 if isFolding == true {
                     EngineLog.emit("[FelCurves] FEL source: mapping kept in the Profile 8.1 RPU, enhancement-layer "
                                    + "luma residual folded into its luma curve per scene", category: .session)
+                    // A source opening on an unseen panel reports paused, never active first.
+                    if packet.pointee.flags & AV_PKT_FLAG_KEY != 0 { updateBypass() }
                 }
+                reportState()
             }
             if isFolding == false || (!isVideo && buffered.isEmpty) {
                 return packet
@@ -148,6 +165,13 @@ final class FelCurveLookahead {
             ? "[FelCurves] fold paused: the panel presents HDR without Dolby Vision, so the RPU does not reach "
               + "the picture; packets pass through with the stream's mapping, no GOP held back"
             : "[FelCurves] fold resumed at a keyframe", category: .session)
+        reportState()
+    }
+
+    private func reportState() {
+        guard let state, state != reportedState else { return }
+        reportedState = state
+        onState?(state)
     }
 
     private func convert(_ packet: UnsafeMutablePointer<AVPacket>, luma: FelCurve?) {
@@ -372,6 +396,7 @@ final class FelCurveLookahead {
             baseDecoderFailed = true
             EngineLog.emit("[FelCurves] base-layer decoder failed to open: \(error); scenes keep the mode 2 mapping",
                            category: .session)
+            reportState()
             return nil
         }
         baseDecoder = decoder

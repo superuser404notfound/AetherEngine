@@ -1487,6 +1487,10 @@ final class HLSSegmentProducer: @unchecked Sendable {
     /// AE#1018: true while a folded RPU cannot reach the picture; `FelCurveLookahead` reads it per GOP.
     var felFoldUnseenProvider: (@Sendable () -> Bool)?
 
+    /// AE#1158: what the FEL curve fold does on this producer, sent on the pump thread at the fold decision
+    /// and on every change after it. Only a Profile 7 conversion reports, and only with the trait.
+    var onFelFoldState: (@Sendable (DolbyVisionFoldState) -> Void)?
+
     /// #93 retest: reads AVPlayer's rendered (playlist-axis) position off the main actor. Feeds the
     /// backpressure wedge detector's fast path (park + flat clock + frozen fetch target -> single-digit
     /// detection instead of the 24 s counter). nil (tests, live) keeps the fast path inert.
@@ -3412,6 +3416,10 @@ final class HLSSegmentProducer: @unchecked Sendable {
             boundSourceTimestamps(packet)
             return (packet, .main)
         }
+        #if DolbyVisionFelCurves
+        // Never arms next to a side demuxer; the call only reports why.
+        _ = felLookaheadForRead()
+        #endif
         if mergeMainLookahead == nil, !mergeMainEOF {
             mergeMainLookahead = try readMainSourcePacket()
             if let pkt = mergeMainLookahead {
@@ -3487,20 +3495,23 @@ final class HLSSegmentProducer: @unchecked Sendable {
         if felLookaheadDecided { return felLookahead }
         felLookaheadDecided = true
         guard convertP7Active else { return nil }
-        let skipReason: String? =
-            !foldsDolbyVisionFEL ? "switched off for this load (LoadOptions.foldsDolbyVisionFEL)"
-            : isLive ? "live source"
-            : videoPacketTapProvider?() != nil ? "the enhancement-route tap needs the layer intact"
+        let skip: (reason: DolbyVisionFoldState.OffReason, text: String)? =
+            !foldsDolbyVisionFEL ? (.loadOption, "switched off for this load (LoadOptions.foldsDolbyVisionFEL)")
+            : isLive ? (.liveSource, "live source")
+            : videoPacketTapProvider?() != nil
+                ? (.enhancementRouteTap, "the enhancement-route tap needs the layer intact")
+            : sideAudioDemuxer != nil ? (.separateAudioSource, "the audio comes from a separate source")
             : nil
-        if let skipReason {
-            EngineLog.emit("[FelCurves] fold not armed: \(skipReason); a FEL source keeps the mode 2 mapping",
+        if let skip {
+            EngineLog.emit("[FelCurves] fold not armed: \(skip.text); a FEL source keeps the mode 2 mapping",
                            category: .session)
+            onFelFoldState?(.off(skip.reason))
             return nil
         }
         guard let stream = demuxer.stream(at: videoStreamIndex) else { return nil }
         let unseen = felFoldUnseenProvider
         felLookahead = FelCurveLookahead(videoStreamIndex: videoStreamIndex, stream: stream, framing: a53NALFraming,
-                                         foldIsUnseen: { unseen?() ?? false })
+                                         foldIsUnseen: { unseen?() ?? false }, onState: onFelFoldState)
         return felLookahead
     }
 

@@ -956,6 +956,21 @@ A display that takes Dolby Vision and a Mac apply it as well. So the fold pauses
 
 **Switching it off per load.** `LoadOptions.foldsDolbyVisionFEL` (default `true`) turns the fold off for one load, for a title a viewer reports or an A/B check on one build. It is a tuning field that `reloadAtCurrentPosition(applying:)` carries. Without the trait it is ignored. The load logs `[FelCurves] fold not armed: <reason>` when a Profile 7 conversion runs without the fold.
 
+**What the fold is doing now** (AE#1158). `AetherEngine.dolbyVisionFoldState` publishes it, so a host can show it next to `dolbyVisionConversion`. Only `.active` changes the picture; every other case plays the stream's mapping.
+
+| Value | Meaning |
+|---|---|
+| nil | No Profile 7 conversion, or the first video packet has not been read yet |
+| `.notBuilt` | The engine was built without `DolbyVisionFelCurves` |
+| `.notApplicable` | A MEL (or no RPU): nothing to fold |
+| `.off(.loadOption)` | `foldsDolbyVisionFEL` is false for this load |
+| `.off(.liveSource)`, `.off(.enhancementRouteTap)`, `.off(.separateAudioSource)` | A session the fold does not run on |
+| `.active` | Folding |
+| `.paused(.displayWithoutDolbyVision)` | The panel presents HDR without Dolby Vision; it resumes at the next keyframe after that ends |
+| `.failed` | The base-layer decoder did not open, so every scene keeps the stream's mapping |
+
+It resets to nil on every load and stop. A seek or track switch that rebuilds the stream keeps the last value until the new stream has decided. A packet whose RPU fails to convert does not change the state; that frame shows its HDR10 base, as without the fold.
+
 ## 8. Document map
 
 | Document | Role |
@@ -963,6 +978,6 @@ A display that takes Dolby Vision and a Mac apply it as well. So the fold pauses
 | this file | design, implementation, evidence, verification |
 | [formats.md](formats.md#dolby-vision-signaling) | Profile 7 behaviour as a host sees it |
 | [installation.md](installation.md#optional-components) | the `DualLayerDolbyVision` and `DolbyVisionFelCurves` traits, and how to turn them on |
-| [api.md](api.md) | `preferDualLayerDolbyVision`, `dualLayerRoute`, `dolbyVisionHandling`, `foldsDolbyVisionFEL`, `probeDolbyVisionEnhancementLayer(url:options:)`, `prewarmDualLayerDolbyVision()` |
+| [api.md](api.md) | `preferDualLayerDolbyVision`, `dualLayerRoute`, `dolbyVisionHandling`, `foldsDolbyVisionFEL`, `dolbyVisionFoldState`, `probeDolbyVisionEnhancementLayer(url:options:)`, `prewarmDualLayerDolbyVision()` |
 | [cli.md](cli.md) | `feltest`, `dvsurvey`, `dovitest`, `play --cycle-el`, `felcurves` |
 | [Probes/DolbyVisionPulse](../Probes/DolbyVisionPulse/README.md) | the pulse test behind §4.5: clips, tvOS host, filming harness, analysis |

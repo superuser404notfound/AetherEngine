@@ -12,6 +12,10 @@ the public-API contract.
 
 ### Added
 
+- **`dolbyVisionFoldState` says what the FEL curve fold is doing (AE#1158).** A host could show what it asked
+  for (`foldsDolbyVisionFEL`) but not what happened: whether the fold runs, waits on a display without Dolby
+  Vision, was not armed and why, found a MEL with nothing to fold, or lost its decoder. That was only in the
+  log. It updates on pause and resume and is nil without a Profile 7 conversion.
 - **`failureDisposition(of:event:)` says whether an item failure is the engine's (AE#1151).** A host that
   observes `currentAVPlayer`'s items saw a failure a millisecond before the engine claimed it, and rebuilt a
   session the engine was already recovering in place (ready after 10.4 s instead of about 5 s). The answer is

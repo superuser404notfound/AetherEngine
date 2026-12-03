@@ -28,7 +28,7 @@ Which file owns what, folder by folder. Paths are relative to `Sources/AetherEng
 | `SoftwareVideoFrameTime.swift` | Per-enqueued-frame presentation time on the software path (#311): one axis (source equals presentation there) plus a flush generation that a seek moves. Emitted from `SampleBufferRenderer.flushFrame`. |
 | `AetherEngine+FrameTimes.swift` | Public installers for both per-frame time observers (native re-armed each session, software each host), plus `softwarePresentationTimebase`, the render synchronizer's clock. |
 | `FrameTimeSequence.swift` | Process-wide monotonic allocator behind `NativeVideoFrameTime.epoch` and `SoftwareVideoFrameTime.generation` (#314), so ordering holds across a `load()`, not only inside one session. |
-| `PlayerState.swift` | `PlaybackState`, `PlaybackPhase`, `VideoFormat`, `PlaybackBackend`, `LoadOptions`, `SourceProbe`, `TrackInfo`, `FontAttachment`, `MediaMetadata`, `SubtitleCue`, `SubtitleImage`. |
+| `PlayerState.swift` | `PlaybackState`, `PlaybackPhase`, `VideoFormat`, `PlaybackBackend`, `LoadOptions`, `DolbyVisionConversion`, `DolbyVisionFoldState`, `SourceProbe`, `TrackInfo`, `FontAttachment`, `MediaMetadata`, `SubtitleCue`, `SubtitleImage`. |
 | `LiveReloadPolicy.swift` | Pure decisions for live reloads: rejoin at the live edge (no stale resume position), skip the pre-readiness zero seek. |
 | `TransportControllable.swift` | Common transport surface of the four playback hosts (single active-host dispatch). |
 | `FFmpegErrorConstants.swift` | AVERROR sentinels Swift cannot import from the C macros. |
@@ -655,7 +655,7 @@ Only with the `DolbyVisionFelCurves` trait. See the `FelCurves/` note below.
 
 | File | What it does |
 | --- | --- |
-| `FelCurveLookahead.swift` | Holds back one GOP between demuxer and producer and swaps each scene's RPU for the folded Profile 8.1 one. |
+| `FelCurveLookahead.swift` | Holds back one GOP between demuxer and producer and swaps each scene's RPU for the folded Profile 8.1 one; reports the fold's state (`dolbyVisionFoldState`). |
 | `FelCurveSampler.swift` | Draws luma samples from one decoded base / enhancement picture pair on the enhancement layer's grid. |
 | `FelCurveFit.swift` | Fits those samples into a luma reshaping curve, and measures how far a scene's curve has drifted at a later keyframe. |
 | `FelCurveModel.swift` | The Profile 8.1 curve, NLQ and RPU values the fold reads and writes. |

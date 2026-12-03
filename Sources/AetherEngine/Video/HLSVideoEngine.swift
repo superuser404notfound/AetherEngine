@@ -1197,6 +1197,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// Fires once per session on first HDR10+ T.35 detection so AetherEngine can upgrade
     /// `videoFormat` from `.hdr10` to `.hdr10Plus`. Debounced across producer restarts.
     var onFirstHDR10PlusDetected: (@Sendable () -> Void)?
+    /// AE#1158: the FEL curve fold's state from every producer this session builds, on the pump thread.
+    var onDolbyVisionFoldState: (@Sendable (DolbyVisionFoldState) -> Void)?
     private var hasReportedHDR10Plus = false
     private let hdr10PlusLock = NSLock()
 
@@ -4287,6 +4289,9 @@ public final class HLSVideoEngine: @unchecked Sendable {
         prod.sourceAnnouncesDiscontinuities = liveSourceAnnouncesDiscontinuities
         prod.onFirstHDR10PlusDetected = { [weak self] in
             self?.notifyHDR10PlusOnce()
+        }
+        prod.onFelFoldState = { [weak self] state in
+            self?.onDolbyVisionFoldState?(state)
         }
         prod.onVideoShiftKnown = { [weak self] shiftPts, firstItemTfdtPts, normalizationShiftPts in
             self?.handleVideoShiftKnown(

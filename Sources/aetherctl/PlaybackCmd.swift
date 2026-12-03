@@ -895,7 +895,8 @@ private func playSmokeTest(url: URL, seconds: Double, live: Bool, forceSoftware:
           + "bitrate=\(engine.sourceVideoBitrate) "
           + "fmt=\(engine.sourceVideoFormat)"
           + (engine.sourceDVProfile.map { " dvProfile=\($0)" } ?? "")
-          + (engine.dolbyVisionConversion.map { " dvConversion=\($0)" } ?? ""))
+          + (engine.dolbyVisionConversion.map { " dvConversion=\($0)" } ?? "")
+          + (engine.dolbyVisionFoldState.map { " dvFold=\($0)" } ?? ""))
 
     // AE#560: record the live source to a file, from the connection this session already holds.
     // A requested recording that produces nothing is a machine-checkable failure (exit 3), not a

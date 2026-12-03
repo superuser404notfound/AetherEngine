@@ -1116,6 +1116,9 @@ extension AetherEngine {
         session.onFirstHDR10PlusDetected = { [weak self] in
             self?.hop(for: generation) { [weak self] in self?.handleHDR10PlusDetected() }
         }
+        session.onDolbyVisionFoldState = { [weak self] state in
+            self?.hop(for: generation) { [weak self] in self?.dolbyVisionFoldState = state }
+        }
         installPlaylistShiftRelay(on: session, generation: generation)
         session.onSeekStateChanged = { [weak self] inFlight, playlistTime in
             self?.hop(for: generation) { [weak self] in
@@ -1531,6 +1534,9 @@ extension AetherEngine {
         displayAxisIsItemAxis = session.sequentialOriginPinsProducerToZero
         nativeSubtitleRenditionsServed = served.subtitleRenditionsServed
         dolbyVisionConversion = session.servedDolbyVisionConversion
+        #if !DolbyVisionFelCurves
+        if dolbyVisionConversion == .profile7ToProfile81 { dolbyVisionFoldState = .notBuilt }
+        #endif
         extractorYieldState.activate(session: session)
 
         // #15: the stores were created before start() (above) so the VideoSegmentProvider got the references at

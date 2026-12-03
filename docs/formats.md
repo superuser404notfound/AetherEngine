@@ -694,6 +694,7 @@ It gives up what the software host gives up: AVPlayer's PiP, I-frame thumbnails,
 - The conversion loses nothing that Apple hardware could show anyway, since the enhancement layer was never decodable there. It handles MEL and FEL sources. A Minimal (MEL) source loses nothing. A Full Enhancement Layer (FEL) source is logged, because this route discards its enhancement layer, which a native Profile 7 player would fold in (the dual-layer route above keeps it).
 - Any per-packet conversion failure drops that RPU, so the frame degrades to the clean HDR10 base rather than shipping a Profile 7 RPU inside a container already declared 8.1.
 - A session that converts publishes `dolbyVisionConversion = .profile7ToProfile81`, so a host label can name the profile actually served next to `sourceDVProfile`.
+- `dolbyVisionFoldState` says whether a FEL's enhancement layer is folded into the RPU on top of that (the `DolbyVisionFelCurves` trait), and if not, why.
 
 #### SDR-compatible-base profiles
 
