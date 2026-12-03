@@ -9180,6 +9180,18 @@ public final class AetherEngine: ObservableObject {
         }
     }
 
+    /// #730: whether a non-zero `setRate` only seeds the speed the next `play()` starts at, because
+    /// the transport is not meant to run. `.paused`, and `.loading` on a paused mount: that one stays
+    /// `.loading` from `load()` returning until readiness settles it `.paused` (AE#1000), and a
+    /// `play()` in between writes `.playing`.
+    nonisolated static func rateWaitsForPlay(state: PlaybackState, mountAutostarts: Bool) -> Bool {
+        switch state {
+        case .paused: return true
+        case .loading: return !mountAutostarts
+        case .idle, .playing, .seeking, .ended, .error: return false
+        }
+    }
+
     /// Maximum reliable forward rate: 3x for audio-only sessions, 2x for video.
     /// Above the cap AVPlayer fast-forward becomes unstable (AetherEngine#39).
     /// Hosts should size their speed picker against this. Query after load; returns 2.0 while idle.
@@ -9209,7 +9221,7 @@ public final class AetherEngine: ObservableObject {
         // #730: while paused a speed is a speed, not a play press. Handing it to the host would play
         // (`avPlayer.rate = x`) behind a state that still says paused; seeding the resume rate is what
         // the next play() reads on every host.
-        if state == .paused && clamped != 0 {
+        if clamped != 0, Self.rateWaitsForPlay(state: state, mountAutostarts: Self.loadPerformsAutostart(loadedOptions)) {
             activeTransportHost?.setResumeRate(clamped)
             return
         }

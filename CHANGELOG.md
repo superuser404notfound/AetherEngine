@@ -45,6 +45,11 @@ the public-API contract.
 
 ### Fixed
 
+- **A speed set on a paused mount before it is ready no longer starts it (AE#1187).** `load(autoplay: false)`
+  can return while `state` is still `.loading`, and `setRate` kept a speed from being a play press only at
+  `.paused` (#730). A `setRate(1)` in that window started the item. Now it becomes the rate the next `play()`
+  starts at, and the session settles `.paused` as before.
+
 - **A seek before `timelineOrigin` during a load or rebuild is refused at once.** It was held for after the
   load like any early seek, so `seekEvents` said `.began`, the clock jumped into the gap, and the refusal only
   came with the replay. Seen as a flaky `TimelineOriginPlaybackTests` run under a busy test machine.
