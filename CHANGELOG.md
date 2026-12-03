@@ -33,7 +33,7 @@ the public-API contract.
 
 - **The FEL curve fold checks each scene's curve at every later keyframe (AE#1156).** The curve was fitted on
   a scene's first picture and kept for the whole scene, so a scene that brightened later drifted away from it.
-  Now a curve that misses a later keyframe by more than two 10-bit codes is fitted again there. On a Minions
+  Now a curve that misses a later keyframe by more than two 10-bit codes, or whose pivots changed, is fitted again there. On a Minions
   battle clip the fold's 95th-percentile frame went from 3.25 to 2.07 Delta E ITP against the real FEL
   picture. Clips without such a scene come out unchanged. A scene whose first picture could not be decoded
   now gets its curve at the next keyframe.

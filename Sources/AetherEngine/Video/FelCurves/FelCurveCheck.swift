@@ -33,6 +33,9 @@ public struct FelCheckFrame: Sendable, Codable {
     public var mapping: FelCheckError
     /// The stream's mapping with the folded luma curve, what the fold sends to the platform decoder.
     public var fold: FelCheckError
+    /// The fold's Profile 8.1 conversion refused this frame's RPU, so playback shows the base layer and
+    /// `fold` holds the base layer's error.
+    public var foldShowsBase: Bool = false
 }
 
 @_spi(Diagnostics)
@@ -52,14 +55,14 @@ extension AetherEngine {
                                             progress: (@Sendable (Int) -> Void)? = nil) throws -> FelCheckResult {
         enum CheckError: Error { case composerUnavailable, residualSwitchedOff, notFEL }
         let start = Date()
+        guard DoviFelComposer.residualEnabled else { throw CheckError.residualSwitchedOff }
+        guard let composer = DoviFelComposer() else { throw CheckError.composerUnavailable }
+        composer.chromaFormat = .yuv420
+
         let folded = try felCurveFold(url: url, options: options)
         guard folded.rpus.count == folded.pts.count, !folded.rpus.isEmpty else { throw CheckError.notFEL }
         var foldedByPts: [Int64: [UInt8]] = [:]
         for (pts, rpu) in zip(folded.pts, folded.rpus) { foldedByPts[pts] = [0x7C, 0x01] + rpu }
-
-        guard DoviFelComposer.residualEnabled else { throw CheckError.residualSwitchedOff }
-        guard let composer = DoviFelComposer() else { throw CheckError.composerUnavailable }
-        composer.chromaFormat = .yuv420
 
         let demuxer = Demuxer()
         defer { demuxer.close() }
@@ -81,20 +84,22 @@ extension AetherEngine {
 
         struct Pending { let rpu: [UInt8] }
         var pending: [Int64: Pending] = [:]
-        var measured: [(pts: Int64, errors: [FelCheckError])] = []
+        var measured: [(pts: Int64, errors: [FelCheckError], foldShowsBase: Bool)] = []
         // Every frame's scene marks, measured or not, so a scene that starts on a skipped frame still counts.
         var marks: [(pts: Int64, keyframe: Bool, sceneRefresh: Bool)] = []
         // One frame in `every` by presentation order, fixed before decoding, so two runs measure the same frames.
+        // A frame the fold left without an RPU is measured whatever its place, since it is what the check is for.
         let sortedPts = folded.pts.sorted()
         let chosen = Set(stride(from: 0, to: sortedPts.count, by: max(1, every)).map { sortedPts[$0] })
 
         func drain() {
             for (pts, pair) in store.takePairs() {
                 guard let info = pending.removeValue(forKey: pts) else { continue }
-                guard chosen.contains(pts), let foldRpu = foldedByPts[pts],
+                let foldRpu = foldedByPts[pts]
+                guard chosen.contains(pts) || foldRpu == nil,
                       let errors = measure(pair: pair, rpu: info.rpu, foldRpu: foldRpu, composer: composer,
                                            pixelStep: pixelStep) else { continue }
-                measured.append((pts, errors))
+                measured.append((pts, errors, foldRpu == nil))
                 progress?(measured.count)
             }
         }
@@ -121,7 +126,9 @@ extension AetherEngine {
             base.decode(packet: packet)
             if let el {
                 if enhancement == nil {
-                    enhancement = openEnhancementDecoder(from: el, timeBase: timeBase, store: store)
+                    enhancement = FelCurveLookahead.enhancementDecoder(from: el, timeBase: timeBase) { buffer, time, _ in
+                        store.put(buffer, at: time, layer: 1)
+                    }
                 }
                 enhancement?.decode(packet: el)
             }
@@ -143,38 +150,14 @@ extension AetherEngine {
         let seconds = av_q2d(timeBase)
         let frames = measured.map { m in
             FelCheckFrame(seconds: Double(m.pts) * seconds, scene: sceneOf[m.pts] ?? 0,
-                          base: m.errors[0], mapping: m.errors[1], fold: m.errors[2])
+                          base: m.errors[0], mapping: m.errors[1], fold: m.errors[2], foldShowsBase: m.foldShowsBase)
         }
         return FelCheckResult(frames: frames, fold: folded, seconds: Date().timeIntervalSince(start))
     }
 
-    private nonisolated static func openEnhancementDecoder(from el: UnsafeMutablePointer<AVPacket>, timeBase: AVRational,
-                                               store: FelCheckPictures) -> HardwareVideoDecoder? {
-        guard let data = el.pointee.data else { return nil }
-        var vps: [UInt8]?, sps: [UInt8]?, pps: [UInt8]?
-        A53SEIParser.forEachNAL(data, Int(el.pointee.size), .lengthPrefixed(size: 4)) { nal, len in
-            let bytes = [UInt8](UnsafeBufferPointer(start: nal, count: len))
-            switch (nal[0] >> 1) & 0x3F {
-            case 32: vps = bytes
-            case 33: sps = bytes
-            case 34: pps = bytes
-            default: break
-            }
-        }
-        guard let vps, let sps, let pps else { return nil }
-        let decoder = HardwareVideoDecoder()
-        do {
-            try decoder.open(parameterSets: [vps, sps, pps], timeBase: timeBase) { buffer, time, _ in
-                store.put(buffer, at: time, layer: 1)
-            }
-        } catch {
-            return nil
-        }
-        return decoder
-    }
-
-    /// Base, mapping and fold against the composed FEL picture, in that order.
-    private nonisolated static func measure(pair: (CVPixelBuffer, CVPixelBuffer), rpu: [UInt8], foldRpu: [UInt8],
+    /// Base, mapping and fold against the composed FEL picture, in that order. Without a fold RPU (the fold's
+    /// conversion refused the frame) playback shows the base layer, so that is the fold's picture.
+    private nonisolated static func measure(pair: (CVPixelBuffer, CVPixelBuffer), rpu: [UInt8], foldRpu: [UInt8]?,
                                 composer: DoviFelComposer, pixelStep: Int) -> [FelCheckError]? {
         func params(_ bytes: [UInt8]) -> DoviMetalParams? {
             bytes.withUnsafeBufferPointer { b in
@@ -183,17 +166,22 @@ extension AetherEngine {
                 return DoviFelComposer.parseRpuParameters(rpu: parsed)
             }
         }
-        guard var fel = params(rpu), var fold = params(foldRpu) else { return nil }
+        guard var fel = params(rpu) else { return nil }
         // A frame whose RPU switches the residual off has no FEL picture to measure against.
         guard !fel.flags.contains(.disableResidual) else { return nil }
         fel.ditherMode = .fullPrecision
         var mapping = fel
         mapping.flags.insert(.disableResidual)
+        guard let reference = composer.compose(baseBuffer: pair.0, enhancementBuffer: pair.1, params: fel),
+              let mapped = composer.compose(baseBuffer: pair.0, enhancementBuffer: pair.1, params: mapping) else { return nil }
+        guard let foldRpu else {
+            return FelCheckMetric.errors(reference: reference, candidates: [pair.0, mapped], step: pixelStep)
+                .map { $0 + [$0[0]] }
+        }
+        guard var fold = params(foldRpu) else { return nil }
         fold.ditherMode = .fullPrecision
         fold.flags.insert(.disableResidual)
-        guard let reference = composer.compose(baseBuffer: pair.0, enhancementBuffer: pair.1, params: fel),
-              let mapped = composer.compose(baseBuffer: pair.0, enhancementBuffer: pair.1, params: mapping),
-              let folded = composer.compose(baseBuffer: pair.0, enhancementBuffer: pair.1, params: fold) else { return nil }
+        guard let folded = composer.compose(baseBuffer: pair.0, enhancementBuffer: pair.1, params: fold) else { return nil }
         return FelCheckMetric.errors(reference: reference, candidates: [pair.0, mapped, folded], step: pixelStep)
     }
 }
@@ -203,6 +191,7 @@ private final class FelCheckPictures: @unchecked Sendable {
     private let lock = NSLock()
     private let timeBase: AVRational
     private var layers: [[Int64: CVPixelBuffer]] = [[:], [:]]
+    static let maxWaiting = 48
 
     init(timeBase: AVRational) { self.timeBase = timeBase }
 
@@ -222,6 +211,14 @@ private final class FelCheckPictures: @unchecked Sendable {
             for (pts, _) in out {
                 layers[0][pts] = nil
                 layers[1][pts] = nil
+            }
+            // A picture whose partner never comes (an EL picture lost, base pictures before the EL decoder
+            // opened) would stay to the end of a film. VideoToolbox does not hand pictures out strictly in
+            // order, so the oldest go only past a bound well above any reorder depth.
+            for layer in 0..<2 where layers[layer].count > Self.maxWaiting {
+                for pts in layers[layer].keys.sorted().prefix(layers[layer].count - Self.maxWaiting) {
+                    layers[layer][pts] = nil
+                }
             }
             return out.sorted { $0.0 < $1.0 }
         }
@@ -256,10 +253,13 @@ enum FelCheckMetric {
                 hist = Array(repeating: Array(repeating: 0, count: bins), count: n)
             }
         }
-        let partials = (0..<rows.count).map { _ in Partial(others.count, bins: bins) }
-        DispatchQueue.concurrentPerform(iterations: rows.count) { r in
+        // One accumulator per worker chunk, not per row: each holds a histogram per candidate.
+        let chunks = min(rows.count, max(1, ProcessInfo.processInfo.activeProcessorCount * 2))
+        let partials = (0..<chunks).map { _ in Partial(others.count, bins: bins) }
+        DispatchQueue.concurrentPerform(iterations: chunks) { c in
+          let part = partials[c]
+          for r in stride(from: c, to: rows.count, by: chunks) {
             let y = rows[r]
-            let part = partials[r]
             let inside = r >= top && r < bottom
             for x in columns {
                 let a = ref.itp(x: x, y: y)
@@ -274,6 +274,7 @@ enum FelCheckMetric {
                     }
                 }
             }
+          }
         }
         let all = Double(rows.count * columns.count)
         let activeCount = Double(max(0, bottom - top) * columns.count)

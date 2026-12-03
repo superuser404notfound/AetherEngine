@@ -890,9 +890,11 @@ With the `DolbyVisionFelCurves` trait (off by default), a Profile 7 FEL source o
 6. At every later keyframe of the scene, the engine decodes that keyframe's pair as well and checks the curve against it (AE#1156). The check is described below.
 7. The conversion is mode 1 then mode 2, so the FEL RPU's mapping survives as an MEL one's does on the plain route.
 
-**The keyframe check.** A curve fitted on a scene's first picture can stop fitting when the scene brightens or darkens later. Minions had such a scene: fire lit it up after the fit, and pixels above code 512 stayed 45 to 65 VDR codes too dark.
+**The keyframe check.** A curve fitted on a scene's first picture can stop fitting when the scene brightens or darkens later. In one Minions scene, fire lit the picture up after the fit, and pixels above code 512 stayed 45 to 65 VDR codes too dark.
 
-At each later keyframe the engine therefore fits a second curve to that keyframe alone and compares both on the keyframe's samples. The difference of their mean squared errors leaves out the fine detail no curve can follow. What remains is the bias the old curve adds (`FelCurveFit.drift`). Above 8 VDR codes (two 10-bit codes) the scene continues from the new curve. A scene whose first picture could not be decoded gets its curve at the next keyframe the same way.
+At each later keyframe the engine therefore fits a second curve to that keyframe alone and compares both on the keyframe's samples. The difference of their mean squared errors leaves out the fine detail no curve can follow. What remains is the bias the old curve adds (`FelCurveFit.drift`). Above 8 VDR codes (two 10-bit codes) the scene continues from the new curve. It also does when the keyframe's luma pivots differ from the scene's first frame, because those frames would otherwise all carry the first frame's whole luma mapping. A scene whose first picture could not be decoded gets its curve at the next keyframe the same way.
+
+The check runs only at a real keyframe, and not when a scene starts before it in display order (an open GOP's leading pictures), since that scene has just been fitted.
 
 On the nine FEL clips below, the drift stayed under 5.1 codes at every keyframe but one, which reached 16.8. The check costs one more decoded picture pair per GOP, about 1 s per minute of UHD on an M1. It never runs in a load's first GOP, so the start is as fast as before.
 
@@ -908,7 +910,7 @@ A GOP with a picture that has neither a PTS nor a DTS keeps the stream's mapping
 
 Each frame gets one number, its mean over the picture between the letterbox bars. The table gives the distribution of those numbers over all measured frames:
 
-- **mapping** is the Profile 8.1 conversion without the fold: the stream's own mapping, MMR chroma included, residual dropped.
+- **mapping** is the Profile 8.1 conversion without the fold. It keeps the stream's own mapping, MMR chroma included, and drops the residual.
 - **fold** is the mapping plus the folded luma curve, with the keyframe check.
 - **worst scene** is the scene with the highest mean of its frames.
 
@@ -924,7 +926,7 @@ Each frame gets one number, its mean over the picture between the letterbox bars
 
 The base layer alone (what an HDR10 display shows) has a median at most 12 % above the mapping column on every clip. On WALL-E the enhancement layer barely changes the picture, so there is nothing to fold. A Ghost in the Shell clip from the same set is MEL: its RPU switches the residual off, so it has no FEL picture to compare with.
 
-What the keyframe check changed: on Minions battle 1 the fold's p95 went from 3.25 to 2.07 and its worst scene from 3.03 to 1.93. Battle 2 moved slightly (median 1.39 to 1.35). Every other clip came out bit for bit the same, because no curve drifted.
+The keyframe check changed two clips. On Minions battle 1 the fold's p95 went from 3.25 to 2.07 and its worst scene from 3.03 to 1.93. Battle 2 moved slightly (median 1.39 to 1.35). Every other clip came out bit for bit the same, because no curve drifted.
 
 **Where the fold loses.** On 6,205 measured frames:
 
@@ -933,7 +935,7 @@ What the keyframe check changed: on Minions battle 1 the fold's p95 went from 3.
 - One frame of sample C loses by 0.86 (3.82 against 2.96). Sample C has no scene marks, so a cut that falls between two keyframes keeps the previous curve until the next keyframe.
 - On no frame of any clip is the fold's 99th-percentile pixel more than 0.5 above the mapping's.
 
-**What these clips cannot show.** Nine clips of 35 to 120 s are not whole films. The fold's largest misses come from light that changes inside a GOP, where no keyframe check sees it. Example: a flash in Minions battle 2 reaches 7.70 against the mapping's 49.2 at 34.7 s. A title that does this often, or a long stretch without scene marks, can do worse than these numbers. `felcheck` runs on a whole film (`--every 23` measures about one frame per second, in about 30 s per minute of video on an M1), and its output says how often the fold loses there.
+**What these clips cannot show.** Nine clips of 35 to 120 s are not whole films. The fold's largest misses come from light that changes inside a GOP, where no keyframe check sees it. A flash in Minions battle 2, for example, reaches 7.70 against the mapping's 49.2 at 34.7 s. A title that does this often, or a long stretch without scene marks, can do worse than these numbers. `felcheck` runs on a whole film (`--every 23` measures about one frame per second, in about 30 s per minute of video on an M1), and its output says how often the fold loses there.
 
 On macOS, `AVPlayerLayer` shows the folded stream served by `aetherctl serve` pixel-identical to the folded RPUs injected offline. On an M1 debug build the pass folds 60 s of FEL in 6 to 12 s.
 

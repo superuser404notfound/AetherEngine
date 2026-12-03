@@ -16,7 +16,7 @@ func runFelCheck(url: URL, every: Int, step: Int, jsonPath: String?) -> Int32 {
         }
         print(FelCheckReport(frames: r.frames).text)
         print("fold: scenes fitted \(r.fold.scenesFitted), without residual \(r.fold.scenesWithoutResidual), "
-              + "failed \(r.fold.scenesFailed), refitted \(r.fold.scenesRefitted); "
+              + "failed \(r.fold.scenesFailed), refits at keyframes \(r.fold.keyframeRefits), recovered \(r.fold.scenesRecovered); "
               + "\(String(format: "%.1f", r.seconds)) s in all")
         return r.frames.isEmpty ? 1 : 0
     } catch {
@@ -57,6 +57,10 @@ struct FelCheckReport {
         lines += ["", "per scene, mean of its frames (letterbox excluded)"]
         for (label, pick) in ways {
             lines.append(row(label, scenes.map { s in s.reduce(0) { $0 + pick($1).activeMean } / Double(s.count) }))
+        }
+        let showsBase = frames.filter(\.foldShowsBase).count
+        if showsBase > 0 {
+            lines += ["", "\(showsBase) frames show the base layer under the fold (its conversion refused the RPU); counted as such"]
         }
         func share(_ count: Int, of total: Int) -> String { String(format: "%5.1f %%", 100 * Double(count) / Double(total)) }
         lines += ["", "fold worse than the mapping without it (letterbox excluded)"]

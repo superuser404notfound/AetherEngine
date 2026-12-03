@@ -2259,7 +2259,8 @@ It prints:
 - the median, 95th and 99th percentile and maximum of the per-frame means, over the picture between letterbox bars and over the whole picture;
 - the same for each frame's 99th-percentile pixel and for each scene's mean;
 - the share of frames and scenes where the fold is worse than the mapping without it (by more than 0, 0.5 and 1), and the frame where it loses most;
-- the fold's scene counts, including how many scenes were fitted again at a later keyframe.
+- the fold's scene counts: fitted, without residual, failed, refits at keyframes, and failed scenes recovered at a later keyframe;
+- how many frames show the base layer under the fold because its conversion refused the RPU. They are measured whatever `--every` says and count with the base layer's error.
 
 The reference picture is composed on the GPU by the dual-layer composer, so it needs both the `DolbyVisionFelCurves` and the `DualLayerDolbyVision` trait. Without them the subcommand exits 64 and says so. It is a measuring tool only; playback never composes that picture.
 
@@ -2271,7 +2272,7 @@ The reference picture is composed on the GPU by the dual-layer composer, so it n
 | `--step N` | Compare every Nth pixel in both directions. | 2 |
 | `--json FILE` | Writes every measured frame (time, scene, the three errors) as JSON. | off |
 
-Build it in release mode: a debug build measures about one frame per three seconds. On an M1, release, `--every 2 --step 4` takes a little over two minutes per minute of UHD video.
+Build it in release mode. A debug build measures about one frame per three seconds. On an M1, release, `--every 2 --step 4` takes a little over two minutes per minute of UHD video.
 
 For a whole film, `--every 23 --step 4` measures about one frame per second and takes about 30 s per minute of video. Pick a step that does not divide the GOP length. UHD Blu-rays often have a fixed 24-frame GOP, so `--every 24` measures only keyframes, and those came out worse than the frames between them (fold median 2.05 at keyframes against 1.31 over all frames on one sample).
 

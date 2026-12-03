@@ -15,8 +15,10 @@ public struct FelCurveFoldResult: Sendable {
     public let scenesFitted: Int
     public let scenesWithoutResidual: Int
     public let scenesFailed: Int
-    /// Scenes whose curve stopped fitting at a later keyframe and was fitted again there.
-    public let scenesRefitted: Int
+    /// Keyframes where a scene's curve had drifted and was fitted again; a scene can count more than once.
+    public let keyframeRefits: Int
+    /// Scenes counted in `scenesFailed` that got their curve at a later keyframe.
+    public let scenesRecovered: Int
     public let seconds: Double
 }
 
@@ -52,7 +54,8 @@ extension AetherEngine {
         return FelCurveFoldResult(rpus: out.map(\.1), pts: out.map(\.0), scenesFitted: lookahead.scenesFitted,
                                   scenesWithoutResidual: lookahead.scenesWithoutResidual,
                                   scenesFailed: lookahead.scenesFailed,
-                                  scenesRefitted: lookahead.scenesRefitted, seconds: Date().timeIntervalSince(start))
+                                  keyframeRefits: lookahead.keyframeRefits,
+                                  scenesRecovered: lookahead.scenesRecovered, seconds: Date().timeIntervalSince(start))
     }
 }
 #endif

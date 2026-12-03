@@ -676,6 +676,15 @@ final class DocumentedConstantsTests: XCTestCase {
     }
     #endif
 
+    // MARK: - Curve fold keyframe check (docs/dolby-vision-fel.md §7)
+
+    #if DolbyVisionFelCurves
+    func testFelCurveRefitDriftMatchesDocumentation() throws {
+        XCTAssertEqual(FelCurveLookahead.refitDrift, 8)
+        assertDocumented("Above 8 VDR codes (two 10-bit codes) the scene continues from the new curve", try felDocument())
+    }
+    #endif
+
     // MARK: - AVPlayer-output route (docs/dolby-vision-fel.md §5.2.4)
 
     #if DualLayerDolbyVision

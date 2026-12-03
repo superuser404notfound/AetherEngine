@@ -60,7 +60,10 @@ final class FelCurveLookahead {
     private(set) var scenesFitted = 0
     private(set) var scenesWithoutResidual = 0
     private(set) var scenesFailed = 0
-    private(set) var scenesRefitted = 0
+    /// Keyframes where a carried scene curve was replaced by one fitted there; a scene can count more than once.
+    private(set) var keyframeRefits = 0
+    /// Scenes counted in `scenesFailed` whose curve was fitted at a later keyframe instead.
+    private(set) var scenesRecovered = 0
     private(set) var conversionFailures = 0
 
     /// True while the folded curves cannot reach the picture (AE#1018: a tvOS panel presenting HDR10 without
@@ -237,9 +240,15 @@ final class FelCurveLookahead {
 
         var fitted: [Int: SceneFold?] = [:]
         // A scene carried in from an earlier GOP is checked at this GOP's keyframe: its curve was fitted on
-        // the scene's first picture, and a scene that brightens or darkens later drifts away from it.
-        let check: Int? = carriedValid && !starts.contains(0) && frames[0].info?.carriesResidual == true
-            && frames[0].info?.luma != nil ? 0 : nil
+        // the scene's first picture, and a scene that brightens or darkens later drifts away from it. Only a
+        // real keyframe (a GOP cut short by `maxBufferedPackets` starts mid-GOP), and only when no scene
+        // starts before it in display order (an open GOP's leading pictures), since then the curve in force
+        // there is that scene's fresh fit, not the carried one.
+        let keyframe = frames[0]
+        let check: Int? = carriedValid && !starts.contains(0)
+            && keyframe.packet.pointee.flags & AV_PKT_FLAG_KEY != 0
+            && !starts.contains { frames[$0].pts < keyframe.pts }
+            && keyframe.info?.carriesResidual == true && keyframe.info?.luma != nil ? 0 : nil
         let needPictures = starts.filter { frames[$0].info?.carriesResidual == true && frames[$0].info?.luma != nil }
             + (check.map { [$0] } ?? [])
         let decoded = needPictures.isEmpty ? [:] : decode(frames, wanted: Set(needPictures.map { frames[$0].pts }), spacing: spacing)
@@ -249,16 +258,13 @@ final class FelCurveLookahead {
                 scenesFailed += 1
                 continue
             }
-            guard let nlq = info.nlq?.first, let luma = info.luma else {
+            guard info.nlq?.first != nil, info.luma != nil else {
                 fitted[index] = .some(nil)
                 scenesWithoutResidual += 1
                 continue
             }
-            if let pair = decoded[frames[index].pts],
-               let samples = FelCurveSampler.samples(base: pair.base, enhancement: pair.enhancement,
-                                                     nlq: nlq, elBits: info.elBits) {
-                let residual = FelCurveFit.lumaResidual(samples, pivots: luma.pivots, vdrBits: info.vdrBits)
-                fitted[index] = luma.adding(residual).map { SceneFold(residual: residual, fallbackLuma: $0) }
+            if let fit = fitScene(info, picture: decoded[frames[index].pts]) {
+                fitted[index] = fit.fold
                 scenesFitted += 1
             } else {
                 fitted[index] = .some(nil)
@@ -283,21 +289,34 @@ final class FelCurveLookahead {
         return result
     }
 
-    /// The carried curve's drift on `frame`, at most `refitDrift` VDR codes keeps it (nil); past that the
-    /// scene continues from a curve fitted to this picture. A scene whose first picture could not be fitted
-    /// gets that curve here as well.
-    private func recheck(_ carried: SceneFold?, at frame: Frame, picture: PicturePair?) -> SceneFold? {
-        guard let info = frame.info, let nlq = info.nlq?.first, let luma = info.luma, let picture,
+    /// One picture's luma residual on that frame's pivots, its samples, and the fold built from both; nil when
+    /// the picture is missing or cannot be sampled. `fold` is nil when libdovi's pivots do not add up.
+    private func fitScene(_ info: FelRpuInfo, picture: PicturePair?)
+        -> (fold: SceneFold?, residual: FelCurve, samples: FelCurveSamples)? {
+        guard let nlq = info.nlq?.first, let luma = info.luma, let picture,
               let samples = FelCurveSampler.samples(base: picture.base, enhancement: picture.enhancement,
                                                     nlq: nlq, elBits: info.elBits) else { return nil }
-        let fresh = FelCurveFit.lumaResidual(samples, pivots: luma.pivots, vdrBits: info.vdrBits)
+        let residual = FelCurveFit.lumaResidual(samples, pivots: luma.pivots, vdrBits: info.vdrBits)
+        return (luma.adding(residual).map { SceneFold(residual: residual, fallbackLuma: $0) }, residual, samples)
+    }
+
+    /// The carried curve checked on `frame`: kept (nil) while it drifts at most `refitDrift` VDR codes from a
+    /// curve fitted to this picture; past that, or when this frame's luma pivots differ from the scene's
+    /// first frame (whose whole mapping would otherwise stand in for every later frame), the scene goes on
+    /// from the new curve. A scene whose first picture could not be fitted gets that curve here as well.
+    private func recheck(_ carried: SceneFold?, at frame: Frame, picture: PicturePair?) -> SceneFold? {
+        guard let info = frame.info, let fit = fitScene(info, picture: picture), let fold = fit.fold else { return nil }
         if let carried {
-            let drift = FelCurveFit.drift(of: carried.residual, against: fresh, on: samples, vdrBits: info.vdrBits)
-            guard drift > Self.refitDrift else { return nil }
+            if carried.residual.pivots == fit.residual.pivots {
+                let drift = FelCurveFit.drift(of: carried.residual, against: fit.residual, on: fit.samples,
+                                              vdrBits: info.vdrBits)
+                guard drift > Self.refitDrift else { return nil }
+            }
+            keyframeRefits += 1
+        } else {
+            scenesRecovered += 1
         }
-        guard let folded = luma.adding(fresh) else { return nil }
-        scenesRefitted += 1
-        return SceneFold(residual: fresh, fallbackLuma: folded)
+        return fold
     }
 
     // MARK: - Decoding
@@ -361,6 +380,18 @@ final class FelCurveLookahead {
 
     /// The enhancement-layer decoder opens on the in-band parameter sets of its first keyframe.
     private func openEnhancementDecoder(from el: UnsafeMutablePointer<AVPacket>) -> HardwareVideoDecoder? {
+        let store = pictures
+        guard let decoder = Self.enhancementDecoder(from: el, timeBase: timeBase, onFrame: { buffer, time, _ in
+            store.put(buffer, at: time, layer: 1)
+        }) else { return nil }
+        enhancementDecoder = decoder
+        return decoder
+    }
+
+    /// A decoder for the enhancement layer, opened on the VPS, SPS and PPS of `el` (an enhancement-layer
+    /// keyframe with 4-byte length-prefixed NALs, as `separateDualLayers` hands it out); nil without them.
+    static func enhancementDecoder(from el: UnsafeMutablePointer<AVPacket>, timeBase: AVRational,
+                                   onFrame: @escaping DecodedFrameHandler) -> HardwareVideoDecoder? {
         guard let data = el.pointee.data else { return nil }
         var vps: [UInt8]?, sps: [UInt8]?, pps: [UInt8]?
         A53SEIParser.forEachNAL(data, Int(el.pointee.size), .lengthPrefixed(size: 4)) { nal, len in
@@ -374,15 +405,11 @@ final class FelCurveLookahead {
         }
         guard let vps, let sps, let pps else { return nil }
         let decoder = HardwareVideoDecoder()
-        let store = pictures
         do {
-            try decoder.open(parameterSets: [vps, sps, pps], timeBase: timeBase) { buffer, time, _ in
-                store.put(buffer, at: time, layer: 1)
-            }
+            try decoder.open(parameterSets: [vps, sps, pps], timeBase: timeBase, onFrame: onFrame)
         } catch {
             return nil
         }
-        enhancementDecoder = decoder
         return decoder
     }
 
