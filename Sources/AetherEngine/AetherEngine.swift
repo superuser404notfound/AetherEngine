@@ -421,6 +421,9 @@ public final class AetherEngine: ObservableObject {
         recomputeSeekSignal()
     }
 
+    /// Whether a host is waiting on a seek stashed during a load. The engine's own stashes open no ticket.
+    var hostSeekStashedDuringLoad: Bool { deferredSeekTicket != nil }
+
     /// Opens (or replaces) the deferred stash entry. A second stashed seek supersedes the first, matching
     /// `pendingPreReadySeek`'s own latest-wins rule.
     func beginDeferredSeek(target: Double, departure: Double? = nil) {
@@ -442,28 +445,39 @@ public final class AetherEngine: ObservableObject {
     /// stashed (#178) and then rejected by the teardown, and the rebuilt session came back at the old
     /// playhead. Only a rebuild of the SAME title at the playhead keeps it: a title switch
     /// (`resumeOverride`, `discTitleIDOverride`) starts elsewhere on purpose, and a target measured on the
-    /// old title means nothing there. Only a seek bound by the host's contract is kept: the engine's own
-    /// `.liveRejoin` was armed against placement state the teardown resets.
+    /// old title means nothing there.
+    ///
+    /// Only a seek a host is waiting on is kept (`hostSeekOpen`, the open deferred ticket). The engine
+    /// stashes seeks of its own in the same slot: `.liveRejoin`, and the sequential origin's seek to 0,
+    /// which `loadNative` arms again anyway. Live keeps nothing. The teardown resets the live window and
+    /// the item axis a DVR target was measured on, and a live seek replayed on `.playing` does not wait
+    /// for the rebuilt item to be ready.
     nonisolated static func rebuildKeepsStashedSeek(
-        _ stashed: PendingPreReadySeek?, resumeOverride: Double?, discTitleIDOverride: Int?
+        _ stashed: PendingPreReadySeek?, hostSeekOpen: Bool, isLive: Bool,
+        resumeOverride: Double?, discTitleIDOverride: Int?
     ) -> Bool {
-        guard let stashed else { return false }
+        guard let stashed, hostSeekOpen, !isLive else { return false }
         return resumeOverride == nil && discTitleIDOverride == nil && stashed.origin.followsHostContract
     }
 
+    /// How close to the end a kept seek may be and still move the rebuild's reopen. A producer asked to
+    /// start on the last frame has no segment there to start from.
+    nonisolated static let rebuildReopenEndMarginSeconds: Double = 2.0
+
     /// Where a session-preserving rebuild reopens when a seek was stashed during its teardown: at the
     /// seek's target rather than at the playhead the rebuild sampled before it, so the rebuilt session
-    /// opens where the host asked. Live keeps the planned position, because a live rebuild rejoins at
-    /// the edge (`LiveReloadPolicy.resumePosition`) and the replay places a DVR seek after it.
+    /// opens where the host asked. A target within `rebuildReopenEndMarginSeconds` of the end keeps the
+    /// planned position, and the replay then ends playback the way any seek to the end does.
     ///
-    /// The stash still replays on VOD once the rebuild settles, as a seek to where the item already
-    /// opened. That replay is what ends the host's seek with `.landed`: a rebuilt item reports no landing
-    /// of its own that the stashed ticket could be closed on.
+    /// The stash still replays once the rebuild settles, as a seek to where the item already opened.
+    /// That replay is what ends the host's seek with `.landed`. A rebuilt item reports no landing of its
+    /// own that the stashed ticket could be closed on.
     nonisolated static func rebuildResumePosition(
         planned: Double, stashed: PendingPreReadySeek?, isLive: Bool, duration: Double
     ) -> Double {
         guard let stashed, !isLive, stashed.seconds.isFinite else { return planned }
-        return duration > 0 ? max(0, min(stashed.seconds, duration)) : max(0, stashed.seconds)
+        if duration > 0, stashed.seconds > duration - rebuildReopenEndMarginSeconds { return planned }
+        return max(0, stashed.seconds)
     }
 
     /// AE#412: run `preparedSeekLanding` off the main actor. It parks on the pump while a re-cut

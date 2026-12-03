@@ -20,14 +20,19 @@ struct RebuildCarriesStashedSeekTests {
             planned: 47.10, stashed: Self.hostSeek, isLive: false, duration: 120) == 15.25)
     }
 
-    @Test("the stashed target is clamped to the title")
-    func stashClampedToDuration() {
+    @Test("a target before the head opens at 0, one at the end keeps the planned position")
+    func stashNearTheEdges() {
         let past = AetherEngine.PendingPreReadySeek(seconds: 500, origin: .host)
+        let atEnd = AetherEngine.PendingPreReadySeek(seconds: 119.5, origin: .host)
         let before = AetherEngine.PendingPreReadySeek(seconds: -3, origin: .host)
+        // A producer started on the last frame has no segment to start from; the replay ends playback.
         #expect(AetherEngine.rebuildResumePosition(
-            planned: 47.10, stashed: past, isLive: false, duration: 120) == 120)
+            planned: 47.10, stashed: past, isLive: false, duration: 120) == 47.10)
+        #expect(AetherEngine.rebuildResumePosition(
+            planned: 47.10, stashed: atEnd, isLive: false, duration: 120) == 47.10)
         #expect(AetherEngine.rebuildResumePosition(
             planned: 47.10, stashed: before, isLive: false, duration: 120) == 0)
+        // Duration not known yet: nothing to clamp against.
         #expect(AetherEngine.rebuildResumePosition(
             planned: 47.10, stashed: past, isLive: false, duration: 0) == 500)
     }
@@ -40,18 +45,35 @@ struct RebuildCarriesStashedSeekTests {
             planned: 47.10, stashed: Self.hostSeek, isLive: true, duration: 120) == 47.10)
     }
 
-    @Test("only a same-title rebuild keeps the stash, and only a seek bound by the host's contract")
+    @Test("only a same-title VOD rebuild keeps the stash, and only a seek a host is waiting on")
     func whichRebuildKeepsTheStash() {
-        #expect(AetherEngine.rebuildKeepsStashedSeek(Self.hostSeek, resumeOverride: nil, discTitleIDOverride: nil))
-        let remote = AetherEngine.PendingPreReadySeek(seconds: 30, origin: .remoteCommand)
-        #expect(AetherEngine.rebuildKeepsStashedSeek(remote, resumeOverride: nil, discTitleIDOverride: nil))
+        func keeps(_ stash: AetherEngine.PendingPreReadySeek?, open: Bool = true, live: Bool = false,
+                   resume: Double? = nil, title: Int? = nil) -> Bool {
+            AetherEngine.rebuildKeepsStashedSeek(stash, hostSeekOpen: open, isLive: live,
+                                                 resumeOverride: resume, discTitleIDOverride: title)
+        }
+        #expect(keeps(Self.hostSeek))
+        #expect(keeps(AetherEngine.PendingPreReadySeek(seconds: 30, origin: .remoteCommand)))
         // A title switch starts the new title at its head; the old title's target means nothing there.
-        #expect(!AetherEngine.rebuildKeepsStashedSeek(Self.hostSeek, resumeOverride: 0, discTitleIDOverride: nil))
-        #expect(!AetherEngine.rebuildKeepsStashedSeek(Self.hostSeek, resumeOverride: nil, discTitleIDOverride: 3))
-        // The engine's own rejoin was armed against placement state the teardown resets.
-        let rejoin = AetherEngine.PendingPreReadySeek(seconds: 30, origin: .liveRejoin)
-        #expect(!AetherEngine.rebuildKeepsStashedSeek(rejoin, resumeOverride: nil, discTitleIDOverride: nil))
-        #expect(!AetherEngine.rebuildKeepsStashedSeek(nil, resumeOverride: nil, discTitleIDOverride: nil))
+        #expect(!keeps(Self.hostSeek, resume: 0))
+        #expect(!keeps(Self.hostSeek, title: 3))
+        // The engine's own stashes: the live rejoin, and the sequential origin's seek to 0, which is
+        // stashed as `.host` but opens no ticket.
+        #expect(!keeps(AetherEngine.PendingPreReadySeek(seconds: 30, origin: .liveRejoin)))
+        #expect(!keeps(AetherEngine.PendingPreReadySeek(seconds: 0, origin: .host), open: false))
+        // Live: the teardown resets the window and the axis a DVR target was measured on.
+        #expect(!keeps(Self.hostSeek, live: true))
+        #expect(!keeps(nil))
+    }
+
+    @MainActor
+    @Test("a host seek during load opens the ticket the rebuild keys on")
+    func hostSeekOpensTicket() async throws {
+        let engine = try AetherEngine()
+        #expect(!engine.hostSeekStashedDuringLoad)
+        engine.state = .loading
+        await engine.seek(to: 15.25)
+        #expect(engine.hostSeekStashedDuringLoad)
     }
 
     @MainActor

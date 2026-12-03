@@ -2895,7 +2895,8 @@ extension AetherEngine {
         // A host seek stashed since `.loading` went up is where this rebuild has to come back to, and
         // the teardown below would reject it. See `rebuildKeepsStashedSeek`.
         let keepsStashedSeek = Self.rebuildKeepsStashedSeek(
-            pendingPreReadySeek, resumeOverride: resumeOverride, discTitleIDOverride: discTitleIDOverride)
+            pendingPreReadySeek, hostSeekOpen: hostSeekStashedDuringLoad, isLive: loadedOptions.isLive,
+            resumeOverride: resumeOverride, discTitleIDOverride: discTitleIDOverride)
         if keepsStashedSeek, let carried = pendingPreReadySeek {
             let target = Self.rebuildResumePosition(
                 planned: resumeAt, stashed: carried, isLive: loadedOptions.isLive, duration: duration)
