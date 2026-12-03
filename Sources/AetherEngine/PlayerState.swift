@@ -971,6 +971,15 @@ public struct LoadOptions: Sendable, Equatable {
     /// own (`liveEdgeCushionSeconds` sets its cushion). Non-finite or non-positive values read as nil.
     public var liveRebufferResumeSeconds: Double? = nil
 
+    /// EXPERIMENTAL, opt-in: cuts AVPlayer's live join stall-avoidance hold short once the cushion exists.
+    /// Default `false` keeps every other host on today's join.
+    ///
+    /// With this set, the AE#440 hold witness polls every 0.1 s (instead of 0.25 s) and calls
+    /// `playImmediately(atRate:)` the moment the item is ready and `NativeAVPlayerHost.minimumLiveJoinBufferAhead`
+    /// (1.5 s) is buffered ahead of the playhead while AVPlayer is still in its stall-avoidance wait.
+    /// Ignored for VOD.
+    public var liveFastJoin: Bool = false
+
     /// Join a live HLS ingest at the oldest segment its playlist lists instead of near the live edge.
     /// Default `false` (AE#1090).
     ///
@@ -1495,6 +1504,7 @@ public struct LoadOptions: Sendable, Equatable {
         liveEdgeCushionSeconds: Double? = nil,
         liveJoinStartsImmediately: Bool = true,
         liveRebufferResumeSeconds: Double? = nil,
+        liveFastJoin: Bool = false,
         liveJoinsAtPlaylistStart: Bool = false,
         clampsLiveResumeToWindow: Bool = true,
         nativeRemoteHLS: Bool = false,
@@ -1580,6 +1590,7 @@ public struct LoadOptions: Sendable, Equatable {
         self.liveEdgeCushionSeconds = liveEdgeCushionSeconds
         self.liveJoinStartsImmediately = liveJoinStartsImmediately
         self.liveRebufferResumeSeconds = liveRebufferResumeSeconds
+        self.liveFastJoin = liveFastJoin
         self.liveJoinsAtPlaylistStart = liveJoinsAtPlaylistStart
         self.clampsLiveResumeToWindow = clampsLiveResumeToWindow
         self.nativeRemoteHLS = nativeRemoteHLS

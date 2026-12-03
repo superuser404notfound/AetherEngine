@@ -104,6 +104,9 @@ final class NativeAVPlayerHost {
     /// AE#1168: the lever acts once per hold. If AVPlayer keeps waiting after the call (a separate audio
     /// rendition still short, say), calling again on every KVO edge would only flap the rate.
     private var liveRebufferResumeIssued = false
+    /// `LoadOptions.liveFastJoin`, per load: the AE#440 hold witness acts on a cushion that crosses the
+    /// floor instead of only reporting it.
+    private(set) var liveFastJoinActs: Bool = false
     /// AE#440: spent once the join has either been started by hand or rolled on its own, so the override
     /// belongs to the join and every later hold in the session keeps AVPlayer's own stall policy.
     private var liveJoinImmediateStartSpent: Bool = false
@@ -599,6 +602,8 @@ final class NativeAVPlayerHost {
         /// AE#440: may the join's stall-avoidance hold be cut short once the cushion is proven. Live-only,
         /// and armed per load.
         var liveJoinStartsImmediately: Bool = false
+        /// `LoadOptions.liveFastJoin`: the hold witness starts playback when the cushion crosses the floor.
+        var liveFastJoin: Bool = false
         /// 4 s matches the loopback segment cadence; the remote-HLS bypass passes 0 (system adaptive),
         /// where 4 s forced a 3-4 s black screen on bandwidth-limited Jellyfin live transcodes.
         var forwardBufferDuration: Double = 4.0
@@ -705,6 +710,7 @@ final class NativeAVPlayerHost {
                 category: .engine
             )
         }
+        self.liveFastJoinActs = self.liveJoinStartsImmediately && contract.liveFastJoin
         self.liveJoinImmediateStartSpent = false
         self.liveJoinImmediateStartProbeInFlight = false
         self.liveJoinThinBufferLogged = false
@@ -2070,6 +2076,9 @@ final class NativeAVPlayerHost {
         // Held rather than read off `self`, so the two endings that have no host to read it from still
         // carry the session they belong to.
         let sid = sessionID
+        let acts = liveFastJoinActs
+        let interval = acts ? Self.liveFastJoinWitnessInterval : Self.liveJoinHoldWitnessInterval
+        let samples = Int((Self.liveJoinHoldWitnessInterval * Double(Self.liveJoinHoldWitnessSamples) / interval).rounded())
         Task { @MainActor [weak self] in
             // Optional, and it stays nil until this witness has actually read something (#440 round 5).
             // A placeholder here printed `ahead 0.00s, empty=true` for a hold that ended inside the first
@@ -2085,8 +2094,8 @@ final class NativeAVPlayerHost {
                     category: .engine
                 )
             }
-            for _ in 0..<Self.liveJoinHoldWitnessSamples {
-                try? await Task.sleep(nanoseconds: UInt64(Self.liveJoinHoldWitnessInterval * 1_000_000_000))
+            for _ in 0..<samples {
+                try? await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
                 guard let self else { account(.hostGone); return }
                 if let ending = Self.liveJoinHoldWitnessEnding(
                     itemIsCurrent: self.playerItem === item,
@@ -2100,17 +2109,41 @@ final class NativeAVPlayerHost {
                 }
                 let reading = await Self.liveJoinBufferReading(item)
                 last = reading
-                guard Self.shouldStartLiveJoinImmediately(
-                    armed: true, alreadySpent: false, hostWantsToPlay: true,
-                    isWaitingToMinimizeStalls: true,
-                    playbackBufferEmpty: reading.bufferEmpty, bufferedAheadSeconds: reading.aheadSeconds,
-                    itemIsReadyToPlay: reading.itemStatus == .readyToPlay
-                ) else { continue }
+                let floor = acts ? Self.liveFastJoinMinimumBufferAhead : Self.minimumLiveJoinBufferAhead
+                guard reading.itemStatus == .readyToPlay,
+                      !reading.bufferEmpty,
+                      reading.aheadSeconds.isFinite,
+                      reading.aheadSeconds >= floor else { continue }
+                if acts, self.startLiveJoinFromWitness(item: item, reading: reading, standingSeconds: Self.secondsSince(startedAt)) {
+                    return
+                }
                 account(.crossed)
                 return
             }
             account(.budgetSpent)
         }
+    }
+
+    /// `LoadOptions.liveFastJoin`: the witness's reading crossed the floor while AVPlayer is still in its
+    /// stall-avoidance wait. The reading was asynchronous, so the state is read again here (AE#422)
+    /// before the one-shot is spent. Returns whether playback was started.
+    private func startLiveJoinFromWitness(item: AVPlayerItem, reading: LiveJoinBufferReading,
+                                          standingSeconds: Double) -> Bool {
+        guard playerItem === item, !liveJoinImmediateStartSpent, playIntent,
+              timeControlStatus == .waitingToPlayAtSpecifiedRate,
+              avPlayer.timeControlStatus == .waitingToPlayAtSpecifiedRate,
+              avPlayer.reasonForWaitingToPlay == .toMinimizeStalls else { return false }
+        liveJoinImmediateStartSpent = true
+        liveJoinImmediateStartCutShort = true
+        let rate = avPlayer.defaultRate != 0 ? avPlayer.defaultRate : 1.0
+        EngineLog.emit(
+            "[NativeAVPlayerHost] #\(sessionID) liveFastJoin: the cushion reached the floor "
+            + String(format: "%.2f", standingSeconds) + "s into the hold, cutting the stall-avoidance wait short "
+            + "at rate \(rate) (buffer ahead " + String(format: "%.2f", reading.aheadSeconds) + "s)",
+            category: .engine
+        )
+        avPlayer.playImmediately(atRate: rate)
+        return true
     }
 
     /// Which ending this sample landed on, or nil to keep sampling. Pure, because the endings that
@@ -2214,6 +2247,10 @@ final class NativeAVPlayerHost {
     /// leaving a sampler running behind a session that has moved on.
     nonisolated static let liveJoinHoldWitnessInterval: Double = 0.25
     nonisolated static let liveJoinHoldWitnessSamples: Int = 20
+    /// `LoadOptions.liveFastJoin` samples the same hold this often, over the same five-second budget,
+    /// and cuts the stall-avoidance wait short once this much contiguous buffer is loaded ahead.
+    nonisolated static let liveFastJoinWitnessInterval: Double = 0.03
+    nonisolated static let liveFastJoinMinimumBufferAhead: Double = 0.8
 
     nonisolated static func secondsSince(_ start: DispatchTime) -> Double {
         Double(DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1_000_000_000

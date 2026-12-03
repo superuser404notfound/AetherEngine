@@ -658,6 +658,8 @@ final class SoftwarePlaybackHost {
     nonisolated(unsafe) var liveDeliveryUnit: (@Sendable () -> Double?)?
     /// `LoadOptions.liveEdgeCushionSeconds`. Set by the engine before `load()`.
     nonisolated(unsafe) var liveEdgeCushionSeconds: Double?
+    /// `LoadOptions.liveFastJoin`. Set by the engine before `load()`.
+    nonisolated(unsafe) var liveFastJoin: Bool = false
 
     /// AE#813: how far behind the newest media this live session holds.
     nonisolated var liveHoldback: SoftwareLiveHoldback {
@@ -3139,12 +3141,35 @@ final class SoftwarePlaybackHost {
         return false
     }
 
+    struct DetachedTeardown: @unchecked Sendable {
+        let demuxer: Demuxer?
+        let audioOutput: AudioOutput?
+        let videoLayerDetachTask: Task<Void, Never>?
+
+        func finishInBackground() {
+            if let demuxer {
+                BlockingWork.detached { demuxer.close() }
+            }
+            if let audioOutput {
+                let detach = videoLayerDetachTask
+                BlockingWork.detached {
+                    await detach?.value
+                    audioOutput.stop()
+                }
+            }
+        }
+    }
+
     func stop() {
         let held = stopDetachingDemuxer()
         held?.close()
     }
 
     func stopDetachingDemuxer() -> Demuxer? {
+        stopDetachingTeardown(detachAudioStop: false).demuxer
+    }
+
+    func stopDetachingTeardown(detachAudioStop: Bool) -> DetachedTeardown {
         demuxer?.markClosed()
         stopRequested = true
         pausedBeforeFirstFrame = false
@@ -3183,9 +3208,17 @@ final class SoftwarePlaybackHost {
         newestSourcePts = .nan
         liveEdgeLock.unlock()
 
+        var detachedAudioOutput: AudioOutput?
+        var detachTask: Task<Void, Never>?
         if let aOut = audioOutput {
-            aOut.stop()
-            aOut.detachVideoLayer(renderer.displayLayer)
+            if detachAudioStop {
+                aOut.silenceAndDisableForTeardown()
+                detachTask = aOut.detachVideoLayer(renderer.displayLayer)
+                detachedAudioOutput = aOut
+            } else {
+                aOut.stop()
+                _ = aOut.detachVideoLayer(renderer.displayLayer)
+            }
         }
         audioOutput = nil
         audioDecoder?.close()
@@ -3200,7 +3233,11 @@ final class SoftwarePlaybackHost {
         // #315: the session's picture goes with the session. `flush()` above already removed it.
         disarmReadyForDisplayObserver()
         isVideoReadyForDisplay = false
-        return heldDemuxer
+        return DetachedTeardown(
+            demuxer: heldDemuxer,
+            audioOutput: detachedAudioOutput,
+            videoLayerDetachTask: detachTask
+        )
     }
 
     /// #660: held here, not only on the output, because the engine sets it before `load()` builds one.
@@ -3515,11 +3552,13 @@ final class SoftwarePlaybackHost {
                 category: .swPlayback)
         }
         let readAhead = directLiveSource?.packets ?? vodPacketReadAhead
+        let fastJoin = liveFastJoin
         demuxQueue.async {
             Self.runDemuxLoop(
                 demuxer: dem,
                 readAhead: readAhead,
                 directLiveSource: directLiveSource,
+                liveFastJoin: fastJoin,
                 videoDecoder: vDec,
                 framePipeline: frames,
                 videoStreamIndex: vIdx,
@@ -4267,6 +4306,7 @@ final class SoftwarePlaybackHost {
         demuxer: Demuxer,
         readAhead: SoftwarePacketReadAhead?,
         directLiveSource: DirectLiveAudioReadAhead?,
+        liveFastJoin: Bool = false,
         videoDecoder: any VideoDecodingPipeline,
         framePipeline: PipelinedFrameStage?,
         videoStreamIndex: Int32,
@@ -4411,6 +4451,10 @@ final class SoftwarePlaybackHost {
             publishedRebufferProgress = progress
             noteRebufferProgress(progress, flag)
         }
+        // Ringless live startup may briefly drain its post-probe burst before the next TCP chunk
+        // lands. Allow one fast 0.5 s resume before steady lead is established; any later stall
+        // uses the full 2.0 s rebuffer cushion.
+        var directLiveSteadyLeadReached = false
         // The pause/rebuffer arm stays off until the source has proven it can deliver a real
         // lead once, or that it cannot keep up at all (AE#1025): an exactly-realtime origin whose
         // lead never leaves the start offset must not eat a rebuffer pause at every session start.
@@ -4724,11 +4768,18 @@ final class SoftwarePlaybackHost {
             if let directLiveSource {
                 // AE#1121: this route has a queue to read dryness off, so it needs no pause arm.
                 guard isPlaying() || rebuffering else { return }
+                if !directLiveSteadyLeadReached && lead >= AudioLookaheadPolicy.rebufferResumeLeadSeconds {
+                    directLiveSteadyLeadReached = true
+                }
+                let resumeLead = directLiveSteadyLeadReached
+                    ? AudioLookaheadPolicy.rebufferResumeLeadSeconds
+                    : AudioLookaheadPolicy.startupRebufferResumeLeadSeconds
                 action = AudioLookaheadPolicy.directLiveClockAction(
                     rebuffering: rebuffering,
                     clockRunning: aOut.rate != 0,
                     lastFedAudioPTS: lastEnqueuedAudioPtsSec,
                     clockSeconds: aOut.currentTimeSeconds,
+                    resumeLeadSeconds: resumeLead,
                     sourceDry: { directLiveSource.packets.queuedPacketCount == 0 })
             } else {
                 pauseArmOpen = AudioLookaheadPolicy.pauseArmOpens(wasOpen: pauseArmOpen, lead: lead)
@@ -4758,6 +4809,7 @@ final class SoftwarePlaybackHost {
                 )
             case .resume:
                 rebuffering = false
+                if directLiveSource != nil { directLiveSteadyLeadReached = true }
                 aOut.setRate(currentRate())
                 publishRebufferProgress(AudioLookaheadPolicy.rebufferProgress(
                     lastFedAudioPTS: lastEnqueuedAudioPtsSec, clockSeconds: aOut.currentTimeSeconds),
@@ -5071,9 +5123,13 @@ final class SoftwarePlaybackHost {
                         liveJoinDropStartedAt = now
                         liveJoinFirstDroppedPts = pts
                     }
+                    let maxAlignmentWait = directLiveSource != nil && liveFastJoin
+                        ? SoftwareLiveJoinPolicy.directLiveFastJoinAlignmentWaitSeconds
+                        : SoftwareLiveJoinPolicy.maximumAlignmentWaitSeconds
                     if SoftwareLiveJoinPolicy.dropsAudioBeforeFirstKeyframe(
                         waited: now - (liveJoinDropStartedAt ?? now),
-                        droppedSpanSeconds: pts - liveJoinFirstDroppedPts) {
+                        droppedSpanSeconds: pts - liveJoinFirstDroppedPts,
+                        maxWaitSeconds: maxAlignmentWait) {
                         liveJoinDroppedPackets += 1
                         av_packet_unref(packet)
                         av_packet_free_safe(packet)

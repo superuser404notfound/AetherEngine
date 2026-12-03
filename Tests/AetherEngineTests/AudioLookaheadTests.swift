@@ -177,6 +177,17 @@ struct AudioLookaheadStateTests {
         #expect(directLive(rebuffering: true, running: false, fed: 18.0, clock: 16.0, dry: true) == .resume)
     }
 
+    @Test("Ringless Live startup rebuffer resumes early at startupRebufferResumeLeadSeconds")
+    func directLiveStartupResumesEarly() {
+        let resumeLead = AudioLookaheadPolicy.startupRebufferResumeLeadSeconds
+        #expect(AudioLookaheadPolicy.directLiveClockAction(
+            rebuffering: true, clockRunning: false, lastFedAudioPTS: 16.3, clockSeconds: 16.0,
+            resumeLeadSeconds: resumeLead, sourceDry: { false }) == .none)
+        #expect(AudioLookaheadPolicy.directLiveClockAction(
+            rebuffering: true, clockRunning: false, lastFedAudioPTS: 16.5, clockSeconds: 16.0,
+            resumeLeadSeconds: resumeLead, sourceDry: { false }) == .resume)
+    }
+
     @Test("AE#1121: a clock restarted during the hold is judged by the underrun rule again")
     func directLiveRestartedClockDuringHoldPausesAgain() {
         // A host play() or setRate during the hold starts the synchronizer while the flag is still set.

@@ -31,6 +31,10 @@ enum AudioLookaheadPolicy {
     /// native path's AVPlayer stall handling.
     static let underrunPauseLeadSeconds = 0.15
     static let rebufferResumeLeadSeconds = 2.0
+    /// Shorter resume lead for a one-shot initial burst gap on ringless live startup, before
+    /// the stream has built steady lead. Avoids holding silence for ~0.5 s over frame 0 while
+    /// preserving the full 2.0 s cushion for any subsequent mid-stream stall.
+    static let startupRebufferResumeLeadSeconds = 0.5
 
     /// AE#1025: a lead this far below zero means the clock has run a full second past the last
     /// audio fed, which an exactly-realtime origin (whose lead sits at its start offset) never
@@ -113,12 +117,13 @@ enum AudioLookaheadPolicy {
         clockRunning: Bool,
         lastFedAudioPTS: Double,
         clockSeconds: Double,
+        resumeLeadSeconds: Double = rebufferResumeLeadSeconds,
         sourceDry: () -> Bool
     ) -> ClockAction {
         guard lastFedAudioPTS.isFinite, clockSeconds.isFinite else { return .none }
         let lead = lastFedAudioPTS - clockSeconds
         if rebuffering {
-            if lead >= rebufferResumeLeadSeconds { return .resume }
+            if lead >= resumeLeadSeconds { return .resume }
             guard clockRunning else { return .none }
         }
         return lead < underrunPauseLeadSeconds && sourceDry() ? .pauseForRebuffer : .none
