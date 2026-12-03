@@ -1392,6 +1392,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             .withHeldSourceConnection(heldSourceConnection)
             .skippingAttachments()
             .withSourceOpenPolicy(sourceOpenPolicy)
+            .withDetourBlockCap(detourBlockBudgetSeconds)
             .withUntaggedVideoColor(untaggedVideoColor)
             .withDiagnosticContext(diagnosticContext)
         let companionBaseProfile: DemuxerOpenProfile = companionAudioReader is HLSLiveIngestReader
@@ -2799,7 +2800,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
                 self?.demuxerBytesFetched ?? 0
             },
             // #93 residual: the first producer may be anchored at the resume segment; without this
-            // the cold-start heuristic (abs(index - lastRestartIndex) > 2) restarts it immediately.
+            // the cold-start rule (an empty-cache index below lastRestartIndex, or more than 2 past it)
+            // restarts it immediately.
             // AE#1128: only a keyframe-aligned plan lets the media playlist call its segments independent.
             segmentsStartOnRandomAccess: planBoundariesClaimRandomAccess,
             initialRestartIndex: initialProducerBaseIndex,

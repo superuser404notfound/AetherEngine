@@ -2884,6 +2884,7 @@ Some origins answer a block they already hold at once, and anything else only be
 
 - It applies to this load's playback reader, its reopens and the attachment side reader. Other loads and other engines keep 4 s.
 - It only shortens the wait. A value above 4 s keeps 4 s.
+- It also caps the wait for a free request slot on the origin, which the block takes before it is sent. On an origin limited to one request at a time (`maxConcurrentSourceRequests: 1`), a block that finds the pump holding the slot reconnects after the cap.
 - Values below 0.05 s are read as 0.05 s. nil, or a non-finite value, keeps the engine's cap.
 - The tail prefetch beside the open keeps 4 s. It is asked once and is worth its wait.
 - **Set it only for an origin like that.** On a normal remote origin a 4 MB block takes about 1 s. A cap below that sends every detour block to the reconnect, which re-anchors the stream and counts toward the #71 rate-limit streak.

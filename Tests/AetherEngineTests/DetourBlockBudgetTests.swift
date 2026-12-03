@@ -40,12 +40,22 @@ struct DetourBlockBudgetTests {
         #expect(plain.tailPrefetchBudget == AVIOReader.detourFetchBudgetSeconds)
     }
 
-    @Test("the cap is a reader's own: another reader in the process keeps 4 s")
-    func capIsPerReader() {
-        let capped = AVIOReader(url: Self.source, detourBlockCap: 0.3)
-        let other = AVIOReader(url: Self.source)
-        #expect(capped.blockFetchBudget == 0.3)
-        #expect(other.blockFetchBudget == AVIOReader.detourFetchBudgetSeconds)
+    @Test("the session's open profile and its restart reopens carry the cap")
+    func reopensCarryTheCap() {
+        let session = HLSVideoEngine(
+            url: URL(fileURLWithPath: "/nonexistent/film.mp4"), dvModeAvailable: false,
+            detourBlockBudgetSeconds: 0.3)
+        #expect(session.openProfile.avioDetourBlockCap == 0.3)
+        #expect(session.restartReopenProfile.avioDetourBlockCap == 0.3)
+    }
+
+    @Test("a non-finite cap is stored as nil, so equal options stay equal")
+    func nonFiniteCapIsNil() {
+        #expect(LoadOptions(detourBlockBudgetSeconds: .nan).detourBlockBudgetSeconds == nil)
+        var options = LoadOptions()
+        options.detourBlockBudgetSeconds = .infinity
+        #expect(options.detourBlockBudgetSeconds == nil)
+        #expect(options == LoadOptions())
     }
 
     @Test("the load's option rides the open profile")

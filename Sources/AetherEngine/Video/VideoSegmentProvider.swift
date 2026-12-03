@@ -2154,7 +2154,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
             // Empty cache: cold start (producer at lastRestartIndex, hasn't written yet) vs. big scrub
             // (producer far from index, won't backfill). index > 2 heuristic missed the repro where
             // producer was at idx 1314 and AVPlayer requested seg-0 after a back-scrub (30 s timeout).
-            // Only AHEAD of the anchor is a cold start: a producer never writes below where it was
+            // Only AHEAD of the anchor is a cold start. A producer never writes below where it was
             // anchored, so seg6 under a producer at seg8 waited the whole 30 s before its restart.
             needsRestart = index < lastRestartIndex || index - lastRestartIndex > 2
         }

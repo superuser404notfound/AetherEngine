@@ -45,7 +45,7 @@ the public-API contract.
 
 - **A load can cap the wait for one detour block (`LoadOptions.detourBlockBudgetSeconds`).** A detour block
   waits up to 4 s before the reader reconnects at its offset. Behind a local proxy that reads its provider over
-  one connection, a block the proxy does not hold can only wait behind the pump's own range: a 4K MP4 whose sparse
+  one connection, a block the proxy does not hold can only wait behind the pump's own range. A 4K MP4 whose sparse
   `mov_text` track puts a sample for time 0 at 51 MB opened 4 s late (`detour=0(4005ms,1fetch)`), and the
   reconnect after it served in 5 ms. The cap reaches only that load's readers, only shortens the wait, and the tail
   prefetch keeps 4 s.

@@ -873,7 +873,10 @@ public struct LoadOptions: Sendable, Equatable {
     /// For an origin that serves the blocks it already holds at once and anything else behind its one
     /// upstream connection (a local proxy). On a normal remote origin a cap under the time a 4 MB block
     /// takes (about 1 s) sends every block to the reconnect. The tail prefetch keeps 4 s.
-    public var detourBlockBudgetSeconds: TimeInterval? = nil
+    /// A non-finite value is stored as nil, since NaN would make two equal option sets compare unequal.
+    public var detourBlockBudgetSeconds: TimeInterval? = nil {
+        didSet { if let v = detourBlockBudgetSeconds, !v.isFinite { detourBlockBudgetSeconds = nil } }
+    }
 
     /// Extra wait after an eligible finalized window for `.fastZap` loopback live joins, in the hope of
     /// a deeper first window. Nil (default), zero, invalid or negative values serve as soon as the
@@ -1547,7 +1550,7 @@ public struct LoadOptions: Sendable, Equatable {
         self.liveBlockingReload = liveBlockingReload
         self.liveJoinProfile = liveJoinProfile
         self.sourceOpenPolicy = sourceOpenPolicy
-        self.detourBlockBudgetSeconds = detourBlockBudgetSeconds
+        self.detourBlockBudgetSeconds = detourBlockBudgetSeconds.flatMap { $0.isFinite ? $0 : nil }
         self.liveStartupGraceSeconds = liveStartupGraceSeconds
         self.liveStartupSingleSegmentMinimumSeconds = liveStartupSingleSegmentMinimumSeconds
         self.liveEdgeCushionSeconds = liveEdgeCushionSeconds
