@@ -5670,6 +5670,10 @@ public final class AetherEngine: ObservableObject {
             publishError(.encryptedWithoutKey, AetherEngineError.encryptedWithoutKey.errorDescription ?? "")
             throw AetherEngineError.encryptedWithoutKey
         }
+        if case .decryptionFailed? = probeFailure as? DemuxerError {
+            publishError(.decryptionFailed, AetherEngineError.decryptionFailed.errorDescription ?? "")
+            throw AetherEngineError.decryptionFailed
+        }
 
         // Custom sources have no URL to reopen from: a failed probe is fatal.
         if case .custom(let reader, _) = source, !probeOpened {
@@ -9957,6 +9961,9 @@ public enum AetherEngineError: Error, LocalizedError {
     /// AE#1180: the source's audio or video is CENC-encrypted and `LoadOptions.decryption` holds no
     /// key for it. Load it again with the keys; nothing was decoded.
     case encryptedWithoutKey
+    /// AE#1180: `LoadOptions.decryption` holds a key for the source, but the samples it decrypts do not
+    /// decode: the key is wrong. Fetch the right key and load again.
+    case decryptionFailed
 
     public var errorDescription: String? {
         switch self {
@@ -9979,6 +9986,8 @@ public enum AetherEngineError: Error, LocalizedError {
             return "The local relay for timelineOrigin could not start"
         case .encryptedWithoutKey:
             return "The source is encrypted and LoadOptions.decryption holds no key for it"
+        case .decryptionFailed:
+            return "The key in LoadOptions.decryption does not decrypt the source"
         }
     }
 }

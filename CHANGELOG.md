@@ -17,7 +17,9 @@ the public-API contract.
   sample, so the native route serves clear fMP4 and the software path decodes clear samples. Before, an
   encrypted file went to a decoder as ciphertext and stalled with a black picture. Without keys it now
   fails the load with `AetherEngineError.encryptedWithoutKey` (`PlaybackErrorKind.encryptedWithoutKey`),
-  and no reader hands out an encrypted sample. The keys are never logged.
+  and no reader hands out an encrypted sample. A wrong key, or keys that name none of a track's key IDs,
+  fails the load with `AetherEngineError.decryptionFailed` (`PlaybackErrorKind.decryptionFailed`) instead of
+  playing a black picture or noise. The keys are never logged.
 - **`failureDisposition(of:event:)` says whether an item failure is the engine's (AE#1151).** A host that
   observes `currentAVPlayer`'s items saw a failure a millisecond before the engine claimed it, and rebuilt a
   session the engine was already recovering in place (ready after 10.4 s instead of about 5 s). The answer is

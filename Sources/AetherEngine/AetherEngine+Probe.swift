@@ -235,6 +235,7 @@ extension AetherEngine {
             try control?.check()
             // AE#1180: the typed refusal a host can branch on, not the demuxer's internal error.
             if case .encryptedWithoutKey? = error as? DemuxerError { throw AetherEngineError.encryptedWithoutKey }
+            if case .decryptionFailed? = error as? DemuxerError { throw AetherEngineError.decryptionFailed }
             throw error
         }
 

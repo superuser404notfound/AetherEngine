@@ -16,6 +16,14 @@ struct ClearKeyCENCDecryptionTests {
         return false
     }
 
+    private static func isWrongKey(_ error: any Error) -> Bool {
+        if case .decryptionFailed? = error as? DemuxerError { return true }
+        if case .decryptionFailed? = error as? AetherEngineError { return true }
+        return false
+    }
+
+    private static let wrongKey = Data((0..<16).map { UInt8($0 * 17) })
+
     // MARK: The keys
 
     @Test("AE#1180: a key or key ID that is not 16 bytes, or no key at all, is refused")
@@ -93,6 +101,32 @@ struct ClearKeyCENCDecryptionTests {
         }
     }
 
+    @Test("AE#1180: a wrong key of the right length, or a key ID the source does not use, is refused at open",
+          arguments: [(false, false), (false, true), (true, false), (true, true)])
+    func openRefusesAWrongKey(fragmented: Bool, byKeyID: Bool) throws {
+        let clip = try EncryptedMP4Fixture.make(fragmented: fragmented, from: fragmented ? .nativeVideo : .videoAndAudio)
+        // By key ID: the right key under a key ID the file does not name, with no default to fall back on.
+        let keys = try #require(byKeyID
+            ? ClearKeyDecryption(keysByKeyID: [Self.wrongKey: clip.key])
+            : ClearKeyDecryption(defaultKey: Self.wrongKey))
+        let demuxer = Demuxer()
+        defer { demuxer.close() }
+        #expect {
+            try demuxer.open(reader: DataIOReader(data: clip.data), formatHint: "mp4",
+                             profile: DemuxerOpenProfile.playback.withDecryption(keys))
+        } throws: { Self.isWrongKey($0) }
+    }
+
+    @Test("AE#1180: keys given for a clear source change nothing", arguments: [false, true])
+    func keysOnAClearSourceAreHarmless(fragmented: Bool) throws {
+        let clip = try EncryptedMP4Fixture.make(fragmented: fragmented, from: .nativeVideo)
+        let demuxer = Demuxer()
+        defer { demuxer.close() }
+        try demuxer.open(reader: DataIOReader(data: clip.clear), formatHint: "mp4",
+                         profile: DemuxerOpenProfile.playback.withDecryption(ClearKeyDecryption(defaultKey: clip.key)))
+        #expect(try EncryptedMP4Fixture.payloads(of: demuxer).values.allSatisfy { !$0.isEmpty })
+    }
+
     @Test("AE#1180: an open that skips the check still never hands out an encrypted sample")
     func readGuardCoversEveryOpen() throws {
         let clip = try EncryptedMP4Fixture.make(fragmented: false)
@@ -152,6 +186,45 @@ struct ClearKeyCENCDecryptionTests {
         try await engine.load(url: url, options: options)
         #expect(engine.playbackBackend == (path == .software ? .software : .native))
         try await waitFor { engine.hasFirstFrameReadyForDisplay }
+    }
+
+    /// The shape of a host that hands the engine every byte through its own `IOReader`.
+    @MainActor
+    @Test("AE#1180: a custom reader's encrypted MP4 and fragmented MP4 show a picture on both routes",
+          arguments: [(false, DecodePath.automatic), (false, .software), (true, .automatic), (true, .software)])
+    func customReaderPlaysWithTheKey(fragmented: Bool, path: DecodePath) async throws {
+        let clip = try EncryptedMP4Fixture.make(fragmented: fragmented, from: .nativeVideo)
+        let engine = try AetherEngine()
+        defer { engine.stop() }
+        var options = LoadOptions(decryption: ClearKeyDecryption(defaultKey: clip.key))
+        options.preferredDecodePath = path
+        try await engine.load(source: .custom(DataIOReader(data: clip.data), formatHint: "mp4"), options: options)
+        #expect(engine.playbackBackend == (path == .software ? .software : .native))
+        try await waitFor { engine.hasFirstFrameReadyForDisplay }
+    }
+
+    @MainActor
+    @Test("AE#1180: a wrong key fails the load with decryptionFailed on both routes, from a URL or a custom reader",
+          arguments: [(false, DecodePath.automatic), (false, .software), (true, .automatic), (true, .software)])
+    func wrongKeyFailsTheLoad(customReader: Bool, path: DecodePath) async throws {
+        let clip = try EncryptedMP4Fixture.make(fragmented: true, from: .nativeVideo)
+        let url = try clip.writeToTemporaryFile()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let engine = try AetherEngine()
+        defer { engine.stop() }
+        var options = LoadOptions(decryption: ClearKeyDecryption(defaultKey: Self.wrongKey), autoplay: false)
+        options.preferredDecodePath = path
+        do {
+            if customReader {
+                try await engine.load(source: .custom(DataIOReader(data: clip.data), formatHint: "mp4"), options: options)
+            } else {
+                try await engine.load(url: url, options: options)
+            }
+            Issue.record("the load with a wrong key returned")
+        } catch {
+            #expect(Self.isWrongKey(error), "expected decryptionFailed, got \(error)")
+        }
+        #expect(engine.errorInfo?.kind == .decryptionFailed)
     }
 
     @Test("AE#1180: the native route serves clear fMP4: no protection boxes, and a segment decodes alone",

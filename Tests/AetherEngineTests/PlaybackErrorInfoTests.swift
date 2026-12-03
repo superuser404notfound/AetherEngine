@@ -225,6 +225,7 @@ struct PlaybackErrorInfoTests {
             .nativeItemFailed, .noPlayableTrackWithinBudget, .masterPlaylistRejected,
             .vodSourceFailed, .softwarePipelineFailed, .audioSessionFailed,
             .reloadFailed, .liveReloadNeverReady, .audioTrackSwitchFailed, .encryptedWithoutKey,
+            .decryptionFailed,
         ]
         #expect(Set(kinds.map(\.rawValue)).count == kinds.count)
         #expect(PlaybackErrorKind.nativeItemFailed.rawValue == "nativeItemFailed")

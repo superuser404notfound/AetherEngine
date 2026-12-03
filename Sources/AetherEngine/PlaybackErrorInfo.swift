@@ -63,6 +63,9 @@ public struct PlaybackErrorKind: RawRepresentable, Sendable, Equatable, Hashable
     /// A CENC-encrypted MP4 source loaded without `LoadOptions.decryption` keys for it (AE#1180). Not a
     /// retry: load it again with the keys.
     public static let encryptedWithoutKey = PlaybackErrorKind(rawValue: "encryptedWithoutKey")
+    /// The source's CENC samples decrypt with the `LoadOptions.decryption` keys but do not decode: the key
+    /// is wrong (AE#1180). Not a retry with the same key: fetch the right one and load again.
+    public static let decryptionFailed = PlaybackErrorKind(rawValue: "decryptionFailed")
 
     // MARK: Session, after the load returned
 
