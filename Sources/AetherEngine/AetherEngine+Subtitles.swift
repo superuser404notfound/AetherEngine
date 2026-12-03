@@ -3128,6 +3128,25 @@ extension AetherEngine {
         }
     }
 
+    /// AE#1141: the inverse of the select path below, so a caption request names the track and not
+    /// only its language. Runs the same rank mapping forward for every rendition and keeps the one
+    /// that lands on the picked option; an untagged track maps positionally, as it selects. Returns
+    /// the track's `TrackInfo.id` (embedded: stream index, external: synthetic id).
+    nonisolated static func nativeSubtitleTrackID(
+        forOptionAt optionIndex: Int, optionLanguageTags: [String?],
+        tracks: [NativeSubtitleTrack], table: [NativeSubtitleTrackEntry]
+    ) -> Int? {
+        let count = min(tracks.count, table.count)
+        let tagged = (0..<count).first { ordinal in
+            guard let lang = tracks[ordinal].language else { return false }
+            let rank = NativeSubtitleTrack.sameLanguageRank(of: ordinal, in: tracks)
+            return nativeOptionIndex(forLanguage: lang, rank: rank, optionLanguageTags: optionLanguageTags) == optionIndex
+        }
+        let ordinal = tagged ?? (optionIndex < count && tracks[optionIndex].language == nil ? optionIndex : nil)
+        guard let ordinal else { return nil }
+        return table[ordinal].externalID ?? table[ordinal].sourceStreamIndex
+    }
+
     /// Index of the legible option backing (track language, same-language rank). AVFoundation
     /// normalizes HLS LANGUAGE tags (matroska "ger" reads back as extendedLanguageTag "de", often
     /// with a region subtag), so matching goes through `languageMatches`, which spans the ISO
@@ -3366,14 +3385,22 @@ extension AetherEngine {
                     return
                 }
                 pinned.select(nil, in: group)
+                let trackID = group.options.firstIndex(of: selected).flatMap { optionIndex in
+                    Self.nativeSubtitleTrackID(
+                        forOptionAt: optionIndex,
+                        optionLanguageTags: group.options.map { $0.extendedLanguageTag },
+                        tracks: self.nativeSubtitleTracks, table: self.nativeSubtitleTrackTable)
+                }
                 EngineLog.emit(
                     "[AetherEngine] Sodalite#65: legible option \"\(selected.displayName)\" was selected "
                     + "from outside the engine (iOS automatic captions); deselected again, "
-                    + "publishing the request (lang=\(selected.extendedLanguageTag ?? "none"))",
+                    + "publishing the request (lang=\(selected.extendedLanguageTag ?? "none") "
+                    + "track=\(trackID.map(String.init) ?? "none"))",
                     category: .engine)
                 // The selection is the only trace of the user's automatic-captions settings, which have
                 // no read API. Hand it to the host, which can render it in its own subtitle presentation.
-                self.systemCaptionRequest.send(SystemCaptionRequest(language: selected.extendedLanguageTag))
+                self.systemCaptionRequest.send(SystemCaptionRequest(
+                    language: selected.extendedLanguageTag, trackID: trackID))
             }
         }
     }

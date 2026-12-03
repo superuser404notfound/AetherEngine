@@ -142,4 +142,62 @@ struct NativeSubtitleRenditionTests {
         #expect(infos[0].name != infos[1].name)
         #expect(infos[1].name.hasPrefix(infos[0].name))
     }
+
+    // MARK: - AE#1141: a caption request names its track
+
+    private func session(_ rows: [(lang: String?, stream: Int?, external: Int?)])
+        -> (tracks: [NativeSubtitleTrack], table: [AetherEngine.NativeSubtitleTrackEntry]) {
+        let tracks = rows.enumerated().map { NativeSubtitleTrack(ordinal: $0, language: $1.lang, displayName: "") }
+        let table = rows.map {
+            AetherEngine.NativeSubtitleTrackEntry(sourceStreamIndex: $0.stream, externalID: $0.external, language: $0.lang)
+        }
+        return (tracks, table)
+    }
+
+    @Test("two tracks in one language: the second option names the second track")
+    func sameLanguagePairResolvesByRank() {
+        // A forced English ahead of a full one, tags normalized as AVFoundation reads them back.
+        let s = session([("eng", 3, nil), ("eng", 4, nil), ("ger", 5, nil)])
+        let tags: [String?] = ["en", "en", "de"]
+        #expect(AetherEngine.nativeSubtitleTrackID(forOptionAt: 0, optionLanguageTags: tags, tracks: s.tracks, table: s.table) == 3)
+        #expect(AetherEngine.nativeSubtitleTrackID(forOptionAt: 1, optionLanguageTags: tags, tracks: s.tracks, table: s.table) == 4)
+        #expect(AetherEngine.nativeSubtitleTrackID(forOptionAt: 2, optionLanguageTags: tags, tracks: s.tracks, table: s.table) == 5)
+    }
+
+    @Test("the inverse agrees with the select path when options come in another order")
+    func inverseMatchesForwardMapping() {
+        let s = session([("ger", 2, nil), ("eng", 3, nil), ("ger", nil, 900_001)])
+        let tags: [String?] = ["en", "de-DE", "de"]
+        for ordinal in s.tracks.indices {
+            let rank = NativeSubtitleTrack.sameLanguageRank(of: ordinal, in: s.tracks)
+            let option = AetherEngine.nativeOptionIndex(forLanguage: s.tracks[ordinal].language, rank: rank,
+                                                        optionLanguageTags: tags)!
+            let expected = s.table[ordinal].externalID ?? s.table[ordinal].sourceStreamIndex
+            #expect(AetherEngine.nativeSubtitleTrackID(forOptionAt: option, optionLanguageTags: tags,
+                                                       tracks: s.tracks, table: s.table) == expected)
+        }
+    }
+
+    @Test("an external track answers with its synthetic id")
+    func externalTrackID() {
+        let s = session([("eng", nil, 900_002)])
+        #expect(AetherEngine.nativeSubtitleTrackID(forOptionAt: 0, optionLanguageTags: ["en"],
+                                                   tracks: s.tracks, table: s.table) == 900_002)
+    }
+
+    @Test("an untagged track maps by position, like its select")
+    func untaggedTrackIsPositional() {
+        let s = session([(nil, 7, nil), ("eng", 8, nil)])
+        let tags: [String?] = [nil, "en"]
+        #expect(AetherEngine.nativeSubtitleTrackID(forOptionAt: 0, optionLanguageTags: tags, tracks: s.tracks, table: s.table) == 7)
+        #expect(AetherEngine.nativeSubtitleTrackID(forOptionAt: 1, optionLanguageTags: tags, tracks: s.tracks, table: s.table) == 8)
+    }
+
+    @Test("an option no track backs names no track")
+    func unbackedOptionIsNil() {
+        let s = session([("eng", 3, nil)])
+        let tags: [String?] = ["en", "fr"]
+        #expect(AetherEngine.nativeSubtitleTrackID(forOptionAt: 1, optionLanguageTags: tags, tracks: s.tracks, table: s.table) == nil)
+        #expect(AetherEngine.nativeSubtitleTrackID(forOptionAt: 0, optionLanguageTags: tags, tracks: [], table: []) == nil)
+    }
 }

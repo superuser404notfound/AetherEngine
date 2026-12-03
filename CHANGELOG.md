@@ -12,6 +12,12 @@ the public-API contract.
 
 ### Added
 
+- **`SystemCaptionRequest.trackID` names the track behind a caption pick (AE#1141).** The request carried
+  only a language, so on a file with a forced English ahead of a full one, a host answered the viewer's
+  pick of the full track with the forced one. The engine now maps the picked option back to its own
+  subtitle track the same way it selects one. `language` stays, and `trackID` is nil when no track backs
+  the option.
+
 - **`dolbyVisionHandling = .baseLayerOnlyForProfile7` plays only Profile 7 as its HDR10 base layer (AE#1157).**
   `.baseLayerOnly` also took Dolby Vision away from every 8.1, 8.4 and 10.x title, so a host that offered
   "Profile 7 as HDR10" had to probe each source first or reload after the load and switch modes twice. The

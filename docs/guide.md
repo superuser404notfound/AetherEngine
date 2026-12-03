@@ -318,7 +318,7 @@ player.systemCaptionRequest   // PassthroughSubject<SystemCaptionRequest, Never>
 
 iOS 26 can turn captions on by itself: Settings > Accessibility > Subtitles & Captioning > Automatic Subtitles (when muted, on skip back, on a language mismatch). These settings have no read API, so the system's selection is the only sign of the request.
 
-The engine deselects that selection, because a rendition drawn in fullscreen puts a caption box over your own subtitles. It forwards the request to this subject instead. If you want the behaviour, pick your own matching track.
+The engine deselects that selection, because a rendition drawn in fullscreen puts a caption box over your own subtitles. It forwards the request to this subject instead. If you want the behaviour, pick your own matching track: `trackID` names it directly, `language` is the fallback when that is nil.
 
 ### A second subtitle track at the same time
 

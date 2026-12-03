@@ -338,6 +338,8 @@ player.systemCaptionRequest       // PassthroughSubject<SystemCaptionRequest, Ne
 
 iOS 26's Automatic Subtitles (shown when muted, on skip back, or on a language mismatch) turn captions on, and there is no API to read that setting. The selection itself is the only request a host can see. The engine deselects its own rendition, because in fullscreen it would draw a caption box over the host's overlay. Then it forwards the request with the language the system named.
 
+Each request carries `trackID`, the id of the engine's subtitle track behind the picked option (the same id as in `subtitleTracks`). Select by that id when it is there. Two tracks in one language, like a forced English ahead of a full one, share the language, and only the id says which one was picked (AE#1141). It is nil when no track backs the option; then fall back to `language`.
+
 ### The engine moves a refused session onto the software path
 
 **What the host must do:** nothing, unless it runs its own fallback ladder. Then set `escalatesToSoftwarePath = false` and handle the failure as `.error`. Either way, `softwarePathEscalations` reports each rebuild.

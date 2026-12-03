@@ -2,15 +2,18 @@ import Foundation
 
 /// A caption request the system made on its own, published by `AetherEngine.systemCaptionRequest`.
 ///
-/// `language` is the BCP 47 tag of the legible option the system picked (`extendedLanguageTag`),
-/// nil for an untagged rendition. The host resolves it against its own subtitle tracks rather than
-/// receiving a track id: the rendition ordinals are matched by language rank, not positionally, so
-/// the language is the value that survives the round trip intact.
+/// `trackID` is the engine's subtitle track behind the option the system picked (`TrackInfo.id`
+/// in `subtitleTracks`), nil when the option maps to no track. Prefer it: two tracks in one
+/// language (a forced English ahead of a full one) share `language`, and only the id says which
+/// of them was picked (AE#1141). `language` is that option's BCP 47 tag (`extendedLanguageTag`),
+/// nil for an untagged rendition.
 public struct SystemCaptionRequest: Equatable, Sendable {
     public let language: String?
+    public let trackID: Int?
 
-    public init(language: String?) {
+    public init(language: String?, trackID: Int? = nil) {
         self.language = language
+        self.trackID = trackID
     }
 }
 
