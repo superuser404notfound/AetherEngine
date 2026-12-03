@@ -165,7 +165,8 @@ final class RemoteHLSSubtitleProvider: HLSSegmentProvider, @unchecked Sendable {
                 mediaHeaders: defaultHeaders))
             if targetsByKey[key] == nil { order.append(key) }
             targetsByKey[key, default: []].append(
-                .init(streamIndex: track.source.sourceStreamIndex, store: stores[ordinal]))
+                .init(streamIndex: track.source.sourceStreamIndex, store: stores[ordinal],
+                      language: track.source.language))
             if hintByKey[key] == nil, let hint = track.source.formatHint { hintByKey[key] = hint }
         }
         return order.map {

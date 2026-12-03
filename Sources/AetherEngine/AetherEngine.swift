@@ -3193,6 +3193,8 @@ public final class AetherEngine: ObservableObject {
             /// Absolute AVStream index in this container, nil for its first subtitle stream.
             let streamIndex: Int32?
             let store: NativeSubtitleCueStore
+            /// The host's language for the track, which picks the code page of text that is not UTF-8.
+            var language: String? = nil
         }
         let url: URL
         let headers: [String: String]

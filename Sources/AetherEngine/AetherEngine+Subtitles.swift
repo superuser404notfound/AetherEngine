@@ -1838,7 +1838,8 @@ extension AetherEngine {
         job.markPending()
         if let results = try? await SubtitleDecoder.decodeFile(
             url: job.url, httpHeaders: job.headers,
-            sourceStreamIndices: job.targets.map(\.streamIndex), formatHint: job.formatHint
+            sourceStreamIndices: job.targets.map(\.streamIndex), formatHint: job.formatHint,
+            languages: job.targets.map(\.language)
         ) {
             for (target, result) in zip(job.targets, results) {
                 target.store.appendCues(result.cues)
@@ -1858,7 +1859,7 @@ extension AetherEngine {
             if Task.isCancelled { return }
             guard let result = try? await SubtitleDecoder.decodeFile(
                 url: job.url, httpHeaders: job.headers, sourceStreamIndex: target.streamIndex,
-                formatHint: job.formatHint
+                formatHint: job.formatHint, language: target.language
             ) else {
                 if !Task.isCancelled { target.store.markExternalFillFailed() }
                 EngineLog.emit("[AetherEngine] external native store fill failed: \(job.url.lastPathComponent) stream=\(target.streamIndex.map(String.init) ?? "auto")", category: .engine)
@@ -1926,6 +1927,7 @@ extension AetherEngine {
         let registered = externalTrackID.flatMap { externalSubtitleRegistry[$0] }
         let preparationPolicy = registered?.preparationPolicy
         let formatHint = registered?.formatHint
+        let language = registered?.language
         let preserveASS = loadedOptions.preserveASSMarkup
         sidecarTask = Task { [weak self] in
             let result: SidecarDecodeResult
@@ -1934,7 +1936,7 @@ extension AetherEngine {
                     url: url, httpHeaders: effectiveHeaders,
                     preserveASSMarkup: preserveASS,
                     sourceStreamIndex: sourceStreamIndex, preparationPolicy: preparationPolicy,
-                    keepsBitmapPackets: true, formatHint: formatHint
+                    keepsBitmapPackets: true, formatHint: formatHint, language: language
                 )
             } catch {
                 EngineLog.emit("[AetherEngine] sidecar decode failed: \(error)", category: .engine)
@@ -2047,6 +2049,7 @@ extension AetherEngine {
         let selectedExternal = externalTrackID.flatMap { externalSubtitleRegistry[$0] }
         let preparationPolicy = selectedExternal?.preparationPolicy
         let formatHint = selectedExternal?.formatHint
+        let language = selectedExternal?.language
         let preserveASS = loadedOptions.preserveASSMarkup
         let sessionGeneration = loadGeneration
         let sourceIsPQ = sourceIsPQForBitmapSubtitles
@@ -2059,7 +2062,7 @@ extension AetherEngine {
                 result = try await SubtitleDecoder.decodeFile(
                     url: url, httpHeaders: effectiveHeaders, preserveASSMarkup: preserveASS,
                     sourceStreamIndex: sourceStreamIndex, preparationPolicy: preparationPolicy,
-                    keepsBitmapPackets: true, formatHint: formatHint)
+                    keepsBitmapPackets: true, formatHint: formatHint, language: language)
             } catch {
                 EngineLog.emit("[AetherEngine] secondary sidecar decode failed: \(error)", category: .engine)
                 await MainActor.run {
@@ -3045,7 +3048,7 @@ extension AetherEngine {
                 mediaHeaders: defaultHeaders))
             if targetsByKey[key] == nil { order.append(key) }
             targetsByKey[key, default: []].append(
-                .init(streamIndex: track.sourceStreamIndex, store: stores[ordinal]))
+                .init(streamIndex: track.sourceStreamIndex, store: stores[ordinal], language: track.language))
             if hintByKey[key] == nil, let hint = track.formatHint { hintByKey[key] = hint }
         }
         return order.map {
