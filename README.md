@@ -159,6 +159,7 @@ AetherEngine follows [Semantic Versioning](https://semver.org). Every `public` d
 - [BoraMin](https://github.com/jonpurdy/boramin): A native, minimal, iCloud-syncing SMB and HTTP(S) video player for tvOS, iPhone, and Mac.
 - [Arcfin](https://git.psmattas.com/ArcFin/ArcFin): A premium native Jellyfin media client for the Apple ecosystem.
 - [Dionysus Player](https://github.com/imbenjamin/dionysus-player): Slick Jellyfin client with offline download playback for iOS and optimised playback on tvOS.
+- [vioKoni](https://viokoni.com): player for your own Xtream Codes and M3U subscriptions on Apple TV, iPhone and iPad.
 <!-- used-by:end -->
 
 Shipping something on AetherEngine? [Submit it](https://github.com/superuser404notfound/AetherEngine/issues/new?template=used-by-submission.yml) to get listed here and on [aetherengine.superuser404.de](https://aetherengine.superuser404.de).
