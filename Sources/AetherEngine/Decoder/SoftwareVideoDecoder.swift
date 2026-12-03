@@ -192,6 +192,66 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
     /// still extractor is the only caller, everything on a playback path wants the parallel default.
     var decodesSingleThreaded = false
 
+    /// H.264 and HEVC decode through libavcodec's VideoToolbox hwaccel when the host sets this before
+    /// `open`; libavcodec still parses the stream, so captions, timestamps and the deinterlacer stay as
+    /// they are, and a stream VideoToolbox refuses is decoded in software. See `LoadOptions.softwarePathHardwareDecode`.
+    var prefersVideoToolbox = false
+
+    /// H.264 4:2:2 / 4:4:4 stays on the CPU where the routing sends it to this path because the hardware
+    /// decoder is too slow to show it (`VideoRoutingPolicy.nativeRendersNon420H264`): the hwaccel would
+    /// hand it straight back to that decoder, and a slow session never trips the failure fallback.
+    nonisolated static func usesVideoToolbox(
+        preferred: Bool, codecID: AVCodecID, singleThreaded: Bool, h264Profile: Int32 = AV_PROFILE_UNKNOWN,
+        nativeRendersNon420H264: Bool = VideoRoutingPolicy.nativeRendersNon420H264
+    ) -> Bool {
+        guard preferred, !singleThreaded else { return false }
+        switch codecID {
+        case AV_CODEC_ID_HEVC:
+            return true
+        case AV_CODEC_ID_H264:
+            return nativeRendersNon420H264 || !VideoRoutingPolicy.h264ChromaIsNot420(profile: h264Profile)
+        default:
+            return false
+        }
+    }
+
+    nonisolated static let videoToolboxFailuresBeforeSoftware = 6
+
+    nonisolated static func leavesVideoToolbox(chosen: Bool, framesFromIt: Int, failures: Int) -> Bool {
+        chosen && framesFromIt == 0 && failures >= videoToolboxFailuresBeforeSoftware
+    }
+
+    final class VideoToolboxChoice: @unchecked Sendable {
+        var chosen = false
+        var refused = false
+    }
+
+    private let videoToolboxChoice = VideoToolboxChoice()
+    private var videoToolboxDevice: UnsafeMutablePointer<AVBufferRef>?
+    private var videoToolboxParameters: UnsafeMutablePointer<AVCodecParameters>?
+    private var videoToolboxFrames = 0
+    private var videoToolboxFailures = 0
+    private var loggedVideoToolboxRefusal = false
+    private var hardwareTransferFrame: UnsafeMutablePointer<AVFrame>?
+
+    private static let choosesVideoToolbox: @convention(c) (UnsafeMutablePointer<AVCodecContext>?, UnsafePointer<AVPixelFormat>?) -> AVPixelFormat = { ctx, fmts in
+        guard let fmts else { return AV_PIX_FMT_NONE }
+        let choice = ctx?.pointee.opaque.map { Unmanaged<VideoToolboxChoice>.fromOpaque($0).takeUnretainedValue() }
+        var software = AV_PIX_FMT_NONE
+        var i = 0
+        while fmts[i] != AV_PIX_FMT_NONE {
+            if fmts[i] == AV_PIX_FMT_VIDEOTOOLBOX {
+                choice?.chosen = true
+                choice?.refused = false
+                return fmts[i]
+            }
+            if software == AV_PIX_FMT_NONE { software = fmts[i] }
+            i += 1
+        }
+        choice?.refused = true
+        return software == AV_PIX_FMT_NONE ? AV_PIX_FMT_YUV420P : software
+    }
+
     /// Decode threads on a playback path: one per core, at most 16.
     ///
     /// Under frame threading every thread past the first holds one frame back until more packets
@@ -315,42 +375,26 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         // 10-bit AV1 converts on the GPU, and its grain is applied there: dav1d only exports the
         // parameters. Decided before the open, since that is when dav1d reads whether to apply it.
         gpuConverter = nil
+        if GPUFrameConverter.enabled, codecpar.pointee.codec_id == AV_CODEC_ID_AV1,
+           codecpar.pointee.format == AV_PIX_FMT_YUV420P10LE.rawValue,
+           let converter = GPUFrameConverter() {
+            gpuConverter = converter
+        }
+
+        var hardware = false
+        if Self.usesVideoToolbox(preferred: prefersVideoToolbox, codecID: codecpar.pointee.codec_id,
+                                 singleThreaded: decodesSingleThreaded, h264Profile: codecpar.pointee.profile),
+           av_hwdevice_ctx_create(&videoToolboxDevice, AV_HWDEVICE_TYPE_VIDEOTOOLBOX, nil, nil, 0) >= 0,
+           videoToolboxDevice != nil {
+            videoToolboxParameters = avcodec_parameters_alloc()
+            hardware = videoToolboxParameters.map { avcodec_parameters_copy($0, codecpar) >= 0 } ?? false
+        }
         let ctx: UnsafeMutablePointer<AVCodecContext>
-        do {
-            ctx = try FFmpegDecoderContext.open(
-                codec: codec, codecpar: codecpar, maxPixels: FFmpegDecoderContext.maxVideoPixels,
-                // Belt-and-suspenders with the get_format rejection: some decoders ignore get_format.
-                options: ["hwaccel": "none"]
-            ) { ctx in
-                // Reject VideoToolbox pixel format to force pure software decode (some decoders ignore this).
-                ctx.pointee.get_format = FFmpegDecoderContext.softwareOnlyGetFormat
-
-                if decodesSingleThreaded {
-                    // #544: a still run is one short GOP decoded once. Frame-level threading buys throughput
-                    // nobody is waiting for and costs output delay plus a second worker pool.
-                    ctx.pointee.thread_count = 1
-                    ctx.pointee.thread_type = 0
-                } else {
-                    ctx.pointee.thread_count = Int32(Self.playbackThreadCount(
-                        activeProcessorCount: ProcessInfo.processInfo.activeProcessorCount))
-                    ctx.pointee.thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE
-                }
-
-                if GPUFrameConverter.enabled, codecpar.pointee.codec_id == AV_CODEC_ID_AV1,
-                   codecpar.pointee.format == AV_PIX_FMT_YUV420P10LE.rawValue,
-                   let converter = GPUFrameConverter() {
-                    gpuConverter = converter
-                    ctx.pointee.export_side_data |= Int32(AV_CODEC_EXPORT_DATA_FILM_GRAIN)
-                }
-
-                if onCacheTiming != nil { ctx.pointee.flags |= AV_CODEC_FLAG_COPY_OPAQUE }
-            }
-        } catch FFmpegDecoderContext.Failure.allocation {
-            throw VideoDecoderError.sessionCreationFailed(status: -1)
-        } catch FFmpegDecoderContext.Failure.parameters {
-            throw VideoDecoderError.noCodecParameters
-        } catch {
-            throw VideoDecoderError.sessionCreationFailed(status: -2)
+        if hardware, let opened = try? openCodecContext(codec: codec, codecpar: codecpar, hardware: true) {
+            ctx = opened
+        } else {
+            releaseVideoToolbox()
+            ctx = try openCodecContext(codec: codec, codecpar: codecpar, hardware: false)
         }
         codecContext = ctx
 
@@ -385,10 +429,121 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
 
         // Release-visible log (no #if DEBUG): needed for TestFlight users and DrHurt #4 black-screen reports.
         EngineLog.emit("[SWDecoder] Opened: \(codecpar.pointee.width)x\(codecpar.pointee.height), codec=\(String(cString: codec.pointee.name)), threads=\(ctx.pointee.thread_count), \(use10Bit ? "10-bit" : "8-bit")"
+                       + (videoToolboxParameters != nil ? ", VideoToolbox hwaccel" : "")
                        + (attachesAV1DolbyVisionRPU ? ", Dolby Vision 10.1 (RPU attached per frame)" : "")
                        + (gpuConverter != nil ? ", P010 and film grain on the GPU" : "")
                        + (conversionPipeline != nil ? " (\(GPUFrameConverter.slotCount) frames in flight)" : ""),
                        category: .swPlayback)
+    }
+
+    private func openCodecContext(codec: UnsafePointer<AVCodec>, codecpar: UnsafePointer<AVCodecParameters>,
+                                  hardware: Bool) throws -> UnsafeMutablePointer<AVCodecContext> {
+        do {
+            return try FFmpegDecoderContext.open(
+                codec: codec, codecpar: codecpar, maxPixels: FFmpegDecoderContext.maxVideoPixels,
+                // Belt-and-suspenders with the get_format rejection: some decoders ignore get_format.
+                options: hardware ? [:] : ["hwaccel": "none"]
+            ) { ctx in
+                if hardware, let device = videoToolboxDevice {
+                    ctx.pointee.hw_device_ctx = av_buffer_ref(device)
+                    ctx.pointee.opaque = Unmanaged.passUnretained(videoToolboxChoice).toOpaque()
+                    ctx.pointee.get_format = Self.choosesVideoToolbox
+                } else {
+                    // Reject VideoToolbox pixel format to force pure software decode (some decoders ignore this).
+                    ctx.pointee.get_format = FFmpegDecoderContext.softwareOnlyGetFormat
+                }
+
+                if decodesSingleThreaded {
+                    // #544: a still run is one short GOP decoded once. Frame-level threading buys throughput
+                    // nobody is waiting for and costs output delay plus a second worker pool.
+                    ctx.pointee.thread_count = 1
+                    ctx.pointee.thread_type = 0
+                } else {
+                    ctx.pointee.thread_count = Int32(Self.playbackThreadCount(
+                        activeProcessorCount: ProcessInfo.processInfo.activeProcessorCount))
+                    ctx.pointee.thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE
+                }
+
+                if gpuConverter != nil {
+                    ctx.pointee.export_side_data |= Int32(AV_CODEC_EXPORT_DATA_FILM_GRAIN)
+                }
+
+                if onCacheTiming != nil { ctx.pointee.flags |= AV_CODEC_FLAG_COPY_OPAQUE }
+            }
+        } catch FFmpegDecoderContext.Failure.allocation {
+            throw VideoDecoderError.sessionCreationFailed(status: -1)
+        } catch FFmpegDecoderContext.Failure.parameters {
+            throw VideoDecoderError.noCodecParameters
+        } catch {
+            throw VideoDecoderError.sessionCreationFailed(status: -2)
+        }
+    }
+
+    private func releaseVideoToolbox() {
+        if videoToolboxDevice != nil { av_buffer_unref(&videoToolboxDevice) }
+        if videoToolboxParameters != nil { avcodec_parameters_free(&videoToolboxParameters) }
+    }
+
+    /// What one stream taught about VideoToolbox, so a reopened decoder starts the fallback afresh.
+    private func resetVideoToolboxCounters() {
+        videoToolboxFrames = 0
+        videoToolboxFailures = 0
+        loggedVideoToolboxRefusal = false
+        videoToolboxChoice.chosen = false
+        videoToolboxChoice.refused = false
+    }
+
+    private func leaveVideoToolboxIfItFails() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let parameters = videoToolboxParameters, codecContext != nil,
+              Self.leavesVideoToolbox(chosen: videoToolboxChoice.chosen && !videoToolboxChoice.refused,
+                                      framesFromIt: videoToolboxFrames, failures: videoToolboxFailures),
+              let codec = avcodec_find_decoder(parameters.pointee.codec_id),
+              let software = try? openCodecContext(codec: codec, codecpar: parameters, hardware: false) else { return }
+        avcodec_free_context(&codecContext)
+        codecContext = software
+        releaseVideoToolbox()
+        EngineLog.emit("[SWDecoder] VideoToolbox failed \(videoToolboxFailures) packets before its first frame; "
+                       + "libavcodec decodes in software from the next keyframe", category: .swPlayback)
+    }
+
+    private func noteVideoToolboxFailure() {
+        guard videoToolboxParameters != nil, videoToolboxFrames == 0, videoToolboxChoice.chosen else { return }
+        videoToolboxFailures += 1
+    }
+
+    private func noteDecodedFrame(_ f: UnsafeMutablePointer<AVFrame>) {
+        guard videoToolboxParameters != nil else { return }
+        if f.pointee.format == AV_PIX_FMT_VIDEOTOOLBOX.rawValue {
+            videoToolboxFrames += 1
+            if videoToolboxFrames == 1 {
+                EngineLog.emit("[SWDecoder] VideoToolbox decodes: first hardware frame \(f.pointee.width)x\(f.pointee.height)",
+                               category: .swPlayback)
+            }
+        } else if !loggedVideoToolboxRefusal {
+            loggedVideoToolboxRefusal = true
+            EngineLog.emit("[SWDecoder] VideoToolbox refused \(f.pointee.width)x\(f.pointee.height) "
+                           + "\(av_get_pix_fmt_name(AVPixelFormat(rawValue: f.pointee.format)).map { String(cString: $0) } ?? "?"); "
+                           + "libavcodec decodes in software", category: .swPlayback)
+        }
+    }
+
+    nonisolated static func decodedPixelFormat(_ f: UnsafePointer<AVFrame>) -> Int32 {
+        guard f.pointee.format == AV_PIX_FMT_VIDEOTOOLBOX.rawValue, let frames = f.pointee.hw_frames_ctx,
+              let data = frames.pointee.data else { return f.pointee.format }
+        return UnsafeRawPointer(data).assumingMemoryBound(to: AVHWFramesContext.self).pointee.sw_format.rawValue
+    }
+
+    private func softwareCopy(of f: UnsafeMutablePointer<AVFrame>) -> UnsafeMutablePointer<AVFrame>? {
+        if hardwareTransferFrame == nil { hardwareTransferFrame = av_frame_alloc() }
+        guard let copy = hardwareTransferFrame else { return nil }
+        av_frame_unref(copy)
+        guard av_hwframe_transfer_data(copy, f, 0) >= 0, av_frame_copy_props(copy, f) >= 0 else {
+            av_frame_unref(copy)
+            return nil
+        }
+        return copy
     }
 
     /// #407: the timestamp to put on a decoded frame that carries none, or nil when the frame is
@@ -456,13 +611,19 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
             if deinterlacer.isActive { deinterlaceTiming.addDecode(ms: Self.elapsedMs(since: sendStart)) }
             lock.unlock()
         }
-        if Self.disposition(forSendResult: sendRet) == .dropped, !loggedSendFailure {
-            loggedSendFailure = true
-            EngineLog.emit("[SWDecoder] send_packet returned \(sendRet); packet dropped (logged once)",
-                           category: .swPlayback)
+        if Self.disposition(forSendResult: sendRet) == .dropped {
+            lock.lock()
+            noteVideoToolboxFailure()
+            lock.unlock()
+            if !loggedSendFailure {
+                loggedSendFailure = true
+                EngineLog.emit("[SWDecoder] send_packet returned \(sendRet); packet dropped (logged once)",
+                               category: .swPlayback)
+            }
         }
         // Drain regardless: a dropped packet does not invalidate frames the decoder already holds.
         drainDecodedFrames()
+        leaveVideoToolboxIfItFails()
     }
 
     /// Pull every frame the decoder can currently produce, through the deinterlacer when one is
@@ -484,15 +645,17 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
             let ret = avcodec_receive_frame(ctx, f)
             let receiveMs = Self.elapsedMs(since: receiveStart)
             guard ret >= 0 else {
+                if ret != FFmpegErr.eagain, ret != FFmpegErr.eof { noteVideoToolboxFailure() }
                 if deinterlacer.isActive { deinterlaceTiming.addDecode(ms: receiveMs) }
                 lock.unlock()
                 break
             }
+            noteDecodedFrame(f)
 
             // AE#499: fill the fields the VUI left open from the container's declaration BEFORE any
             // consumer reads the frame, for the same reason the timestamp repair below runs here.
             ColorDescription.backfill(frame: f, container: containerColor)
-            decodedFormatKey = DecodedFormatKey(pixelFormat: f.pointee.format, color: ColorDescription(frame: f))
+            decodedFormatKey = DecodedFormatKey(pixelFormat: Self.decodedPixelFormat(f), color: ColorDescription(frame: f))
             // AE#957: every decoded frame, so the values a pre-roll frame (skipped, not emitted) carried still count.
             if f.pointee.nb_side_data > 0 {
                 streamHDR10 = HDR10StaticMetadataSEI.fromFrameSideData(f).filling(from: streamHDR10)
@@ -548,10 +711,12 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
                 if deinterlacer.sendEndOfStream() >= 0, let out = filtered { emitFilteredFramesLocked(out) }
                 deinterlacer.teardown()
             }
-            if isInterlaced || deinterlacer.isActive {
+            // The graph takes system-memory frames, so a VideoToolbox frame is copied down first.
+            if isInterlaced || deinterlacer.isActive,
+               let field = f.pointee.format == AV_PIX_FMT_VIDEOTOOLBOX.rawValue ? softwareCopy(of: f) : f {
                 let buildsBefore = deinterlacer.graphBuilds
                 let ensureStart = DispatchTime.now().uptimeNanoseconds
-                let graphReady = deinterlacer.ensureGraph(frame: f, timeBase: timeBase)
+                let graphReady = deinterlacer.ensureGraph(frame: field, timeBase: timeBase)
                 let ensureMs = Self.elapsedMs(since: ensureStart)
                 if deinterlacer.graphBuilds != buildsBefore {
                     deinterlaceTiming.addBuild(ms: ensureMs)
@@ -560,7 +725,7 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
                 }
                 if graphReady {
                     let pushStart = DispatchTime.now().uptimeNanoseconds
-                    let pushRet = deinterlacer.push(f)
+                    let pushRet = deinterlacer.push(field)
                     deinterlaceTiming.addPush(ms: Self.elapsedMs(since: pushStart))
                     if pushRet >= 0 {
                         let active = deinterlacer.activeDeinterlace
@@ -869,6 +1034,9 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
             swsContext = nil
         }
         gpuConverter = nil
+        releaseVideoToolbox()
+        resetVideoToolboxCounters()
+        if hardwareTransferFrame != nil { av_frame_free(&hardwareTransferFrame) }
         pixelBufferPool = nil
         poolWidth = 0
         poolHeight = 0

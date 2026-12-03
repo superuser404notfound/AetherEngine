@@ -6585,7 +6585,7 @@ public final class AetherEngine: ObservableObject {
             // closure main-actor and rejects it capturing `codecpar` ("sending risks causing data races");
             // a non-escaping argument is not sent.
             var routesSoftware = VideoRoutingPolicy.forcesSoftwareForUndecodableFormat(
-                codecID: detectedCodecID, dvProfile: gateDVProfile,
+                codecID: detectedCodecID, dvProfile: gateDVProfile, h264Profile: codecpar.pointee.profile,
                 canHardwareDecode: { VTCapabilityProbe.canHardwareDecode(codecpar: codecpar) })
             // AE#348: with the pre-flight gate beside the load, this probe's throwaway session can open while
             // the panel switches, which the serial order never did. Only a refusal changes the route, so a
@@ -6593,7 +6593,7 @@ public final class AetherEngine: ObservableObject {
             if routesSoftware, !panelRoutingSettled {
                 try await settlePanelRouting(ownsProbe: true)
                 routesSoftware = VideoRoutingPolicy.forcesSoftwareForUndecodableFormat(
-                    codecID: detectedCodecID, dvProfile: gateDVProfile,
+                    codecID: detectedCodecID, dvProfile: gateDVProfile, h264Profile: codecpar.pointee.profile,
                     canHardwareDecode: { VTCapabilityProbe.canHardwareDecode(codecpar: codecpar) })
             }
             if routesSoftware {

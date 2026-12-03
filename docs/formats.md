@@ -40,7 +40,7 @@ The audio columns describe the native path. The software host decodes every trac
 
 | Codec | Plays? | Route | Notes |
 | --- | --- | --- | --- |
-| H.264, progressive | Yes | Native | Software where VideoToolbox lacks the profile (High 4:2:2 / 4:4:4 / High 10) |
+| H.264, progressive | Yes | Native | Software where VideoToolbox lacks the profile (High 4:2:2 / 4:4:4 / High 10), and High 4:2:2 / 4:4:4 on tvOS VOD ([why](#high-profiles-without-a-hardware-decoder)) |
 | H.264, interlaced | Yes | Software, deinterlaced | On VOD the field order is checked first; progressive content goes back to native ([Interlaced H.264](#interlaced-h264)) |
 | H.264 MVC (3D Blu-ray, both views in one track) | Base view, 2D | Software | [3D Blu-ray MVC](#3d-blu-ray-mvc) |
 | HEVC Main / Main 10 | Yes | Native | HEVC Rext (4:2:2 / 4:4:4 / 12-bit) goes software where VideoToolbox has no decoder for it |
@@ -225,6 +225,7 @@ Native AVPlayer path, VideoToolbox:
 | Every other video codec | The native side is an allowlist (HEVC, H.264, hardware AV1), so everything else comes here (FFmpegBuild#1). Plays only if the build has a decoder | libavcodec |
 | Interlaced H.264 | AVPlayer does not deinterlace, so 1080i / 576i broadcast would show combing (#107). Routed on the declared field order, checked against decoded frames on VOD (#232) | libavcodec + `DeinterlaceFilter` |
 | H.264 High 4:2:2 / 4:4:4 / High 10, HEVC Rext, where VideoToolbox lacks the profile | The native path reaches `readyToPlay` and renders nothing (`VTCapabilityProbe.canHardwareDecode`, VOD) | libavcodec |
+| H.264 High 4:2:2 / 4:4:4 on tvOS, VOD, without the probe | The native path shows the first picture only after tens of seconds ([High profiles without a hardware decoder](#high-profiles-without-a-hardware-decoder)) | libavcodec |
 | H.264 with both MVC stereo views in one track | VideoToolbox is handed both views in one sample and renders nothing (#435) | libavcodec (base view) |
 | Dolby Vision Profile 7 FEL, opt-in | `preferDualLayerDolbyVision` with the `DualLayerDolbyVision` trait composes both layers here ([Profile 7](#profile-7)) | VideoToolbox, both layers, plus the Metal composer |
 | Upscaling, opt-in | With `upscalesLowResolutionVideo` or `upscalesFullHDVideo`, a source the route accepts moves here for the Metal scaler, and returns to native when the stage is dropped (#846, [Upscaling](#upscaling)) | The source's usual decoder |
@@ -323,9 +324,11 @@ On a seekable VOD source the engine first checks the declared field order agains
 
 #### High profiles without a hardware decoder
 
-H.264 High 4:2:2 / 4:4:4 / High-10 and HEVC Rext (4:2:2 / 4:4:4 / 12-bit), on hardware whose VideoToolbox has no decoder for the profile (Intel Macs, older Apple TV chips).
+H.264 High 4:2:2 / 4:4:4 / High-10 and HEVC Rext (4:2:2 / 4:4:4 / 12-bit), on hardware whose VideoToolbox has no decoder for the profile (Intel Macs, older Apple TV chips). On tvOS, H.264 High 4:2:2 / 4:4:4 VOD goes to software without asking (below).
 
-AVPlayer accepts these at the HLS CODECS level and the item reaches `readyToPlay`, but the native path then renders nothing. So at load the engine tries a `VTDecompressionSession` for the exact format (`VTCapabilityProbe.canHardwareDecode`). When that fails, it routes the source to libavcodec, which decodes it (#2). Apple Silicon has hardware decoders for all of these and keeps them native.
+AVPlayer accepts these at the HLS CODECS level and the item reaches `readyToPlay`, but the native path then renders nothing. So at load the engine tries a `VTDecompressionSession` for the exact format (`VTCapabilityProbe.canHardwareDecode`). When that fails, it routes the source to libavcodec, which decodes it (#2). Apple Silicon has hardware decoders for all of these and keeps them native, except H.264 4:2:2 / 4:4:4 on tvOS.
+
+**H.264 4:2:2 and 4:4:4 VOD on tvOS go to software without the probe.** There VideoToolbox builds a session for the config record, so the probe answers yes, but the item does not show a picture for a long time. Measured on an Apple TV 4K with H.264 High 4:4:4 Predictive at 720x406: `readyToPlay` and playing, and the first picture 33.5 s later. libavcodec decodes the same file in real time. So on tvOS profiles 122 (High 4:2:2), 244 (High 4:4:4 Predictive) and 44 (CAVLC 4:4:4 Intra) route to libavcodec ahead of the probe. Only the Apple TV was measured, so iOS, macOS and visionOS keep the probe's answer. An unknown profile changes nothing. The rule runs inside the same gate as the probe, which H.264 consults on VOD only (`consultsUndecodableFormatGate`), so a live H.264 4:4:4 channel on tvOS still takes the native path; a live measurement is needed before the rule covers it. With `softwarePathHardwareDecode` on, these streams still decode on the CPU there, since the hwaccel would hand them back to the same hardware decoder.
 
 The probe only judges a config record that carries its parameter sets out of band (in the record itself). A source with in-band VPS/SPS/PPS only (`hev1`, `numOfArrays = 0`) gives VideoToolbox no SPS to build a session from. A failed session there says nothing about hardware support, so those sources keep the native path (AetherPlayer#2).
 

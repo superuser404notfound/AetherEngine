@@ -109,6 +109,19 @@ The software host first tries a hardware-only VideoToolbox session for VP9 profi
 
 Playback stays on the software presentation route, because AVPlayer's HLS path does not accept VP9. HEVC hardware probing, Dolby Vision selection and HDR10+ delivery work as before.
 
+### Hardware decode for H.264 and HEVC
+
+H.264, and HEVC whose `hvcC` does not open a `HardwareVideoDecoder` session (in-band parameter sets, Annex-B extradata, so every live MPEG-TS), decode in `SoftwareVideoDecoder`. By default that is libavcodec on the CPU. With `LoadOptions.softwarePathHardwareDecode` on, the same decoder attaches a VideoToolbox device (`hw_device_ctx`) and its `get_format` picks `AV_PIX_FMT_VIDEOTOOLBOX`.
+
+- libavcodec still parses the stream, so A53 captions, timestamp repair, SAR and the colour backfill work as on the CPU.
+- A progressive frame is copied GPU-side into the decoder's own pool (`VTPixelTransferSession`), the same copy the hardware deinterlacer's frames take.
+- An interlaced frame is read back to memory (`av_hwframe_transfer_data`) and goes through the deinterlacer like a CPU-decoded one.
+- When VideoToolbox refuses the stream at `get_format`, libavcodec decodes it in software in the same session. When it accepts the stream but fails `SoftwareVideoDecoder.videoToolboxFailuresBeforeSoftware` packets before its first frame, the decoder reopens in software and continues from the next keyframe.
+- `[SWDecoder] VideoToolbox decodes` or `[SWDecoder] VideoToolbox refused` says which happened, once per session.
+- On tvOS, H.264 High 4:2:2 / 4:4:4 stays on the CPU. The routing sends it to this path because the hardware decoder took 33.5 s to show it, and the hwaccel would hand it back to that decoder.
+
+The option is off by default: it trades a CPU decode the device can keep up with for one more session on the hardware decoder. A 2160p50 HEVC live channel on an A10X Apple TV is the case it is for: libavcodec reaches 35 to 38 fps there.
+
 ### VideoToolbox output metadata
 
 A VideoToolbox decode callback can keep its output image buffer as a reference picture for later frames. So the engine must not change that buffer carelessly when it fixes colour or pixel-aspect attachments. The hardware video decoder passes the callback's `imageBufferModifiable` flag into `VideoToolboxOutputMetadataNormalizer`, which decides:

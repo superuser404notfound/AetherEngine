@@ -51,6 +51,13 @@ the public-API contract.
   prefetch keeps 4 s.
   Covered by `DetourBlockBudgetTests`.
 
+- **Hardware decode for H.264 and HEVC on the software path (`LoadOptions.softwarePathHardwareDecode`, PR #1163).**
+  `SoftwareVideoDecoder` then decodes those codecs through libavcodec's VideoToolbox hwaccel, so captions,
+  timestamp repair and the deinterlacer stay as they are. A stream VideoToolbox refuses is decoded in software,
+  and one it accepts but fails before its first frame reopens in software at the next keyframe. H.264 4:2:2 /
+  4:4:4 stays on the CPU on tvOS (see below). Off by default.
+  The case it is for: a 2160p50 HEVC live channel on an Apple TV 4K (A10X) reached 35 to 38 fps decoded on the CPU.
+
 ### Fixed
 
 - **An https redirect to http on the same origin is followed over https, whatever ATS allows (AE#1159).**
@@ -119,6 +126,12 @@ the public-API contract.
   BT.709 otherwise), so the native route, both software-host decoders and stills read the same tags. A declared
   description, a PQ or HLG transfer, RGB, Dolby Vision and every larger stream are untouched, and the
   probe-free remote-HLS bypass leaves the reading to AVPlayer. Covered by `UntaggedStandardDefinitionColorTests`.
+- **H.264 High 4:2:2 and 4:4:4 play through the software path on tvOS (PR #1163).** VideoToolbox builds a hardware session
+  for the config record there, so the routing probe kept the native path, and AVPlayer played the item for 33.5 s
+  before its first picture (High 4:4:4 Predictive, Apple TV 4K A10X). Profiles 122, 244 and 44 now route to
+  libavcodec ahead of the probe on tvOS for on-demand files; live H.264 does not consult the gate, so a live
+  channel keeps the native path. Every other platform keeps the probe's answer. Covered by
+  `VideoRoutingPolicyTests`.
 - **Dolby Vision files with frames that carry no RPU play at full rate.** A UHD Blu-ray remux had no RPU (and no
   enhancement layer) on 11 of every 24 frames. Apple's decoder drops such frames and everything that references
   them, so on the native route the picture moved once a second. The producer now appends the last RPU to every

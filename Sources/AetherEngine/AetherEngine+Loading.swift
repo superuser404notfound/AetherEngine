@@ -2310,6 +2310,7 @@ extension AetherEngine {
             fieldRate: loadedOptions.deinterlaceFieldRate,
             inverseTelecine: inverseTelecine
         )
+        host.prefersVideoToolbox = loadedOptions.softwarePathHardwareDecode
         host.onFirstHDR10PlusDetected = { [weak self] in
             Task { @MainActor in self?.handleHDR10PlusDetected() }
         }

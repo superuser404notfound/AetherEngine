@@ -204,18 +204,47 @@ enum VideoRoutingPolicy {
     /// base layer: libavcodec decodes its IPT-PQ-c2 signal as YCbCr (green/purple cast), so the software
     /// path is never a correct fallback for it. P7 / P8.x keep the gate; their base layer is standard
     /// Main10 that the software path decodes with correct color.
+    ///
+    /// H.264 whose chroma is not 4:2:0 goes to software ahead of the probe where the native path does not
+    /// render it (`nativeRendersNon420H264`). Measured on an Apple TV 4K: H.264 High 4:4:4 Predictive at
+    /// 720x406, `canHardwareDecode -> true`, `dispatch: codec=27 → native`, the item `readyToPlay` and
+    /// playing, and `isReadyForDisplay` only 33.5 s later; libavcodec decodes the same file in real time.
     static func forcesSoftwareForUndecodableFormat(
         codecID: AVCodecID,
         dvProfile: Int?,
+        h264Profile: Int32 = AV_PROFILE_UNKNOWN,
+        nativeRendersNon420H264: Bool = VideoRoutingPolicy.nativeRendersNon420H264,
         canHardwareDecode: () -> Bool
     ) -> Bool {
         switch codecID {
         case AV_CODEC_ID_HEVC where hevcDolbyVisionHasIPTBase(dvProfile):
             return false
+        case AV_CODEC_ID_H264 where !nativeRendersNon420H264 && h264ChromaIsNot420(profile: h264Profile):
+            return true
         case AV_CODEC_ID_H264, AV_CODEC_ID_HEVC, AV_CODEC_ID_AV1:
             return !canHardwareDecode()
         default:
             return false
+        }
+    }
+
+    /// Whether the native path puts H.264 High 4:2:2 / High 4:4:4 on screen in time. Measured false on an
+    /// Apple TV 4K (A10X), although VideoToolbox builds a hardware session for the config record. Only tvOS
+    /// is ruled out; every other platform keeps the probe's answer, which is what the gate asked before.
+    #if os(tvOS)
+    static let nativeRendersNon420H264 = false
+    #else
+    static let nativeRendersNon420H264 = true
+    #endif
+
+    /// H.264 profiles that carry 4:2:2 or 4:4:4 chroma: High 4:2:2 (122), High 4:4:4 Predictive (244) and
+    /// CAVLC 4:4:4 Intra (44), with or without libavcodec's Intra flag (`AV_PROFILE_H264_INTRA`, 0x800).
+    /// An unknown profile is not evidence of anything and keeps the probe's answer.
+    static func h264ChromaIsNot420(profile: Int32) -> Bool {
+        guard profile >= 0 else { return false }
+        switch profile & ~0x800 {
+        case 122, 244, 44: return true
+        default: return false
         }
     }
 
