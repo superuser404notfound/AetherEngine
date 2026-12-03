@@ -143,6 +143,29 @@ struct TimelineOriginPlaybackTests {
         #expect(!engine.isSeeking)
     }
 
+    @Test("a gap seek during load is rejected at once, not stashed for the replay")
+    func gapSeekDuringLoadIsRejected() async throws {
+        let engine = try AetherEngine()
+        defer { engine.stop() }
+        engine.setLoadedOptionsForTesting(Self.options())
+        engine.state = .loading
+        var outcomes: [SeekEvent.Outcome] = []
+        var reported: [Double] = []
+        let events = engine.seekEvents.sink { outcomes.append($0.outcome) }
+        let gaps = engine.timelineGapSeek.sink { reported.append($0) }
+        defer { events.cancel(); gaps.cancel() }
+        let clockBefore = engine.currentTime
+        await engine.seek(to: 10)
+        #expect(outcomes == [.rejected(.beforeTimelineOrigin)])
+        #expect(reported == [10])
+        #expect(engine.pendingPreReadySeek == nil)
+        #expect(engine.currentTime == clockBefore)
+        #expect(!engine.isSeeking)
+        // A seek past the origin is still stashed as before (#178).
+        await engine.seek(to: 40)
+        #expect(engine.pendingPreReadySeek?.seconds == 40)
+    }
+
     @Test("a finite MPEG-TS stream with an origin stays on the bypass, even decoding in software")
     func transportStreamSkipsIngestReroute() async throws {
         let origin = try #require(RangeFilesOrigin())

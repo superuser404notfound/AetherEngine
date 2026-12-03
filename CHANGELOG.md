@@ -39,6 +39,10 @@ the public-API contract.
 
 ### Fixed
 
+- **A seek before `timelineOrigin` during a load or rebuild is refused at once.** It was held for after the
+  load like any early seek, so `seekEvents` said `.began`, the clock jumped into the gap, and the refusal only
+  came with the replay. Seen as a flaky `TimelineOriginPlaybackTests` run under a busy test machine.
+
 - **The FEL curve fold checks each scene's curve at every later keyframe (AE#1156).** The curve was fitted on
   a scene's first picture and kept for the whole scene, so a scene that brightened later drifted away from it.
   Now a curve that misses a later keyframe by more than two 10-bit codes, or whose pivots changed, is fitted again there. On a Minions

@@ -7366,6 +7366,16 @@ public final class AetherEngine: ObservableObject {
             emitSeekRejected(.noActiveSession, target: seconds, origin: eventOrigin, departure: departure)
             return
         case .loading:
+            // A seek before the timeline origin is refused here too. The origin is the load's own
+            // option, installed before `.loading` is raised and kept by every rebuild, so it needs no
+            // settled session. Stashed, it moved the clock into the gap and answered `.began`, and only
+            // the replay rejected it, after a host following `seekEvents` had already moved on.
+            if let gap = Self.timelineGapTarget(seekTo: seconds, origin: loadedOptions.effectiveTimelineOrigin) {
+                EngineLog.emit("[AetherEngine] seek(to:\(String(format: "%.2f", gap))) is before the timeline origin; reported, not performed (during load)", category: .engine)
+                emitSeekRejected(.beforeTimelineOrigin, target: seconds, origin: eventOrigin, departure: departure)
+                timelineGapSeek.send(gap)
+                return
+            }
             // #178: don't drop a seek raced against load(). No hosts exist yet (forwarding would
             // no-op and flip state early, dropping the host's spinner), so stash the latest target
             // in the #127 slot and resolve it on the transition out of .loading (state didSet):
