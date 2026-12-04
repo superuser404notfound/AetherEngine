@@ -341,8 +341,9 @@ extension DiscReader {
     /// A Blu-ray folder: the image path (`wrapBluRay`) with files in place of UDF extents. The playlist scan
     /// and the clip assembly are the same bounded code, so a folder cannot make recognition do more than
     /// an image can (audit NET-103).
-    /// `selectPlaylist` picks the title by its playlist name and reads every playlist, whatever the folder
-    /// prefers, so the title list is the whole disc as on an image (AE#1171).
+    /// `selectPlaylist` picks the title by its playlist name and reads every playlist, so the title list is
+    /// the whole disc as on an image (AE#1171). A name equal to the folder's preference keeps the
+    /// one-playlist read, which is what the host asked for twice.
     static func wrapBluRayFolder(_ folder: DiscDirectoryReader, selectTitleID: Int?,
                                  selectPlaylist: String? = nil) -> DiscInfo? {
         let files = folder.discFiles
@@ -350,7 +351,8 @@ extension DiscReader {
         func file(_ path: String) -> (path: String, size: Int64)? { byPath[path.uppercased()] }
 
         var playlists = files.filter { $0.path.uppercased().hasPrefix("BDMV/PLAYLIST/") }
-        if selectPlaylist == nil, let preferred = folder.preferredPlaylist {
+        if let preferred = folder.preferredPlaylist,
+           selectPlaylist.map({ DiscPlaylistName.matches($0, preferred) }) ?? true {
             if let hit = file("BDMV/PLAYLIST/\(preferred)") {
                 playlists = [hit]
             } else {

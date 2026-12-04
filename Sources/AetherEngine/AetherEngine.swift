@@ -5132,9 +5132,11 @@ public final class AetherEngine: ObservableObject {
     ///   background-resume route through here to (re)open at the right title (#67).
     /// - Parameter discPlaylist: For a Blu-ray (image, image over HTTP, or folder), the title to open by
     ///   its playlist file (`00800.mpls`, as `TitleInfo.playlist` names it; case and the `.mpls` suffix
-    ///   do not matter). Wins over `discTitleID`; a name the disc lacks, or any name on a DVD, opens the
-    ///   main title. `discTitles` stays the whole disc: a folder reads every playlist for it, whatever its
-    ///   `preferredPlaylist` says, so `selectTitle(id:)` can move to any title afterwards (AE#1171).
+    ///   do not matter). Wins over `discTitleID`; a name the disc lacks or does not list as a title (under
+    ///   10 s, a decoy), or any name on a DVD, opens the main title. `discTitles` stays the whole disc: a
+    ///   folder reads every playlist for it on every open of the session, so `selectTitle(id:)` can move to
+    ///   any title afterwards. A name equal to the folder's `preferredPlaylist` keeps its one-playlist read
+    ///   (AE#1171).
     public func load(
         source: MediaSource,
         startPosition: Double? = nil,
@@ -5270,9 +5272,10 @@ public final class AetherEngine: ObservableObject {
         // AE#1171: a folder that reads only its preferred playlist has a one-title list, and every later
         // open of the session (reload, side demuxer, scrub previews) would read it that way again, so the
         // title id the pick resolves to would name a different title there. The session runs on the whole
-        // disc instead.
-        if discPlaylist != nil, case .custom(let reader, let hint) = source,
-           let folder = reader as? DiscDirectoryReader, folder.preferredPlaylist != nil {
+        // disc instead. A pick of the preferred playlist itself keeps the one-playlist read.
+        if let discPlaylist, case .custom(let reader, let hint) = source,
+           let folder = reader as? DiscDirectoryReader, let preferred = folder.preferredPlaylist,
+           !DiscPlaylistName.matches(preferred, discPlaylist) {
             source = .custom(DiscFolderPlaylistOverride(base: folder, preferredPlaylist: nil), formatHint: hint)
         }
         var startPosition = startPosition
@@ -9532,13 +9535,40 @@ public final class AetherEngine: ObservableObject {
     /// A title in `discTitles` switches by its id. A folder opened with a `preferredPlaylist` lists only
     /// that one title, so there the engine reads the new playlist the same way and opens it: the folder
     /// stays a one-playlist read, and `discTitles` again holds the one title playing. A playlist the disc
-    /// does not have, a DVD, a forward-only source or no disc at all is a no-op.
+    /// does not have, a DVD, a forward-only source or no disc at all is a no-op. Like `selectTitle(id:)` it
+    /// returns at once; a pick made while a `load` runs is decided once that load has returned.
     public func selectTitle(playlist: String) {
-        if let hit = discTitles.first(where: { $0.playlist.map { DiscPlaylistName.matches($0, playlist) } ?? false }) {
-            selectTitle(id: hit.id)
+        if isCustomSource && !customSourceIsSeekable {
+            EngineLog.emit("[AetherEngine] selectTitle(playlist: \(playlist)) ignored: forward-only custom source "
+                           + "cannot rebuild its pipeline", category: .engine)
             return
         }
-        guard isCustomSource, customSourceIsSeekable, let url = loadedURL,
+        guard loadedURL != nil else { return }
+        // Replaces a pick queued before this one, as selectTitle(id:) does.
+        titleSelectionToken &+= 1
+        let token = titleSelectionToken
+        Task { @MainActor [weak self] in
+            guard let self = self else { return }
+            // The title list is empty while a load runs, so the name is looked up once it has returned.
+            await self.awaitLoadInFlightSettled(pick: "selectTitle(playlist: \(playlist))")
+            guard self.titleSelectionToken == token else {
+                EngineLog.emit("[AetherEngine] selectTitle(playlist: \(playlist)) replaced by a newer pick; dropped",
+                               category: .engine)
+                return
+            }
+            if case .error = self.state { return }
+            if let hit = self.discTitles.first(where: { $0.playlist.map { DiscPlaylistName.matches($0, playlist) } ?? false }) {
+                if self.activeDiscTitleID != hit.id { self.selectTitle(id: hit.id) }
+                return
+            }
+            await self.switchFolderPlaylist(to: playlist)
+        }
+    }
+
+    /// `selectTitle(playlist:)` on a folder that reads only its preferred playlist: the session's folder
+    /// moves to the new playlist and rebuilds on it.
+    private func switchFolderPlaylist(to playlist: String) async {
+        guard let url = loadedURL,
               let folder = customReader as? DiscDirectoryReader, folder.preferredPlaylist != nil,
               let listed = DiscPlaylistName.listed(playlist, in: folder) else {
             EngineLog.emit(
@@ -9548,35 +9578,29 @@ public final class AetherEngine: ObservableObject {
             )
             return
         }
-        titleSelectionToken &+= 1
-        let token = titleSelectionToken
-        let gen = loadGeneration
+        EngineLog.emit("[AetherEngine] selectTitle: switching the folder to playlist \(listed)", category: .engine)
         loadedOptions.initialSubtitleTrackID = nil
-        EngineLog.emit("[AetherEngine] selectTitle: scheduling switch to playlist \(listed) of the folder", category: .engine)
-        Task { @MainActor [weak self] in
-            guard let self = self else { return }
-            await self.awaitLoadInFlightSettled(pick: "selectTitle(playlist: \(listed))")
-            guard self.titleSelectionToken == token else {
-                EngineLog.emit("[AetherEngine] selectTitle(playlist: \(listed)) replaced by a newer pick; dropped",
-                               category: .engine)
-                return
-            }
-            if case .error = self.state { return }
-            // The reload rebuilds on `customReader`, and so does every side reader after it, so the swap
-            // has to land before the reload starts and only while the session it was asked of is current.
-            guard self.loadGeneration == gen, let current = self.customReader as? DiscDirectoryReader else {
-                EngineLog.emit("[AetherEngine] selectTitle(playlist: \(listed)) superseded before start; ignored",
-                               category: .engine)
-                return
-            }
-            self.customReader = DiscFolderPlaylistOverride(base: current, preferredPlaylist: listed)
-            await self.reloadWithAudioOverride(
-                url: url,
-                audioStreamIndex: nil,
-                expectedGeneration: gen,
-                discTitleIDOverride: 0,
-                resumeOverride: 0
-            )
+        // The reload and every side reader after it open `customReader`, so the folder moves before the
+        // reload starts. The one title it lists is id 0 again, like the outgoing one, so the reload is told
+        // the title changed, and the source takes a new identity so the Atmos and DTS:X evidence the
+        // outgoing title earned under (source, 0) does not pass to the new one.
+        let previousIdentity = customSourceIdentity
+        let moved = DiscFolderPlaylistOverride(base: folder, preferredPlaylist: listed)
+        customReader = moved
+        customSourceIdentity = "aether-custom://source/\(UUID().uuidString)"
+        let failure = await reloadWithAudioOverride(
+            url: url,
+            audioStreamIndex: nil,
+            expectedGeneration: loadGeneration,
+            discTitleIDOverride: 0,
+            forcesTitleChange: true,
+            resumeOverride: 0
+        )
+        // A rebuild that failed left the published title as it was, so the folder goes back to it, or the
+        // next reopen (background return, side demuxer) would read a playlist nobody sees.
+        if failure != nil, (customReader as AnyObject?) === moved {
+            customReader = folder
+            customSourceIdentity = previousIdentity
         }
     }
 

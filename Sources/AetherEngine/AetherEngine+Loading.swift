@@ -2747,6 +2747,7 @@ extension AetherEngine {
         audioStreamIndex: Int32?,
         expectedGeneration: UInt64,
         discTitleIDOverride: Int? = nil,
+        forcesTitleChange: Bool = false,
         resumeOverride: Double? = nil,
         resumePlaying: Bool? = nil,
         restoredDeinterlaceWarmupDecision: Bool? = nil,
@@ -2786,6 +2787,9 @@ extension AetherEngine {
         // already playing so an audio switch / background-resume doesn't silently revert to the main title (#67).
         let outgoingDiscTitleID = activeDiscTitleID
         let titleToReopen = discTitleIDOverride ?? outgoingDiscTitleID
+        // AE#1171: a folder moved to another playlist lists that one title under id 0 again, the id the
+        // outgoing title had, so the ids cannot tell the two apart and the caller says so.
+        let titleChanges = forcesTitleChange || titleToReopen != outgoingDiscTitleID
         // resumeOverride 0 restarts a title switch at the new title's head; nil keeps the current playhead.
         // AE#464 round 2: "the current playhead" is not `currentTime` while another load is in flight,
         // which has already zeroed that clock. See `AetherEngine.rebuildPosition`.
@@ -3052,7 +3056,7 @@ extension AetherEngine {
         // A background teardown already cleared the outgoing title; its same-source reload hands
         // back the parked decision explicitly. An actual title switch never supplies that value.
         let reopenedRequiresDeinterlaceWarmup: Bool = if restoredDeinterlaceWarmupDecision == nil,
-                                                         titleToReopen != outgoingDiscTitleID,
+                                                         titleChanges,
                                                          let pre = customPreopened,
                                                          let stream = pre.stream(at: pre.videoStreamIndex),
                                                          let codecpar = stream.pointee.codecpar
@@ -3065,7 +3069,7 @@ extension AetherEngine {
             preservedRequiresDeinterlaceWarmup
         }
         // AE#983: a different title is a different stream; same declaration-only evidence as above.
-        if restoredDeinterlaceWarmupDecision == nil, titleToReopen != outgoingDiscTitleID {
+        if restoredDeinterlaceWarmupDecision == nil, titleChanges {
             if let pre = customPreopened,
                let stream = pre.stream(at: pre.videoStreamIndex),
                let codecpar = stream.pointee.codecpar {
@@ -3080,7 +3084,7 @@ extension AetherEngine {
 
         // Audit LOAD-202: loadNative builds the subtitle renditions and the AVKit audio menu from these
         // lists, so a different title's lists are in place before it runs.
-        if titleToReopen != outgoingDiscTitleID, !reopenedDiscTitles.isEmpty {
+        if titleChanges, !reopenedDiscTitles.isEmpty {
             audioTracks = reopenedAudioTracks
             // The native path republishes these lists while the reload runs, so they count as the new
             // title's from here.
@@ -3097,7 +3101,7 @@ extension AetherEngine {
             // decides differently plays on the rate the first title asked for.
             var reopenedInverseTelecine = preservedInverseTelecine
             lastInverseTelecineVerdict = nil  // a rebuild samples nothing unless the title changed
-            if targetSoftwarePath, restoredInverseTelecine == nil, titleToReopen != outgoingDiscTitleID,
+            if targetSoftwarePath, restoredInverseTelecine == nil, titleChanges,
                let pre = customPreopened, let stream = pre.stream(at: pre.videoStreamIndex),
                let codecpar = stream.pointee.codecpar {
                 var sampleOptions = loadedOptions
@@ -3321,7 +3325,7 @@ extension AetherEngine {
             }
             // Another title has other audio tracks, and the teardown stopped the pass over the old ones.
             // A URL disc switches through load(), which starts it there.
-            if titleToReopen != outgoingDiscTitleID, loadGeneration == gen { startAtmosConfirmation() }
+            if titleChanges, loadGeneration == gen { startAtmosConfirmation() }
         } else {
             activeDiscTitleID = nil
             ledgerDiscTitleID = nil

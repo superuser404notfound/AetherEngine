@@ -23,8 +23,9 @@ extension AetherEngine {
     ///     The Atmos and detail probes take it too (AE#1172).
     ///   - discPlaylist: On a Blu-ray, the title to open by its playlist file (`00800.mpls`, as
     ///     `TitleInfo.playlist` names it; case and the `.mpls` suffix do not matter). Wins over
-    ///     `discTitleID`. A name the disc lacks, or any name on a DVD, opens the main title. A folder reads every
-    ///     playlist for it, whatever its `preferredPlaylist` says, so `discTitles` is the whole disc (AE#1171).
+    ///     `discTitleID`. A name the disc lacks or does not list as a title, or any name on a DVD, opens the
+    ///     main title. A folder reads every playlist for it, so `discTitles` is the whole disc, unless the name
+    ///     is the folder's own `preferredPlaylist` (AE#1171).
     /// - Throws: Open errors, `ProbeError` for a controlled stop, or `CancellationError`.
     public nonisolated static func probe(
         url: URL,

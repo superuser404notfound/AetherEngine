@@ -118,7 +118,8 @@ enum DiscReader {
         if let selectPlaylist {
             if let hit = DiscPlaylistName.index(of: selectPlaylist, in: titles) { return hit }
             EngineLog.emit("[disc] playlist \(selectPlaylist) is not a title of this disc "
-                           + "(\(titles.compactMap(\.bdPlaylist))); opening the main title", category: .demux)
+                           + "(\(titles.compactMap(\.bdPlaylist)); playlists under \(Int(BDTitleSelector.minTitleSeconds)) s "
+                           + "and repeated-clip decoys are left out); opening the main title", category: .demux)
             return 0
         }
         return selectTitleID.flatMap { titles.indices.contains($0) ? $0 : nil } ?? 0
@@ -354,10 +355,18 @@ enum DiscReader {
                                                            selectPlaylist: selectPlaylist) { return bluRay }
             return wrapDVDFolder(folder, selectTitleID: dvdTitleID(selectTitleID, selectPlaylist))
         }
-        // The cache is keyed by id, so a pick by playlist reads the disc. The read stores the result under
-        // the id it resolved to, which is what every later open of the session passes.
-        if selectPlaylist == nil, let cacheKey,
-           let cached = DiscRecognitionCache.lookup(key: cacheKey, selectTitleID: selectTitleID) {
+        // The cache is keyed by id. A pick by playlist finds its id in the title list of any entry the
+        // source already has (a probe before the load); without one it reads the disc, and the read stores
+        // the result under the id it resolved to, which is what every later open of the session passes.
+        var cachedTitleID = selectTitleID
+        var cacheUsable = selectPlaylist == nil
+        if let selectPlaylist, let cacheKey, let titles = DiscRecognitionCache.titles(key: cacheKey),
+           let index = DiscPlaylistName.index(of: selectPlaylist, in: titles) {
+            cachedTitleID = index
+            cacheUsable = true
+        }
+        if cacheUsable, let cacheKey,
+           let cached = DiscRecognitionCache.lookup(key: cacheKey, selectTitleID: cachedTitleID) {
             return DiscInfo(reader: ConcatIOReader(base: reader, extents: cached.extents),
                             formatHint: cached.formatHint, titles: cached.titles,
                             selectedTitleIndex: cached.selectedTitleIndex,

@@ -738,12 +738,12 @@ try await player.reloadAtCurrentPosition()
 | --- | --- |
 | `load(url:startPosition:options:audioSourceStreamIndex:discTitleID:discPlaylist:)` | `async throws -> SourceProbe?`. Discardable. Tears down any running session first. Returns the load's own `SourceProbe`, so no second probe is needed. nil on the `nativeRemoteHLS` bypass (no probe runs there), and when a URL source plays although its probe failed. |
 | `load(source:startPosition:options:audioSourceStreamIndex:discTitleID:discPlaylist:)` | Same, for `MediaSource.url` or `.custom(IOReader, formatHint:)`. A custom source whose initial probe fails throws, since it cannot be reopened by URL. |
-
-`discPlaylist` opens a Blu-ray title by its playlist file (`00800.mpls`, as `TitleInfo.playlist` names it; case and the `.mpls` suffix do not matter) and wins over `discTitleID`. A name the disc lacks, or any name on a DVD, opens the main title. `discTitles` stays the whole disc: a folder reads every playlist for it, whatever its `preferredPlaylist` says (AE#1171).
 | `reloadAtCurrentPosition()` | `async throws`. Background reopen at the current position, keeping the options. See note 1 and [below](#reloading-at-the-current-position). |
 | `prepareForItemReplacement()` | One-shot. Keeps the current native `AVPlayerItem` attached until the next `load()` replaces it atomically. See note 2. |
 | `stop(resetDisplayCriteria:finalTeardown:)` | Ends the session: `state` becomes `.idle`, `startupProgress` becomes nil. See note 3. |
 | `AetherEngine.externalSubtitleTrackIDBase` | `100_000`. Synthetic ids of external subtitle tracks start here. |
+
+`discPlaylist` opens a Blu-ray title by its playlist file (`00800.mpls`, as `TitleInfo.playlist` names it; case and the `.mpls` suffix do not matter) and wins over `discTitleID`. The name has to be one of `discTitles`: a name the disc lacks, a playlist the engine leaves out of the list (under 10 s, or a repeated-clip decoy), or any name on a DVD opens the main title. `discTitles` stays the whole disc, so a folder with a `preferredPlaylist` reads every playlist for it, on every open of the session; a name equal to the preference keeps the one-playlist read (AE#1171).
 
 1. **`reloadAtCurrentPosition()` with nothing to reload.** On a custom source it throws `sessionNotReloadable` when there is no session or the reader is forward-only (AE#526). On a URL source with no session it returns without doing anything. Read `sessionReloadRefusal` first to tell the two apart.
 2. **`prepareForItemReplacement()`** is for a host that mounts the engine's own player layer. Without it, that layer shows black across the nil-item gap of a foreground episode or playlist change. The next `load()` consumes it, `stop()` cancels it, and it has no effect when the outgoing session is not native. PiP hosts do not need it: an active PiP window already forces the handover (AE#158).

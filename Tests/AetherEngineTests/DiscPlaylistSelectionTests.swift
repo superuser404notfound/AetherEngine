@@ -99,16 +99,26 @@ struct DiscPlaylistSelectionTests {
         #expect(abs(probe.durationSeconds - 4) < 1)
     }
 
-    // MARK: - A session
-
-    @MainActor
-    private func waitUntil(_ condition: () -> Bool) async throws {
-        let deadline = Date().addingTimeInterval(60)
-        while !condition() {
-            if Date() > deadline { Issue.record("timed out"); return }
-            try await Task.sleep(for: .milliseconds(20))
-        }
+    @Test("a pick of the folder's own preferred playlist keeps the one-playlist read")
+    func pickOfThePreferenceReadsOne() throws {
+        let folder = Self.twoTitleFolder(preferredPlaylist: "00801.mpls")
+        let info = try #require(try DiscReader.wrap(folder, selectPlaylist: "00801"))
+        #expect(info.titles.map(\.bdPlaylist) == ["00801.mpls"])
+        #expect(Self.playlistsRead(folder) == ["BDMV/PLAYLIST/00801.mpls"])
     }
+
+    @Test("after an earlier open of an image, a pick by name comes out of the cache and reads nothing")
+    func imagePickByNameHitsTheCache() throws {
+        DiscReader.clearCache()
+        defer { DiscReader.clearCache() }
+        _ = try #require(try DiscReader.wrap(DataIOReader(data: UDFFixture.blurayImage()), cacheKey: "ae1171://warm"))
+        // Zeros are no disc: only a cache hit can answer this one.
+        let blank = DataIOReader(data: Data(repeating: 0, count: 600 * 1024))
+        let info = try #require(try DiscReader.wrap(blank, selectPlaylist: "00000.mpls", cacheKey: "ae1171://warm"))
+        #expect(info.selectedTitle?.bdPlaylist == "00000.mpls")
+    }
+
+    // MARK: - A session
 
     @Test("load by playlist on a preferred-playlist folder lists the whole disc, and a switch by id keeps it")
     @MainActor
@@ -121,7 +131,7 @@ struct DiscPlaylistSelectionTests {
         #expect(engine.activeDiscTitleID == 1)
 
         engine.selectTitle(id: 0)
-        try await waitUntil { engine.activeDiscTitleID == 0 }
+        try await waitFor { engine.activeDiscTitleID == 0 }
         // The reload reopened the session's folder, which reads the whole disc, not the host's preference.
         #expect(engine.discTitles.map(\.playlist) == ["00800.mpls", "00801.mpls"])
         #expect(engine.selectedDiscTitle?.playlist == "00800.mpls")
@@ -135,9 +145,14 @@ struct DiscPlaylistSelectionTests {
         _ = try await engine.load(source: .custom(Self.twoTitleFolder(preferredPlaylist: "00800.mpls")))
         #expect(engine.discTitles.map(\.playlist) == ["00800.mpls"])
 
+        let identity = engine.trackLedgerSource
         engine.selectTitle(playlist: "00801.MPLS")
-        try await waitUntil { engine.selectedDiscTitle?.playlist == "00801.mpls" }
+        try await waitFor { engine.selectedDiscTitle?.playlist == "00801.mpls" }
         #expect(engine.discTitles.map(\.playlist) == ["00801.mpls"])
+        // Both playlists are title 0 of their one-title list, so the Atmos and DTS:X evidence must not be
+        // keyed by the same source for both.
+        #expect(engine.trackLedgerSource != identity)
+        #expect(engine.activeDiscTitleID == 0)
 
         engine.selectTitle(playlist: "00999")  // not on the disc: nothing moves
         #expect(engine.selectedDiscTitle?.playlist == "00801.mpls")

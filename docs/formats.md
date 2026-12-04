@@ -1864,7 +1864,7 @@ Recognition is the image path with files in place of UDF extents:
 
 A host that already knows the main playlist names it in `preferredPlaylist`, and only that playlist is read and published as the title. The name to pass is `TitleInfo.playlist` from an earlier open, so a host can store it at the first open and skip the scan of every `.mpls` from then on. The concatenating reader opens a clip's file when the read reaches it, and keeps at most three open.
 
-`preferredPlaylist` makes the title list one title long. A host that wants the named title AND the rest of the disc passes the name as `discPlaylist` to `load` or `probe` instead: the engine then reads every playlist, whatever the folder prefers, and keeps reading the folder that way for the whole session, so `selectTitle(id:)` reaches every title (AE#1171).
+`preferredPlaylist` makes the title list one title long. A host that wants the named title AND the rest of the disc passes the name as `discPlaylist` to `load` or `probe` instead: the engine then reads every playlist and keeps reading the folder that way on every open of the session, so `selectTitle(id:)` reaches every title (AE#1171). That costs what a folder without a preference costs. A `discPlaylist` equal to the preference keeps the one-playlist read.
 
 ### DVD-Video folders
 
@@ -1875,7 +1875,7 @@ A listing that holds `VIDEO_TS/` files and no playable Blu-ray title is read as 
 - `engine.discTitles` (`@Published [TitleInfo]`) lists the disc's titles (id, name, duration, chapter count, and what the title is on the disc: `playlist` on Blu-ray, `titleSet` on DVD).
 - On Blu-ray every title also carries its PlayItems (`clips`: clip, `IN_time`, `OUT_time`, STC id, connection condition) and its STN streams (`streams`: kind, PID, coding type, codec, language), read from the `.mpls` alone (AE#1172).
 - `AetherEngine.probe(..., discTitleID:)` opens a chosen title without a session, so a host can read each title's tracks and chapters before playback (AE#1172).
-- `load(..., discPlaylist:)` and `probe(..., discPlaylist:)` open a Blu-ray title by its playlist file (`00800.mpls`; case and the `.mpls` suffix do not matter), on an image, an image over HTTP or a folder, without a probe first to learn its id. The name wins over `discTitleID`. A name the disc lacks, or any name on a DVD, opens the main title and writes a `[disc]` line (AE#1171).
+- `load(..., discPlaylist:)` and `probe(..., discPlaylist:)` open a Blu-ray title by its playlist file (`00800.mpls`; case and the `.mpls` suffix do not matter), on an image, an image over HTTP or a folder, without a probe first to learn its id. The name wins over `discTitleID`. It has to be one of `discTitles`: a name the disc lacks, a playlist the selector leaves out (under 10 s, a repeated-clip decoy), or any name on a DVD opens the main title and writes a `[disc]` line (AE#1171). On an image, a pick by name after an earlier open of the same source finds its id in the cached title list and reads nothing again.
 - `id` is the title's position in this scan, longest first, and can name another title after the disc was replaced. `playlist` and `titleSet` come from the disc itself, so a host stores those to recognize a title at a later open.
 - `engine.selectedDiscTitle` is the active one.
 - `engine.selectTitle(id:)` switches title, rebuilding the pipeline from the new title's head.
