@@ -324,6 +324,17 @@ final class DocumentedConstantsTests: XCTestCase {
         assertDocumented("of 576 lines or fewer", docs)
     }
 
+    func testRebufferProgressNumbersMatchDocumentation() throws {
+        let docs = try documentation()
+        XCTAssertEqual(AudioLookaheadPolicy.rebufferResumeLeadSeconds, 2.0)
+        XCTAssertEqual(RebufferProgress.publishStepSeconds, 0.1)
+        XCTAssertEqual(NativeAVPlayerHost.maximumLiveRebufferTargetMargin, 1.0)
+        assertDocumented("| Software host | The audio lead, or the media buffered ahead when the cushion is further from its threshold. | 2 s of audio lead", docs)
+        assertDocumented("`fraction` changes in steps of at least 0.1 s of buffer", docs)
+        assertDocumented("a target closer than 1 s to it is lowered to 1 s under it", docs)
+        assertDocumented("Readings are throttled to 0.1 s of change.", docs)
+    }
+
     private func documentation() throws -> String {
         let root = Self.repoRoot
         guard let readme = try? String(contentsOf: root.appendingPathComponent("README.md"), encoding: .utf8),

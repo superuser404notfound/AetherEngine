@@ -963,8 +963,10 @@ public struct LoadOptions: Sendable, Equatable {
     /// AVPlayer can still resume earlier by itself; the bar then ends short of full.
     ///
     /// The trade is the one `liveJoinStartsImmediately` makes for the join: a resume on a thinner
-    /// cushion stalls again sooner on a link that is still slow. Values around 2 to 4 s match the
-    /// software path, which resumes at a 2 s audio lead. Only after the session's first roll, never for
+    /// cushion stalls again sooner on a link that is still slow. About 2 s matches the software path,
+    /// which resumes at a 2 s audio lead. AVPlayer never buffers past its forward buffer (4 s on the
+    /// loopback), so a target closer than 1 s to that is lowered to 1 s under it, and a target above the
+    /// live cushion is never reached at all. Only after the session's first roll, never for
     /// the join, a seek or a pause. Ignored for VOD, and on the software path, whose resume rule is its
     /// own (`liveEdgeCushionSeconds` sets its cushion). Non-finite or non-positive values read as nil.
     public var liveRebufferResumeSeconds: Double? = nil

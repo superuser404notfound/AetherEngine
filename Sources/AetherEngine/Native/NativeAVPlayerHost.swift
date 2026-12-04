@@ -101,8 +101,9 @@ final class NativeAVPlayerHost {
     /// AE#1168: the buffer depth at which a mid-stream live rebuffer is resumed by the engine, from
     /// `LoadOptions.liveRebufferResumeSeconds`. nil leaves every such hold to AVPlayer. Per load, live only.
     private(set) var liveRebufferResumeTarget: Double?
-    /// AE#1168: one log line per hold the lever ended, so a session that stalls often stays readable.
-    private var liveRebufferResumeLogged = false
+    /// AE#1168: the lever acts once per hold. If AVPlayer keeps waiting after the call (a separate audio
+    /// rendition still short, say), calling again on every KVO edge would only flap the rate.
+    private var liveRebufferResumeIssued = false
     /// AE#440: spent once the join has either been started by hand or rolled on its own, so the override
     /// belongs to the join and every later hold in the session keeps AVPlayer's own stall policy.
     private var liveJoinImmediateStartSpent: Bool = false
@@ -691,8 +692,19 @@ final class NativeAVPlayerHost {
         self.liveJoinStartsImmediately = contract.isLive && contract.liveJoinStartsImmediately
         // AE#1168: per load for the same reason; a VOD title never inherits a live session's lever.
         self.liveRebufferResumeTarget = Self.liveRebufferResumeTarget(
-            isLive: contract.isLive, requested: contract.liveRebufferResumeSeconds)
-        self.liveRebufferResumeLogged = false
+            isLive: contract.isLive, requested: contract.liveRebufferResumeSeconds,
+            forwardBufferDuration: contract.forwardBufferDuration)
+        self.liveRebufferResumeIssued = false
+        if let requested = contract.liveRebufferResumeSeconds, let target = liveRebufferResumeTarget,
+           target < requested {
+            EngineLog.emit(
+                "[NativeAVPlayerHost] #\(sessionID) AE#1168 live rebuffer target "
+                + String(format: "%.2f", requested) + "s lowered to " + String(format: "%.2f", target)
+                + "s: AVPlayer buffers at most " + String(format: "%.1f", contract.forwardBufferDuration)
+                + "s ahead on this route",
+                category: .engine
+            )
+        }
         self.liveJoinImmediateStartSpent = false
         self.liveJoinImmediateStartProbeInFlight = false
         self.liveJoinThinBufferLogged = false
@@ -974,7 +986,7 @@ final class NativeAVPlayerHost {
                 self.waitingReason = waitingReason.map(AVPlayer.WaitingReason.init(rawValue:))
                 self.timeControlStatus = status
                 self.startLiveJoinImmediatelyIfHolding(waitingReason: reason)
-                if status == .playing { self.liveRebufferResumeLogged = false }
+                if status == .playing { self.liveRebufferResumeIssued = false }
                 self.resumeLiveRebufferIfDeepEnough()
                 // First .playing: re-sample route after 2.5s settle -- AVKit only negotiates HDMI format on playback start (issue #24).
                 // Audit NAT-103: an in-place swap reuses a player that is still `.playing`, and that status
@@ -1786,9 +1798,36 @@ final class NativeAVPlayerHost {
     nonisolated static let minimumLiveJoinBufferAhead: Double = 1.5
 
     /// AE#1168: the lever's target for a load, or nil when the load did not arm it.
-    nonisolated static func liveRebufferResumeTarget(isLive: Bool, requested: Double?) -> Double? {
+    ///
+    /// AVPlayer never holds more than `preferredForwardBufferDuration` ahead (4 s on the loopback), so a
+    /// target at or above it would never be reached and the bar would stop short on every stall. Such a
+    /// target is lowered to one second under it. 0 is AVPlayer's own choice and sets no bound.
+    nonisolated static func liveRebufferResumeTarget(
+        isLive: Bool, requested: Double?, forwardBufferDuration: Double = 0
+    ) -> Double? {
         guard isLive, let requested, requested.isFinite, requested > 0 else { return nil }
-        return requested
+        guard forwardBufferDuration.isFinite, forwardBufferDuration > 0 else { return requested }
+        return min(requested, max(forwardBufferDuration - maximumLiveRebufferTargetMargin,
+                                  minimumLiveJoinBufferAhead))
+    }
+
+    /// AE#1168: how far under the forward buffer a target is held, so it stays reachable.
+    nonisolated static let maximumLiveRebufferTargetMargin: Double = 1.0
+
+    /// AE#1168: the target the engine publishes for the current hold, nil whenever the lever could not
+    /// end this hold. A bar may only show a target the engine will act on, or it could stand full while
+    /// AVPlayer still waits.
+    ///
+    /// Reads the wait reason only. The engine asks from its `$timeControlStatus` sink, which runs before
+    /// this host's mirror holds the new status, while the reason was written one line earlier. The
+    /// engine's phase already says the player waits; the lever checks the status itself.
+    var liveRebufferResumeTargetNow: Double? {
+        Self.liveRebufferLeverTarget(
+            target: liveRebufferResumeTarget,
+            hasEverPlayed: hasEverPlayed,
+            hostWantsToPlay: playIntent,
+            isWaitingToMinimizeStalls: waitingReason == .toMinimizeStalls,
+            engineHoldInFlight: seekInFlight || mountSeekPending || prematureEndRecoveryInFlight)
     }
 
     /// AE#1168: seconds of media AVPlayer holds contiguously ahead of the on-screen frame, from the
@@ -1808,6 +1847,18 @@ final class NativeAVPlayerHost {
     /// Only for `ToMinimizeStalls`: the `EvaluatingBufferingRate` wait of every resume from pause is
     /// brief and not a stall. Never while a seek or a mount seek is landing or a premature-end recovery
     /// re-seeks, since those holds are the engine's own and end on their own terms.
+    nonisolated static func liveRebufferLeverTarget(
+        target: Double?,
+        hasEverPlayed: Bool,
+        hostWantsToPlay: Bool,
+        isWaitingToMinimizeStalls: Bool,
+        engineHoldInFlight: Bool
+    ) -> Double? {
+        guard let target, hasEverPlayed, hostWantsToPlay, isWaitingToMinimizeStalls, !engineHoldInFlight
+        else { return nil }
+        return target
+    }
+
     nonisolated static func shouldResumeLiveRebuffer(
         target: Double?,
         hasEverPlayed: Bool,
@@ -1816,7 +1867,9 @@ final class NativeAVPlayerHost {
         engineHoldInFlight: Bool,
         bufferedAheadSeconds: Double
     ) -> Bool {
-        guard let target, hasEverPlayed, hostWantsToPlay, isWaitingToMinimizeStalls, !engineHoldInFlight
+        guard let target = liveRebufferLeverTarget(
+            target: target, hasEverPlayed: hasEverPlayed, hostWantsToPlay: hostWantsToPlay,
+            isWaitingToMinimizeStalls: isWaitingToMinimizeStalls, engineHoldInFlight: engineHoldInFlight)
         else { return false }
         return bufferedAheadSeconds.isFinite && bufferedAheadSeconds >= target
     }
@@ -1826,27 +1879,19 @@ final class NativeAVPlayerHost {
     /// AVPlayer can still roll before the target on its own estimate; the lever only makes sure it
     /// never waits past it.
     private func resumeLiveRebufferIfDeepEnough() {
+        guard !liveRebufferResumeIssued, timeControlStatus == .waitingToPlayAtSpecifiedRate,
+              let target = liveRebufferResumeTargetNow else { return }
         let ahead = bufferedAheadOfPlayhead
-        guard Self.shouldResumeLiveRebuffer(
-            target: liveRebufferResumeTarget,
-            hasEverPlayed: hasEverPlayed,
-            hostWantsToPlay: playIntent,
-            isWaitingToMinimizeStalls: timeControlStatus == .waitingToPlayAtSpecifiedRate
-                && waitingReason == .toMinimizeStalls,
-            engineHoldInFlight: seekInFlight || mountSeekPending || prematureEndRecoveryInFlight,
-            bufferedAheadSeconds: ahead
-        ) else { return }
+        guard ahead.isFinite, ahead >= target else { return }
+        liveRebufferResumeIssued = true
         // #436: the session's speed lives in `defaultRate`, as for the join.
         let rate = avPlayer.defaultRate != 0 ? avPlayer.defaultRate : 1.0
-        if !liveRebufferResumeLogged {
-            liveRebufferResumeLogged = true
-            EngineLog.emit(
-                "[NativeAVPlayerHost] #\(sessionID) AE#1168 live rebuffer: resuming at rate \(rate) "
-                + "(buffer ahead " + String(format: "%.2f", ahead) + "s, target "
-                + String(format: "%.2f", liveRebufferResumeTarget ?? 0) + "s)",
-                category: .engine
-            )
-        }
+        EngineLog.emit(
+            "[NativeAVPlayerHost] #\(sessionID) AE#1168 live rebuffer: resuming at rate \(rate) "
+            + "(buffer ahead " + String(format: "%.2f", ahead) + "s, target "
+            + String(format: "%.2f", target) + "s)",
+            category: .engine
+        )
         avPlayer.playImmediately(atRate: rate)
     }
 

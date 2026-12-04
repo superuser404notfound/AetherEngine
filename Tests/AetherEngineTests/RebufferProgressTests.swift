@@ -4,7 +4,7 @@ import Testing
 /// AE#1168: a host drawing a rebuffer bar needs the threshold the engine resumes at, and a bar that
 /// fills only when that threshold is met.
 @Suite("Rebuffer progress (AE#1168)", .timeLimit(.minutes(3)))
-struct Issue1168RebufferProgressTests {
+struct RebufferProgressTests {
 
     @Test("the fraction is buffered over target, capped at 1")
     func fraction() {
@@ -68,6 +68,30 @@ struct Issue1168RebufferProgressTests {
         #expect(NativeAVPlayerHost.liveRebufferResumeTarget(isLive: true, requested: nil) == nil)
         #expect(NativeAVPlayerHost.liveRebufferResumeTarget(isLive: true, requested: 0) == nil)
         #expect(NativeAVPlayerHost.liveRebufferResumeTarget(isLive: true, requested: .infinity) == nil)
+    }
+
+    @Test("a target the forward buffer cannot hold is lowered to 1 s under it (AE#1168)")
+    func nativeTargetFitsForwardBuffer() {
+        #expect(NativeAVPlayerHost.liveRebufferResumeTarget(isLive: true, requested: 2, forwardBufferDuration: 4) == 2)
+        #expect(NativeAVPlayerHost.liveRebufferResumeTarget(isLive: true, requested: 4, forwardBufferDuration: 4) == 3)
+        #expect(NativeAVPlayerHost.liveRebufferResumeTarget(isLive: true, requested: 8, forwardBufferDuration: 0) == 8,
+                "0 is AVPlayer's own choice and sets no bound")
+        #expect(NativeAVPlayerHost.liveRebufferResumeTarget(isLive: true, requested: 4, forwardBufferDuration: 2) == 1.5,
+                "never under the join's own floor")
+    }
+
+    @Test("the native target is shown only for a hold the lever would end (AE#1168)")
+    func nativeTargetOnlyWhenLeverApplies() {
+        func target(played: Bool = true, wants: Bool = true, stalls: Bool = true, hold: Bool = false) -> Double? {
+            NativeAVPlayerHost.liveRebufferLeverTarget(
+                target: 2, hasEverPlayed: played, hostWantsToPlay: wants,
+                isWaitingToMinimizeStalls: stalls, engineHoldInFlight: hold)
+        }
+        #expect(target() == 2)
+        #expect(target(played: false) == nil)
+        #expect(target(wants: false) == nil)
+        #expect(target(stalls: false) == nil)
+        #expect(target(hold: true) == nil)
     }
 
     @Test("the native lever resumes a mid-stream stall once the buffer holds the target")

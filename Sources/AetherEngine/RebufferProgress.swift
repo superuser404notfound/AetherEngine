@@ -29,6 +29,9 @@ public struct RebufferProgress: Equatable, Sendable {
         return min(1, bufferedSeconds / targetSeconds)
     }
 
+    /// The smallest change of buffer that is published again.
+    static let publishStepSeconds = 0.1
+
     /// Whether `next` differs enough from this reading to be worth publishing: 0.1 s of buffer, or a
     /// change of which figures are present. Keeps a pump that runs many times a second from flooding
     /// the main actor while the buffer creeps up.
@@ -37,7 +40,7 @@ public struct RebufferProgress: Equatable, Sendable {
         if let a = targetSeconds, let b = next.targetSeconds, abs(a - b) >= 0.05 { return true }
         switch (bufferedSeconds, next.bufferedSeconds) {
         case (nil, nil): return false
-        case let (a?, b?): return abs(a - b) >= 0.1 || ((fraction ?? 0) < 1 && (next.fraction ?? 0) >= 1)
+        case let (a?, b?): return abs(a - b) >= Self.publishStepSeconds || ((fraction ?? 0) < 1 && (next.fraction ?? 0) >= 1)
         default: return true
         }
     }
@@ -75,16 +78,18 @@ extension AetherEngine {
     func refreshRebufferProgress(phase: PlaybackPhase? = nil,
                                  softwareReading: RebufferProgress?? = nil,
                                  nativeRanges: [(Double, Double)]? = nil) {
-        let native = playbackBackend == .native ? nativeHost : nil
+        let isRebuffering = (phase ?? playbackPhase) == .rebuffering
+        // The host reads below cost a ranges scan; outside a rebuffer the answer is nil without them.
+        let native = isRebuffering && playbackBackend == .native ? nativeHost : nil
         let nativeAhead = native.map { host in
             nativeRanges.map { host.bufferedAhead(of: $0) } ?? host.bufferedAheadOfPlayhead
         }
         let next = Self.rebufferProgress(
-            isRebuffering: (phase ?? playbackPhase) == .rebuffering,
+            isRebuffering: isRebuffering,
             backend: audioAVPlayerActive ? .audio : playbackBackend,
             software: playbackBackend == .software ? (softwareReading ?? softwareHost?.rebufferProgress) : nil,
             nativeBufferedAhead: nativeAhead,
-            nativeTarget: native?.liveRebufferResumeTarget)
+            nativeTarget: native?.liveRebufferResumeTargetNow)
         switch (rebufferProgress, next) {
         case (nil, nil): return
         case let (current?, next?) where !current.differsNoticeably(from: next): return
