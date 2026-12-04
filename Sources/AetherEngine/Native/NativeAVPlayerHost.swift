@@ -2114,7 +2114,18 @@ final class NativeAVPlayerHost {
                       !reading.bufferEmpty,
                       reading.aheadSeconds.isFinite,
                       reading.aheadSeconds >= floor else { continue }
-                if acts, self.startLiveJoinFromWitness(item: item, reading: reading, standingSeconds: Self.secondsSince(startedAt)) {
+                if acts {
+                    if self.startLiveJoinFromWitness(item: item, reading: reading, standingSeconds: Self.secondsSince(startedAt)) {
+                        return
+                    }
+                    let ending = Self.liveJoinHoldWitnessEnding(
+                        itemIsCurrent: self.playerItem === item,
+                        waitWasCutShort: self.liveJoinImmediateStartCutShort,
+                        oneShotSpent: self.liveJoinImmediateStartSpent,
+                        hostWantsToPlay: self.playIntent,
+                        isWaitingToPlay: self.timeControlStatus == .waitingToPlayAtSpecifiedRate
+                    ) ?? .holdEnded
+                    account(ending)
                     return
                 }
                 account(.crossed)

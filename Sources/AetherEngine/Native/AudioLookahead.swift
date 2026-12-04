@@ -35,6 +35,47 @@ enum AudioLookaheadPolicy {
     /// the stream has built steady lead. Avoids holding silence for ~0.5 s over frame 0 while
     /// preserving the full 2.0 s cushion for any subsequent mid-stream stall.
     static let startupRebufferResumeLeadSeconds = 0.5
+    /// Forward compressed read-ahead window (seconds) for ringless software Live, allowing upstream
+    /// bursts and post-stall catch-up to grow the packet cushion well past a 4 s startup lead.
+    static let directLivePacketReadAheadSeconds = 16.0
+    /// Progressive rebuffer cushion step and ceiling for ringless Live sessions experiencing
+    /// repeated underruns: starts at 2 s and steps up (+2 s per stall, up to 8 s) so periodic
+    /// jitter does not keep triggering stalls every few seconds.
+    static let directLiveRebufferResumeLeadStepSeconds = 2.0
+    static let directLiveMaxRebufferResumeLeadSeconds = 8.0
+
+    /// Target audio resume lead for ringless software Live playback: keeps fast-start (0.5 s) before
+    /// steady lead is established, then escalates progressively (2 -> 4 -> 6 -> 8 s) across stalls.
+    static func directLiveResumeLeadSeconds(steadyLeadReached: Bool, stallCount: Int) -> Double {
+        guard steadyLeadReached else { return startupRebufferResumeLeadSeconds }
+        let steps = max(0, stallCount - 1)
+        return min(
+            rebufferResumeLeadSeconds + Double(steps) * directLiveRebufferResumeLeadStepSeconds,
+            directLiveMaxRebufferResumeLeadSeconds
+        )
+    }
+
+    /// Ensures the demux loop's audio read gate stays strictly above the active rebuffer resume lead
+    /// so `waitForRenderer(.readGate)` never lifts the hold before the target cushion is rebuilt.
+    static func directLiveTargetAudioLeadSeconds(
+        baseTargetSeconds: Double = targetLeadSeconds,
+        resumeLeadSeconds: Double
+    ) -> Double {
+        max(baseTargetSeconds, resumeLeadSeconds + 2.0)
+    }
+
+    /// Scales the parked video packet ceiling alongside an escalated direct-live audio lead so high
+    /// frame-rate streams (e.g. 60 fps) do not saturate the packet count gate ahead of `resumeLead`.
+    static func directLiveParkedVideoCap(
+        baseCap: Int,
+        targetLeadSeconds: Double,
+        frameRate: Double?
+    ) -> Int {
+        guard targetLeadSeconds > Self.targetLeadSeconds else { return baseCap }
+        let fps = frameRate.flatMap { $0.isFinite && $0 > 0 ? min($0, 240) : nil } ?? SoftwareReadGateBudget.fallbackFrameRate
+        let packets = Int((targetLeadSeconds * fps).rounded(.up)) + SoftwareReadGateBudget.parkedVideoMargin
+        return max(baseCap, min(2048, packets))
+    }
 
     /// AE#1025: a lead this far below zero means the clock has run a full second past the last
     /// audio fed, which an exactly-realtime origin (whose lead sits at its start offset) never
@@ -90,10 +131,11 @@ enum AudioLookaheadPolicy {
         lastFedAudioPTS: Double,
         clockSeconds: Double,
         bufferedAheadSeconds: Double = .infinity,
-        resumeCushionSeconds: Double? = nil
+        resumeCushionSeconds: Double? = nil,
+        resumeLeadSeconds: Double = rebufferResumeLeadSeconds
     ) -> RebufferProgress {
         let lead = lastFedAudioPTS.isFinite && clockSeconds.isFinite ? lastFedAudioPTS - clockSeconds : 0
-        let leadReading = RebufferProgress(bufferedSeconds: lead, targetSeconds: rebufferResumeLeadSeconds)
+        let leadReading = RebufferProgress(bufferedSeconds: lead, targetSeconds: resumeLeadSeconds)
         guard let cushion = resumeCushionSeconds, bufferedAheadSeconds != .infinity else { return leadReading }
         let cushionReading = RebufferProgress(
             bufferedSeconds: bufferedAheadSeconds.isNaN ? 0 : bufferedAheadSeconds, targetSeconds: cushion)

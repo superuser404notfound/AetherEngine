@@ -273,6 +273,71 @@ struct LiveAudioProgressTests {
         #expect(!host.isRebuffering)
     }
 
+    /// Repeated mid-stream stalls on ringless software Live escalate the rebuffer cushion (2s -> 4s).
+    @Test
+    func test_repeatedSourceStall_escalatesRebufferResumeCushion() async throws {
+        let gate1 = ProbeTestGate()
+        let gate2 = ProbeTestGate()
+        let producerReads = ProbeTestBox(0)
+        let data = try LongGOPTransportStreamFixture.data()
+        // Wait at two mid-stream byte offsets: ~1/5 (~6s) after steady lead is earned, then ~2/5 (~13s).
+        let firstThreshold = max(12, (data.count / 5) / 4096)
+        let secondThreshold = max(firstThreshold + 12, (data.count * 2 / 5) / 4096)
+        let reader = ProbeRecordingReader(
+            data: data,
+            chunkSize: 4096,
+            afterRead: {
+                if Thread.current.name == "AetherEngine.SoftwarePacketReadAhead.producer" {
+                    producerReads.update { $0 += 1 }
+                    if producerReads.value == firstThreshold { gate1.wait() }
+                    else if producerReads.value == secondThreshold { gate2.wait() }
+                }
+            },
+            afterCancel: {
+                gate1.open()
+                gate2.open()
+            }
+        )
+        let engine = try AetherEngine()
+        defer {
+            gate1.open()
+            gate2.open()
+            engine.stop()
+        }
+        let log = EngineLogCapture()
+        defer { log.end() }
+        try await engine.load(
+            source: .custom(reader, formatHint: "mpegts"),
+            options: LoadOptions(isLive: true, autoplay: false, preferredDecodePath: .software)
+        )
+        let host = try #require(engine.softwareHost)
+        engine.setRate(2)
+        engine.play()
+
+        // Wait for stall #1 (2.0 s target) after steady lead was established.
+        try await waitFor {
+            (host.isRebuffering && log.matching("[SWHost]").contains { $0.contains("stall #1, target=2.0s") })
+                || engine.errorInfo != nil
+        }
+        try #require(engine.errorInfo == nil)
+        gate1.open()
+
+        // Wait for recovery, continued playback into the second bottleneck, and escalated stall #2 (4.0 s target).
+        try await waitFor {
+            (host.isRebuffering && log.matching("[SWHost]").contains { $0.contains("stall #2, target=4.0s") })
+                || engine.errorInfo != nil
+        }
+        try #require(engine.errorInfo == nil)
+        gate2.open()
+
+        try await waitFor { !host.isRebuffering || engine.errorInfo != nil }
+        #expect(engine.errorInfo == nil)
+        #expect(!host.isRebuffering)
+        let lines = log.matching("[SWHost]")
+        #expect(lines.contains { $0.contains("stall #1, target=2.0s") })
+        #expect(lines.contains { $0.contains("stall #2, target=4.0s") })
+    }
+
     /// Closing is idempotent and the blocked producer retires after its source read returns.
     @Test
     func test_close_sourceStillHeld_retiresWorkerAfterReadReturns() async throws {
@@ -401,6 +466,29 @@ struct LiveAudioProgressTests {
         let host = try #require(engine.softwareHost)
         #expect(host.liveDVRBytes != nil)
         #expect(host.directLiveReadAheadForTesting == nil)
+    }
+
+    /// Enabling liveFastJoin without an explicit DVR window keeps DirectLiveAudioReadAhead active
+    /// even if a host supplied a fallback liveEdgeCushionSeconds.
+    @Test
+    func test_liveFastJoin_ignoresEdgeCushionRing_usesDirectSource() async throws {
+        let engine = try AetherEngine()
+        defer { engine.stop() }
+        var options = LoadOptions(isLive: true, autoplay: false, preferredDecodePath: .software)
+        options.liveFastJoin = true
+        options.liveEdgeCushionSeconds = 30
+
+        try await engine.load(
+            source: .custom(
+                ProbeRecordingReader(data: try LongGOPTransportStreamFixture.data()),
+                formatHint: "mpegts"
+            ),
+            options: options
+        )
+
+        let host = try #require(engine.softwareHost)
+        #expect(host.liveDVRBytes == nil)
+        #expect(host.directLiveReadAheadForTesting != nil)
     }
 
     /// Source EOF is only terminal after retained video and decoded audio have drained.

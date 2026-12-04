@@ -200,6 +200,7 @@ the public-API contract.
 
 ### Performance
 
+- **Faster live joins (`LoadOptions.liveFastJoin`), off-MainActor teardown, dynamic ringless software live buffers, and escalating rebuffer cushion.** Opt-in `LoadOptions.liveFastJoin` tightens `NativeAVPlayerHost`'s hold-witness poll (`0.03 s`) and start floor (`0.8 s`), shortens `SoftwarePlaybackHost`'s pre-keyframe audio alignment drop wait to `0.45 s`, and bypasses the cushion-only DVR ring when `liveEdgeCushionSeconds` is set without `dvrWindowSeconds`; software teardown silences audio immediately and finishes `AudioOutput.stop()` off the main actor. `DirectLiveAudioReadAhead` increases its compressed forward reservoir to 16 s / 24 MiB (16 MiB parked video headroom) so burst deliveries accumulate cushion instead of stalling at 4 s, and mid-stream underruns step the resume target progressively (`2 -> 4 -> 6 -> 8 s`) with matching read-gate headroom to eliminate periodic rebuffering on long-running streams.
 - **Live channels start faster without loosening probe safety or origin caps.** Raw live MPEG-TS over HTTP
   used to wait on FFmpeg's multi-kilobyte format probe and 20-frame frame-rate probe, cold loads serialized
   `AVAudioSession` and `DisplayCapabilities` ahead of the network open, and the tvOS `.brief` display gate

@@ -629,12 +629,19 @@ final class SoftwarePlaybackHost {
     /// publishes no rewind window, so a seek stays refused as on any live-only session.
     nonisolated(unsafe) private var dvrRingHoldsCushionOnly = false
 
-    var liveDVRWindowSeconds: Double? { dvrRingHoldsCushionOnly ? nil : dvrRing?.retainedWindowSeconds }
-    var liveDVRResidentFloor: Double? {
-        guard !dvrRingHoldsCushionOnly, let pts = dvrRing?.oldestKeyframePts else { return nil }
+    /// Internal floor in session seconds of the oldest retained keyframe, used for eviction
+    /// recovery even when `dvrRingHoldsCushionOnly` hides the rewind window from callers.
+    private var internalDVRResidentFloor: Double? {
+        guard let pts = dvrRing?.oldestKeyframePts else { return nil }
         liveEdgeLock.lock(); defer { liveEdgeLock.unlock() }
         guard sessionStartPts.isFinite else { return nil }
         return max(0, pts - sessionStartPts)
+    }
+
+    var liveDVRWindowSeconds: Double? { dvrRingHoldsCushionOnly ? nil : dvrRing?.retainedWindowSeconds }
+    var liveDVRResidentFloor: Double? {
+        guard !dvrRingHoldsCushionOnly else { return nil }
+        return internalDVRResidentFloor
     }
 
     /// AE#560: the live recording sink, read on the demux thread for every source packet.
@@ -799,7 +806,7 @@ final class SoftwarePlaybackHost {
                   old < ring.seqBounds.first,
                   PausedFirstFrame.loopsMayRun(isPlaying: self.isPlaying,
                       pausedBeforeFirstFrame: self.pausedBeforeFirstFrame),
-                  let target = self.liveDVRResidentFloor else { return }
+                  let target = self.internalDVRResidentFloor else { return }
             EngineLog.emit("[SWHost] DVR eviction recovery: cursor=\(old) targetSession=\(target)",
                            category: .swPlayback)
             // Reuse the live seek's decoder/renderer/audio flush, look-ahead reset and
@@ -1499,9 +1506,10 @@ final class SoftwarePlaybackHost {
         if isLive, let window = dvrWindowSeconds {
             _ = prepareLiveDVR(windowSeconds: window, retention: dvrRetention,
                                requestedBytes: liveDVRByteBudget)
-        } else if isLive, let cushion = LiveEdgePolicy.edgeCushion(liveEdgeCushionSeconds) {
+        } else if isLive, !liveFastJoin, let cushion = LiveEdgePolicy.edgeCushion(liveEdgeCushionSeconds) {
             // The plain live feeder plays packets as the demuxer reads them, so there is nothing to
-            // play behind. A ring as deep as the loopback's cushion window gives the join one.
+            // play behind. A ring as deep as the loopback's cushion window gives the join one, unless
+            // liveFastJoin is active (which uses DirectLiveAudioReadAhead + dynamic stall escalation).
             dvrRingHoldsCushionOnly = prepareLiveDVR(
                 windowSeconds: cushion + LiveWindowSizing.edgeCushionWindowMarginSeconds, retention: nil) != nil
         }
@@ -3540,10 +3548,11 @@ final class SoftwarePlaybackHost {
         let diag = demuxDiag
         let keyframeLedger = keyframeLedger
         let directLiveSource = directLiveReadAhead
+        let videoFrameRate = dem.stream(at: vIdx).flatMap { AetherEngine.detectFrameRate(stream: $0) }
         let readGateBudget = SoftwareReadGateBudget(
             audioReadLeadSeconds: dem.dashInterleaveLeadSeconds,
             videoSubsegmentSeconds: dem.dashVideoSubsegmentSeconds,
-            frameRate: dem.stream(at: vIdx).flatMap { AetherEngine.detectFrameRate(stream: $0) })
+            frameRate: videoFrameRate)
         if readGateBudget != .ordinary {
             EngineLog.emit(
                 "[SWHost] AE#1079 read gate sized to the DASH interleave: audio lead "
@@ -3592,6 +3601,7 @@ final class SoftwarePlaybackHost {
                 onEnd: onEndForGeneration,
                 audioTapSink: getAudioTapSink,
                 readGateBudget: readGateBudget,
+                videoFrameRate: videoFrameRate,
                 subtitleStreamIndices: subIndices,
                 subtitleTimeBases: subTimeBases,
                 splitDisplaySetSubtitleStreamIndices: subSplitSetIndices,
@@ -4339,6 +4349,7 @@ final class SoftwarePlaybackHost {
         onEnd: @Sendable (UInt64) -> Void,
         audioTapSink: @Sendable () -> ((@Sendable (CMSampleBuffer) -> Void)?),
         readGateBudget: SoftwareReadGateBudget = .ordinary,
+        videoFrameRate: Double? = nil,
         subtitleStreamIndices: Set<Int32> = [],
         subtitleTimeBases: [Int32: AVRational] = [:],
         splitDisplaySetSubtitleStreamIndices: Set<Int32> = [],
@@ -4452,9 +4463,31 @@ final class SoftwarePlaybackHost {
             noteRebufferProgress(progress, flag)
         }
         // Ringless live startup may briefly drain its post-probe burst before the next TCP chunk
-        // lands. Allow one fast 0.5 s resume before steady lead is established; any later stall
-        // uses the full 2.0 s rebuffer cushion.
+        // lands. Allow one fast 0.5 s resume before steady lead is established; subsequent stalls
+        // escalate progressively (2 -> 4 -> 6 -> 8 s) to absorb periodic jitter.
         var directLiveSteadyLeadReached = false
+        var directLiveStallCount = 0
+        func effectiveDirectLiveResumeLead() -> Double {
+            AudioLookaheadPolicy.directLiveResumeLeadSeconds(
+                steadyLeadReached: directLiveSteadyLeadReached,
+                stallCount: directLiveStallCount
+            )
+        }
+        func effectiveTargetAudioLead() -> Double {
+            guard directLiveSource != nil else { return targetAudioLead }
+            return AudioLookaheadPolicy.directLiveTargetAudioLeadSeconds(
+                baseTargetSeconds: targetAudioLead,
+                resumeLeadSeconds: effectiveDirectLiveResumeLead()
+            )
+        }
+        func effectiveParkedVideoCap() -> Int {
+            guard directLiveSource != nil else { return parkedVideoCap }
+            return AudioLookaheadPolicy.directLiveParkedVideoCap(
+                baseCap: parkedVideoCap,
+                targetLeadSeconds: effectiveTargetAudioLead(),
+                frameRate: videoFrameRate
+            )
+        }
         // The pause/rebuffer arm stays off until the source has proven it can deliver a real
         // lead once, or that it cannot keep up at all (AE#1025): an exactly-realtime origin whose
         // lead never leaves the start offset must not eat a rebuffer pause at every session start.
@@ -4637,9 +4670,9 @@ final class SoftwarePlaybackHost {
             let clock = audioOutput?.currentTimeSeconds ?? .nan
             func holds(videoLead: Double?, pastCap: PastCapRead? = nil) -> Bool {
                 Self.shouldHoldDemuxRead(
-                    parkedCount: parkedVideo.count, parkedCap: parkedVideoCap,
+                    parkedCount: parkedVideo.count, parkedCap: effectiveParkedVideoCap(),
                     clockArmed: clockArmed(), lastAudioPts: lastEnqueuedAudioPtsSec,
-                    clockSeconds: clock, targetLeadSeconds: targetAudioLead, videoLeadSeconds: videoLead,
+                    clockSeconds: clock, targetLeadSeconds: effectiveTargetAudioLead(), videoLeadSeconds: videoLead,
                     pastCap: pastCap)
             }
             guard directLiveSource != nil else {
@@ -4745,7 +4778,7 @@ final class SoftwarePlaybackHost {
                     let wait = Self.parkedRendererWaitSeconds(
                         clockArmed: clockArmed(), lastAudioPts: lastEnqueuedAudioPtsSec,
                         clockSeconds: audioOutput?.currentTimeSeconds ?? .nan, rate: currentRate(),
-                        targetLeadSeconds: targetAudioLead)
+                        targetLeadSeconds: effectiveTargetAudioLead())
                     condition.lock()
                     autoreleasepool {
                         _ = condition.wait(until: Date(timeIntervalSinceNow: wait))
@@ -4771,9 +4804,7 @@ final class SoftwarePlaybackHost {
                 if !directLiveSteadyLeadReached && lead >= AudioLookaheadPolicy.rebufferResumeLeadSeconds {
                     directLiveSteadyLeadReached = true
                 }
-                let resumeLead = directLiveSteadyLeadReached
-                    ? AudioLookaheadPolicy.rebufferResumeLeadSeconds
-                    : AudioLookaheadPolicy.startupRebufferResumeLeadSeconds
+                let resumeLead = effectiveDirectLiveResumeLead()
                 action = AudioLookaheadPolicy.directLiveClockAction(
                     rebuffering: rebuffering,
                     clockRunning: aOut.rate != 0,
@@ -4796,23 +4827,44 @@ final class SoftwarePlaybackHost {
             }
             switch action {
             case .pauseForRebuffer:
+                let wasRebuffering = rebuffering
                 rebuffering = true
+                if directLiveSource != nil && !wasRebuffering && directLiveSteadyLeadReached {
+                    directLiveStallCount += 1
+                }
                 // Clock first, flag second, as in the DVR feeder: the flag hops to the main actor.
                 aOut.pause()
+                let rebufferTarget = directLiveSource != nil
+                    ? effectiveDirectLiveResumeLead()
+                    : AudioLookaheadPolicy.rebufferResumeLeadSeconds
                 publishRebufferProgress(AudioLookaheadPolicy.rebufferProgress(
-                    lastFedAudioPTS: lastEnqueuedAudioPtsSec, clockSeconds: aOut.currentTimeSeconds),
+                    lastFedAudioPTS: lastEnqueuedAudioPtsSec,
+                    clockSeconds: aOut.currentTimeSeconds,
+                    resumeLeadSeconds: rebufferTarget),
                     flag: true)
+                let resumeNote: String
+                if directLiveSource != nil {
+                    let phaseLabel = directLiveStallCount == 0 ? "startup" : "stall #\(directLiveStallCount)"
+                    resumeNote = " (\(phaseLabel), target=\(String(format: "%.1f", rebufferTarget))s)"
+                } else {
+                    resumeNote = ""
+                }
                 EngineLog.emit(
                     "[SWHost] audio lead exhausted (\(String(format: "%.2f", lead))s); "
-                    + "pausing clock for rebuffer",
+                    + "pausing clock for rebuffer\(resumeNote)",
                     category: .swPlayback
                 )
             case .resume:
+                let rebufferTarget = directLiveSource != nil
+                    ? effectiveDirectLiveResumeLead()
+                    : AudioLookaheadPolicy.rebufferResumeLeadSeconds
                 rebuffering = false
                 if directLiveSource != nil { directLiveSteadyLeadReached = true }
                 aOut.setRate(currentRate())
                 publishRebufferProgress(AudioLookaheadPolicy.rebufferProgress(
-                    lastFedAudioPTS: lastEnqueuedAudioPtsSec, clockSeconds: aOut.currentTimeSeconds),
+                    lastFedAudioPTS: lastEnqueuedAudioPtsSec,
+                    clockSeconds: aOut.currentTimeSeconds,
+                    resumeLeadSeconds: rebufferTarget),
                     flag: false)
                 EngineLog.emit(
                     "[SWHost] rebuffered to \(String(format: "%.2f", lead))s audio lead; "
@@ -4821,8 +4873,13 @@ final class SoftwarePlaybackHost {
                 )
             case .none:
                 if rebuffering {
+                    let rebufferTarget = directLiveSource != nil
+                        ? effectiveDirectLiveResumeLead()
+                        : AudioLookaheadPolicy.rebufferResumeLeadSeconds
                     publishRebufferProgress(AudioLookaheadPolicy.rebufferProgress(
-                        lastFedAudioPTS: lastEnqueuedAudioPtsSec, clockSeconds: aOut.currentTimeSeconds))
+                        lastFedAudioPTS: lastEnqueuedAudioPtsSec,
+                        clockSeconds: aOut.currentTimeSeconds,
+                        resumeLeadSeconds: rebufferTarget))
                 }
             }
         }

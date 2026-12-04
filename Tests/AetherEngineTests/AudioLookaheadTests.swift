@@ -188,6 +188,27 @@ struct AudioLookaheadStateTests {
             resumeLeadSeconds: resumeLead, sourceDry: { false }) == .resume)
     }
 
+    @Test("Ringless Live escalates resume cushion progressively across repeated mid-stream stalls")
+    func directLiveResumeLeadEscalatesAcrossStalls() {
+        #expect(AudioLookaheadPolicy.directLiveResumeLeadSeconds(steadyLeadReached: false, stallCount: 0) == 0.5)
+        #expect(AudioLookaheadPolicy.directLiveResumeLeadSeconds(steadyLeadReached: false, stallCount: 3) == 0.5)
+        #expect(AudioLookaheadPolicy.directLiveResumeLeadSeconds(steadyLeadReached: true, stallCount: 1) == 2.0)
+        #expect(AudioLookaheadPolicy.directLiveResumeLeadSeconds(steadyLeadReached: true, stallCount: 2) == 4.0)
+        #expect(AudioLookaheadPolicy.directLiveResumeLeadSeconds(steadyLeadReached: true, stallCount: 3) == 6.0)
+        #expect(AudioLookaheadPolicy.directLiveResumeLeadSeconds(steadyLeadReached: true, stallCount: 4) == 8.0)
+        #expect(AudioLookaheadPolicy.directLiveResumeLeadSeconds(steadyLeadReached: true, stallCount: 10) == 8.0)
+
+        let maxResume = AudioLookaheadPolicy.directLiveMaxRebufferResumeLeadSeconds
+        let targetLead = AudioLookaheadPolicy.directLiveTargetAudioLeadSeconds(resumeLeadSeconds: maxResume)
+        #expect(targetLead > maxResume)
+        #expect(AudioLookaheadPolicy.directLiveParkedVideoCap(
+            baseCap: 256,
+            targetLeadSeconds: AudioLookaheadPolicy.targetLeadSeconds,
+            frameRate: 60) == 256)
+        #expect(AudioLookaheadPolicy.directLiveParkedVideoCap(
+            baseCap: 256, targetLeadSeconds: targetLead, frameRate: 60) >= 600)
+    }
+
     @Test("AE#1121: a clock restarted during the hold is judged by the underrun rule again")
     func directLiveRestartedClockDuringHoldPausesAgain() {
         // A host play() or setRate during the hold starts the synchronizer while the flag is still set.
