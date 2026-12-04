@@ -12,6 +12,13 @@ the public-API contract.
 
 ### Added
 
+- **A probe can open a chosen disc title, and every Blu-ray title lists its clips and streams (AE#1172).**
+  `probe` reported tracks for the main title only, so a host had to start playback to learn another title's
+  languages. Every probe overload now takes `discTitleID`, and `SourceProbe` adds `selectedDiscTitleID` and
+  `discChapters`. `TitleInfo.clips` lists each PlayItem (clip, `IN_time`, `OUT_time`, STC id, connection
+  condition) and `TitleInfo.streams` the STN table (kind, PID, coding type, codec, language), both read from
+  the playlist alone. `aetherctl probe --title N` prints them.
+
 - **`rebufferProgress` says how far a rebuffer is from resuming (AE#1168).** A host knew only that playback
   was rebuffering, not the threshold it waits for, so any bar it drew was a guess: it filled before playback
   resumed, or playback resumed at 40 %. The value carries the buffered seconds, the target and a 0 to 1

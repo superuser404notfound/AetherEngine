@@ -66,7 +66,7 @@ func printUsage() {
     aetherctl: standalone AetherEngine repro harness
 
     Usage:
-      aetherctl probe [--untagged-color hdr10|hlg] [--detect-hdr10plus] [--detect-hdr-vivid] [--detect-dv-el] [--detect-atmos] <url>
+      aetherctl probe [--title N] [--untagged-color hdr10|hlg] [--detect-hdr10plus] [--detect-hdr-vivid] [--detect-dv-el] [--detect-atmos] <url>
       aetherctl serve [--no-dv] [--force-dv] [--dv-base-layer] [--untagged-color hdr10|hlg] [--start-position S] [--iframes] [--atmos-bed 7.1.4 [--bed-format apac|lpcm|auto]] [--audio-index N] [--stereo auto|mono|sbs|ou] <url>
       aetherctl validate [--no-dv] [--force-dv] [--dv-base-layer] <url>
       aetherctl swdecode [--frames N] <url>
@@ -1410,6 +1410,12 @@ if ["probe", "serve", "validate", "swdecode", "extract", "audio", "customio"].co
     let inMemory = takeFlag("--memory", from: &rest)
     let forwardOnly = takeFlag("--forward-only", from: &rest)
     let customAudioIndex = takeIntFlag("--audio-index", from: &rest).map(Int32.init)
+    // `--title N`: probe a disc title other than the main one (AE#1172).
+    let probeTitleID = takeIntFlag("--title", from: &rest)
+    if probeTitleID != nil, first != "probe" {
+        print("ERROR: --title applies to probe only")
+        exit(64)
+    }
     // `--untagged-color hdr10|hlg`: LoadOptions.untaggedVideoColor (AE#1103), for probe and serve.
     let untaggedColor: UntaggedVideoColor
     switch takeStringFlag("--untagged-color", from: &rest) {
@@ -1526,7 +1532,7 @@ if ["probe", "serve", "validate", "swdecode", "extract", "audio", "customio"].co
     }
     switch first {
     case "probe":
-        exit(runProbe(url: url, detecting: probeDetail, untaggedColor: untaggedColor))
+        exit(runProbe(url: url, detecting: probeDetail, untaggedColor: untaggedColor, discTitleID: probeTitleID))
     case "serve":
         runServe(url: url, dvModeAvailable: dvModeAvailable, forceDVWithoutDisplay: forceDV,
                  dolbyVisionHandling: dvHandling,

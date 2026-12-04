@@ -339,7 +339,7 @@ For bilingual viewing and language learning.
 
 ```swift
 // DVD-Video / Blu-ray ISO, local or remote, or a BDMV / VIDEO_TS folder (empty for other sources)
-player.$discTitles             // [TitleInfo]: id, name, durationSeconds, chapterCount, playlist (Blu-ray .mpls), titleSet (DVD VTS) (longest first, id 0 is the main feature)
+player.$discTitles             // [TitleInfo]: id, name, durationSeconds, chapterCount, playlist (Blu-ray .mpls), titleSet (DVD VTS), clips + streams (Blu-ray) (longest first, id 0 is the main feature)
 player.$selectedDiscTitle      // TitleInfo?
 player.selectTitle(id: titleID)       // switch title (rebuilds from the new title's start)
 player.$discChapters           // [ChapterInfo] for the selected title
@@ -352,6 +352,16 @@ player.$mediaChapters          // [ChapterInfo]; startSeconds are seek(to:) valu
 - **A ripped disc folder** plays through `MediaSource.custom` with a `DiscDirectoryReader`, which lists the folder's files and opens one on request. `HTTPDiscDirectoryReader` is the ready-made one for files on a web server.
 - **A remote ISO** plays from its URL, on a server that honours `Range` requests.
 - **To come back to the same title later**, store `TitleInfo.playlist` (Blu-ray) or `titleSet` (DVD), not `id`. The `id` is only the title's place in the current scan.
+- **To read a disc before playing it**, call `AetherEngine.probe(..., discTitleID:)` once per title. The answer has that title's tracks and `discChapters`.
+- **Every Blu-ray title lists its PlayItems and STN streams** in `TitleInfo.clips` and `streams`, read from the playlist without opening a clip. A "play all" playlist shows up as the other titles' clips in a row, and two playlists whose clips match in `clipID`, `inTicks` and `outTicks` are the same title.
+
+```swift
+let probe = try AetherEngine.probe(url: isoURL)
+for title in probe.discTitles {
+    let detail = try AetherEngine.probe(url: isoURL, discTitleID: title.id)
+    print(title.playlist ?? "-", title.clips.map(\.clipID), detail.audioTracks.map(\.language), detail.discChapters.count)
+}
+```
 
 Details in [formats.md › Blu-ray folders](formats.md#blu-ray-folders) and [Remote disc images](formats.md#remote-disc-images-ae860).
 

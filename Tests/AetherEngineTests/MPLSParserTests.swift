@@ -140,25 +140,25 @@ final class MPLSParserTests: XCTestCase {
     }
 
     private func stnTable(video: [[UInt8]] = [], audio: [[UInt8]] = [],
-                          pg: [[UInt8]] = [], ig: [[UInt8]] = []) -> [UInt8] {
+                          pg: [[UInt8]] = [], pipPG: [[UInt8]] = [], ig: [[UInt8]] = []) -> [UInt8] {
         var body: [UInt8] = []
         body += be16(0)                                        // reserved
         body += [UInt8(video.count), UInt8(audio.count), UInt8(pg.count), UInt8(ig.count)]
-        body += [0, 0, 0]                                      // secondary audio / video / PiP PG counts
+        body += [0, 0, UInt8(pipPG.count)]                     // secondary audio / video / PiP PG counts
         body += [UInt8](repeating: 0, count: 5)                // reserved
-        body += (video + audio + pg + ig).flatMap { $0 }
+        body += (video + audio + pg + pipPG + ig).flatMap { $0 }
         return be16(body.count) + body
     }
 
     /// A PlayItem with the full 32-byte fixed header (the short fixture above stops after the UO mask),
     /// optionally a multi-angle block, then an STN table.
     private func fullPlayItem(clip: String, inT: Int, outT: Int,
-                              angles: Int = 1, stn: [UInt8]) -> [UInt8] {
+                              angles: Int = 1, connection: Int = 0, stcID: Int = 0, stn: [UInt8]) -> [UInt8] {
         var body = [UInt8]()
         body += Array(clip.utf8)                 // @0  clip_id
         body += Array("M2TS".utf8)               // @5  codec_id
-        body += be16(angles > 1 ? 0x0010 : 0)    // @9  11 reserved bits, is_multi_angle, connection_condition
-        body.append(0)                           // @11 ref_to_stc_id
+        body += be16((angles > 1 ? 0x0010 : 0) | connection)  // @9 reserved, is_multi_angle, connection_condition
+        body.append(UInt8(stcID))                // @11 ref_to_stc_id
         body += be32(inT)                        // @12
         body += be32(outT)                       // @16
         body += [UInt8](repeating: 0, count: 8)  // @20 UO mask
@@ -252,5 +252,62 @@ final class MPLSParserTests: XCTestCase {
         let pl = try! XCTUnwrap(MPLSParser.parse(makeMPLS(items: [item])))
         XCTAssertEqual(pl.streamLanguages[0x1100], "eng")
         XCTAssertNil(pl.streamLanguages[0x1101])
+    }
+
+    // MARK: - Clip layout and STN streams (AE#1172)
+
+    /// The connection condition sits in the low four bits next to the multi-angle flag; reading the
+    /// whole byte would turn an angle item's 0x10 into a condition of 16.
+    func test_parsesConnectionConditionPerPlayItem() {
+        let stn = stnTable(video: [stnStream(type: 1, pid: 0x1011, coding: 0x1B, language: nil)])
+        let pl = try! XCTUnwrap(MPLSParser.parse(makeMPLS(items: [
+            fullPlayItem(clip: "00001", inT: 0, outT: 90000, connection: 1, stn: stn),
+            fullPlayItem(clip: "00002", inT: 0, outT: 90000, angles: 2, connection: 6, stcID: 1, stn: stn),
+            fullPlayItem(clip: "00003", inT: 0, outT: 90000, connection: 5, stn: stn),
+        ])))
+        XCTAssertEqual(pl.connectionConditions, [1, 6, 5])
+        XCTAssertEqual(pl.stcIDs, [0, 1, 0])
+    }
+
+    /// Every PlayItem's table merged by PID, in first-seen order, PiP PG among the PG streams. A short
+    /// intro item with a small table must not hide the streams the main items declare.
+    func test_mergesSTNStreamsAcrossPlayItems() {
+        let first = stnTable(
+            video: [stnStream(type: 1, pid: 0x1011, coding: 0x24, language: nil)],
+            audio: [stnStream(type: 1, pid: 0x1100, coding: 0x83, language: "eng"),
+                    stnStream(type: 1, pid: 0x1101, coding: 0x81, language: "und")],
+            pg: [stnStream(type: 1, pid: 0x1200, coding: 0x90, language: "deu")],
+            pipPG: [stnStream(type: 1, pid: 0x1A00, coding: 0x90, language: "fra")],
+            ig: [stnStream(type: 1, pid: 0x1400, coding: 0x91, language: "jpn")])
+        let second = stnTable(audio: [stnStream(type: 1, pid: 0x1100, coding: 0x83, language: "ita"),
+                                      stnStream(type: 1, pid: 0x1102, coding: 0x80, language: "spa")])
+        let pl = try! XCTUnwrap(MPLSParser.parse(makeMPLS(items: [
+            fullPlayItem(clip: "00001", inT: 0, outT: 90000, stn: first),
+            fullPlayItem(clip: "00002", inT: 0, outT: 90000, stn: second),
+        ])))
+        XCTAssertEqual(pl.streams, [
+            MPLSStream(kind: .video, pid: 0x1011, codingType: 0x24, language: nil),
+            MPLSStream(kind: .audio, pid: 0x1100, codingType: 0x83, language: "eng"),
+            MPLSStream(kind: .audio, pid: 0x1101, codingType: 0x81, language: nil),
+            MPLSStream(kind: .presentationGraphics, pid: 0x1200, codingType: 0x90, language: "deu"),
+            MPLSStream(kind: .presentationGraphics, pid: 0x1A00, codingType: 0x90, language: "fra"),
+            MPLSStream(kind: .interactiveGraphics, pid: 0x1400, codingType: 0x91, language: "jpn"),
+            MPLSStream(kind: .audio, pid: 0x1102, codingType: 0x80, language: "spa"),
+        ])
+        XCTAssertEqual(pl.streamLanguages[0x1100], "eng")
+        XCTAssertEqual(pl.streamLanguages[0x1102], "spa")
+        XCTAssertEqual(pl.streamLanguages[0x1A00], "fra")
+    }
+
+    /// A table cut short keeps the streams before the cut.
+    func test_truncatedSTNTableKeepsLeadingStreams() {
+        let stn = stnTable(audio: [stnStream(type: 1, pid: 0x1100, coding: 0x80, language: "eng"),
+                                   stnStream(type: 1, pid: 0x1101, coding: 0x80, language: "deu")])
+        var item = fullPlayItem(clip: "00001", inT: 0, outT: 90000, stn: stn)
+        item.removeLast(6)
+        item[0] = UInt8((item.count - 2) >> 8)
+        item[1] = UInt8((item.count - 2) & 0xff)
+        let pl = try! XCTUnwrap(MPLSParser.parse(makeMPLS(items: [item])))
+        XCTAssertEqual(pl.streams.map(\.pid), [0x1100])
     }
 }
