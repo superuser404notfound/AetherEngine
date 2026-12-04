@@ -99,6 +99,13 @@ public final class AetherEngine: ObservableObject {
         didSet { recomputePlaybackPhase() }
     }
 
+    /// How far a mid-playback rebuffer is from resuming (AE#1168). Non-nil exactly while `playbackPhase`
+    /// is `.rebuffering`, and set before the phase is, so a `$playbackPhase` sink can read it. `targetSeconds` and `fraction` are set only where the engine owns the resume: always on
+    /// the software path, and on the AVPlayer video paths for a live session loaded with
+    /// `LoadOptions.liveRebufferResumeSeconds`. Elsewhere AVPlayer decides on an estimate no API exposes,
+    /// so only `bufferedSeconds` is known; the audio-only paths report neither.
+    @Published public internal(set) var rebufferProgress: RebufferProgress? = nil
+
     /// Where the loopback segment cache or software VOD packet cache holds picture right now,
     /// with selected audio coverage required for software A/V, on the same 0-based display axis as
     /// `currentTime`, `duration` and `seek(to:)`. An empty array is the nil-equivalent, and live
@@ -284,6 +291,8 @@ public final class AetherEngine: ObservableObject {
                                         isSeeking: isSeeking,
                                         stall: readerStall,
                                         transportHasRolled: hasTransportRolled)
+        // AE#1168: before the phase, so a `$playbackPhase` sink already reads this phase's reading.
+        refreshRebufferProgress(phase: next)
         if playbackPhase != next { playbackPhase = next }
     }
 

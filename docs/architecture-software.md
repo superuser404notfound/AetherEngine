@@ -264,6 +264,8 @@ A seek closes the arm again. Why both conditions:
 
 So `AudioLookaheadPolicy.clockAction` pauses the clock at `underrunPauseLeadSeconds`, refills, and resumes at `rebufferResumeLeadSeconds`. This mirrors AVPlayer's stall handling on the native path.
 
+**Progress of the hold (AE#1168).** While the clock is held, the pump publishes `AudioLookaheadPolicy.rebufferProgress`: the audio lead against `rebufferResumeLeadSeconds`, or the buffered media against the resume cushion when that is further from its threshold. Its fraction is 1 exactly when `clockAction` resumes. The first reading goes out ahead of the flag and the granting one just before the flag clears, so the engine's `rebufferProgress` runs from the stall to a full bar. Readings are throttled to 0.1 s of change.
+
 **Seek landings near the frontier.** A host app seek does not trigger that rebuffer on purpose. A software live landing closer to the reader's frontier than `rebufferResumeLeadSeconds` is held that far back (`AetherEngine.softwareLiveLanding`, Sodalite#104).
 
 Why: on a real-time source the lead arrives exactly as slowly as it is deep. A landing at the frontier would park the clock for that long, then resume at the same distance behind as the held-back landing starts from.

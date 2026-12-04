@@ -499,6 +499,7 @@ extension AetherEngine {
         host.$loadedVideoRanges
             .sink { [weak self] ranges in
                 self?.refreshRemoteHLSBufferedPosition(rendered: host.renderedTime, ranges: ranges)
+                self?.refreshRebufferProgress(nativeRanges: ranges)
             }
             .store(in: &nativeCancellables)
         // #168: mirror the item's parsed dynamic range into the published format AND program the panel.
@@ -709,7 +710,9 @@ extension AetherEngine {
                       readinessDeadline: RemoteHLSReadinessDeadline.resolvedBudgetSeconds(
                           requested: options.nativeRemoteHLSReadinessBudgetSeconds),
                       // No probe lists this route's audio, so the item's own tracks are the list.
-                      readsBackAudioTracks: true))
+                      readsBackAudioTracks: true,
+                      // AE#1168: the host keeps it for live only.
+                      liveRebufferResumeSeconds: options.liveRebufferResumeSeconds))
 
         // AE#984 R2: the injected renditions nobody picked were held so their extractions would not
         // compete with the origin's start. Subscribed after `host.load`, which reset `isReady`, so a
@@ -1795,6 +1798,10 @@ extension AetherEngine {
                     && Self.nativeWaitIsRebuffer(status: host.timeControlStatus, reason: reason)
             }
             .store(in: &nativeCancellables)
+        // AE#1168: AVPlayer's own buffer is what a stall waits on, so its growth moves the reading.
+        host.$loadedVideoRanges
+            .sink { [weak self] ranges in self?.refreshRebufferProgress(nativeRanges: ranges) }
+            .store(in: &nativeCancellables)
 
         // #93 residual: every stall opens the spurious-pause recovery window (a fresh stall resets
         // the re-assert budget; the pause can trail the stall by tens of seconds while fetches stay
@@ -2082,7 +2089,8 @@ extension AetherEngine {
                       // report the same two channels.
                       audioIsAtmosStreamCopy: nativeVideoSession?.audioIsAtmosStreamCopy == true,
                       nativeVideoFrameDiagnostics: loadedOptions.nativeVideoFrameDiagnostics,
-                      nativeVideoFrameRecovery: loadedOptions.nativeVideoFrameRecovery))
+                      nativeVideoFrameRecovery: loadedOptions.nativeVideoFrameRecovery,
+                      liveRebufferResumeSeconds: loadedOptions.liveRebufferResumeSeconds))
         forceNativeLegibleDeselectedUntilHostSelects()
         // Sodalite#175: from the session's own pick, since a track-switch reload has no active index yet.
         let sessionAudioPick = nativeVideoSession.map(\.activeAudioSourceStreamIndex).flatMap { $0 >= 0 ? Int($0) : nil }
@@ -2438,6 +2446,10 @@ extension AetherEngine {
                 if case .error = self.state { return }
                 self.isBuffering = self.state == .playing && rebuffering
             }
+            .store(in: &softwareCancellables)
+        // AE#1168: the hold's distance from its resume, read off the pump that holds the clock.
+        host.$rebufferProgress
+            .sink { [weak self] reading in self?.refreshRebufferProgress(softwareReading: .some(reading)) }
             .store(in: &softwareCancellables)
         // The feeder's catch-up after an edge rebuffer that resumed behind a backlog: the engine's own
         // rejoin, not a scrub, so it is not bound by the scrubber's contract and lands like the AE#446

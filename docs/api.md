@@ -1158,6 +1158,7 @@ Failures:
 | `$errorInfo` | `PlaybackErrorInfo?`, the machine-readable half of `.error`: a `PlaybackErrorKind` token, plus the underlying `NSError` domain and code where one is involved. Non-nil exactly while `state` is `.error`, and assigned before it. Classify on this, never on the message. See [How a load ends](#how-a-load-ends). |
 | `$playbackPhase` | The one derived state to rely on, and **the only one of these that tracks motion**. See [`playbackPhase`](#playbackphase). |
 | `$isBuffering`, `$isSeeking`, `$seekTarget` | The raw inputs `playbackPhase` combines. See the note below. |
+| `$rebufferProgress` | `RebufferProgress?`: how far a rebuffer is from resuming, for a determinate bar. Non-nil exactly while the phase is `.rebuffering`. See [Rebuffer progress](#rebuffer-progress). |
 | `sourceAuthorizationRefused` | `AnyPublisher<Int, Never>`: the origin answered 401 or 403 to the session's request headers mid-session. One value (the status) per header set. Renew and call `updateRequestHeaders(_:)`; see [Rotating a credential without a rebuild](#rotating-a-credential-without-a-rebuild). |
 | `seekEvents` | `AnyPublisher<SeekEvent, Never>`. See [Seek events](#seek-events). |
 | `$isClockHeld`, `clockHoldEvents` | The software host's clock hold (#800). See [Clock hold](#clock-hold). |
@@ -1181,6 +1182,30 @@ Prefer `$playbackPhase` over stitching `state` + `isBuffering` + `isSeeking` tog
 - **`.stalled(reconnecting: true)`** is a reader that is retrying. **`false`** is a reader that has used up its retries and handed recovery to the producer's reopen. Both mean the source is down.
 - **`.rebuffering`** is published on the AVPlayer-backed paths: the native loopback session, direct remote HLS, and the bare-AVPlayer audio host (a starved progressive stream, once the item has played). `.stalled` cannot occur there, because there is no reader. The software video host publishes it too, from the moment one of its pumps pauses the synchronizer to refill (a dry ring at the live edge, a dry source on live without a DVR window, or an audio lead used up on demand).
 - A source whose connection is retrying reads as `.stalled` on the FFmpeg-backed hosts (software video, FFmpeg audio) once the reader's ladder is running.
+
+#### Rebuffer progress
+
+`$rebufferProgress` says how far a rebuffer is from resuming. It is non-nil exactly while `playbackPhase` is `.rebuffering`, and it is set before the phase, so a `$playbackPhase` sink can read it (AE#1168).
+
+| Field | Meaning |
+|---|---|
+| `bufferedSeconds` | Seconds buffered ahead of the playhead, by the measure the resume waits on. nil where the path cannot measure it. |
+| `targetSeconds` | The buffer at which the engine resumes. nil where AVPlayer decides. |
+| `fraction` | `bufferedSeconds / targetSeconds`, capped at 1. nil without both. |
+
+A target exists only where the engine itself decides when playback resumes:
+
+| Path | `bufferedSeconds` | `targetSeconds` |
+|---|---|---|
+| Software host | The audio lead, or the media buffered ahead when the cushion is further from its threshold. | 2 s of audio lead, or the live cushion. Always set. |
+| AVPlayer video paths (loopback, `nativeRemoteHLS`) | Media AVPlayer holds contiguously ahead of the on-screen frame. | Only for a live session loaded with `liveRebufferResumeSeconds`. |
+| Audio-only hosts | nil | nil |
+
+**Why the AVPlayer paths have no target by default.** AVPlayer resumes on its own estimate of the delivery rate, and no API exposes that threshold. A bar drawn against a guessed target either fills before playback resumes or is cut off halfway. `LoadOptions.liveRebufferResumeSeconds` moves the decision to the engine: once that much media stands ahead of the playhead, the engine calls `playImmediately(atRate:)`, and the option's value becomes the target. AVPlayer can still roll earlier by itself. The bar then ends short of full, but it never stands full while playback waits.
+
+**On the software host** the fraction reaches 1 exactly when the pump resumes the clock. The reading the resume was granted on is published last, so a bar ends full. A source that ends during the hold resumes at once, whatever the fraction says.
+
+**What the host must do:** key the bar's visibility on `$playbackPhase` and its value on `fraction`. Fall back to an indeterminate spinner when `fraction` is nil. For a spoken status (VoiceOver), `fraction` changes in steps of at least 0.1 s of buffer, so announce on a coarser grid of your own.
 
 #### Seek events
 
@@ -2750,6 +2775,7 @@ A "tuning field" is one that `reloadAtCurrentPosition(applying:)` can correct on
 | `liveEdgeCushionSeconds` | nil | How far behind the live edge a live session plays, in seconds. See [`liveEdgeCushionSeconds`](#liveedgecushionseconds). |
 | `liveJoinsAtPlaylistStart` | false | Joins a live HLS ingest at the oldest segment its playlist lists instead of near the edge, for "start from the beginning" on a recording in progress. See [Starting a recording in progress from its beginning](#starting-a-recording-in-progress-from-its-beginning). |
 | `liveJoinStartsImmediately` | true | Cuts AVPlayer's stall-avoidance wait short once at the live join, on an item that has reached `readyToPlay`, over a buffer that is non-empty and at least 1.5 s deep (AE#684). No host can reach this join wait otherwise. See [The tail after the first serve](#the-tail-after-the-first-serve-and-which-signal-survives-it). |
+| `liveRebufferResumeSeconds` | nil | Ends a mid-stream rebuffer of a live session on the AVPlayer paths with `playImmediately` once this many seconds stand buffered ahead, and publishes the value as `rebufferProgress.targetSeconds` (AE#1168). Never for the join, a seek or a pause. Ignored for VOD and on the software path. A resume on a thinner cushion can stall again sooner. See [Rebuffer progress](#rebuffer-progress). |
 | `liveBlockingReload` | nil (auto) | LL-HLS blocking-reload override for loopback live sessions. Auto decides from the observed upstream cadence, which is what keeps a bursty relay out of a `-15410` loop. |
 | `nativeRemoteHLS` | false | Hand a remote `master.m3u8` straight to AVPlayer: no demuxer probe, no loopback. Built for `isLive: true`; a remote HLS VOD URL reaches this route anyway (AE#154). The clock here is item time; see `clock.$sourceTime` (AE#616). |
 | `nativeRemoteHLSIngestFallback` | true | The #168 / #293 carriage recovery and the #363 recovery after a 401/403 refusal on the bypass. Setting it false turns both off. |

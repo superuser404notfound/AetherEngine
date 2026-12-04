@@ -93,6 +93,7 @@ All of these are Combine `@Published` properties on the engine. Subscribe to the
 | `$state` | `.idle`, `.loading`, `.playing`, `.paused`, `.seeking`, `.ended`, `.error(String)` |
 | `$errorInfo` | `PlaybackErrorInfo?`, the machine-readable half of `.error` |
 | `$playbackPhase` | One status for a spinner: `.idle`, `.loading`, `.playing`, `.paused`, `.seeking`, `.rebuffering`, `.stalled(reconnecting:)`, `.ended`, `.error` |
+| `$rebufferProgress` | How far a `.rebuffering` phase is from resuming: buffered seconds, the target and a 0 to 1 `fraction` where the engine owns the resume |
 | `$duration` | Length of the media |
 | `$videoFormat` | `.sdr`, `.hdr10`, `.hdr10Plus`, `.dolbyVision`, `.hlg` |
 | `$isSeeking`, `$seekTarget`, `seekEvents` | Seek progress (see below) |
@@ -122,6 +123,8 @@ The reason: on the native paths the message is `AVPlayerItem.error.localizedDesc
 ### playbackPhase
 
 `playbackPhase` combines state, `isBuffering`, `isSeeking` and source reconnects into one value. Use it for your spinner instead of stitching the raw signals together or matching `EngineLog` text.
+
+During `.rebuffering`, `rebufferProgress.fraction` can drive a real progress bar. On the software path it is always there. On the AVPlayer paths AVPlayer decides when to resume, so a live session gets a fraction only when you load it with `liveRebufferResumeSeconds`, which hands that decision to the engine. Without a fraction, show a spinner. Details in [API › Rebuffer progress](api.md#rebuffer-progress).
 
 ### Seeking
 

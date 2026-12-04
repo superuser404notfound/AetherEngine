@@ -953,6 +953,22 @@ public struct LoadOptions: Sendable, Equatable {
     /// AVPlayer's own policy for the join.
     public var liveJoinStartsImmediately: Bool = true
 
+    /// Seconds of buffer at which the engine itself ends a mid-stream rebuffer of a live session on the
+    /// AVPlayer paths (the native loopback and `nativeRemoteHLS`). Default nil: AVPlayer decides (AE#1168).
+    ///
+    /// Without it AVPlayer resumes on its own estimate of the delivery rate, which no API exposes, so
+    /// `rebufferProgress` carries no target there. Set, the engine calls `playImmediately(atRate:)` once
+    /// this much media stands contiguously ahead of the playhead, and publishes the value as
+    /// `rebufferProgress.targetSeconds`. A progress bar then never fills without playback resuming.
+    /// AVPlayer can still resume earlier by itself; the bar then ends short of full.
+    ///
+    /// The trade is the one `liveJoinStartsImmediately` makes for the join: a resume on a thinner
+    /// cushion stalls again sooner on a link that is still slow. Values around 2 to 4 s match the
+    /// software path, which resumes at a 2 s audio lead. Only after the session's first roll, never for
+    /// the join, a seek or a pause. Ignored for VOD, and on the software path, whose resume rule is its
+    /// own (`liveEdgeCushionSeconds` sets its cushion). Non-finite or non-positive values read as nil.
+    public var liveRebufferResumeSeconds: Double? = nil
+
     /// Join a live HLS ingest at the oldest segment its playlist lists instead of near the live edge.
     /// Default `false` (AE#1090).
     ///
@@ -1476,6 +1492,7 @@ public struct LoadOptions: Sendable, Equatable {
         liveStartupSingleSegmentMinimumSeconds: Double? = nil,
         liveEdgeCushionSeconds: Double? = nil,
         liveJoinStartsImmediately: Bool = true,
+        liveRebufferResumeSeconds: Double? = nil,
         liveJoinsAtPlaylistStart: Bool = false,
         clampsLiveResumeToWindow: Bool = true,
         nativeRemoteHLS: Bool = false,
@@ -1560,6 +1577,7 @@ public struct LoadOptions: Sendable, Equatable {
         self.liveStartupSingleSegmentMinimumSeconds = liveStartupSingleSegmentMinimumSeconds
         self.liveEdgeCushionSeconds = liveEdgeCushionSeconds
         self.liveJoinStartsImmediately = liveJoinStartsImmediately
+        self.liveRebufferResumeSeconds = liveRebufferResumeSeconds
         self.liveJoinsAtPlaylistStart = liveJoinsAtPlaylistStart
         self.clampsLiveResumeToWindow = clampsLiveResumeToWindow
         self.nativeRemoteHLS = nativeRemoteHLS

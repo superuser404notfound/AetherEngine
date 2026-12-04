@@ -156,6 +156,7 @@ A seek stays visible through `isSeeking` and `seekEvents`. The reader axis is vi
 
 - The software host publishes its pumps' hold as `isRebuffering`. That is folded into `isBuffering` the same way the audio host's wait is, so the phase turns `.rebuffering` the moment the clock stops. A live source that merely pauses therefore reads `.rebuffering`, not `.playing` over a still picture ([history](measurements.md#live-pause-read-as-playing)).
 - When the software on-demand loop pauses, and how it resumes: [architecture-software.md, Rebuffering on the on-demand loop](architecture-software.md#rebuffering-on-the-on-demand-loop).
+- `rebufferProgress` reports how far a rebuffer is from resuming (AE#1168). The software pumps publish their own resume condition (`AudioLookaheadPolicy.rebufferProgress`). On the AVPlayer paths the engine reads AVPlayer's loaded ranges ahead of the on-screen frame, and has a target only when `liveRebufferResumeSeconds` lets `NativeAVPlayerHost` end the hold itself with `playImmediately`. The value follows the phase, not `isBuffering`, because the raw flag is also up during a live join's hold.
 
 **`.stalled(reconnecting:)`** is a problem with the source connection (a drop, or a 429 / 503 backoff) while the `AVIOReader` retries.
 

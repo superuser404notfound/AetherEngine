@@ -12,6 +12,17 @@ the public-API contract.
 
 ### Added
 
+- **`rebufferProgress` says how far a rebuffer is from resuming (AE#1168).** A host knew only that playback
+  was rebuffering, not the threshold it waits for, so any bar it drew was a guess: it filled before playback
+  resumed, or playback resumed at 40 %. The value carries the buffered seconds, the target and a 0 to 1
+  `fraction`, and is non-nil exactly while `playbackPhase` is `.rebuffering`. The software path always has a
+  target, since the engine resumes there itself.
+- **`LoadOptions.liveRebufferResumeSeconds` lets the engine end a live rebuffer on the AVPlayer paths
+  (AE#1168).** AVPlayer resumes on its own rate estimate, which no API exposes, so these paths report a
+  target only with this option. Set, the engine calls `playImmediately` once that much media stands ahead of
+  the playhead, and the value is the bar's target. Off by default; a resume on a thinner cushion can stall
+  again sooner.
+
 - **`SystemCaptionRequest.trackID` names the track behind a caption pick (AE#1141).** The request carried
   only a language, so on a file with a forced English ahead of a full one, a host answered the viewer's
   pick of the full track with the forced one. The engine now maps the picked option back to its own

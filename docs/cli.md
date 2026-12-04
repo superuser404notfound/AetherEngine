@@ -594,6 +594,7 @@ Other lines `play` prints:
 | `--readiness-budget SECONDS` | `LoadOptions.nativeRemoteHLSReadinessBudgetSeconds` (AE#1123): how long the bypass waits with nothing happening before `.noPlayableTrackWithinBudget`. Pair with `--native-hls`. | engine default (45 s) |
 | `--standard-join`, `--fast-zap`, `--live-cushion SECONDS` | Live join profile and cushion. See [Shared flags](#shared-flags). | `.fastZap`, engine default |
 | `--live-start-immediately` / `--no-live-start-immediately` | `LoadOptions.liveJoinStartsImmediately` (AE#440). | on |
+| `--live-rebuffer-resume SECONDS` | `LoadOptions.liveRebufferResumeSeconds` (AE#1168): the engine ends a mid-stream live rebuffer at this depth. | off (AVPlayer decides) |
 | `--live-join-at-start` | `LoadOptions.liveJoinsAtPlaylistStart` (AE#1090): joins at the oldest listed segment. Pair with [`hlsfixture --recording-backlog`](#a-recording-in-progress---recording-backlog). | off |
 | `--header "Name: Value"` | `LoadOptions.httpHeaders`, repeatable. | none |
 | `--trust-any-certificate` | Answers `EngineTLS.serverTrustEvaluator` for every origin (AE#495). | off |
@@ -844,6 +845,15 @@ Each drill first heals the session with pause + play, so a defect one drill prov
 **`--standard-join`, `--fast-zap` and `--live-cushion`** are explained under [Live join and cushion](#live-join-and-cushion). Pair them with `--live`.
 
 **`--live-start-immediately` / `--no-live-start-immediately`** set `LoadOptions.liveJoinStartsImmediately`, which cuts AVPlayer's stall-avoidance hold short once at the live join (AE#440). It is **on by default** since 6.55.0, so `--no-live-start-immediately` drives the control arm. The positive one is still accepted.
+
+**`--live-rebuffer-resume SECONDS`** sets `LoadOptions.liveRebufferResumeSeconds` (AE#1168). Every `play` run prints `REBUFFER buffered=… target=… fraction=…` while the phase is `.rebuffering` and `REBUFFER end` when it leaves it, on every path. To provoke mid-stream stalls on a Mac, serve a live origin below the stream's bitrate:
+
+```bash
+Scripts/hls-burst-origin.py --dir seg6 --rate-kbps 1450 &
+aetherctl play --live --live-ingest --seconds 100 --live-rebuffer-resume 2 http://127.0.0.1:8684/live.m3u8
+```
+
+With the flag, each stall ends on an `AE#1168 live rebuffer: resuming at rate 1.0 (buffer ahead 2.09s, target 2.00s)` line and the last `REBUFFER` reads `fraction=1.00`. Without it, the lines carry `target=-` and AVPlayer resumes on its own. Add `--sw` to watch the software host's own target (2 s of audio lead).
 
 The hold it addresses does not reproduce on a Mac: loopback answers at memory speed, so AVPlayer starts at once either way. The flag drives the engine end of a device A/B and proves nothing from a Mac ([Measurements › the live-start hold](measurements.md#play-the-live-start-hold-ae440)). The device numbers are in the live-join section of `api.md`.
 
