@@ -62,6 +62,11 @@ the public-API contract.
 
 ### Fixed
 
+- **SubRip text that is not UTF-8 shows up (PR #1164).** libavcodec drops every event of a text subtitle that is not valid
+  UTF-8, so an embedded Windows-1252 or Windows-1254 SubRip track delivered packets and no cue
+  (`outcome=undecodable`), and such an `.srt` sidecar showed nothing. The embedded and the sidecar decoder now
+  re-encode such a packet before decoding: Windows-1254 for a Turkish track or text with bytes only Turkish uses
+  in that page, Windows-1252 otherwise. UTF-8 is untouched. Covered by `SubtitleTextCharsetTests`.
 - **An https redirect to http on the same origin is followed over https, whatever ATS allows (AE#1159).**
   The upgrade from #954 stood down for every host the app's ATS settings let through, so an app with
   `NSAllowsArbitraryLoads` followed a TLS-terminating proxy's `http://` link to its own public host in the

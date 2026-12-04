@@ -181,6 +181,8 @@ enum SubtitleDecoder {
         let codedHeight: Int
 
         let preparationPolicy: ExternalSubtitlePreparationPolicy?
+        /// The sidecar's declared language, which picks the code page for SubRip text that is not UTF-8.
+        let textLanguage: String?
         var textBytes = 0
         var limitExceeded = false
         var decodeFailed = false
@@ -240,6 +242,7 @@ enum SubtitleDecoder {
 
             self.streamIndex = streamIndex
             self.codecCtx = ctx
+            self.textLanguage = SubtitleTextCharset.declaredLanguage(of: stream)
             let timeBase = stream.pointee.time_base
             self.tbSec = Double(timeBase.num) / Double(timeBase.den)
             self.keepMarkup = keepMarkup
@@ -287,7 +290,13 @@ enum SubtitleDecoder {
         func decode(packet pkt: UnsafeMutablePointer<AVPacket>) {
             var sub = AVSubtitle()
             var gotSub: Int32 = 0
-            let ret = avcodec_decode_subtitle2(codecCtx, &sub, &gotSub, pkt)
+            let ret: Int32
+            if let utf8 = SubtitleTextCharset.reencodedPayload(
+                of: pkt, codecID: codecCtx.pointee.codec_id, language: textLanguage) {
+                ret = SubtitleTextCharset.decode(utf8, as: pkt, ctx: codecCtx, sub: &sub, gotSub: &gotSub)
+            } else {
+                ret = avcodec_decode_subtitle2(codecCtx, &sub, &gotSub, pkt)
+            }
             if preparationPolicy != nil && ret < 0 { decodeFailed = true; return }
             guard ret >= 0, gotSub != 0 else { return }
 
