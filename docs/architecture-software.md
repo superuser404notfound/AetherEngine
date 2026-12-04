@@ -35,7 +35,7 @@ The software path decodes in the engine and renders through sample-buffer layers
 - **Video:** decoders that output `CVPixelBuffer`s.
   - dav1d for AV1.
   - VideoToolbox with a libavcodec fallback for VP9.
-  - `HardwareVideoDecoder` (VideoToolbox) for HEVC and AV1 Dolby Vision.
+  - `HardwareVideoDecoder` (VideoToolbox) for progressive 8-bit 4:2:0 H.264 (with Annex-B conversion and runtime software fallback), HEVC, and AV1 Dolby Vision.
   - `DualLayerVideoDecoder` for Dolby Vision FEL.
   - FFmpeg's native decoder for VP8 / MPEG-4 Part 2 / MPEG-2 / VC-1 and the rest.
 - **Audio:** an audio producer (`SoftwareAudioProducing`, the component that turns the audio track into `CMSampleBuffer`s). It does one of three things: libavcodec PCM decode, pass E-AC-3 JOC through compressed, or render an APAC / PCM object-audio bed for TrueHD Atmos and DTS:X (`SoftwareAtmosRoute`).
@@ -108,6 +108,13 @@ The software host first tries a hardware-only VideoToolbox session for VP9 profi
 - Before that replacement it checks the feed epoch (a counter that every decoder flush advances, and every seek flushes) under the session lock. So a packet from before a seek cannot discard the current reference pictures.
 
 Playback stays on the software presentation route, because AVPlayer's HLS path does not accept VP9. HEVC hardware probing, Dolby Vision selection and HDR10+ delivery work as before.
+
+### H.264 hardware decode
+
+Progressive 8-bit 4:2:0 H.264 routed to the software host (for example live MPEG-TS or forced software playback) uses `HardwareVideoDecoder` with `SoftwareVideoDecoder` as its fallback. Interlaced H.264 (including `#150` `AV_FIELD_UNKNOWN` with SPS `frame_mbs_only_flag == 0`), 3D MVC (`#435` `AV_STEREO3D_FRAMESEQUENCE` or Multiview/Stereo High profiles), High 10 / 4:2:2 / 4:4:4, and inverse-telecine streams (`#853`) stay on `SoftwareVideoDecoder`.
+
+- `VideoToolboxVideoFormat` converts Annex-B packets to 4-byte length-prefixed AVCC, tracks active SPS/PPS sets keyed by ID (`sps_id` / `pps_id`) across multi-parameter-set and split SPS/PPS packets, and synthesizes `avcC` records.
+- `HardwareVideoDecoder` refreshes pixel-aspect and colorimetry metadata on mid-stream SPS changes, extracts and reorders H.264 A53 (`GA94`) SEI closed captions into presentation order, and falls back to `SoftwareVideoDecoder` at runtime if a lazy in-band Annex-B open fails or reveals an interlaced/unsupported SPS.
 
 ### VideoToolbox output metadata
 

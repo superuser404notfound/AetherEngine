@@ -209,7 +209,7 @@ Notes:
 | `TelecineCadenceProbe.swift` | The load-time inverse telecine sample (#853): which sources are sampled, the `fieldmatch` + `idet` sampler, the film / video decision over its samples, and the frame, packet and wall-clock budgets. |
 | `ParserInit.swift` | `parserInit(_:)`: calls `av_parser_init` with whichever parameter type the linked libavcodec declares (`int` in FFmpeg 8, `enum AVCodecID` from FFmpeg 9). |
 | `VideoRoutingPolicy.swift` | Pure dispatch rule by codec and field order. See note. |
-| `HardwareVideoDecoder.swift` | Software path: VideoToolbox hardware decoder (HEVC, VP9, AV1 Dolby Vision) for sources routed away from AVPlayer. |
+| `HardwareVideoDecoder.swift` | Software path: VideoToolbox hardware decoder (progressive 8-bit 4:2:0 H.264 with Annex-B conversion, A53 SEI captions, and lazy in-band software fallback; HEVC; VP9; AV1 Dolby Vision) for sources routed away from AVPlayer. |
 | `DualLayerVideoDecoder.swift` | Software path: Dolby Vision Profile 7 FEL (`DualLayerDolbyVision` trait). See note. |
 | `SoftwareVideoDecoder.swift` | Software path: libavcodec/dav1d → `CVPixelBuffer` (NV12 / P010), HDR10+ side data, HDR10 static metadata. 10-bit AV1 reaches P010 through `GPUFrameConverter`, in a `PipelinedFrameStage` of its own when the playback host sets `overlapsGPUConversion`. |
 | `GPUFrameConverter.swift` | Software path: converts a 10-bit AV1 frame to P010 in one Metal pass and applies its film grain there (dav1d exports the grain instead of applying it). `encode` and `finished` for the pipeline, with buffers per frame on the GPU; `convert` waits. `sws_scale` stays the fallback. |
@@ -222,7 +222,7 @@ Notes:
 | `DeinterlaceHardwareWarmup.swift` | On-demand, process-wide prewarm of the deinterlace filter's hardware pipeline. See note. |
 | `PixelAspectPolicy.swift` | Whether a declared sample aspect ratio should be believed. See note. |
 | `VideoDecoderOpener.swift` | Opens the preferred video decoder and falls back atomically before the demux loop captures its pipeline. |
-| `VideoToolboxVideoFormat.swift` | Builds the Core Media format description `HardwareVideoDecoder` needs, synthesizing VP9's `vpcC` from probed parameters. |
+| `VideoToolboxVideoFormat.swift` | Builds the Core Media format description `HardwareVideoDecoder` needs: H.264 hardware eligibility, `avcC` synthesis, Annex-B conversion, and keyed SPS/PPS tracking; HEVC/AV1 pass-through; and VP9 `vpcC` synthesis from probed parameters. |
 | `VideoToolboxOutputMetadataNormalizer.swift` | Adds codec-declared colour metadata to VideoToolbox output that lacks it, through a pixel-transfer pool rather than mutating the frame. |
 | `ColorDescription.swift` | A stream's colour description merged from bitstream (VUI) and container (AE#499). |
 | `HDR10StaticMetadataSEI.swift` | AE#957: the stream's HDR10 static metadata (container side data, `hvcC` / `av1C`, key-frame SEI or AV1 metadata OBUs, a decoded frame's side data) in Core Video's byte layout. |

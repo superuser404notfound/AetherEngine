@@ -312,7 +312,7 @@ final class SoftwarePlaybackHost {
     // MARK: - Internals
 
     private let renderer: SampleBufferRenderer
-    /// Swapped per codec at load(): SoftwareVideoDecoder for AV1 and unsupported hardware formats, HardwareVideoDecoder for HEVC/VP9. Protocol keeps the demux loop codec-agnostic.
+    /// Swapped per codec at load(): SoftwareVideoDecoder for AV1 and unsupported hardware formats, HardwareVideoDecoder for H.264/HEVC/VP9/AV1 DV. Protocol keeps the demux loop codec-agnostic.
     private var videoDecoder: any VideoDecodingPipeline
     private var audioDecoder: (any SoftwareAudioProducing)?
     /// What the object renderer is doing on this host; nil unless TrueHD Atmos or DTS:X is rendered.
@@ -1360,9 +1360,21 @@ final class SoftwarePlaybackHost {
     func selectVideoDecoder(
         codecID: AVCodecID,
         canHardwareDecode: Bool,
-        dvProfile: Int?
+        dvProfile: Int?,
+        stereo3DType: AVStereo3DType? = nil
     ) -> any VideoDecodingPipeline {
-        if (codecID == AV_CODEC_ID_VP9 || codecID == AV_CODEC_ID_H264) && canHardwareDecode {
+        if codecID == AV_CODEC_ID_H264 {
+            if canHardwareDecode,
+               !deinterlaceConfig.inverseTelecine,
+               !VideoRoutingPolicy.routesSoftwareForMultiviewCarriage(
+                   codecID: codecID,
+                   stereo3DType: stereo3DType
+               ) {
+                return HardwareVideoDecoder()
+            }
+            return SoftwareVideoDecoder()
+        }
+        if codecID == AV_CODEC_ID_VP9 && canHardwareDecode {
             return HardwareVideoDecoder()
         }
         if codecID == AV_CODEC_ID_HEVC && canHardwareDecode {
@@ -1549,16 +1561,25 @@ final class SoftwarePlaybackHost {
             guard !stopRequested else { return }
         }
 
-        // VP9 tries a hardware session with a software fallback at open. HEVC uses VideoToolbox
-        // only when the probe proves that this exact format opens a hardware session;
-        // everything else -> libavcodec. Replace wholesale to prevent state bleed. #2: HardwareVideoDecoder
-        // requires a HW decoder and has no software fallback, so an HEVC Rext stream on hardware without a
-        // HW decoder must go to libavcodec. AE#461: so must every format the probe cannot classify (in-band
-        // parameter sets, Annex-B extradata), which the routing gate reads as "keep native" but which
-        // HardwareVideoDecoder, building from the hvcC alone, can never open.
+        // VP9 and progressive 8-bit 4:2:0 H.264 try a hardware session with a software fallback at open
+        // (and runtime software fallback for lazy in-band Annex-B H.264 open failures). Interlaced H.264
+        // (#150), 3D MVC H.264 (#435), and inverse-telecine H.264 (#853) stay on SoftwareVideoDecoder.
+        // HEVC uses VideoToolbox only when the probe proves that this exact format opens a hardware
+        // session; everything else -> libavcodec. Replace wholesale to prevent state bleed. #2:
+        // HardwareVideoDecoder requires a HW decoder and has no software fallback for HEVC, so an HEVC
+        // Rext stream on hardware without a HW decoder must go to libavcodec. AE#461: so must every
+        // HEVC format the probe cannot classify (in-band parameter sets, Annex-B extradata), which the
+        // routing gate reads as "keep native" but which HardwareVideoDecoder, building from the hvcC
+        // alone, can never open.
+        let streamStereo3DType = AetherEngine.stereo3DType(stream: vStream)
         if let codecpar = vStream.pointee.codecpar,
            codecpar.pointee.codec_id == AV_CODEC_ID_VP9
             || (codecpar.pointee.codec_id == AV_CODEC_ID_H264
+                && !deinterlaceConfig.inverseTelecine
+                && !VideoRoutingPolicy.routesSoftwareForMultiviewCarriage(
+                    codecID: codecpar.pointee.codec_id,
+                    stereo3DType: streamStereo3DType
+                )
                 && VideoToolboxVideoFormat.h264SupportsHardware(codecpar: UnsafePointer(codecpar)))
             || (codecpar.pointee.codec_id == AV_CODEC_ID_HEVC
                 && VTCapabilityProbe.hardwareDecodeVerdict(codecpar: codecpar).opensHardwareDecoder) {
@@ -1567,7 +1588,8 @@ final class SoftwarePlaybackHost {
             let chosen = selectVideoDecoder(
                 codecID: codecpar.pointee.codec_id,
                 canHardwareDecode: true,
-                dvProfile: dvProfile
+                dvProfile: dvProfile,
+                stereo3DType: streamStereo3DType
             )
             videoDecoder = chosen
             #if DualLayerDolbyVision
@@ -1751,6 +1773,28 @@ final class SoftwarePlaybackHost {
         }
         videoDecoder.onA53Captions = { [weak self] triplets, pts in
             self?.onA53Captions?(triplets, pts)
+        }
+        if let hw = videoDecoder as? HardwareVideoDecoder {
+            let capturedDeinterlace = deinterlaceConfig
+            hw.softwareFallbackFactory = {
+                let decoder = SoftwareVideoDecoder()
+                decoder.deinterlaceConfig = capturedDeinterlace
+                return decoder
+            }
+            hw.onFallbackToSoftware = { [weak self] in
+                Task { @MainActor [weak self] in
+                    guard let self, !self.stopRequested else { return }
+                    self.renderer.setReorderDepth(SampleBufferRenderer.reorderDepth(forHardwareDecoder: false))
+                }
+            }
+            hw.onFatalDecodeError = { [weak self] error in
+                Task { @MainActor [weak self] in
+                    guard let self, SoftwareReadAdmission.admitsSessionFailure(stopRequested: self.stopRequested) else { return }
+                    self.failure = PlaybackErrorInfo(
+                        kind: .softwarePipelineFailed,
+                        message: "Playback error: \(error.localizedDescription)")
+                }
+            }
         }
 
         if resolvedAudioIdx >= 0, let aStream = dem.stream(at: resolvedAudioIdx),

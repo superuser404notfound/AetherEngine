@@ -288,6 +288,220 @@ struct SoftwareDecoderSelectionTests {
         }
         #expect(sliceOnly.sps.isEmpty)
         #expect(sliceOnly.pps.isEmpty)
+        #expect(sliceOnly.hasVCL)
+    }
+
+    @Test("H.264 #150 interlaced SPS with AV_FIELD_UNKNOWN and #435 MVC profiles stay on SoftwareVideoDecoder")
+    func h264InterlacedSPSAndMVCProfileRejection() throws {
+        // Real 1080i Main 4.0 PAFF SPS (frame_mbs_only_flag == 0) and 720p progressive SPS.
+        let interlacedSPS: [UInt8] = [0x67, 0x4D, 0x40, 0x28, 0xEC, 0xA0, 0x3C, 0x02, 0x23, 0xED]
+        let progressiveSPS: [UInt8] = [
+            0x67, 0x64, 0x00, 0x1F, 0xAC, 0xD9, 0x40, 0x50, 0x05, 0xBB, 0x01, 0x6A,
+            0x02, 0x04, 0x02, 0x80, 0x00, 0x00, 0x03, 0x00, 0x80, 0x00, 0x00, 0x1E,
+            0x07, 0x8C, 0x18, 0xCB,
+        ]
+        let pps: [UInt8] = [0x68, 0xEF, 0xBC, 0xB0]
+
+        let ctx = try #require(avformat_alloc_context())
+        defer { avformat_free_context(ctx) }
+        let stream = try #require(avformat_new_stream(ctx, nil))
+        let p = try #require(stream.pointee.codecpar)
+        p.pointee.codec_id = AV_CODEC_ID_H264
+        p.pointee.codec_type = AVMEDIA_TYPE_VIDEO
+        p.pointee.width = 1920
+        p.pointee.height = 1080
+        p.pointee.format = AV_PIX_FMT_YUV420P.rawValue
+        p.pointee.field_order = AV_FIELD_UNKNOWN
+
+        let annexBExtradata: [UInt8] = [0, 0, 0, 1] + interlacedSPS + [0, 0, 0, 1] + pps
+        let extraBuf = av_malloc(annexBExtradata.count + Int(AV_INPUT_BUFFER_PADDING_SIZE))!
+            .assumingMemoryBound(to: UInt8.self)
+        annexBExtradata.withUnsafeBytes { extraBuf.update(from: $0.bindMemory(to: UInt8.self).baseAddress!, count: annexBExtradata.count) }
+        p.pointee.extradata = extraBuf
+        p.pointee.extradata_size = Int32(annexBExtradata.count)
+
+        // #150: AV_FIELD_UNKNOWN + interlaced SPS must stay on SoftwareVideoDecoder.
+        #expect(!VideoToolboxVideoFormat.h264SupportsHardware(codecpar: UnsafePointer(p)))
+
+        // Concrete progressive probe overrides SPS tie-breaker.
+        p.pointee.field_order = AV_FIELD_PROGRESSIVE
+        #expect(VideoToolboxVideoFormat.h264SupportsHardware(codecpar: UnsafePointer(p)))
+
+        // #435: Multiview High (118) and Stereo High (128) must stay on SoftwareVideoDecoder.
+        p.pointee.profile = AV_PROFILE_H264_MULTIVIEW_HIGH
+        #expect(!VideoToolboxVideoFormat.h264SupportsHardware(codecpar: UnsafePointer(p)))
+        p.pointee.profile = AV_PROFILE_H264_STEREO_HIGH
+        #expect(!VideoToolboxVideoFormat.h264SupportsHardware(codecpar: UnsafePointer(p)))
+
+        // In-band SPS compatibility check rejects interlaced, High 10, 4:2:2, 4:4:4, and MVC.
+        #expect(!VideoToolboxVideoFormat.h264SPSIsHardwareCompatible(Data(interlacedSPS)))
+        #expect(VideoToolboxVideoFormat.h264SPSIsHardwareCompatible(Data(progressiveSPS)))
+        #expect(!VideoToolboxVideoFormat.h264SPSIsHardwareCompatible(Data([0x67, 110, 0x00, 0x28, 0xAC])))
+        #expect(!VideoToolboxVideoFormat.h264SPSIsHardwareCompatible(Data([0x67, 122, 0x00, 0x28, 0xAC])))
+        #expect(!VideoToolboxVideoFormat.h264SPSIsHardwareCompatible(Data([0x67, 244, 0x00, 0x28, 0xAC])))
+        #expect(!VideoToolboxVideoFormat.h264SPSIsHardwareCompatible(Data([0x67, 118, 0x00, 0x28, 0xAC])))
+        #expect(!VideoToolboxVideoFormat.h264SPSIsHardwareCompatible(Data([0x67, 128, 0x00, 0x28, 0xAC])))
+    }
+
+    @MainActor
+    @Test("H.264 #435 stereo3D frame-sequence and #853 inverseTelecine stay on SoftwareVideoDecoder")
+    func h264Stereo3DAndInverseTelecineStaySoftware() {
+        let host = SoftwarePlaybackHost()
+        #expect(host.selectVideoDecoder(
+            codecID: AV_CODEC_ID_H264,
+            canHardwareDecode: true,
+            dvProfile: nil,
+            stereo3DType: AV_STEREO3D_FRAMESEQUENCE
+        ) is SoftwareVideoDecoder)
+
+        // Frame-packed 3D (single self-contained picture) stays hardware-eligible.
+        #expect(host.selectVideoDecoder(
+            codecID: AV_CODEC_ID_H264,
+            canHardwareDecode: true,
+            dvProfile: nil,
+            stereo3DType: AV_STEREO3D_SIDEBYSIDE
+        ) is HardwareVideoDecoder)
+
+        // #853: inverseTelecine requires SoftwareVideoDecoder's fieldmatch+decimate graph.
+        host.deinterlaceConfig.inverseTelecine = true
+        #expect(host.selectVideoDecoder(
+            codecID: AV_CODEC_ID_H264,
+            canHardwareDecode: true,
+            dvProfile: nil
+        ) is SoftwareVideoDecoder)
+    }
+
+    @Test("buildAVCCRecord handles Data slices with non-zero startIndex")
+    func buildAVCCRecordSliceSafe() throws {
+        let backing = Data([0xAA, 0xBB, 0x67, 0x64, 0x00, 0x20, 0xAC])
+        let spsSlice = backing[2...]
+        #expect(spsSlice.startIndex == 2)
+        let ppsSlice = Data([0xCC, 0x68, 0xEE, 0x3C, 0x80])[1...]
+        let avcc = try #require(VideoToolboxVideoFormat.buildAVCCRecord(sps: [spsSlice], pps: [ppsSlice]))
+        #expect(avcc[0] == 0x01)
+        #expect(avcc[1] == 0x64)
+        #expect(avcc[2] == 0x00)
+        #expect(avcc[3] == 0x20)
+    }
+
+    @Test("H264ParameterSetStore preserves multi-SPS/PPS on partial repeat and defers split SPS/PPS rebuild")
+    func h264ParameterSetStoreMultiAndSplit() throws {
+        // sps0 (id=0): 0xAC = 10101100 -> ue(0)
+        let sps0 = Data([0x67, 0x64, 0x00, 0x1F, 0xAC])
+        // sps1 (id=1): 0x50 = 01010000 -> ue(1)
+        let sps1 = Data([0x67, 0x64, 0x00, 0x28, 0x50])
+        // pps0 (pps_id=0, sps_id=0): 0xEF = 11101111 -> ue(0), ue(0)
+        let pps0 = Data([0x68, 0xEF, 0xBC, 0xB0])
+        // pps1 (pps_id=1, sps_id=1): 0x48 = 01001000 -> ue(1), ue(1)
+        let pps1 = Data([0x68, 0x48, 0x80])
+
+        #expect(VideoToolboxVideoFormat.h264SPSID(fromNAL: sps0) == 0)
+        #expect(VideoToolboxVideoFormat.h264SPSID(fromNAL: sps1) == 1)
+        #expect(VideoToolboxVideoFormat.h264PPSIDs(fromNAL: pps0)?.ppsID == 0)
+        #expect(VideoToolboxVideoFormat.h264PPSIDs(fromNAL: pps0)?.spsID == 0)
+        #expect(VideoToolboxVideoFormat.h264PPSIDs(fromNAL: pps1)?.ppsID == 1)
+        #expect(VideoToolboxVideoFormat.h264PPSIDs(fromNAL: pps1)?.spsID == 1)
+
+        var store = VideoToolboxVideoFormat.H264ParameterSetStore(sps: [sps0, sps1], pps: [pps0, pps1])
+        #expect(store.orderedSPS == [sps0, sps1])
+        #expect(store.orderedPPS == [pps0, pps1])
+
+        // Repeating only [pps0] must not drop pps1 or trigger a rebuild.
+        let repeatedChanged = store.upsert(sps: [], pps: [pps0])
+        #expect(!repeatedChanged)
+        #expect(store.orderedPPS == [pps0, pps1])
+        #expect(!store.shouldCommit(packetHasVCL: true, packetHadSPS: false, packetHadPPS: true, awaitingInitial: false))
+
+        // Split SPS/PPS update: packet 1 sends updated sps1 alone (no PPS, no VCL) -> defer commit.
+        let sps1Updated = Data([0x67, 0x64, 0x00, 0x2A, 0x50])
+        let sps1Changed = store.upsert(sps: [sps1Updated], pps: [])
+        #expect(sps1Changed)
+        #expect(!store.shouldCommit(packetHasVCL: false, packetHadSPS: true, packetHadPPS: false, awaitingInitial: false))
+
+        // Packet 2 sends updated pps1 (referencing sps1) + VCL -> commit once and probe matched (sps1, pps1).
+        let pps1Updated = Data([0x68, 0x48, 0x90])
+        let pps1Changed = store.upsert(sps: [], pps: [pps1Updated])
+        #expect(pps1Changed)
+        #expect(store.shouldCommit(packetHasVCL: true, packetHadSPS: false, packetHadPPS: true, awaitingInitial: false))
+        let pair = try #require(store.matchedProbePair)
+        #expect(pair.sps == sps1Updated)
+        #expect(pair.pps == pps1Updated)
+        store.markCommitted()
+        #expect(!store.hasPendingUpdate)
+    }
+
+    @Test("H.264 A53 SEI extraction and B-frame presentation-order reordering")
+    func h264A53SEIExtractionAndReordering() {
+        // ITU-T T.35 payload: 0xB5 0x00 0x31 "GA94" 0x03 flags(process=1, count=1 -> 0x41) em(0xFF) triplet(valid=1,type=0 -> 0xFC, 'H', 'i')
+        let t35Payload: [UInt8] = [
+            0xB5, 0x00, 0x31, 0x47, 0x41, 0x39, 0x34, 0x03,
+            0x41, 0xFF,
+            0xFC, 0x48, 0x69,
+        ]
+        let seiNAL: [UInt8] = [0x06, 0x04, UInt8(t35Payload.count)] + t35Payload + [0x80]
+        let annexBPacket: [UInt8] = [0, 0, 0, 1] + seiNAL
+        let extracted = annexBPacket.withUnsafeBufferPointer { buf in
+            A53SEIParser.triplets(in: buf.baseAddress!, size: buf.count, codec: .h264, framing: .annexB)
+        }
+        #expect(extracted.count == 1)
+        #expect(extracted.first?.type == 0)
+        #expect(extracted.first?.data0 == 0x48)
+        #expect(extracted.first?.data1 == 0x69)
+
+        // Reorder B-frame decode-order packets (I pts=3 dts=0, B pts=1 dts=1, B pts=2 dts=2) into 1, 2, 3.
+        var reorder = HardwareVideoDecoder.H264A53ReorderBuffer()
+        let out0 = reorder.insert(pts: 3.0, triplets: extracted, dts: 0.0)
+        #expect(out0.isEmpty)
+        let out1 = reorder.insert(pts: 1.0, triplets: extracted, dts: 1.0)
+        #expect(out1.map(\.pts) == [1.0])
+        let out2 = reorder.insert(pts: 2.0, triplets: extracted, dts: 2.0)
+        #expect(out2.map(\.pts) == [2.0])
+        let trailing = reorder.drainAll()
+        #expect(trailing.map(\.pts) == [3.0])
+    }
+
+    @Test("Lazy in-band Annex-B H.264 falls back to SoftwareVideoDecoder when in-band SPS is interlaced")
+    func lazyInBandH264InterlacedFallsBackToSoftware() throws {
+        guard VTIsHardwareDecodeSupported(kCMVideoCodecType_H264) else { return }
+        let ctx = try #require(avformat_alloc_context())
+        defer { avformat_free_context(ctx) }
+        let stream = try #require(avformat_new_stream(ctx, nil))
+        let p = try #require(stream.pointee.codecpar)
+        p.pointee.codec_id = AV_CODEC_ID_H264
+        p.pointee.codec_type = AVMEDIA_TYPE_VIDEO
+        p.pointee.width = 1920
+        p.pointee.height = 1080
+        p.pointee.format = AV_PIX_FMT_YUV420P.rawValue
+        p.pointee.field_order = AV_FIELD_UNKNOWN
+        stream.pointee.time_base = AVRational(num: 1, den: 90000)
+
+        let decoder = HardwareVideoDecoder()
+        defer { decoder.close() }
+        let fallbackNotified = Mutex(false)
+        decoder.onFallbackToSoftware = {
+            fallbackNotified.withLock { $0 = true }
+        }
+        try decoder.open(stream: stream) { _, _, _ in }
+        #expect(!decoder.isUsingSoftwareFallback)
+
+        // Feed an Annex-B packet whose in-band SPS has frame_mbs_only_flag == 0 (1080i PAFF).
+        let interlacedSPS: [UInt8] = [0x67, 0x4D, 0x40, 0x28, 0xEC, 0xA0, 0x3C, 0x02, 0x23, 0xED]
+        let pps: [UInt8] = [0x68, 0xEF, 0xBC, 0xB0]
+        let slice: [UInt8] = [0x65, 0x88, 0x84, 0x21]
+        let bytes: [UInt8] = [0, 0, 0, 1] + interlacedSPS + [0, 0, 0, 1] + pps + [0, 0, 0, 1] + slice
+        let packet = try #require(av_packet_alloc())
+        defer { var ptr: UnsafeMutablePointer<AVPacket>? = packet; av_packet_free(&ptr) }
+        try #require(av_new_packet(packet, Int32(bytes.count)) == 0)
+        bytes.withUnsafeBytes {
+            packet.pointee.data!.update(from: $0.bindMemory(to: UInt8.self).baseAddress!, count: bytes.count)
+        }
+        packet.pointee.flags = AV_PKT_FLAG_KEY
+        packet.pointee.pts = 0
+        packet.pointee.dts = 0
+
+        decoder.decode(packet: packet, epoch: decoder.feedEpoch)
+        #expect(decoder.isUsingSoftwareFallback)
+        #expect(fallbackNotified.withLock { $0 })
     }
 
     private func withVP9Stream(_ body: (UnsafeMutablePointer<AVStream>) throws -> Void) throws {

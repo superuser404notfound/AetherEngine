@@ -10,16 +10,15 @@ import AetherLibavcodec
 typealias DecodedFrameHandler = @Sendable (CVPixelBuffer, CMTime, Data?) -> Void
 
 /// Common video decoder protocol. SoftwareVideoDecoder (libavcodec) and
-/// HardwareVideoDecoder (VTDecompressionSession, HEVC/VP9) both conform; the host swaps per codec without rewiring the demux loop.
+/// HardwareVideoDecoder (VTDecompressionSession, H.264/HEVC/VP9/AV1 DV) both conform; the host swaps per codec without rewiring the demux loop.
 // Sendable: both conformers (SoftwareVideoDecoder, HardwareVideoDecoder) are @unchecked Sendable
 // (internally lock-guarded), so `any VideoDecodingPipeline` is safe to capture in @Sendable closures.
 protocol VideoDecodingPipeline: AnyObject, Sendable {
     var onFrame: DecodedFrameHandler? { get set }
     var onFirstHDR10PlusDetected: (@Sendable () -> Void)? { get set }
-    /// #131: fires per decoded frame carrying `AV_FRAME_DATA_A53_CC` side data, with the raw
-    /// cc_data triplets and the frame PTS in seconds. Decoder output is presentation order.
-    /// Only the software decoder produces it; VideoToolbox surfaces no A53 side data (H.264/HEVC
-    /// never route through the SW host, so nothing is missed there).
+    /// #131: fires per decoded frame carrying `AV_FRAME_DATA_A53_CC` side data (software decoder)
+    /// or reordered H.264 SEI `user_data_registered_itu_t_t35` ("GA94") captions (hardware decoder),
+    /// with the raw cc_data triplets and the frame PTS in seconds in presentation order.
     var onA53Captions: (@Sendable ([CCDataParser.CCTriplet], Double) -> Void)? { get set }
     /// AE#658: the decoded format and its display buffer, reported on the first frame and on change.
     var onDecodedFormat: (@Sendable (DecodedVideoFormat) -> Void)? { get set }
