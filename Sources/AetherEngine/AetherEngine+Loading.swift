@@ -3082,7 +3082,7 @@ extension AetherEngine {
         // lists, so a different title's lists are in place before it runs.
         if titleToReopen != outgoingDiscTitleID, !reopenedDiscTitles.isEmpty {
             audioTracks = reopenedAudioTracks
-            applyConfirmedTrackFlags()
+            applyConfirmedTrackFlags(ledgerKey: trackLedgerKey(discTitleID: reopenedSelectedTitleID))
             subtitleTracks = reopenedSubtitleTracks
         }
 
@@ -3316,6 +3316,9 @@ extension AetherEngine {
                 applyConfirmedTrackFlags()   // #214 follow-up: a title switch re-applies probe lists
                 subtitleTracks = reopenedSubtitleTracks
             }
+            // Another title has other audio tracks, and the teardown stopped the pass over the old ones.
+            // A URL disc switches through load(), which starts it there.
+            if titleToReopen != outgoingDiscTitleID { startAtmosConfirmation() }
         } else {
             activeDiscTitleID = nil
         }

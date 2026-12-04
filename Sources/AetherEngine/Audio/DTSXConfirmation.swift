@@ -8,8 +8,14 @@ extension AetherEngine {
 
     /// Every republish of `audioTracks` runs through here (see `applyConfirmedAtmos`).
     func applyConfirmedTrackFlags() {
-        applyConfirmedAtmos()
-        guard !confirmedDTSXStreamIndices.isEmpty, loadedURL == confirmedDTSXSource else { return }
+        applyConfirmedTrackFlags(ledgerKey: trackLedgerKey)
+    }
+
+    /// `ledgerKey` names the source and title `audioTracks` now describe. A title switch publishes the new
+    /// title's list before `activeDiscTitleID` moves, so it passes the incoming title's key.
+    func applyConfirmedTrackFlags(ledgerKey: String?) {
+        applyConfirmedAtmos(ledgerKey: ledgerKey)
+        guard !confirmedDTSXStreamIndices.isEmpty, let ledgerKey, ledgerKey == confirmedDTSXSource else { return }
         let flagged = Self.applyingConfirmedDTSX(to: audioTracks, confirmed: confirmedDTSXStreamIndices)
         if flagged != audioTracks { audioTracks = flagged }
     }
@@ -17,9 +23,9 @@ extension AetherEngine {
     /// Called once the native session has published its pick, so `streamIndex` is in the numbering
     /// `audioTracks` uses. A new item starts a new ledger; a reload of the same one keeps it.
     func recordConfirmedDTSX(streamIndex: Int32) {
-        guard let url = loadedURL else { return }
-        if confirmedDTSXSource != url {
-            confirmedDTSXSource = url
+        guard let key = trackLedgerKey else { return }
+        if confirmedDTSXSource != key {
+            confirmedDTSXSource = key
             confirmedDTSXStreamIndices = []
         }
         guard confirmedDTSXStreamIndices.insert(streamIndex).inserted else { return }

@@ -2720,6 +2720,20 @@ public final class AetherEngine: ObservableObject {
     /// Format hint for the active custom source; reused on reload and when opening clones.
     private(set) var customFormatHint: String?
 
+    /// Who the active custom source is, new on every `load(source: .custom)`. Every custom source shares
+    /// the placeholder `aether-custom://source` as `loadedURL`, so state kept per source needs this.
+    private(set) var customSourceIdentity: String?
+
+    /// What the confirmed-track ledgers (Atmos, DTS:X) are kept under. Stream indices are per disc title,
+    /// so the title is part of it, and a custom source counts by its load, not by the shared placeholder.
+    func trackLedgerKey(discTitleID: Int?) -> String? {
+        guard let base = isCustomSource ? customSourceIdentity : loadedURL?.absoluteString else { return nil }
+        guard let discTitleID else { return base }
+        return base + "#title=\(discTitleID)"
+    }
+
+    var trackLedgerKey: String? { trackLedgerKey(discTitleID: activeDiscTitleID) }
+
     /// False for forward-only custom sources; reload features (audio switch, background reload) no-op for them.
     private(set) var customSourceIsSeekable = false
 
@@ -3259,17 +3273,18 @@ public final class AetherEngine: ObservableObject {
 
     /// #214 follow-up: `LoadOptions.confirmAtmos` state. The ledger is the session's authority on which
     /// stream indices carry JOC, because a mid-session audio switch republishes `audioTracks` and would
-    /// otherwise drop a confirmed flag. It is keyed to the source it was gathered from, so it invalidates
-    /// itself on a new item and survives a session-preserving reload of the same one.
+    /// otherwise drop a confirmed flag. It is keyed to the source and disc title it was gathered from
+    /// (`trackLedgerKey`), so it invalidates itself on a new item or title and survives a
+    /// session-preserving reload of the same one.
     var atmosConfirmationTask: Task<Void, Never>?
     var atmosConfirmationDemuxer: Demuxer?
     var confirmedAtmosStreamIndices: Set<Int32> = []
-    var confirmedAtmosSource: URL?
+    var confirmedAtmosSource: String?
 
     /// #744 follow-up: the stream indices the DTS:X decoder confirmed as DTS:X while they played, keyed to their
     /// source like the Atmos ledger above and republished through `applyConfirmedTrackFlags()`.
     var confirmedDTSXStreamIndices: Set<Int32> = []
-    var confirmedDTSXSource: URL?
+    var confirmedDTSXSource: String?
 
     /// AE#154: publishes the remote-HLS bypass item's legible options as `subtitleTracks`.
     /// Session-scoped; cancelled on load()/stop() alongside the other subtitle tasks.
@@ -5351,11 +5366,13 @@ public final class AetherEngine: ObservableObject {
             isCustomSource = false
             customReader = nil
             customFormatHint = nil
+            customSourceIdentity = nil
         case .custom(let reader, let hint):
             url = URL(string: "aether-custom://source")!
             isCustomSource = true
             customReader = reader
             customFormatHint = hint
+            customSourceIdentity = "aether-custom://source/\(UUID().uuidString)"
         }
         loadedURL = url
         loadedOptions = options
@@ -9748,7 +9765,7 @@ public final class AetherEngine: ObservableObject {
         }
         audioTapController?.teardown()
         audioTapController = nil
-        // #214 follow-up: the confirmation ledger is NOT cleared here. It is keyed to loadedURL and a
+        // #214 follow-up: the confirmation ledger is NOT cleared here. It is keyed to the source and a
         // session-preserving reload runs through stopInternal too; clearing would re-pay the pass on
         // every audio switch. A new item invalidates it in startAtmosConfirmation().
         cancelAtmosConfirmation()

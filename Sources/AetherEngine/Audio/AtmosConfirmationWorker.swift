@@ -23,8 +23,8 @@ extension AetherEngine {
     /// Every republish has to run through here. The native demuxed-audio path swaps the whole list in
     /// `syncPublishedAudioStateFromNativeSession()`, and a disc title switch re-applies the probe-derived
     /// lists, so a confirmation set once at load would silently vanish on the next audio switch.
-    func applyConfirmedAtmos() {
-        guard !confirmedAtmosStreamIndices.isEmpty, loadedURL == confirmedAtmosSource else { return }
+    func applyConfirmedAtmos(ledgerKey: String?) {
+        guard !confirmedAtmosStreamIndices.isEmpty, let ledgerKey, ledgerKey == confirmedAtmosSource else { return }
         audioTracks = Self.applyingConfirmedAtmos(to: audioTracks, confirmed: confirmedAtmosStreamIndices)
     }
 
@@ -51,7 +51,7 @@ extension AetherEngine {
     /// Skipped where the origin rations requests (`atmosConfirmationDeclineReason`).
     func startAtmosConfirmation() {
         cancelAtmosConfirmation()
-        guard loadedOptions.confirmAtmos, !isLive, let url = loadedURL else { return }
+        guard loadedOptions.confirmAtmos, !isLive, let url = loadedURL, let ledgerKey = trackLedgerKey else { return }
         if let reason = Self.atmosConfirmationDeclineReason(
             originSerial: !isCustomSource && OriginRequestBudget.shared.requiresSerialRequests(url),
             sequentialOrigin: loadedOptions.sequentialOrigin,
@@ -64,8 +64,8 @@ extension AetherEngine {
         }
         // A session-preserving reload of the same item keeps what the previous pass already learned and
         // only chases what is still open; a new item starts from scratch.
-        if confirmedAtmosSource != url {
-            confirmedAtmosSource = url
+        if confirmedAtmosSource != ledgerKey {
+            confirmedAtmosSource = ledgerKey
             confirmedAtmosStreamIndices = []
         }
         applyConfirmedTrackFlags()
@@ -78,9 +78,12 @@ extension AetherEngine {
         let probesize = loadedOptions.probesize
         let maxAnalyzeDuration = loadedOptions.maxAnalyzeDuration
         let budgetURL = isCustomSource ? nil : url
+        // The pass reads the title that plays: stream indices are per disc title (AE#1170 follow-up).
+        let titleID = activeDiscTitleID
         atmosConfirmationTask = BlockingWork.detached(priority: .utility) { [weak self] in
             await self?.runAtmosConfirmation(
-                url: url, budgetURL: budgetURL, formatHint: formatHint, headers: headers,
+                url: url, budgetURL: budgetURL, ledgerKey: ledgerKey, selectTitleID: titleID,
+                formatHint: formatHint, headers: headers,
                 callerProbesize: probesize, callerMaxAnalyzeDuration: maxAnalyzeDuration,
                 candidates: candidates)
         }
@@ -129,7 +132,8 @@ extension AetherEngine {
     /// `budgetURL` is re-checked before every track: an uncapped origin that answers 429/503/509 is lowered
     /// to one request by the budget mid-session, and the remaining passes would then compete with the pump.
     nonisolated private func runAtmosConfirmation(
-        url: URL, budgetURL: URL?, formatHint: String?, headers: [String: String],
+        url: URL, budgetURL: URL?, ledgerKey: String, selectTitleID: Int?,
+        formatHint: String?, headers: [String: String],
         callerProbesize: Int64?, callerMaxAnalyzeDuration: Int64?,
         candidates: [Int32]
     ) async {
@@ -143,13 +147,13 @@ extension AetherEngine {
                 break
             }
             if await confirmAtmosForOneTrack(
-                url: url, formatHint: formatHint, headers: headers,
+                url: url, selectTitleID: selectTitleID, formatHint: formatHint, headers: headers,
                 callerProbesize: callerProbesize, callerMaxAnalyzeDuration: callerMaxAnalyzeDuration,
                 targetIndex: index
             ) {
                 confirmed.append(index)
                 await MainActor.run { [weak self] in
-                    guard let self, self.loadedURL == self.confirmedAtmosSource else { return }
+                    guard let self, self.trackLedgerKey == ledgerKey, self.confirmedAtmosSource == ledgerKey else { return }
                     self.confirmedAtmosStreamIndices.insert(index)
                     self.applyConfirmedTrackFlags()
                 }
@@ -179,7 +183,7 @@ extension AetherEngine {
 
     /// Open, detect, close. Returns whether this track is authoritatively JOC.
     nonisolated private func confirmAtmosForOneTrack(
-        url: URL, formatHint: String?, headers: [String: String],
+        url: URL, selectTitleID: Int?, formatHint: String?, headers: [String: String],
         callerProbesize: Int64?, callerMaxAnalyzeDuration: Int64?,
         targetIndex: Int32
     ) async -> Bool {
@@ -210,7 +214,8 @@ extension AetherEngine {
 
         guard AetherEngine.openAtmosConfirmationDemuxer(
             demuxer, url: url, reader: reader, formatHint: formatHint, headers: headers,
-            callerProbesize: callerProbesize, callerMaxAnalyzeDuration: callerMaxAnalyzeDuration
+            callerProbesize: callerProbesize, callerMaxAnalyzeDuration: callerMaxAnalyzeDuration,
+            selectTitleID: selectTitleID
         ) else { return false }
         guard !Task.isCancelled else { return false }
         return AetherEngine.detectAtmos(
@@ -224,15 +229,17 @@ extension AetherEngine {
     /// is a false, never a throw: a background enrichment must not surface an error the host did not ask for.
     nonisolated static func openAtmosConfirmationDemuxer(
         _ demuxer: Demuxer, url: URL, reader: IOReader?, formatHint: String?,
-        headers: [String: String], callerProbesize: Int64?, callerMaxAnalyzeDuration: Int64?
+        headers: [String: String], callerProbesize: Int64?, callerMaxAnalyzeDuration: Int64?,
+        selectTitleID: Int? = nil
     ) -> Bool {
         let profile = DemuxerOpenProfile.atmosConfirmationDemuxer(
             callerProbesize: callerProbesize, callerMaxAnalyzeDuration: callerMaxAnalyzeDuration)
         do {
             if let reader {
-                try demuxer.open(reader: reader, formatHint: formatHint, profile: profile)
+                try demuxer.open(reader: reader, formatHint: formatHint, profile: profile,
+                                 selectTitleID: selectTitleID)
             } else {
-                try demuxer.open(url: url, extraHeaders: headers, profile: profile)
+                try demuxer.open(url: url, extraHeaders: headers, profile: profile, selectTitleID: selectTitleID)
             }
             return true
         } catch {
