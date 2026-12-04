@@ -91,6 +91,12 @@ the public-API contract.
 
 ### Fixed
 
+- **A Mac labels Profile 8.1 and Profile 7 Dolby Vision as Dolby Vision, not HDR10 (Sodalite#268).** macOS
+  applies the RPU of these grades (measured in AE#493), but their items report `hvc1`, so the AE#515 upgrade
+  never fired and `videoFormat` stayed `.hdr10`. A host badged every streaming-grade DV title HDR10 while
+  other players on the same Mac said Dolby Vision. The served `init.mp4` record now counts as evidence too.
+  tvOS, iOS and a Mac display without HDR are unchanged.
+
 - **Confirmed Atmos and DTS:X flags stay with their disc title and their source (AE#1170 follow-up).** The
   engine remembers which stream indices it confirmed as JOC (`confirmAtmos`) or DTS:X, keyed by the source
   URL alone. Stream indices are per disc title, so after a title switch a track of the new title could show

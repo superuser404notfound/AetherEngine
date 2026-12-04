@@ -1135,8 +1135,12 @@ extension AetherEngine {
     ///   tvOS session parked in SDR, or one on an HDR10-only panel, as Dolby Vision.
     /// - `.hdr10` is the only clamped value taken back. `.sdr` is the clamp being right about a display
     ///   that presents no HDR at all, and `.dolbyVision` is a session that already says so.
-    /// - the item term is what the evidence actually is. Profile 8.1 reports `hvc1` and composes anyway,
-    ///   which nothing in the stack reports, so it keeps `.hdr10`.
+    /// - the evidence is either the item's own sample entry (`dvh1` / `dvhe`, Profile 5) or the engine's
+    ///   own packaging (`servesComposableRecord`: init.mp4 carries the Dolby Vision record). Profile 8.1,
+    ///   and Profile 7 served as 8.1, report `hvc1` with the record beside it and compose all the same
+    ///   (AE#493, measured with Dolby's reference content), so the record is the evidence there. Before
+    ///   Sodalite#268 they kept `.hdr10`, and a Mac badged every streaming-grade DV title HDR10 while
+    ///   other players on the same Mac said Dolby Vision.
     /// - the source term is the engine's own probe agreeing. A probe that did not call the source Dolby
     ///   Vision leaves no RPU to compose, and the disagreement is a packaging fault worth seeing rather
     ///   than a label to publish.
@@ -1146,12 +1150,13 @@ extension AetherEngine {
         publishedFormat: VideoFormat,
         sourceFormat: VideoFormat,
         itemFormat: VideoFormat,
+        servesComposableRecord: Bool,
         perModeCapabilitiesObservable: Bool
     ) -> VideoFormat? {
         guard !perModeCapabilitiesObservable,
               publishedFormat == .hdr10,
               sourceFormat == .dolbyVision,
-              itemFormat == .dolbyVision else { return nil }
+              itemFormat == .dolbyVision || servesComposableRecord else { return nil }
         return .dolbyVision
     }
 
