@@ -105,6 +105,19 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
     /// What `open()` built its format description from, so a VP9 key frame at a new size can get one.
     private var formatCodecType = kCMVideoCodecType_HEVC
     private var formatExtensions: NSDictionary?
+    /// Format description extensions without `SampleDescriptionExtensionAtoms`, so an Annex-B H.264
+    /// mid-stream SPS/PPS rebuild keeps colorimetry and pixel aspect ratio intact.
+    private var baseFormatExtensions: NSDictionary?
+    /// True when incoming H.264 packets use Annex-B start codes (MPEG-TS) and must be converted
+    /// to 4-byte length-prefixed AVCC before submitting to VideoToolbox.
+    private var convertsAnnexBToAVCC = false
+    /// True when incoming H.264 packets are already AVCC length-prefixed (e.g. MP4/MKV) so
+    /// inline parameter set updates can rebuild the VT session on mid-stream configuration changes.
+    private var scansH264AVCCParameterSets = false
+    private var avccNALLengthSize = 4
+    private var awaitingInitialH264ParameterSets = false
+    private var activeH264SPS: [Data] = []
+    private var activeH264PPS: [Data] = []
 
     /// Color metadata from codecpar, re-applied to every CVPixelBuffer.
     /// VTDecompressionSession should propagate these from SPS+hvcC but has been observed not to;
@@ -353,6 +366,24 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         describedHDR10 = currentStaticHDR10()
         let extensions = Self.extensions(configuration.extensions, carrying: describedHDR10)
         formatExtensions = extensions
+        convertsAnnexBToAVCC = configuration.isAnnexB
+        scansH264AVCCParameterSets = !configuration.isAnnexB && codecpar.pointee.codec_id == AV_CODEC_ID_H264
+        avccNALLengthSize = configuration.avccNALLengthSize
+        activeH264SPS = configuration.h264SPS
+        activeH264PPS = configuration.h264PPS
+        awaitingInitialH264ParameterSets = !configuration.hasFormatRecord
+        if codecpar.pointee.codec_id == AV_CODEC_ID_H264 {
+            let stripped = NSMutableDictionary(dictionary: extensions ?? [:])
+            stripped.removeObject(forKey: kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms)
+            baseFormatExtensions = stripped
+        } else {
+            baseFormatExtensions = nil
+        }
+        if codecpar.pointee.codec_id == AV_CODEC_ID_H264 {
+            guard VTIsHardwareDecodeSupported(kCMVideoCodecType_H264) else {
+                throw VideoDecoderError.hardwareDecoderUnavailable(codec: "H264")
+            }
+        }
         if codecpar.pointee.codec_id == AV_CODEC_ID_VP9 {
             // Swift 6.2.3 is a proxy for the mobile declaration in stock Xcode 26.2 SDKs.
             // Custom compiler/SDK pairings are not covered; capability queries stay outside.
@@ -366,21 +397,27 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
             }
         }
 
-        // 1. The codec's configuration record (hvcC, av1C, or a vpcC synthesized for WebM VP9) via
+        // 1. The codec's configuration record (avcC, hvcC, av1C, or a vpcC synthesized for WebM VP9) via
         //    kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms; see VideoToolboxVideoFormat.
-        var fd: CMVideoFormatDescription?
-        let fdStatus = CMVideoFormatDescriptionCreate(
-            allocator: kCFAllocatorDefault,
-            codecType: configuration.codecType,
-            width: width,
-            height: height,
-            extensions: extensions,
-            formatDescriptionOut: &fd
-        )
-        guard fdStatus == noErr, let formatDesc = fd else {
-            throw VideoDecoderError.formatDescriptionFailed(status: fdStatus)
+        var initialFormatDesc: CMVideoFormatDescription?
+        if configuration.hasFormatRecord {
+            var fd: CMVideoFormatDescription?
+            let fdStatus = CMVideoFormatDescriptionCreate(
+                allocator: kCFAllocatorDefault,
+                codecType: configuration.codecType,
+                width: width,
+                height: height,
+                extensions: extensions,
+                formatDescriptionOut: &fd
+            )
+            guard fdStatus == noErr, let formatDesc = fd else {
+                throw VideoDecoderError.formatDescriptionFailed(status: fdStatus)
+            }
+            initialFormatDesc = formatDesc
+            formatDescription = formatDesc
+        } else {
+            formatDescription = nil
         }
-        formatDescription = formatDesc
 
         // 2. Require hardware so VT fails outright rather than silently falling back to SW
         //    (which would show only as pathological CPU + frame drops at 4K).
@@ -419,18 +456,23 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         let unmanaged = Unmanaged.passRetained(box)
         refConBox = unmanaged
 
-        let created = makeSession(formatDescription: formatDesc, refCon: unmanaged)
-        guard let createdSession = created.session else {
-            unmanaged.release()
-            refConBox = nil
-            throw VideoDecoderError.sessionCreationFailed(status: created.status)
+        if let formatDesc = initialFormatDesc {
+            let created = makeSession(formatDescription: formatDesc, refCon: unmanaged)
+            guard let createdSession = created.session else {
+                unmanaged.release()
+                refConBox = nil
+                throw VideoDecoderError.sessionCreationFailed(status: created.status)
+            }
+            session = createdSession
+            beginSessionLocked()
+        } else {
+            session = nil
         }
-        session = createdSession
-        beginSessionLocked()
 
         attachesAV1DolbyVisionRPU = Self.decodesAV1DolbyVision(stream: stream)
         EngineLog.emit(
             "[HardwareVideoDecoder] opened \(codecName) \(width)x\(height) "
+            + (convertsAnnexBToAVCC ? "(Annex-B->AVCC\(awaitingInitialH264ParameterSets ? ", awaiting SPS/PPS" : "")) " : "")
             + (attachesAV1DolbyVisionRPU ? "Dolby Vision 10.1 (RPU attached per frame) " : "")
             + "\(use10Bit ? "10-bit" : "8-bit") "
             + "transfer=\(codecpar.pointee.color_trc.rawValue)",
@@ -579,6 +621,106 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         }
     }
 
+    /// Installs initial or updated in-band H.264 SPS/PPS parameter sets (Annex-B MPEG-TS join or
+    /// mid-stream ad-splice / resolution switch in Annex-B or AVCC streams).
+    private func adoptH264ParameterSets(
+        sps: [Data],
+        pps: [Data],
+        nalLengthSize: Int = 4,
+        epoch: UInt64?
+    ) {
+        lock.lock()
+        defer { lock.unlock() }
+        if let epoch, epoch != currentEpoch { return }
+        guard !sessionLost, let refConBox else { return }
+        let resolvedSPS = sps.isEmpty ? activeH264SPS : sps
+        let resolvedPPS = pps.isEmpty ? activeH264PPS : pps
+        guard !resolvedSPS.isEmpty, !resolvedPPS.isEmpty else { return }
+        guard awaitingInitialH264ParameterSets || resolvedSPS != activeH264SPS || resolvedPPS != activeH264PPS else {
+            return
+        }
+        guard let avcc = VideoToolboxVideoFormat.buildAVCCRecord(
+            sps: resolvedSPS, pps: resolvedPPS, nalLengthSize: nalLengthSize) else { return }
+
+        // Parse exact coded dimensions from the new SPS via CoreMedia so resolution switches
+        // (e.g. 720p -> 1080p IPTV ad splice) update the format description cleanly.
+        var newWidth = width
+        var newHeight = height
+        if let firstSPS = resolvedSPS.first, let firstPPS = resolvedPPS.first {
+            firstSPS.withUnsafeBytes { spsRaw in
+                firstPPS.withUnsafeBytes { ppsRaw in
+                    guard let spsPtr = spsRaw.bindMemory(to: UInt8.self).baseAddress,
+                          let ppsPtr = ppsRaw.bindMemory(to: UInt8.self).baseAddress else { return }
+                    let ptrs: [UnsafePointer<UInt8>] = [spsPtr, ppsPtr]
+                    let sizes: [Int] = [firstSPS.count, firstPPS.count]
+                    var parsedFD: CMVideoFormatDescription?
+                    if CMVideoFormatDescriptionCreateFromH264ParameterSets(
+                        allocator: kCFAllocatorDefault,
+                        parameterSetCount: 2,
+                        parameterSetPointers: ptrs,
+                        parameterSetSizes: sizes,
+                        nalUnitHeaderLength: Int32(nalLengthSize),
+                        formatDescriptionOut: &parsedFD
+                    ) == noErr, let parsedFD {
+                        let dims = CMVideoFormatDescriptionGetDimensions(parsedFD)
+                        if dims.width > 0, dims.height > 0 {
+                            newWidth = dims.width
+                            newHeight = dims.height
+                        }
+                    }
+                }
+            }
+        }
+
+        let merged = NSMutableDictionary(dictionary: baseFormatExtensions ?? [:])
+        merged[kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms] = ["avcC": avcc] as NSDictionary
+
+        if let old = session {
+            let oldWidth = width, oldHeight = height
+            let replaced = replaceSessionLocked(
+                old: old, refCon: refConBox, width: newWidth, height: newHeight, extensions: merged,
+                descriptionFailed: { status in
+                    EngineLog.emit("[HardwareVideoDecoder] H.264 SPS/PPS update: format description failed (\(status))",
+                                   category: .swPlayback)
+                },
+                sessionRefused: { status in
+                    EngineLog.emit("[HardwareVideoDecoder] H.264 SPS/PPS update: session refused (\(status)), keeping \(oldWidth)x\(oldHeight)",
+                                   category: .swPlayback)
+                })
+            if replaced {
+                activeH264SPS = resolvedSPS
+                activeH264PPS = resolvedPPS
+                awaitingInitialH264ParameterSets = false
+                EngineLog.emit("[HardwareVideoDecoder] H.264 SPS/PPS changed (\(oldWidth)x\(oldHeight) -> \(newWidth)x\(newHeight)), session rebuilt",
+                               category: .swPlayback)
+            }
+        } else {
+            var fd: CMVideoFormatDescription?
+            let fdStatus = CMVideoFormatDescriptionCreate(
+                allocator: kCFAllocatorDefault,
+                codecType: formatCodecType,
+                width: newWidth,
+                height: newHeight,
+                extensions: merged,
+                formatDescriptionOut: &fd
+            )
+            guard fdStatus == noErr, let formatDesc = fd else { return }
+            let created = makeSession(formatDescription: formatDesc, refCon: refConBox)
+            guard let fresh = created.session else { return }
+            session = fresh
+            formatDescription = formatDesc
+            width = newWidth
+            height = newHeight
+            formatExtensions = merged
+            activeH264SPS = resolvedSPS
+            activeH264PPS = resolvedPPS
+            awaitingInitialH264ParameterSets = false
+            beginSessionLocked()
+            EngineLog.emit("[HardwareVideoDecoder] H.264 initialized from in-band SPS/PPS \(newWidth)x\(newHeight)",
+                           category: .swPlayback)
+        }
+    }
+
     #if DEBUG
     /// A decoder with no VideoToolbox session counts as having one for the callback-failure verdict.
     var pretendsToHaveSessionForTesting = false
@@ -716,6 +858,30 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
            let found = scanStaticHDR10(UnsafePointer(data), size: Int(packet.pointee.size)) {
             describeStaticHDR10(found, epoch: epoch)
         }
+        // Annex-B H.264 (e.g. live MPEG-TS): extract in-band SPS/PPS (rebuilding VT session if
+        // parameter sets initialized or changed) and reframe NALUs with 4-byte AVCC lengths.
+        var convertedAVCC: Data?
+        if convertsAnnexBToAVCC, let rawData = packet.pointee.data, packet.pointee.size > 0 {
+            let converted = VideoToolboxVideoFormat.convertH264AnnexBToAVCC(
+                data: rawData, count: Int(packet.pointee.size))
+            if !converted.sps.isEmpty || !converted.pps.isEmpty {
+                adoptH264ParameterSets(sps: converted.sps, pps: converted.pps, epoch: epoch)
+            }
+            guard !converted.avccData.isEmpty else { return }
+            convertedAVCC = converted.avccData
+        } else if scansH264AVCCParameterSets, let rawData = packet.pointee.data, packet.pointee.size > 0 {
+            let inlineSets = VideoToolboxVideoFormat.extractH264AVCCPacketParameterSets(
+                data: rawData, count: Int(packet.pointee.size), nalLengthSize: avccNALLengthSize)
+            if !inlineSets.sps.isEmpty || !inlineSets.pps.isEmpty {
+                adoptH264ParameterSets(
+                    sps: inlineSets.sps,
+                    pps: inlineSets.pps,
+                    nalLengthSize: avccNALLengthSize,
+                    epoch: epoch
+                )
+            }
+        }
+
         lock.lock()
         // AE#492: see `SoftwareVideoDecoder.decode`. Same rule, same lock as `flush()`.
         if let epoch, epoch != currentEpoch { lock.unlock(); return }
@@ -727,17 +893,35 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         }
         lock.unlock()
 
-        // Wrap the packet (HEVC length-prefix framing from FFmpeg's matroska demuxer, already the VT-expected format)
-        // in a CMBlockBuffer+CMSampleBuffer. Copy once: VT may retain the buffer past the call (async decode),
-        // and AVPacket storage is reused for the next packet.
+        // Wrap the packet in a CMBlockBuffer+CMSampleBuffer. Copy once (or copy the AVCC-converted
+        // Annex-B payload): VT may retain the buffer past the call (async decode), and AVPacket
+        // storage is reused for the next packet.
         guard let data = packet.pointee.data, packet.pointee.size > 0 else { return }
-        let size = Int(packet.pointee.size)
+        let size = convertedAVCC?.count ?? Int(packet.pointee.size)
 
         var blockBuffer: CMBlockBuffer?
         var blockStatus: OSStatus = noErr
         var copied: UnsafeMutableRawPointer?
 
-        if useCustomBlockSource,
+        if let avcc = convertedAVCC {
+            copied = UnsafeMutableRawPointer.allocate(byteCount: size, alignment: 1)
+            avcc.withUnsafeBytes { rawBuf in
+                if let src = rawBuf.baseAddress {
+                    copied?.copyMemory(from: src, byteCount: size)
+                }
+            }
+            blockStatus = CMBlockBufferCreateWithMemoryBlock(
+                allocator: kCFAllocatorDefault,
+                memoryBlock: copied,
+                blockLength: size,
+                blockAllocator: kCFAllocatorDefault,
+                customBlockSource: nil,
+                offsetToData: 0,
+                dataLength: size,
+                flags: 0,
+                blockBufferOut: &blockBuffer
+            )
+        } else if useCustomBlockSource,
            let buf = packet.pointee.buf,
            let blockSource = CustomBlockSource(buf: buf, data: data) {
             // Design §5.4: no copy. The CMBlockBuffer holds an `av_buffer_ref` of
@@ -924,6 +1108,13 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         }
         formatDescription = nil
         describedHDR10 = .none
+        convertsAnnexBToAVCC = false
+        scansH264AVCCParameterSets = false
+        avccNALLengthSize = 4
+        awaitingInitialH264ParameterSets = false
+        activeH264SPS = []
+        activeH264PPS = []
+        baseFormatExtensions = nil
         lock.unlock()
 
         if let box = refConBox {
