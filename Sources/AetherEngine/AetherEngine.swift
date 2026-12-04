@@ -9547,6 +9547,7 @@ public final class AetherEngine: ObservableObject {
         // Replaces a pick queued before this one, as selectTitle(id:) does.
         titleSelectionToken &+= 1
         let token = titleSelectionToken
+        let gen = loadGeneration
         Task { @MainActor [weak self] in
             guard let self = self else { return }
             // The title list is empty while a load runs, so the name is looked up once it has returned.
@@ -9557,6 +9558,12 @@ public final class AetherEngine: ObservableObject {
                 return
             }
             if case .error = self.state { return }
+            // A stop() or another load() since the pick: the session it named is gone.
+            guard self.loadGeneration == gen else {
+                EngineLog.emit("[AetherEngine] selectTitle(playlist: \(playlist)) superseded before start; ignored",
+                               category: .engine)
+                return
+            }
             if let hit = self.discTitles.first(where: { $0.playlist.map { DiscPlaylistName.matches($0, playlist) } ?? false }) {
                 if self.activeDiscTitleID != hit.id { self.selectTitle(id: hit.id) }
                 return
