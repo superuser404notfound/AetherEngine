@@ -7,7 +7,8 @@ import AetherLibavutil
 
 /// Sodalite#267: without an `edts` CoreMedia reads an AAC track as primed by 2112 samples and plays it
 /// that much early (44 ms for AAC-LC at 48 kHz, 88 ms for HE-AAC, which it counts at the 24 kHz core
-/// rate). The producer's timestamps already carry the priming, so the init has to say "trim nothing".
+/// rate). When the source states its priming, the producer's timestamps already carry it, so the init
+/// has to say "trim nothing". A source that states none keeps CoreMedia's guess, as the file itself would.
 @Suite("Sodalite#267: AAC init carries an explicit no-priming edit list", .timeLimit(.minutes(3)))
 struct AACPrimingEditListTests {
 
@@ -35,7 +36,7 @@ struct AACPrimingEditListTests {
 
         /// Muxes every video packet of the fixture with `audioFixture` as the audio track and cuts once,
         /// which is when the init is emitted.
-        func initSegment(audioFixture: String) throws -> Data? {
+        func initSegment(audioFixture: String, statesPriming: Bool = true) throws -> Data? {
             try videoDemuxer.open(reader: DataIOReader(data: Self.data(AtmosDetectionProbeIntegrationTests.videoOnlyBase64)),
                                   formatHint: "mp4")
             try audioDemuxer.open(reader: DataIOReader(data: Self.data(audioFixture)), formatHint: "mp4")
@@ -48,7 +49,8 @@ struct AACPrimingEditListTests {
                                                    timeBase: vStream.pointee.time_base,
                                                    codecTagOverride: nil),
                 audio: MP4SegmentMuxer.AudioConfig(codecpar: UnsafePointer(aStream.pointee.codecpar),
-                                                   timeBase: aStream.pointee.time_base),
+                                                   timeBase: aStream.pointee.time_base,
+                                                   statesAACPriming: statesPriming),
                 audioMoovPrimeFrame: firstAudioFrame(),
                 onInitCaptured: { [self] bytes in self.initBytes = bytes }
             )
@@ -126,7 +128,7 @@ struct AACPrimingEditListTests {
 
     // MARK: - Through the real muxer
 
-    @Test("an AAC track gets one elst entry: whole track, media time 0, rate 1")
+    @Test("an AAC track whose source states its priming gets one elst entry: whole track, media time 0, rate 1")
     func aacTrackIsMarkedUnprimed() throws {
         let rig = try Rig()
         let initBytes = try #require(try rig.initSegment(audioFixture: AtmosDetectionProbeIntegrationTests.aacBase64))
@@ -138,6 +140,15 @@ struct AACPrimingEditListTests {
         #expect(entries.first?.rate == 0x0001_0000)
     }
 
+    @Test("an AAC track whose source states no priming keeps no edit list")
+    func unstatedPrimingUntouched() throws {
+        let rig = try Rig()
+        let initBytes = try #require(try rig.initSegment(audioFixture: AtmosDetectionProbeIntegrationTests.aacBase64,
+                                                         statesPriming: false))
+        let sound = try #require(Self.tracks(in: initBytes).first { $0.handler == "soun" })
+        #expect(sound.editEntries == nil)
+    }
+
     @Test("the video track keeps no edit list next to an AAC track")
     func videoTrackUntouched() throws {
         let rig = try Rig()
@@ -146,7 +157,7 @@ struct AACPrimingEditListTests {
         #expect(video.editEntries == nil)
     }
 
-    @Test("an E-AC-3 track stays as movenc wrote it")
+    @Test("an E-AC-3 track stays as movenc wrote it, whatever the flag says")
     func eac3TrackUntouched() throws {
         let rig = try Rig()
         let initBytes = try #require(try rig.initSegment(audioFixture: AtmosDetectionProbeIntegrationTests.eac3PlainBase64))
@@ -163,6 +174,51 @@ struct AACPrimingEditListTests {
         try demuxer.open(reader: DataIOReader(data: initBytes), formatHint: "mp4")
         let audio = try #require(demuxer.stream(at: demuxer.audioStreamIndex))
         #expect(audio.pointee.codecpar.pointee.codec_id == AV_CODEC_ID_AAC)
+    }
+
+    // MARK: - Does the source state its priming
+
+    private static let perSample48k = AVRational(num: 1, den: 48_000)
+
+    /// The numbers FFmpeg 8.1 reports for the fixtures measured in Sodalite#267.
+    @Test("an MP4 audio edit list shows as a duration shorter than the coded frames")
+    func mp4EditListDetected() {
+        // HE-AAC v1 from afconvert: 472 frames of 2048, edit list trims 4224 priming + padding.
+        #expect(AACPrimingEditList.statesPriming(initialPadding: 0, containerFormatName: "mov,mp4,m4a,3gp,3g2,mj2",
+                                                 frames: 472, frameSize: 2048, sampleRate: 48_000,
+                                                 duration: 960_384, timeBase: Self.perSample48k))
+        // AAC-LC from afconvert: 2112 priming.
+        #expect(AACPrimingEditList.statesPriming(initialPadding: 0, containerFormatName: "mov,mp4,m4a,3gp,3g2,mj2",
+                                                 frames: 940, frameSize: 1024, sampleRate: 48_000,
+                                                 duration: 960_000, timeBase: Self.perSample48k))
+    }
+
+    @Test("an MP4 whose audio has no edit list states nothing")
+    func mp4WithoutEditList() {
+        #expect(!AACPrimingEditList.statesPriming(initialPadding: 0, containerFormatName: "mov,mp4,m4a,3gp,3g2,mj2",
+                                                  frames: 940, frameSize: 1024, sampleRate: 48_000,
+                                                  duration: 962_560, timeBase: Self.perSample48k))
+    }
+
+    @Test("a duration in another time base is compared in that time base")
+    func otherTimeBase() {
+        // 940 frames of 1024 at 44.1 kHz is 21.827 s; the edit list leaves 21.780 s, in milliseconds.
+        #expect(AACPrimingEditList.statesPriming(initialPadding: 0, containerFormatName: "mov,mp4,m4a,3gp,3g2,mj2",
+                                                 frames: 940, frameSize: 1024, sampleRate: 44_100,
+                                                 duration: 21_780, timeBase: AVRational(num: 1, den: 1000)))
+        #expect(!AACPrimingEditList.statesPriming(initialPadding: 0, containerFormatName: "mov,mp4,m4a,3gp,3g2,mj2",
+                                                  frames: 940, frameSize: 1024, sampleRate: 44_100,
+                                                  duration: 21_827, timeBase: AVRational(num: 1, den: 1000)))
+    }
+
+    @Test("initial_padding states it in any container, and MPEG-TS without it states nothing")
+    func initialPaddingAndTransportStream() {
+        #expect(AACPrimingEditList.statesPriming(initialPadding: 4224, containerFormatName: "matroska,webm",
+                                                 frames: 0, frameSize: 2048, sampleRate: 48_000,
+                                                 duration: 0, timeBase: AVRational(num: 1, den: 1000)))
+        #expect(!AACPrimingEditList.statesPriming(initialPadding: 0, containerFormatName: "mpegts",
+                                                  frames: 940, frameSize: 1024, sampleRate: 48_000,
+                                                  duration: 900_000, timeBase: AVRational(num: 1, den: 90_000)))
     }
 
     // MARK: - The splice itself

@@ -127,15 +127,20 @@ final class MP4SegmentMuxer {
         let soundSampleEntryOverride: Data?
         /// AE#458: ISO 639-2/T for the track's `mdhd`. Nil writes nothing, leaving movenc's `und`.
         let language: String?
+        /// Sodalite#267: the source states this AAC track's priming, so the init says "trim nothing"
+        /// (`AACPrimingEditList`). False for every other track.
+        let statesAACPriming: Bool
 
         init(codecpar: UnsafePointer<AVCodecParameters>,
              timeBase: AVRational,
              soundSampleEntryOverride: Data? = nil,
-             language: String? = nil) {
+             language: String? = nil,
+             statesAACPriming: Bool = false) {
             self.codecpar = codecpar
             self.timeBase = timeBase
             self.soundSampleEntryOverride = soundSampleEntryOverride
             self.language = language
+            self.statesAACPriming = statesAACPriming
         }
     }
 
@@ -399,7 +404,9 @@ final class MP4SegmentMuxer {
 
         let sampleEntryOverride = audio?.soundSampleEntryOverride
         let stereo = video.stereo
-        let marksAACUnprimed = sampleEntryOverride == nil && audio?.codecpar.pointee.codec_id == AV_CODEC_ID_AAC
+        let marksAACUnprimed = sampleEntryOverride == nil && audio.map {
+            $0.statesAACPriming && $0.codecpar.pointee.codec_id == AV_CODEC_ID_AAC
+        } ?? false
         self.splitter = FragmentSplitter(
             onHeaderComplete: { initBytes in
                 var initBytes = Self.installingSoundSampleEntry(sampleEntryOverride, in: initBytes)
@@ -408,8 +415,8 @@ final class MP4SegmentMuxer {
                         initBytes = edited
                     } else {
                         EngineLog.emit(
-                            "[MP4SegmentMuxer] Sodalite#267: no AAC edit list installed in the \(initBytes.count) B "
-                            + "init; CoreMedia will assume 2112 samples of priming and play the audio early",
+                            "[MP4SegmentMuxer] Sodalite#267: AAC edit list not installed (no sound track in the "
+                            + "\(initBytes.count) B init, or it has an edts of its own)",
                             category: .session
                         )
                     }

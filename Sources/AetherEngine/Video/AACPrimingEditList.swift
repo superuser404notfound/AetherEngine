@@ -1,22 +1,28 @@
 import Foundation
+import AetherLibavformat
+import AetherLibavcodec
+import AetherLibavutil
 
-/// Sodalite#267: an explicit "trim nothing" edit list for the AAC track of the fragmented init.
+/// Sodalite#267: an explicit "trim nothing" edit list for the AAC track of the fragmented init, when the
+/// source states its priming.
 ///
-/// The producer already places every AAC packet at its true presentation time. The source's priming
-/// (its edit list or skip-samples side data) is folded into the packet timestamps, so the priming packets
-/// land before 0. movenc writes no `edts` here (`use_editlist=0`), and CoreMedia reads an AAC track
-/// without one as carrying the iTunes default priming of 2112 samples, then plays the whole track that
-/// much early. It counts those samples at the decoder's core rate, so HE-AAC (24 kHz core under a 48 kHz
-/// output) loses 88 ms instead of 44.
+/// movenc writes no `edts` here (`use_editlist=0`), and CoreMedia reads an AAC track without one as
+/// primed by 2112 samples, counted at the decoder's core rate (44 ms for AAC-LC at 48 kHz, 88 ms for
+/// HE-AAC on a 24 kHz core). It plays the file itself the same way, so for a source that states nothing
+/// (MPEG-TS, an MP4 whose audio has no edit list) the guess is what the source would get anyway, and the
+/// init is left as it was.
 ///
-/// Measured on macOS 27, AVPlayer over the loopback HLS relay, click against flash, with the source MP4
-/// played directly as the reference: AAC-LC 48 kHz came out 45 to 58 ms early, HE-AAC v1 96 to 111 ms.
-/// The same segments with this edit list in the init came out within the run-to-run noise (about 10 ms),
-/// and so does ffmpeg's own HLS fMP4, which writes the same entry.
+/// A source that states its priming (an MP4 edit list, a Matroska `CodecDelay`) gets it folded into the
+/// packet timestamps by the demuxer: the priming packets land before 0 and the producer already places
+/// every packet at its true time. CoreMedia's guess then comes on top and the audio plays that much early.
+/// One `elst` entry (the whole track, media time 0, rate 1) says "trim nothing", the entry ffmpeg's own
+/// HLS fMP4 writes. It carries no position, so a restarted muxer writes the same init, which is what
+/// `use_editlist=0` is for.
 ///
-/// The entry carries no position (one entry, the whole track, media time 0, rate 1), so it is the same
-/// for every allocation and restart and keeps the moov restart-invariant, which is why `use_editlist=0`
-/// is set in the first place.
+/// Measured on macOS 27, AVPlayer over the loopback relay, click against flash, against the source
+/// played directly: MP4 with an audio edit list, AAC-LC 45 to 58 ms early and HE-AAC 96 to 111 ms early
+/// before, within the run-to-run noise (about 10 ms) after. An MP4 without one was in sync before and
+/// stays untouched.
 enum AACPrimingEditList {
 
     /// `edts` holding a version 0 `elst` with one entry: segment_duration 0 (the whole track, the
@@ -35,59 +41,43 @@ enum AACPrimingEditList {
     /// parseable sound track, or that track already carries an `edts` (then it says something of its own
     /// and is left alone).
     static func installing(in initBytes: Data) -> Data? {
-        let b = [UInt8](initBytes)
-        let n = b.count
+        let walk = InitSegmentBoxes(initBytes)
+        guard let moov = walk.moov, let trak = walk.soundTracks(in: moov).first?.trak,
+              walk.child(trak, "edts") == nil, let tkhd = walk.child(trak, "tkhd")
+        else { return nil }
+        return walk.splice(tkhd.end..<tkhd.end, with: editBox, ancestors: [trak, moov])
+    }
 
-        func u32(_ o: Int) -> UInt32? {
-            guard o >= 0, o + 4 <= n else { return nil }
-            return (UInt32(b[o]) << 24) | (UInt32(b[o + 1]) << 16) | (UInt32(b[o + 2]) << 8) | UInt32(b[o + 3])
-        }
-        func fourcc(_ o: Int) -> String? {
-            guard o >= 0, o + 4 <= n else { return nil }
-            return String(bytes: b[o..<o + 4], encoding: .ascii)
-        }
-        struct Box { let start: Int; let type: String; let payload: Int; let end: Int }
-        func boxes(_ start: Int, _ end: Int) -> [Box] {
-            var out: [Box] = []
-            var o = start
-            while o + 8 <= end {
-                guard let size = u32(o), size != 1, let t = fourcc(o + 4) else { break }
-                let boxSize = size == 0 ? (end - o) : Int(size)
-                guard boxSize >= 8, o + boxSize <= end else { break }
-                out.append(Box(start: o, type: t, payload: o + 8, end: o + boxSize))
-                o += boxSize
-            }
-            return out
-        }
-        func child(_ parent: Box, _ type: String) -> Box? {
-            boxes(parent.payload, parent.end).first { $0.type == type }
-        }
+    /// Whether the source states this track's priming, so the demuxer already folded it into the
+    /// timestamps. `initial_padding` says so for Matroska's `CodecDelay` (and for MP4 from FFmpeg 9 on).
+    /// FFmpeg 8.1 leaves it 0 for an MP4 edit list, so there the edit list shows as a stream duration
+    /// shorter than its coded frames: without one the two are equal to the sample.
+    static func sourceStatesPriming(_ stream: UnsafePointer<AVStream>, containerFormatName: String?) -> Bool {
+        let par = stream.pointee.codecpar.pointee
+        guard par.codec_id == AV_CODEC_ID_AAC else { return false }
+        return statesPriming(initialPadding: par.initial_padding,
+                             containerFormatName: containerFormatName,
+                             frames: stream.pointee.nb_frames,
+                             frameSize: par.frame_size,
+                             sampleRate: par.sample_rate,
+                             duration: stream.pointee.duration,
+                             timeBase: stream.pointee.time_base)
+    }
 
-        guard let moov = boxes(0, n).first(where: { $0.type == "moov" }) else { return nil }
-        for trak in boxes(moov.payload, moov.end) where trak.type == "trak" {
-            guard let mdia = child(trak, "mdia"),
-                  let hdlr = child(mdia, "hdlr"),
-                  fourcc(hdlr.payload + 8) == "soun"   // hdlr: version/flags(4) + pre_defined(4) + handler_type
-            else { continue }
-            guard child(trak, "edts") == nil, let tkhd = child(trak, "tkhd") else { return nil }
-
-            var out = Array(b[0..<tkhd.end])
-            out.append(contentsOf: editBox)
-            out.append(contentsOf: b[tkhd.end..<n])
-            // Both headers precede the splice, so their offsets are the same in `out`.
-            for ancestor in [trak, moov] {
-                let old = Int(u32(ancestor.start)!)
-                // Size 0 means "to the end of the file", which stays true after the splice.
-                if old == 0 { continue }
-                out.replaceSubrange(ancestor.start..<ancestor.start + 4,
-                                    with: bigEndian(UInt32(old + editBox.count)))
-            }
-            return Data(out)
-        }
-        return nil
+    static func statesPriming(initialPadding: Int32, containerFormatName: String?, frames: Int64,
+                              frameSize: Int32, sampleRate: Int32, duration: Int64,
+                              timeBase: AVRational) -> Bool {
+        if initialPadding > 0 { return true }
+        guard let name = containerFormatName, name.contains("mp4") || name.contains("mov"),
+              frames > 0, frameSize > 0, sampleRate > 0, duration > 0, timeBase.num > 0, timeBase.den > 0
+        else { return false }
+        let perSample = AVRational(num: 1, den: sampleRate)
+        let coded = av_rescale_q(frames * Int64(frameSize), perSample, timeBase)
+        // At least 64 samples, so a rounding tick between the two time bases never reads as an edit.
+        return coded - duration >= av_rescale_q(64, perSample, timeBase)
     }
 
     private static func bigEndian(_ v: UInt32) -> [UInt8] {
-        [UInt8(v >> 24 & 0xFF), UInt8(v >> 16 & 0xFF), UInt8(v >> 8 & 0xFF), UInt8(v & 0xFF)]
+        InitSegmentBoxes.bigEndian(v)
     }
 }
