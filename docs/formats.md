@@ -529,12 +529,17 @@ The label can also be taken back from the item itself, where the platform has no
 
 A Dolby Vision source on macOS resolves to `.hdr10`, because `supportsDolbyVision` cannot be claimed there without a host assertion. Yet AVFoundation plays the `dvh1` sample entry the engine served anyway. Measured with the assertion off on a 16" XDR: a Profile 5 and a Profile 8.1 grade of Dolby's reference content both strobe. So the RPU (the per-frame Dolby Vision metadata) reaches the pixels with no claim set anywhere, and the clamp changed nothing but the label.
 
-When the item's sample entry reads `dvh1` / `dvhe` and the probe agrees the source is Dolby Vision, the label is upgraded from `.hdr10` to `.dolbyVision` at `readyToPlay`. It is an upgrade and not a mirror of what AVFoundation parsed, for two reasons:
+The label is upgraded from `.hdr10` to `.dolbyVision` at `readyToPlay` when the probe says the source is Dolby Vision and one of two pieces of evidence is there:
+
+- the item's sample entry reads `dvh1` / `dvhe` (Profile 5), or
+- the engine served a Dolby Vision record in `init.mp4`. That covers Profile 8.1 and Profile 7 served as 8.1, whose items report `hvc1`. A source served as its base layer, Profile 8.2 and AV1 carry no such record.
+
+It is an upgrade and not a mirror of what AVFoundation parsed, for two reasons:
 
 - An `.sdr` label is the clamp being right about a display presenting no HDR at all.
 - On tvOS and iOS the per-mode table answers the capability question, so the label follows it rather than a sample entry that a Profile 5 master carries on every panel.
 
-Profile 8.1 keeps `.hdr10` on macOS. It reports `hvc1` with the DV configuration alongside it, and it composes on that display all the same, but nothing in the stack reports that.
+Profile 8.1 reports `hvc1` with the DV configuration alongside it, so the item alone never said Dolby Vision. It composes on a Mac all the same (the measurement above), so the served record is the evidence there. Until Sodalite#268 it kept `.hdr10`, and a Mac badged every streaming-grade Dolby Vision title HDR10 while other players on the same Mac said Dolby Vision.
 
 ### Dynamic-range switch in parallel with the start (AE#348)
 

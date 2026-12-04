@@ -3443,12 +3443,15 @@ extension AetherEngine {
             publishedFormat: videoFormat,
             sourceFormat: sourceVideoFormat,
             itemFormat: itemFormat,
+            servesComposableRecord: nativeVideoSession?.servesComposableDolbyVisionRecord ?? false,
             perModeCapabilitiesObservable: Self.perModeDisplayCapabilitiesObservable
         ) else { return }
+        let evidence = itemFormat == .dolbyVision
+            ? "item carries a Dolby Vision sample entry" : "served init.mp4 carries the Dolby Vision record"
         EngineLog.emit(
-            "[AetherEngine] item carries a Dolby Vision sample entry, upgrading videoFormat "
+            "[AetherEngine] \(evidence), upgrading videoFormat "
             + "\(videoFormat) → \(upgraded); this display reports no per-mode capabilities and the "
-            + "clamp had nothing to read (#515)",
+            + "clamp had nothing to read (#515, Sodalite#268)",
             category: .engine)
         videoFormat = upgraded
     }

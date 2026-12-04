@@ -76,6 +76,11 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// What this session tells AVPlayer about a stereo source; nil for 2D. Set with the video config.
     private(set) var stereoSignal: StereoVideoSignal?
 
+    /// Sodalite#268: whether init.mp4 carries a Dolby Vision record AVFoundation composes (HEVC Profile 5,
+    /// 8.1, 8.4, 20, and 7 served as 8.1). False for a source served as its base layer, Profile 8.2 and
+    /// AV1. Set with the video config; read by the macOS label upgrade (`dolbyVisionLabelUpgrade`).
+    private(set) var servesComposableDolbyVisionRecord = false
+
     /// AE#532: the profile this source's own RPU reports, when the container record was worth doubting
     /// (`DolbyVisionRecordAudit`). nil when nothing was read, which is every source but a Profile 5
     /// record over a BT.2020 YCbCr HDR VUI. The route believes it over the record.
@@ -1651,6 +1656,19 @@ public final class HLSVideoEngine: @unchecked Sendable {
         isTVOS && !effectiveDvMode && !servesAsProfile5 && panelPresentsHDR
     }
 
+    /// Sodalite#268: the HEVC grades whose record reaches the sample entry and whose RPU AVFoundation
+    /// applies on a Mac (AE#493, measured on a 16" XDR against Dolby's reference content for 5 and 8.1;
+    /// 7 is served as 8.1). AV1 is left out: its record is read only on a display that takes it.
+    nonisolated static func servesComposableDolbyVisionRecord(
+        doviConfig: MP4SegmentMuxer.DoviConfigPolicy, dvVariant: DVVariant
+    ) -> Bool {
+        guard doviConfig != .strip else { return false }
+        switch dvVariant {
+        case .profile5, .profile20, .profile81, .profile84, .profile7: return true
+        default: return false
+        }
+    }
+
     /// Pre-opened demuxer reused by `start()` to skip `avformat_find_stream_info` (~1-3 s on slow CDN).
     /// Consumed in `start()`; unconsumed instances are closed by `stop()`.
     private var preopenedDemuxer: Demuxer?
@@ -2321,6 +2339,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
         var framingMeasuredLengthPrefixed = false
         if case .lengthPrefixed? = measuredVideoNALFraming { framingMeasuredLengthPrefixed = true }
         stereoSignal = stereo.signal
+        servesComposableDolbyVisionRecord = Self.servesComposableDolbyVisionRecord(
+            doviConfig: doviConfig, dvVariant: dvVariant)
         if stereo.signal != nil || stereoPresentation != .automatic
             || StereoVideoSignal.containerStereo(codecpar) != nil
             || (videoStream.pointee.disposition & AV_DISPOSITION_MULTILAYER) != 0 {
