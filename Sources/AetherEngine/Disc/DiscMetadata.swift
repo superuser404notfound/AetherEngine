@@ -14,7 +14,8 @@ public struct TitleInfo: Identifiable, Sendable, Equatable {
     public let chapterCount: Int
     /// Blu-ray: the playlist file this title is, as the disc lists it ("00800.mpls"). Unlike `id`, it
     /// names something on the disc, so a host can store it, recognize the title at a later open, and
-    /// pass it back as `DiscDirectoryReader.preferredPlaylist`. Nil for a DVD title.
+    /// pass it back as `load(..., discPlaylist:)`, `selectTitle(playlist:)` or
+    /// `DiscDirectoryReader.preferredPlaylist`. Nil for a DVD title.
     public let playlist: String?
     /// DVD: the title set (the `NN` of `VTS_NN_*`) whose VOBs this title plays. Nil for a Blu-ray title.
     public let titleSet: Int?

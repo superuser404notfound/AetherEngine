@@ -342,6 +342,7 @@ For bilingual viewing and language learning.
 player.$discTitles             // [TitleInfo]: id, name, durationSeconds, chapterCount, playlist (Blu-ray .mpls), titleSet (DVD VTS), clips + streams (Blu-ray) (longest first, id 0 is the main feature)
 player.$selectedDiscTitle      // TitleInfo?
 player.selectTitle(id: titleID)       // switch title (rebuilds from the new title's start)
+player.selectTitle(playlist: "00800.mpls")   // the same, by the Blu-ray playlist a host stored
 player.$discChapters           // [ChapterInfo] for the selected title
 player.selectChapter(id: chapterID)   // seek to a chapter (disc chapters only)
 
@@ -352,6 +353,7 @@ player.$mediaChapters          // [ChapterInfo]; startSeconds are seek(to:) valu
 - **A ripped disc folder** plays through `MediaSource.custom` with a `DiscDirectoryReader`, which lists the folder's files and opens one on request. `HTTPDiscDirectoryReader` is the ready-made one for files on a web server.
 - **A remote ISO** plays from its URL, on a server that honours `Range` requests.
 - **To come back to the same title later**, store `TitleInfo.playlist` (Blu-ray) or `titleSet` (DVD), not `id`. The `id` is only the title's place in the current scan.
+- **To open a stored Blu-ray title**, pass the name as `load(..., discPlaylist:)`. No probe is needed first, and `discTitles` still lists the whole disc.
 - **To read a disc before playing it**, call `AetherEngine.probe(..., discTitleID:)` once per title. The answer has that title's tracks and `discChapters`.
 - **Every Blu-ray title lists its PlayItems and STN streams** in `TitleInfo.clips` and `streams`, read from the playlist without opening a clip. A "play all" playlist shows up as the other titles' clips in a row, and two playlists whose clips match in `clipID`, `inTicks` and `outTicks` are the same title.
 

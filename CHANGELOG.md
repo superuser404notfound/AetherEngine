@@ -12,6 +12,14 @@ the public-API contract.
 
 ### Added
 
+- **A Blu-ray title opens and switches by its playlist name (AE#1171).** A host that stored
+  `TitleInfo.playlist` had to probe a whole image to turn the name back into a title id, and a folder opened
+  with `preferredPlaylist` listed one title, so `selectTitle(id:)` had nowhere to go. `load` and every probe
+  overload now take `discPlaylist` (`00800.mpls`; case and the suffix do not matter), on an image, an image
+  over HTTP and a folder alike, and the title list stays the whole disc. `selectTitle(playlist:)` switches by
+  name; on a `preferredPlaylist` folder it reads the new playlist alone, the way the folder was opened. A
+  name the disc lacks opens the main title. `aetherctl probe --playlist NAME` probes one.
+
 - **A probe can open a chosen disc title, and every Blu-ray title lists its clips and streams (AE#1172).**
   `probe` reported tracks for the main title only, so a host had to start playback to learn another title's
   languages. Every probe overload now takes `discTitleID`, and `SourceProbe` adds `selectedDiscTitleID` and
