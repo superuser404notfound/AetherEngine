@@ -763,6 +763,8 @@ Stream-copy exceptions:
 - **Audio-only FLAC.** The same `min_blocksize` field sends an audio-only FLAC to the FFmpeg host instead of AVPlayer. So does any audio-only FLAC in the raw `flac` container, whose seeks CoreMedia misplaces (AE#946).
 - **Audio-only AAC with a PCE.** The same `channelConfiguration` 0 sends an audio-only AAC to the FFmpeg host. On AVPlayer it opens and ends at 0 s (AE#1047).
 
+**A copied AAC track carries an edit list that trims nothing** (Sodalite#267). The encoder's priming is already in the packet timestamps, so the first audio sound lands on the same second as in the source. CoreMedia reads an AAC track without an edit list as primed by 2112 samples and plays it that much early. It counts them at the core rate, so AAC-LC at 48 kHz came out 44 ms early and HE-AAC (24 kHz core under 48 kHz output) 88 ms. The fixed `elst` (one entry, media time 0, rate 1) is what ffmpeg's own HLS fMP4 writes, and it carries no position, so a restarted muxer writes the same init. Other audio codecs and the video track get no edit list. Measured on macOS 27 with AVPlayer over the relay against the source played directly: before, AAC-LC 45 to 58 ms early and HE-AAC 96 to 111 ms; after, both inside the run-to-run noise of about 10 ms.
+
 **Audio-only files** take one of two hosts:
 
 - From a URL, AVPlayer plays AAC, MP3, MP2, MPEG-1 Layer I, ALAC, FLAC, AC-3, E-AC-3 and PCM (16-bit little and big endian, 24-bit little and big endian, 32-bit float).

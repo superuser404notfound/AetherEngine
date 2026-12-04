@@ -62,6 +62,10 @@ the public-API contract.
 
 ### Fixed
 
+- **AAC audio is in sync on the native path (Sodalite#267).** A copied AAC track played early: about 44 ms
+  for AAC-LC at 48 kHz and about 88 ms for HE-AAC, which a viewer notices. The init had no edit list, and
+  CoreMedia then assumes 2112 samples of encoder priming that the timestamps had already accounted for.
+  The AAC track now carries an edit list that trims nothing, the one ffmpeg's own HLS output writes.
 - **The picture turns with the device on iOS (AE#1167).** During a rotation it jumped to its final size in the
   first frame, then turned with the window. UIKit animates only a view's backing layer, and the picture is a
   sublayer of `AetherPlayerView`. Its layers, a held still and the fill zoom now take over the view's own
