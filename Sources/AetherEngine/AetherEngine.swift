@@ -2724,15 +2724,14 @@ public final class AetherEngine: ObservableObject {
     /// the placeholder `aether-custom://source` as `loadedURL`, so state kept per source needs this.
     private(set) var customSourceIdentity: String?
 
-    /// What the confirmed-track ledgers (Atmos, DTS:X) are kept under. Stream indices are per disc title,
-    /// so the title is part of it, and a custom source counts by its load, not by the shared placeholder.
-    func trackLedgerKey(discTitleID: Int?) -> String? {
-        guard let base = isCustomSource ? customSourceIdentity : loadedURL?.absoluteString else { return nil }
-        guard let discTitleID else { return base }
-        return base + "#title=\(discTitleID)"
-    }
+    /// The source the confirmed-track ledgers (Atmos, DTS:X) belong to. A custom source counts by its
+    /// load, not by the shared placeholder.
+    var trackLedgerSource: String? { isCustomSource ? customSourceIdentity : loadedURL?.absoluteString }
 
-    var trackLedgerKey: String? { trackLedgerKey(discTitleID: activeDiscTitleID) }
+    /// The disc title whose track list `audioTracks` describes, for the ledgers. It moves only where a
+    /// title's lists are published (load, a title switch, a non-disc reload), never in `stopInternal`, which
+    /// clears `activeDiscTitleID` for the length of every reload while the native path republishes tracks.
+    var ledgerDiscTitleID: Int?
 
     /// False for forward-only custom sources; reload features (audio switch, background reload) no-op for them.
     private(set) var customSourceIsSeekable = false
@@ -3273,18 +3272,16 @@ public final class AetherEngine: ObservableObject {
 
     /// #214 follow-up: `LoadOptions.confirmAtmos` state. The ledger is the session's authority on which
     /// stream indices carry JOC, because a mid-session audio switch republishes `audioTracks` and would
-    /// otherwise drop a confirmed flag. It is keyed to the source and disc title it was gathered from
-    /// (`trackLedgerKey`), so it invalidates itself on a new item or title and survives a
-    /// session-preserving reload of the same one.
+    /// otherwise drop a confirmed flag. It holds one set per disc title of one source, so it starts over
+    /// on a new item, keeps each title's flags across title switches and survives a session-preserving
+    /// reload of the same one.
     var atmosConfirmationTask: Task<Void, Never>?
     var atmosConfirmationDemuxer: Demuxer?
-    var confirmedAtmosStreamIndices: Set<Int32> = []
-    var confirmedAtmosSource: String?
+    var atmosLedger = ConfirmedTrackLedger()
 
     /// #744 follow-up: the stream indices the DTS:X decoder confirmed as DTS:X while they played, keyed to their
     /// source like the Atmos ledger above and republished through `applyConfirmedTrackFlags()`.
-    var confirmedDTSXStreamIndices: Set<Int32> = []
-    var confirmedDTSXSource: String?
+    var dtsxLedger = ConfirmedTrackLedger()
 
     /// AE#154: publishes the remote-HLS bypass item's legible options as `subtitleTracks`.
     /// Session-scoped; cancelled on load()/stop() alongside the other subtitle tasks.
@@ -5911,6 +5908,7 @@ public final class AetherEngine: ObservableObject {
             : avcodec_get_name(detectedCodecID).map { String(cString: $0) }
         sourceContainerFormat = probeOpened ? probe.containerFormatName : nil
         audioTracks = probedAudioTracks
+        ledgerDiscTitleID = probeOpened ? probe.selectedDiscTitleID : nil
         applyConfirmedTrackFlags()
         subtitleTracks = probedSubtitleTracks
         // #88: load-declared external tracks join the list now, BEFORE preferred-language selection

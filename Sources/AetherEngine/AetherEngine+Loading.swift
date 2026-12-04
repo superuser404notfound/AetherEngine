@@ -3082,7 +3082,10 @@ extension AetherEngine {
         // lists, so a different title's lists are in place before it runs.
         if titleToReopen != outgoingDiscTitleID, !reopenedDiscTitles.isEmpty {
             audioTracks = reopenedAudioTracks
-            applyConfirmedTrackFlags(ledgerKey: trackLedgerKey(discTitleID: reopenedSelectedTitleID))
+            // The native path republishes these lists while the reload runs, so they count as the new
+            // title's from here.
+            ledgerDiscTitleID = reopenedSelectedTitleID
+            applyConfirmedTrackFlags()
             subtitleTracks = reopenedSubtitleTracks
         }
 
@@ -3318,9 +3321,10 @@ extension AetherEngine {
             }
             // Another title has other audio tracks, and the teardown stopped the pass over the old ones.
             // A URL disc switches through load(), which starts it there.
-            if titleToReopen != outgoingDiscTitleID { startAtmosConfirmation() }
+            if titleToReopen != outgoingDiscTitleID, loadGeneration == gen { startAtmosConfirmation() }
         } else {
             activeDiscTitleID = nil
+            ledgerDiscTitleID = nil
         }
 
         // Re-arm subtitle: sidecar branch wins because loadedSidecarURL is set only for sidecar sources.

@@ -14,61 +14,73 @@ struct ConfirmedTrackLedgerTitleTests {
                   bitrate: 768_000, isDefault: id == 1, isAtmos: false, isExternal: false)
     }
 
-    @Test("the ledger key names the disc title")
-    func keyCarriesTheTitle() throws {
+    private static func dts(id: Int) -> TrackInfo {
+        TrackInfo(id: id, name: "DTS-HD MA", codec: "dts", language: "eng", channels: 8,
+                  bitrate: 4_000_000, isDefault: true, isAtmos: false, isExternal: false)
+    }
+
+    private static func discEngine(title: Int?) throws -> AetherEngine {
         let engine = try AetherEngine()
         engine.loadedURL = URL(string: "https://nas.local/movie.iso")!
-        #expect(engine.trackLedgerKey == "https://nas.local/movie.iso")
-        engine.activeDiscTitleID = 3
-        #expect(engine.trackLedgerKey == "https://nas.local/movie.iso#title=3")
+        engine.activeDiscTitleID = title
+        engine.ledgerDiscTitleID = title
+        return engine
     }
 
     @Test("a JOC confirmed on one title does not flag the same stream index on another")
     func atmosLedgerStaysOnItsTitle() throws {
-        let engine = try AetherEngine()
-        engine.loadedURL = URL(string: "https://nas.local/movie.iso")!
-        engine.activeDiscTitleID = 0
-        engine.confirmedAtmosSource = engine.trackLedgerKey
-        engine.confirmedAtmosStreamIndices = [1]
+        let engine = try Self.discEngine(title: 0)
+        engine.atmosLedger.insert(1, source: try #require(engine.trackLedgerSource), title: 0)
 
-        engine.activeDiscTitleID = 1
+        engine.ledgerDiscTitleID = 1
         engine.audioTracks = [Self.eac3(id: 1)]
         engine.applyConfirmedTrackFlags()
         #expect(engine.audioTracks.first?.isAtmos == false)
 
-        engine.activeDiscTitleID = 0
+        // Back on the first title, its confirmation is still there.
+        engine.ledgerDiscTitleID = 0
         engine.applyConfirmedTrackFlags()
         #expect(engine.audioTracks.first?.isAtmos == true)
     }
 
     @Test("a DTS:X verdict on one title does not flag the same stream index on another")
     func dtsxLedgerStaysOnItsTitle() throws {
-        let engine = try AetherEngine()
-        engine.loadedURL = URL(string: "https://nas.local/movie.iso")!
-        engine.activeDiscTitleID = 0
-        engine.audioTracks = [TrackInfo(id: 1, name: "DTS-HD MA", codec: "dts", language: "eng", channels: 8,
-                                        bitrate: 4_000_000, isDefault: true, isAtmos: false, isExternal: false)]
+        let engine = try Self.discEngine(title: 0)
+        engine.audioTracks = [Self.dts(id: 1)]
         engine.recordConfirmedDTSX(streamIndex: 1)
         #expect(engine.audioTracks.first?.isDTSX == true)
 
-        engine.activeDiscTitleID = 1
-        engine.audioTracks = [TrackInfo(id: 1, name: "DTS-HD MA", codec: "dts", language: "eng", channels: 8,
-                                        bitrate: 4_000_000, isDefault: true, isAtmos: false, isExternal: false)]
+        engine.ledgerDiscTitleID = 1
+        engine.audioTracks = [Self.dts(id: 1)]
         engine.applyConfirmedTrackFlags()
         #expect(engine.audioTracks.first?.isDTSX == false)
     }
 
-    @Test("a title switch's track list is checked against the incoming title")
-    func incomingTitleKey() throws {
-        let engine = try AetherEngine()
-        engine.loadedURL = URL(string: "https://nas.local/movie.iso")!
-        engine.activeDiscTitleID = 0
-        engine.confirmedAtmosSource = engine.trackLedgerKey
-        engine.confirmedAtmosStreamIndices = [1]
-        engine.audioTracks = [Self.eac3(id: 1)]
-        // The reload publishes the new title's list while activeDiscTitleID still names the old one.
-        engine.applyConfirmedTrackFlags(ledgerKey: engine.trackLedgerKey(discTitleID: 1))
-        #expect(engine.audioTracks.first?.isAtmos == false)
+    @Test("a same-title reload keeps the flags while stopInternal has cleared the playing title")
+    func reloadKeepsTheFlags() throws {
+        let engine = try Self.discEngine(title: 2)
+        engine.audioTracks = [Self.dts(id: 1)]
+        engine.recordConfirmedDTSX(streamIndex: 1)
+        engine.atmosLedger.insert(3, source: try #require(engine.trackLedgerSource), title: 2)
+
+        // stopInternal clears activeDiscTitleID for the length of the reload; the native path republishes
+        // the track list and reports its pick in that window.
+        engine.activeDiscTitleID = nil
+        engine.audioTracks = [Self.dts(id: 1), Self.eac3(id: 3)]
+        engine.applyConfirmedTrackFlags()
+        engine.recordConfirmedDTSX(streamIndex: 1)
+        #expect(engine.audioTracks.first?.isDTSX == true)
+        #expect(engine.audioTracks.last?.isAtmos == true)
+    }
+
+    @Test("a new source starts an empty ledger")
+    func newSourceStartsOver() {
+        var ledger = ConfirmedTrackLedger()
+        ledger.insert(1, source: "a", title: nil)
+        #expect(ledger.confirmed(source: "a", title: nil) == [1])
+        ledger.insert(2, source: "b", title: nil)
+        #expect(ledger.confirmed(source: "a", title: nil).isEmpty)
+        #expect(ledger.confirmed(source: "b", title: nil) == [2])
     }
 
     @Test("two custom loads keep separate ledgers")
@@ -76,11 +88,11 @@ struct ConfirmedTrackLedgerTitleTests {
         let engine = try AetherEngine()
         defer { engine.stop() }
         _ = try await engine.load(source: .custom(DataIOReader(data: try ProbeTestFixtures.combined()), formatHint: "mp4"))
-        let first = try #require(engine.trackLedgerKey)
+        let first = try #require(engine.trackLedgerSource)
         _ = try await engine.load(source: .custom(DataIOReader(data: try ProbeTestFixtures.combined()), formatHint: "mp4"))
-        let second = try #require(engine.trackLedgerKey)
+        let second = try #require(engine.trackLedgerSource)
         #expect(first != second)
-        #expect(!first.hasPrefix("aether-custom://source#"))
+        #expect(first != "aether-custom://source")
     }
 
     @Test("the Atmos pass opens the selected title of a disc folder")

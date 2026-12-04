@@ -23,9 +23,10 @@ extension AetherEngine {
     /// Every republish has to run through here. The native demuxed-audio path swaps the whole list in
     /// `syncPublishedAudioStateFromNativeSession()`, and a disc title switch re-applies the probe-derived
     /// lists, so a confirmation set once at load would silently vanish on the next audio switch.
-    func applyConfirmedAtmos(ledgerKey: String?) {
-        guard !confirmedAtmosStreamIndices.isEmpty, let ledgerKey, ledgerKey == confirmedAtmosSource else { return }
-        audioTracks = Self.applyingConfirmedAtmos(to: audioTracks, confirmed: confirmedAtmosStreamIndices)
+    func applyConfirmedAtmos() {
+        let confirmed = atmosLedger.confirmed(source: trackLedgerSource, title: ledgerDiscTitleID)
+        guard !confirmed.isEmpty else { return }
+        audioTracks = Self.applyingConfirmedAtmos(to: audioTracks, confirmed: confirmed)
     }
 
     /// Pure half of `applyConfirmedAtmos`, so the ledger-to-track-list mapping is testable without a
@@ -51,7 +52,7 @@ extension AetherEngine {
     /// Skipped where the origin rations requests (`atmosConfirmationDeclineReason`).
     func startAtmosConfirmation() {
         cancelAtmosConfirmation()
-        guard loadedOptions.confirmAtmos, !isLive, let url = loadedURL, let ledgerKey = trackLedgerKey else { return }
+        guard loadedOptions.confirmAtmos, !isLive, let url = loadedURL, let source = trackLedgerSource else { return }
         if let reason = Self.atmosConfirmationDeclineReason(
             originSerial: !isCustomSource && OriginRequestBudget.shared.requiresSerialRequests(url),
             sequentialOrigin: loadedOptions.sequentialOrigin,
@@ -64,10 +65,7 @@ extension AetherEngine {
         }
         // A session-preserving reload of the same item keeps what the previous pass already learned and
         // only chases what is still open; a new item starts from scratch.
-        if confirmedAtmosSource != ledgerKey {
-            confirmedAtmosSource = ledgerKey
-            confirmedAtmosStreamIndices = []
-        }
+        atmosLedger.adopt(source: source)
         applyConfirmedTrackFlags()
         let candidates = Self.atmosConfirmationCandidates(in: audioTracks)
         guard !candidates.isEmpty else { return }
@@ -79,10 +77,10 @@ extension AetherEngine {
         let maxAnalyzeDuration = loadedOptions.maxAnalyzeDuration
         let budgetURL = isCustomSource ? nil : url
         // The pass reads the title that plays: stream indices are per disc title (AE#1170 follow-up).
-        let titleID = activeDiscTitleID
+        let titleID = ledgerDiscTitleID
         atmosConfirmationTask = BlockingWork.detached(priority: .utility) { [weak self] in
             await self?.runAtmosConfirmation(
-                url: url, budgetURL: budgetURL, ledgerKey: ledgerKey, selectTitleID: titleID,
+                url: url, budgetURL: budgetURL, source: source, selectTitleID: titleID,
                 formatHint: formatHint, headers: headers,
                 callerProbesize: probesize, callerMaxAnalyzeDuration: maxAnalyzeDuration,
                 candidates: candidates)
@@ -132,7 +130,7 @@ extension AetherEngine {
     /// `budgetURL` is re-checked before every track: an uncapped origin that answers 429/503/509 is lowered
     /// to one request by the budget mid-session, and the remaining passes would then compete with the pump.
     nonisolated private func runAtmosConfirmation(
-        url: URL, budgetURL: URL?, ledgerKey: String, selectTitleID: Int?,
+        url: URL, budgetURL: URL?, source: String, selectTitleID: Int?,
         formatHint: String?, headers: [String: String],
         callerProbesize: Int64?, callerMaxAnalyzeDuration: Int64?,
         candidates: [Int32]
@@ -153,8 +151,8 @@ extension AetherEngine {
             ) {
                 confirmed.append(index)
                 await MainActor.run { [weak self] in
-                    guard let self, self.trackLedgerKey == ledgerKey, self.confirmedAtmosSource == ledgerKey else { return }
-                    self.confirmedAtmosStreamIndices.insert(index)
+                    guard let self, self.trackLedgerSource == source, self.ledgerDiscTitleID == selectTitleID else { return }
+                    self.atmosLedger.insert(index, source: source, title: selectTitleID)
                     self.applyConfirmedTrackFlags()
                 }
             }

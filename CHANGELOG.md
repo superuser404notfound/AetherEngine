@@ -89,8 +89,9 @@ the public-API contract.
   URL alone. Stream indices are per disc title, so after a title switch a track of the new title could show
   Atmos or DTS:X because a track with the same index on the old title had it. Every custom reader also shared
   the placeholder `aether-custom://source`, so the next custom item could inherit the previous one's flags.
-  The flags are now kept per source load and per title. The Atmos pass also reads the selected title instead
-  of the main one, and runs again after a title switch on a custom disc.
+  The flags are now kept per source load and per title, and a title switched back to keeps its own. The
+  Atmos pass also reads the selected title instead of the main one, and runs again after a title switch on a
+  custom disc.
 - **Scrub previews of a disc folder or a custom ISO reader show the selected title (AE#1170).** For a custom
   reader, `makeFrameExtractor()` built its extractor without the title, so after `selectTitle(id:)` the
   stills of a `DiscDirectoryReader`, an `HTTPDiscDirectoryReader` or a custom ISO still came from the main
