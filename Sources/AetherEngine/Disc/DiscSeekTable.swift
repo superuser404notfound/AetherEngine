@@ -101,6 +101,11 @@ struct DiscSeekTable: Sendable {
         /// The play item's `in_time`: where on the clip's own clock the title starts using it.
         let inTimeSec: Double
         let entries: [CLPIEntryPoint]
+        /// Bytes of the clip file in front of the play item's part (AE#1169): an entry's packet counts from
+        /// the clip's first byte, the concatenated stream from the part's.
+        var clipByteSkip: Int64 = 0
+        /// Where the part ends in the clip file, nil at the clip's end. Keyframes past it are not played.
+        var clipByteEnd: Int64? = nil
     }
 
     let clips: [Clip]
@@ -119,9 +124,17 @@ struct DiscSeekTable: Sendable {
         // A huge seek target would overflow UInt64 (audit, cross-slice note NET).
         let ticks = (clip.inTimeSec + (titleTime - clip.cumulativeBeforeSec)) * discTickRate
         let raw45k = ticks.isFinite ? UInt64(min(max(0, ticks), 1e18)) : UInt64(1e18)
-        var lo = 0
-        var hi = clip.entries.count - 1
-        var best = 0
+        // A cut part holds only the keyframes from its first byte on.
+        let firstInPart = clip.clipByteSkip > 0
+            ? (clip.entries.firstIndex { Int64($0.spn) * 192 >= clip.clipByteSkip } ?? clip.entries.count)
+            : 0
+        let last = clip.clipByteEnd.map { end in
+            (clip.entries.lastIndex { Int64($0.spn) * 192 < end } ?? -1)
+        } ?? clip.entries.count - 1
+        guard firstInPart <= last else { return nil }
+        var lo = firstInPart
+        var hi = last
+        var best = firstInPart
         while lo <= hi {
             let mid = (lo + hi) / 2
             if clip.entries[mid].pts45k <= raw45k {
@@ -132,7 +145,7 @@ struct DiscSeekTable: Sendable {
             }
         }
         let entry = clip.entries[best]
-        let (offset, overflow) = clip.concatByteStart.addingReportingOverflow(Int64(entry.spn) * 192)
+        let (offset, overflow) = clip.concatByteStart.addingReportingOverflow(Int64(entry.spn) * 192 - clip.clipByteSkip)
         guard !overflow else { return nil }
         return (offset, k, Double(entry.pts45k) / discTickRate)
     }
@@ -149,26 +162,40 @@ extension DiscReader {
     static func buildSeekTable(title: DiscTitle,
                                resolved: [(item: Int, clip: String, byteStart: Int64)],
                                readCLPI: (String) -> [UInt8]?) -> DiscSeekTable? {
-        guard let inTimes = title.bdClipInTimes, !resolved.isEmpty else { return nil }
+        var maps: [String: [CLPIEntryPoint]] = [:]
+        return buildSeekTable(title: title, plan: .uncut(title), resolved: resolved) { clip in
+            if let known = maps[clip] { return known }
+            let entries = readCLPI(clip).map(CLPIParser.entryPoints) ?? []
+            maps[clip] = entries
+            return entries
+        }
+    }
+
+    /// The seek table over the title as `plan` plays it: a cut play item maps title time from its
+    /// first keyframe and its packets from its first byte (AE#1169). `entriesOf` answers a clip's EP map,
+    /// empty when it has none.
+    static func buildSeekTable(title: DiscTitle, plan: PlayItemPlan,
+                               resolved: [(item: Int, clip: String, byteStart: Int64)],
+                               entriesOf: (String) -> [CLPIEntryPoint]) -> DiscSeekTable? {
+        guard let inTimes = plan.startTicks, !resolved.isEmpty else { return nil }
         // One small file per distinct clip. A real title has a handful; a title past this is not worth a
         // request per clip before the first frame, and keeps seeking by timestamp.
         guard Set(resolved.map(\.clip)).count <= maxSeekTableClips else { return nil }
-        let cumulativeBefore = title.bdClipCumulativeBeforeTicks ?? []
-        var maps: [String: [CLPIEntryPoint]] = [:]
+        let cumulativeBefore = plan.cumulativeBeforeTicks
         var clips: [DiscSeekTable.Clip] = []
         for item in resolved {
             guard item.item < inTimes.count else { return nil }
-            let entries = maps[item.clip] ?? (readCLPI(item.clip).map(CLPIParser.entryPoints) ?? [])
-            maps[item.clip] = entries
+            let entries = entriesOf(item.clip)
             guard !entries.isEmpty else {
                 EngineLog.emit("[disc] seek table: clip \(item.clip) has no readable EP map; seeking by timestamp", category: .demux)
                 return nil
             }
+            let cut = item.item < plan.cuts.count ? plan.cuts[item.item] : nil
             clips.append(.init(concatByteStart: item.byteStart,
                                cumulativeBeforeSec: item.item < cumulativeBefore.count
                                    ? Double(cumulativeBefore[item.item]) / discTickRate : 0,
                                inTimeSec: Double(inTimes[item.item]) / discTickRate,
-                               entries: entries))
+                               entries: entries, clipByteSkip: cut?.byteStart ?? 0, clipByteEnd: cut?.byteEnd))
         }
         EngineLog.emit("[disc] seek table: \(clips.count) clip(s), entries=\(clips.map(\.entries.count))", category: .demux)
         return DiscSeekTable(clips: clips)

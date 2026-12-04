@@ -337,12 +337,13 @@ Notes:
 | `DVDTitleSelector.swift` | Groups DVD title sets' content VOBs into selectable titles (whole VTS, largest first). |
 | `ConcatIOReader.swift` | Synthetic seekable `IOReader` that joins byte extents (DVD VOBs / Blu-ray M2TS clips) into one source. |
 | `UDFReader.swift` | Read-only UDF 2.50 reader (Blu-ray BDMV, including the metadata partition and fragmented-file allocation descriptors). |
-| `MPLSParser.swift` | Blu-ray `.mpls` playlist parser (clips, duration, PlayListMark chapters, STN-table track languages). |
+| `MPLSParser.swift` | Blu-ray `.mpls` playlist parser (clips, in and out times, duration, PlayListMark chapters, STN-table track languages). |
 | `BDTitleSelector.swift` | Lists Blu-ray playlists as selectable titles (longest first; short menu / decoy playlists filtered out). |
 | `DiscRecognitionCache.swift` | Remembers `DiscReader.wrap` per URL + title index, so disc recognition does not re-run on every subtitle / track switch (important for remote-ISO track switches, #76). |
 | `DiscInspector.swift` | Diagnostic mirror of `DiscReader.wrap` for `aetherctl disc-inspect` (titles, chapters, recognition stages). |
 | `DiscDirectory.swift` | `DiscDirectoryReader` / `HTTPDiscDirectoryReader`: a disc served as a `BDMV` or `VIDEO_TS` folder,, concatenated like an ISO. |
 | `DiscSeekTable.swift` | Blu-ray CLPI EP-map parser and the seek table built from it. |
+| `PlayItemRanges.swift` | Cuts each Blu-ray play item to its clip's `in_time`..`out_time` bytes by the EP map, and the title timeline those parts make (AE#1169). |
 | `BluRayDolbyVisionLayers.swift` | A UHD Blu-ray's Dolby Vision as two transport PIDs (base 0x1011, enhancement 0x1015), paired per picture. |
 | `SeparateDolbyVisionLayers.swift` | Detects a Profile 7 source whose layers are separate container streams (Blu-ray PIDs, or a Matroska / MP4 track each). |
 | `DolbyVisionLayerJoin.swift` | Joins separately carried base and enhancement layers into the one-unit-per-picture shape the dual-layer route reads. |

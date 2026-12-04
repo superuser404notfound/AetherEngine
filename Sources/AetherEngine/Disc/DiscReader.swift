@@ -63,11 +63,28 @@ enum DiscReader {
         let selected = titles[selectedIndex]
         let streamDir = (try? udf.list(path: ["BDMV", "STREAM"])) ?? []
         let streamIndex = Dictionary(streamDir.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
+        let clipInfoDir = (try? udf.list(path: ["BDMV", "CLIPINF"])) ?? []
+        var extentsByClip: [String: [(offset: Int64, length: Int64)]?] = [:]
+        func extentsOfClip(_ clip: String) -> [(offset: Int64, length: Int64)]? {
+            if let known = extentsByClip[clip] { return known }
+            let found = streamIndex["\(clip).m2ts"].flatMap { try? udf.extents(of: $0) }
+            extentsByClip[clip] = .some(found)
+            return found
+        }
+        let entriesOf = clipEntryPoints { clip in
+            guard let entry = clipInfoDir.first(where: { $0.name.caseInsensitiveCompare("\(clip).clpi") == .orderedSame }),
+                  let extents = try? udf.extents(of: entry), !extents.isEmpty else { return nil }
+            return readAll(reader, extents)
+        }
+        let plan = PlayItemRanges.plan(selected, entriesOf: entriesOf, clipLength: { clip in
+            extentsOfClip(clip).map { $0.reduce(Int64(0)) { $0 + max(0, $1.length) } }
+        })
         let assembled = assembleBluRayTitle(
             clipIDs: selected.bdClipIDs ?? [],
-            subtractTicks: selected.bdClipSubtractTicks ?? [],
-            cumulativeBeforeTicks: selected.bdClipCumulativeBeforeTicks ?? [],
-            extentsOfClip: { clip in streamIndex["\(clip).m2ts"].flatMap { try? udf.extents(of: $0) } })
+            subtractTicks: plan.subtractTicks,
+            cumulativeBeforeTicks: plan.cumulativeBeforeTicks,
+            cuts: plan.cuts,
+            extentsOfClip: extentsOfClip)
         let allExtents = assembled.extents
         var clipTimeline = assembled.clipTimeline
         guard !allExtents.isEmpty else {
@@ -81,13 +98,8 @@ enum DiscReader {
             clipTimeline = []
         }
         let totalBytes = allExtents.reduce(Int64(0)) { $0 + max(0, $1.length) }
-        EngineLog.emit("[disc] Blu-ray recognized: \(titles.count) title(s), selected \(selectedIndex) playlist=\(selected.bdPlaylist ?? "-") clips=\(selected.bdClipIDs ?? []) m2ts-extents=\(allExtents.count) bytes=\(totalBytes) clipSpans=\(clipTimeline.count) stnLanguages=\(selected.streamLanguages.count)", category: .demux)
-        let clipInfoDir = (try? udf.list(path: ["BDMV", "CLIPINF"])) ?? []
-        let seekTable = buildSeekTable(title: selected, resolved: assembled.resolved) { clip in
-            guard let entry = clipInfoDir.first(where: { $0.name.caseInsensitiveCompare("\(clip).clpi") == .orderedSame }),
-                  let extents = try? udf.extents(of: entry), !extents.isEmpty else { return nil }
-            return readAll(reader, extents)
-        }
+        EngineLog.emit("[disc] Blu-ray recognized: \(titles.count) title(s), selected \(selectedIndex) playlist=\(selected.bdPlaylist ?? "-") clips=\(selected.bdClipIDs ?? []) m2ts-extents=\(allExtents.count) bytes=\(totalBytes) clipSpans=\(clipTimeline.count) cutItems=\(plan.cutCount) stnLanguages=\(selected.streamLanguages.count)", category: .demux)
+        let seekTable = buildSeekTable(title: selected, plan: plan, resolved: assembled.resolved, entriesOf: entriesOf)
         storeRecognition(cacheKey: cacheKey, selectTitleID: selectTitleID,
                          formatHint: "mpegts", titles: titles, selectedIndex: selectedIndex,
                          extents: allExtents, clipTimeline: clipTimeline, seekTable: seekTable)
@@ -180,20 +192,25 @@ enum DiscReader {
     /// clip that made it in, by play item index, parallel to `clipTimeline`.
     static func assembleBluRayTitle(
         clipIDs: [String], subtractTicks: [Int64], cumulativeBeforeTicks: [UInt64],
+        cuts: [PlayItemCut?] = [],
         extentsOfClip: (String) -> [(offset: Int64, length: Int64)]?
     ) -> (extents: [(offset: Int64, length: Int64)], clipTimeline: [ClipSpan],
           resolved: [(item: Int, clip: String, byteStart: Int64)]) {
         let assembled = assembleBluRayTitle(clipIDs: clipIDs, subtractTicks: subtractTicks,
-                                            cumulativeBeforeTicks: cumulativeBeforeTicks,
-                                            piecesOfClip: extentsOfClip, length: \.length)
+                                            cumulativeBeforeTicks: cumulativeBeforeTicks, cuts: cuts,
+                                            piecesOfClip: extentsOfClip, length: \.length,
+                                            trim: { (offset: $0.offset + $1, length: $2) })
         return (assembled.pieces, assembled.clipTimeline, assembled.resolved)
     }
 
     /// The same assembly over any byte source of a clip: the extents of an image, or the one file a clip is
-    /// in a disc folder. `length` is a piece's byte count in the concatenated stream.
+    /// in a disc folder. `length` is a piece's byte count in the concatenated stream. A play item with a
+    /// cut (AE#1169) takes only its part of the clip, `trim` narrowing a piece to (bytes skipped, length).
     static func assembleBluRayTitle<Piece>(
         clipIDs: [String], subtractTicks: [Int64], cumulativeBeforeTicks: [UInt64],
-        piecesOfClip: (String) -> [Piece]?, length: (Piece) -> Int64
+        cuts: [PlayItemCut?] = [],
+        piecesOfClip: (String) -> [Piece]?, length: (Piece) -> Int64,
+        trim: ((Piece, Int64, Int64) -> Piece)? = nil
     ) -> (pieces: [Piece], clipTimeline: [ClipSpan], resolved: [(item: Int, clip: String, byteStart: Int64)]) {
         var allExtents: [Piece] = []
         var clipTimeline: [ClipSpan] = []
@@ -208,7 +225,13 @@ enum DiscReader {
                 lookup = piecesOfClip(clip)
                 resolved[clip] = .some(lookup)
             }
-            guard let exts = lookup else { continue }
+            guard var exts = lookup else { continue }
+            if k < cuts.count, let cut = cuts[k], let trim {
+                exts = PlayItemRanges.slice(exts, to: cut, length: length, trim: trim)
+                guard !exts.isEmpty else { continue }
+                EngineLog.emit("[disc] AE#1169 play item \(k) id=\(clip) plays bytes \(cut.byteStart)..<\(cut.byteEnd.map(String.init) ?? "end") "
+                               + "ticks \(cut.startTicks)..<\(cut.endTicks)", category: .demux)
+            }
             guard allExtents.count + exts.count <= maxTitleExtents else {
                 EngineLog.emit("[disc] title truncated at clip[\(k)]: more than \(maxTitleExtents) extents", category: .demux)
                 break
@@ -224,6 +247,18 @@ enum DiscReader {
             byteStart += exts.reduce(Int64(0)) { $0 + max(0, length($1)) }
         }
         return (allExtents, clipTimeline, resolvedClips)
+    }
+
+    /// A clip's EP map by its id, each CLPI read once however many play items use it. `readCLPI` answers
+    /// the file's bytes, nil when the clip has none; the map is then empty.
+    static func clipEntryPoints(readCLPI: @escaping (String) -> [UInt8]?) -> (String) -> [CLPIEntryPoint] {
+        var maps: [String: [CLPIEntryPoint]] = [:]
+        return { clip in
+            if let known = maps[clip] { return known }
+            let entries = readCLPI(clip).map(CLPIParser.entryPoints) ?? []
+            maps[clip] = entries
+            return entries
+        }
     }
 
     /// Memoize a successful recognition so a re-open of the same source (track switch on a remote ISO)

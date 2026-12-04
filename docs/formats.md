@@ -1812,6 +1812,15 @@ Decrypted disc images play through the normal decode path via a synthetic seekab
 2. `MPLSParser` + `BDTitleSelector` enumerate every `.mpls` playlist as a selectable title (longest first, so id 0 is the main feature; trivially short menu / FBI-warning playlists are filtered).
 3. The selected title's `.m2ts` clips are concatenated and demuxed as MPEG-TS (H.264 / HEVC / VC-1, AC3 / EAC3 / DTS / TrueHD / LPCM, PGS subtitles).
 
+**Play items that use part of a clip (AE#1169).** Each play item plays only its clip's `in_time` to `out_time`, not the whole file. TV discs need this: several episodes share one `.m2ts`, each with its own playlist. The cut comes from the clip's EP map (`BDMV/CLIPINF/*.clpi`), as in libbluray:
+
+- the part starts at the last keyframe at or before `in_time`, so a title can open up to one GOP (a group of pictures, usually under a second) before its `in_time`;
+- it ends where the first keyframe at or after `out_time` starts, so nothing of the next part plays;
+- a clip split over consecutive play items is cut at one byte, so no GOP plays twice;
+- the title timeline and the seek table follow the parts as they play, keyframe to keyframe.
+
+A clip without a readable EP map, or a title with more than 256 distinct clips, plays its clips whole as before.
+
 **Seeking.** A seek goes by the clips' EP maps (`BDMV/CLIPINF/*.clpi`, the keyframe index): the folded title time names the clip, its `in_time` turns that into the clip's own clock, and the map gives the keyframe's byte. The seek is one byte reposition. It also holds on titles whose clips run their clocks over the same range, where a timestamp search lands in the wrong clip. A title with a clip that has no readable EP map seeks by timestamp.
 
 **UHD Dolby Vision (AE#805).** A UHD clip's Dolby Vision lives in a second HEVC stream, the enhancement layer on PID `0x1015`, whose access units carry the RPUs. The base layer on `0x1011` carries none, and neither has a DOVI record.
@@ -1844,6 +1853,7 @@ Recognition is the image path with files in place of UDF extents:
 - the same bounded playlist scan and title selection,
 - the selected title's `.m2ts` files concatenated in playlist order as one MPEG-TS,
 - the same multi-clip timeline, chapters and STN track languages,
+- the same cut of each play item to its part of the clip when the folder carries `BDMV/CLIPINF`,
 - the same seek by the clips' EP maps when the folder carries `BDMV/CLIPINF`.
 
 A host that already knows the main playlist names it in `preferredPlaylist`, and only that playlist is read and published as the title. The name to pass is `TitleInfo.playlist` from an earlier open, so a host can store it at the first open and skip the scan of every `.mpls` from then on. The concatenating reader opens a clip's file when the read reaches it, and keeps at most three open.

@@ -84,6 +84,11 @@ the public-API contract.
 
 ### Fixed
 
+- **A Blu-ray title plays only the part of each clip its playlist names (AE#1169).** Titles were built from
+  whole `.m2ts` files, so on a TV disc with several episodes in one clip every episode started at the first
+  one and ran past its own end. Each play item is now cut to its `in_time`..`out_time` at the clip's EP-map
+  keyframes, on images and on BDMV folders, and seeking follows the cut. A clip without a readable CLPI
+  still plays whole.
 - **AAC audio from an MP4 or MKV that states its priming is in sync on the native path (Sodalite#267).** It
   played early: about 44 ms for AAC-LC at 48 kHz and about 88 ms for HE-AAC, which a viewer notices. The
   init had no edit list, so CoreMedia assumed 2112 samples of encoder priming that the timestamps already

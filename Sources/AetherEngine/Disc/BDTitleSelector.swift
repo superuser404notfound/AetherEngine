@@ -51,6 +51,7 @@ enum BDTitleSelector {
                                  bdClipCumulativeBeforeTicks: playlist.cumulativeBefore.count == playlist.clipIDs.count ? playlist.cumulativeBefore : nil,
                                  streamLanguages: playlist.streamLanguages,
                                  bdClipInTimes: playlist.inTimes.count == playlist.clipIDs.count ? playlist.inTimes : nil,
+                                 bdClipOutTimes: playlist.outTimes.count == playlist.clipIDs.count ? playlist.outTimes : nil,
                                  bdPlaylist: playlist.fileName)
             }
     }

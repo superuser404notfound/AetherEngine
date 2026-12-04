@@ -83,7 +83,10 @@ public final class HTTPDiscDirectoryReader: DiscDirectoryReader {
 final class MultiFileConcatIOReader: IOReader, SourceTransferCounting, @unchecked Sendable {
     struct Segment {
         let path: String
+        /// Bytes this segment adds to the concatenated stream.
         let size: Int64
+        /// Where those bytes start in the file: a Blu-ray play item can play only part of its clip (AE#1169).
+        var offset: Int64 = 0
     }
 
     /// The current clip, plus room for a read across a clip boundary and a seek back into the last one.
@@ -179,7 +182,7 @@ final class MultiFileConcatIOReader: IOReader, SourceTransferCounting, @unchecke
                 continue
             }
             guard let segmentReader = reader(for: index),
-                  segmentReader.seek(offset: intra, whence: SEEK_SET) >= 0 else {
+                  segmentReader.seek(offset: segments[index].offset + intra, whence: SEEK_SET) >= 0 else {
                 return got > 0 ? Int32(got) : -1
             }
             var chunk: Int64 = 0
@@ -309,15 +312,28 @@ extension DiscReader {
         }
         let selectedIndex = selectTitleID.flatMap { titles.indices.contains($0) ? $0 : nil } ?? 0
         let selected = titles[selectedIndex]
+        let entriesOf = clipEntryPoints { clip in
+            guard let info = file("BDMV/CLIPINF/\(clip).clpi"), info.size > 0,
+                  let reader = folder.openDiscFile(info.path) else { return nil }
+            defer { reader.close() }
+            return readAll(reader, [(offset: 0, length: info.size)])
+        }
+        let plan = PlayItemRanges.plan(selected, entriesOf: entriesOf, clipLength: { clip in
+            file("BDMV/STREAM/\(clip).m2ts").map(\.size).flatMap { $0 > 0 ? $0 : nil }
+        })
         let assembled = assembleBluRayTitle(
             clipIDs: selected.bdClipIDs ?? [],
-            subtractTicks: selected.bdClipSubtractTicks ?? [],
-            cumulativeBeforeTicks: selected.bdClipCumulativeBeforeTicks ?? [],
+            subtractTicks: plan.subtractTicks,
+            cumulativeBeforeTicks: plan.cumulativeBeforeTicks,
+            cuts: plan.cuts,
             piecesOfClip: { clip in
                 guard let stream = file("BDMV/STREAM/\(clip).m2ts"), stream.size > 0 else { return nil }
                 return [MultiFileConcatIOReader.Segment(path: stream.path, size: stream.size)]
             },
-            length: { (segment: MultiFileConcatIOReader.Segment) in segment.size })
+            length: { (segment: MultiFileConcatIOReader.Segment) in segment.size },
+            trim: { segment, skip, length in
+                MultiFileConcatIOReader.Segment(path: segment.path, size: length, offset: segment.offset + skip)
+            })
         let segments = assembled.pieces
         var clipTimeline = assembled.clipTimeline
         guard !segments.isEmpty else {
@@ -329,13 +345,8 @@ extension DiscReader {
             clipTimeline = []
         }
         let totalBytes = segments.reduce(Int64(0)) { $0 + $1.size }
-        EngineLog.emit("[disc] Blu-ray folder recognized: \(titles.count) title(s), selected \(selectedIndex) playlist=\(selected.bdPlaylist ?? "-") clips=\(selected.bdClipIDs ?? []) files=\(segments.count) bytes=\(totalBytes) clipSpans=\(clipTimeline.count) preferred=\(folder.preferredPlaylist ?? "-")", category: .demux)
-        let seekTable = buildSeekTable(title: selected, resolved: assembled.resolved) { clip in
-            guard let info = file("BDMV/CLIPINF/\(clip).clpi"), info.size > 0,
-                  let reader = folder.openDiscFile(info.path) else { return nil }
-            defer { reader.close() }
-            return readAll(reader, [(offset: 0, length: info.size)])
-        }
+        EngineLog.emit("[disc] Blu-ray folder recognized: \(titles.count) title(s), selected \(selectedIndex) playlist=\(selected.bdPlaylist ?? "-") clips=\(selected.bdClipIDs ?? []) files=\(segments.count) bytes=\(totalBytes) clipSpans=\(clipTimeline.count) cutItems=\(plan.cutCount) preferred=\(folder.preferredPlaylist ?? "-")", category: .demux)
+        let seekTable = buildSeekTable(title: selected, plan: plan, resolved: assembled.resolved, entriesOf: entriesOf)
         return DiscInfo(reader: MultiFileConcatIOReader(segments: segments, opener: { folder.openDiscFile($0) }),
                         formatHint: "mpegts", titles: titles, selectedTitleIndex: selectedIndex,
                         clipTimeline: clipTimeline, seekTable: seekTable)

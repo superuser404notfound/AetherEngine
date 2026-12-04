@@ -90,6 +90,9 @@ struct DiscTitle: Sendable, Equatable {
     /// Blu-ray: each play item's `in_time` (45 kHz, on its clip's own clock), parallel to `bdClipIDs`.
     /// A seek by the clips' EP maps turns title time back into clip time with it (`DiscSeekTable`).
     let bdClipInTimes: [UInt64]?
+    /// Blu-ray: each play item's `out_time` (45 kHz, on its clip's own clock), parallel to `bdClipIDs`.
+    /// With `bdClipInTimes` it limits the bytes a play item plays to its part of the clip (AE#1169).
+    let bdClipOutTimes: [UInt64]?
     /// Blu-ray: the `.mpls` file name this title came from, as the disc lists it (#1034).
     let bdPlaylist: String?
 
@@ -100,6 +103,7 @@ struct DiscTitle: Sendable, Equatable {
          streamLanguages: [Int: String] = [:],
          dvdSubpictureStreamIDs: [Int]? = nil,
          bdClipInTimes: [UInt64]? = nil,
+         bdClipOutTimes: [UInt64]? = nil,
          bdPlaylist: String? = nil) {
         self.id = id
         self.durationTicks = durationTicks
@@ -112,6 +116,7 @@ struct DiscTitle: Sendable, Equatable {
         self.streamLanguages = streamLanguages
         self.dvdSubpictureStreamIDs = dvdSubpictureStreamIDs
         self.bdClipInTimes = bdClipInTimes
+        self.bdClipOutTimes = bdClipOutTimes
         self.bdPlaylist = bdPlaylist
     }
 }
