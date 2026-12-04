@@ -49,9 +49,10 @@ enum AACPrimingEditList {
     }
 
     /// Whether the source states this track's priming, so the demuxer already folded it into the
-    /// timestamps. `initial_padding` says so for Matroska's `CodecDelay` (and for MP4 from FFmpeg 9 on).
-    /// FFmpeg 8.1 leaves it 0 for an MP4 edit list, so there the edit list shows as a stream duration
-    /// shorter than its coded frames: without one the two are equal to the sample.
+    /// timestamps. `initial_padding` says so for Matroska's `CodecDelay`, and for an MP4 edit list from
+    /// FFmpeg 9 on (the bundled FFmpegBuild 4.0.0 is 9.1). FFmpeg 8.1, which a host may still link, leaves
+    /// it 0 for an MP4 edit list, so there the edit list shows as a stream duration shorter than its coded
+    /// frames: without one the two are equal to the sample.
     static func sourceStatesPriming(_ stream: UnsafePointer<AVStream>, containerFormatName: String?) -> Bool {
         let par = stream.pointee.codecpar.pointee
         guard par.codec_id == AV_CODEC_ID_AAC else { return false }

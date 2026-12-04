@@ -6,7 +6,7 @@ import Foundation
 /// `sdtp` (per-sample dependency flags) in the video `stbl` is meaningless. Apple TV's HEVC hardware track
 /// builder validates it against the empty sample table and drops the video track (item tracks audio-only,
 /// -11829 / -12848) while macOS/Simulator ignore the stray box; FFmpeg's own fragmented init omits it. The
-/// pinned FFmpegBuild (n8.1.2) never writes it, but a consumer that links an older FFmpeg the wrong way does
+/// pinned FFmpegBuild (n9.1) never writes it, but a consumer that links an older FFmpeg the wrong way does
 /// (a `-force_load`ed 7.1.5 shadowing the vendored build). These cover the pure guard that removes such a box
 /// and reconciles every ancestor's size field.
 @Suite("HEVC init sdtp strip")

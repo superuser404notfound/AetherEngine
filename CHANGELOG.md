@@ -60,6 +60,17 @@ the public-API contract.
   Off by default.
   The case it is for: a 2160p50 HEVC live channel on an Apple TV 4K (A10X) reached 35 to 38 fps decoded on the CPU.
 
+### Changed
+
+- **FFmpegBuild 4.0.0: FFmpeg 9.1 instead of 8.1.3.** Every FFmpeg library takes a new major version
+  (libavcodec and libavformat 63, libavutil 61). What changes for playback: a Dolby Vision RPU is found
+  in any NAL of an access unit, not only the last one, so a frame with a suffix SEI behind its RPU keeps
+  its metadata; `best_effort_timestamp` after a seek no longer carries guesses from before it; fragmented
+  MP4 with audio and video in separate fragments seeks correctly; and `initial_padding` comes from an MP4
+  audio edit list, which `AACPrimingEditList` (Sodalite#267) now reads directly. A GPU deinterlacer
+  frame that fails on Metal is now an error, so the session falls back to CPU bwdif instead of showing
+  a stale frame (`docs/formats.md`).
+
 ### Fixed
 
 - **AAC audio from an MP4 or MKV that states its priming is in sync on the native path (Sodalite#267).** It
