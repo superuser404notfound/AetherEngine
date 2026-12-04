@@ -26,6 +26,21 @@ struct MPLSPlaylist: Equatable {
     /// The playlist's file name as the disc lists it ("00800.mpls"). Set by `DiscReader.scanPlaylists`,
     /// which is where the name is known; nil for a playlist parsed from bytes alone (#1034).
     var fileName: String? = nil
+    /// Per-PlayItem `connection_condition`, parallel to `clipIDs`: 1 non-seamless, 5 seamless with a
+    /// clean break, 6 seamless (BD-ROM 3.0, 5.3.4.2). The first item's value says nothing (AE#1172).
+    var connectionConditions: [Int] = []
+    /// The first PlayItem's STN table, primary video, primary audio, PG and text subtitles, IG, in the
+    /// table's order. Empty when that item declares none (AE#1172).
+    var streams: [MPLSStream] = []
+}
+
+/// One entry of a PlayItem's STN table (AE#1172).
+struct MPLSStream: Equatable, Sendable {
+    enum Kind: Equatable, Sendable { case video, audio, presentationGraphics, interactiveGraphics }
+    let kind: Kind
+    let pid: Int
+    let codingType: Int
+    let language: String?
 }
 
 enum MPLSParser {
@@ -49,6 +64,8 @@ enum MPLSParser {
         var stcIDs: [Int] = []
         var cumulativeBefore: [UInt64] = []
         var languages: [Int: String] = [:]
+        var connections: [Int] = []
+        var streams: [MPLSStream]? = nil
         for _ in 0..<count {
             guard pos + 2 <= data.count else { return nil }
             let itemLen = be16(data, pos)
@@ -61,16 +78,22 @@ enum MPLSParser {
             inTimes.append(inT)
             outTimes.append(outT)
             stcIDs.append(Int(data[body + 11]))
+            connections.append(Int(data[body + 10] & 0x0F))
             cumulativeBefore.append(ticks)
             if outT >= inT { ticks += (outT - inT) }
-            parseSTNLanguages(data, body: body, itemLen: itemLen, into: &languages)
+            let table = parseSTN(data, body: body, itemLen: itemLen)
+            for entry in table where languages[entry.pid] == nil {
+                if let language = entry.language { languages[entry.pid] = language }
+            }
+            if streams == nil { streams = table }
             pos = body + itemLen
         }
         guard !clips.isEmpty else { return nil }
         let chapters = parseChapterStarts(data, inTimes: inTimes, cumulativeBefore: cumulativeBefore)
         return MPLSPlaylist(clipIDs: clips, durationTicks: ticks,
                             inTimes: inTimes, outTimes: outTimes, stcIDs: stcIDs, cumulativeBefore: cumulativeBefore,
-                            chapterStartTicks: chapters, streamLanguages: languages)
+                            chapterStartTicks: chapters, streamLanguages: languages,
+                            connectionConditions: connections, streams: streams ?? [])
     }
 
     /// Parse the PlayListMark section (header offset 12 = PlayListMarkStartAddress) into title-relative chapter
@@ -101,9 +124,9 @@ enum MPLSParser {
         return starts.sorted().filter { seen.insert($0).inserted }
     }
 
-    // MARK: - STN table languages (#527)
+    // MARK: - STN table (#527, AE#1172)
 
-    /// Collect one PlayItem's declared ISO 639-2 languages, keyed by elementary-stream PID, into `langs`.
+    /// One PlayItem's STN table: each stream's kind, PID, coding type and declared ISO 639-2 language.
     ///
     /// A Blu-ray's clip PMTs carry no ISO 639 descriptor, so FFmpeg's MPEG-TS demuxer reports every track
     /// as undetermined and language-based track selection has nothing to match on. The languages live in
@@ -111,28 +134,27 @@ enum MPLSParser {
     /// throughout: a table that runs short or declares a shape this does not model contributes whatever it
     /// resolved before the malformed entry and never fails the playlist.
     ///
-    /// First declaration wins. Every PlayItem of a title repeats the same STN table in practice, and where
-    /// a seamless-branching title disagrees, the first clip is the one whose PIDs the demuxer opens with.
-    private static func parseSTNLanguages(
-        _ data: [UInt8], body: Int, itemLen: Int, into langs: inout [Int: String]
-    ) {
+    /// For the languages the first declaration of a PID wins (see `parse`). Every PlayItem of a title
+    /// repeats the same STN table in practice, and where a seamless-branching title disagrees, the first
+    /// clip is the one whose PIDs the demuxer opens with.
+    private static func parseSTN(_ data: [UInt8], body: Int, itemLen: Int) -> [MPLSStream] {
         // PlayItem fixed header: clip_id(5) codec_id(4) flags(2) stc_id(1) in_time(4) out_time(4)
         // UO_mask(8) random_access_flag+reserved(1) still_mode(1) still_time(2) = 32 bytes.
         let itemEnd = body + itemLen
-        guard itemEnd <= data.count else { return }
+        guard itemEnd <= data.count else { return [] }
         var pos = body + 32
         // is_multi_angle is bit 4 of the 16-bit field at body+9 (11 reserved bits, the flag, then
         // connection_condition), and when set, an angle block sits between the header and the STN table:
         // angle_count(1) + flags(1), then clip_id(5) + codec_id(4) + stc_id(1) per ADDITIONAL angle.
-        guard body + 11 <= data.count else { return }
+        guard body + 11 <= data.count else { return [] }
         if (data[body + 10] >> 4) & 1 == 1 {
-            guard pos < itemEnd else { return }
+            guard pos < itemEnd else { return [] }
             let angleCount = max(1, Int(data[pos]))
             pos += 2 + (angleCount - 1) * 10
         }
         // STN_table header: length(2) reserved(2) num_video(1) num_audio(1) num_pg(1) num_ig(1)
         // num_secondary_audio(1) num_secondary_video(1) num_pip_pg(1) reserved(5) = 16 bytes.
-        guard pos >= 0, pos + 16 <= itemEnd else { return }
+        guard pos >= 0, pos + 16 <= itemEnd else { return [] }
         let numVideo = Int(data[pos + 4])
         let numAudio = Int(data[pos + 5])
         let numPG = Int(data[pos + 6])
@@ -142,17 +164,26 @@ enum MPLSParser {
         // Entries run video, audio, PG (+ PiP PG), IG, then the secondary streams. The walk stops after IG:
         // secondary audio and video carry extra attribute blocks this does not model, and nothing past IG
         // is a track the engine exposes anyway, so a wrong guess there could only corrupt what came before.
-        for _ in 0..<(numVideo + numAudio + numPG + numPIPPG + numIG) {
-            guard let entry = parseSTNStream(data, at: pos, end: itemEnd) else { return }
+        var kinds: [MPLSStream.Kind] = []
+        kinds += Array(repeating: .video, count: numVideo)
+        kinds += Array(repeating: .audio, count: numAudio)
+        kinds += Array(repeating: .presentationGraphics, count: numPG + numPIPPG)
+        kinds += Array(repeating: .interactiveGraphics, count: numIG)
+        var streams: [MPLSStream] = []
+        for kind in kinds {
+            guard let entry = parseSTNStream(data, at: pos, end: itemEnd) else { break }
             pos = entry.next
-            if let pid = entry.pid, let language = entry.language, langs[pid] == nil {
-                langs[pid] = language
+            if let pid = entry.pid {
+                streams.append(MPLSStream(kind: kind, pid: pid, codingType: entry.codingType ?? 0,
+                                          language: entry.language))
             }
         }
+        return streams
     }
 
     private struct STNStream {
         let pid: Int?
+        let codingType: Int?
         let language: String?
         /// Byte offset of the next stream entry.
         let next: Int
@@ -188,6 +219,7 @@ enum MPLSParser {
         // code at a coding-dependent offset. Audio prefixes it with a format/rate byte, text subtitle
         // with a character-code byte, PG and IG with nothing.
         var language: String? = nil
+        let codingType: Int? = attrLen >= 1 ? Int(data[attr]) : nil
         if attrLen >= 1 {
             let languageOffset: Int?
             switch data[attr] {
@@ -200,7 +232,7 @@ enum MPLSParser {
                 language = DiscLanguageCode.parse(data, at: attr + offset, length: 3)
             }
         }
-        return STNStream(pid: pid, language: language, next: next)
+        return STNStream(pid: pid, codingType: codingType, language: language, next: next)
     }
 
     private static func be16(_ b: [UInt8], _ i: Int) -> Int { (Int(b[i]) << 8) | Int(b[i+1]) }

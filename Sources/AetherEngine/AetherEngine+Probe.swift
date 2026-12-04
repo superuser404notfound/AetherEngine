@@ -18,15 +18,19 @@ extension AetherEngine {
     ///   - options: Read for `httpHeaders`, `skipsContainerAttachments` and `untaggedVideoColor`; other flags ignored (no playback session).
     ///   - limits: Optional shared input, packet and monotonic time limits.
     ///   - cancellation: Optional one-shot token, callable from another thread or a task cancellation handler.
+    ///   - discTitleID: On a disc, the title to open (an id from `discTitles`), so tracks, duration and
+    ///     `discChapters` describe it. Nil or an id the disc lacks opens the main title, as `load` does.
+    ///     Every probe overload takes it (AE#1172).
     /// - Throws: Open errors, `ProbeError` for a controlled stop, or `CancellationError`.
     public nonisolated static func probe(
         url: URL,
         options: LoadOptions = .init(),
         limits: ProbeLimits? = nil,
-        cancellation: ProbeCancellation? = nil
+        cancellation: ProbeCancellation? = nil,
+        discTitleID: Int? = nil
     ) throws -> SourceProbe {
         try probe(source: .url(url), options: options, detecting: [],
-                  limits: limits, cancellation: cancellation)
+                  limits: limits, cancellation: cancellation, discTitleID: discTitleID)
     }
 
     /// `probe(url:)` for a custom byte source (AetherEngine#27). Caller retains reader ownership; cursor is left at an unspecified position and `close()` is NOT called. Pass a fresh (or rewound) reader to `load(source:)` afterwards. `SourceProbe.url` is `aether-custom://source` for custom readers.
@@ -34,10 +38,11 @@ extension AetherEngine {
         source: MediaSource,
         options: LoadOptions = .init(),
         limits: ProbeLimits? = nil,
-        cancellation: ProbeCancellation? = nil
+        cancellation: ProbeCancellation? = nil,
+        discTitleID: Int? = nil
     ) throws -> SourceProbe {
         try probe(source: source, options: options, detecting: [],
-                  limits: limits, cancellation: cancellation)
+                  limits: limits, cancellation: cancellation, discTitleID: discTitleID)
     }
 
     // MARK: - Bounded, opt-in Atmos/JOC detail probe
@@ -80,10 +85,11 @@ extension AetherEngine {
         options: LoadOptions = .init(),
         atmosDetection: AtmosDetectionOptions = .init(),
         limits: ProbeLimits? = nil,
-        cancellation: ProbeCancellation? = nil
+        cancellation: ProbeCancellation? = nil,
+        discTitleID: Int? = nil
     ) throws -> SourceProbe {
         try probe(source: .url(url), options: options, detecting: .atmos, atmosDetection: atmosDetection,
-                  limits: limits, cancellation: cancellation)
+                  limits: limits, cancellation: cancellation, discTitleID: discTitleID)
     }
 
     /// `probeDetectingAtmos(url:)` for a custom byte source. Same reader-ownership contract as `probe(source:)`:
@@ -93,10 +99,11 @@ extension AetherEngine {
         options: LoadOptions = .init(),
         atmosDetection: AtmosDetectionOptions = .init(),
         limits: ProbeLimits? = nil,
-        cancellation: ProbeCancellation? = nil
+        cancellation: ProbeCancellation? = nil,
+        discTitleID: Int? = nil
     ) throws -> SourceProbe {
         try probe(source: source, options: options, detecting: .atmos, atmosDetection: atmosDetection,
-                  limits: limits, cancellation: cancellation)
+                  limits: limits, cancellation: cancellation, discTitleID: discTitleID)
     }
 
     // MARK: - Bounded, opt-in detail probe
@@ -142,11 +149,12 @@ extension AetherEngine {
         atmosDetection: AtmosDetectionOptions = .init(),
         hdr10PlusDetection: HDR10PlusDetectionOptions = .init(),
         limits: ProbeLimits? = nil,
-        cancellation: ProbeCancellation? = nil
+        cancellation: ProbeCancellation? = nil,
+        discTitleID: Int? = nil
     ) throws -> SourceProbe {
         try probe(source: .url(url), options: options, detecting: detecting,
                   atmosDetection: atmosDetection, hdr10PlusDetection: hdr10PlusDetection,
-                  limits: limits, cancellation: cancellation)
+                  limits: limits, cancellation: cancellation, discTitleID: discTitleID)
     }
 
     /// `probe(url:detecting:)` for a custom byte source (SMB, WebDAV, a disc image, anything behind an
@@ -159,7 +167,8 @@ extension AetherEngine {
         atmosDetection: AtmosDetectionOptions = .init(),
         hdr10PlusDetection: HDR10PlusDetectionOptions = .init(),
         limits: ProbeLimits? = nil,
-        cancellation: ProbeCancellation? = nil
+        cancellation: ProbeCancellation? = nil,
+        discTitleID: Int? = nil
     ) throws -> SourceProbe {
         let control = try limits != nil || cancellation != nil
             ? ProbeControl(limits: limits, cancellation: cancellation) : nil
@@ -214,20 +223,24 @@ extension AetherEngine {
                         try demuxer.open(url: u, extraHeaders: options.httpHeaders,
                                          profile: probeOpenProfile(limits: nil, options: options))
                     } else {
-                        try demuxer.open(reader: counted, profile: probeOpenProfile(limits: limits, options: options))
+                        try demuxer.open(reader: counted, profile: probeOpenProfile(limits: limits, options: options),
+                                         selectTitleID: discTitleID)
                     }
                 } else {
                     try demuxer.open(url: u, extraHeaders: options.httpHeaders,
-                                     profile: probeOpenProfile(limits: nil, options: options))
+                                     profile: probeOpenProfile(limits: nil, options: options),
+                                     selectTitleID: discTitleID)
                 }
             case .custom(let reader, let formatHint):
                 displayURL = URL(string: "aether-custom://source")!
                 if let control {
                     try demuxer.open(reader: ProbeIOReader(reader: reader, control: control),
-                                     formatHint: formatHint, profile: probeOpenProfile(limits: limits, options: options))
+                                     formatHint: formatHint, profile: probeOpenProfile(limits: limits, options: options),
+                                     selectTitleID: discTitleID)
                 } else {
                     try demuxer.open(reader: reader, formatHint: formatHint,
-                                     profile: probeOpenProfile(limits: nil, options: options))
+                                     profile: probeOpenProfile(limits: nil, options: options),
+                                     selectTitleID: discTitleID)
                 }
             }
             try control?.check()
@@ -415,6 +428,8 @@ extension AetherEngine {
             dvBLCompatID: dvBLCompatID,
             containerFormat: demuxer.containerFormatName,
             discTitles: demuxer.discTitleInfos(),
+            selectedDiscTitleID: demuxer.selectedDiscTitleID,
+            discChapters: demuxer.discChapterInfos(),
             audioTracks: demuxer.audioTrackInfos(),
             subtitleTracks: demuxer.subtitleTrackInfos(),
             metadata: demuxer.mediaMetadata(),

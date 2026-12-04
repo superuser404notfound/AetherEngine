@@ -1722,6 +1722,13 @@ public struct SourceProbe: Sendable {
     /// (AE#1032). Empty for a source that is no disc. The same list a loaded session publishes as
     /// `discTitles`, so an id from here is valid for `load(..., discTitleID:)`.
     public let discTitles: [TitleInfo]
+    /// The disc title this probe opened, whose stream the tracks and `durationSeconds` describe: the
+    /// `discTitleID` passed to `probe`, or the main title (0) without one or for an id the disc does not
+    /// have (AE#1172). Nil for a source that is no disc.
+    public let selectedDiscTitleID: Int?
+    /// The chapters of `selectedDiscTitleID`, title-relative like a loaded session's `discChapters`.
+    /// Empty for a source that is no disc and for a title without chapter marks (AE#1172).
+    public let discChapters: [ChapterInfo]
     /// AE#658: pixel format, bit depth, colour description and profile of the video stream; nil when
     /// the source has no video.
     public let videoStreamFormat: VideoStreamFormat?
@@ -1770,6 +1777,8 @@ public struct SourceProbe: Sendable {
         dvBLCompatID: Int? = nil,
         containerFormat: String? = nil,
         discTitles: [TitleInfo] = [],
+        selectedDiscTitleID: Int? = nil,
+        discChapters: [ChapterInfo] = [],
         carriesHDR10PlusMetadata: Bool = false,
         carriesHDRVividMetadata: Bool = false,
         dolbyVisionEnhancementLayer: DolbyVisionEnhancementLayer? = nil,
@@ -1793,6 +1802,8 @@ public struct SourceProbe: Sendable {
         self.dvBLCompatID = dvBLCompatID
         self.containerFormat = containerFormat
         self.discTitles = discTitles
+        self.selectedDiscTitleID = selectedDiscTitleID
+        self.discChapters = discChapters
         self.carriesHDR10PlusMetadata = carriesHDR10PlusMetadata
         self.carriesHDRVividMetadata = carriesHDRVividMetadata
         self.dolbyVisionEnhancementLayer = dolbyVisionEnhancementLayer

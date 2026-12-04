@@ -53,7 +53,9 @@ enum BDTitleSelector {
                                  bdClipInTimes: playlist.inTimes.count == playlist.clipIDs.count ? playlist.inTimes : nil,
                                  bdClipOutTimes: playlist.outTimes.count == playlist.clipIDs.count ? playlist.outTimes : nil,
                                  bdClipSTCIDs: playlist.stcIDs.count == playlist.clipIDs.count ? playlist.stcIDs : nil,
-                                 bdPlaylist: playlist.fileName)
+                                 bdPlaylist: playlist.fileName,
+                                 bdConnectionConditions: playlist.connectionConditions.count == playlist.clipIDs.count ? playlist.connectionConditions : nil,
+                                 bdStreams: playlist.streams)
             }
     }
 
