@@ -20,7 +20,7 @@ extension AetherEngine {
     ///   - cancellation: Optional one-shot token, callable from another thread or a task cancellation handler.
     ///   - discTitleID: On a disc, the title to open (an id from `discTitles`), so tracks, duration and
     ///     `discChapters` describe it. Nil or an id the disc lacks opens the main title, as `load` does.
-    ///     Every probe overload takes it (AE#1172).
+    ///     The Atmos and detail probes take it too (AE#1172).
     /// - Throws: Open errors, `ProbeError` for a controlled stop, or `CancellationError`.
     public nonisolated static func probe(
         url: URL,

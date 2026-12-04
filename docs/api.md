@@ -808,7 +808,7 @@ The probe functions read a source's metadata without starting a session. They ar
 | `ProbeError` | `invalidLimits`, `inputLimit`, `packetLimit`, `packetSizeLimit`, `timedOut`, `invalidReaderResult`, `unsupportedURL`, `sourceBusy`; `errorDescription` describes the stop. Explicit caller cancellation throws `CancellationError` instead. |
 
 1. **`probe`.** `options` is read for `httpHeaders` and `skipsContainerAttachments` only. Optional trailing `limits` and `cancellation` control the whole operation (below). For a custom reader the caller keeps ownership: `close()` is not called, and the cursor is left unspecified.
-   - Every probe overload takes a trailing `discTitleID` (AE#1172). On a disc it opens that title, so tracks, duration and `discChapters` describe it; an id the disc lacks opens the main title, as `load` does. `selectedDiscTitleID` says which one was opened.
+   - `probe`, `probeDetectingAtmos` and `probe(...detecting:)` take a trailing `discTitleID` (AE#1172); `probeDolbyVisionEnhancementLayer` does not. On a disc it opens that title, so tracks, duration and `discChapters` describe it; an id the disc lacks opens the main title, as `load` does. `selectedDiscTitleID` says which one was opened.
 2. **`probeDolbyVisionEnhancementLayer`** reads within the load path's own packet and byte ceilings. `options` is read for `httpHeaders` only. Nil when the source is not Profile 7, or no RPU turns up in the budget. Not for the playback-start path.
    - Single-track sources only: an enhancement layer on its own PID or track is not joined here.
    - URL only, and the caller cannot bound it. For a custom source, a byte budget or cancellation, ask `probe(source:detecting: .dolbyVisionEnhancementLayer, limits:cancellation:)` instead.
@@ -3511,8 +3511,9 @@ So correcting it through `reloadAtCurrentPosition(applying:)` does nothing. Call
 
 1. **`TitleInfo`.** `id` is a position in the current scan. `playlist` and `titleSet` name the title on the disc, so store those to recognize a title at a later open.
    - `clips` and `streams` come from the playlist alone, so every title has them without opening a clip (AE#1172). Both are empty for a DVD title.
-   - `clips` holds the playlist's own times. Playback cuts each part at the clip's keyframes (AE#1169), so what plays can start and end a few frames inside them.
-   - `streams` is the first PlayItem's STN table: primary video, primary audio, PG and text subtitles (PiP PG among them), IG. Secondary audio and video are left out.
+   - `clips` holds the playlist's own times. Playback cuts each part at the clip's keyframes (AE#1169), so what plays can start and end a few frames inside them. To find two playlists that play the same thing, compare `clipID`, `inTicks` and `outTicks`; the first item's `connectionCondition` is arbitrary.
+   - The title a probe or load opened reports the duration and chapters of the cut parts, the others the playlist's. So the same title can read a slightly different `durationSeconds` in two probes. `clips` never changes.
+   - `streams` merges every PlayItem's STN table by PID: primary video, primary audio, PG and text subtitles (PiP PG among them), IG. Secondary audio and video are left out.
    - Playlists under 10 s and repeated-clip decoys are not titles, so they are not in `discTitles` either.
 2. **`ChapterInfo`.** `discChapters` are relative to the title and reached through `selectChapter(id:)`. `mediaChapters` are on the 0-based `currentTime` / `seek(to:)` axis (the container start already subtracted): a host passes `startSeconds` straight to `seek(to:)`, and `selectChapter` does nothing for them.
 3. **`UpscaleStatus.degraded`** is true when the stage runs below its top step. Either a sustained overrun or missing MetalFX made it deliver the VideoToolbox output at its own size (which `targetSize` then is, with the source's pixel aspect ratio), a failing VideoToolbox pass left MetalFX alone at the same `targetSize` (`mlScale` nil), or a line-art overrun fell back to the automatic scaler. It stays true when the stage later switches itself off.

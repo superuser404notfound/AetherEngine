@@ -353,7 +353,7 @@ player.$mediaChapters          // [ChapterInfo]; startSeconds are seek(to:) valu
 - **A remote ISO** plays from its URL, on a server that honours `Range` requests.
 - **To come back to the same title later**, store `TitleInfo.playlist` (Blu-ray) or `titleSet` (DVD), not `id`. The `id` is only the title's place in the current scan.
 - **To read a disc before playing it**, call `AetherEngine.probe(..., discTitleID:)` once per title. The answer has that title's tracks and `discChapters`.
-- **Every Blu-ray title lists its PlayItems and STN streams** in `TitleInfo.clips` and `streams`, read from the playlist without opening a clip. A "play all" playlist shows up as the other titles' clips in a row, and two playlists with equal clips and times are the same title.
+- **Every Blu-ray title lists its PlayItems and STN streams** in `TitleInfo.clips` and `streams`, read from the playlist without opening a clip. A "play all" playlist shows up as the other titles' clips in a row, and two playlists whose clips match in `clipID`, `inTicks` and `outTicks` are the same title.
 
 ```swift
 let probe = try AetherEngine.probe(url: isoURL)

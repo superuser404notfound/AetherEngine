@@ -269,8 +269,9 @@ final class MPLSParserTests: XCTestCase {
         XCTAssertEqual(pl.stcIDs, [0, 1, 0])
     }
 
-    /// The first PlayItem's table as a stream list, with PiP PG counted as subtitles and IG last.
-    func test_parsesFirstPlayItemSTNStreams() {
+    /// Every PlayItem's table merged by PID, in first-seen order, PiP PG among the PG streams. A short
+    /// intro item with a small table must not hide the streams the main items declare.
+    func test_mergesSTNStreamsAcrossPlayItems() {
         let first = stnTable(
             video: [stnStream(type: 1, pid: 0x1011, coding: 0x24, language: nil)],
             audio: [stnStream(type: 1, pid: 0x1100, coding: 0x83, language: "eng"),
@@ -278,7 +279,8 @@ final class MPLSParserTests: XCTestCase {
             pg: [stnStream(type: 1, pid: 0x1200, coding: 0x90, language: "deu")],
             pipPG: [stnStream(type: 1, pid: 0x1A00, coding: 0x90, language: "fra")],
             ig: [stnStream(type: 1, pid: 0x1400, coding: 0x91, language: "jpn")])
-        let second = stnTable(audio: [stnStream(type: 1, pid: 0x1102, coding: 0x80, language: "spa")])
+        let second = stnTable(audio: [stnStream(type: 1, pid: 0x1100, coding: 0x83, language: "ita"),
+                                      stnStream(type: 1, pid: 0x1102, coding: 0x80, language: "spa")])
         let pl = try! XCTUnwrap(MPLSParser.parse(makeMPLS(items: [
             fullPlayItem(clip: "00001", inT: 0, outT: 90000, stn: first),
             fullPlayItem(clip: "00002", inT: 0, outT: 90000, stn: second),
@@ -290,8 +292,9 @@ final class MPLSParserTests: XCTestCase {
             MPLSStream(kind: .presentationGraphics, pid: 0x1200, codingType: 0x90, language: "deu"),
             MPLSStream(kind: .presentationGraphics, pid: 0x1A00, codingType: 0x90, language: "fra"),
             MPLSStream(kind: .interactiveGraphics, pid: 0x1400, codingType: 0x91, language: "jpn"),
+            MPLSStream(kind: .audio, pid: 0x1102, codingType: 0x80, language: "spa"),
         ])
-        // The language map still takes every item's table.
+        XCTAssertEqual(pl.streamLanguages[0x1100], "eng")
         XCTAssertEqual(pl.streamLanguages[0x1102], "spa")
         XCTAssertEqual(pl.streamLanguages[0x1A00], "fra")
     }

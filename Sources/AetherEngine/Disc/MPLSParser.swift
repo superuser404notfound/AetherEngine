@@ -29,8 +29,9 @@ struct MPLSPlaylist: Equatable {
     /// Per-PlayItem `connection_condition`, parallel to `clipIDs`: 1 non-seamless, 5 seamless with a
     /// clean break, 6 seamless (BD-ROM 3.0, 5.3.4.2). The first item's value says nothing (AE#1172).
     var connectionConditions: [Int] = []
-    /// The first PlayItem's STN table, primary video, primary audio, PG and text subtitles, IG, in the
-    /// table's order. Empty when that item declares none (AE#1172).
+    /// Every PlayItem's STN table merged by PID, primary video, primary audio, PG and text subtitles, IG.
+    /// A PID's first declaration wins, as for `streamLanguages`, and the list keeps the order the PIDs
+    /// first appear in. Empty when no item declares one (AE#1172).
     var streams: [MPLSStream] = []
 }
 
@@ -65,7 +66,8 @@ enum MPLSParser {
         var cumulativeBefore: [UInt64] = []
         var languages: [Int: String] = [:]
         var connections: [Int] = []
-        var streams: [MPLSStream]? = nil
+        var streams: [MPLSStream] = []
+        var streamPIDs = Set<Int>()
         for _ in 0..<count {
             guard pos + 2 <= data.count else { return nil }
             let itemLen = be16(data, pos)
@@ -85,7 +87,7 @@ enum MPLSParser {
             for entry in table where languages[entry.pid] == nil {
                 if let language = entry.language { languages[entry.pid] = language }
             }
-            if streams == nil { streams = table }
+            for entry in table where streamPIDs.insert(entry.pid).inserted { streams.append(entry) }
             pos = body + itemLen
         }
         guard !clips.isEmpty else { return nil }
@@ -93,7 +95,7 @@ enum MPLSParser {
         return MPLSPlaylist(clipIDs: clips, durationTicks: ticks,
                             inTimes: inTimes, outTimes: outTimes, stcIDs: stcIDs, cumulativeBefore: cumulativeBefore,
                             chapterStartTicks: chapters, streamLanguages: languages,
-                            connectionConditions: connections, streams: streams ?? [])
+                            connectionConditions: connections, streams: streams)
     }
 
     /// Parse the PlayListMark section (header offset 12 = PlayListMarkStartAddress) into title-relative chapter

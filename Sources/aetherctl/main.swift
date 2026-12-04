@@ -1412,6 +1412,10 @@ if ["probe", "serve", "validate", "swdecode", "extract", "audio", "customio"].co
     let customAudioIndex = takeIntFlag("--audio-index", from: &rest).map(Int32.init)
     // `--title N`: probe a disc title other than the main one (AE#1172).
     let probeTitleID = takeIntFlag("--title", from: &rest)
+    if probeTitleID != nil, first != "probe" {
+        print("ERROR: --title applies to probe only")
+        exit(64)
+    }
     // `--untagged-color hdr10|hlg`: LoadOptions.untaggedVideoColor (AE#1103), for probe and serve.
     let untaggedColor: UntaggedVideoColor
     switch takeStringFlag("--untagged-color", from: &rest) {

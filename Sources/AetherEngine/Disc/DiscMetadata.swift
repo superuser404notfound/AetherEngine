@@ -20,9 +20,9 @@ public struct TitleInfo: Identifiable, Sendable, Equatable {
     public let titleSet: Int?
     /// Blu-ray: the playlist's PlayItems in play order, as the playlist declares them (AE#1172). A
     /// "play all" playlist lists the other titles' clips in a row, and two playlists with the same
-    /// clips and times are the same title. Empty for a DVD title.
+    /// clip ids and times are the same title. Empty for a DVD title.
     public let clips: [DiscClipInfo]
-    /// Blu-ray: the streams the first PlayItem's STN table declares, in the table's order (AE#1172).
+    /// Blu-ray: the streams the PlayItems' STN tables declare, merged by PID (AE#1172).
     /// Read from the playlist alone, so it is there for every title without opening a clip. Empty for
     /// a DVD title, and when the playlist declares none.
     public let streams: [DiscStreamInfo]
@@ -43,8 +43,9 @@ public struct TitleInfo: Identifiable, Sendable, Equatable {
 
 /// One PlayItem of a Blu-ray playlist: which clip it plays and which part of it (AE#1172).
 ///
-/// The times are the playlist's own numbers, on the clip's clock, in 45 kHz ticks. They are exact,
-/// so two playlists that play the same part of a clip compare equal. Playback cuts each part at the
+/// The times are the playlist's own numbers, on the clip's clock, in 45 kHz ticks. They are exact, so
+/// two playlists play the same part of a clip when `clipID`, `inTicks` and `outTicks` match. Compare
+/// those, not whole values: the first item's `connectionCondition` is arbitrary. Playback cuts each part at the
 /// clip's keyframes (AE#1169), so what plays can start and end a few frames inside these times.
 public struct DiscClipInfo: Sendable, Equatable {
     /// The clip's five-digit name, "00001" for `BDMV/STREAM/00001.m2ts`.
@@ -360,15 +361,15 @@ extension DiscTitle {
     }
 
     /// The play items as the playlist declares them. Empty when any parallel list is missing or
-    /// short, which only a playlist parsed without per-item timing leaves behind.
+    /// short, so no field is ever a stand-in value.
     private func clipInfos() -> [DiscClipInfo] {
         guard let ids = bdClipIDs, let ins = bdClipInTimes, let outs = bdClipOutTimes,
-              ins.count == ids.count, outs.count == ids.count else { return [] }
+              let stcs = bdClipSTCIDs, let conditions = bdConnectionConditions,
+              [ins.count, outs.count, stcs.count, conditions.count].allSatisfy({ $0 == ids.count })
+        else { return [] }
         return ids.indices.map { k in
-            DiscClipInfo(
-                clipID: ids[k], inTicks: ins[k], outTicks: outs[k],
-                stcID: bdClipSTCIDs.flatMap { k < $0.count ? $0[k] : nil } ?? 0,
-                connectionCondition: bdConnectionConditions.flatMap { k < $0.count ? $0[k] : nil } ?? 0)
+            DiscClipInfo(clipID: ids[k], inTicks: ins[k], outTicks: outs[k],
+                         stcID: stcs[k], connectionCondition: conditions[k])
         }
     }
 }
@@ -390,8 +391,8 @@ extension MPLSStream {
     /// stream here reads like the demuxed `TrackInfo` of the same stream.
     static func codecName(codingType: Int) -> String? {
         switch codingType {
-        case 0x01: return "mpeg1video"
-        case 0x02: return "mpeg2video"
+        // FFmpeg's MPEG-TS demuxer opens stream type 0x01 as MPEG-2 video too.
+        case 0x01, 0x02: return "mpeg2video"
         case 0x1B: return "h264"
         case 0x24: return "hevc"
         case 0xEA: return "vc1"
