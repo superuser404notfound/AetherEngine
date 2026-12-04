@@ -701,6 +701,10 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// PCM, which on tvOS some sinks only show as Atmos with `AtmosOutputActivator` beside the player.
     var audioIsRenderedBed = false
 
+    /// The audio is a linear PCM source wider than 7.1 delivered at its full width (`WidePCMLayout`): a
+    /// bed with heights like a rendered one, so on tvOS it takes `AtmosOutputActivator` the same way.
+    var audioIsWidePCM = false
+
     /// The DTS:X decoder confirmed the playing track as DTS:X (#744), whatever FFmpeg's profile label said. The
     /// engine folds it into the published track's `isDTSX`.
     var audioIsConfirmedDTSX = false

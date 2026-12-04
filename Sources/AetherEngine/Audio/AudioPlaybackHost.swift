@@ -183,6 +183,7 @@ final class AudioPlaybackHost {
 
         let aDec = AudioDecoder()
         aDec.shaping = audioShaping
+        aDec.bridgeMode = audioBridgeMode
         aDec.normalizationGainDB = normalizationGainDB
         try aDec.open(stream: aStream)
         self.audioDecoder = aDec
@@ -383,6 +384,10 @@ final class AudioPlaybackHost {
     /// #660: held here, not only on the output, because the engine sets it before `load()` builds one.
     /// AE#923: the host's audio shaping, handed to the decoder when the session opens.
     var audioShaping = AudioShaping()
+
+    /// From `LoadOptions.audioBridgeMode`: a 7.1.4 or 9.1.6 PCM bed plays at full width only under
+    /// `.lossless` (`WidePCMLayout`).
+    var audioBridgeMode: AudioBridgeMode = .surroundCompat
 
     /// Sodalite#242: the track's loudness correction in dB, nil for none. Live: reaches the running
     /// decoder, which ramps to it over one buffer.

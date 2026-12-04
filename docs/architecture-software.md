@@ -239,7 +239,7 @@ A seek closes the arm again. Why both conditions:
 
 ### Audio channel layout and timestamps
 
-**The channel layout on the format description must name the order the resampler wrote** (#401). `AudioDecoder` resamples into the layout from `makeResamplerOutputLayout` and stamps the tag from `audioChannelLayoutTag`. If the two disagree, the renderer places audio where the decoder never put it ([what a mismatch did](measurements.md#software-channel-layout-mismatch)).
+**The channel layout on the format description must name the order the resampler wrote** (#401). `AudioDecoder` resamples into the layout from `makeResamplerOutputLayout` and stamps the tag from `audioChannelLayoutTag`. If the two disagree, the renderer places audio where the decoder never put it ([what a mismatch did](measurements.md#software-channel-layout-mismatch)). Above 8 channels only a wide PCM source gets there: the resampler writes the bed's own order (`WidePCMLayout.outputLayout`) and the description carries the bed's `Atmos_*` tag.
 
 - The two functions live side by side. A test holds them against each other twice: once structurally, and once by rendering each channel through a real downmix.
 - 6.1 is the one channel count CoreAudio has no matching tag for. So the resampler is pointed at 6.1(back), rather than leaving the common tags for a `UseChannelDescriptions` layout.
@@ -535,7 +535,7 @@ software ──► AudioDecoder CMSampleBuffers ──► AVAudioConverter (mono
 
 `AudioTapReaderSelection` picks the reader per session. `audioTapHasDeliverySource` tells the host app whether the current session can deliver at all, so a missing source fails loudly.
 
-**Software path downmix.** The decoder emits the source channel layout up to 7.1 without downmixing. The tap's sink mixes it down to mono:
+**Software path downmix.** The decoder emits the source channel layout up to 7.1 without downmixing, and a 7.1.4 or 9.1.6 PCM source at full width ([formats › PCM wider than 7.1](formats.md#pcm-wider-than-71)). The tap's sink mixes it down to mono:
 
 - The sink takes its input format from the sample buffer's own channel layout. The channel-count-only `AVAudioFormat` initializer returns nil for every count above 2.
 - It checks once per format that the converter really mixes down. Any discrete layout converts to digital silence without an error, so those are folded to mono inside the tap instead (#400).
