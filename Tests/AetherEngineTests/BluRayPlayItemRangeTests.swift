@@ -15,6 +15,7 @@ struct BluRayPlayItemRangeTests {
     static func ticks(_ seconds: Double) -> UInt64 { UInt64(seconds * 45000) / 256 * 256 }
     static var length: Int64 { Int64(EP.tinyM2TS.count) }
     static func byte(_ packet: Int) -> Int64 { Int64(packet * 192) }
+    static var tiny: STCKeyframes { STCKeyframes(entries: EP.tinyEntries, firstPacket: 0, endPacket: nil) }
 
     // MARK: - The cut
 
@@ -120,6 +121,19 @@ struct BluRayPlayItemRangeTests {
         #expect(second.byteEnd == Self.byte(34))
     }
 
+    @Test("a part that runs to its sequence's edge stops at the sequence, not at the clip's ends")
+    func partsStayInsideTheirSequence() throws {
+        let map = CLPIMap(Self.clpi(entries: Self.twoSequences, stcStarts: [0, 22]))
+        let first = try #require(PlayItemRanges.cut(map.sequence(stcID: 0), inTime: 63_000, outTime: 9 * 45_000,
+                                                    clipLength: Self.length))
+        #expect(first.byteStart == 0)
+        #expect(first.byteEnd == Self.byte(22))
+        let second = try #require(PlayItemRanges.cut(map.sequence(stcID: 1), inTime: 63_000, outTime: 9 * 45_000,
+                                                     clipLength: Self.length))
+        #expect(second.byteStart == Self.byte(22))
+        #expect(second.byteEnd == nil)
+    }
+
     @Test("the title's play items take the STC id the playlist names")
     func planUsesTheSTCID() throws {
         let title = DiscTitle(id: 0, durationTicks: 90_000, bdClipIDs: ["00001"],
@@ -139,7 +153,7 @@ struct BluRayPlayItemRangeTests {
     }
 
     static func plan(_ title: DiscTitle) -> PlayItemPlan {
-        PlayItemRanges.plan(title, entriesOf: { _, _ in EP.tinyEntries }, clipLength: { _ in Self.length })
+        PlayItemRanges.plan(title, entriesOf: { _, _ in Self.tiny }, clipLength: { _ in Self.length })
     }
 
     @Test("a title nothing is cut from keeps the playlist's own timeline")
@@ -190,10 +204,42 @@ struct BluRayPlayItemRangeTests {
         #expect(assembled.resolved.map(\.item) == [1])
     }
 
+    @Test("a split clip without an EP map plays whole, both parts as the playlist says")
+    func splitWithoutAMapIsLeftAlone() {
+        let title = Self.title([("00001", 63_000, 200_000), ("00001", 200_000, 423_000)])
+        let plan = PlayItemRanges.plan(title, entriesOf: { _, _ in .none }, clipLength: { _ in Self.length })
+        #expect(plan.cutCount == 0)
+        #expect(plan.cumulativeBeforeTicks == title.bdClipCumulativeBeforeTicks)
+    }
+
+    @Test("an in_time inside the clip's last GOP starts at that GOP, not at the clip's start")
+    func inTimeInTheLastGOP() throws {
+        let cut = try #require(PlayItemRanges.cut(entries: EP.tinyEntries, inTime: 380_000, outTime: 405_000,
+                                                  clipLength: Self.length))
+        #expect(cut.byteStart == Self.byte(34))     // 8.4 s
+        #expect(cut.byteEnd == nil)
+    }
+
+    @Test("a chapter in a GOP the cut dropped stays at the end of its own part")
+    func chapterInADroppedGOP() {
+        // Two parts of 3.4 to 6.67 s; the second chapter sits at 6.6 s on the first part's clip.
+        let title = DiscTitle(id: 0, durationTicks: 2 * 147_000,
+                              chapters: [DiscChapter(id: 0, startTicks: 0),
+                                         DiscChapter(id: 1, startTicks: 297_000 - 153_000),
+                                         DiscChapter(id: 2, startTicks: 147_000)],
+                              bdClipIDs: ["00001", "00002"], bdClipSubtractTicks: [0, -147_000],
+                              bdClipCumulativeBeforeTicks: [0, 147_000],
+                              bdClipInTimes: [153_000, 153_000], bdClipOutTimes: [300_000, 300_000])
+        let retimed = Self.plan(title).retimed(title)
+        let part = Self.ticks(6.4) - Self.ticks(3.4)
+        // The first part's mark clamps to its end, which is where the second part's own mark is.
+        #expect(retimed.chapters.map(\.startTicks) == [0, part])
+    }
+
     @Test("a playlist without out_times, or a clip without a map, plays whole clips")
     func noCutWithoutTheInputs() {
         var title = Self.title([("00001", 153_000, 288_000)])
-        #expect(PlayItemRanges.plan(title, entriesOf: { _, _ in [] }, clipLength: { _ in 1 << 20 }).cutCount == 0)
+        #expect(PlayItemRanges.plan(title, entriesOf: { _, _ in .none }, clipLength: { _ in 1 << 20 }).cutCount == 0)
         title = DiscTitle(id: 0, durationTicks: 1, bdClipIDs: ["00001"], bdClipInTimes: [153_000])
         #expect(Self.plan(title).cutCount == 0)
     }

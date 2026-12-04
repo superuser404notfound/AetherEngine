@@ -105,13 +105,14 @@ enum DiscInspector {
                             durationSeconds: Double(pl.durationTicks) / bdTickRate
                         ))
                     }
-                    if let title = BDTitleSelector.selectMainTitle(parsed) {
-                        d.selectedTitleClipIDs = title.clipIDs
+                    // Title 0 of the list, the one `DiscReader.wrap` plays by default.
+                    if let main = BDTitleSelector.enumerateTitles(parsed).first, let mainClips = main.bdClipIDs {
+                        d.selectedTitleClipIDs = mainClips
                         let streamDir = (try? udf.list(path: ["BDMV", "STREAM"])) ?? []
                         d.streamFiles = streamDir.map(\.name)
                         var count = 0
                         var bytes: Int64 = 0
-                        for clip in title.clipIDs {
+                        for clip in mainClips {
                             guard let e = streamDir.first(where: { $0.name == "\(clip).m2ts" }),
                                   let exts = try? udf.extents(of: e) else { continue }
                             count += exts.count
@@ -119,7 +120,7 @@ enum DiscInspector {
                         }
                         d.resolvedM2TSExtentCount = count
                         d.resolvedM2TSBytes = bytes
-                        if let main = BDTitleSelector.enumerateTitles(parsed).first {
+                        do {
                             let infoDir = (try? udf.list(path: ["BDMV", "CLIPINF"])) ?? []
                             let entriesOf = DiscReader.clipEntryPoints { clip in
                                 guard let e = infoDir.first(where: { $0.name.caseInsensitiveCompare("\(clip).clpi") == .orderedSame }),

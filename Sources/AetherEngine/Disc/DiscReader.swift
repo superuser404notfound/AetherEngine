@@ -220,6 +220,8 @@ enum DiscReader {
         var resolvedClips: [(item: Int, clip: String, byteStart: Int64)] = []
         var resolved: [String: [Piece]?] = [:]
         var byteStart: Int64 = 0
+        var loggedCuts = 0
+        let maxLoggedCuts = 8
         for (k, clip) in clipIDs.enumerated() {
             let lookup: [Piece]?
             if let known = resolved[clip] {
@@ -231,8 +233,13 @@ enum DiscReader {
             guard var exts = lookup else { continue }
             if k < cuts.count, let cut = cuts[k] {
                 exts = PlayItemRanges.slice(exts, to: cut, length: length, trim: trim)
-                EngineLog.emit("[disc] AE#1169 play item \(k) id=\(clip) plays bytes \(cut.byteStart)..<\(cut.byteEnd.map(String.init) ?? "end") "
-                               + "ticks \(cut.startTicks)..<\(cut.endTicks)", category: .demux, level: .verbose)
+                // In the host's log, where a wrong cut gets reported from; a title of hundreds of play
+                // items logs its first few.
+                loggedCuts += 1
+                if loggedCuts <= maxLoggedCuts {
+                    EngineLog.emit("[disc] AE#1169 play item \(k) id=\(clip) plays bytes \(cut.byteStart)..<\(cut.byteEnd.map(String.init) ?? "end") "
+                                   + "ticks \(cut.startTicks)..<\(cut.endTicks)", category: .demux)
+                }
                 guard !exts.isEmpty else { continue }
             }
             guard allExtents.count + exts.count <= maxTitleExtents else {
@@ -252,16 +259,20 @@ enum DiscReader {
         return (allExtents, clipTimeline, resolvedClips)
     }
 
-    /// The keyframes of a clip's STC sequence, by clip id and `ref_to_STC_id`, each CLPI read once however
-    /// many play items use it. `readCLPI` answers the file's bytes, nil when the clip has none; the map is
-    /// then empty.
-    static func clipEntryPoints(readCLPI: @escaping (String) -> [UInt8]?) -> (String, Int?) -> [CLPIEntryPoint] {
+    /// The keyframes of a clip's STC sequence, by clip id and `ref_to_STC_id`, each CLPI read once and each
+    /// sequence filtered once however many play items use it. `readCLPI` answers the file's bytes, nil when
+    /// the clip has none; the map is then empty.
+    static func clipEntryPoints(readCLPI: @escaping (String) -> [UInt8]?) -> (String, Int?) -> STCKeyframes {
         var maps: [String: CLPIMap] = [:]
+        var sequences: [String: STCKeyframes] = [:]
         return { clip, stcID in
-            if let known = maps[clip] { return known.entries(stcID: stcID) }
-            let map = readCLPI(clip).map(CLPIMap.init) ?? .empty
+            let key = "\(clip)#\(stcID.map(String.init) ?? "-")"
+            if let known = sequences[key] { return known }
+            let map = maps[clip] ?? (readCLPI(clip).map(CLPIMap.init) ?? .empty)
             maps[clip] = map
-            return map.entries(stcID: stcID)
+            let sequence = map.sequence(stcID: stcID)
+            sequences[key] = sequence
+            return sequence
         }
     }
 

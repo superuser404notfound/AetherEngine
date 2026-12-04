@@ -6,8 +6,9 @@ import Foundation
 /// `.m2ts` with one playlist each. The clip's EP map turns the two times into bytes. The bytes can only
 /// be cut where a keyframe starts, so the part is rounded inward: it starts at the first keyframe at or
 /// after `in_time` and ends where the last keyframe at or before `out_time` starts. A title therefore
-/// never shows a frame of its neighbour, and may lose up to one GOP (group of pictures, usually under a
-/// second) at either end when the time is not on a keyframe.
+/// shows no frame of its neighbour, and may lose up to one GOP (group of pictures, usually under a
+/// second) at either end when the time is not on a keyframe. The exceptions are a part shorter than one
+/// GOP and an `in_time` inside a clip's last GOP, which round outward so the part plays at all.
 struct PlayItemCut: Sendable, Equatable {
     /// First byte of the part in the clip file, a multiple of 192 (one source packet).
     let byteStart: Int64
@@ -58,7 +59,11 @@ struct PlayItemPlan: Sendable {
         let chapters = title.chapters.map { chapter -> UInt64 in
             let r = mplsBefore.lastIndex { $0 <= chapter.startTicks } ?? 0
             let onClip = ins[r] + (chapter.startTicks - min(chapter.startTicks, mplsBefore[r]))
-            let intoPart = onClip > starts[r] ? onClip - starts[r] : 0
+            let partEnd = r + 1 < cumulativeBeforeTicks.count ? cumulativeBeforeTicks[r + 1] : playedTicks
+            // A mark in a GOP the cut dropped stays at its own part's end, not inside the next part. One
+            // within the map's precision of the part's start is on it (a mark at in_time on a keyframe).
+            var intoPart = min(onClip > starts[r] ? onClip - starts[r] : 0, partEnd - cumulativeBeforeTicks[r])
+            if intoPart < PlayItemRanges.entryPrecisionTicks { intoPart = 0 }
             return min(cumulativeBeforeTicks[r] + intoPart, playedTicks)
         }
         .sorted()
@@ -76,35 +81,44 @@ enum PlayItemRanges {
 
     /// The cut of one play item over the keyframes of its STC sequence (ascending by time), or nil when
     /// its whole clip plays: no map, a part that already starts at the clip's first keyframe and runs to
-    /// its end, or numbers that do not fit inside the clip.
-    static func cut(entries: [CLPIEntryPoint], inTime: UInt64, outTime: UInt64, clipLength: Int64) -> PlayItemCut? {
+    /// its end, or numbers that do not fit inside the clip. On a clip with several STC sequences a part
+    /// never reaches past its own: where no keyframe bounds it, the sequence's first or end packet does.
+    static func cut(_ sequence: STCKeyframes, inTime: UInt64, outTime: UInt64, clipLength: Int64) -> PlayItemCut? {
+        let entries = sequence.entries
         guard !entries.isEmpty, outTime > inTime, clipLength > 0 else { return nil }
         let p = entryPrecisionTicks
-        // The first keyframe at or after in_time. At the clip's first keyframe nothing is cut: the bytes
-        // ahead of it carry the tables the demuxer opens with, and nothing presentable.
-        guard let s = entries.firstIndex(where: { $0.pts45k + p > inTime }) else { return nil }
+        // The first keyframe at or after in_time. An in_time inside the last GOP has none after it and
+        // starts at that GOP's keyframe. At the first keyframe nothing is cut: the bytes ahead of it carry
+        // the tables the demuxer opens with, and nothing presentable.
+        let s = entries.firstIndex { $0.pts45k + p > inTime } ?? entries.count - 1
         let start: CLPIEntryPoint? = s > 0 ? entries[s] : nil
-        // The last keyframe at or before out_time, past the start. When none is, the first one after
-        // out_time ends the part, so a part shorter than a GOP still plays.
+        // The last keyframe at or before out_time, after the start. A part shorter than one GOP has none
+        // and ends at the keyframe after out_time instead, the one place it rounds outward, so it plays.
         var end: CLPIEntryPoint?
         if let e = entries.firstIndex(where: { $0.pts45k + p > outTime }) {
             let pick = entries[e].pts45k <= outTime ? e : e - 1
             if pick > s { end = entries[pick] } else if e > s { end = entries[e] }
         }
-        let byteStart = start.map { Int64($0.spn) * 192 } ?? 0
-        var byteEnd = end.map { Int64($0.spn) * 192 }
+        let byteStart = start.map { Int64($0.spn) * 192 } ?? Int64(sequence.firstPacket) * 192
+        var byteEnd = end.map { Int64($0.spn) * 192 } ?? sequence.endPacket.map { Int64($0) * 192 }
         if let e = byteEnd, e >= clipLength { byteEnd = nil }
         guard byteStart > 0 || byteEnd != nil else { return nil }
         guard byteStart < (byteEnd ?? clipLength) else { return nil }
         return PlayItemCut(byteStart: byteStart, byteEnd: byteEnd,
                            startTicks: start?.pts45k ?? inTime,
-                           endTicks: byteEnd == nil ? outTime : (end?.pts45k ?? outTime))
+                           endTicks: end?.pts45k ?? outTime)
+    }
+
+    /// The cut over a clip with one STC sequence.
+    static func cut(entries: [CLPIEntryPoint], inTime: UInt64, outTime: UInt64, clipLength: Int64) -> PlayItemCut? {
+        cut(STCKeyframes(entries: entries, firstPacket: 0, endPacket: nil),
+            inTime: inTime, outTime: outTime, clipLength: clipLength)
     }
 
     /// The play plan of a title. `entriesOf` gives the keyframes of a clip's STC sequence (empty when it
     /// has none), `clipLength` the clip's size in bytes (nil when its stream file is missing). A title
     /// without `out_time`s, or with more distinct clips than a seek table reads, plays whole clips.
-    static func plan(_ title: DiscTitle, entriesOf: (String, Int?) -> [CLPIEntryPoint],
+    static func plan(_ title: DiscTitle, entriesOf: (String, Int?) -> STCKeyframes,
                      clipLength: (String) -> Int64?) -> PlayItemPlan {
         guard let clips = title.bdClipIDs, let ins = title.bdClipInTimes, let outs = title.bdClipOutTimes,
               ins.count == clips.count, outs.count == clips.count, !clips.isEmpty,
@@ -112,14 +126,15 @@ enum PlayItemRanges {
         let stcs = title.bdClipSTCIDs.flatMap { $0.count == clips.count ? $0 : nil }
         var cuts: [PlayItemCut?] = clips.indices.map { k in
             guard let length = clipLength(clips[k]) else { return nil }
-            return cut(entries: entriesOf(clips[k], stcs?[k]), inTime: ins[k], outTime: outs[k], clipLength: length)
+            return cut(entriesOf(clips[k], stcs?[k]), inTime: ins[k], outTime: outs[k], clipLength: length)
         }
         // A clip split over consecutive play items (the next one starts where this one ends, on the same
         // clock) is cut at one byte, the next part's start. Rounding both inward would drop the GOP
         // between them, rounding outward would play it twice.
         for k in clips.indices.dropLast()
         where clips[k] == clips[k + 1] && ins[k + 1] == outs[k] && stcs?[k] == stcs?[k + 1] {
-            guard clipLength(clips[k]) != nil else { continue }
+            // Without the clip's map there is no keyframe to share the seam at; both parts play as listed.
+            guard clipLength(clips[k]) != nil, !entriesOf(clips[k + 1], stcs?[k + 1]).entries.isEmpty else { continue }
             let nextByte = cuts[k + 1]?.byteStart ?? 0
             let nextTicks = cuts[k + 1]?.startTicks ?? ins[k + 1]
             let mine = cuts[k] ?? PlayItemCut(byteStart: 0, byteEnd: nil, startTicks: ins[k], endTicks: outs[k])
