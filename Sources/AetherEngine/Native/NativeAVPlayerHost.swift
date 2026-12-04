@@ -2264,10 +2264,21 @@ final class NativeAVPlayerHost {
         // seek that has to refetch the tail cannot outrun `timeout`; the loop below reads whatever it
         // renders in time. The item goes back to its end afterwards, so a later play() does not run
         // that millisecond and end a second time.
+        //
+        // Sodalite#267: the item ends with its longer track, so where the audio runs past the last
+        // picture, 1 ms back from the end is still after it. A seek there renders nothing, and no later
+        // seek back renders anything either (measured: an AAC fixture ended at 4.008 s, its last frame
+        // at 4.000 s). The seekable range ends with the video (the playlist is cut on video), so the
+        // nudge goes 1 ms back from whichever end comes first, as long as the two are within a second
+        // (an audio tail); a range that stops further back says something else and is not followed.
         var endPosition: CMTime?
         if didReachEnd, avPlayer.rate == 0 {
             let end = item.currentTime()
-            let back = CMTimeSubtract(end, CMTime(value: 1, timescale: 1000))
+            let seekableEnd = item.seekableTimeRanges.last?.timeRangeValue.end
+            let pictureEnd = seekableEnd.map {
+                $0.isNumeric && $0 < end && CMTimeSubtract(end, $0) <= CMTime(value: 1, timescale: 1) ? $0 : end
+            } ?? end
+            let back = CMTimeSubtract(pictureEnd, CMTime(value: 1, timescale: 1000))
             if back.isNumeric, back > .zero {
                 endPosition = end
                 avPlayer.seek(to: back, toleranceBefore: .zero, toleranceAfter: .zero) { _ in }

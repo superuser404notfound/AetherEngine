@@ -127,15 +127,20 @@ final class MP4SegmentMuxer {
         let soundSampleEntryOverride: Data?
         /// AE#458: ISO 639-2/T for the track's `mdhd`. Nil writes nothing, leaving movenc's `und`.
         let language: String?
+        /// Sodalite#267: the source states this AAC track's priming, so the init says "trim nothing"
+        /// (`AACPrimingEditList`). False for every other track.
+        let statesAACPriming: Bool
 
         init(codecpar: UnsafePointer<AVCodecParameters>,
              timeBase: AVRational,
              soundSampleEntryOverride: Data? = nil,
-             language: String? = nil) {
+             language: String? = nil,
+             statesAACPriming: Bool = false) {
             self.codecpar = codecpar
             self.timeBase = timeBase
             self.soundSampleEntryOverride = soundSampleEntryOverride
             self.language = language
+            self.statesAACPriming = statesAACPriming
         }
     }
 
@@ -399,9 +404,23 @@ final class MP4SegmentMuxer {
 
         let sampleEntryOverride = audio?.soundSampleEntryOverride
         let stereo = video.stereo
+        let marksAACUnprimed = sampleEntryOverride == nil && audio.map {
+            $0.statesAACPriming && $0.codecpar.pointee.codec_id == AV_CODEC_ID_AAC
+        } ?? false
         self.splitter = FragmentSplitter(
             onHeaderComplete: { initBytes in
                 var initBytes = Self.installingSoundSampleEntry(sampleEntryOverride, in: initBytes)
+                if marksAACUnprimed {
+                    if let edited = AACPrimingEditList.installing(in: initBytes) {
+                        initBytes = edited
+                    } else {
+                        EngineLog.emit(
+                            "[MP4SegmentMuxer] Sodalite#267: AAC edit list not installed (no sound track in the "
+                            + "\(initBytes.count) B init, or it has an edts of its own)",
+                            category: .session
+                        )
+                    }
+                }
                 if case .framePacked(let packing)? = stereo {
                     if let packed = StereoVideoSignal.installingViewPacking(packing, in: initBytes) {
                         initBytes = packed
@@ -719,6 +738,7 @@ final class MP4SegmentMuxer {
         // use_editlist=0: +delay_moov derives an elst from the first packet timestamp (restart anchor);
         // AVPlayer fetches EXT-X-MAP once so post-restart fragments play against a stale elst causing
         // lipsync drift. Position belongs in each fragment's tfdt; moov stays restart-invariant.
+        // An AAC track still gets a fixed "trim nothing" elst afterwards (AACPrimingEditList, Sodalite#267).
         av_dict_set(&opts, "use_editlist", "0", 0)
         av_dict_set(&opts, "avoid_negative_ts", "disabled", 0)
 

@@ -62,6 +62,14 @@ the public-API contract.
 
 ### Fixed
 
+- **AAC audio from an MP4 or MKV that states its priming is in sync on the native path (Sodalite#267).** It
+  played early: about 44 ms for AAC-LC at 48 kHz and about 88 ms for HE-AAC, which a viewer notices. The
+  init had no edit list, so CoreMedia assumed 2112 samples of encoder priming that the timestamps already
+  accounted for. Such a track now carries an edit list that trims nothing, the one ffmpeg's own HLS output
+  writes. A source that states no priming (MPEG-TS, an MP4 without an audio edit list) is muxed as before.
+- **An ended item whose audio outlasts its picture still hands over its last frame (Sodalite#267).**
+  `holdOutgoingPicture(on:)` steps an ended item 1 ms back to make it render again. When the audio ran past
+  the last frame, that step landed after the picture and nothing came. It now starts from the picture's end.
 - **The picture turns with the device on iOS (AE#1167).** During a rotation it jumped to its final size in the
   first frame, then turned with the window. UIKit animates only a view's backing layer, and the picture is a
   sublayer of `AetherPlayerView`. Its layers, a held still and the fill zoom now take over the view's own

@@ -763,6 +763,10 @@ Stream-copy exceptions:
 - **Audio-only FLAC.** The same `min_blocksize` field sends an audio-only FLAC to the FFmpeg host instead of AVPlayer. So does any audio-only FLAC in the raw `flac` container, whose seeks CoreMedia misplaces (AE#946).
 - **Audio-only AAC with a PCE.** The same `channelConfiguration` 0 sends an audio-only AAC to the FFmpeg host. On AVPlayer it opens and ends at 0 s (AE#1047).
 
+**A copied AAC track whose source states its priming carries an edit list that trims nothing** (Sodalite#267). Priming is the silence an AAC encoder puts in front of the audio. CoreMedia reads an AAC track without an edit list as primed by 2112 samples, counted at the core rate: 44 ms for AAC-LC at 48 kHz, 88 ms for HE-AAC (24 kHz core under 48 kHz output). It does the same with the source file, so a source that states nothing (MPEG-TS, an MP4 whose audio has no edit list) keeps that guess and plays as the file would.
+
+A source that states its priming (an MP4 edit list, a Matroska `CodecDelay`) has it folded into the packet timestamps by the demuxer, so the guess came on top and the audio played that much early. Such a track now gets one `elst` entry (media time 0, rate 1), the entry ffmpeg's own HLS fMP4 writes. It carries no position, so a restarted muxer writes the same init. Other audio codecs and the video track get no edit list. FFmpeg 8.1 reports an MP4 edit list only as a stream duration shorter than its coded frames, which is the test the engine uses there. Measurements: [measurements › AAC priming over the relay](measurements.md#aac-priming-over-the-relay-sodalite267).
+
 **Audio-only files** take one of two hosts:
 
 - From a URL, AVPlayer plays AAC, MP3, MP2, MPEG-1 Layer I, ALAC, FLAC, AC-3, E-AC-3 and PCM (16-bit little and big endian, 24-bit little and big endian, 32-bit float).

@@ -95,6 +95,8 @@ final class HLSSegmentProducer: @unchecked Sendable {
         /// AE#458: the source track's language as ISO 639-2/T, carried into every muxer this config builds
         /// (a producer restart rebuilds one, so it has to live on the config, not on the first muxer).
         let language: String?
+        /// Sodalite#267: a copied AAC track whose source states its priming (`AACPrimingEditList`).
+        let statesAACPriming: Bool
 
         init(codecpar: UnsafePointer<AVCodecParameters>,
              timeBase: AVRational,
@@ -103,7 +105,8 @@ final class HLSSegmentProducer: @unchecked Sendable {
              sourceTimeBase: AVRational,
              bridge: (any AudioTranscodingBridge)?,
              stripAacAdts: Bool = false,
-             language: String? = nil) {
+             language: String? = nil,
+             statesAACPriming: Bool = false) {
             self.codecpar = codecpar
             self.timeBase = timeBase
             self.sourceStreamIndex = sourceStreamIndex
@@ -112,6 +115,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
             self.bridge = bridge
             self.stripAacAdts = stripAacAdts
             self.language = language
+            self.statesAACPriming = statesAACPriming
         }
     }
 
@@ -2513,7 +2517,8 @@ final class HLSSegmentProducer: @unchecked Sendable {
         )
         let muxerAudio: MP4SegmentMuxer.AudioConfig? = audioConfig.map { a in
             MP4SegmentMuxer.AudioConfig(codecpar: a.codecpar, timeBase: a.inputTimeBase,
-                                        soundSampleEntryOverride: a.bridge?.soundSampleEntryOverride, language: a.language)
+                                        soundSampleEntryOverride: a.bridge?.soundSampleEntryOverride, language: a.language,
+                                        statesAACPriming: a.bridge == nil && a.statesAACPriming)
         }
 
         do {
