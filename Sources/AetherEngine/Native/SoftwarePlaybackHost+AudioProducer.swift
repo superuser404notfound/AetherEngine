@@ -27,6 +27,7 @@ extension SoftwarePlaybackHost {
         func pcm() throws -> (producer: any SoftwareAudioProducing, route: SoftwareAtmosRoute) {
             let decoder = AudioDecoder()
             decoder.shaping = audioShaping
+            decoder.bridgeMode = audioBridgeMode
             try decoder.open(stream: stream)
             return (decoder, .pcm)
         }

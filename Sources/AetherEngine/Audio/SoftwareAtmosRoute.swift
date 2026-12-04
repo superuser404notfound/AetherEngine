@@ -120,6 +120,13 @@ enum SoftwareAtmosRoute: Equatable, Sendable {
         }
     }
 
+    /// The same, for a host that knows whether its PCM decode keeps a wide PCM source at full width
+    /// (`WidePCMLayout.decodesWide`). That decode is a bed with heights like a rendered one, and a sink
+    /// that needs the activator for a rendered PCM bed needs it for this one.
+    func takesAtmosOutputActivator(decodesWidePCM: Bool) -> Bool {
+        takesAtmosOutputActivator || (self == .pcm && decodesWidePCM)
+    }
+
     /// Whether audio shaping reaches the output on this route: the PCM decode, and the binaural bed.
     var carriesShaping: Bool {
         switch self {

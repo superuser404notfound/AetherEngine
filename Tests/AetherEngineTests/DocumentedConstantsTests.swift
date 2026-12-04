@@ -558,6 +558,10 @@ final class DocumentedConstantsTests: XCTestCase {
                        "documented as capping 7.1 sources to 5.1")
         XCTAssertEqual(AudioBridge.maxEncodedChannels(for: AV_CODEC_ID_FLAC), 8,
                        "documented as FLAC up to 7.1")
+        XCTAssertEqual(WidePCMLayout.beds.map(\.channelCount), [12, 16], "documented as 7.1.4 / 9.1.6 PCM")
+        XCTAssertEqual(WidePCMLayout.maxChannels, 16)
+        XCTAssertEqual(AudioBridge.maxEncodedChannels(for: AudioBridge.pcmOutputCodecID), WidePCMLayout.maxChannels)
+        assertDocumented("7.1.4 / 9.1.6 PCM", docs)
         XCTAssertEqual(AudioBridge.encoderBitRate(for: AV_CODEC_ID_EAC3, channels: 2), 256_000,
                        "the stereo rate the #165 cascade still reaches on a build without FLAC")
         XCTAssertEqual(AudioBridge.encoderBitRate(for: AV_CODEC_ID_EAC3, channels: 6), 768_000,
