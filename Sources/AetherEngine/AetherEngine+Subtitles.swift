@@ -906,7 +906,6 @@ extension AetherEngine {
             let url = loadedURL else { return }
         let isCustom = isCustomSource
         if isCustom, customReader == nil { return }
-        let discCacheKey = discRecognitionCacheKey
         let headers = loadedOptions.httpHeaders
         let headerStore = sessionRequestHeaders
         let formatHint = customFormatHint
@@ -961,8 +960,7 @@ extension AetherEngine {
                 }
                 guard let self else { return }
                 let outcome = await self.runSubtitleForwardPrefetchSession(
-                    url: url, reader: attemptReader, formatHint: formatHint, discCacheKey: discCacheKey,
-                    headers: headers,
+                    url: url, reader: attemptReader, formatHint: formatHint, headers: headers,
                     headerStore: headerStore, startAt: resumeAt, callerProbesize: probesize,
                     callerMaxAnalyzeDuration: maxAnalyzeDuration,
                     selectTitleID: titleID, store: store, leadSeconds: lead,
@@ -1081,7 +1079,7 @@ extension AetherEngine {
     /// share every positioning fix); differs in routing bitmap streams too and writing compressed
     /// packets to the SubtitlePacketStore instead of decoded cues to native stores.
     nonisolated private func runSubtitleForwardPrefetchSession(
-        url: URL, reader: IOReader?, formatHint: String?, discCacheKey: String?, headers: [String: String],
+        url: URL, reader: IOReader?, formatHint: String?, headers: [String: String],
         headerStore: RequestHeaderStore?,
         startAt: Double, callerProbesize: Int64?, callerMaxAnalyzeDuration: Int64?,
         selectTitleID: Int?, store: SubtitlePacketStore, leadSeconds: Double,
@@ -1136,7 +1134,7 @@ extension AetherEngine {
         do {
             if let reader {
                 try demuxer.open(reader: reader, formatHint: formatHint, profile: openProfile,
-                                 selectTitleID: selectTitleID, discCacheKey: discCacheKey)
+                                 selectTitleID: selectTitleID, discCacheKey: url.absoluteString)
             } else {
                 try demuxer.open(url: url, extraHeaders: headers, profile: openProfile,
                                  selectTitleID: selectTitleID)
@@ -2291,7 +2289,6 @@ extension AetherEngine {
         let titleID = activeDiscTitleID
         let link = SideReaderLinkArbiter(gate: sideReaderLinkGate)
         let isCustom = isCustomSource
-        let discCacheKey = discRecognitionCacheKey
         nativeSubtitleReadersTask = BlockingWork.detached(priority: .utility) { [weak self] in
             // SUB-201: a read error used to look like EOF. Restart on one, bounded, with the same
             // budget the #151 prefetcher uses (#231); only a real EOF finishes the stores.
@@ -2304,8 +2301,7 @@ extension AetherEngine {
             while !Task.isCancelled {
                 guard let self else { return }
                 let outcome = await self.runNativeSubtitleReaders(
-                    url: url, reader: attemptReader, formatHint: formatHint, discCacheKey: discCacheKey,
-                    headers: headers,
+                    url: url, reader: attemptReader, formatHint: formatHint, headers: headers,
                     headerStore: headerStore, pairs: pairs, startAt: resumeAt, videoWidth: w, videoHeight: h,
                     callerProbesize: probesize, callerMaxAnalyzeDuration: maxAnalyzeDuration,
                     selectTitleID: titleID, readToEOF: readToEOF, link: link
@@ -2425,7 +2421,7 @@ extension AetherEngine {
 
     /// Multi-stream side-demuxer pass: one EmbeddedSubtitleDecoder per text stream, writing to NativeSubtitleCueStores (not subtitleCues). Prewarm, re-sample, -2 s lead-in, park (the pacing the old inline reader used). Always plain text: mov_text muxer carries no ASS markup.
     nonisolated func runNativeSubtitleReaders(
-        url: URL, reader: IOReader?, formatHint: String?, discCacheKey: String? = nil,
+        url: URL, reader: IOReader?, formatHint: String?,
         headers: [String: String],
         headerStore: RequestHeaderStore?,
         pairs: [(streamIndex: Int32, store: NativeSubtitleCueStore)],
@@ -2456,7 +2452,7 @@ extension AetherEngine {
         }
         do {
             if let reader = reader {
-                try demuxer.open(reader: reader, formatHint: formatHint, profile: openProfile, selectTitleID: selectTitleID, discCacheKey: discCacheKey)
+                try demuxer.open(reader: reader, formatHint: formatHint, profile: openProfile, selectTitleID: selectTitleID, discCacheKey: url.absoluteString)
             } else {
                 try demuxer.open(url: url, extraHeaders: headers, profile: openProfile, selectTitleID: selectTitleID)
             }

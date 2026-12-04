@@ -199,15 +199,6 @@ public actor FrameExtractor: StillSource {
                   yieldWhile: yieldWhile)
     }
 
-    /// The session's own custom source: `discCacheKey` shares recognition with the session's reload and
-    /// subtitle readers, so a remote ISO's UDF tree and playlists are parsed once, not once per reader.
-    init(reader: IOReader, formatHint: String?, selectTitleID: Int?, discCacheKey: String?,
-         yieldWhile: (@Sendable () -> Bool)?) {
-        self.init(context: FrameDecodeContext(reader: reader, formatHint: formatHint,
-                                              selectTitleID: selectTitleID, discCacheKey: discCacheKey),
-                  yieldWhile: yieldWhile)
-    }
-
     init(residentReader: IOReader, formatHint: String, identity: String,
          residentBudget: Duration = .milliseconds(750)) {
         self.init(context: FrameDecodeContext(reader: residentReader, formatHint: formatHint,

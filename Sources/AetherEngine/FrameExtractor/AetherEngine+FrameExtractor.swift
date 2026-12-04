@@ -118,7 +118,7 @@ extension AetherEngine {
             // reader is recognized like a URL image, and without the id the stills came from the
             // main title whatever was playing.
             return FrameExtractor(reader: clone, formatHint: customFormatHint,
-                                  selectTitleID: activeDiscTitleID, discCacheKey: customDiscCacheKey,
+                                  selectTitleID: activeDiscTitleID,
                                   yieldWhile: sessionYieldSignal())
         }
         guard let url = loadedURL else { return nil }

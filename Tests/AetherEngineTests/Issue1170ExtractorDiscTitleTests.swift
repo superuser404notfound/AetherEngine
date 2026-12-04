@@ -2,8 +2,7 @@ import Foundation
 import Testing
 @testable import AetherEngine
 
-/// AE#1170: the session's still extractor over a custom reader follows the selected disc title, and
-/// every custom source recognizes its disc under a key of its own.
+/// AE#1170: the session's still extractor over a custom reader follows the selected disc title.
 @Suite("Still extractor on a custom disc source", .serialized, .timeLimit(.minutes(3)))
 struct Issue1170ExtractorDiscTitleTests {
 
@@ -39,18 +38,5 @@ struct Issue1170ExtractorDiscTitleTests {
         let main = Self.clipsOpened(selecting: nil)
         #expect(main.contains("BDMV/STREAM/00002.m2ts"))
         #expect(!main.contains("BDMV/STREAM/00001.m2ts"))
-    }
-
-    @Test("each custom load recognizes its disc under its own key")
-    @MainActor
-    func customLoadsDoNotShareTheRecognitionKey() async throws {
-        let engine = try AetherEngine()
-        defer { engine.stop() }
-        _ = try await engine.load(source: .custom(DataIOReader(data: try ProbeTestFixtures.combined()), formatHint: "mp4"))
-        let first = try #require(engine.discRecognitionCacheKey)
-        _ = try await engine.load(source: .custom(DataIOReader(data: try ProbeTestFixtures.combined()), formatHint: "mp4"))
-        let second = try #require(engine.discRecognitionCacheKey)
-        #expect(first != second)
-        #expect(first != "aether-custom://source")
     }
 }
