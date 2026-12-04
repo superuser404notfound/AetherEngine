@@ -62,6 +62,10 @@ the public-API contract.
 
 ### Fixed
 
+- **The picture turns with the device on iOS (AE#1167).** During a rotation it jumped to its final size in the
+  first frame, then turned with the window. UIKit animates only a view's backing layer, and the picture is a
+  sublayer of `AetherPlayerView`. Its layers, a held still and the fill zoom now take over the view's own
+  resize animation. A resize outside an animation still moves them at once.
 - **Subtitle text that is not UTF-8 shows up (PR #1164).** libavcodec drops every event of a text subtitle that is
   not valid UTF-8, so an embedded Windows-1252 or Windows-1254 SubRip track delivered packets and no cue
   (`outcome=undecodable`), and such an `.srt` sidecar showed nothing. The embedded and the sidecar decoder now
