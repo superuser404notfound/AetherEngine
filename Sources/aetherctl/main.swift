@@ -66,7 +66,7 @@ func printUsage() {
     aetherctl: standalone AetherEngine repro harness
 
     Usage:
-      aetherctl probe [--title N] [--untagged-color hdr10|hlg] [--detect-hdr10plus] [--detect-hdr-vivid] [--detect-dv-el] [--detect-atmos] <url>
+      aetherctl probe [--title N | --playlist NAME] [--untagged-color hdr10|hlg] [--detect-hdr10plus] [--detect-hdr-vivid] [--detect-dv-el] [--detect-atmos] <url>
       aetherctl serve [--no-dv] [--force-dv] [--dv-base-layer] [--untagged-color hdr10|hlg] [--start-position S] [--iframes] [--atmos-bed 7.1.4 [--bed-format apac|lpcm|auto]] [--audio-index N] [--stereo auto|mono|sbs|ou] <url>
       aetherctl validate [--no-dv] [--force-dv] [--dv-base-layer] <url>
       aetherctl swdecode [--frames N] <url>
@@ -1416,6 +1416,12 @@ if ["probe", "serve", "validate", "swdecode", "extract", "audio", "customio"].co
         print("ERROR: --title applies to probe only")
         exit(64)
     }
+    // `--playlist 00800.mpls`: probe a Blu-ray title by its playlist file (AE#1171).
+    let probePlaylist = takeStringFlag("--playlist", from: &rest)
+    if probePlaylist != nil, first != "probe" {
+        print("ERROR: --playlist applies to probe only")
+        exit(64)
+    }
     // `--untagged-color hdr10|hlg`: LoadOptions.untaggedVideoColor (AE#1103), for probe and serve.
     let untaggedColor: UntaggedVideoColor
     switch takeStringFlag("--untagged-color", from: &rest) {
@@ -1532,7 +1538,8 @@ if ["probe", "serve", "validate", "swdecode", "extract", "audio", "customio"].co
     }
     switch first {
     case "probe":
-        exit(runProbe(url: url, detecting: probeDetail, untaggedColor: untaggedColor, discTitleID: probeTitleID))
+        exit(runProbe(url: url, detecting: probeDetail, untaggedColor: untaggedColor, discTitleID: probeTitleID,
+                       discPlaylist: probePlaylist))
     case "serve":
         runServe(url: url, dvModeAvailable: dvModeAvailable, forceDVWithoutDisplay: forceDV,
                  dolbyVisionHandling: dvHandling,

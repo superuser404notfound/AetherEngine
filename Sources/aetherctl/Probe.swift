@@ -4,11 +4,12 @@ import AetherEngine
 // MARK: - probe
 
 func runProbe(url: URL, detecting: ProbeDetail = [], untaggedColor: UntaggedVideoColor = .standard,
-              discTitleID: Int? = nil) -> Int32 {
+              discTitleID: Int? = nil, discPlaylist: String? = nil) -> Int32 {
     EngineLog.handler = { print($0) }
     print(EngineLog.redacted("aetherctl probe: \(url.absoluteString)"
         + (untaggedColor == .standard ? "" : " [--untagged-color \(untaggedColor)]")
-        + (discTitleID.map { " [--title \($0)]" } ?? "")))
+        + (discTitleID.map { " [--title \($0)]" } ?? "")
+        + (discPlaylist.map { " [--playlist \($0)]" } ?? "")))
     if !detecting.isEmpty {
         var passes: [String] = []
         if detecting.contains(.hdr10Plus) { passes.append("hdr10plus (packet scan)") }
@@ -22,7 +23,8 @@ func runProbe(url: URL, detecting: ProbeDetail = [], untaggedColor: UntaggedVide
     do {
         var options = LoadOptions()
         options.untaggedVideoColor = untaggedColor
-        probe = try AetherEngine.probe(url: url, options: options, detecting: detecting, discTitleID: discTitleID)
+        probe = try AetherEngine.probe(url: url, options: options, detecting: detecting, discTitleID: discTitleID,
+                                     discPlaylist: discPlaylist)
     } catch {
         print("ERROR: \(error)")
         return 1

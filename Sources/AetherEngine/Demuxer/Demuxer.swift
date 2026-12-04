@@ -837,7 +837,7 @@ public final class Demuxer: @unchecked Sendable {
     /// - Parameters:
     ///   - extraHeaders: Attached to every HTTP request (ignored for file:// URLs).
     ///   - isLive: Suppresses EOF synthesis and surfaces terminal error on reconnect cap.
-    func open(url: URL, extraHeaders: [String: String] = [:], profile: DemuxerOpenProfile = .playback, isLive: Bool = false, selectTitleID: Int? = nil) throws {
+    func open(url: URL, extraHeaders: [String: String] = [:], profile: DemuxerOpenProfile = .playback, isLive: Bool = false, selectTitleID: Int? = nil, selectPlaylist: String? = nil) throws {
         if isCloseRequested { throw DemuxerError.openFailed(code: -1) }
         self.openProfile = profile
         beginOpenTiming()
@@ -845,12 +845,13 @@ public final class Demuxer: @unchecked Sendable {
         let isHTTP = ["http", "https"].contains(url.scheme?.lowercased() ?? "")
 
         if isHTTP {
-            try openHTTP(url: url, extraHeaders: extraHeaders, isLive: isLive, selectTitleID: selectTitleID)
+            try openHTTP(url: url, extraHeaders: extraHeaders, isLive: isLive, selectTitleID: selectTitleID, selectPlaylist: selectPlaylist)
         } else {
             // Route a local DVD ISO through the disc adapter (FileIOReader keeps it
             // out of RAM). Falls back to the normal local open when not a disc.
             if url.isFileURL, let fileReader = FileIOReader(url: url),
-               let discInfo = try DiscReader.wrap(fileReader, selectTitleID: selectTitleID, cacheKey: url.absoluteString) {
+               let discInfo = try DiscReader.wrap(fileReader, selectTitleID: selectTitleID, selectPlaylist: selectPlaylist,
+                                                  cacheKey: url.absoluteString) {
                 adoptDiscInfo(discInfo)
                 auditSource = nil
                 let bridge = CustomIOReaderBridge(reader: discInfo.reader)
@@ -908,7 +909,7 @@ public final class Demuxer: @unchecked Sendable {
     /// DVD/BD ISOs to VOB/MPEGTS concat streams unless the reader opts out via
     /// `discImageProbeEnabled`. A `DiscDirectoryReader` is a disc whatever that flag
     /// says (AE#1028): the flag gates signature reads, and a folder has no bytes to read.
-    func open(reader: IOReader, formatHint: String? = nil, profile: DemuxerOpenProfile = .playback, isLive: Bool = false, selectTitleID: Int? = nil, discCacheKey: String? = nil) throws {
+    func open(reader: IOReader, formatHint: String? = nil, profile: DemuxerOpenProfile = .playback, isLive: Bool = false, selectTitleID: Int? = nil, selectPlaylist: String? = nil, discCacheKey: String? = nil) throws {
         if isCloseRequested { throw DemuxerError.openFailed(code: -1) }
         self.openProfile = profile
         beginOpenTiming()
@@ -918,7 +919,7 @@ public final class Demuxer: @unchecked Sendable {
         let scan = counted.flatMap { probe in probe.discDirectory.map { probe.countingScan(of: $0) } }
         let folder: DiscDirectoryReader? = scan ?? reader as? DiscDirectoryReader
         let wrapped = try (folder ?? (reader.discImageProbeEnabled ? reader : nil)).flatMap {
-            try DiscReader.wrap($0, selectTitleID: selectTitleID, cacheKey: discCacheKey)
+            try DiscReader.wrap($0, selectTitleID: selectTitleID, selectPlaylist: selectPlaylist, cacheKey: discCacheKey)
         }
         scan?.endScan()
         if let discInfo = wrapped {
@@ -953,7 +954,8 @@ public final class Demuxer: @unchecked Sendable {
             || DiscImageMediaType.isKnownDiscImage(url)
     }
 
-    private func openHTTP(url: URL, extraHeaders: [String: String], isLive: Bool = false, selectTitleID: Int? = nil) throws {
+    private func openHTTP(url: URL, extraHeaders: [String: String], isLive: Bool = false, selectTitleID: Int? = nil,
+                          selectPlaylist: String? = nil) throws {
         // A remote disc image goes through the same disc adapter as a local ISO (a raw .iso handed
         // straight to libavformat fails to probe; it is a filesystem, not a media container, #64).
         // Gated on the disc-image extension so normal media URLs skip the range-probe entirely; if
@@ -964,7 +966,7 @@ public final class Demuxer: @unchecked Sendable {
         }
         let triedDisc = !isLive && Self.isDiscImageURL(url)
         if triedDisc {
-            if try openHTTPDiscImage(url: url, extraHeaders: extraHeaders, selectTitleID: selectTitleID) { return }
+            if try openHTTPDiscImage(url: url, extraHeaders: extraHeaders, selectTitleID: selectTitleID, selectPlaylist: selectPlaylist) { return }
             DiscImageMediaType.forgetDiscImage(url)
         }
         do {
@@ -979,7 +981,7 @@ public final class Demuxer: @unchecked Sendable {
             // same way as none at all, where an `.iso` URL reports it.
             let openedDisc: Bool
             do {
-                openedDisc = try openHTTPDiscImage(url: url, extraHeaders: extraHeaders, selectTitleID: selectTitleID)
+                openedDisc = try openHTTPDiscImage(url: url, extraHeaders: extraHeaders, selectTitleID: selectTitleID, selectPlaylist: selectPlaylist)
             } catch let error as DiscError {
                 EngineLog.emit("[Demuxer] AE#860: \(error) behind the hint", category: .demux)
                 openedDisc = false
@@ -995,7 +997,8 @@ public final class Demuxer: @unchecked Sendable {
 
     /// Opens `url` through the disc adapter. False when the source is unreachable or is not a
     /// recognizable disc, in which case any warm is back in the store for the streaming reader.
-    private func openHTTPDiscImage(url: URL, extraHeaders: [String: String], selectTitleID: Int?) throws -> Bool {
+    private func openHTTPDiscImage(url: URL, extraHeaders: [String: String], selectTitleID: Int?,
+                                   selectPlaylist: String?) throws -> Bool {
         let warm = HTTPDiscIOReader.takePrewarm(for: url, extraHeaders: extraHeaders)
         // Registered before the probe, and the close flag read after it: markClosed() sets the flag and
         // then cancels, so whichever side runs second still stops the open (audit DMX-201).
@@ -1032,7 +1035,8 @@ public final class Demuxer: @unchecked Sendable {
             }
             let discInfo: DiscInfo?
             do {
-                discInfo = try DiscReader.wrap(discReader, selectTitleID: selectTitleID, cacheKey: url.absoluteString)
+                discInfo = try DiscReader.wrap(discReader, selectTitleID: selectTitleID, selectPlaylist: selectPlaylist,
+                                               cacheKey: url.absoluteString)
             } catch {
                 releaseOwnedSourceReader()
                 if let warm { SourcePrewarmStore.shared.store(warm, for: url) }

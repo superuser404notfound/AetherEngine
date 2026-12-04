@@ -34,8 +34,8 @@ enum DiscReader {
     /// that fails recognition is debuggable (it would otherwise fall back to a raw
     /// FFmpeg open that reports a bare INVALIDDATA). Non-disc sources stay silent.
     /// `udfAnchorChecked`: the caller has already found the UDF anchor, so it is not read again.
-    static func wrapBluRay(_ reader: IOReader, selectTitleID: Int? = nil, cacheKey: String? = nil,
-                           udfAnchorChecked: Bool = false) throws -> DiscInfo? {
+    static func wrapBluRay(_ reader: IOReader, selectTitleID: Int? = nil, selectPlaylist: String? = nil,
+                           cacheKey: String? = nil, udfAnchorChecked: Bool = false) throws -> DiscInfo? {
         guard udfAnchorChecked || looksLikeUDF(reader) else { return nil }
         EngineLog.emit("[disc] UDF anchor present; attempting Blu-ray BDMV", category: .demux)
         let udf: UDFReader
@@ -59,7 +59,7 @@ enum DiscReader {
             EngineLog.emit("[disc] BDMV present but no parseable .mpls (\(playlistDir.count) PLAYLIST entries, \(parsed.count) parsed); cannot select a title", category: .demux)
             return nil
         }
-        let selectedIndex = selectTitleID.flatMap { titles.indices.contains($0) ? $0 : nil } ?? 0
+        let selectedIndex = selectedTitleIndex(titles, selectTitleID: selectTitleID, selectPlaylist: selectPlaylist)
         let selected = titles[selectedIndex]
         let streamDir = (try? udf.list(path: ["BDMV", "STREAM"])) ?? []
         let streamIndex = Dictionary(streamDir.map { ($0.name, $0) }, uniquingKeysWith: { first, _ in first })
@@ -103,12 +103,25 @@ enum DiscReader {
         // The selected title's duration and chapters as its cut parts play (AE#1169).
         var published = titles
         published[selectedIndex] = plan.retimed(selected)
-        storeRecognition(cacheKey: cacheKey, selectTitleID: selectTitleID,
+        // A pick by playlist is cached under the id it resolved to, never under the main title's nil.
+        storeRecognition(cacheKey: cacheKey, selectTitleID: selectPlaylist == nil ? selectTitleID : selectedIndex,
                          formatHint: "mpegts", titles: published, selectedIndex: selectedIndex,
                          extents: allExtents, clipTimeline: clipTimeline, seekTable: seekTable)
         return DiscInfo(reader: ConcatIOReader(base: reader, extents: allExtents),
                         formatHint: "mpegts", titles: published, selectedTitleIndex: selectedIndex,
                         clipTimeline: clipTimeline, seekTable: seekTable)
+    }
+
+    /// The title to open: the one playing `selectPlaylist` when the disc has it, else `selectTitleID`
+    /// clamped to the main title (0), as before AE#1171.
+    static func selectedTitleIndex(_ titles: [DiscTitle], selectTitleID: Int?, selectPlaylist: String?) -> Int {
+        if let selectPlaylist {
+            if let hit = DiscPlaylistName.index(of: selectPlaylist, in: titles) { return hit }
+            EngineLog.emit("[disc] playlist \(selectPlaylist) is not a title of this disc "
+                           + "(\(titles.compactMap(\.bdPlaylist))); opening the main title", category: .demux)
+            return 0
+        }
+        return selectTitleID.flatMap { titles.indices.contains($0) ? $0 : nil } ?? 0
     }
 
     // MARK: - Bounds on what a disc image can make recognition do (audit NET-103)
@@ -323,18 +336,28 @@ enum DiscReader {
     /// Returns a `DiscInfo` (selected-title reader + format hint + the full title list) for a DVD or
     /// Blu-ray ISO, else nil. `selectTitleID` chooses the title (default = main). DVD titles are the
     /// per-VTS VOB groups, filtered by the VMGI TT_SRPT title list (whole-VTS; per-cell splitting deferred).
-    static func wrap(_ reader: IOReader, selectTitleID: Int? = nil, cacheKey: String? = nil) throws -> DiscInfo? {
+    /// `selectPlaylist` picks a Blu-ray title by its playlist name (`00800.mpls`, AE#1171) and wins over
+    /// `selectTitleID`; a name the disc lacks opens the main title. A DVD has no playlists, so it opens the
+    /// main title too.
+    static func wrap(_ reader: IOReader, selectTitleID: Int? = nil, selectPlaylist: String? = nil,
+                     cacheKey: String? = nil) throws -> DiscInfo? {
         // A disc folder is a set of files, not one byte range, so it is recognized before the cache,
         // which rebuilds a reader from extents of a single image.
         if let folder = reader as? DiscDirectoryReader {
             // Blu-ray first and DVD-Video as the fallback, as on an image, so a hybrid listing with both
             // trees plays its Blu-ray title.
             func has(_ root: String) -> Bool { folder.discFiles.contains { $0.path.uppercased().hasPrefix(root) } }
-            guard has("VIDEO_TS/") else { return wrapBluRayFolder(folder, selectTitleID: selectTitleID) }
-            if has("BDMV/"), let bluRay = wrapBluRayFolder(folder, selectTitleID: selectTitleID) { return bluRay }
-            return wrapDVDFolder(folder, selectTitleID: selectTitleID)
+            guard has("VIDEO_TS/") else {
+                return wrapBluRayFolder(folder, selectTitleID: selectTitleID, selectPlaylist: selectPlaylist)
+            }
+            if has("BDMV/"), let bluRay = wrapBluRayFolder(folder, selectTitleID: selectTitleID,
+                                                           selectPlaylist: selectPlaylist) { return bluRay }
+            return wrapDVDFolder(folder, selectTitleID: dvdTitleID(selectTitleID, selectPlaylist))
         }
-        if let cacheKey, let cached = DiscRecognitionCache.lookup(key: cacheKey, selectTitleID: selectTitleID) {
+        // The cache is keyed by id, so a pick by playlist reads the disc. The read stores the result under
+        // the id it resolved to, which is what every later open of the session passes.
+        if selectPlaylist == nil, let cacheKey,
+           let cached = DiscRecognitionCache.lookup(key: cacheKey, selectTitleID: selectTitleID) {
             return DiscInfo(reader: ConcatIOReader(base: reader, extents: cached.extents),
                             formatHint: cached.formatHint, titles: cached.titles,
                             selectedTitleIndex: cached.selectedTitleIndex,
@@ -344,29 +367,37 @@ enum DiscReader {
         guard looksLikeISO9660(reader) else {
             // The anchor is read once: a probe's input budget counts every read recognition makes.
             guard looksLikeUDF(reader) else { return nil }
-            if let bluRay = try wrapBluRay(reader, selectTitleID: selectTitleID, cacheKey: cacheKey,
+            if let bluRay = try wrapBluRay(reader, selectTitleID: selectTitleID, selectPlaylist: selectPlaylist, cacheKey: cacheKey,
                                            udfAnchorChecked: true) {
                 return bluRay
             }
-            return wrapUDFDVD(reader, selectTitleID: selectTitleID, cacheKey: cacheKey)
+            return wrapUDFDVD(reader, selectTitleID: dvdTitleID(selectTitleID, selectPlaylist), cacheKey: cacheKey)
         }
         let iso: ISO9660Reader
         do {
             iso = try ISO9660Reader(reader: reader)
         } catch DiscError.notISO9660 {
-            return try wrapBluRay(reader, selectTitleID: selectTitleID, cacheKey: cacheKey)
+            return try wrapBluRay(reader, selectTitleID: selectTitleID, selectPlaylist: selectPlaylist, cacheKey: cacheKey)
         }
         let files: [DiscFile]
         do {
             files = try iso.list(directory: "VIDEO_TS")
         } catch DiscError.directoryNotFound {
-            return try wrapBluRay(reader, selectTitleID: selectTitleID, cacheKey: cacheKey)  // ISO9660 but not a DVD-Video disc (Blu-ray / data disc)
+            return try wrapBluRay(reader, selectTitleID: selectTitleID, selectPlaylist: selectPlaylist, cacheKey: cacheKey)  // ISO9660 but not a DVD-Video disc (Blu-ray / data disc)
         }
-        if let dvd = wrapDVD(reader, files: files, sectorSize: iso.sectorSize, selectTitleID: selectTitleID,
+        if let dvd = wrapDVD(reader, files: files, sectorSize: iso.sectorSize, selectTitleID: dvdTitleID(selectTitleID, selectPlaylist),
                              cacheKey: cacheKey) {
             return dvd
         }
-        return try wrapBluRay(reader, selectTitleID: selectTitleID, cacheKey: cacheKey)
+        return try wrapBluRay(reader, selectTitleID: selectTitleID, selectPlaylist: selectPlaylist, cacheKey: cacheKey)
+    }
+
+    /// A DVD title has no playlist name, so a pick by one opens the main title.
+    private static func dvdTitleID(_ selectTitleID: Int?, _ selectPlaylist: String?) -> Int? {
+        guard let selectPlaylist else { return selectTitleID }
+        EngineLog.emit("[disc] playlist \(selectPlaylist) asked of a DVD-Video disc, which has none; opening the main title",
+                       category: .demux)
+        return nil
     }
 
     /// A DVD-Video image with no ISO9660 bridge volume: sector 16 starts UDF's BEA01 directly, so the image
