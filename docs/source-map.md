@@ -361,7 +361,7 @@ Notes:
 
 | File | What it does |
 | --- | --- |
-| `AetherEngine+FrameExtractor.swift` | `makeFrameExtractor()` convenience for the currently loaded URL, and `ExtractorYieldState`, the starvation gate every playback path arms (Sodalite#118). |
+| `AetherEngine+FrameExtractor.swift` | `makeFrameExtractor()` convenience for the currently loaded source (URL or custom reader, on the selected disc title), and `ExtractorYieldState`, the starvation gate every playback path arms (Sodalite#118). |
 | `DolbyVisionStillConverter.swift` | `DolbyVisionStillReshaping` trait. Applies the RPU-carried DV colour transform to a DV P5 / P10.0 base-layer frame (IPT-PQ-C2, not YCbCr), so scrub stills lose the green and magenta cast (#103). |
 | `FrameExtractor.swift` | Off-playback still extraction actor: serial decode queue, cancel-supersede, idle-close. `StillOutcome` / `StillSource` tell a yielded still from a failed one. |
 | `FrameDecodeContext.swift` | Isolated FFmpeg demux + decode + sws_scale → `CGImage` (thumbnail / preview / snapshot). |

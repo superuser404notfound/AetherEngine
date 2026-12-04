@@ -84,6 +84,16 @@ the public-API contract.
 
 ### Fixed
 
+- **Scrub previews of a disc folder or a custom ISO reader show the selected title (AE#1170).** For a custom
+  reader, `makeFrameExtractor()` built its extractor without the title, so after `selectTitle(id:)` the
+  stills of a `DiscDirectoryReader`, an `HTTPDiscDirectoryReader` or a custom ISO still came from the main
+  title. It now passes the selected title, as the URL path already did, and the public
+  `FrameExtractor(reader:formatHint:selectTitleID:yieldWhile:)` takes one too.
+- **Two custom ISO sources no longer share a cached title layout (AE#1170).** Every custom source used the
+  placeholder `aether-custom://source` as its disc recognition key, so a title switch or a subtitle reader
+  on a second custom ISO could reuse the first ISO's clip map and read the wrong bytes. Each custom load
+  now recognizes its disc under a key of its own.
+
 - **A Blu-ray title plays only the part of each clip its playlist names (AE#1169).** Titles were built from
   whole `.m2ts` files, so on a TV disc with several episodes in one clip every episode started at the first
   one and ran past its own end. Each play item is now cut to its `in_time`..`out_time` at the clip's EP-map

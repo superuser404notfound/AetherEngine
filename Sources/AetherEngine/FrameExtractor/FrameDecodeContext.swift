@@ -30,6 +30,8 @@ final class FrameDecodeContext: @unchecked Sendable {
     /// (main) title. Threaded into `Demuxer.open` so a still follows the currently-selected disc title
     /// instead of always decoding the default one (AE#105).
     private let selectTitleID: Int?
+    /// Disc recognition cache key for a custom reader (AE#1170). Nil recognizes afresh.
+    private let discCacheKey: String?
     /// Wall-clock budget of one resident or bounded decode. Tests that hold the source on an I/O
     /// gate widen it, so a slow runner cannot turn a deliberate wait into a deadline miss.
     private let residentBudget: Duration
@@ -163,19 +165,21 @@ final class FrameDecodeContext: @unchecked Sendable {
         self.reader = nil
         self.formatHint = nil
         self.selectTitleID = selectTitleID
+        self.discCacheKey = nil
         self.allowsHardwareDecode = allowsHardwareDecode
         self.residentBudget = .milliseconds(750)
     }
 
-    init(reader: IOReader, formatHint: String?, allowsHardwareDecode: Bool = false,
-         residentBudget: Duration = .milliseconds(750)) {
+    init(reader: IOReader, formatHint: String?, selectTitleID: Int? = nil, discCacheKey: String? = nil,
+         allowsHardwareDecode: Bool = false, residentBudget: Duration = .milliseconds(750)) {
         // Placeholder; unused when reader != nil (openInternal opens the reader).
         self.url = URL(string: "aether-custom://frame-extractor")!
         self.openedHTTPHeaders = [:]
         self.requestHeaderStore = nil
         self.reader = reader
         self.formatHint = formatHint
-        self.selectTitleID = nil
+        self.selectTitleID = selectTitleID
+        self.discCacheKey = discCacheKey
         // DataIOReader is internal and exists for the native segment-cache still path. Recognizing
         // it here keeps both VOD and live FrameExtractor call sites byte-identical and leaves every
         // public custom-reader/network caller on the issue #27 software default. The 2026-09-02
@@ -296,10 +300,11 @@ final class FrameDecodeContext: @unchecked Sendable {
             try control.check()
             try demuxer.open(reader: counted,
                              formatHint: formatHint, profile: .stillExtraction,
-                             selectTitleID: selectTitleID)
+                             selectTitleID: selectTitleID, discCacheKey: discCacheKey)
             try control.check()
         } else if let reader = reader {
-            try demuxer.open(reader: reader, formatHint: formatHint, profile: .stillExtraction)
+            try demuxer.open(reader: reader, formatHint: formatHint, profile: .stillExtraction,
+                             selectTitleID: selectTitleID, discCacheKey: discCacheKey)
         } else {
             try demuxer.open(url: url, extraHeaders: httpHeaders,
                              profile: DemuxerOpenProfile.stillExtraction.withRequestHeaders(requestHeaderStore),

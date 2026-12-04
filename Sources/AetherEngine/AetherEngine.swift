@@ -2720,6 +2720,17 @@ public final class AetherEngine: ObservableObject {
     /// Format hint for the active custom source; reused on reload and when opening clones.
     private(set) var customFormatHint: String?
 
+    /// AE#1170: the disc recognition cache key of the active custom source, new on every load. Every
+    /// custom source shares the placeholder `aether-custom://source`, so keyed by that, a second custom
+    /// ISO was handed the first one's cached title layout.
+    private(set) var customDiscCacheKey: String?
+
+    /// The key a side or reload demuxer recognizes the loaded disc under: the URL for a URL source,
+    /// the per-load key for a custom one.
+    var discRecognitionCacheKey: String? {
+        isCustomSource ? customDiscCacheKey : loadedURL?.absoluteString
+    }
+
     /// False for forward-only custom sources; reload features (audio switch, background reload) no-op for them.
     private(set) var customSourceIsSeekable = false
 
@@ -5351,11 +5362,13 @@ public final class AetherEngine: ObservableObject {
             isCustomSource = false
             customReader = nil
             customFormatHint = nil
+            customDiscCacheKey = nil
         case .custom(let reader, let hint):
             url = URL(string: "aether-custom://source")!
             isCustomSource = true
             customReader = reader
             customFormatHint = hint
+            customDiscCacheKey = "aether-custom://source/\(UUID().uuidString)"
         }
         loadedURL = url
         loadedOptions = options

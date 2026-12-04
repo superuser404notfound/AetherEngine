@@ -2960,7 +2960,7 @@ extension AetherEngine {
             let hint = customFormatHint
             do {
                 let isLiveReload = loadedOptions.isLive
-                let discCacheKey = url.absoluteString
+                let discCacheKey = discRecognitionCacheKey
                 customPreopened = try await BlockingWork.detached(priority: .userInitiated) {
                     let d = Demuxer()
                     // isLive preserved: a live custom source must not trigger SEEK_END on reopen.

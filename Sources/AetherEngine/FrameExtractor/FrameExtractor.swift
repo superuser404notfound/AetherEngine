@@ -188,10 +188,23 @@ public actor FrameExtractor: StillSource {
     }
 
     /// Construct over a custom `IOReader` source (a clone with its own cursor).
-    /// The extractor owns the reader and closes it on teardown.
+    /// The extractor owns the reader and closes it on teardown. `selectTitleID` picks the disc title
+    /// when the reader is a disc (a `DiscDirectoryReader` or an ISO); nil is the main title, and it is
+    /// inert for any other source (AE#1170).
     public init(reader: IOReader, formatHint: String? = nil,
+                selectTitleID: Int? = nil,
                 yieldWhile: (@Sendable () -> Bool)? = nil) {
-        self.init(context: FrameDecodeContext(reader: reader, formatHint: formatHint),
+        self.init(context: FrameDecodeContext(reader: reader, formatHint: formatHint,
+                                              selectTitleID: selectTitleID),
+                  yieldWhile: yieldWhile)
+    }
+
+    /// The session's own custom source: `discCacheKey` shares recognition with the session's reload and
+    /// subtitle readers, so a remote ISO's UDF tree and playlists are parsed once, not once per reader.
+    init(reader: IOReader, formatHint: String?, selectTitleID: Int?, discCacheKey: String?,
+         yieldWhile: (@Sendable () -> Bool)?) {
+        self.init(context: FrameDecodeContext(reader: reader, formatHint: formatHint,
+                                              selectTitleID: selectTitleID, discCacheKey: discCacheKey),
                   yieldWhile: yieldWhile)
     }
 
