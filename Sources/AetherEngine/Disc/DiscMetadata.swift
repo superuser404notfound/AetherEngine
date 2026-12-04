@@ -93,6 +93,8 @@ struct DiscTitle: Sendable, Equatable {
     /// Blu-ray: each play item's `out_time` (45 kHz, on its clip's own clock), parallel to `bdClipIDs`.
     /// With `bdClipInTimes` it limits the bytes a play item plays to its part of the clip (AE#1169).
     let bdClipOutTimes: [UInt64]?
+    /// Blu-ray: each play item's `ref_to_STC_id`, parallel to `bdClipIDs` (AE#1169).
+    let bdClipSTCIDs: [Int]?
     /// Blu-ray: the `.mpls` file name this title came from, as the disc lists it (#1034).
     let bdPlaylist: String?
 
@@ -104,6 +106,7 @@ struct DiscTitle: Sendable, Equatable {
          dvdSubpictureStreamIDs: [Int]? = nil,
          bdClipInTimes: [UInt64]? = nil,
          bdClipOutTimes: [UInt64]? = nil,
+         bdClipSTCIDs: [Int]? = nil,
          bdPlaylist: String? = nil) {
         self.id = id
         self.durationTicks = durationTicks
@@ -117,7 +120,20 @@ struct DiscTitle: Sendable, Equatable {
         self.dvdSubpictureStreamIDs = dvdSubpictureStreamIDs
         self.bdClipInTimes = bdClipInTimes
         self.bdClipOutTimes = bdClipOutTimes
+        self.bdClipSTCIDs = bdClipSTCIDs
         self.bdPlaylist = bdPlaylist
+    }
+}
+
+extension DiscTitle {
+    /// The same title with another duration and chapter list: a Blu-ray title whose play items are cut
+    /// to keyframes plays a little less than its playlist says (AE#1169).
+    func retimed(durationTicks: UInt64, chapters: [DiscChapter]) -> DiscTitle {
+        DiscTitle(id: id, durationTicks: durationTicks, chapters: chapters, bdClipIDs: bdClipIDs,
+                  bdClipSubtractTicks: bdClipSubtractTicks, bdClipCumulativeBeforeTicks: bdClipCumulativeBeforeTicks,
+                  dvdVTSN: dvdVTSN, dvdTitleNumber: dvdTitleNumber, streamLanguages: streamLanguages,
+                  dvdSubpictureStreamIDs: dvdSubpictureStreamIDs, bdClipInTimes: bdClipInTimes,
+                  bdClipOutTimes: bdClipOutTimes, bdClipSTCIDs: bdClipSTCIDs, bdPlaylist: bdPlaylist)
     }
 }
 

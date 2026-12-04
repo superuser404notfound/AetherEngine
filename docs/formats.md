@@ -1812,12 +1812,13 @@ Decrypted disc images play through the normal decode path via a synthetic seekab
 2. `MPLSParser` + `BDTitleSelector` enumerate every `.mpls` playlist as a selectable title (longest first, so id 0 is the main feature; trivially short menu / FBI-warning playlists are filtered).
 3. The selected title's `.m2ts` clips are concatenated and demuxed as MPEG-TS (H.264 / HEVC / VC-1, AC3 / EAC3 / DTS / TrueHD / LPCM, PGS subtitles).
 
-**Play items that use part of a clip (AE#1169).** Each play item plays only its clip's `in_time` to `out_time`, not the whole file. TV discs need this: several episodes share one `.m2ts`, each with its own playlist. The cut comes from the clip's EP map (`BDMV/CLIPINF/*.clpi`), as in libbluray:
+**Play items that use part of a clip (AE#1169).** Each play item plays only its clip's `in_time` to `out_time`, not the whole file. TV discs need this: several episodes share one `.m2ts`, each with its own playlist. The cut comes from the clip's EP map (`BDMV/CLIPINF/*.clpi`, the keyframe index), because bytes can only be cut where a keyframe starts:
 
-- the part starts at the last keyframe at or before `in_time`, so a title can open up to one GOP (a group of pictures, usually under a second) before its `in_time`;
-- it ends where the first keyframe at or after `out_time` starts, so nothing of the next part plays;
-- a clip split over consecutive play items is cut at one byte, so no GOP plays twice;
-- the title timeline and the seek table follow the parts as they play, keyframe to keyframe.
+- the part starts at the first keyframe at or after `in_time` and ends where the last keyframe at or before `out_time` starts. Rounding inward means a title never shows a frame of the neighbouring episode. When a time is not on a keyframe, the title loses up to one GOP (a group of pictures, usually under a second) at that end;
+- a part shorter than one GOP ends at the keyframe after it instead, so it still plays;
+- a clip whose clock restarts (an STC sequence change, from the CLPI's SequenceInfo) is searched only in the sequence the play item names, since the same time occurs once per sequence;
+- a clip split over consecutive play items is cut at one byte, so nothing plays twice or drops out at the seam;
+- the title's duration, chapters, timeline and seek table follow the parts as they play.
 
 A clip without a readable EP map, or a title with more than 256 distinct clips, plays its clips whole as before.
 

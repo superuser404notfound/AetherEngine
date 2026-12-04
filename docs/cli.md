@@ -325,6 +325,7 @@ It prints:
 
 - the recognition verdict and the stages it went through (ISO9660 / UDF signatures, BDMV / VIDEO_TS contents, resolved extents),
 - the full selectable-title list with each title's duration and chapter offsets (the same titles and chapters the engine exposes through `discTitles` / `discChapters`),
+- on a Blu-ray whose main title plays only part of a clip, how many play items are cut to their `in_time`..`out_time` and how many bytes the title then plays (AE#1169),
 - the track languages the disc's navigation data declares per title, keyed by stream id (MPEG-TS PID on Blu-ray, MPEG-PS stream / substream id on DVD). A title with no `languages:` line declares none, which is why its tracks stay undetermined.
 
 **Usage:** `aetherctl disc-inspect [--dump] <disc.iso>`

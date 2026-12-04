@@ -347,8 +347,11 @@ extension DiscReader {
         let totalBytes = segments.reduce(Int64(0)) { $0 + $1.size }
         EngineLog.emit("[disc] Blu-ray folder recognized: \(titles.count) title(s), selected \(selectedIndex) playlist=\(selected.bdPlaylist ?? "-") clips=\(selected.bdClipIDs ?? []) files=\(segments.count) bytes=\(totalBytes) clipSpans=\(clipTimeline.count) cutItems=\(plan.cutCount) preferred=\(folder.preferredPlaylist ?? "-")", category: .demux)
         let seekTable = buildSeekTable(title: selected, plan: plan, resolved: assembled.resolved, entriesOf: entriesOf)
+        // The selected title's duration and chapters as its cut parts play (AE#1169).
+        var published = titles
+        published[selectedIndex] = plan.retimed(selected)
         return DiscInfo(reader: MultiFileConcatIOReader(segments: segments, opener: { folder.openDiscFile($0) }),
-                        formatHint: "mpegts", titles: titles, selectedTitleIndex: selectedIndex,
+                        formatHint: "mpegts", titles: published, selectedTitleIndex: selectedIndex,
                         clipTimeline: clipTimeline, seekTable: seekTable)
     }
 }

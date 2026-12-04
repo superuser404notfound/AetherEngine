@@ -85,6 +85,76 @@ enum CLPIParser {
     }
 }
 
+/// A clip's EP map together with where each of its STC sequences starts (AE#1169). An STC sequence is
+/// a run of one continuous clock; a clip whose clock restarts (two episodes muxed one after the other)
+/// holds the same times twice, so a time is only a place once its sequence is known.
+struct CLPIMap: Sendable, Equatable {
+    /// Entry points in file order (ascending packet number).
+    let entries: [CLPIEntryPoint]
+    /// The first source packet of each STC sequence, indexed by `ref_to_STC_id`. Empty when the file
+    /// declares none or the section is unreadable.
+    let stcStarts: [UInt32]
+
+    static let empty = CLPIMap(entries: [], stcStarts: [])
+
+    init(entries: [CLPIEntryPoint], stcStarts: [UInt32]) {
+        self.entries = entries.sorted { $0.spn < $1.spn }
+        self.stcStarts = stcStarts
+    }
+
+    init(_ data: [UInt8]) {
+        self.init(entries: CLPIParser.entryPoints(data), stcStarts: CLPIParser.stcSequenceStarts(data))
+    }
+
+    /// The keyframes of STC sequence `stcID`, ascending by time. With one sequence (or none declared)
+    /// every entry; with several, only the ones inside that sequence's packets, and none for an id the
+    /// clip does not have.
+    func entries(stcID: Int?) -> [CLPIEntryPoint] {
+        guard stcStarts.count > 1 else { return entries.sorted { $0.pts45k < $1.pts45k } }
+        guard let stcID, stcID >= 0, stcID < stcStarts.count else { return [] }
+        let lower = stcStarts[stcID]
+        let upper = stcID + 1 < stcStarts.count ? stcStarts[stcID + 1] : UInt32.max
+        return entries.filter { $0.spn >= lower && $0.spn < upper }.sorted { $0.pts45k < $1.pts45k }
+    }
+}
+
+extension CLPIParser {
+    /// The first source packet of every STC sequence the clip's SequenceInfo declares, by STC id.
+    ///
+    /// Layout as libbluray's `clpi_parse_sequence`: SequenceInfo's address at header offset 8; there a
+    /// length (4), a reserved byte, the ATC sequence count (1); per ATC sequence its start packet (4), its
+    /// STC sequence count (1) and the id of its first STC sequence (1); per STC sequence the PCR PID (2),
+    /// its start packet (4) and its presentation start and end (4 each). Blu-ray clips carry one ATC
+    /// sequence; the STC ids of a second one would continue the list. Empty on anything unreadable.
+    static func stcSequenceStarts(_ data: [UInt8]) -> [UInt32] {
+        func be32(_ at: Int) -> Int {
+            (Int(data[at]) << 24) | (Int(data[at + 1]) << 16) | (Int(data[at + 2]) << 8) | Int(data[at + 3])
+        }
+        guard data.count >= 20, Array(data[0..<4]) == Array("HDMV".utf8) else { return [] }
+        let start = be32(8)
+        guard start > 0, start + 6 <= data.count else { return [] }
+        let end = min(data.count, start + 4 + be32(start))
+        let atcCount = Int(data[start + 5])
+        var pos = start + 6
+        var starts: [UInt32] = []
+        for _ in 0..<atcCount {
+            guard pos + 6 <= end else { return [] }
+            let stcCount = Int(data[pos + 4])
+            let firstID = Int(data[pos + 5])
+            pos += 6
+            guard starts.count == firstID || starts.isEmpty && firstID == 0 else { return [] }
+            for _ in 0..<stcCount {
+                guard pos + 14 <= end else { return [] }
+                starts.append(UInt32(be32(pos + 2)))
+                pos += 14
+            }
+        }
+        // A sequence starts after the one before it, or the ranges built from them mean nothing.
+        guard zip(starts, starts.dropFirst()).allSatisfy({ $0 < $1 }) else { return [] }
+        return starts
+    }
+}
+
 /// Where each keyframe of the selected Blu-ray title is, by its clips' EP maps.
 ///
 /// A timestamp seek over a multi-clip title is a binary search over bytes by PTS, and the clips of a
@@ -156,27 +226,14 @@ extension DiscReader {
     static let maxSeekTableClips = 256
 
     /// The selected title's seek table, from the CLPI of each clip the title resolved. `resolved` lists
-    /// those clips with their play item index and their first byte in the concatenated stream. nil when
-    /// the playlist carries no `in_time`s or any clip has no readable EP map, so a title is either sought
-    /// by its maps throughout or by timestamp throughout.
-    static func buildSeekTable(title: DiscTitle,
-                               resolved: [(item: Int, clip: String, byteStart: Int64)],
-                               readCLPI: (String) -> [UInt8]?) -> DiscSeekTable? {
-        var maps: [String: [CLPIEntryPoint]] = [:]
-        return buildSeekTable(title: title, plan: .uncut(title), resolved: resolved) { clip in
-            if let known = maps[clip] { return known }
-            let entries = readCLPI(clip).map(CLPIParser.entryPoints) ?? []
-            maps[clip] = entries
-            return entries
-        }
-    }
-
-    /// The seek table over the title as `plan` plays it: a cut play item maps title time from its
-    /// first keyframe and its packets from its first byte (AE#1169). `entriesOf` answers a clip's EP map,
-    /// empty when it has none.
+    /// those clips with their play item index and their first byte in the concatenated stream. It follows
+    /// the title as `plan` plays it: a cut play item maps title time from its first keyframe and its
+    /// packets from its first byte (AE#1169). `entriesOf` answers the keyframes of a clip's STC sequence,
+    /// empty when it has none. nil when the playlist carries no `in_time`s or any clip has no readable EP
+    /// map, so a title is either sought by its maps throughout or by timestamp throughout.
     static func buildSeekTable(title: DiscTitle, plan: PlayItemPlan,
                                resolved: [(item: Int, clip: String, byteStart: Int64)],
-                               entriesOf: (String) -> [CLPIEntryPoint]) -> DiscSeekTable? {
+                               entriesOf: (String, Int?) -> [CLPIEntryPoint]) -> DiscSeekTable? {
         guard let inTimes = plan.startTicks, !resolved.isEmpty else { return nil }
         // One small file per distinct clip. A real title has a handful; a title past this is not worth a
         // request per clip before the first frame, and keeps seeking by timestamp.
@@ -185,7 +242,8 @@ extension DiscReader {
         var clips: [DiscSeekTable.Clip] = []
         for item in resolved {
             guard item.item < inTimes.count else { return nil }
-            let entries = entriesOf(item.clip)
+            let stcIDs = title.bdClipSTCIDs ?? []
+            let entries = entriesOf(item.clip, item.item < stcIDs.count ? stcIDs[item.item] : nil)
             guard !entries.isEmpty else {
                 EngineLog.emit("[disc] seek table: clip \(item.clip) has no readable EP map; seeking by timestamp", category: .demux)
                 return nil

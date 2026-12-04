@@ -47,6 +47,10 @@ public struct DiscInspection: Sendable {
     public var streamFiles: [String] = []
     public var resolvedM2TSExtentCount: Int = 0
     public var resolvedM2TSBytes: Int64 = 0
+    /// Play items of the main title cut to their part of the clip, and the bytes the title plays after
+    /// those cuts (AE#1169). Equal to `resolvedM2TSBytes` when nothing is cut.
+    public var cutPlayItems: Int = 0
+    public var playedM2TSBytes: Int64 = 0
     public var dvdVOBFiles: [String] = []
     /// What `DiscReader.wrap` would return for this image (non-nil = recognized as playable).
     public var wrapRecognized: Bool = false
@@ -115,6 +119,26 @@ enum DiscInspector {
                         }
                         d.resolvedM2TSExtentCount = count
                         d.resolvedM2TSBytes = bytes
+                        if let main = BDTitleSelector.enumerateTitles(parsed).first {
+                            let infoDir = (try? udf.list(path: ["BDMV", "CLIPINF"])) ?? []
+                            let entriesOf = DiscReader.clipEntryPoints { clip in
+                                guard let e = infoDir.first(where: { $0.name.caseInsensitiveCompare("\(clip).clpi") == .orderedSame }),
+                                      let exts = try? udf.extents(of: e), !exts.isEmpty else { return nil }
+                                return DiscReader.readAll(reader, exts)
+                            }
+                            func extents(_ clip: String) -> [(offset: Int64, length: Int64)]? {
+                                streamDir.first(where: { $0.name == "\(clip).m2ts" }).flatMap { try? udf.extents(of: $0) }
+                            }
+                            let plan = PlayItemRanges.plan(main, entriesOf: entriesOf, clipLength: { clip in
+                                extents(clip).map { $0.reduce(Int64(0)) { $0 + max(0, $1.length) } }
+                            })
+                            let assembled = DiscReader.assembleBluRayTitle(
+                                clipIDs: main.bdClipIDs ?? [], subtractTicks: plan.subtractTicks,
+                                cumulativeBeforeTicks: plan.cumulativeBeforeTicks, cuts: plan.cuts,
+                                extentsOfClip: extents)
+                            d.cutPlayItems = plan.cutCount
+                            d.playedM2TSBytes = assembled.extents.reduce(Int64(0)) { $0 + max(0, $1.length) }
+                        }
                         kind = count > 0 ? .bluRay : .udfNoTitle
                     } else {
                         kind = .udfNoTitle

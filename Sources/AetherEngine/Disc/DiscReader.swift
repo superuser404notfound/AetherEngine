@@ -100,11 +100,14 @@ enum DiscReader {
         let totalBytes = allExtents.reduce(Int64(0)) { $0 + max(0, $1.length) }
         EngineLog.emit("[disc] Blu-ray recognized: \(titles.count) title(s), selected \(selectedIndex) playlist=\(selected.bdPlaylist ?? "-") clips=\(selected.bdClipIDs ?? []) m2ts-extents=\(allExtents.count) bytes=\(totalBytes) clipSpans=\(clipTimeline.count) cutItems=\(plan.cutCount) stnLanguages=\(selected.streamLanguages.count)", category: .demux)
         let seekTable = buildSeekTable(title: selected, plan: plan, resolved: assembled.resolved, entriesOf: entriesOf)
+        // The selected title's duration and chapters as its cut parts play (AE#1169).
+        var published = titles
+        published[selectedIndex] = plan.retimed(selected)
         storeRecognition(cacheKey: cacheKey, selectTitleID: selectTitleID,
-                         formatHint: "mpegts", titles: titles, selectedIndex: selectedIndex,
+                         formatHint: "mpegts", titles: published, selectedIndex: selectedIndex,
                          extents: allExtents, clipTimeline: clipTimeline, seekTable: seekTable)
         return DiscInfo(reader: ConcatIOReader(base: reader, extents: allExtents),
-                        formatHint: "mpegts", titles: titles, selectedTitleIndex: selectedIndex,
+                        formatHint: "mpegts", titles: published, selectedTitleIndex: selectedIndex,
                         clipTimeline: clipTimeline, seekTable: seekTable)
     }
 
@@ -210,7 +213,7 @@ enum DiscReader {
         clipIDs: [String], subtractTicks: [Int64], cumulativeBeforeTicks: [UInt64],
         cuts: [PlayItemCut?] = [],
         piecesOfClip: (String) -> [Piece]?, length: (Piece) -> Int64,
-        trim: ((Piece, Int64, Int64) -> Piece)? = nil
+        trim: (Piece, Int64, Int64) -> Piece
     ) -> (pieces: [Piece], clipTimeline: [ClipSpan], resolved: [(item: Int, clip: String, byteStart: Int64)]) {
         var allExtents: [Piece] = []
         var clipTimeline: [ClipSpan] = []
@@ -226,11 +229,11 @@ enum DiscReader {
                 resolved[clip] = .some(lookup)
             }
             guard var exts = lookup else { continue }
-            if k < cuts.count, let cut = cuts[k], let trim {
+            if k < cuts.count, let cut = cuts[k] {
                 exts = PlayItemRanges.slice(exts, to: cut, length: length, trim: trim)
-                guard !exts.isEmpty else { continue }
                 EngineLog.emit("[disc] AE#1169 play item \(k) id=\(clip) plays bytes \(cut.byteStart)..<\(cut.byteEnd.map(String.init) ?? "end") "
-                               + "ticks \(cut.startTicks)..<\(cut.endTicks)", category: .demux)
+                               + "ticks \(cut.startTicks)..<\(cut.endTicks)", category: .demux, level: .verbose)
+                guard !exts.isEmpty else { continue }
             }
             guard allExtents.count + exts.count <= maxTitleExtents else {
                 EngineLog.emit("[disc] title truncated at clip[\(k)]: more than \(maxTitleExtents) extents", category: .demux)
@@ -249,15 +252,16 @@ enum DiscReader {
         return (allExtents, clipTimeline, resolvedClips)
     }
 
-    /// A clip's EP map by its id, each CLPI read once however many play items use it. `readCLPI` answers
-    /// the file's bytes, nil when the clip has none; the map is then empty.
-    static func clipEntryPoints(readCLPI: @escaping (String) -> [UInt8]?) -> (String) -> [CLPIEntryPoint] {
-        var maps: [String: [CLPIEntryPoint]] = [:]
-        return { clip in
-            if let known = maps[clip] { return known }
-            let entries = readCLPI(clip).map(CLPIParser.entryPoints) ?? []
-            maps[clip] = entries
-            return entries
+    /// The keyframes of a clip's STC sequence, by clip id and `ref_to_STC_id`, each CLPI read once however
+    /// many play items use it. `readCLPI` answers the file's bytes, nil when the clip has none; the map is
+    /// then empty.
+    static func clipEntryPoints(readCLPI: @escaping (String) -> [UInt8]?) -> (String, Int?) -> [CLPIEntryPoint] {
+        var maps: [String: CLPIMap] = [:]
+        return { clip, stcID in
+            if let known = maps[clip] { return known.entries(stcID: stcID) }
+            let map = readCLPI(clip).map(CLPIMap.init) ?? .empty
+            maps[clip] = map
+            return map.entries(stcID: stcID)
         }
     }
 

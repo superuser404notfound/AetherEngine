@@ -10,6 +10,9 @@ struct MPLSPlaylist: Equatable {
     /// Per-PlayItem out_time on the clip's STC, 45 kHz ticks, parallel to `clipIDs`: where the title stops
     /// using the clip. With `inTimes` it picks the part of the clip a PlayItem plays (AE#1169).
     var outTimes: [UInt64] = []
+    /// Per-PlayItem `ref_to_STC_id`, parallel to `clipIDs`: which of the clip's STC sequences (runs of one
+    /// continuous clock) the times are on. A clip whose clock restarts holds the same times twice.
+    var stcIDs: [Int] = []
     /// Presentation offset of each PlayItem's start, 45 kHz ticks relative to the title's start (sum of the
     /// durations of all earlier PlayItems), parallel to `clipIDs`.
     var cumulativeBefore: [UInt64] = []
@@ -43,6 +46,7 @@ enum MPLSParser {
         // the PlayItem's in_time), so the title-relative chapter start needs in_time and the running offset.
         var inTimes: [UInt64] = []
         var outTimes: [UInt64] = []
+        var stcIDs: [Int] = []
         var cumulativeBefore: [UInt64] = []
         var languages: [Int: String] = [:]
         for _ in 0..<count {
@@ -56,6 +60,7 @@ enum MPLSParser {
             clips.append(clip)
             inTimes.append(inT)
             outTimes.append(outT)
+            stcIDs.append(Int(data[body + 11]))
             cumulativeBefore.append(ticks)
             if outT >= inT { ticks += (outT - inT) }
             parseSTNLanguages(data, body: body, itemLen: itemLen, into: &languages)
@@ -64,7 +69,7 @@ enum MPLSParser {
         guard !clips.isEmpty else { return nil }
         let chapters = parseChapterStarts(data, inTimes: inTimes, cumulativeBefore: cumulativeBefore)
         return MPLSPlaylist(clipIDs: clips, durationTicks: ticks,
-                            inTimes: inTimes, outTimes: outTimes, cumulativeBefore: cumulativeBefore,
+                            inTimes: inTimes, outTimes: outTimes, stcIDs: stcIDs, cumulativeBefore: cumulativeBefore,
                             chapterStartTicks: chapters, streamLanguages: languages)
     }
 
