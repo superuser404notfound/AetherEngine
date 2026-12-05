@@ -13,8 +13,8 @@ the public-API contract.
 ### Added
 
 - **`LoadOptions.readsContainerAttachmentsAtFirstFrame` starts the font side read right after the first
-  frame (AE#1202, patch by @samimt55).** By default the second reader waits for 15 s of buffer, or 10 s at
-  most. A host that draws ASS with the embedded fonts can skip that wait and accept that the read shares the
+  frame (AE#1202, patch by @samimt55).** By default the second reader waits until playback holds 15 s
+  ahead, and gives up after 10 s. A host that draws ASS with the embedded fonts on a slow link can skip that wait and accept that the read shares the
   link with the start of playback. The first frame is not delayed. Off by default; `aetherctl play
   --attachments-at-first-frame` sets it.
 

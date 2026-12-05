@@ -95,8 +95,9 @@ extension AetherEngine {
         let hasPicture = sessionPublishesVideoDisplaySignal && !loadedOptions.audioOnly
         let budgetURL = isCustomSource ? nil : url
         let testDelay = deferredAttachmentReadDelayNanosForTesting
+        let atFirstFrame = loadedOptions.readsContainerAttachmentsAtFirstFrame
         deferredAttachmentTask = Task { @MainActor [weak self] in
-            await self?.awaitAttachmentReadStart(hasPicture: hasPicture)
+            await self?.awaitAttachmentReadStart(hasPicture: hasPicture, atFirstFrame: atFirstFrame)
             guard let self, !Task.isCancelled, self.deferredAttachmentToken == token else {
                 reader?.close()
                 return
@@ -163,14 +164,14 @@ extension AetherEngine {
     /// `LoadOptions.readsContainerAttachmentsAtFirstFrame` the second step is skipped. A 100 ms check
     /// on the main actor: the wait normally ends within a few seconds, and a Combine subscription
     /// across the task boundary is not Sendable.
-    private func awaitAttachmentReadStart(hasPicture: Bool) async {
+    private func awaitAttachmentReadStart(hasPicture: Bool, atFirstFrame: Bool) async {
         let frameDeadline = DispatchTime.now().uptimeNanoseconds + Self.deferredAttachmentFirstFrameTimeoutNanos
         while hasPicture, !hasFirstFrameReadyForDisplay, !Task.isCancelled,
               DispatchTime.now().uptimeNanoseconds < frameDeadline {
             try? await Task.sleep(nanoseconds: 100_000_000)
         }
         let cushionWait = Self.attachmentCushionWaitNanos(
-            atFirstFrame: loadedOptions.readsContainerAttachmentsAtFirstFrame,
+            atFirstFrame: atFirstFrame,
             configured: deferredAttachmentCushionWaitNanos)
         let cushionDeadline = DispatchTime.now().uptimeNanoseconds + cushionWait
         while !Task.isCancelled, DispatchTime.now().uptimeNanoseconds < cushionDeadline,

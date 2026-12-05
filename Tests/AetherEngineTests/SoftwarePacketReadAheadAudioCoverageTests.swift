@@ -288,20 +288,38 @@ struct AudioTimestampJitterFrontierTests {
         #expect(model(timing: aac).jitterToleranceTicks == 11)
     }
 
-    @Test("the interval walk stops at the first gap past the tolerance")
-    func coverageWalk() {
-        var coverage = SoftwarePacketCoverage()
-        coverage.insert(pts: 0, duration: 100)
-        coverage.insert(pts: 101, duration: 100)
-        coverage.insert(pts: 203, duration: 100)
-        coverage.insert(pts: 320, duration: 100)
+    @Test("a bridging insert joins a gap up to the tolerance and nothing wider")
+    func bridgingInsert() {
         func end(_ gap: Int64) -> Double? {
-            coverage.frontierSeconds(containing: 0.05, timeBaseNumerator: 1, timeBaseDenominator: 1000,
-                                     maxGapTicks: gap)
+            var coverage = SoftwarePacketCoverage()
+            for pts: Int64 in [0, 101, 203, 320] {
+                coverage.insert(pts: pts, duration: 100, bridgingGapsUpTo: gap)
+            }
+            return coverage.frontierSeconds(containing: 0.05, timeBaseNumerator: 1, timeBaseDenominator: 1000)
         }
         #expect(end(0) == 0.1)
         #expect(end(1) == 0.201)
         #expect(end(2) == 0.303)
         #expect(end(17) == 0.42)
+    }
+
+    @Test("a clock inside a bridged gap still has a published frontier")
+    func clockInsideTheGap() {
+        let jumped = model(timing: aac)
+        let gapStart = Double(1999 * 1024 * 1000 / 44100 + 23) / 1000
+        #expect(frontier(jumped, at: gapStart, bridges: false) == nil)
+        #expect((frontier(jumped, at: gapStart, bridges: true) ?? 0) > 92)
+    }
+
+    @Test("a frame size that overstates the packets does not bridge a missing packet")
+    func overstatedFrameSize() {
+        // codecpar says 4096 samples (a 42-tick tolerance); the packets hold 1024 and are 21 ticks long.
+        let overstated = SoftwareAudioPacketTiming(sampleRate: 48000, layout: .fixed(samples: 4096, packetBytes: nil))
+        var model = SoftwareAudioPacketCoverage(timeBaseNumerator: 1, timeBaseDenominator: 1000, timing: overstated)
+        for i: Int64 in 0..<400 where i != 200 {
+            model.insert(pts: i * 1024 * 1000 / 48000, duration: 21, byteCount: 371)
+        }
+        #expect((model.frontierSeconds(containing: 1, timeBaseNumerator: 1, timeBaseDenominator: 1000,
+                                       bridgesTimestampJitter: true) ?? 0) < 4.3)
     }
 }

@@ -32,6 +32,8 @@ struct SoftwareAudioPacketTiming: Sendable {
 /// All state is O(1) besides the existing bounded interval set; no packet data or decoding is kept.
 struct SoftwareAudioPacketCoverage: Sendable {
     private var coverage: SoftwarePacketCoverage
+    /// AE#1202: the same intervals with timestamp jitter joined, for the published buffer position.
+    private var published: SoftwarePacketCoverage
     private let numerator: Int32
     private let denominator: Int32
     private let timing: SoftwareAudioPacketTiming?
@@ -46,6 +48,7 @@ struct SoftwareAudioPacketCoverage: Sendable {
         denominator = timeBaseDenominator
         self.timing = timing
         coverage = SoftwarePacketCoverage(maximumRangeCount: maximumRangeCount)
+        published = SoftwarePacketCoverage(maximumRangeCount: maximumRangeCount)
     }
 
     var isFull: Bool { coverage.isFull }
@@ -53,18 +56,20 @@ struct SoftwareAudioPacketCoverage: Sendable {
     func rangesSeconds(timeBaseNumerator: Int32, timeBaseDenominator: Int32) -> [ClosedRange<Double>] {
         coverage.rangesSeconds(timeBaseNumerator: timeBaseNumerator, timeBaseDenominator: timeBaseDenominator)
     }
+    /// `bridgesTimestampJitter` reads the published coverage (AE#1202), which joins gaps shorter
+    /// than half a frame. A cached seek and the producer's park read the strict one.
     func frontierSeconds(containing seconds: Double, timeBaseNumerator: Int32,
                          timeBaseDenominator: Int32, bridgesTimestampJitter: Bool = false) -> Double? {
-        coverage.frontierSeconds(containing: seconds, timeBaseNumerator: timeBaseNumerator,
-                                 timeBaseDenominator: timeBaseDenominator,
-                                 maxGapTicks: bridgesTimestampJitter ? jitterToleranceTicks : 0)
+        (bridgesTimestampJitter ? published : coverage).frontierSeconds(
+            containing: seconds, timeBaseNumerator: timeBaseNumerator, timeBaseDenominator: timeBaseDenominator)
     }
 
     /// AE#1202: under half a fixed frame, in this stream's ticks. Matroska timestamps jitter by a
     /// millisecond or two (an AAC frame at 44.1 kHz started 25 ms after the one before it, a 23.2 ms
     /// frame), and the strict model rightly splits there, because a cached seek must not trust it.
     /// The published buffer position may: a missing packet leaves a whole frame open, twice this.
-    /// Zero without fixed geometry, so PCM and unknown codecs stay strict everywhere.
+    /// Zero without fixed geometry, so PCM and unknown codecs stay strict everywhere. Each packet
+    /// also caps it at half its own declared duration, in case the stream's frame size is wrong.
     var jitterToleranceTicks: Int64 {
         guard numerator > 0, denominator > 0, let timing, timing.sampleRate > 0,
               case let .fixed(samples, _) = timing.layout, samples > 0 else { return 0 }
@@ -73,8 +78,9 @@ struct SoftwareAudioPacketCoverage: Sendable {
         let scale = Int64(timing.sampleRate) * Int64(numerator)
         return max(0, (frame / scale - 1) / 2)
     }
-    mutating func prune(before tick: Int64) { coverage.prune(before: tick) }
-    mutating func reset() { coverage.reset(); resetClock() }
+
+    mutating func prune(before tick: Int64) { coverage.prune(before: tick); published.prune(before: tick) }
+    mutating func reset() { coverage.reset(); published.reset(); resetClock() }
     private mutating func resetClock() {
         previousPTS = nil; previousSamples = nil; phaseLow = 0; phaseHigh = 0
     }
@@ -96,7 +102,7 @@ struct SoftwareAudioPacketCoverage: Sendable {
             if !ticksOverflow, !elapsedOverflow, !shiftOverflow, !lowOverflow, !highOverflow,
                max(0, low) <= min(scale - 1, high) {
                 phaseLow = max(0, low); phaseHigh = min(scale - 1, high)
-                if delta > 0 { coverage.insert(pts: prior, duration: delta) }
+                if delta > 0 { record(pts: prior, duration: delta) }
                 joined = true
             }
         }
@@ -107,15 +113,23 @@ struct SoftwareAudioPacketCoverage: Sendable {
         // (implicit HE-AAC), and without it a duration-less track would cover nothing at all.
         if duration == 0, !joined, !overflow, delta > 0, let prior,
            delta <= Int64(denominator) / (2 * Int64(numerator)) {
-            coverage.insert(pts: prior, duration: delta)
+            record(pts: prior, duration: delta)
         }
-        if duration > 0 { coverage.insert(pts: pts, duration: duration) }
+        if duration > 0 { record(pts: pts, duration: duration, bridgesJitter: true) }
         if !joined {
             phaseLow = 0
             phaseHigh = timing.map { Int64($0.sampleRate) * Int64(numerator) - 1 } ?? 0
         }
         previousPTS = pts
         previousSamples = samples
+    }
+
+    /// Strict coverage gets the interval as is; the published one may join it to a range that ends
+    /// a jitter's width before it.
+    private mutating func record(pts: Int64, duration: Int64, bridgesJitter: Bool = false) {
+        coverage.insert(pts: pts, duration: duration)
+        let tolerance = bridgesJitter ? min(jitterToleranceTicks, max(0, (duration - 1) / 2)) : 0
+        published.insert(pts: pts, duration: duration, bridgingGapsUpTo: tolerance)
     }
 
     private func verifiedSamples(duration: Int64, byteCount: Int) -> Int64? {

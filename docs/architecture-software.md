@@ -724,7 +724,7 @@ The cache frontier is how far ahead of the playhead the cache provably holds pla
 This changes engine cache semantics, not host app UI.
 
 - Software `bufferedPosition` and `LiveTelemetry.cachedBytes` describe compressed coverage and residency.
-- `bufferedPosition` walks across an audio gap shorter than half a frame (AE#1202). Matroska millisecond timestamps jump by a tick or two, and the strict coverage splits there. A cached seek still uses the strict coverage, so it never trusts such a gap; only the published position does. Without that walk, a 43 s read-ahead was reported as 10 s and stopped moving at the first jump.
+- `bufferedPosition` joins an audio gap shorter than half a frame (AE#1202). The audio coverage keeps a second, published copy of its ranges where each packet may join the range that ends just before it. Matroska millisecond timestamps jump by a tick or two, and the strict coverage splits there. A cached seek still uses the strict coverage, so it never trusts such a gap; only the published position does. Without that walk, a 43 s read-ahead was reported as 10 s and stopped moving at the first jump.
 - `forwardBufferSeconds` stays the native player's loaded-range metric.
 - `displayCushionSeconds` still describes the small decoded queue.
 - Native HLS `residentRanges` and live DVR are not repurposed.

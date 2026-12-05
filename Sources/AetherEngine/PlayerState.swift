@@ -1255,15 +1255,15 @@ public struct LoadOptions: Sendable, Equatable {
     /// Default false.
     public var readsContainerAttachmentsAtOpen: Bool = false
 
-    /// Start the deferred read of a Matroska source's attached files as soon as the first frame is up,
-    /// without waiting for the forward buffer to reach `deferredAttachmentBufferSeconds` (15 s, or 10 s
-    /// at most). By default that wait keeps the read's bytes away from the thinnest part of the
-    /// startup, which is right for tens of megabytes on a link near the stream's bitrate. A host that
-    /// renders ASS with the embedded fonts pays for it on every start: the fonts land about 10 s after
-    /// the first frame even on a fast link, so every sign in those seconds is drawn in a fallback font
-    /// and then redrawn. With this on the second reader opens right after the first frame; the
-    /// session's own open still passes over the attachments, so the first frame is not delayed. No
-    /// effect where the engine reads at open (`readsContainerAttachmentsAtOpen` and the cases listed
+    /// Start the deferred read of a Matroska source's attached files as soon as the first frame is up.
+    /// By default the second reader also waits until playback holds 15 s ahead
+    /// (`deferredAttachmentBufferSeconds`), and gives up waiting after 10 s. That keeps the read's bytes
+    /// away from the thinnest part of the startup. On a fast link the buffer gets there within a second
+    /// or so, but on a link near the stream's bitrate the fonts arrive up to 10 s after the first frame,
+    /// and every sign in those seconds is drawn in a fallback font and then redrawn. With this on, the
+    /// read starts right after the first frame and shares the link with the start of playback. The
+    /// first frame is not delayed, because the session's own open still passes over the attachments.
+    /// No effect where the engine reads at open (`readsContainerAttachmentsAtOpen` and the cases listed
     /// there) or not at all (`skipsContainerAttachments`). Default false.
     public var readsContainerAttachmentsAtFirstFrame: Bool = false
 
