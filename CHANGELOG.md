@@ -193,7 +193,9 @@ the public-API contract.
   See [formats.md › Damaged stretches in a file](docs/formats.md#damaged-stretches-in-a-file).
 
 - **Closing companion audio during an encrypted live tune cancels its pending key lookup (PR #1178).**
-  If video still needs the same key, its request completes normally.
+  When the companion closed after joining a shared AES-128 key request but before it started waiting, and the
+  request then finished, the closed companion still got the key instead of a cancellation. It now gets
+  `CancellationError` in both orders, and video still receives the key.
 
 - **`releaseScrubPreviewDecoders()` also closes the software session's still decoder (AE#1153).** The decoder
   that serves scrub stills from the packet cache or the live DVR ring stayed open after one hover until playback

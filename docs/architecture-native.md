@@ -642,6 +642,10 @@ Some HLS sources AVPlayer cannot play directly, so the engine reads them itself 
 Closing a companion reader cancels only its own AES-128 key waiters. The shared request stays
 alive for the main reader and releases its origin slot on cancellation of the last waiter.
 
+A waiter joins a shared key request in two steps: it reserves a place, then starts waiting. A
+companion that closes between the two steps stays cancelled, even when the request finishes before
+the waiter would have started (PR #1178).
+
 ### MPEG-DASH
 
 **MPEG-DASH (on-demand)** is not a route of its own. The `Demuxer` opens an MPD through `DASHSourceOpener`, which lays the selected representations out as one fragmented MP4 served by `DASHVirtualMP4Reader`. libavformat's `mov` demuxer reads that like any file, so everything downstream is the ordinary loopback or software pipeline. Details and limits: [formats.md, MPEG-DASH](formats.md#mpeg-dash-on-demand).

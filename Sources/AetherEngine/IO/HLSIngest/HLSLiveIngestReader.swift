@@ -163,6 +163,7 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, @uncheck
     /// continuations are always resumed outside the lock. Cancelling one waiter wakes only that waiter
     /// while sibling segments or companion readers still wait on the shared fetch; cancelling the last
     /// active waiter aborts the fetch task too so a hung key URI does not hold an origin slot.
+    /// Internal only so tests can drive it; any caller outside a single-threaded test must hold the lock.
     final class InFlightKeyFetch: @unchecked Sendable {
         let id: UInt64
         var task: Task<Void, Never>?

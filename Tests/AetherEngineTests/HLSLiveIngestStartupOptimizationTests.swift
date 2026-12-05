@@ -1262,10 +1262,10 @@ struct HLSLiveIngestStartupOptimizationTests {
         #expect(origin.hitCount(for: "/hung-key.bin") == 2)
     }
 
-    @Test("Closing a companion and cancelling its key task leaves the main key waiter intact",
+    @Test("Closing a companion and cancelling its key task leaves the main key waiter intact (PR #1178)",
           arguments: [false, true])
     @MainActor
-    func companionKeyWaiterCancelledTwice(attachBeforeClose: Bool) async throws {
+    func pr1178CompanionKeyWaiterCancelledTwice(attachBeforeClose: Bool) async throws {
         let url = URL(fileURLWithPath: "/shared.key")
         let main = HLSLiveIngestReader(playlistURL: url)
         let companion = HLSLiveIngestReader(playlistURL: url)
