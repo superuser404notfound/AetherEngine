@@ -160,9 +160,9 @@ extension AetherEngine {
     /// Waits for `attachmentReadMayStart` in two bounded steps: up to 30 s for the first frame, then up
     /// to `deferredAttachmentCushionWaitNanos` for the cushion, so a session whose buffer stays shallow
     /// (a link near the stream's bitrate) still gets its fonts. With
-    /// `LoadOptions.readsContainerAttachmentsAtFirstFrame` the second step is skipped. A 100 ms check on the main actor: the
-    /// wait normally ends within a few seconds, and a Combine subscription across the task boundary is
-    /// not Sendable.
+    /// `LoadOptions.readsContainerAttachmentsAtFirstFrame` the second step is skipped. A 100 ms check
+    /// on the main actor: the wait normally ends within a few seconds, and a Combine subscription
+    /// across the task boundary is not Sendable.
     private func awaitAttachmentReadStart(hasPicture: Bool) async {
         let frameDeadline = DispatchTime.now().uptimeNanoseconds + Self.deferredAttachmentFirstFrameTimeoutNanos
         while hasPicture, !hasFirstFrameReadyForDisplay, !Task.isCancelled,

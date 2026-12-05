@@ -35,6 +35,8 @@ final class SoftwarePacketReadAhead: @unchecked Sendable {
         let packetCount: Int
         let bytes: Int
         let residentBytes: Int
+        /// The published buffer position: bridges audio timestamp jitter (AE#1202), so it is not a
+        /// cached-seek answer. `prepareSeek` keeps the strict coverage.
         let frontier: Double?
         let generation: UInt64
         let seeking: Bool
@@ -214,7 +216,7 @@ final class SoftwarePacketReadAhead: @unchecked Sendable {
         condition.lock(); defer { condition.unlock() }
         applyCacheTimingLocked()
         return Snapshot(packetCount: count, bytes: bytes, residentBytes: residentBytes,
-                        frontier: sourceRepositioning || closed ? nil : frontierLocked(),
+                        frontier: sourceRepositioning || closed ? nil : frontierLocked(bridgesAudioJitter: true),
                         generation: generation, seeking: seeking, sourceEnded: ended,
                         sourceEpoch: sourceEpoch, cacheSeekHits: cacheSeekHits,
                         cacheSeekMisses: cacheSeekMisses)
@@ -599,7 +601,9 @@ final class SoftwarePacketReadAhead: @unchecked Sendable {
             ?? usable.min { $0.seconds < $1.seconds }
     }
 
-    private func frontierLocked(at seconds: Double? = nil) -> Double? {
+    /// `bridgesAudioJitter` is for the published buffer position only (AE#1202). A cached seek and
+    /// the producer's park keep the strict answer.
+    private func frontierLocked(at seconds: Double? = nil, bridgesAudioJitter: Bool = false) -> Double? {
         guard !cacheTimingInvalid else { return nil }
         let clock = seconds ?? sourceClock
         let videoEnd: Double?
@@ -612,7 +616,8 @@ final class SoftwarePacketReadAhead: @unchecked Sendable {
         }
         let audioEnd = audio.flatMap { stream in
             audioCoverage.frontierSeconds(containing: clock,
-                timeBaseNumerator: stream.numerator, timeBaseDenominator: stream.denominator)
+                timeBaseNumerator: stream.numerator, timeBaseDenominator: stream.denominator,
+                bridgesTimestampJitter: bridgesAudioJitter)
         }
         return SoftwarePacketCoverage.combinedFrontier(
             video: videoEnd, audio: audioEnd, requiresAudio: audio != nil)

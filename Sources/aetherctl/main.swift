@@ -1222,6 +1222,8 @@ if first == "play" {
     // AE#1129: LoadOptions.readsContainerAttachmentsAtOpen, the read at open the default moved behind
     // the first frame. The FONTS line says when `fontAttachments` filled, against FIRSTFRAME.
     let attachmentsAtOpen = takeFlag("--attachments-at-open", from: &rest)
+    // AE#1202: LoadOptions.readsContainerAttachmentsAtFirstFrame, the side read without the cushion wait.
+    let attachmentsAtFirstFrame = takeFlag("--attachments-at-first-frame", from: &rest)
     // AE#682: LoadOptions.serveIFramePlaylist on a full session, where the still ladder runs and
     // fills the rendition ahead of AVKit (`[StillLadder] reading through the I-frame rendition`).
     let playServesIFrames = takeFlag("--iframes", from: &rest)
@@ -1410,6 +1412,7 @@ if first == "play" {
                  preserveASSMarkup: preserveASSMarkup,
                  skipAttachments: skipAttachments,
                  attachmentsAtOpen: attachmentsAtOpen,
+                 attachmentsAtFirstFrame: attachmentsAtFirstFrame,
                  serveIFrames: playServesIFrames,
                  bitmapText: playBitmapText,
                  dolbyVisionHandling: playDVHandling,

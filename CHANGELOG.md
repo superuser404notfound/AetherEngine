@@ -12,6 +12,12 @@ the public-API contract.
 
 ### Added
 
+- **`LoadOptions.readsContainerAttachmentsAtFirstFrame` starts the font side read right after the first
+  frame (AE#1202, patch by @samimt55).** By default the second reader waits for 15 s of buffer, or 10 s at
+  most. A host that draws ASS with the embedded fonts can skip that wait and accept that the read shares the
+  link with the start of playback. The first frame is not delayed. Off by default; `aetherctl play
+  --attachments-at-first-frame` sets it.
+
 - **A Blu-ray title opens and switches by its playlist name (AE#1171).** A host that stored
   `TitleInfo.playlist` had to probe a whole image to turn the name back into a title id, and a folder opened
   with `preferredPlaylist` listed one title, so `selectTitle(id:)` had nowhere to go. `load` and every probe
@@ -126,6 +132,15 @@ the public-API contract.
   a stale frame (`docs/formats.md`).
 
 ### Fixed
+
+- **The software path reports its real buffer, and Matroska fonts no longer wait 10 s for it (AE#1202).**
+  Matroska stores millisecond timestamps, and an AAC frame there can start a tick or two later than the
+  sample clock says. The strict audio coverage splits at such a jump, which is right for a cached seek, but
+  `bufferedPosition` used the same answer. Measured on a 2-minute HEVC MKV started at 0:50: the read-ahead
+  held 43 s while `bufferedPosition` said 10 s and stood still, so the font side read (AE#1129) always waited
+  out its 10 s cap. The published position now walks across a gap shorter than half a frame. A missing
+  packet is a whole frame and still ends it, and cached seeks keep the strict coverage. Fonts on that run:
+  10.1 s after the first frame before, 0.2 s after.
 
 - **macOS PiP: the docs now say to clear `pictureInPictureActive` in `willStop` (AE#1201).** Cleared in
   `didStop`, as the guide said, the software layer went back to full-view size while the system tore the

@@ -106,7 +106,8 @@ struct SoftwarePacketCoverage: Sendable {
     func frontierSeconds(
         containing seconds: Double,
         timeBaseNumerator: Int32,
-        timeBaseDenominator: Int32
+        timeBaseDenominator: Int32,
+        maxGapTicks: Int64 = 0
     ) -> Double? {
         guard seconds.isFinite, timeBaseNumerator > 0, timeBaseDenominator > 0 else { return nil }
         let numerator = Double(timeBaseNumerator)
@@ -145,7 +146,15 @@ struct SoftwarePacketCoverage: Sendable {
         let start = Double(range.lowerBound) * numerator / denominator
         guard start.isFinite, start < end else { return nil }
         guard seconds >= start else { return nil }
-        return end
+        guard maxGapTicks > 0 else { return end }
+        // AE#1202: the published buffer position only. It walks on across gaps of at most
+        // `maxGapTicks`; a cached seek and the producer's park never pass a tolerance.
+        var index = lower
+        while index + 1 < ranges.count,
+              ranges[index + 1].lowerBound - ranges[index].upperBound <= maxGapTicks {
+            index += 1
+        }
+        return index == lower ? end : endSeconds(index)
     }
 
     /// Drops intervals wholly behind the supplied presentation tick while retaining the entire

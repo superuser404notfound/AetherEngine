@@ -239,3 +239,69 @@ struct SoftwareAudioPacketCoverageTests {
         #expect(abs(last - 0.231) < 0.000001, "final packet invents unverified coverage")
     }
 }
+
+/// AE#1202: Matroska AAC whose millisecond timestamps jump by a tick or two. The strict model splits
+/// there on purpose (a cached seek must not trust it); the published buffer position walks across.
+@Suite(.timeLimit(.minutes(3)))
+struct AudioTimestampJitterFrontierTests {
+    private let aac = SoftwareAudioPacketTiming(sampleRate: 44100, layout: .fixed(samples: 1024, packetBytes: nil))
+
+    /// 44.1 kHz AAC on a 1/1000 time base, with the timestamps after `jumpAt` moved by `shift` ticks
+    /// and the packets in `missing` left out.
+    private func model(jumpAt: Int64 = 2000, shift: Int64 = 1, missing: Set<Int64> = [],
+                       timing: SoftwareAudioPacketTiming?) -> SoftwareAudioPacketCoverage {
+        var model = SoftwareAudioPacketCoverage(timeBaseNumerator: 1, timeBaseDenominator: 1000, timing: timing)
+        for i: Int64 in 0..<4000 where !missing.contains(i) {
+            let pts = i * 1024 * 1000 / 44100 + (i >= jumpAt ? shift : 0)
+            model.insert(pts: pts, duration: 23, byteCount: 371)
+        }
+        return model
+    }
+
+    private func frontier(_ model: SoftwareAudioPacketCoverage, at seconds: Double, bridges: Bool) -> Double? {
+        model.frontierSeconds(containing: seconds, timeBaseNumerator: 1, timeBaseDenominator: 1000,
+                              bridgesTimestampJitter: bridges)
+    }
+
+    @Test("a one or two tick jump splits the strict coverage and not the published frontier")
+    func jitterIsBridged() {
+        for shift: Int64 in [1, 2] {
+            let jumped = model(shift: shift, timing: aac)
+            #expect(jumped.rangesSeconds(timeBaseNumerator: 1, timeBaseDenominator: 1000).count == 2)
+            let strict = frontier(jumped, at: 10, bridges: false) ?? 0
+            #expect(strict < 47, "the strict frontier walked across the jump")
+            #expect((frontier(jumped, at: 10, bridges: true) ?? 0) > 92)
+        }
+    }
+
+    @Test("a missing packet is a whole frame, and stays a gap for the published frontier too")
+    func missingPacketIsNotBridged() {
+        let holed = model(jumpAt: .max, missing: [2000], timing: aac)
+        #expect((frontier(holed, at: 10, bridges: true) ?? 0) < 47)
+    }
+
+    @Test("without fixed sample geometry nothing is bridged")
+    func unknownGeometryStaysStrict() {
+        #expect(model(timing: nil).jitterToleranceTicks == 0)
+        let pcm = SoftwareAudioPacketTiming(sampleRate: 48000, layout: .pcm(bytesPerSampleFrame: 4))
+        #expect(model(timing: pcm).jitterToleranceTicks == 0)
+        #expect(model(timing: aac).jitterToleranceTicks == 11)
+    }
+
+    @Test("the interval walk stops at the first gap past the tolerance")
+    func coverageWalk() {
+        var coverage = SoftwarePacketCoverage()
+        coverage.insert(pts: 0, duration: 100)
+        coverage.insert(pts: 101, duration: 100)
+        coverage.insert(pts: 203, duration: 100)
+        coverage.insert(pts: 320, duration: 100)
+        func end(_ gap: Int64) -> Double? {
+            coverage.frontierSeconds(containing: 0.05, timeBaseNumerator: 1, timeBaseDenominator: 1000,
+                                     maxGapTicks: gap)
+        }
+        #expect(end(0) == 0.1)
+        #expect(end(1) == 0.201)
+        #expect(end(2) == 0.303)
+        #expect(end(17) == 0.42)
+    }
+}

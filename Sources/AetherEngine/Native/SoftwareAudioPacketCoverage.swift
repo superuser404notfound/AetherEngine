@@ -54,9 +54,24 @@ struct SoftwareAudioPacketCoverage: Sendable {
         coverage.rangesSeconds(timeBaseNumerator: timeBaseNumerator, timeBaseDenominator: timeBaseDenominator)
     }
     func frontierSeconds(containing seconds: Double, timeBaseNumerator: Int32,
-                         timeBaseDenominator: Int32) -> Double? {
+                         timeBaseDenominator: Int32, bridgesTimestampJitter: Bool = false) -> Double? {
         coverage.frontierSeconds(containing: seconds, timeBaseNumerator: timeBaseNumerator,
-                                 timeBaseDenominator: timeBaseDenominator)
+                                 timeBaseDenominator: timeBaseDenominator,
+                                 maxGapTicks: bridgesTimestampJitter ? jitterToleranceTicks : 0)
+    }
+
+    /// AE#1202: under half a fixed frame, in this stream's ticks. Matroska timestamps jitter by a
+    /// millisecond or two (an AAC frame at 44.1 kHz started 25 ms after the one before it, a 23.2 ms
+    /// frame), and the strict model rightly splits there, because a cached seek must not trust it.
+    /// The published buffer position may: a missing packet leaves a whole frame open, twice this.
+    /// Zero without fixed geometry, so PCM and unknown codecs stay strict everywhere.
+    var jitterToleranceTicks: Int64 {
+        guard numerator > 0, denominator > 0, let timing, timing.sampleRate > 0,
+              case let .fixed(samples, _) = timing.layout, samples > 0 else { return 0 }
+        let (frame, overflow) = Int64(samples).multipliedReportingOverflow(by: Int64(denominator))
+        guard !overflow else { return 0 }
+        let scale = Int64(timing.sampleRate) * Int64(numerator)
+        return max(0, (frame / scale - 1) / 2)
     }
     mutating func prune(before tick: Int64) { coverage.prune(before: tick) }
     mutating func reset() { coverage.reset(); resetClock() }
