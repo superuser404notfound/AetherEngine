@@ -235,6 +235,25 @@ struct Issue451SessionSweepLivenessTests {
         #expect(result.packetSpool.removedCount == 1)
     }
 
+    /// The sweep at load looks for spools where the spool puts them: a dead spool in
+    /// `aether-software-packets/` goes without a caller naming that folder.
+    @Test("AE#1148: the sweep at load finds dead spools in the spool's own folder by default")
+    func sweepAtLoadLooksInTheSpoolFolder() throws {
+        let segmentsBase = makeBase()
+        defer { try? FileManager.default.removeItem(at: segmentsBase) }
+        let parent = SoftwarePacketDiskFIFO.defaultParentDirectory
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+        let deadSpool = parent.appendingPathComponent(
+            SoftwarePacketDiskFIFO.directoryPrefix + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: deadSpool, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: deadSpool) }
+        #expect(backdate(deadSpool))
+
+        _ = SessionDirectoryLiveness.sweepCrashRemnants(segmentsBase: segmentsBase)
+
+        #expect(!FileManager.default.fileExists(atPath: deadSpool.path))
+    }
+
     @Test("AE#1148: the sweep at load spares a dead session younger than the cutoff")
     func sweepAtLoadSparesYoungSessions() throws {
         let segmentsBase = makeBase()
