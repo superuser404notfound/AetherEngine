@@ -107,7 +107,7 @@ final class SoftwarePlaybackHost {
     /// Run off-main: disk construction queries volume capacity and opens temporary files.
     nonisolated static func makePacketStore(
         storage: SoftwarePacketCacheStorage, forwardSegments: Int?,
-        requestedBytes: Int? = nil, directory: URL = FileManager.default.temporaryDirectory,
+        requestedBytes: Int? = nil, directory: URL = SoftwarePacketDiskFIFO.defaultParentDirectory,
         claims: RetentionClaims = .shared
     ) throws -> (any SoftwarePacketStore, Int, RetentionClaims.Claim?)? {
         let memoryBudget: (forwardBytes: Int, historyBytes: Int)?

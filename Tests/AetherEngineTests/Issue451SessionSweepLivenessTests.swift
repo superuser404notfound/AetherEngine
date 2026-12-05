@@ -69,6 +69,20 @@ struct Issue451SessionSweepLivenessTests {
         #expect(result.removedCount == 1)
     }
 
+    /// The spool sweeps on every software session start, so it has to stay off the shared temporary
+    /// directory: a non-sandboxed process shares that directory with every other process of the user,
+    /// and a walk of one holding 80k entries took 8 s, all of it before the first frame.
+    @Test("The packet spool keeps its session directories in a folder of its own")
+    func packetSpoolLivesInItsOwnFolder() throws {
+        let (store, _, claim) = try #require(try SoftwarePlaybackHost.makePacketStore(
+            storage: .disk, forwardSegments: 10, claims: RetentionClaims()))
+        defer { try? store.close(); claim?.release() }
+        let fifo = try #require(store as? SoftwarePacketDiskFIFO)
+        let parent = fifo.storageDirectory.deletingLastPathComponent().standardizedFileURL
+        #expect(parent == SoftwarePacketDiskFIFO.defaultParentDirectory.standardizedFileURL)
+        #expect(parent != FileManager.default.temporaryDirectory.standardizedFileURL)
+    }
+
     @Test("A sibling younger than the cutoff is spared")
     func youngSiblingIsSpared() {
         let base = makeBase()
@@ -219,6 +233,25 @@ struct Issue451SessionSweepLivenessTests {
                 "the spool sweep only takes its own prefixed directories in the shared temporary directory")
         #expect(result.segments.removedCount == 1)
         #expect(result.packetSpool.removedCount == 1)
+    }
+
+    /// The sweep at load looks for spools where the spool puts them: a dead spool in
+    /// `aether-software-packets/` goes without a caller naming that folder.
+    @Test("AE#1148: the sweep at load finds dead spools in the spool's own folder by default")
+    func sweepAtLoadLooksInTheSpoolFolder() throws {
+        let segmentsBase = makeBase()
+        defer { try? FileManager.default.removeItem(at: segmentsBase) }
+        let parent = SoftwarePacketDiskFIFO.defaultParentDirectory
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+        let deadSpool = parent.appendingPathComponent(
+            SoftwarePacketDiskFIFO.directoryPrefix + UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: deadSpool, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: deadSpool) }
+        #expect(backdate(deadSpool))
+
+        _ = SessionDirectoryLiveness.sweepCrashRemnants(segmentsBase: segmentsBase)
+
+        #expect(!FileManager.default.fileExists(atPath: deadSpool.path))
     }
 
     @Test("AE#1148: the sweep at load spares a dead session younger than the cutoff")

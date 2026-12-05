@@ -115,6 +115,14 @@ the public-API contract.
 
 ### Fixed
 
+- **A software-path load no longer walks the whole temporary directory before the first frame.** The disk
+  packet spool put its session directories straight into the temporary directory and swept it on every
+  session start. A non-sandboxed process (a macOS host outside the sandbox, `swift test`) shares that
+  directory with every other process of the user; with 80k entries there one walk took 8 s, and loads that
+  ran together queued behind it. Spools now live under `aether-software-packets/`, as segment caches live
+  under `aether-segments/`, and the sweep at load lists that folder. Spool directories an older build left in
+  the bare temporary directory are no longer swept.
+
 - **A resumed title ends on time when it reaches its end (AE#1177).** A session that started mid-title can
   run with AVPlayer's clock a second or two behind the title's own time. At the real end the engine read that
   as an early end and seeked into nothing, so the state sat on buffering or paused and `.ended` came 20 s
