@@ -3490,6 +3490,8 @@ public final class AetherEngine: ObservableObject {
     /// the target's neighbourhood, on organic playback progress elsewhere (stale: AVPlayer
     /// abandoned the seek), and on load reset / stop.
     var pendingRecoverySeekClockTarget: Double? = nil
+    /// Damaged stretches ahead of the playhead in this session (`skipDamagedStretchIfReached`).
+    var damagedStretches: [DamagedStretch] = []
     /// The rendered-time sink owns clock/subtitle finalization only after the bounded seek wait
     /// expires. Ordinary in-flight seeks remain owned by their normal continuation.
     var pendingRecoverySeekDeadlineExpired = false
@@ -9815,6 +9817,7 @@ public final class AetherEngine: ObservableObject {
         // AE#1049: an audio switch keeps the old item on screen until the new one is ready, and
         // that item re-reports the pick that started the switch. Its watch ends with its session.
         cancelAudioMenuPicks()
+        damagedStretches.removeAll()
         // Bump generation to invalidate in-flight load() checkpoints.
         loadGeneration &+= 1
         clearDisplaySwitchGate()

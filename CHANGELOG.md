@@ -167,6 +167,16 @@ the public-API contract.
   battle clip the fold's 95th-percentile frame went from 3.25 to 2.07 Delta E ITP against the real FEL
   picture. Clips without such a scene come out unchanged. A scene whose first picture could not be decoded
   now gets its curve at the next keyframe.
+
+- **Damaged stretches in a file no longer silence the sound or pull it out of sync.** A Matroska file with zeroed
+  stretches (28 of them, H.264 and AAC) lost its sound on an Apple TV 4K (2nd generation): dropouts after the first
+  stretch that cost a keyframe, silence from the second, while the picture played on. The folded segment was
+  rebuilt from a keyframe below its boundary, handing AVPlayer media it had already queued. At stretches that did
+  not fold, the muxer stretched the last audio frame across the hole, and the sound ran ahead of the picture and
+  subtitles by the hole's length. Audio holes are now filled with silence, and playback seeks past each damaged
+  stretch, folded or not, when the playhead reaches it: a short jump, then picture, sound and subtitles together.
+  See [formats.md › Damaged stretches in a file](docs/formats.md#damaged-stretches-in-a-file).
+
 - **`releaseScrubPreviewDecoders()` also closes the software session's still decoder (AE#1153).** The decoder
   that serves scrub stills from the packet cache or the live DVR ring stayed open after one hover until playback
   stopped. It now closes with the others while playback goes on, and the next still opens it again.

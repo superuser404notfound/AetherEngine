@@ -855,6 +855,16 @@ AVPlayer ends a muxed HLS item the moment its audio runs out, however much video
 - **Cap.** The fill is at most 10 minutes (`AudioTailPadding.maxFillSeconds`), written packet by packet as the encoder produces it. A final segment is seconds long, so only a corrupt last timestamp ever reaches the cap, and the log says `capped`.
 - **Limit.** The fill exists only in the segment written at end of file. On a source that arrives barely faster than its bitrate, with a silent tail longer than the producer's lead, AVPlayer waits at the end of the audio until that segment exists, and then plays on.
 
+### Damaged stretches in a file
+
+A file can hold stretches of bytes that read as zeros: a broken download, a failing disk. The demuxer skips them, and both tracks lose that stretch. Three things keep the sound with the picture across one.
+
+- **The audio hole is filled.** The fMP4 muxer takes each sample's duration from the next sample's decode time, so the last frame before a hole was written as lasting the whole hole. An AAC frame still decodes to 21 ms, so the sound ran ahead of the picture by the hole's length from then on. When stream-copied audio jumps by more than a quarter of a second, the producer now fills the gap with silence in the track's own codec (`AudioTailPadding`), and logs `audio hole … filled`.
+- **Playback skips the stretch.** The producer finds the hole seconds to minutes before the playhead. When AVPlayer's clock comes within a quarter second before it, the engine seeks to the start of the next plan segment, which opens on a random-access point. A filled hole alone kept the segments on their timestamps, but played through, the frames after it refer to pictures the damage took, and the sound and subtitles still drifted slightly from the picture.
+- **A folded segment is skipped the same way.** When the damage takes the keyframe at a plan boundary, the cutter folds that index ([Cutting segments at runtime](architecture-native.md#cutting-segments-at-runtime)).
+
+The viewer sees a short jump at each stretch, then picture, sound and subtitles together. Measured on an Apple TV 4K (2nd generation) and an iPhone with a Matroska file (H.264, AAC) with 28 zeroed stretches.
+
 ### Audio shaping
 
 `LoadOptions.audioShaping` / `setAudioShaping(_:)` (AE#923) shape the decoded PCM before it is re-encoded (loopback) or rendered (software host, FFmpeg audio-only host). Six settings, in any combination:
