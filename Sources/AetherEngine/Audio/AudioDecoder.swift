@@ -220,7 +220,8 @@ final class AudioDecoder: @unchecked Sendable {
             && WidePCMLayout.carries(codecID: codecID, layout: &frame.pointee.ch_layout, mode: bridgeMode)
         var width = frameChannels > 0 && (frameChannels <= 8 || wide) ? frameChannels : min(channels, 8)
         if shaping.isActive { width = shaping.outputChannels(forSource: width) }
-        return (rate, width)
+        // A wide bed leaves at the rendered bed's rate, as on the bridge.
+        return (wide ? WidePCMLayout.sampleRate : rate, width)
     }
 
     /// AUD-207: a format change replaces the shaping graph, and its held latency belongs to the

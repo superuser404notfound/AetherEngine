@@ -10,7 +10,7 @@ import AetherLibavutil
 /// A linear PCM source wider than 7.1 with named speakers (7.1.4, 9.1.6) plays at full width, as 24-bit PCM
 /// in its own speakers, instead of as stereo. A server that renders TrueHD Atmos or DTS:X to a bed serves
 /// exactly this, and it must play in a build without the object-audio traits.
-@Suite("Wide PCM sources keep every channel", .timeLimit(.minutes(3)))
+@Suite("AE#1199 wide PCM sources keep every channel", .timeLimit(.minutes(3)))
 struct WidePCMSourceTests {
 
     // MARK: - Fixtures
@@ -33,11 +33,11 @@ struct WidePCMSourceTests {
     /// `pcm_s24le` codec parameters at 48 kHz in `name`, freed by the caller.
     /// `unnamed` keeps only the count, the way Matroska describes a PCM track.
     static func codecpar(_ name: String, codec: AVCodecID = AV_CODEC_ID_PCM_S24LE,
-                         unnamed: Bool = false) throws -> UnsafeMutablePointer<AVCodecParameters> {
+                         unnamed: Bool = false, rate: Int32 = 48_000) throws -> UnsafeMutablePointer<AVCodecParameters> {
         let cp = try #require(avcodec_parameters_alloc())
         cp.pointee.codec_type = AVMEDIA_TYPE_AUDIO
         cp.pointee.codec_id = codec
-        cp.pointee.sample_rate = 48_000
+        cp.pointee.sample_rate = rate
         try #require(av_channel_layout_from_string(&cp.pointee.ch_layout, name) >= 0, "FFmpeg knows \(name)")
         if unnamed {
             let count = cp.pointee.ch_layout.nb_channels
@@ -93,13 +93,13 @@ struct WidePCMSourceTests {
 
     /// Bridges `name` and hands over the bridge and its output packets.
     private func bridge(_ name: String, mode: AudioBridgeMode = .lossless, shaping: AudioShaping = AudioShaping(),
-                        unnamed: Bool = false,
+                        unnamed: Bool = false, rate: Int32 = 48_000,
                         _ body: (AudioBridge, [UnsafeMutablePointer<AVPacket>]) throws -> Void) throws {
-        let cp = try Self.codecpar(name, unnamed: unnamed)
+        let cp = try Self.codecpar(name, unnamed: unnamed, rate: rate)
         defer { Self.free(cp) }
         let source = try Self.packets(channels: Int(cp.pointee.ch_layout.nb_channels))
         defer { Self.freePackets(source) }
-        let bridge = try AudioBridge(srcCodecpar: cp, srcTimeBase: AVRational(num: 1, den: 48_000),
+        let bridge = try AudioBridge(srcCodecpar: cp, srcTimeBase: AVRational(num: 1, den: rate),
                                      mode: mode, shaping: shaping)
         defer { bridge.close() }
         var out: [UnsafeMutablePointer<AVPacket>] = []
@@ -420,15 +420,15 @@ struct WidePCMSourceTests {
 
     /// Decodes `name` through `AudioDecoder` and hands over its sample buffers.
     private func decode(_ name: String, mode: AudioBridgeMode = .lossless, shaping: AudioShaping = AudioShaping(),
-                        unnamed: Bool = false,
+                        unnamed: Bool = false, rate: Int32 = 48_000,
                         _ body: ([CMSampleBuffer]) throws -> Void) throws {
         let format = try #require(avformat_alloc_context())
         defer { var f: UnsafeMutablePointer<AVFormatContext>? = format; avformat_free_context(f); f = nil }
         let stream = try #require(avformat_new_stream(format, nil))
-        let cp = try Self.codecpar(name, unnamed: unnamed)
+        let cp = try Self.codecpar(name, unnamed: unnamed, rate: rate)
         defer { Self.free(cp) }
         try #require(avcodec_parameters_copy(stream.pointee.codecpar, cp) >= 0)
-        stream.pointee.time_base = AVRational(num: 1, den: 48_000)
+        stream.pointee.time_base = AVRational(num: 1, den: rate)
         let decoder = AudioDecoder()
         decoder.shaping = shaping
         decoder.bridgeMode = mode
@@ -478,6 +478,24 @@ struct WidePCMSourceTests {
             }
             #expect(frame == Self.frames)
             #expect(mismatches == 0)
+        }
+    }
+
+    @Test("AE#1199 a 96 kHz bed leaves at 48 kHz, the rendered bed's rate, on the bridge and the software decode")
+    func wideBedLeavesAt48k() throws {
+        try bridge("7.1.4", rate: 96_000) { bridge, packets in
+            #expect(bridge.outputCodecID == AudioBridge.pcmOutputCodecID)
+            let enc = try #require(bridge.encoderCodecpar)
+            #expect(enc.pointee.sample_rate == 48_000)
+            #expect(enc.pointee.ch_layout.nb_channels == 12)
+            #expect(!packets.isEmpty)
+        }
+        try decode(Self.shuffled916, rate: 96_000) { buffers in
+            let first = try #require(buffers.first)
+            let fd = try #require(CMSampleBufferGetFormatDescription(first))
+            let asbd = try #require(CMAudioFormatDescriptionGetStreamBasicDescription(fd)).pointee
+            #expect(asbd.mSampleRate == 48_000)
+            #expect(asbd.mChannelsPerFrame == 16)
         }
     }
 

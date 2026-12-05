@@ -870,12 +870,13 @@ A linear PCM track that is a 7.1.4 or 9.1.6 Atmos bed plays at full width under 
 
 What the engine does with it:
 
-- **AVPlayer route.** The bridge packs it as 24-bit PCM (`ipcm`, `CODECS="…,ipcm"`). FLAC stops at 8 channels, so it would fold the heights away. 1.15 Mbit/s per channel: 13.8 Mbit/s for 7.1.4, 18.4 Mbit/s for 9.1.6.
+- **AVPlayer route.** The bridge packs it as 24-bit PCM (`ipcm`, `CODECS="…,ipcm"`). FLAC stops at 8 channels, so it would fold the heights away. It costs 1.15 Mbit/s per channel, so 13.8 Mbit/s for 7.1.4 and 18.4 Mbit/s for 9.1.6.
+- **Rate.** The bed leaves at 48 kHz on both paths, whatever the source's rate. That is the rate of the engine's own rendered bed, and the only one measured reaching a receiver as Atmos. A 96 kHz render is resampled, and the bridge's lossless warning says so.
 - **Software host.** `AudioDecoder` keeps the width and stamps the sample buffers with the same layout.
 - **Order.** The track leaves in CoreAudio's order for its bed, the order `PCMBedPacker` writes the engine's own rendered bed in, so it reads back as `Atmos_7_1_4` / `Atmos_9_1_6`, the format that bed was measured in ([PCM or APAC](#pcm-or-apac)).
 - **tvOS.** On an all-HDMI route the AVPlayer route and the software host run `AtmosOutputActivator`, as for a rendered bed. Without it some sinks stay on stereo PCM.
 - **Audio-only playback** keeps the width too, but runs no activator, the same as for a rendered bed there. Not measured on a sink yet.
-- **Shaping.** Any active `AudioShaping` folds the bed to 7.1 first, and shaping then runs as for any 7.1 source (FLAC, or a smaller cap, or binaural). The fold keeps every speaker: libswresample folds the heights, and the wides fold into front and side as in any [channel cap](#audio-shaping). A cap of 8 is no cap, as before, so the bed keeps its width. Shaping at the full 12 or 16 channels is not supported.
+- **Shaping.** Any active `AudioShaping` folds the bed to 7.1 first, and shaping then runs as for any 7.1 source (FLAC, or a smaller cap). Binaural is the exception. It renders from the source's own layout, as for any source, so a bed reaches the binaural renderer at full width. The fold keeps every speaker: libswresample folds the heights, and the wides fold into front and side as in any [channel cap](#audio-shaping). A cap of 8 is no cap, as before, so the bed keeps its width. Shaping at the full 12 or 16 channels is not supported.
 - **Anything else above 8 channels** plays as stereo, as before, and the log says why (`cannot keep its width: …`). That includes any bed under `.surroundCompat`, 5.1.4, 7.1.2 and FFmpeg's own `9.1.6`, which names its extra front pair FLC/FRC (CoreAudio's Lc/Rc) where the Atmos 9.1.6 bed has wides (WL/WR).
 - **If the PCM track cannot be built,** the FLAC fallback carries 7.1, everything else folded in, wides included.
 

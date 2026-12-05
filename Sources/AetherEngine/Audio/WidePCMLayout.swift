@@ -32,6 +32,10 @@ enum WidePCMLayout {
     /// The widest layout carried: 9.1.6.
     static let maxChannels: Int32 = 16
 
+    /// The rate a carried bed leaves at, whatever the source's: the engine's own rendered bed is 48 kHz
+    /// (`ObjectAudioRendering.sampleRate`), and no other rate was measured reaching a receiver as Atmos.
+    static let sampleRate = Int32(ObjectAudioRendering.sampleRate)
+
     /// The PCM codecs whose samples are the speakers' samples, nothing companded or framed.
     static let linearPCMCodecs: [AVCodecID] = [
         AV_CODEC_ID_PCM_S16LE, AV_CODEC_ID_PCM_S16BE, AV_CODEC_ID_PCM_S24LE, AV_CODEC_ID_PCM_S24BE,
@@ -67,7 +71,8 @@ enum WidePCMLayout {
                             + "Matroska PCM never does, MP4 or MOV with a chnl box does)")
         }
         guard let bed = matchingBed(layout) else {
-            return .refused("its \(count) speakers (\(describe(layout))) are not a 7.1.4 or a 9.1.6 bed with wides")
+            return .refused("its \(count) speakers (\(Demuxer.channelLayoutDescription(layout) ?? "?")) "
+                            + "are not a 7.1.4 or a 9.1.6 bed with wides")
         }
         return .carried(bed)
     }
@@ -117,11 +122,5 @@ enum WidePCMLayout {
 
     static func channelsInOrder(_ layout: UnsafePointer<AVChannelLayout>) -> [AVChannel] {
         (0..<Int(layout.pointee.nb_channels)).map { av_channel_layout_channel_from_index(layout, UInt32($0)) }
-    }
-
-    private static func describe(_ layout: UnsafePointer<AVChannelLayout>) -> String {
-        var buf = [CChar](repeating: 0, count: 512)
-        guard av_channel_layout_describe(layout, &buf, buf.count) >= 0 else { return "?" }
-        return String(decoding: buf.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
     }
 }

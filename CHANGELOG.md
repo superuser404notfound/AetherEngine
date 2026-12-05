@@ -27,13 +27,14 @@ the public-API contract.
   condition) and `TitleInfo.streams` the STN table (kind, PID, coding type, codec, language), both read from
   the playlist alone. `aetherctl probe --title N` prints them.
 
-- **A 7.1.4 or 9.1.6 PCM track plays at full width.** Such a track, a server's own render of TrueHD Atmos or
-  DTS:X, played as stereo: the bridge counted anything above 8 channels as unresolved. A linear PCM track
+- **A 7.1.4 or 9.1.6 PCM track plays at full width (AE#1199).** Such a track, a server's own render of TrueHD
+  Atmos or DTS:X, played as stereo, because the bridge counted anything above 8 channels as unresolved. A linear PCM track
   whose speakers are exactly the 7.1.4 bed or the 9.1.6 bed with wides (MP4 or MOV with a `chnl` box, not
   Matroska) now goes out as 24-bit PCM on the AVPlayer route and on the software host under
   `audioBridgeMode = .lossless`, without the object-audio traits. `.surroundCompat` keeps it stereo. It
   leaves in CoreAudio's order for its `Atmos_*` tag, and tvOS runs the Atmos output activator for it as for a
-  rendered bed. Active audio shaping folds it to 7.1 first. Any other layout above 8 channels plays as before,
+  rendered bed. It leaves at 48 kHz, the rendered bed's rate, whatever the source's. Active audio shaping
+  folds it to 7.1 first, except binaural, which renders from the full bed. Any other layout above 8 channels plays as before,
   and the log says why (`docs/formats.md`).
 
 - **`rebufferProgress` says how far a rebuffer is from resuming (AE#1168).** A host knew only that playback

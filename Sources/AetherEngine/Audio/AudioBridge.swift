@@ -460,8 +460,10 @@ final class AudioBridge: @unchecked Sendable {
         // The rate the ENCODER accepts, which is not necessarily the source's (#548). swr already converts
         // into the encoder's format on every bridged packet, so a rate change is free here and refusing the
         // session was not: E-AC-3 stops at 48 kHz and a 96 kHz TrueHD track used to fall to video-only.
+        // A wide bed leaves at 48 kHz, the rate of the engine's own rendered bed and the only one measured
+        // reaching a receiver as Atmos. A 96 or 192 kHz render would be a 12 or 16 channel format nobody tried.
         let sampleRate = Self.encoderSampleRate(
-            supported: Self.supportedSampleRates(for: encoderCodecID),
+            supported: packsPCM && carriesWide ? [WidePCMLayout.sampleRate] : Self.supportedSampleRates(for: encoderCodecID),
             source: sourceSampleRate
         )
 
