@@ -251,7 +251,8 @@ the public-API contract.
   state, not on the refusal: a refusal the latch trusts, this session's or an earlier title's, or a display not
   eligible for HDR. A refusal the latch distrusts and a playlist parse failure stay native. Once the media
   playlist is mounted it rebuilds the session on the software path at its playhead, as the one escalation per
-  session. HEVC, AV1 and every other platform keep the media playlist. Covered by `RefusedHDRMasterEscalationTests`.
+  session. HEVC, AV1 and every other platform keep the media playlist. The event carries the refusal code also when the #35
+  gate absorbed the refusal, and 0 only for a route that was media-direct from the start. Covered by `RefusedHDRMasterEscalationTests`.
 - **Dolby Vision files with frames that carry no RPU play at full rate.** A UHD Blu-ray remux had no RPU (and no
   enhancement layer) on 11 of every 24 frames. Apple's decoder drops such frames and everything that references
   them, so on the native route the picture moved once a second. The producer now appends the last RPU to every

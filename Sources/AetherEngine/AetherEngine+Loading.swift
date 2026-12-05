@@ -3025,6 +3025,7 @@ extension AetherEngine {
             && MasterFallbackDecision.audioSwitchKeepsMediaRoute(
                 outgoingServingMaster: nativeVideoSession?.servingMasterPlaylist ?? true,
                 outgoingMasterRefusedByDisplay: masterRefusedByDisplay)
+        let carriedRefusalCode = masterRefusalCode
         stopInternal(resetDisplayCriteria: false,
                      keepNativeHost: !targetSoftwarePath && !mediaServicesWereReset,
                      keepCustomReader: true, keepCurrentItem: keepAudioSwitchItem,
@@ -3035,6 +3036,7 @@ extension AetherEngine {
         // The rebuilt session starts on the media playlist and never falls back itself, so it inherits
         // the refusal, or the switch after this one would serve the master again.
         masterRefusedByDisplay = keepsMediaRoute
+        masterRefusalCode = keepsMediaRoute ? carriedRefusalCode : 0
         if mediaServicesWereReset { dropAudioPlayerHostAfterMediaServicesReset() }
         EngineLog.emit("[AetherEngine] reload: stopInternal done (\(elapsedMs(since: reloadStart))ms)", category: .engine)
         let gen = loadGeneration

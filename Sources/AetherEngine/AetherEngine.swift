@@ -3481,6 +3481,11 @@ public final class AetherEngine: ObservableObject {
     /// switch does not change. Per session like `masterFallbackUsed`, and reset with it.
     var masterRefusedByDisplay = false
 
+    /// The code of that display refusal (`-11848`, `-11868`), 0 without one. Kept so the H.264 HDR check at
+    /// the end of load reports the refusal the #35 gate absorbed, not 0 as if the route had been
+    /// media-direct from the start. Per session, reset and carried with `masterRefusedByDisplay`.
+    var masterRefusalCode = 0
+
     /// #93 PiP skips: AVKit-side seeks (PiP +-15s buttons) bypass the engine seek API, so a far
     /// playhead jump is detected on $renderedTime and, once settled, the native subtitle readers
     /// re-anchor and the remembered rendition selection replays (its deselect/reselect busts
@@ -3706,6 +3711,7 @@ public final class AetherEngine: ObservableObject {
         session.notePanelPresentsHDR(false)   // AE#1018: the fold resumes at the next keyframe
         masterRefusedByDisplay = MasterFallbackDecision.isDisplayRejectionCode(rejection.code)
             && session.servedSourceIsHDR
+        masterRefusalCode = masterRefusedByDisplay ? rejection.code : 0
         latchPanelRefusalIfDue(code: rejection.code, session: session)
         session.markServingMediaAfterFallback()
         nativeSubtitleRenditionsServed = false
@@ -4002,6 +4008,7 @@ public final class AetherEngine: ObservableObject {
                 // learns, so it latches the same way. A cold start that only failed or parked does not:
                 // the next title then still gets the DV master over a link that is warm by now (#35).
                 masterRefusedByDisplay = refusal != nil && session.servedSourceIsHDR
+                masterRefusalCode = masterRefusedByDisplay ? (refusal?.code ?? 0) : 0
                 if let refusal {
                     latchPanelRefusalIfDue(code: refusal.code, session: session,
                                            eligibleAtRefusal: refusal.eligible, switchingAtRefusal: refusal.switching)
@@ -7126,7 +7133,7 @@ public final class AetherEngine: ObservableObject {
                 armPlaybackPanelProbe(gen: gen, effectiveFormat: effectiveFormat,
                                       panelPresentedHDRAtLoad: panelHDRAfterHandshake,
                                       sessionIsPlaying: Self.loadPerformsAutostart(options))
-                escalateH264HDRMediaPlaylistIfDue(code: 0, expectedGeneration: gen)
+                escalateH264HDRMediaPlaylistIfDue(code: masterRefusalCode, expectedGeneration: gen)
             }
         } catch is CancellationError {
             // Superseded.
@@ -9875,6 +9882,7 @@ public final class AetherEngine: ObservableObject {
         // surfaced `.masterPlaylistRejected` instead of falling back (#849).
         masterFallbackUsed = false
         masterRefusedByDisplay = false
+        masterRefusalCode = 0
         // #95: stop the tap reader before the session (and its SegmentCache) goes away.
         // #356: counterpart to the install line, because a session-preserving reload lands here
         // too. The host sees its stream finish and has to re-install; without this the device log

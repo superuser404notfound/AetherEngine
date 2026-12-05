@@ -104,6 +104,17 @@ struct RefusedHDRMasterEscalationTests {
     }
 
     @MainActor
+    @Test("the refusal code the #35 gate absorbed lives for the session and ends with it")
+    func refusalCodeIsPerSession() throws {
+        let engine = try Self.engineWithSession()
+        engine.masterRefusedByDisplay = true
+        engine.masterRefusalCode = -11848
+        engine.stop()
+        #expect(engine.masterRefusalCode == 0)
+        #expect(!engine.masterRefusedByDisplay)
+    }
+
+    @MainActor
     @Test("HEVC HDR, a master and a panel not known to be in SDR are each left where they are")
     func othersStay() async throws {
         let engine = try Self.engineWithSession()
