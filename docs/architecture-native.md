@@ -410,6 +410,8 @@ When an item ends, native recovery first records the highest published clock val
 
 Before applying the result, the host checks both the session generation and the seek generation. If a replacement or seek happened in between, that one owns the transport, and the old end notification is suppressed.
 
+Both end checks, the premature end and the tail park, judge AVPlayer's position on the item axis, the axis `duration` is on (AE#1177). A session that started mid-title can open on a keyframe above its start, and AVPlayer still places that first segment at its advertised time, so its own clock runs behind the item axis for the rest of the session. Measured on a resumed HEVC TS: the video ran out at AVPlayer 58.006 s, which is item 60.012 s of a 60.024 s title. Read raw, that real end looked 2 s short, so the host re-seeked into the empty playlist tail and accepted the end only 20 s later. The engine hands the host the same fold the published clock takes (`nativeEndJudgeSeconds`); the recovery's re-seek itself stays on AVPlayer's axis.
+
 ### Item diagnostics
 
 **Item diagnostics must not become playback work.** `accessLog()` and `errorLog()` can block while waiting on AVFoundation's media-service queues, even when called from an item notification. So these callers go through `AVPlayerItemDiagnostics`:

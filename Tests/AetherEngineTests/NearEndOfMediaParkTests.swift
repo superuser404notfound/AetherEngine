@@ -127,3 +127,34 @@ struct NearEndOfMediaParkTests {
         #expect(AetherEngine.shouldSynthesizeEndOfMediaFromPark(frozenTicks: AetherEngine.endOfMediaParkGraceTicks + 1))
     }
 }
+
+// AE#1177: a session that started mid-title can run on an epoch whose AVPlayer axis sits behind the
+// item axis `duration` is on. Measured on a resumed HEVC TS: shift 3.484 s, origin 1.478 s, so the
+// video ran out at AVPlayer 58.006 s, which is item 60.012 s of a 60.024 s title. Judged on the raw
+// axis the real end looked 2 s short, so neither end path fired.
+@Suite("End judged on the item axis (AE#1177)")
+struct EndJudgeAxisTests {
+
+    @Test("A raw clock folds onto the item axis with the epoch's shift and origin")
+    func foldsRawClock() {
+        let item = AetherEngine.endJudgeSeconds(raw: 58.006, shift: 3.484, origin: 1.478)
+        #expect(abs(item - 60.012) < 0.0005)
+    }
+
+    @Test("An epoch with no offset leaves the raw clock alone")
+    func identityWithoutOffset() {
+        #expect(AetherEngine.endJudgeSeconds(raw: 42.0, shift: 1.478, origin: 1.478) == 42.0)
+    }
+
+    @Test("The resumed tail park qualifies once judged on the item axis")
+    func shiftedTailParkQualifies() {
+        let playhead = AetherEngine.endJudgeSeconds(raw: 58.0, shift: 3.484, origin: 1.478)
+        let loadedEnd = AetherEngine.endJudgeSeconds(raw: 58.006, shift: 3.484, origin: 1.478)
+        #expect(!AetherEngine.endOfMediaParkTickQualifies(
+            isLive: false, duration: 60.024, playhead: 58.0, loadedEnd: 58.006,
+            waitingToPlay: true, minimizingStalls: true))
+        #expect(AetherEngine.endOfMediaParkTickQualifies(
+            isLive: false, duration: 60.024, playhead: playhead, loadedEnd: loadedEnd,
+            waitingToPlay: true, minimizingStalls: true))
+    }
+}

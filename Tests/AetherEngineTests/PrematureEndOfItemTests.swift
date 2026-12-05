@@ -221,6 +221,33 @@ struct PrematureEndOfItemTests {
         #expect(host.prematureEndAttemptsForTesting == 0)
     }
 
+    /// AE#1177: a real end on an epoch whose AVPlayer axis sits behind the item axis is not premature.
+    /// Measured: the video ran out at AVPlayer 58.018 s, item 60.024 s, of a 60.024 s title. Judged raw,
+    /// the in-place re-seek went past the media and the end only stood 20 s later.
+    @Test(.timeLimit(.minutes(3)))
+    @MainActor
+    func test_endReading_shiftedEpochRealEnd_acceptsEnd() async throws {
+        // Arrange — the engine folds this epoch's 2.006 s offset onto every judged reading.
+        let host = NativeAVPlayerHost()
+        defer {
+            host.prematureEndReadForTesting = nil
+            host.endJudgeSeconds = nil
+            host.tearDown()
+        }
+        host.preparePrematureEndForTesting(duration: 60.024, playhead: 58.018, peak: nil)
+        host.endJudgeSeconds = { $0 + 2.006 }
+        host.prematureEndReadForTesting = {
+            PrematureEndReading(playhead: 58.018, seekableEnd: 60.024, loadedEnd: 58.006)
+        }
+
+        // Act
+        let suppressed = await host.recoverFromPrematureEndForTesting()
+
+        // Assert — the end stands at once, with no recovery seek into the empty playlist tail.
+        #expect(!suppressed)
+        #expect(host.prematureEndAttemptsForTesting == 0)
+    }
+
     /// Capturing before the read must not revive a witness already stale when the end arrived.
     @Test(.timeLimit(.minutes(3)))
     @MainActor

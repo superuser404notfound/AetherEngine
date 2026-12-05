@@ -527,11 +527,12 @@ final class LiveTelemetrySampler {
         // Raw loaded end; on a resume/seek into the tail the playhead runs ahead of loaded media, so
         // default to the playhead (loadedEnd == playhead) which fails the final-segment-loaded guard.
         let loadedEnd = readings.loadedRangeEndSeconds ?? playhead
+        // AE#1177: judged on the item axis, where `duration` is; the frozen check below stays raw.
         let qualifies = AetherEngine.endOfMediaParkTickQualifies(
             isLive: engine.isLive,
             duration: engine.duration,
-            playhead: playhead,
-            loadedEnd: loadedEnd,
+            playhead: engine.nativeEndJudgeSeconds(raw: playhead),
+            loadedEnd: engine.nativeEndJudgeSeconds(raw: loadedEnd),
             waitingToPlay: waitingToPlay,
             minimizingStalls: minimizingStalls)
         let frozen = eomParkLastPlayhead.map { abs(playhead - $0) < Self.eomParkFrozenEpsilonSeconds } ?? false

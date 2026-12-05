@@ -152,6 +152,9 @@ final class NativeAVPlayerHost {
     private var prematureEndRecoveryInFlight = false
     /// AE#962: the highest clock the observer published since the last seek, and when (uptime ns).
     private var publishedClockPeak: (seconds: Double, uptimeNanos: UInt64)?
+    /// AE#1177: folds a raw AVPlayer reading onto the axis `duration` is on, set by the engine. nil
+    /// judges raw, which is right whenever AVPlayer's axis is the item axis.
+    var endJudgeSeconds: ((Double) -> Double)?
 
     #if DEBUG
     /// Replaces only this host's asynchronous end reading without blocking a shared AVFoundation queue.
@@ -2476,11 +2479,13 @@ final class NativeAVPlayerHost {
             peak: peak?.seconds,
             peakAgeSeconds: peakAgeSeconds)
         let seekEnd = reading.seekableEnd
+        // AE#1177: judged on the item axis, where `duration` is. The re-seek below stays raw.
+        let judge = endJudgeSeconds ?? { $0 }
         guard AetherEngine.prematureEndRecoveryQualifies(
             isLive: isLiveSession,
             duration: duration,
-            playhead: playhead,
-            seekableEnd: seekEnd,
+            playhead: judge(playhead),
+            seekableEnd: seekEnd.map(judge),
             attemptsUsed: prematureEndRecoveryAttempts,
             lastAttemptPlayhead: lastPrematureEndRecoveryPlayhead
         ) else {
@@ -2490,7 +2495,8 @@ final class NativeAVPlayerHost {
         }
 
         prematureEndRecoveryAttempts += 1
-        lastPrematureEndRecoveryPlayhead = playhead
+        // Same axis the next check compares it on.
+        lastPrematureEndRecoveryPlayhead = judge(playhead)
         prematureEndRecoveryInFlight = true
         EngineLog.emit(
             "[NativeAVPlayerHost] #\(sessionID) AE#287 premature end: playhead="
