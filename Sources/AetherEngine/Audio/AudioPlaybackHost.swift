@@ -49,6 +49,10 @@ final class AudioPlaybackHost {
     /// its off-main reposition (#254) must not read the `isPlaying` its predecessor cleared.
     private var inFlightSeekResumeIntent = false
 
+    /// AE#1190: whether the seek in flight lands playing, valid only inside a seek window (see
+    /// `SoftwarePlaybackHost.seekLandsPlaying`).
+    var seekLandsPlaying: Bool { inFlightSeekResumeIntent }
+
     /// Guards playing/stop flags: read on demux thread every iteration, written on main actor.
     private let flagsLock = NSLock()
     nonisolated(unsafe) private var _isPlaying: Bool = false
@@ -268,6 +272,7 @@ final class AudioPlaybackHost {
     }
 
     var clockRateForTesting: Float? { audioOutput?.rate }
+    var resumeRateForTesting: Float { lastRate }
     var clockSecondsForTesting: Double? { audioOutput?.currentTimeSeconds }
     var isClockArmedForTesting: Bool { clockArmed }
     var sessionZeroForTesting: Double { sessionZeroSeconds }

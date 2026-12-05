@@ -126,6 +126,14 @@ the public-API contract.
   reads `.loading` too, and the speed went to the transport, which played the outgoing item. It now follows
   the transport the rebuild comes back in.
 
+- **A speed set during a seek of a paused item no longer starts it (AE#1190).** `setRate` passed the speed
+  on at `.seeking`, and the native host took it as a play press, so a scrub started paused, or a seek a
+  paused load held and replayed, landed playing. The speed now follows the transport the seek lands in,
+  on every host. The software host no longer re-rates its clock in the middle of a seek either; the
+  landing starts at the new speed.
+  A pause during an autoplay load that `load` returned from before readiness already held the speed
+  since AE#1187; a test now pins that too.
+
 - **A speed set while a load is still running waits for that load's own start (AE#1187).** It started
   AVPlayer ahead of the play gate, the same early start AE#1117 took away from `play()`. The load now starts
   at that speed.

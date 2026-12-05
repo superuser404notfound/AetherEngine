@@ -9337,12 +9337,18 @@ public final class AetherEngine: ObservableObject {
     ///
     /// The parked intent is not asked outside a rebuild: nothing clears it, so after the load it
     /// still holds that load's `autoplay`, which a viewer's later play or pause has outlived.
+    ///
+    /// `.seeking` (AE#1190) answers from the transport the seek lands in, which is what the landing
+    /// reads too (`TransportControllable.seekLandsPlaying`). A scrub that started paused, or a seek a
+    /// paused load held and replays, stays paused. Forwarded, the native host's `setRate` set its play
+    /// intent and started AVPlayer under the seek. With no host the speed goes through as before.
     nonisolated static func rateWaitsForPlay(
         state: PlaybackState,
         rebuildResumesPlaying: Bool?,
         freshLoadInFlight: Bool,
         nativeTransportIntent: Bool?,
-        mountAutostarts: Bool
+        mountAutostarts: Bool,
+        seekTransportIntent: Bool? = nil
     ) -> Bool {
         switch state {
         case .paused: return true
@@ -9350,7 +9356,8 @@ public final class AetherEngine: ObservableObject {
             if let rebuildResumesPlaying { return !rebuildResumesPlaying }
             if freshLoadInFlight { return true }
             return !(nativeTransportIntent ?? mountAutostarts)
-        case .idle, .playing, .seeking, .ended, .error: return false
+        case .seeking: return seekTransportIntent.map { !$0 } ?? false
+        case .idle, .playing, .ended, .error: return false
         }
     }
 
@@ -9362,7 +9369,8 @@ public final class AetherEngine: ObservableObject {
                 ? (transportIntentUnderReconstruction ?? Self.loadPerformsAutostart(loadedOptions)) : nil,
             freshLoadInFlight: loadInFlight && !sessionPreservingReloadInFlight,
             nativeTransportIntent: nativeIsTransport ? nativeHost?.transportIntentIsPlaying : nil,
-            mountAutostarts: Self.loadPerformsAutostart(loadedOptions)
+            mountAutostarts: Self.loadPerformsAutostart(loadedOptions),
+            seekTransportIntent: state == .seeking ? activeTransportHost?.seekLandsPlaying : nil
         )
     }
 

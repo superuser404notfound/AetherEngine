@@ -11,9 +11,17 @@ protocol TransportControllable: AnyObject {
     /// a session makes on its own. Zero is a pause rather than a speed and is ignored here.
     func setResumeRate(_ rate: Float)
     var volume: Float { get set }
+    /// AE#1190: whether the seek in flight lands playing, the transport the engine's seek landing
+    /// settles. Read only while the engine is `.seeking`.
+    var seekLandsPlaying: Bool { get }
 }
 
 extension SoftwarePlaybackHost: TransportControllable {}
 extension AudioPlaybackHost: TransportControllable {}
-extension AudioAVPlayerHost: TransportControllable {}
-extension NativeAVPlayerHost: TransportControllable {}
+extension AudioAVPlayerHost: TransportControllable {
+    /// An AVPlayer seek keeps the player's rate, so a paused one stays at 0 through it.
+    var seekLandsPlaying: Bool { avPlayer.rate != 0 }
+}
+extension NativeAVPlayerHost: TransportControllable {
+    var seekLandsPlaying: Bool { transportIntentIsPlaying }
+}
