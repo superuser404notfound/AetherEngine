@@ -69,6 +69,20 @@ struct Issue451SessionSweepLivenessTests {
         #expect(result.removedCount == 1)
     }
 
+    /// The spool sweeps on every software session start, so it has to stay off the shared temporary
+    /// directory: a non-sandboxed process shares that directory with every other process of the user,
+    /// and a walk of one holding 80k entries took 8 s, all of it before the first frame.
+    @Test("The packet spool keeps its session directories in a folder of its own")
+    func packetSpoolLivesInItsOwnFolder() throws {
+        let (store, _, claim) = try #require(try SoftwarePlaybackHost.makePacketStore(
+            storage: .disk, forwardSegments: 10, claims: RetentionClaims()))
+        defer { try? store.close(); claim?.release() }
+        let fifo = try #require(store as? SoftwarePacketDiskFIFO)
+        let parent = fifo.storageDirectory.deletingLastPathComponent().standardizedFileURL
+        #expect(parent == SoftwarePacketDiskFIFO.defaultParentDirectory.standardizedFileURL)
+        #expect(parent != FileManager.default.temporaryDirectory.standardizedFileURL)
+    }
+
     @Test("A sibling younger than the cutoff is spared")
     func youngSiblingIsSpared() {
         let base = makeBase()
