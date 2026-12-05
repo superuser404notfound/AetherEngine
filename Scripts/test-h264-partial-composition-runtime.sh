@@ -1,5 +1,10 @@
 #!/bin/bash
 set -euo pipefail
+# Takes a generated fixture from test-h264-partial-composition-controls.sh, which is the script to run.
+if [[ $# -lt 1 ]]; then
+  echo "usage: $0 <h264 fixture> [seek seconds...] (run Scripts/test-h264-partial-composition-controls.sh instead)" >&2
+  exit 2
+fi
 TASK_ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 TASK_FFMPEG_ROOT="${AETHER_FFMPEG_CHECKOUT:-$TASK_ROOT/.build/checkouts/FFmpegBuild}"
 TASK_DRIVER="$TASK_ROOT/Scripts/tests/H264PartialCompositionRuntimeStandalone.swift"

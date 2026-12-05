@@ -172,6 +172,88 @@ struct ClearKeyCENCDecryptionTests {
         #expect(result.framesDecoded > 0)
     }
 
+    // MARK: A clear lead
+
+    @Test("AE#1180: a clear lead without keys is refused with encryptedWithoutKey, at open or at the first encrypted read")
+    func clearLeadRefusesAtTheFirstEncryptedSample() throws {
+        let clip = try EncryptedMP4Fixture.makeWithClearLead()
+        let demuxer = Demuxer()
+        defer { demuxer.close() }
+        // Where it lands depends on how far the open reads ahead (the #409 timestamp repair samples a few
+        // packets), so either is right as long as the error is the typed one and no ciphertext comes out.
+        #expect {
+            try demuxer.open(reader: DataIOReader(data: clip.data), formatHint: "mp4")
+            _ = try EncryptedMP4Fixture.payloads(of: demuxer)
+        } throws: { Self.isRefusal($0) }
+    }
+
+    @Test("AE#1180: with the key, the spliced clear-lead clip reads clear throughout")
+    func clearLeadFixtureDecryptsWithTheKey() throws {
+        let clip = try EncryptedMP4Fixture.makeWithClearLead()
+        let demuxer = Demuxer()
+        defer { demuxer.close() }
+        try demuxer.open(reader: DataIOReader(data: clip.data), formatHint: "mp4",
+                         profile: DemuxerOpenProfile.playback.withDecryption(ClearKeyDecryption(defaultKey: clip.key)))
+        let clear = Demuxer()
+        defer { clear.close() }
+        try clear.open(reader: DataIOReader(data: clip.clear), formatHint: "mp4")
+        let decrypted = try #require(EncryptedMP4Fixture.payloads(of: demuxer)[0])
+        let reference = try #require(EncryptedMP4Fixture.payloads(of: clear)[0])
+        #expect(decrypted.count == reference.count * 3)
+        #expect(Array(decrypted.suffix(reference.count)) == reference, "the encrypted pass decrypts to the clear samples")
+    }
+
+    @Test("AE#1180: a key ID that first shows up after a clear lead fails the read with decryptionFailed")
+    func clearLeadMissingKeyIDFails() throws {
+        let clip = try EncryptedMP4Fixture.makeWithClearLead()
+        let keys = try #require(ClearKeyDecryption(keysByKeyID: [Self.wrongKey: clip.key]))
+        let demuxer = Demuxer()
+        defer { demuxer.close() }
+        try demuxer.open(reader: DataIOReader(data: clip.data), formatHint: "mp4",
+                         profile: DemuxerOpenProfile.playback.withDecryption(keys))
+        #expect { _ = try EncryptedMP4Fixture.payloads(of: demuxer) } throws: { Self.isWrongKey($0) }
+    }
+
+    @Test("AE#1180: the error kind of a mid-session read follows the demuxer's refusal")
+    func decryptionKindOfReadErrors() {
+        #expect(PlaybackErrorKind.decryptionKind(of: DemuxerError.encryptedWithoutKey) == .encryptedWithoutKey)
+        #expect(PlaybackErrorKind.decryptionKind(of: DemuxerError.decryptionFailed) == .decryptionFailed)
+        #expect(PlaybackErrorKind.decryptionKind(of: DemuxerError.readFailed(code: -5)) == nil)
+        let byID = ClearKeyDecryption(keysByKeyID: [Self.wrongKey: Self.wrongKey])
+        let withDefault = ClearKeyDecryption(defaultKey: Self.wrongKey, keysByKeyID: [Self.wrongKey: Self.wrongKey])
+        #expect(Demuxer.isMissingKeyID(code: -EPERM, decryption: byID))
+        #expect(!Demuxer.isMissingKeyID(code: -EPERM, decryption: withDefault))
+        #expect(!Demuxer.isMissingKeyID(code: -EPERM, decryption: nil))
+        #expect(!Demuxer.isMissingKeyID(code: -5, decryption: byID))
+    }
+
+    @MainActor
+    @Test("AE#1180: a clear lead played without keys ends in encryptedWithoutKey on both routes, never a generic failure",
+          arguments: [DecodePath.automatic, .software])
+    func clearLeadSurfacesTheTypedKind(path: DecodePath) async throws {
+        let clip = try EncryptedMP4Fixture.makeWithClearLead()
+        let url = try clip.writeToTemporaryFile()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let engine = try AetherEngine()
+        defer { engine.stop() }
+        var options = LoadOptions()
+        options.preferredDecodePath = path
+        // The 24 s clear lead outlasts the open's read-ahead, so the open checks pass. The software reader
+        // meets the encrypted part once playback reaches 24 s. The native pump reads ahead and can meet it
+        // while the session is still starting, under a loaded machine, which fails the load itself; it
+        // then throws the same public error as a refusal at open. Before, both arrived as the generic
+        // `vodSourceFailed` / `softwarePipelineFailed`.
+        do {
+            try await engine.load(url: url, options: options)
+            #expect(engine.playbackBackend == (path == .software ? .software : .native))
+            try await waitFor { engine.errorInfo != nil }
+        } catch {
+            #expect(path != .software, "the software route failed at load: \(error)")
+            #expect(Self.isRefusal(error), "expected AetherEngineError.encryptedWithoutKey, got \(error)")
+        }
+        #expect(engine.errorInfo?.kind == .encryptedWithoutKey)
+    }
+
     // MARK: The public surface
 
     @Test("AE#1180: probe(url:) without keys throws the typed error, with keys it reads the streams")

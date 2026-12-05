@@ -2159,6 +2159,14 @@ public final class Demuxer: @unchecked Sendable {
         }
     }
 
+    /// AE#1180: movdec answers a sample whose key ID has no key, with no default key to fall back on,
+    /// with AVERROR(EPERM) ("unable to find KID"). EPERM is -1, which other FFmpeg paths return too, so
+    /// it counts only on an open that has keys by key ID and no default key.
+    static func isMissingKeyID(code: Int32, decryption: ClearKeyDecryption?) -> Bool {
+        guard code == -EPERM, let decryption else { return false }
+        return decryption.defaultKey == nil && !decryption.keysByKeyID.isEmpty
+    }
+
     /// AE#1180: how far the open-time key check reads for the samples it decodes, across all streams.
     static let keyCheckPacketBudget = 256
 
@@ -2199,10 +2207,9 @@ public final class Demuxer: @unchecked Sendable {
                 }
                 return samples.values.allSatisfy { $0.count >= wanted }
             }
-        } catch DemuxerError.readFailed(let code)
-                    where code == -EPERM && openProfile.decryption?.defaultKey == nil {
-            // movdec answers a sample whose key ID has no key, and no default key to fall back on,
-            // with AVERROR(EPERM) ("unable to find KID"). Measured: the session failed on its first read.
+        } catch DemuxerError.decryptionFailed {
+            // A sample whose key ID has no key (`isMissingKeyID`). Measured: before this check the
+            // session failed on its first read.
             throw refuseEncryptedOpen(.decryptionFailed,
                                       log: "a sample's key ID has no key in LoadOptions.decryption")
         } catch {
@@ -3506,6 +3513,9 @@ public final class Demuxer: @unchecked Sendable {
         if ret < 0 {
             trackedPacketFree(&packet)
             guard let code = Self.readFailureCode(ret, closeRequested: isCloseRequested) else { return nil }
+            if Self.isMissingKeyID(code: code, decryption: openProfile.decryption) {
+                throw DemuxerError.decryptionFailed
+            }
             throw DemuxerError.readFailed(code: code)
         }
         // AE#1180: movdec attaches the sample's encryption info only when it had no key to decrypt

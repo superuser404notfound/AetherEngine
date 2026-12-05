@@ -425,9 +425,9 @@ final class AudioPlaybackHost {
         let setClockArmed: @Sendable () -> Void = { [weak self] in self?.clockArmed = true }
         let getSeekGeneration: @Sendable () -> UInt64 = { [weak self] in self?.seekGeneration ?? 0 }
         let onClockAnchored: @Sendable (Double) -> Void = { [weak self] zero in self?.sessionZeroSeconds = zero }
-        let onError: @Sendable (String) -> Void = { [weak self] msg in
+        let onError: @Sendable (String, PlaybackErrorKind?) -> Void = { [weak self] msg, kind in
             Task { @MainActor [weak self] in
-                self?.failure = PlaybackErrorInfo(kind: .audioSessionFailed, message: msg)
+                self?.failure = PlaybackErrorInfo(kind: kind ?? .audioSessionFailed, message: msg)
             }
         }
         let onEnd: @Sendable (UInt64, Double) -> Void = { [weak self] generation, lastEnqueuedEnd in
@@ -476,7 +476,7 @@ final class AudioPlaybackHost {
         armClock: @Sendable () -> Void,
         onClockAnchored: @Sendable (Double) -> Void,
         seekGeneration: @Sendable () -> UInt64,
-        onError: @Sendable (String) -> Void,
+        onError: @Sendable (String, PlaybackErrorKind?) -> Void,
         onEnd: @Sendable (UInt64, Double) -> Void
     ) {
         // Clock-armed latch is SHARED with the host: anchor the clock exactly once on the first decoded packet.
@@ -537,7 +537,7 @@ final class AudioPlaybackHost {
                 // stop arriving, not a playback failure.
                 if stopRequested() { return false }
                 EngineLog.emit("[AudioHost] demux read failed: \(error)", category: .swPlayback)
-                onError("Playback error: \(error.localizedDescription)")
+                onError("Playback error: \(error.localizedDescription)", PlaybackErrorKind.decryptionKind(of: error))
                 return false
             }
 

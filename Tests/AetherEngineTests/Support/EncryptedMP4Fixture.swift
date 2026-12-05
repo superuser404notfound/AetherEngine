@@ -43,6 +43,86 @@ struct EncryptedMP4Fixture {
         return EncryptedMP4Fixture(data: data, clear: try remux(source, options: layout), key: key, keyID: keyID)
     }
 
+    /// A fragmented clip that starts with clear fragments and continues encrypted, the shape a
+    /// packager's clear lead has. FFmpeg's muxer cannot write it, so the boxes are spliced from two
+    /// remuxes of `nativeVideo` (three keyframes, so three 4 s fragments of 16 samples): the encrypted
+    /// file's `ftyp` and `moov`, the clear file's fragments `clearPasses` times over, then the encrypted
+    /// file's fragments. Each later pass has its `tfdt` moved on by the clip's length, so the timeline
+    /// runs on. The lead has to outlast what an open reads ahead (the #409 timestamp sample holds up to
+    /// 48 packets), or the refusal lands at open instead of mid-session.
+    ///
+    /// `tenc` says every sample is encrypted unless a fragment says otherwise, and movdec reads no `seig`
+    /// sample group that could say so. With `default_isProtected` set to 0, a fragment without `senc` is
+    /// clear and one with `senc` is encrypted under `tenc`'s key ID. `default_base_moof` keeps each
+    /// fragment's data offsets relative to its own `moof`, and the `mfra` is left out, since its offsets
+    /// would point at the original files' fragments.
+    static func makeWithClearLead(clearPasses: Int = 2) throws -> EncryptedMP4Fixture {
+        let key = randomBytes(), keyID = randomBytes()
+        let layout = ["movflags": "+frag_keyframe+empty_moov+default_base_moof"]
+        let encrypted = try remux(.nativeVideo, options: layout.merging([
+            "encryption_scheme": "cenc-aes-ctr",
+            "encryption_key": hex(key),
+            "encryption_kid": hex(keyID),
+        ]) { $1 })
+        let clear = try remux(.nativeVideo, options: layout)
+        let encryptedBoxes = try topLevelBoxes(encrypted), clearBoxes = try topLevelBoxes(clear)
+        let clearFragments = clearBoxes.filter { $0.type == "moof" || $0.type == "mdat" }.map(\.bytes)
+        let encryptedFragments = encryptedBoxes.filter { $0.type == "moof" || $0.type == "mdat" }.map(\.bytes)
+        try #require(clearFragments.count == encryptedFragments.count && clearFragments.count >= 4)
+        let moofs = clearFragments.enumerated().filter { $0.offset % 2 == 0 }.map(\.element)
+        let starts = try moofs.map { try decodeTime(in: $0) }
+        // Equal fragments (one keyframe interval each), so the clip runs one more step past the last start.
+        let length = try #require(starts.last) + (starts[1] - starts[0])
+
+        var data = Data()
+        for box in encryptedBoxes where box.type == "ftyp" || box.type == "moov" { data += box.bytes }
+        let tenc = try #require(data.range(of: Data("tenc".utf8)))
+        data[tenc.upperBound + 6] = 0
+        for pass in 0...clearPasses {
+            let fragments = pass < clearPasses ? clearFragments : encryptedFragments
+            for (index, box) in fragments.enumerated() {
+                data += index % 2 == 0 ? try shiftingDecodeTime(of: box, by: length * UInt64(pass)) : box
+            }
+        }
+        return EncryptedMP4Fixture(data: data, clear: clear, key: key, keyID: keyID)
+    }
+
+    /// The `tfdt` base media decode time of a `moof`.
+    private static func decodeTime(in moof: Data) throws -> UInt64 {
+        let tfdt = try #require(moof.range(of: Data("tfdt".utf8)))
+        let start = tfdt.upperBound + 4
+        let width = moof[tfdt.upperBound] == 1 ? 8 : 4
+        return moof[start..<start + width].reduce(0) { $0 << 8 | UInt64($1) }
+    }
+
+    private static func shiftingDecodeTime(of moof: Data, by offset: UInt64) throws -> Data {
+        guard offset > 0 else { return moof }
+        var shifted = moof
+        let tfdt = try #require(moof.range(of: Data("tfdt".utf8)))
+        let start = tfdt.upperBound + 4
+        let width = moof[tfdt.upperBound] == 1 ? 8 : 4
+        var value = try decodeTime(in: moof) + offset
+        try #require(width == 8 || value <= UInt64(UInt32.max))
+        for byte in (0..<width).reversed() {
+            shifted[start + byte] = UInt8(value & 0xff)
+            value >>= 8
+        }
+        return shifted
+    }
+
+    private static func topLevelBoxes(_ data: Data) throws -> [(type: String, bytes: Data)] {
+        var boxes: [(type: String, bytes: Data)] = []
+        var offset = data.startIndex
+        while offset + 8 <= data.endIndex {
+            let size = data[offset..<offset + 4].reduce(0) { $0 << 8 | Int($1) }
+            let type = String(decoding: data[offset + 4..<offset + 8], as: UTF8.self)
+            try #require(size >= 8 && offset + size <= data.endIndex, "box \(type) of \(size) bytes")
+            boxes.append((type, Data(data[offset..<offset + size])))
+            offset += size
+        }
+        return boxes
+    }
+
     static func payloads(of demuxer: Demuxer) throws -> [Int32: [Data]] {
         var result: [Int32: [Data]] = [:]
         while let packet = try demuxer.readPacket() {

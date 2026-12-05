@@ -67,6 +67,16 @@ public struct PlaybackErrorKind: RawRepresentable, Sendable, Equatable, Hashable
     /// is wrong (AE#1180). Not a retry with the same key: fetch the right one and load again.
     public static let decryptionFailed = PlaybackErrorKind(rawValue: "decryptionFailed")
 
+    /// AE#1180: the kind a demuxer read error stands for when it is about the keys, nil otherwise. A
+    /// file whose first samples are clear passes the open-time checks and meets these mid-session.
+    static func decryptionKind(of error: any Error) -> PlaybackErrorKind? {
+        switch error as? DemuxerError {
+        case .encryptedWithoutKey?: return .encryptedWithoutKey
+        case .decryptionFailed?: return .decryptionFailed
+        default: return nil
+        }
+    }
+
     // MARK: Session, after the load returned
 
     /// `AVPlayerItem` reached `.failed`. The message is AVFoundation's `localizedDescription`, so it is
@@ -215,6 +225,18 @@ extension AetherEngine {
     /// `liveSourceUnavailable`; preserving its cause must not change the host's recovery contract.
     /// `transportFailureCode` is the URL error the reader last recorded before the start gave up; it
     /// names the cause of a live start the error itself (an FFmpeg open failure) cannot.
+    /// AE#1180: a native session whose first pump met a sample the keys do not cover fails the load with
+    /// a `VODSourceFailure` of that kind. The load throws the public error a host catches for the same
+    /// refusal at open, so where in the file the encryption starts does not change what `load()` throws.
+    nonisolated static func hostFacingLoadError(_ error: Error) -> Error {
+        guard let failure = error as? HLSVideoEngine.VODSourceFailure else { return error }
+        switch failure.kind {
+        case .encryptedWithoutKey: return AetherEngineError.encryptedWithoutKey
+        case .decryptionFailed: return AetherEngineError.decryptionFailed
+        default: return error
+        }
+    }
+
     @MainActor
     func publishLoadFailure(_ error: Error, isLiveStart: Bool = false, transportFailureCode: Int? = nil) {
         // A native session that failed while starting already classified its failure.

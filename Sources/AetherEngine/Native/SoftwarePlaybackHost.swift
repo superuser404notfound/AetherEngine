@@ -3312,10 +3312,11 @@ final class SoftwarePlaybackHost {
         let subIndices = subtitleStreamIndices
         let subTimeBases = subtitleStreamTimeBases
         let subSplitSetIndices = splitDisplaySetSubtitleStreamIndices
-        let onErrorForGeneration: @Sendable (String, UInt64) -> Void = { [weak self] msg, generation in
+        let onErrorForGeneration: @Sendable (String, UInt64, PlaybackErrorKind?) -> Void = { [weak self] msg, generation, kind in
             Task { @MainActor [weak self] in
                 guard let self, self.admitsRead(generation: generation) else { return }
-                self.failure = PlaybackErrorInfo(kind: liveSession ? .liveSourceUnavailable : .softwarePipelineFailed, message: msg)
+                self.failure = PlaybackErrorInfo(
+                    kind: kind ?? (liveSession ? .liveSourceUnavailable : .softwarePipelineFailed), message: msg)
             }
         }
         let onEndForGeneration: @Sendable (UInt64) -> Void = { [weak self] generation in
@@ -3336,7 +3337,7 @@ final class SoftwarePlaybackHost {
         }
         let onError: @Sendable (String) -> Void = { [weak self] message in
             guard let self else { return }
-            onErrorForGeneration(message, self.seekGeneration)
+            onErrorForGeneration(message, self.seekGeneration, nil)
         }
         let onEnd: @Sendable () -> Void = { [weak self] in
             guard let self else { return }
@@ -4295,7 +4296,7 @@ final class SoftwarePlaybackHost {
         setDecodeGeneration: @Sendable (UInt64) -> Void,
         noteDecodeGeneration: @Sendable () -> Void,
         backgroundAudioOnly: @Sendable () -> Bool,
-        onError: @Sendable (String, UInt64) -> Void,
+        onError: @Sendable (String, UInt64, PlaybackErrorKind?) -> Void,
         onEnd: @Sendable (UInt64) -> Void,
         audioTapSink: @Sendable () -> ((@Sendable (CMSampleBuffer) -> Void)?),
         readGateBudget: SoftwareReadGateBudget = .ordinary,
@@ -4924,7 +4925,9 @@ final class SoftwarePlaybackHost {
                 }
                 EngineLog.emit("[SWHost] demux read failed: \(error)", category: .swPlayback)
                 if terminalGeneration.record(genBeforeRead) {
-                    onError("Playback error: \(error.localizedDescription)", genBeforeRead)
+                    // AE#1180: a sample the keys do not cover keeps its own kind, so a host asks for keys.
+                    onError("Playback error: \(error.localizedDescription)", genBeforeRead,
+                            PlaybackErrorKind.decryptionKind(of: error))
                 }
                 return !isLive
             }
