@@ -1082,7 +1082,8 @@ Where a seek lands:
 
 - During an audio interruption on the software or audio-renderer path, a non-zero rate does not restart the audio the system paused. It is stored and applies when playback resumes.
 - While the session is paused, a non-zero rate does not resume it. It becomes the rate the next `play()` starts at, and `state` stays `.paused` (#730). The same holds for a paused mount (`autoplay = false`) that `load` returned at `.loading`, before readiness settles it `.paused` (AE#1187).
-- During a rebuild (`state` is `.loading`), a non-zero rate follows the transport the rebuild comes back in. A paused session stays paused and starts at the new rate on the next `play()`. A playing one changes speed at once (AE#1187).
+- During a rebuild (an audio switch, a reload at position), a non-zero rate follows the transport the rebuild comes back in. A paused session stays paused and starts at the new rate on the next `play()`. A playing one changes speed at once (AE#1187).
+- While `load` is still running, a non-zero rate is the rate the load starts at. It does not start playback ahead of the load (AE#1187).
 - A rate set right after `load` returns, before the first sample plays, is the rate playback starts at. The audio-only FFmpeg host reads it when its clock arms (AE#1186).
 - A `pause()` in that same moment holds too. The clock arms stopped and stays stopped until `play()` (AE#1186).
 - The speed holds across pause and resume, and across the rebuilds a session makes on its own (reload at position, audio-track switch, AirPlay LAN swap, background return).

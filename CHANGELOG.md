@@ -117,13 +117,18 @@ the public-API contract.
 
 ### Fixed
 
-- **A speed set on a paused mount before it is ready no longer starts it (AE#1187).** `load(autoplay: false)`
-  can return while `state` is still `.loading`, and `setRate` kept a speed from being a play press only at
-  `.paused` (#730). A `setRate(1)` in that window started the item. Now it becomes the rate the next `play()`
-  starts at, and the session settles `.paused` as before.
-  The same window opens during a rebuild, such as an audio switch, which reads `.loading` too. There the
-  check follows what the rebuild comes back in, not the mount flag. A paused session mounted with autoplay no
-  longer starts on a speed change during an audio switch. A playing one mounted paused changes speed at once.
+- **A speed set on a paused mount before it is ready no longer starts it (AE#1187, PR #1189).**
+  `load(autoplay: false)` can return while `state` is still `.loading`, and `setRate` kept a speed from being
+  a play press only at `.paused` (#730). A `setRate(1)` in that window started the item. Now it becomes the
+  rate the next `play()` starts at, and the session settles `.paused` as before.
+
+- **A speed set during an audio switch on a paused session no longer starts it (AE#1187).** The rebuild
+  reads `.loading` too, and the speed went to the transport, which played the outgoing item. It now follows
+  the transport the rebuild comes back in.
+
+- **A speed set while a load is still running waits for that load's own start (AE#1187).** It started
+  AVPlayer ahead of the play gate, the same early start AE#1117 took away from `play()`. The load now starts
+  at that speed.
 
 - **An audio-only session starts at a speed set right after `load` (AE#1186).** The FFmpeg audio host
   kept the speed from when `play()` ran and armed its clock at it on the first decoded sample, so a

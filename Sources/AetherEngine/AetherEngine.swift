@@ -9322,20 +9322,48 @@ public final class AetherEngine: ObservableObject {
     }
 
     /// #730: whether a non-zero `setRate` only seeds the speed the next `play()` starts at, because
-    /// the transport is not meant to run. `.paused`, and `.loading` when the load in flight comes back
-    /// paused. A paused mount stays `.loading` from `load()` returning until readiness settles it
-    /// `.paused` (AE#1000), and a `play()` in between writes `.playing` (AE#1187).
+    /// the transport is not meant to run. `.paused` always. `.loading` has three sources, and each
+    /// answers from what owns the transport in it (AE#1187):
     ///
-    /// `loadResumesPlaying` is what the load in flight was handed (`transportIntentUnderReconstruction`),
-    /// not the mount flag: an audio switch raises `.loading` without writing `loadedOptions.autoplay`,
-    /// so on a session mounted playing and since paused the flag still said "autostarts", and the speed
-    /// started the outgoing item under a rebuild meant to come back paused.
-    nonisolated static func rateWaitsForPlay(state: PlaybackState, loadResumesPlaying: Bool) -> Bool {
+    /// - A session-preserving rebuild (an audio switch, a reload at position): the transport it comes
+    ///   back in, which `play()` and `pause()` keep current while it runs (`recordTransportDuringRebuild`).
+    /// - A fresh load still running: always. Its exit plays or settles paused, and a play there starts
+    ///   at the seeded rate. Forwarded, the speed started AVPlayer ahead of the play gate, which is
+    ///   what `playWaitsForLoad` keeps `play()` from doing (AE#1117).
+    /// - Nothing in flight: a paused mount that `load` returned before readiness settled it `.paused`
+    ///   (AE#1000), or the native player waiting to roll, e.g. after a seek. The native host's own
+    ///   intent tells them apart. Where there is none, the mount flag: on the other routes only a load
+    ///   raises `.loading`.
+    ///
+    /// The parked intent is not asked outside a rebuild: nothing clears it, so after the load it
+    /// still holds that load's `autoplay`, which a viewer's later play or pause has outlived.
+    nonisolated static func rateWaitsForPlay(
+        state: PlaybackState,
+        rebuildResumesPlaying: Bool?,
+        freshLoadInFlight: Bool,
+        nativeTransportIntent: Bool?,
+        mountAutostarts: Bool
+    ) -> Bool {
         switch state {
         case .paused: return true
-        case .loading: return !loadResumesPlaying
+        case .loading:
+            if let rebuildResumesPlaying { return !rebuildResumesPlaying }
+            if freshLoadInFlight { return true }
+            return !(nativeTransportIntent ?? mountAutostarts)
         case .idle, .playing, .seeking, .ended, .error: return false
         }
+    }
+
+    private var rateWaitsForPlay: Bool {
+        let nativeIsTransport = nativeHost != nil && !audioAVPlayerActive && audioHost == nil && softwareHost == nil
+        return Self.rateWaitsForPlay(
+            state: state,
+            rebuildResumesPlaying: sessionPreservingReloadInFlight
+                ? (transportIntentUnderReconstruction ?? Self.loadPerformsAutostart(loadedOptions)) : nil,
+            freshLoadInFlight: loadInFlight && !sessionPreservingReloadInFlight,
+            nativeTransportIntent: nativeIsTransport ? nativeHost?.transportIntentIsPlaying : nil,
+            mountAutostarts: Self.loadPerformsAutostart(loadedOptions)
+        )
     }
 
     /// Maximum reliable forward rate: 3x for audio-only sessions, 2x for video.
@@ -9367,8 +9395,7 @@ public final class AetherEngine: ObservableObject {
         // #730: while paused a speed is a speed, not a play press. Handing it to the host would play
         // (`avPlayer.rate = x`) behind a state that still says paused; seeding the resume rate is what
         // the next play() reads on every host.
-        let loadResumesPlaying = transportIntentUnderReconstruction ?? Self.loadPerformsAutostart(loadedOptions)
-        if clamped != 0, Self.rateWaitsForPlay(state: state, loadResumesPlaying: loadResumesPlaying) {
+        if clamped != 0, rateWaitsForPlay {
             activeTransportHost?.setResumeRate(clamped)
             return
         }

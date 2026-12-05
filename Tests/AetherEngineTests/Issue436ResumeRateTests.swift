@@ -173,10 +173,14 @@ struct Issue436ResumeRateTests {
         let host = NativeAVPlayerHost()
         engine.nativeHost = host
         engine.setLoadedOptionsForTesting(LoadOptions())
+        // The load returned and its terminal play() ran; AVPlayer has not rendered yet, so the
+        // timeControlStatus sink holds `.loading`.
+        host.play()
         engine.state = .loading
 
         engine.setRate(1.5)
         #expect(host.transportIntentIsPlaying)
+        #expect(host.avPlayer.rate == 1.5)
         #expect(host.avPlayer.defaultRate == 1.5)
     }
 
@@ -188,6 +192,7 @@ struct Issue436ResumeRateTests {
         // Mounted playing, paused since, and now in an audio switch: that rebuild raises `.loading`
         // without touching the mount flag, and parks the transport it comes back in.
         engine.setLoadedOptionsForTesting(LoadOptions())
+        engine.sessionPreservingReloadInFlight = true
         engine.transportIntentUnderReconstruction = false
         engine.state = .loading
 
@@ -206,12 +211,55 @@ struct Issue436ResumeRateTests {
         var options = LoadOptions()
         options.autoplay = false
         engine.setLoadedOptionsForTesting(options)
+        engine.sessionPreservingReloadInFlight = true
         engine.transportIntentUnderReconstruction = true
         engine.state = .loading
 
         engine.setRate(1.25)
         #expect(host.transportIntentIsPlaying)
         #expect(host.avPlayer.defaultRate == 1.25)
+    }
+
+    @Test("AE#1187: a speed set while a playing paused mount waits after a seek reaches the transport")
+    func speedWhileNativeWaitsAfterSeekReRates() throws {
+        let engine = try AetherEngine()
+        let host = NativeAVPlayerHost()
+        engine.nativeHost = host
+        var options = LoadOptions()
+        options.autoplay = false
+        engine.setLoadedOptionsForTesting(options)
+        // What the paused mount's load parked, and nothing clears: stale once the viewer pressed play.
+        engine.transportIntentUnderReconstruction = false
+        host.play()
+        // A seek on the playing session: AVPlayer waits to roll and the sink writes `.loading`.
+        engine.state = .loading
+
+        engine.setRate(1.5)
+        #expect(host.transportIntentIsPlaying)
+        #expect(host.avPlayer.rate == 1.5, "the speed must reach the running item, not wait for a play()")
+    }
+
+    @Test("AE#1187: what owns the transport during `.loading` decides")
+    func rateWaitsForPlayTable() {
+        func waits(_ state: PlaybackState, rebuild: Bool? = nil, fresh: Bool = false,
+                   native: Bool? = nil, mount: Bool = true) -> Bool {
+            AetherEngine.rateWaitsForPlay(state: state, rebuildResumesPlaying: rebuild,
+                                          freshLoadInFlight: fresh, nativeTransportIntent: native,
+                                          mountAutostarts: mount)
+        }
+        #expect(waits(.paused))
+        #expect(!waits(.playing))
+        #expect(!waits(.seeking))
+        // A rebuild answers from the transport it comes back in, whatever the host or the mount says.
+        #expect(waits(.loading, rebuild: false, native: true, mount: true))
+        #expect(!waits(.loading, rebuild: true, native: false, mount: false))
+        // A fresh load owns the transport until its exit, which plays at the seeded rate.
+        #expect(waits(.loading, fresh: true, native: true, mount: true))
+        // Nothing in flight: the native host's intent, else the mount flag.
+        #expect(waits(.loading, native: false, mount: true))
+        #expect(!waits(.loading, native: true, mount: false))
+        #expect(waits(.loading, mount: false))
+        #expect(!waits(.loading, mount: true))
     }
 
     @Test("a speed set while playing still re-rates the transport")
