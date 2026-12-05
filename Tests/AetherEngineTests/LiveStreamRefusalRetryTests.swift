@@ -106,9 +106,10 @@ struct LiveStreamRefusalRetryTests {
     }
 
     private static func makeLiveReader(
-        _ url: URL, backoffScale: Double = 0.02, refusalBudget: TimeInterval = AVIOReader.liveRefusalRetryBudget
+        _ url: URL, label: String = "live", backoffScale: Double = 0.02,
+        refusalBudget: TimeInterval = AVIOReader.liveRefusalRetryBudget
     ) -> AVIOReader {
-        AVIOReader(url: url, label: "live", prefetchEnabled: true, isLive: true,
+        AVIOReader(url: url, label: label, prefetchEnabled: true, isLive: true,
                    backoffScale: backoffScale, liveRefusalRetryBudget: refusalBudget)
     }
 
@@ -406,16 +407,10 @@ struct LiveStreamRefusalRetryTests {
     /// so their absence is the property itself; a wall-clock bound stood in for it and tripped once
     /// in the full suite at 18 s while the reader logged nothing of the kind (2026-12-05).
     private static func chargedReconnects(_ tap: EngineLogCapture, label: String) -> [String] {
-        let marks = ["faulted", "conn ended at", "stall", "exhausted", "gave up"]
+        let marks = ["faulted", "conn ended at", "stall", "exhausted", "gave up", "no delivery for", "trickle"]
         return tap.lines.filter { line in
             line.contains("] \(label) ") && marks.contains { line.contains($0) }
         }
-    }
-
-    private static func makeTappedLiveReader(_ url: URL, label: String) -> AVIOReader {
-        // The real backoff: a charged reconnect would cost seconds, not milliseconds.
-        AVIOReader(url: url, label: label, prefetchEnabled: true, isLive: true,
-                   backoffScale: 1, liveRefusalRetryBudget: AVIOReader.liveRefusalRetryBudget)
     }
 
     @Test("a live source that ends every connection after real data keeps playing at full pace")
@@ -427,7 +422,8 @@ struct LiveStreamRefusalRetryTests {
         let tap = EngineLogCapture()
         defer { tap.end() }
         let label = "live-\(origin.port)"
-        let reader = Self.makeTappedLiveReader(origin.url, label: label)
+        // The real backoff: a charged reconnect would cost seconds, not milliseconds.
+        let reader = Self.makeLiveReader(origin.url, label: label, backoffScale: 1)
         defer { reader.markClosed(); reader.close() }
         try reader.open()
 
@@ -437,8 +433,8 @@ struct LiveStreamRefusalRetryTests {
         // ladder would have given up, not just slowed down.
         #expect(drained.failure == nil)
         #expect(drained.bytes == chunk.count * 16)
-        #expect(Self.chargedReconnects(tap, label: label).isEmpty,
-                "\(Self.chargedReconnects(tap, label: label))")
+        let charged = Self.chargedReconnects(tap, label: label)
+        #expect(charged.isEmpty, "\(charged)")
     }
 
     @Test("a reader that lags a healthy live source does not charge its connection ends")
@@ -449,7 +445,8 @@ struct LiveStreamRefusalRetryTests {
         let tap = EngineLogCapture()
         defer { tap.end() }
         let label = "live-\(origin.port)"
-        let reader = Self.makeTappedLiveReader(origin.url, label: label)
+        // The real backoff: a charged reconnect would cost seconds, not milliseconds.
+        let reader = Self.makeLiveReader(origin.url, label: label, backoffScale: 1)
         defer { reader.markClosed(); reader.close() }
         try reader.open()
 
@@ -467,7 +464,10 @@ struct LiveStreamRefusalRetryTests {
         }
 
         #expect(total == chunk.count * 6)
-        #expect(Self.chargedReconnects(tap, label: label).isEmpty,
-                "\(Self.chargedReconnects(tap, label: label))")
+        // The ends this test is about: the reader was still behind when the source closed.
+        let endedAhead = tap.lines.filter { $0.contains("] \(label) live source: connection ended gen=") && !$0.contains("buffered=0KB") }
+        #expect(!endedAhead.isEmpty, "every connection ended on an empty window; the serve path was not reached")
+        let charged = Self.chargedReconnects(tap, label: label)
+        #expect(charged.isEmpty, "\(charged)")
     }
 }

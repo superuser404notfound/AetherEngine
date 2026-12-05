@@ -121,7 +121,8 @@ the public-API contract.
   source that closes every connection after real data was reconnected for free once the reader had read
   everything, but when the reader was still behind, the same end went through the faulted-runway refill.
   The log said `replacing a faulted connection` for every connection, and the unproductive streak rose on a
-  stream that never failed. Both paths now apply the same rule (more than 64 KB delivered is a healthy end).
+  stream that never failed. A connection the source closed itself, without an error and after more than
+  64 KB, is now replaced at once on that path too. A watchdog cancel or a transport error is still charged.
   The full-pace test checks the log for charged reconnects instead of a two-second clock, which once read
   18 s in the full suite.
 

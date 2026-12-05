@@ -1149,6 +1149,9 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     private var connTextNoticeLength: Int64 = 0
     private var connTextNoticeRetryAfter: TimeInterval = 0
     private var connEndedByTextNotice = false
+    /// The source finished the response itself: the task completed without an error. A watchdog
+    /// cancel (delivery gap, trickle) or a transport failure leaves it false. Lock-guarded.
+    private var connCompletedBySource = false
 
     /// Takes the held suspect body of `generation`, if there is one. Caller holds winCond.
     private func takeTextNoticeLocked(generation: Int) -> Data? {
@@ -3063,12 +3066,12 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                 let frontier = winStart + Int64(window.count)
                 if activeTransfer == nil, undrained <= Self.winLowWater,
                    isLive || fileSize <= 0 || frontier < fileSize {
-                    // A live generation that delivered real data and then ended is the healthy end
-                    // the empty-window path reconnects for free (`endedInError` above). Charged here
-                    // instead, a reader that lagged its source logged every such end as a faulted
-                    // connection and ran the unproductive streak up on a stream that never failed.
-                    let liveEndedHealthy = isLive && connEnded && connFirstDataSeen
-                        && genDeliveredBytes > Self.liveTextNoticeMaxBytes
+                    // A live source that closed a connection itself after real data ended it on
+                    // plan. Charged here, a reader that lagged its source logged every such end as a
+                    // faulted connection and ran the unproductive streak up on a stream that never
+                    // failed. A watchdog cancel or a transport error is not this end and stays charged.
+                    let liveEndedHealthy = isLive && connEnded && connCompletedBySource
+                        && connFirstDataSeen && genDeliveredBytes > Self.liveTextNoticeMaxBytes
                     if connEndedAtRangeEnd || connEndedByBackpressure || liveEndedHealthy {
                         refillFrom = frontier
                     } else if connEnded, Date() >= nextFaultedRefillAt {
@@ -4384,6 +4387,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         connRetryAfter = 0
         connTextNotice = nil
         connEndedByTextNotice = false
+        connCompletedBySource = false
         connStartedAt = DispatchTime.now()   // #93: time-to-first-data per generation
         connFirstDataSeen = false
         lastDeliveryAt = connStartedAt       // #309: the gap is measured from here until data lands
@@ -5104,6 +5108,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         if isCurrentGen {
             connURLFailureCode = SourceNetworkDiagnostics.urlErrorCode(error)
             recordTransportFailure(error)
+            if error == nil, !connEnded { connCompletedBySource = true }
             connEnded = true
             // #220: the refill below keys off there being no live connection, so the finished
             // task must not stay installed.
@@ -5125,7 +5130,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             noteTransportSecurityFailure(error)
         }
         if isCurrentGen && isLive {
-            EngineLog.emit("[AVIOReader] Live source: connection ended gen=\(generation) buffered=\(windowAhead / 1024)KB; reconnect will fire when buffer drains", category: .demux)
+            EngineLog.emit("[AVIOReader] \(label) live source: connection ended gen=\(generation) buffered=\(windowAhead / 1024)KB; reconnect will fire when buffer drains", category: .demux)
         }
     }
 
