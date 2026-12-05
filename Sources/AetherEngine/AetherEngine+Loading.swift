@@ -3559,7 +3559,9 @@ extension AetherEngine {
 // Shared by picture ticks and the independent cache sampler. A paused picture
 // keeps its source-axis position while the real contiguous cache can advance.
 extension AetherEngine {
-    func refreshNativeBufferedPosition(playlistSeconds rendered: Double) {
+    /// `playerRanges`: AVPlayer's loaded ranges when the caller holds a fresher copy than the host's mirror
+    /// (a `$loadedVideoRanges` sink runs before the host's property is set); nil reads the mirror.
+    func refreshNativeBufferedPosition(playlistSeconds rendered: Double, playerRanges: [(Double, Double)]? = nil) {
         // A native seek publishes its target as `currentTime` up front and holds it there until the
         // picture lands, while AVPlayer still renders the frame it left. Measuring from that frame put
         // the buffer on another axis than the playhead: thousands of seconds "ahead" after a backward
@@ -3571,9 +3573,21 @@ extension AetherEngine {
             ? value + liveSessionShiftSeconds + liveItemAxisOffsetSeconds
             : PresentationAxis.display(
                 sourcePTS: value + shift, origin: displayOrigin(forShift: shift))
-        let readAhead = nativeVideoSession?
+        let diskReadAhead = nativeVideoSession?
             .contiguousForwardReadAheadSeconds(playlistSeconds: value) ?? 0
-        clock.bufferedPosition = max(clock.currentTime, anchorDisplay + max(0, readAhead))
+        let readAhead = Self.nativeReadAheadSeconds(
+            diskReadAhead: diskReadAhead, playerRanges: playerRanges ?? nativeHost?.loadedVideoRanges ?? [], playhead: value)
+        clock.bufferedPosition = max(clock.currentTime, anchorDisplay + readAhead)
+    }
+
+    /// Seconds contiguously available ahead of the playhead on the loopback route: what AVPlayer already
+    /// holds (`playerRanges`, item axis, the same axis as `playhead`) or the disk cache band above it,
+    /// whichever reaches further. A live session has no segment plan, so its disk read-ahead is always 0
+    /// and AVPlayer's loaded range is the whole answer.
+    nonisolated static func nativeReadAheadSeconds(diskReadAhead: Double, playerRanges: [(Double, Double)],
+                                                   playhead: Double) -> Double {
+        let playerAhead = NativeAVPlayerHost.contiguousBufferedEnd(ranges: playerRanges, now: playhead) - playhead
+        return max(0, diskReadAhead, playerAhead)
     }
 }
 
