@@ -824,7 +824,7 @@ Non-streamable codecs route through `AudioBridge` in one of two modes (`LoadOpti
 | Mode | Encoder | Needs | Notes |
 | --- | --- | --- | --- |
 | `.surroundCompat` (default) | Chosen per source: EAC3 above two channels, FLAC for two or fewer | Any AVR or soundbar, including legacy ARC | Caps 7.1 to 5.1 |
-| `.lossless` (opt-in) | FLAC up to 7.1, or 24-bit PCM for a layout FLAC cannot label | A sink that takes multichannel LPCM | Bit-perfect, also at 96 and 192 kHz |
+| `.lossless` (opt-in) | FLAC up to 7.1, 24-bit PCM for a layout FLAC cannot label, or 24-bit PCM for a 7.1.4 / 9.1.6 PCM bed ([PCM wider than 7.1](#pcm-wider-than-71)) | A sink that takes multichannel LPCM | Bit-perfect, also at 96 and 192 kHz |
 
 - **`.surroundCompat`** (default): the encoder is chosen per source, not per mode.
   - A source with more than two channels is re-encoded to lossy EAC3 at 128 kbps per channel (768 kbps 5.1). AVPlayer hands the encoded bitstream to HDMI and the sink decodes its own 5.1 mix, so surround works on essentially every AVR and soundbar, including one behind legacy ARC.
@@ -873,7 +873,8 @@ What the engine does with it:
 - **AVPlayer route.** The bridge packs it as 24-bit PCM (`ipcm`, `CODECS="…,ipcm"`). FLAC stops at 8 channels, so it would fold the heights away. 1.15 Mbit/s per channel: 13.8 Mbit/s for 7.1.4, 18.4 Mbit/s for 9.1.6.
 - **Software host.** `AudioDecoder` keeps the width and stamps the sample buffers with the same layout.
 - **Order.** The track leaves in CoreAudio's order for its bed, the order `PCMBedPacker` writes the engine's own rendered bed in, so it reads back as `Atmos_7_1_4` / `Atmos_9_1_6`, the format that bed was measured in ([PCM or APAC](#pcm-or-apac)).
-- **tvOS.** On an all-HDMI route the session runs `AtmosOutputActivator`, as for a rendered bed. Without it some sinks stay on stereo PCM.
+- **tvOS.** On an all-HDMI route the AVPlayer route and the software host run `AtmosOutputActivator`, as for a rendered bed. Without it some sinks stay on stereo PCM.
+- **Audio-only playback** keeps the width too, but runs no activator, the same as for a rendered bed there. Not measured on a sink yet.
 - **Shaping.** Any active `AudioShaping` folds the bed to 7.1 first, and shaping then runs as for any 7.1 source (FLAC, or a smaller cap, or binaural). The fold keeps every speaker: libswresample folds the heights, and the wides fold into front and side as in any [channel cap](#audio-shaping). A cap of 8 is no cap, as before, so the bed keeps its width. Shaping at the full 12 or 16 channels is not supported.
 - **Anything else above 8 channels** plays as stereo, as before, and the log says why (`cannot keep its width: …`). That includes any bed under `.surroundCompat`, 5.1.4, 7.1.2 and FFmpeg's own `9.1.6`, which names its extra front pair FLC/FRC (CoreAudio's Lc/Rc) where the Atmos 9.1.6 bed has wides (WL/WR).
 - **If the PCM track cannot be built,** the FLAC fallback carries 7.1, everything else folded in, wides included.
