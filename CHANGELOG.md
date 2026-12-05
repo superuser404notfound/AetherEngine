@@ -55,7 +55,7 @@ the public-API contract.
 
 - **A host can hand the engine a DASH manifest it built itself (AE#1181).** Some APIs serve no MPD, only
   JSON with one video and one audio URL and their `SegmentBase` ranges. A host could build the MPD but had
-  nowhere to put it: a local `.mpd` opened as a media file and failed, since FFmpeg has no DASH demuxer. A
+  nowhere to put it. A local `.mpd` opened as a media file and failed, since FFmpeg has no DASH demuxer. A
   `file://` URL ending in `.mpd` now takes the AE#859 path, on both routes and in `probe`. Its MPD-level
   `BaseURL` names the origin that gets credential headers; every other header reaches every representation host.
 

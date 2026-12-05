@@ -209,7 +209,7 @@ extension AetherEngine {
                 displayURL = u
                 // AE#1181: a local MPD names remote files; it takes the DASH open below, like a
                 // remote one the controlled read recognizes.
-                if let control, !(u.isFileURL && Demuxer.isDASHManifestURL(u)) {
+                if let control, !Demuxer.isLocalDASHManifest(u) {
                     let reader: IOReader
                     if u.isFileURL {
                         guard let file = FileIOReader(url: u) else { throw DemuxerError.openFailed(code: -1) }

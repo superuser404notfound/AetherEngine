@@ -168,7 +168,7 @@ The URL needs no extension. An `.mpd` path opens as DASH directly. Any other URL
 **A manifest the host builds** (AE#1181). Some APIs serve no MPD, only JSON that names one video and one audio file with their `SegmentBase` ranges. The host writes the MPD itself to a local file with the `.mpd` extension and loads that `file://` URL. Everything after the manifest read is the path below.
 
 - Give the MPD element an absolute http(s) `BaseURL`. Relative representation URLs resolve against it. A representation that resolves to anything but http(s) (a relative `BaseURL` with no absolute one above it resolves to a file) fails the open with that reason.
-- The MPD-level `BaseURL` stands in for the manifest's origin: credential headers go only to that origin (see the next list). Without an absolute http(s) `BaseURL` at that level, no request carries credentials. The other headers, `Referer` and `User-Agent` among them, go to every representation host.
+- The MPD-level `BaseURL` stands in for the manifest's origin. Credential headers go only to that origin (see the next list). Without an absolute http(s) `BaseURL` at that level, no request carries credentials, and a `[DASH]` log line says so when the load had any. The other headers, `Referer` and `User-Agent` among them, go to every representation host.
 - The file is read under the same byte bound as a fetched manifest. A file that cannot be read fails the open as unreadable. The refusals and limits below apply unchanged.
 - Only an `.mpd` extension takes this path. A local file with another name opens as a media file.
 

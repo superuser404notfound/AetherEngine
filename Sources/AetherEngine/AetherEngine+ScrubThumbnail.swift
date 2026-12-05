@@ -298,7 +298,7 @@ extension AetherEngine {
     var softwareStillsFromLocalFile: Bool {
         // A local DASH manifest is no local media: its stills come from the packet cache (AE#1181).
         guard let softwareHost, !isLive, !isCustomSource, let url = loadedURL, url.isFileURL,
-              !Demuxer.isDASHManifestURL(url),
+              !Demuxer.isLocalDASHManifest(url),
               softwareHost.videoYieldsStills else { return false }
         return !softwareHost.servesPacketCacheStills
     }

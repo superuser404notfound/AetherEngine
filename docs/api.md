@@ -760,7 +760,7 @@ A custom source (`IOReader`, the disc-folder readers) is described under [Custom
 An API that returns separate video and audio URLs with `SegmentBase` ranges, and no MPD, can still play (AE#1181). Write an on-demand MPD for them to a local file ending in `.mpd`, and load its `file://` URL like any other.
 
 ```swift
-let mpd = FileManager.default.temporaryDirectory.appendingPathComponent("item.mpd")
+let mpd = FileManager.default.temporaryDirectory.appendingPathComponent("\(itemID).mpd")
 try manifestXML.write(to: mpd, atomically: true, encoding: .utf8)
 var options = LoadOptions()
 options.httpHeaders = ["Referer": "https://example.com/"]
@@ -769,6 +769,7 @@ try await player.load(url: mpd, options: options)
 
 - Give the MPD element an absolute http(s) `BaseURL`. Representation URLs resolve against it, and credential headers in `httpHeaders` go only to its origin. Every other header goes to every representation host.
 - Keep the file until the session ends. The engine reads it again when a route change or a reload reopens the source.
+- Give every item a file of its own. The engine keys session state by the URL, so episode 2 written over episode 1's file would be read by episode 1's next reopen.
 - The same profile and refusals apply as for a remote MPD. See [formats.md, MPEG-DASH](formats.md#mpeg-dash-on-demand).
 
 ### Reloading at the current position

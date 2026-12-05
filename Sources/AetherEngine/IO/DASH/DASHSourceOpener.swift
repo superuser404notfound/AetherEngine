@@ -76,7 +76,13 @@ final class DASHSourceOpener: @unchecked Sendable {
         let (data, baseURL) = try manifestURL.isFileURL ? readManifestFile() : fetchManifest()
         let manifest = try DASHManifest.parse(data, manifestURL: baseURL)
         let selected = try manifest.selectRepresentations()
-        scope = CredentialScope(headers: headers, anchor: Self.credentialAnchor(manifestURL: manifestURL, manifest: manifest))
+        let anchor = Self.credentialAnchor(manifestURL: manifestURL, manifest: manifest)
+        scope = CredentialScope(headers: headers, anchor: anchor)
+        if anchor == nil, headers.keys.contains(where: RedirectHeaderPolicy.isCredentialHeader) {
+            // Otherwise a CDN's 403 is all the host sees (AE#1181).
+            EngineLog.emit("[DASH] the MPD file has no absolute http(s) BaseURL on the MPD element; "
+                           + "no request carries the credential headers", category: .demux)
+        }
         let audioSets = manifest.adaptationSets.filter { $0.kind == .audio }.count
         if audioSets > DASHManifest.maxAudioRepresentations {
             EngineLog.emit("[DASH] the MPD declares \(audioSets) audio adaptation sets; carrying the first "
@@ -176,7 +182,7 @@ final class DASHSourceOpener: @unchecked Sendable {
 
     /// The origin credential headers may go to. A fetched manifest's own URL, as a redirect would be
     /// judged. A manifest the host wrote to a file has no origin of its own (AE#1181), so the host
-    /// names one with the MPD-level `BaseURL`: credentials go to that origin only, and nowhere when
+    /// names one with the MPD-level `BaseURL`. Credentials go to that origin only, and nowhere when
     /// the MPD has no absolute http(s) `BaseURL` at that level.
     static func credentialAnchor(manifestURL: URL, manifest: DASHManifest) -> URL? {
         guard manifestURL.isFileURL else { return manifestURL }

@@ -847,7 +847,7 @@ public final class Demuxer: @unchecked Sendable {
 
         if isHTTP {
             try openHTTP(url: url, extraHeaders: extraHeaders, isLive: isLive, selectTitleID: selectTitleID, selectPlaylist: selectPlaylist)
-        } else if url.isFileURL, !isLive, Self.isDASHManifestURL(url) {
+        } else if !isLive, Self.isLocalDASHManifest(url) {
             // AE#1181: a manifest the host wrote to a file. FFmpeg has no DASH demuxer, so it takes
             // the same opener as a remote one; only the manifest read differs.
             try openDASH(manifestURL: url, extraHeaders: extraHeaders)
@@ -1100,6 +1100,12 @@ public final class Demuxer: @unchecked Sendable {
     /// Remote, or a local file the host wrote (AE#1181).
     static func isDASHManifestURL(_ url: URL) -> Bool {
         url.pathExtension.lowercased() == "mpd"
+    }
+
+    /// AE#1181: an MPD the host wrote to a local file. Its media is remote, so it is no local media
+    /// file: it never goes to `FileIOReader` and counts as a remote source for stills.
+    static func isLocalDASHManifest(_ url: URL) -> Bool {
+        url.isFileURL && isDASHManifestURL(url)
     }
 
     /// AE#859: opens an on-demand DASH manifest as the fragmented MP4 `DASHSourceOpener` lays it out.
