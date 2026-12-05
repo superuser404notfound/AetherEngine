@@ -46,4 +46,32 @@ struct LiveLoopbackBufferedPositionTests {
         engine.refreshNativeBufferedPosition(playlistSeconds: 4, playerRanges: [])
         #expect(engine.bufferedPosition == 4)
     }
+
+    @Test("a paused live loopback session follows AVPlayer's growth on each range change, without a picture tick")
+    func pausedLiveFollowsRangeChanges() throws {
+        let engine = try AetherEngine()
+        let host = NativeAVPlayerHost()
+        let session = HLSVideoEngine(url: URL(fileURLWithPath: "/nonexistent/live-loopback-paused.ts"))
+        engine.playbackBackend = .native
+        engine.nativeHost = host
+        engine.nativeVideoSession = session
+        engine.currentAVPlayer = host.avPlayer
+        engine._testSetLiveRoute(isLive: true, route: .loopback)
+        defer { engine.nativeVideoSession = nil }
+        engine.clock.currentTime = 10
+        engine.loopbackPlayerRangesChanged([(0, 14)], rendered: 10)
+        #expect(engine.bufferedPosition == 14)
+        engine.loopbackPlayerRangesChanged([(0, 21)], rendered: 10)
+        #expect(engine.bufferedPosition == 21)
+        #expect(engine.currentTime == 10)
+    }
+
+    @Test("a range change without a loopback session leaves bufferedPosition alone")
+    func rangeChangeWithoutSession() throws {
+        let engine = try AetherEngine()
+        engine.clock.currentTime = 3
+        engine.clock.bufferedPosition = 3
+        engine.loopbackPlayerRangesChanged([(0, 30)], rendered: 3)
+        #expect(engine.bufferedPosition == 3)
+    }
 }

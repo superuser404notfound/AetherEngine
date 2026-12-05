@@ -138,7 +138,8 @@ the public-API contract.
   to `currentTime` for the whole session, however much AVPlayer held. A host that reads the buffer saw an empty
   one on every live channel, and a watchdog that waits for `bufferedPosition` to stop moving never fired, since
   it followed the clock. It now counts AVPlayer's loaded range contiguous with the playhead, or the disk band
-  when that reaches further, as the documented contract says. VOD reads as before.
+  when that reaches further, as the documented contract says, and refreshes it on every change of AVPlayer's
+  loaded ranges, so a paused live session follows them too. VOD reads as before.
 
 - **A resumed title ends on time when it reaches its end (AE#1177).** A session that started mid-title can
   run with AVPlayer's clock a second or two behind the title's own time. At the real end the engine read that
