@@ -64,6 +64,10 @@ final class DocumentedConstantsTests: XCTestCase {
         XCTAssertEqual(AetherEngine.DamagedStretch.leadSeconds, 0.25)
         assertDocumented("jumps by more than a quarter of a second", docs)
         assertDocumented("comes within a quarter second before it", docs)
+        XCTAssertEqual(AetherEngine.DamagedStretch.rearmSeconds, 1)
+        assertDocumented("arms again once the playhead is back more than a second before it", docs)
+        XCTAssertEqual(HLSSegmentProducer.videoSettleSeconds, 1)
+        assertDocumented("overlaps at least half of it", docs)
     }
 
     func testResidentRunParkDepthMatchesDocumentation() throws {

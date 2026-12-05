@@ -5248,9 +5248,15 @@ final class HLSSegmentProducer: @unchecked Sendable {
                                muxer: MP4SegmentMuxer) {
         let audioTb = muxer.muxerAudioTimeBase
         guard audioTb.den > 0, muxer.writtenAudioEndPts != Int64.min, packet.pointee.dts != Int64.min,
-              audio.bridge == nil,
               let span = Self.audioHoleSpan(writtenEnd: muxer.writtenAudioEndPts, nextDts: packet.pointee.dts,
                                             timeBase: audioTb) else { return }
+        let from = Double(span.start) * av_q2d(audioTb)
+        let to = Double(span.end) * av_q2d(audioTb)
+        let video = Self.videoEvidence(muxer)
+        // Video already written across the hole: a gap in the audio alone, which some files carry on
+        // purpose (Opus DTX, joined files). Left as it was, and never skipped.
+        guard Self.audioHoleVerdict(from: from, to: to, videoGaps: video.gaps, writtenVideoEnd: video.end,
+                                    settled: false) != .intact else { return }
         var written = 0
         let outcome = AudioTailPadding.streamSilence(codecpar: audio.codecpar, startTicks: span.start,
                                                      endTicks: span.end, timeBase: audioTb, write: { silent in
@@ -5259,9 +5265,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
             var pkt: UnsafeMutablePointer<AVPacket>? = silent
             trackedPacketFree(&pkt)
         })
-        let from = Double(span.start) * av_q2d(audioTb)
-        let to = Double(span.end) * av_q2d(audioTb)
-        onAudioHole?(from, to)
+        unconfirmedAudioHoles.append((from, to))
         switch outcome {
         case .unavailable(let reason):
             EngineLog.emit("[HLSSegmentProducer] audio hole \(String(format: "%.3f", from))-\(String(format: "%.3f", to))s "
@@ -5272,6 +5276,59 @@ final class HLSSegmentProducer: @unchecked Sendable {
         }
     }
 
+    /// Audio holes waiting for the video to say whether it lost the same stretch (pump thread).
+    private var unconfirmedAudioHoles: [(from: Double, to: Double)] = []
+
+    /// Reports each waiting hole the video lost too as a damaged stretch, and forgets the ones the video
+    /// played through. Only a confirmed stretch arms the skip, which cuts picture.
+    private func settleAudioHoles(muxer: MP4SegmentMuxer) {
+        guard !unconfirmedAudioHoles.isEmpty else { return }
+        let video = Self.videoEvidence(muxer)
+        unconfirmedAudioHoles.removeAll { hole in
+            switch Self.audioHoleVerdict(from: hole.from, to: hole.to, videoGaps: video.gaps,
+                                         writtenVideoEnd: video.end, settled: true) {
+            case .damage:
+                onAudioHole?(hole.from, hole.to)
+                return true
+            case .intact:
+                EngineLog.emit("[HLSSegmentProducer] audio hole \(String(format: "%.3f", hole.from))-"
+                               + "\(String(format: "%.3f", hole.to))s: the video played through it, no skip",
+                               category: .session)
+                return true
+            case .undecided:
+                return false
+            }
+        }
+    }
+
+    private static func videoEvidence(_ muxer: MP4SegmentMuxer) -> (gaps: [(Double, Double)], end: Double?) {
+        let tb = av_q2d(muxer.muxerVideoTimeBase)
+        guard tb > 0 else { return ([], nil) }
+        let gaps = muxer.recentVideoGaps.map { (Double($0.start) * tb, Double($0.end) * tb) }
+        let end = muxer.writtenVideoEndPts == Int64.min ? nil : Double(muxer.writtenVideoEndPts) * tb
+        return (gaps, end)
+    }
+
+    enum AudioHoleVerdict: Equatable { case damage, intact, undecided }
+
+    /// Whether the video lost the stretch an audio hole covers. `damage` when a gap in the written video
+    /// overlaps at least half of it. Without one, `intact` once the video is written past the hole's
+    /// start (`settled: false`, at the hole) or a second past its end (`settled: true`, later), since
+    /// the demuxer interleaves the tracks by time and the video can lag the audio a little.
+    static func audioHoleVerdict(from: Double, to: Double, videoGaps: [(Double, Double)],
+                                 writtenVideoEnd: Double?, settled: Bool) -> AudioHoleVerdict {
+        let length = to - from
+        let overlapped = videoGaps.contains { gap in
+            min(gap.1, to) - max(gap.0, from) >= length * 0.5
+        }
+        if overlapped { return .damage }
+        guard let end = writtenVideoEnd else { return .undecided }
+        let past = settled ? to + videoSettleSeconds : from + audioHoleThresholdSeconds
+        return end > past ? .intact : .undecided
+    }
+
+    static let videoSettleSeconds = 1.0
+
     /// The stretch between the end of the written audio and the next packet, in `timeBase`, when it is
     /// long enough to be a hole rather than the jitter of millisecond container timestamps. Capped like
     /// the tail fill, so a corrupt timestamp cannot ask for hours of silence.
@@ -5280,6 +5337,16 @@ final class HLSSegmentProducer: @unchecked Sendable {
         let seconds = Double(nextDts - writtenEnd) * av_q2d(timeBase)
         guard seconds >= audioHoleThresholdSeconds, seconds <= AudioTailPadding.maxFillSeconds else { return nil }
         return (writtenEnd, nextDts)
+    }
+
+    /// One frame of `audio` in its input time base, from the codec's frame size. nil when the codec does
+    /// not state one.
+    private static func codecFrameDuration(_ audio: AudioConfig) -> Int64? {
+        let rate = audio.codecpar.pointee.sample_rate
+        let size = audio.codecpar.pointee.frame_size
+        guard rate > 0, size > 0, audio.inputTimeBase.num > 0, audio.inputTimeBase.den > 0 else { return nil }
+        let ticks = av_rescale_q(Int64(size), AVRational(num: 1, den: rate), audio.inputTimeBase)
+        return ticks > 0 ? ticks : nil
     }
 
     /// Far above the 1 ms rounding of Matroska timestamps and the odd dropped frame, well below a hole.
@@ -5500,7 +5567,14 @@ final class HLSSegmentProducer: @unchecked Sendable {
         if packet.pointee.duration <= 0 {
             if let next = nextDts {
                 let inferred = SourceTimestampBounds.difference(next, packet.pointee.dts)
-                packet.pointee.duration = inferred > 0 ? inferred : audioFallbackDurationPts
+                // A frame before a hole would take the whole hole as its duration and hide it from
+                // fillAudioHole (Matroska AAC without BlockDuration). It plays one codec frame.
+                let frame = isLive ? nil : Self.codecFrameDuration(audio)
+                if let frame, Double(inferred) * av_q2d(audio.inputTimeBase) >= Self.audioHoleThresholdSeconds {
+                    packet.pointee.duration = frame
+                } else {
+                    packet.pointee.duration = inferred > 0 ? inferred : audioFallbackDurationPts
+                }
             } else {
                 packet.pointee.duration = audioFallbackDurationPts
             }
@@ -5508,7 +5582,10 @@ final class HLSSegmentProducer: @unchecked Sendable {
 
         packet.pointee.stream_index = muxer.audioOutputStreamIndex
         av_packet_rescale_ts(packet, audio.inputTimeBase, muxer.muxerAudioTimeBase)
-        if !isLive { fillAudioHole(before: packet, audio: audio, muxer: muxer) }
+        if !isLive {
+            fillAudioHole(before: packet, audio: audio, muxer: muxer)
+            settleAudioHoles(muxer: muxer)
+        }
         let prime = copyAudioPrimeCandidate(packet)
         let corrupt = (packet.pointee.flags & AV_PKT_FLAG_CORRUPT) != 0
         if muxer.writePacket(packet).rc >= 0, let prime {

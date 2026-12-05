@@ -320,8 +320,21 @@ final class MP4SegmentMuxer {
     /// the AE#464 offset (the axis the producer stamps). Int64.min until a packet has landed.
     private(set) var writtenVideoEndPts: Int64 = Int64.min
     private(set) var writtenAudioEndPts: Int64 = Int64.min
+    /// Recent jumps in the written video, in `muxerVideoTimeBase`: spans no video sample covers. A damaged
+    /// stretch takes both tracks, a gap in the audio alone is a property of the file (PR #1175).
+    private(set) var recentVideoGaps: [(start: Int64, end: Int64)] = []
+    static let videoGapSeconds = 0.25
+    static let recentVideoGapLimit = 8
     /// AE#847: the earliest video pts of the segment being written, Int64.min before its first.
     private(set) var segmentVideoStartPts: Int64 = Int64.min
+
+    private func noteVideoGap(before pts: Int64) {
+        let tb = av_q2d(muxerVideoTimeBase)
+        guard writtenVideoEndPts != Int64.min, tb > 0,
+              Double(pts &- writtenVideoEndPts) * tb > Self.videoGapSeconds else { return }
+        recentVideoGaps.append((writtenVideoEndPts, pts))
+        if recentVideoGaps.count > Self.recentVideoGapLimit { recentVideoGaps.removeFirst() }
+    }
 
     let videoOutputStreamIndex: Int32 = 0
     let audioOutputStreamIndex: Int32 = 1
@@ -924,6 +937,7 @@ final class MP4SegmentMuxer {
         // must keep the exact stock code path, no extra early fragment flush, so nothing perturbs its audio.
         if rc >= 0, clean.pts != Int64.min {
             if streamIndex == videoOutputStreamIndex {
+                noteVideoGap(before: clean.pts)
                 writtenVideoEndPts = max(writtenVideoEndPts, clean.pts &+ writtenDuration)
                 segmentVideoStartPts = segmentVideoStartPts == Int64.min
                     ? clean.pts : min(segmentVideoStartPts, clean.pts)

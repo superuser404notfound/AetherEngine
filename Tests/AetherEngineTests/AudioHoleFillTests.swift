@@ -35,6 +35,41 @@ struct AudioHoleFillTests {
     }
 }
 
+// Only a stretch both tracks lost is damage. A gap in the audio alone is part of some files (Opus DTX,
+// joined files), and skipping it would cut picture that is there.
+@Suite("Audio hole verdict")
+struct AudioHoleVerdictTests {
+
+    @Test("A video gap over the same stretch makes it damage")
+    func videoLostItToo() {
+        #expect(HLSSegmentProducer.audioHoleVerdict(from: 98.56, to: 105.9, videoGaps: [(98.6, 106.0)],
+                                                    writtenVideoEnd: 106.1, settled: true) == .damage)
+        // The gap covers only a sliver of the hole: not the same stretch.
+        #expect(HLSSegmentProducer.audioHoleVerdict(from: 98.56, to: 105.9, videoGaps: [(100.0, 100.5)],
+                                                    writtenVideoEnd: 107.0, settled: true) == .intact)
+    }
+
+    @Test("Video written through the hole makes it an audio-only gap")
+    func videoPlayedThrough() {
+        // At the hole: the video already reaches into it.
+        #expect(HLSSegmentProducer.audioHoleVerdict(from: 10, to: 12, videoGaps: [],
+                                                    writtenVideoEnd: 11.9, settled: false) == .intact)
+        // Later: a second past the hole without a gap.
+        #expect(HLSSegmentProducer.audioHoleVerdict(from: 10, to: 12, videoGaps: [],
+                                                    writtenVideoEnd: 13.1, settled: true) == .intact)
+    }
+
+    @Test("Video still behind the hole leaves it open")
+    func videoLagging() {
+        #expect(HLSSegmentProducer.audioHoleVerdict(from: 10, to: 12, videoGaps: [],
+                                                    writtenVideoEnd: 10.1, settled: false) == .undecided)
+        #expect(HLSSegmentProducer.audioHoleVerdict(from: 10, to: 12, videoGaps: [],
+                                                    writtenVideoEnd: 12.5, settled: true) == .undecided)
+        #expect(HLSSegmentProducer.audioHoleVerdict(from: 10, to: 12, videoGaps: [],
+                                                    writtenVideoEnd: nil, settled: true) == .undecided)
+    }
+}
+
 // Played through, a filled hole still let the sound and subtitles drift slightly from the picture by
 // the fifth damaged stretch of the field file on an Apple TV; a seek past each one, taken when the
 // playhead arrives, is the fresh run that kept them together at the folded ones.
@@ -45,10 +80,10 @@ struct DamagedStretchSkipTests {
     func resumesAtNextSegment() {
         let starts = stride(from: 1700.0, through: 1740, by: 4).map { $0 }
         // Field file, 28:35: hole 1714.517-1717.568 s, next segment at 1720 s.
-        #expect(HLSVideoEngine.resumeItemSeconds(after: 1717.568, segmentStarts: starts) == 1720)
+        #expect(HLSVideoEngine.resumeSourceSeconds(after: 1717.568, segmentStarts: starts) == 1720)
         // A hole ending on a boundary resumes right there.
-        #expect(HLSVideoEngine.resumeItemSeconds(after: 1716, segmentStarts: starts) == 1716)
-        #expect(HLSVideoEngine.resumeItemSeconds(after: 1741, segmentStarts: starts) == nil)
+        #expect(HLSVideoEngine.resumeSourceSeconds(after: 1716, segmentStarts: starts) == 1716)
+        #expect(HLSVideoEngine.resumeSourceSeconds(after: 1741, segmentStarts: starts) == nil)
     }
 
     @Test("The skip is taken a quarter second before the hole, and only until the resume point")
@@ -58,5 +93,14 @@ struct DamagedStretchSkipTests {
         #expect(stretch.reached(atItemSeconds: 1714.3))
         #expect(stretch.reached(atItemSeconds: 1716))
         #expect(!stretch.reached(atItemSeconds: 1720))
+    }
+
+    @Test("A stretch arms again only once the playhead is back before it")
+    func rearm() {
+        let stretch = AetherEngine.DamagedStretch(from: 1714.517, resume: 1720)
+        // A seek that lands short of the resume point is still inside the window, so the skip must not
+        // fire twice; a viewer who goes back to before the stretch gets it skipped again.
+        #expect(stretch.armingSeconds < stretch.from - AetherEngine.DamagedStretch.leadSeconds)
+        #expect(abs(stretch.armingSeconds - (1714.517 - 1.25)) < 1e-9)
     }
 }
