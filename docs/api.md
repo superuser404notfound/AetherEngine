@@ -1081,7 +1081,7 @@ Where a seek lands:
 `setRate(_:)` is clamped to `maxSupportedRate`; `0` pauses. Only the upper bound is clamped: reverse playback is not supported, so pass `0` or a positive rate.
 
 - During an audio interruption on the software or audio-renderer path, a non-zero rate does not restart the audio the system paused. It is stored and applies when playback resumes.
-- While the session is paused, a non-zero rate does not resume it. It becomes the rate the next `play()` starts at, and `state` stays `.paused` (#730).
+- While the session is paused, a non-zero rate does not resume it. It becomes the rate the next `play()` starts at, and `state` stays `.paused` (#730). The same holds for a paused mount (`autoplay = false`) that `load` returned at `.loading`, before readiness settles it `.paused` (AE#1187).
 - A rate set right after `load` returns, before the first sample plays, is the rate playback starts at. The audio-only FFmpeg host reads it when its clock arms (AE#1186).
 - A `pause()` in that same moment holds too. The clock arms stopped and stays stopped until `play()` (AE#1186).
 - The speed holds across pause and resume, and across the rebuilds a session makes on its own (reload at position, audio-track switch, AirPlay LAN swap, background return).

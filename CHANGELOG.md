@@ -117,6 +117,11 @@ the public-API contract.
 
 ### Fixed
 
+- **A speed set on a paused mount before it is ready no longer starts it (AE#1187).** `load(autoplay: false)`
+  can return while `state` is still `.loading`, and `setRate` kept a speed from being a play press only at
+  `.paused` (#730). A `setRate(1)` in that window started the item. Now it becomes the rate the next `play()`
+  starts at, and the session settles `.paused` as before.
+
 - **An audio-only session starts at a speed set right after `load` (AE#1186).** The FFmpeg audio host
   kept the speed from when `play()` ran and armed its clock at it on the first decoded sample, so a
   `setRate` in between was lost. The clock ran at 1.0 while `rate` said 2.0. It now reads the speed when the
