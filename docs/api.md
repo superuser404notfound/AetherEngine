@@ -1052,6 +1052,7 @@ Where a seek lands:
 - During an audio interruption on the software or audio-renderer path, a non-zero rate does not restart the audio the system paused. It is stored and applies when playback resumes.
 - While the session is paused, a non-zero rate does not resume it. It becomes the rate the next `play()` starts at, and `state` stays `.paused` (#730).
 - A rate set right after `load` returns, before the first sample plays, is the rate playback starts at. The audio-only FFmpeg host reads it when its clock arms (AE#1186).
+- A `pause()` in that same moment holds too. The clock arms stopped and stays stopped until `play()` (AE#1186).
 - The speed holds across pause and resume, and across the rebuilds a session makes on its own (reload at position, audio-track switch, AirPlay LAN swap, background return).
 - It belongs to the item: loading a different source, or `stop()`, returns to 1.0.
 - Pitch-preserving on both decode routes: `audioTimePitchAlgorithm` is pinned to TimeDomain on the native player item and on the software path's audio renderer, so a speed control never has to be gated on which route a title took.

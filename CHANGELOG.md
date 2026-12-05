@@ -50,6 +50,10 @@ the public-API contract.
   `setRate` in between was lost: the clock ran at 1.0 while `rate` said 2.0. It now reads the speed when the
   clock arms.
 
+- **A pause right after `play()` on an audio-only session holds (AE#1186).** The same gap lost a `pause()`:
+  the clock armed on the first decoded sample at the old speed and ran under a paused state. The host now
+  stops rate changes before the clock arms, and checks the transport once more right after arming.
+
 - **A seek before `timelineOrigin` during a load or rebuild is refused at once.** It was held for after the
   load like any early seek, so `seekEvents` said `.began`, the clock jumped into the gap, and the refusal only
   came with the replay. Seen as a flaky `TimelineOriginPlaybackTests` run under a busy test machine.

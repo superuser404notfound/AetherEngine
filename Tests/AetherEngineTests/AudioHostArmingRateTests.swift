@@ -37,6 +37,34 @@ struct AudioHostArmingRateTests {
         #expect(host.rate == 2)
     }
 
+    @MainActor
+    @Test("AE#1186: a pause between play() and the first decoded sample keeps the armed clock stopped",
+          .timeLimit(.minutes(3)))
+    func pauseBeforeArmingKeepsTheClockStopped() async throws {
+        let reader = GatedReader(DataIOReader(data: makeWAV(seconds: 60)))
+        let host = AudioPlaybackHost()
+        let demuxer = Demuxer()
+        try demuxer.open(reader: reader)
+        try await host.load(demuxer: demuxer, startPosition: 5, audioSourceStreamIndex: nil)
+        defer {
+            reader.open()
+            host.stop()
+        }
+        reader.hold()
+        host.play()
+
+        try await waitFor { reader.parkedReads > 0 }
+        try #require(!host.isClockArmedForTesting)
+        host.pause()
+        reader.open()
+
+        try await waitFor { host.isClockArmedForTesting }
+        // Long enough for a clock armed at 1.0 to move, and for the arm's main-actor correction to run.
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(host.clockRateForTesting == 0)
+        #expect((host.clockSecondsForTesting ?? 0) < 5.1)
+    }
+
     private func makeWAV(seconds: Double) -> Data {
         let sampleRate = 48_000, channels = 2
         let pcm = Data(count: Int(Double(sampleRate) * seconds) * channels * 2)

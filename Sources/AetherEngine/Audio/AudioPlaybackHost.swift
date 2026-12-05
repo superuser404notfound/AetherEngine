@@ -214,6 +214,7 @@ final class AudioPlaybackHost {
     // MARK: - Transport
 
     func play() {
+        audioOutput?.setPlaybackEnabled(true)
         // Resume the synchronizer a pause() froze (rate 0). Guarded on demuxLoopStarted so a pause() before
         // first play() doesn't eager-start the un-anchored synchronizer (would tick the clock through spin-up
         // and drop the first samples; clock is armed off the first decoded sample).
@@ -272,6 +273,9 @@ final class AudioPlaybackHost {
     #endif
 
     func pause() {
+        // Before the clock arms too: the demux loop can be between reading the rate and arming, and a
+        // disabled output arms at 0 instead of starting a clock this pause meant to stop.
+        audioOutput?.setPlaybackEnabled(false)
         audioOutput?.pause()
         pausedByHost = true
         rate = 0
@@ -286,8 +290,12 @@ final class AudioPlaybackHost {
             return
         }
         lastRate = newRate
-        audioOutput?.setRate(newRate)
         rate = newRate
+        // Never rate-change the un-anchored synchronizer (#107 on the software host). The arming
+        // seekClock reads lastRate, and the correction after it covers a rate that lands in between.
+        if clockArmed {
+            audioOutput?.setRate(newRate)
+        }
     }
 
     func setResumeRate(_ rate: Float) {
@@ -429,7 +437,7 @@ final class AudioPlaybackHost {
         let getIsPlaying: @Sendable () -> Bool = { [weak self] in self?.isPlaying ?? false }
         let getStopRequested: @Sendable () -> Bool = { [weak self] in self?.stopRequested ?? true }
         let getClockArmed: @Sendable () -> Bool = { [weak self] in self?.clockArmed ?? true }
-        let setClockArmed: @Sendable () -> Void = { [weak self] in self?.clockArmed = true }
+        let setClockArmed = makeClockArmCallback(audioOutput: aOut)
         let getSeekGeneration: @Sendable () -> UInt64 = { [weak self] in self?.seekGeneration ?? 0 }
         let onClockAnchored: @Sendable (Double) -> Void = { [weak self] zero in self?.sessionZeroSeconds = zero }
         let onError: @Sendable (String) -> Void = { [weak self] msg in
@@ -464,6 +472,28 @@ final class AudioPlaybackHost {
                 onError: onError,
                 onEnd: onEnd
             )
+        }
+    }
+
+    /// Latches the clock armed for the demux loop and reconciles the transport on the main actor.
+    ///
+    /// The loop reads the rate, arms the clock and latches a statement later, while `setRate` and
+    /// `pause()` only touch a clock they find armed. A call landing between the two would be lost
+    /// (AE#1186), so the main actor applies what the transport says now. The revision makes any clock
+    /// command issued after the arm win over this correction. Same shape as the software host's.
+    private func makeClockArmCallback(audioOutput aOut: AudioOutput?) -> @Sendable () -> Void {
+        { [weak self] in
+            guard let self, let aOut else { return }
+            let generation = self.seekGeneration
+            let revision = aOut.clockCommandRevision
+            self.clockArmed = true
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.audioOutput === aOut, self.seekGeneration == generation,
+                      !self.didParkClockAtEnd, !self.didReachEnd else { return }
+                // `setRate` skips a rate the output already commanded, so an arm that read the
+                // right rate costs nothing here.
+                aOut.setRate(self.isPlaying ? self.lastRate : 0, ifRevision: revision)
+            }
         }
     }
 
