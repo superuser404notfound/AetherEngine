@@ -296,7 +296,9 @@ extension AetherEngine {
     /// is what the cache exists to avoid. False for a Dolby Vision Profile 5 / 10.0 file without the
     /// `DolbyVisionStillReshaping` trait, which `FrameDecodeContext` refuses every still of.
     var softwareStillsFromLocalFile: Bool {
-        guard let softwareHost, !isLive, !isCustomSource, loadedURL?.isFileURL == true,
+        // A local DASH manifest is no local media: its stills come from the packet cache (AE#1181).
+        guard let softwareHost, !isLive, !isCustomSource, let url = loadedURL, url.isFileURL,
+              !Demuxer.isDASHManifestURL(url),
               softwareHost.videoYieldsStills else { return false }
         return !softwareHost.servesPacketCacheStills
     }

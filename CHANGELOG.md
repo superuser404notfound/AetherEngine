@@ -52,6 +52,13 @@ the public-API contract.
   for (`foldsDolbyVisionFEL`) but not what happened: whether the fold runs, waits on a display without Dolby
   Vision, was not armed and why, found a MEL with nothing to fold, or lost its decoder. That was only in the
   log. It updates on pause and resume and is nil without a Profile 7 conversion.
+
+- **A host can hand the engine a DASH manifest it built itself (AE#1181).** Some APIs serve no MPD, only
+  JSON with one video and one audio URL and their `SegmentBase` ranges. A host could build the MPD but had
+  nowhere to put it: a local `.mpd` opened as a media file and failed, since FFmpeg has no DASH demuxer. A
+  `file://` URL ending in `.mpd` now takes the AE#859 path, on both routes and in `probe`. Its MPD-level
+  `BaseURL` names the origin that gets credential headers; every other header reaches every representation host.
+
 - **`failureDisposition(of:event:)` says whether an item failure is the engine's (AE#1151).** A host that
   observes `currentAVPlayer`'s items saw a failure a millisecond before the engine claimed it, and rebuilt a
   session the engine was already recovering in place (ready after 10.4 s instead of about 5 s). The answer is

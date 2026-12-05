@@ -1,11 +1,12 @@
 import Foundation
 
-/// AE#859: turns an MPD URL into a `DASHVirtualMP4Reader`. Fetches the manifest, picks the
-/// representations (`DASHManifest.selectRepresentations`), opens one ranged reader per
-/// representation file and reads its initialization segment and segment index, which is all the
-/// layout needs: no media byte is fetched before the demuxer asks for one.
+/// AE#859: turns an MPD URL into a `DASHVirtualMP4Reader`. Fetches the manifest (or reads it from a
+/// file the host wrote, AE#1181), picks the representations (`DASHManifest.selectRepresentations`),
+/// opens one ranged reader per representation file and reads its initialization segment and segment
+/// index, which is all the layout needs: no media byte is fetched before the demuxer asks for one.
 ///
-/// Every request carries the session's headers, credentials only for the origin of the manifest URL. `cancel()` is safe from any thread and reaches the
+/// Every request carries the session's headers, credentials only for the origin of the manifest URL
+/// (`credentialAnchor`). `cancel()` is safe from any thread and reaches the
 /// manifest fetch and every reader opened so far, which is what lets a teardown that races the open
 /// end it instead of waiting out the request timeouts (audit DMX-102's rule for the disc path).
 final class DASHSourceOpener: @unchecked Sendable {
@@ -19,7 +20,8 @@ final class DASHSourceOpener: @unchecked Sendable {
     private let manifestURL: URL
     private let headers: [String: String]
     /// Credentials go only to the origin that received them; an MPD can name any host (audit NET-201).
-    private let scope: CredentialScope
+    /// Set again in `open()` once a file manifest's BaseURL is known, before any representation is read.
+    private var scope: CredentialScope
     private let requestTimeout: TimeInterval
     private let session: URLSession
 
@@ -49,7 +51,7 @@ final class DASHSourceOpener: @unchecked Sendable {
         self.manifestURL = manifestURL
         self.headers = headers
         self.requestTimeout = requestTimeout
-        scope = CredentialScope(headers: headers, anchor: manifestURL)
+        scope = CredentialScope(headers: headers, anchor: manifestURL.isFileURL ? nil : manifestURL)
         let config = URLSessionConfiguration.ephemeral
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         // The request timeout is an idle timeout; this one ends a body that trickles forever (audit NET-204).
@@ -71,9 +73,10 @@ final class DASHSourceOpener: @unchecked Sendable {
     private var isCancelled: Bool { lock.withLock { cancelled } }
 
     func open() throws -> DASHVirtualMP4Reader {
-        let (data, baseURL) = try fetchManifest()
+        let (data, baseURL) = try manifestURL.isFileURL ? readManifestFile() : fetchManifest()
         let manifest = try DASHManifest.parse(data, manifestURL: baseURL)
         let selected = try manifest.selectRepresentations()
+        scope = CredentialScope(headers: headers, anchor: Self.credentialAnchor(manifestURL: manifestURL, manifest: manifest))
         let audioSets = manifest.adaptationSets.filter { $0.kind == .audio }.count
         if audioSets > DASHManifest.maxAudioRepresentations {
             EngineLog.emit("[DASH] the MPD declares \(audioSets) audio adaptation sets; carrying the first "
@@ -171,6 +174,37 @@ final class DASHSourceOpener: @unchecked Sendable {
         }
     }
 
+    /// The origin credential headers may go to. A fetched manifest's own URL, as a redirect would be
+    /// judged. A manifest the host wrote to a file has no origin of its own (AE#1181), so the host
+    /// names one with the MPD-level `BaseURL`: credentials go to that origin only, and nowhere when
+    /// the MPD has no absolute http(s) `BaseURL` at that level.
+    static func credentialAnchor(manifestURL: URL, manifest: DASHManifest) -> URL? {
+        guard manifestURL.isFileURL else { return manifestURL }
+        guard let base = manifest.baseURL, ["http", "https"].contains(base.scheme?.lowercased() ?? "") else { return nil }
+        return base
+    }
+
+    /// AE#1181: a manifest the host built and wrote to a local `.mpd` file, read under the same
+    /// byte bound as a fetched one. Relative BaseURLs resolve against the file, so they only work
+    /// below an absolute http(s) `BaseURL`.
+    private func readManifestFile() throws -> (Data, URL) {
+        if isCancelled { throw DASHSourceError.cancelled }
+        let data: Data
+        do {
+            let handle = try FileHandle(forReadingFrom: manifestURL)
+            defer { try? handle.close() }
+            data = try handle.read(upToCount: Self.manifestByteLimit + 1) ?? Data()
+        } catch {
+            let ns = error as NSError
+            throw DASHSourceError.manifestUnreadable("\(ns.domain) \(ns.code)")
+        }
+        guard data.count <= Self.manifestByteLimit else { throw DASHSourceError.manifestTooLarge(Self.manifestByteLimit) }
+        guard DASHManifest.bodyBeginsWithManifest([UInt8](data.prefix(4096))) else {
+            throw DASHSourceError.notAManifest
+        }
+        return (data, manifestURL)
+    }
+
     private func fetchManifest() throws -> (Data, URL) {
         let (data, response) = try fetchManifestBody()
         guard DASHManifest.bodyBeginsWithManifest([UInt8](data.prefix(4096))) else {
@@ -232,6 +266,13 @@ final class DASHSourceOpener: @unchecked Sendable {
     private func openRepresentation(_ rep: DASHManifest.Representation) throws -> (IOReader, DASHVirtualLayout.Source) {
         guard let segmentBase = rep.segmentBase else {
             throw DASHSourceError.noPlayableRepresentation("representation \(rep.id) has no SegmentBase")
+        }
+        // A relative BaseURL in a manifest read from a file resolves to another file, which the
+        // ranged HTTP reader cannot read (AE#1181).
+        guard ["http", "https"].contains(rep.url.scheme?.lowercased() ?? "") else {
+            throw DASHSourceError.representationUnreachable(
+                "representation \(rep.id) is a \(rep.url.scheme ?? "relative") URL, not http(s); "
+                + "a manifest read from a file needs an absolute http(s) BaseURL")
         }
         let initRange = segmentBase.initialization
         let indexRange = segmentBase.index

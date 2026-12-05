@@ -35,7 +35,7 @@ swift run --enable-all-traits aetherctl …     # every trait, DolbyVisionFelCur
 
 Some drills (`bgaudio`, `play --host-calls stallclock`, `play --dv-pin`) use DEBUG-only engine hooks. Build a debug binary for them with `swift build --product aetherctl`.
 
-Most subcommands take a media source URL (`file://` or `http(s)://`). `live`, `dvr`, `hlsfixture` and `hlslive` run against built-in synthetic fixtures.
+Most subcommands take a media source URL (`file://` or `http(s)://`). A local `.mpd` path plays as a DASH manifest the host built ([formats.md, MPEG-DASH](formats.md#mpeg-dash-on-demand)). `live`, `dvr`, `hlsfixture` and `hlslive` run against built-in synthetic fixtures.
 
 **Exit codes.** Every subcommand section has an **Exit codes** table. One rule holds for all of them and is not repeated: every subcommand exits 64 on a bad flag value or a missing required argument, and every subcommand except `hlsfixture` also on an unknown flag.
 
