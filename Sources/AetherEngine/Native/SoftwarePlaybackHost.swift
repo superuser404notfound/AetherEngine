@@ -408,10 +408,11 @@ final class SoftwarePlaybackHost {
     /// `pause()` / `play()` so an explicit transport call inside the window still wins.
     private var inFlightSeekResumeIntent = false
 
-    /// AE#1190: the transport the viewer asked for last, readable inside a seek window, where
-    /// `isPlaying` is the parked loop flag. `play()`, `pause()` and every seek write the stash, so it
-    /// always holds the last intent, and the seek lands in it.
-    var transportIntentIsPlaying: Bool { inFlightSeekResumeIntent }
+    /// AE#1190: whether the seek in flight lands playing. Valid only inside a seek window, where
+    /// `isPlaying` is the parked loop flag: every seek writes the stash on entry, and `play()` and
+    /// `pause()` rewrite it until the landing reads it. Outside a seek it can be stale (end of media
+    /// clears `isPlaying` but not the stash), so nothing reads it there.
+    var seekLandsPlaying: Bool { inFlightSeekResumeIntent }
 
     /// Guards isPlaying/stopRequested across demux thread reads and main-actor writes.
     private let flagsLock = NSLock()
@@ -2644,10 +2645,14 @@ final class SoftwarePlaybackHost {
         // right after load(), before the demux/feeder loop armed the clock, wedged the
         // delayed-rate-change machinery and froze live sessions on the first frame; the arming
         // seekClock picks up lastRate instead (#107).
-        if clockArmed {
+        // AE#1190 review: not inside a seek window either, where the clock is flushed and about to be
+        // re-anchored; the landing arms at `lastRate`. Same guard as the audio host.
+        if clockArmed, isPlaying {
             audioOutput?.setRate(newRate)
         }
     }
+
+    var resumeRateForTesting: Float { lastRate }
 
     /// AE#464: set the audio presentation offset. Positive delivers audio later relative to video.
     ///

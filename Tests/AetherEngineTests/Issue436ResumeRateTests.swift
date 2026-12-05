@@ -21,6 +21,7 @@ struct Issue436ResumeRateTests {
         var rates: [Float] = []
         var resumeRates: [Float] = []
         var volume: Float = 1.0
+        var seekLandsPlaying = false
         func play() { played += 1 }
         func pause() { paused += 1 }
         func setRate(_ rate: Float) { rates.append(rate) }
@@ -313,9 +314,36 @@ struct Issue436ResumeRateTests {
         engine.softwareHost = host
         engine.state = .seeking
         // Never played: the stash says paused, so the speed only seeds the resume.
-        #expect(!host.transportIntentIsPlaying)
+        #expect(!host.seekLandsPlaying)
         engine.setRate(1.5)
         #expect(host.rate == 0, "a paused seek must not take the speed as a play press")
+        #expect(host.resumeRateForTesting == 1.5, "the speed is what the next play() starts at")
+    }
+
+    @Test("AE#1190: the audio host's paused seek seeds the speed and stays paused")
+    func audioHostSeekAnswersFromTheStash() throws {
+        let engine = try AetherEngine()
+        let host = AudioPlaybackHost()
+        engine.audioHost = host
+        engine.state = .seeking
+        #expect(!host.seekLandsPlaying)
+        engine.setRate(1.5)
+        #expect(host.rate == 0)
+        #expect(host.resumeRateForTesting == 1.5)
+    }
+
+    @Test("AE#1190: a paused audio AVPlayer seek seeds the speed without publishing it as playing")
+    func audioAVPlayerSeekStaysPaused() throws {
+        let engine = try AetherEngine()
+        let host = AudioAVPlayerHost()
+        engine.audioAVPlayerHost = host
+        engine.audioAVPlayerActive = true
+        engine.state = .seeking
+        #expect(!host.seekLandsPlaying)
+        engine.setRate(1.5)
+        #expect(host.rate == 0)
+        #expect(host.avPlayer.rate == 0)
+        #expect(host.avPlayer.defaultRate == 1.5)
     }
 
     @Test("AE#1190: a pause during an autoplay load that returned before readiness holds the speed")

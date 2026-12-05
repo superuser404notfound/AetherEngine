@@ -9339,11 +9339,9 @@ public final class AetherEngine: ObservableObject {
     /// still holds that load's `autoplay`, which a viewer's later play or pause has outlived.
     ///
     /// `.seeking` (AE#1190) answers from the transport the seek lands in, which is what the landing
-    /// reads too: the native host's intent, or the software and audio hosts' stash. A scrub that
-    /// started paused, or a seek a paused load held and replays, stays paused. Forwarded, the native
-    /// host's `setRate` set its play intent and started AVPlayer under the seek. Where no host
-    /// states an intent (the audio AVPlayer host, whose `setRate` already leaves a paused player
-    /// paused) the speed goes through as before.
+    /// reads too (`TransportControllable.seekLandsPlaying`). A scrub that started paused, or a seek a
+    /// paused load held and replays, stays paused. Forwarded, the native host's `setRate` set its play
+    /// intent and started AVPlayer under the seek. With no host the speed goes through as before.
     nonisolated static func rateWaitsForPlay(
         state: PlaybackState,
         rebuildResumesPlaying: Bool?,
@@ -9372,16 +9370,8 @@ public final class AetherEngine: ObservableObject {
             freshLoadInFlight: loadInFlight && !sessionPreservingReloadInFlight,
             nativeTransportIntent: nativeIsTransport ? nativeHost?.transportIntentIsPlaying : nil,
             mountAutostarts: Self.loadPerformsAutostart(loadedOptions),
-            seekTransportIntent: seekTransportIntent
+            seekTransportIntent: state == .seeking ? activeTransportHost?.seekLandsPlaying : nil
         )
-    }
-
-    /// AE#1190: the transport the seek in flight lands in, from the host the landing reads.
-    private var seekTransportIntent: Bool? {
-        if audioAVPlayerActive { return nil }
-        if let audioHost { return audioHost.transportIntentIsPlaying }
-        if let softwareHost { return softwareHost.transportIntentIsPlaying }
-        return nativeHost?.transportIntentIsPlaying
     }
 
     /// Maximum reliable forward rate: 3x for audio-only sessions, 2x for video.

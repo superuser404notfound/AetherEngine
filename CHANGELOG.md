@@ -128,7 +128,9 @@ the public-API contract.
 
 - **A speed set during a seek of a paused item no longer starts it (AE#1190).** `setRate` passed the speed
   on at `.seeking`, and the native host took it as a play press, so a scrub started paused, or a seek a
-  paused load held and replayed, landed playing. The speed now follows the transport the seek lands in.
+  paused load held and replayed, landed playing. The speed now follows the transport the seek lands in,
+  on every host. The software host no longer re-rates its clock in the middle of a seek either; the
+  landing starts at the new speed.
   A pause during an autoplay load that `load` returned from before readiness already held the speed
   since AE#1187; a test now pins that too.
 
