@@ -61,6 +61,14 @@ enum DiscRecognitionCache {
         return hit
     }
 
+    /// The title list of any recognition cached for `key`, whichever title it opened. Every entry of one
+    /// source lists the same titles, so a pick by playlist name can find its id here (AE#1171).
+    static func titles(key: String) -> [DiscTitle]? {
+        let prefix = "\(key)#"
+        lock.lock(); defer { lock.unlock() }
+        return order.last(where: { $0.hasPrefix(prefix) }).flatMap { entries[$0]?.titles }
+    }
+
     static func store(key: String, selectTitleID: Int?, _ recognition: DiscRecognition) {
         let ck = compositeKey(key, selectTitleID: selectTitleID)
         lock.lock(); defer { lock.unlock() }

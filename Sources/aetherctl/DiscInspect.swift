@@ -48,6 +48,9 @@ func runDiscInspect(url: URL, dump: Bool = false) -> Int32 {
             print("STREAM:      \(d.streamFiles.count) entries")
             for name in d.streamFiles.prefix(40) { print("  \(name)") }
             print("m2ts extents resolved: \(d.resolvedM2TSExtentCount)  total=\(bytesLabel(d.resolvedM2TSBytes))")
+            if d.cutPlayItems > 0 {
+                print("play items cut to in..out: \(d.cutPlayItems)  played=\(bytesLabel(d.playedM2TSBytes))")
+            }
             print("")
         }
     }

@@ -74,6 +74,9 @@ The event subjects below (`liveSourceReset`, `liveSourceReplayExhausted`, `liveR
 | A custom `IOReader` whose initial probe failed | throws | `.error` |
 | Dolby Vision with no compatible base layer on the software path | throws `AetherEngineError.dolbyVisionUnplayableOnSoftwarePath(profile:)` | `.error` |
 | An HLS playlist handed to the raw live path by a custom reader | throws `AetherEngineError.hlsPlaylistOnRawLivePath` | `.error` |
+| An encrypted MP4 loaded without `LoadOptions.decryption` keys for it (AE#1180) | throws `AetherEngineError.encryptedWithoutKey` | `.error` |
+| An encrypted MP4 whose `LoadOptions.decryption` key is wrong, or names none of its key IDs (AE#1180) | throws `AetherEngineError.decryptionFailed` | `.error` |
+| An encrypted MP4 whose first samples are clear meets a sample the keys do not cover after the load returned (AE#1180) | already returned | `.error(message)`, `errorInfo.kind` `.encryptedWithoutKey` or `.decryptionFailed` |
 | The session died after the load returned (source loss, a reload that never became ready, a track switch that failed) | already returned | `.error(message)` only |
 | A live session the engine cannot revive | already returned | no `.error`; `liveSourceReset` fires instead |
 
@@ -119,7 +122,7 @@ player.$state
 
 A string-backed struct, not an enum, so a kind added in a minor release cannot break a host's `switch`. Raw values are API and do not change.
 
-The kinds: `.sourceOpenFailed`, `.sourceRefused`, `.customSourceProbeFailed`, `.hlsFormatUnsupported`, `.hlsIngestFailed`, `.liveSourceUnavailable`, `.hlsPlaylistOnRawLivePath`, `.dolbyVisionRequiresHardware`, `.demuxedAudioLiveUnsupported`, `.nativeItemFailed`, `.noPlayableTrackWithinBudget`, `.masterPlaylistRejected`, `.vodSourceFailed`, `.sourceRateLimited`, `.softwarePipelineFailed`, `.audioSessionFailed`, `.reloadFailed`, `.liveReloadNeverReady`, `.audioTrackSwitchFailed`, `.audioBridgeProducedNoOutput`, `.storageExhausted`, `.sourceCertificateRejected`, `.sourceFabricatesRanges`.
+The kinds: `.sourceOpenFailed`, `.sourceRefused`, `.customSourceProbeFailed`, `.hlsFormatUnsupported`, `.hlsIngestFailed`, `.liveSourceUnavailable`, `.hlsPlaylistOnRawLivePath`, `.dolbyVisionRequiresHardware`, `.demuxedAudioLiveUnsupported`, `.nativeItemFailed`, `.noPlayableTrackWithinBudget`, `.masterPlaylistRejected`, `.vodSourceFailed`, `.sourceRateLimited`, `.softwarePipelineFailed`, `.audioSessionFailed`, `.reloadFailed`, `.liveReloadNeverReady`, `.audioTrackSwitchFailed`, `.audioBridgeProducedNoOutput`, `.storageExhausted`, `.sourceCertificateRejected`, `.sourceFabricatesRanges`, `.encryptedWithoutKey`, `.decryptionFailed`.
 
 Kinds that need their own handling:
 
@@ -131,6 +134,8 @@ Kinds that need their own handling:
   - Before the first segment is stored it arrives at once, without a muxer rebuild: every rebuild would fail the same way and restart at 0:00, losing the resume position. Later in a session the rebuilds run first, since a brief dip below the free reserve can clear.
   - A track switch or reload that rebuilds the session onto a full volume reports `.storageExhausted` too, not `.audioTrackSwitchFailed`. Switching again would fail the same way.
 - **`.sourceFabricatesRanges`** asks for a different load, not a retry. Load the source again with `sequentialOrigin` and `declaredDurationSeconds` (see [`sequentialOrigin`](#sequentialorigin)). The origin answered a byte range with other bytes (AE#958): a `206` named the requested offset, but the body did not hold the bytes the reader already had there. An IPTV timeshift archive answering on its own chunk boundary does this. Nothing past byte 0 can be placed.
+- **`.encryptedWithoutKey`** asks for keys, not a retry. The source's audio or video is CENC-encrypted and `LoadOptions.decryption` held no key for it. Load it again with the keys (see [`decryption`](#decryption)).
+- **`.decryptionFailed`** asks for the right key, not a retry. Keys were given, but the samples they decrypt do not decode, or a track's key ID has none of them. Fetch the key again and load with it.
 - **`.liveSourceUnavailable`**, **`.hlsFormatUnsupported`**, **`.hlsIngestFailed`**, **`.customSourceProbeFailed`**: see the sections below.
 
 How these kinds arrived in earlier releases is in [measurements.md › API history notes](measurements.md#api-history-notes).
@@ -371,6 +376,8 @@ options.escalatesToSoftwarePath  // default true; false declines the rebuild
 
 **Opting out.** A host that re-plans a failing title with its own ladder (a transcode rung, a second player) sets `escalatesToSoftwarePath = false` and gets the failure as `.error`. It is a tuning field, correctable through `reloadAtCurrentPosition(applying:)`.
 
+**H.264 HDR on the media playlist on tvOS.** When an H.264 HDR source plays the media playlist to a panel known to be in SDR (after a display refusal the engine latched, in this session or an earlier one, or on a display not eligible for HDR), AVPlayer shows it in wrong colours on tvOS. The engine takes the same step there, once the media playlist is mounted. The absorbed failure carries the domain `AetherEngine.H264HDRMediaPlaylist` and the code of this session's refusal, whether the playing item was refused or the #35 gate absorbed it. It carries 0 when the route was media-direct from the start (an earlier title's refusal latched, or a display not eligible for HDR). The media playlist still plays here, only in the wrong colours, so a rebuild refused before it tore the session down publishes no `.error`: the session stays on the media playlist. See [formats › HDR routing](formats.md#hdr-routing).
+
 **Live joins.** A live join takes the same step when the source delivers video for the whole keyframe wait (15 s), but no picture the native route can start a segment on: no IDR, and no recovery point with `recovery_frame_cnt` 0. A feed that carries only gradual intra refresh looks like this (AE#627). Reopening would join the same bitstream, so the first join does not spend its reopen cycles on it.
 
 - The absorbed failure carries the domain `AetherEngine.LiveJoin`.
@@ -481,7 +488,7 @@ Both refusals are thrown BEFORE any teardown, so a refused correction leaves the
 
 | Thrown | When |
 | --- | --- |
-| `AetherEngineError.loadIdentityNotCorrectable(fields:)` | the closure changed `isLive`, `audioOnly`, `nativeRemoteHLS`, `sequentialOrigin`, `heldSourceConnection`, `sharedOutputRole`, `timelineOrigin` or `sourceDiagnosticsContext`. Load the source again instead. See note 1. |
+| `AetherEngineError.loadIdentityNotCorrectable(fields:)` | the closure changed `isLive`, `audioOnly`, `nativeRemoteHLS`, `sequentialOrigin`, `heldSourceConnection`, `sharedOutputRole`, `timelineOrigin`, `decryption` or `sourceDiagnosticsContext`. Load the source again instead. See note 1. |
 | `AetherEngineError.sessionNotReloadable(_:)` | there is no session, or the source is a custom `IOReader` that reported itself non-seekable and cannot be reopened at the current position. Its `SessionReloadRefusal` says which (`.noActiveSession` / `.customSourceNotSeekable`); a correction can also throw the cases below. |
 | `AetherEngineError.sessionNotReloadable(.softwarePathCannotRepresentSource)` | the correction moves a native session onto the software path, and the source's only signal is IPT-PQ-c2 (Dolby Vision HEVC Profile 5 or 20, AV1 Profile 10.0). The software decoders pass that on as YCbCr, so the picture would render green/purple. |
 | `AetherEngineError.sessionNotReloadable(.dualLayerRouteNeedsFreshLoad)` | the correction changes `preferDualLayerDolbyVision` (or `dolbyVisionHandling` or `dualLayerRoute` while the preference is on) on a custom `IOReader` Profile 7 session. The in-place rebuild keeps the route the session was loaded with; call `load()` again with the new option. |
@@ -718,7 +725,7 @@ let player = try AetherEngine()
 | --- | --- |
 | `AetherEngine()` | `public init() throws`, `@MainActor`, an `ObservableObject`. Use one engine per playback surface. See note 1. |
 | `AetherPlayerSurface(engine:)` | SwiftUI view. Drop it in the tree; it mounts and binds an `AetherPlayerView` for you. |
-| `AetherPlayerView` | UIKit / AppKit view (`PlatformBaseView` is `UIView` or `NSView`). Hosts the engine's layer. |
+| `AetherPlayerView` | UIKit / AppKit view (`PlatformBaseView` is `UIView` or `NSView`). Hosts the engine's layer. On iOS the picture follows the view's animated resize, a rotation included (AE#1167). |
 | `bind(view:)` | Attach a view. The engine swaps the hosted `CALayer` per session (`AVPlayerLayer` or `AVSampleBufferDisplayLayer`), so a bound host needs no per-route branch. See note 2. |
 | `unbind(view:)` | Detach. The engine holds its views weakly, so this is for hosts that reuse one engine across surfaces. Unbinding the view the layer is on moves the layer to the most recently bound view still alive. |
 
@@ -736,12 +743,14 @@ try await player.reloadAtCurrentPosition()
 
 | Symbol | Contract |
 | --- | --- |
-| `load(url:startPosition:options:audioSourceStreamIndex:discTitleID:)` | `async throws -> SourceProbe?`. Discardable. Tears down any running session first. Returns the load's own `SourceProbe`, so no second probe is needed. nil on the `nativeRemoteHLS` bypass (no probe runs there), and when a URL source plays although its probe failed. |
-| `load(source:startPosition:options:audioSourceStreamIndex:discTitleID:)` | Same, for `MediaSource.url` or `.custom(IOReader, formatHint:)`. A custom source whose initial probe fails throws, since it cannot be reopened by URL. |
+| `load(url:startPosition:options:audioSourceStreamIndex:discTitleID:discPlaylist:)` | `async throws -> SourceProbe?`. Discardable. Tears down any running session first. Returns the load's own `SourceProbe`, so no second probe is needed. nil on the `nativeRemoteHLS` bypass (no probe runs there), and when a URL source plays although its probe failed. |
+| `load(source:startPosition:options:audioSourceStreamIndex:discTitleID:discPlaylist:)` | Same, for `MediaSource.url` or `.custom(IOReader, formatHint:)`. A custom source whose initial probe fails throws, since it cannot be reopened by URL. |
 | `reloadAtCurrentPosition()` | `async throws`. Background reopen at the current position, keeping the options. See note 1 and [below](#reloading-at-the-current-position). |
 | `prepareForItemReplacement()` | One-shot. Keeps the current native `AVPlayerItem` attached until the next `load()` replaces it atomically. See note 2. |
 | `stop(resetDisplayCriteria:finalTeardown:)` | Ends the session: `state` becomes `.idle`, `startupProgress` becomes nil. See note 3. |
 | `AetherEngine.externalSubtitleTrackIDBase` | `100_000`. Synthetic ids of external subtitle tracks start here. |
+
+`discPlaylist` opens a Blu-ray title by its playlist file (`00800.mpls`, as `TitleInfo.playlist` names it; case and the `.mpls` suffix do not matter) and wins over `discTitleID`. The name has to be one of `discTitles`: a name the disc lacks, a playlist the engine leaves out of the list (under 10 s, or a repeated-clip decoy), or any name on a DVD opens the main title. `discTitles` stays the whole disc, so a folder with a `preferredPlaylist` reads every playlist for it, on every open of the session; a name equal to the preference keeps the one-playlist read (AE#1171).
 
 1. **`reloadAtCurrentPosition()` with nothing to reload.** On a custom source it throws `sessionNotReloadable` when there is no session or the reader is forward-only (AE#526). On a URL source with no session it returns without doing anything. Read `sessionReloadRefusal` first to tell the two apart.
 2. **`prepareForItemReplacement()`** is for a host that mounts the engine's own player layer. Without it, that layer shows black across the nil-item gap of a foreground episode or playlist change. The next `load()` consumes it, `stop()` cancels it, and it has no effect when the outgoing session is not native. PiP hosts do not need it: an active PiP window already forces the handover (AE#158).
@@ -750,6 +759,23 @@ try await player.reloadAtCurrentPosition()
 3. **`stop` parameters.** `resetDisplayCriteria: false` keeps the panel in its current mode across an item handoff. `finalTeardown` (default: the value of `resetDisplayCriteria`) says the host is leaving playback, not handing off to another `load()`. Only a final teardown honours `deactivatesAudioSessionOnStop`. To keep the panel mode and still release the session, pass `resetDisplayCriteria: false, finalTeardown: true`.
 
 A custom source (`IOReader`, the disc-folder readers) is described under [Custom byte sources](#custom-byte-sources-ioreader).
+
+### A DASH manifest the host builds
+
+An API that returns separate video and audio URLs with `SegmentBase` ranges, and no MPD, can still play (AE#1181). Write an on-demand MPD for them to a local file ending in `.mpd`, and load its `file://` URL like any other.
+
+```swift
+let mpd = FileManager.default.temporaryDirectory.appendingPathComponent("\(itemID).mpd")
+try manifestXML.write(to: mpd, atomically: true, encoding: .utf8)
+var options = LoadOptions()
+options.httpHeaders = ["Referer": "https://example.com/"]
+try await player.load(url: mpd, options: options)
+```
+
+- Give the MPD element an absolute http(s) `BaseURL`. Representation URLs resolve against it, and credential headers in `httpHeaders` go only to its origin. Every other header goes to every representation host.
+- Keep the file until the session ends. The engine reads it again when a route change or a reload reopens the source.
+- Give every item a file of its own. The engine keys session state by the URL, so episode 2 written over episode 1's file would be read by episode 1's next reopen.
+- The same profile and refusals apply as for a remote MPD. See [formats.md, MPEG-DASH](formats.md#mpeg-dash-on-demand).
 
 ### Reloading at the current position
 
@@ -808,6 +834,7 @@ The probe functions read a source's metadata without starting a session. They ar
 | `ProbeError` | `invalidLimits`, `inputLimit`, `packetLimit`, `packetSizeLimit`, `timedOut`, `invalidReaderResult`, `unsupportedURL`, `sourceBusy`; `errorDescription` describes the stop. Explicit caller cancellation throws `CancellationError` instead. |
 
 1. **`probe`.** `options` is read for `httpHeaders` and `skipsContainerAttachments` only. Optional trailing `limits` and `cancellation` control the whole operation (below). For a custom reader the caller keeps ownership: `close()` is not called, and the cursor is left unspecified.
+   - `probe`, `probeDetectingAtmos` and `probe(...detecting:)` take a trailing `discTitleID` (AE#1172) and `discPlaylist` (AE#1171, the title by its playlist file, as on `load`); `probeDolbyVisionEnhancementLayer` takes neither. On a disc it opens that title, so tracks, duration and `discChapters` describe it; an id the disc lacks opens the main title, as `load` does. `selectedDiscTitleID` says which one was opened.
 2. **`probeDolbyVisionEnhancementLayer`** reads within the load path's own packet and byte ceilings. `options` is read for `httpHeaders` only. Nil when the source is not Profile 7, or no RPU turns up in the budget. Not for the playback-start path.
    - Single-track sources only: an enhancement layer on its own PID or track is not joined here.
    - URL only, and the caller cannot bound it. For a custom source, a byte budget or cancellation, ask `probe(source:detecting: .dolbyVisionEnhancementLayer, limits:cancellation:)` instead.
@@ -904,8 +931,12 @@ A cold open costs time. On a non-fast-start MP4 it takes two to three sequential
 **Where the bytes live.** A warm also hands the load the resolved location:
 
 - A resolver URL that answers 302 with a temporary edge target is resolved once, by the warm. The session starts at that target and does not resolve the chain again. If that lease has run out by then, it falls back to the source URL through the same ladder a mid-session expiry uses.
-- Credential headers (`Authorization`, `Cookie`, `X-Emby-Token` and the rest of the #126 set) never travel to a cross-origin target, whether reached through a redirect or pinned from a warm.
-- An https source that redirects to plain http on a public name is followed over https instead (#954), because App Transport Security would refuse the http hop. Local names, IP literals and hosts the app's own `NSAppTransportSecurity` already allows over http keep the redirect as sent. The engine's own HTTP/1.1 transports are not bound by ATS and follow the hop as sent, without credentials.
+- Credential headers never travel to a cross-origin target, whether reached through a redirect or pinned from a warm.
+- A credential header is one of `Authorization`, `Proxy-Authorization`, `Cookie`, `X-Emby-Token`, `X-Emby-Authorization`, `X-MediaBrowser-Token`, `X-Plex-Token`, `X-Api-Key`, `Api-Key` and `X-Profile-Token` (added in AE#1159), case ignored. Any other header goes to every target, like `User-Agent`, because a header-dependent proxy (#8) needs it there.
+- An https source that redirects to plain http is followed over https instead (#954). That holds on every transport the engine runs, its own HTTP/1.1 ones included.
+- A hop back to the origin that sent the redirect (same host, and the same port once upgraded) is always upgraded, whatever the app's ATS settings allow, because that origin just answered over TLS (AE#1159). Before, an app with `NSAllowsArbitraryLoads` followed it over plain http.
+- The exception is the redirecting URL itself sent to http. That server means it, and asking again over https would only loop, so the next rule decides.
+- A hop to any other origin is upgraded when it is a public name, because App Transport Security would refuse the http hop. Local names, IP literals and hosts the app's own `NSAppTransportSecurity` already allows over http keep that redirect as sent, without credentials.
 
 **Remote disc images** (`.iso` / `.img` / `.udf` over HTTP) adopt a warm too (#647).
 
@@ -949,7 +980,7 @@ All of it is explained below.
 | --- | --- |
 | `DiscDirectoryReader`, `HTTPDiscDirectoryReader` | A Blu-ray ripped as a `BDMV` folder, or a DVD-Video as a `VIDEO_TS` folder, for `.custom(reader)`. See the note below and [Blu-ray folders](formats.md#disc-dvd--blu-ray-iso). |
 
-`discFiles` lists the files (root-relative path and size), `openDiscFile(_:)` opens one, and `preferredPlaylist` optionally names the title's `.mpls`. `HTTPDiscDirectoryReader(files:preferredPlaylist:httpHeaders:)` serves each `File` (path, size, url) from its own `Range` origin.
+`discFiles` lists the files (root-relative path and size), `openDiscFile(_:)` opens one, and `preferredPlaylist` optionally names the title's `.mpls`, which is then the only playlist read and the only title. `discPlaylist` on `load` or `probe` overrides it and reads the whole disc. `HTTPDiscDirectoryReader(files:preferredPlaylist:httpHeaders:)` serves each `File` (path, size, url) from its own `Range` origin.
 
 ### `cancel()` unblocks, it does not invalidate
 
@@ -1017,7 +1048,7 @@ A rebuild consumes no new stream. Anything a host sets up at the moment it hands
 | `maxSupportedRate` | 2.0 for video, 3.0 audio-only. Query after load; returns 2.0 while idle. Size a speed picker against it. |
 | `audioDelaySeconds`, `setAudioDelay(_:)` | Lip-sync correction. See [Audio delay](#audio-delay). |
 | `volume` | Pass 0.0 to 1.0 (not clamped). A write before a session exists is remembered and applied at load. |
-| `selectTitle(id:)`, `selectChapter(id:)` | Disc titles and chapters. See the note below. |
+| `selectTitle(id:)`, `selectTitle(playlist:)`, `selectChapter(id:)` | Disc titles and chapters. See the note below. |
 
 **`play()` during a load.** A `play()` while a `load()` is still running does not reach AVPlayer and does not change `state` (AE#1117). The engine holds it, and only the end of the load acts on it.
 
@@ -1028,7 +1059,7 @@ A rebuild consumes no new stream. Anything a host sets up at the moment it hands
 
 Before, such a press wrote `.playing` at once. On the harness that was 30 ms into the load, about 2 s before the first frame, so a host spinner fell early. On a paused mount the press was lost: the state read `.playing` for a moment and the session ended up paused.
 
-**Titles and chapters.** `selectTitle` is synchronous and returns before the switch. It rebuilds the session at the start of the new title, like a fresh load. A pick made while a `load` is still running waits for that load to return, as an audio pick does. When several picks wait like that, only the last one rebuilds. It ignores an unknown id, the title already playing, and a forward-only custom source; a reload that fails is only logged. `selectChapter` looks only in `discChapters` and seeks with `exact: true`. It cannot reach container chapters (`mediaChapters`): pass their `startSeconds` to `seek(to:exact: true)`.
+**Titles and chapters.** `selectTitle` is synchronous and returns before the switch. It rebuilds the session at the start of the new title, like a fresh load. A pick made while a `load` is still running waits for that load to return, as an audio pick does. When several picks wait like that, only the last one rebuilds. It ignores an unknown id, the title already playing, and a forward-only custom source; a reload that fails is only logged. `selectTitle(playlist:)` names the Blu-ray title by its playlist file and switches the same way. On a folder opened with `preferredPlaylist`, whose list holds one title, it reads the named playlist alone and opens it; a name the folder does not list is ignored (AE#1171). `selectChapter` looks only in `discChapters` and seeks with `exact: true`. It cannot reach container chapters (`mediaChapters`): pass their `startSeconds` to `seek(to:exact: true)`.
 
 ### Seeking
 
@@ -1156,6 +1187,7 @@ Failures:
 | `$errorInfo` | `PlaybackErrorInfo?`, the machine-readable half of `.error`: a `PlaybackErrorKind` token, plus the underlying `NSError` domain and code where one is involved. Non-nil exactly while `state` is `.error`, and assigned before it. Classify on this, never on the message. See [How a load ends](#how-a-load-ends). |
 | `$playbackPhase` | The one derived state to rely on, and **the only one of these that tracks motion**. See [`playbackPhase`](#playbackphase). |
 | `$isBuffering`, `$isSeeking`, `$seekTarget` | The raw inputs `playbackPhase` combines. See the note below. |
+| `$rebufferProgress` | `RebufferProgress?`: how far a rebuffer is from resuming, for a determinate bar. Non-nil exactly while the phase is `.rebuffering`. See [Rebuffer progress](#rebuffer-progress). |
 | `sourceAuthorizationRefused` | `AnyPublisher<Int, Never>`: the origin answered 401 or 403 to the session's request headers mid-session. One value (the status) per header set. Renew and call `updateRequestHeaders(_:)`; see [Rotating a credential without a rebuild](#rotating-a-credential-without-a-rebuild). |
 | `seekEvents` | `AnyPublisher<SeekEvent, Never>`. See [Seek events](#seek-events). |
 | `$isClockHeld`, `clockHoldEvents` | The software host's clock hold (#800). See [Clock hold](#clock-hold). |
@@ -1179,6 +1211,34 @@ Prefer `$playbackPhase` over stitching `state` + `isBuffering` + `isSeeking` tog
 - **`.stalled(reconnecting: true)`** is a reader that is retrying. **`false`** is a reader that has used up its retries and handed recovery to the producer's reopen. Both mean the source is down.
 - **`.rebuffering`** is published on the AVPlayer-backed paths: the native loopback session, direct remote HLS, and the bare-AVPlayer audio host (a starved progressive stream, once the item has played). `.stalled` cannot occur there, because there is no reader. The software video host publishes it too, from the moment one of its pumps pauses the synchronizer to refill (a dry ring at the live edge, a dry source on live without a DVR window, or an audio lead used up on demand).
 - A source whose connection is retrying reads as `.stalled` on the FFmpeg-backed hosts (software video, FFmpeg audio) once the reader's ladder is running.
+
+#### Rebuffer progress
+
+`$rebufferProgress` says how far a rebuffer is from resuming. It is non-nil exactly while `playbackPhase` is `.rebuffering`, and it is set before the phase, so a `$playbackPhase` sink can read it (AE#1168).
+
+| Field | Meaning |
+|---|---|
+| `bufferedSeconds` | Seconds buffered ahead of the playhead, by the measure the resume waits on. nil where the path cannot measure it. |
+| `targetSeconds` | The buffer at which the engine resumes. nil where AVPlayer decides. |
+| `fraction` | `bufferedSeconds / targetSeconds`, capped at 1. nil without both. |
+
+A target exists only where the engine itself decides when playback resumes:
+
+| Path | `bufferedSeconds` | `targetSeconds` |
+|---|---|---|
+| Software host | The audio lead, or the media buffered ahead when the cushion is further from its threshold. | 2 s of audio lead, or the live cushion. Always set. |
+| AVPlayer video paths (loopback, `nativeRemoteHLS`) | Media AVPlayer holds contiguously ahead of the on-screen frame. | Only for a live session loaded with `liveRebufferResumeSeconds`. |
+| Audio-only hosts | nil | nil |
+
+**Why the AVPlayer paths have no target by default.** AVPlayer resumes on its own estimate of the delivery rate, and no API exposes that threshold. A bar drawn against a guessed target either fills before playback resumes or is cut off halfway. `LoadOptions.liveRebufferResumeSeconds` moves the decision to the engine: once that much media stands ahead of the playhead, the engine calls `playImmediately(atRate:)`, and the option's value becomes the target. AVPlayer can still roll earlier by itself. The bar then ends short of full, but it never stands full while playback waits.
+
+The target is shown only for a hold the engine will actually end: after the session's first roll, while AVPlayer waits to minimize stalls, and with no seek in flight. Any other hold reports `bufferedSeconds` with no target.
+
+**Picking the value.** About 2 s matches the software path. AVPlayer never buffers past its forward buffer, 4 s on the loopback, so a target closer than 1 s to it is lowered to 1 s under it and logged once per load. A target above the live cushion is never reached either, and then AVPlayer resumes first on every stall.
+
+**On the software host** the fraction reaches 1 exactly when the pump resumes the clock. The reading the resume was granted on is published last, so a bar ends full. With a live cushion two conditions gate the resume, and the reading names whichever is further from its threshold, so `bufferedSeconds` and `targetSeconds` can switch between the audio lead and the cushion within one hold. Draw `fraction`, not the seconds. A source that ends during the hold resumes at once, whatever the fraction says.
+
+**What the host must do:** key the bar's visibility on `$playbackPhase` and its value on `fraction`. Fall back to an indeterminate spinner when `fraction` is nil. For a spoken status (VoiceOver), `fraction` changes in steps of at least 0.1 s of buffer, so announce on a coarser grid of your own.
 
 #### Seek events
 
@@ -1327,7 +1387,7 @@ It is per engine instance, so several engines at once can be told apart without 
 
 `$videoFormat` is the format being presented, after the panel-driven mapping.
 
-- **macOS** has no per-mode capability table. Suppose the clamp sent a Dolby Vision session to `.hdr10`. Once the item AVFoundation plays turns out to carry a `dvh1` / `dvhe` sample entry, the format is upgraded back to `.dolbyVision` (AE#515).
+- **macOS** has no per-mode capability table. Suppose the clamp sent a Dolby Vision session to `.hdr10`. Once the item AVFoundation plays turns out to carry a `dvh1` / `dvhe` sample entry, or the engine served a Dolby Vision record in `init.mp4` (Profile 8.1, and Profile 7 served as 8.1), the format is upgraded back to `.dolbyVision` at `readyToPlay` (AE#515, Sodalite#268). A display presenting no HDR keeps `.sdr`.
 - **tvOS.** The panel side does not come from the headroom alone. A session serving an HDR master that AVFoundation has not refused publishes the presented format half a second in. A display that takes an HDR master is presenting HDR; one that does not refuses within 54 to 61 ms. `currentEDRHeadroom` has been measured reading 1.00 through exactly that acceptance (AE#459).
 
 #### Scan type
@@ -1379,6 +1439,7 @@ It is per engine instance, so several engines at once can be told apart without 
 **`$sourceVideoStreamFormat`** carries the source video stream's `pixelFormat` ("yuv420p10le"), `bitDepth`, `colorPrimaries`, `transfer`, `matrix`, `range` and `profile` ("Main 10"). They use libav's names, as the container and the probe's decoder declared them.
 
 - A field the stream leaves unspecified is nil, never a guessed BT.709.
+- Two readings the demuxer writes into the stream count as declared and show up here. An untagged standard-definition stream reports BT.601 ([formats › HDR routing](formats.md#hdr-routing)), and a stream marked by `untaggedVideoColor` reports what that option made it.
 - `colorPrimariesLabel`, `transferLabel`, `matrixLabel` and `rangeLabel` give the names a viewer reads ("BT.2020", "PQ (SMPTE ST 2084)", "BT.2020 NCL", "Limited").
 - nil before load and without video.
 - On the probe-free remote-HLS bypass it describes the DELIVERED stream, read back from AVPlayer's item video track once that resolves. Colour and range come from the format description. `profile`, `bitDepth` and `pixelFormat` come from its avcC / hvcC record (nil where the codec has neither, AV1 and VP9 included). Under a server-side transcode this describes the transcode, not the library's file; that is the point of reading it there.
@@ -1441,6 +1502,8 @@ The rest of this section describes the reload.
 - **A pick during a load** waits until that `load` returns, then rebuilds. `audioTracks` is published before the load's display handshake, and a rebuild that replaced the load there lost the HDR route (AE#1061). The host's `load()` now also returns normally instead of throwing `CancellationError`. To skip the extra rebuild, pass the track to `load` as `audioSourceStreamIndex`.
 - **Transport.** Like `reloadAtCurrentPosition()`, it comes back in the session's transport state: a paused session stays paused. A `play()` or `pause()` that arrives while the rebuild waits on I/O decides the final state.
 - **Seeking survives it.** `canSeek` keeps the source's answer on both paths, so a scrubber stays up after the switch.
+- **A seek during the switch is kept.** The switch raises `.loading` before it tears the old session down, so a seek that lands then is stashed like any seek during a load (#178). On VOD the teardown no longer rejects it, and `isSeeking` stays true across it. The rebuild reopens at the seek's target, and the stashed seek still replays there once the rebuild settles. That replay is what reports `.landed`. A target within 2 s of the end (`rebuildReopenEndMarginSeconds`) reopens at the old playhead instead, and the replay ends playback like any seek to the end. If the rebuild fails, the seek ends `.rejected(.noActiveSession)`. Only a host seek (`.programmatic`, a remote command or a PiP skip) is kept, and only by a rebuild of the same title. A title switch starts the new title at its head, as before.
+- **On live a seek during the switch is still rejected** (`.rejected(.noActiveSession)`). The teardown resets the DVR window and the timeline the target was measured on, so the rebuild rejoins at the live edge. Seek again once the switch is done.
 - **A live session stays live.** The rebuild keeps `$isLive` and the DVR window as `load` set them, so `startRecording(to:)` works after a switch. A recording running at the switch ends with `.ended(.sessionEnded)`, as at any session end.
 
 It does nothing in these cases. Every refusal is logged, so a picker that does nothing can be explained:
@@ -1670,7 +1733,7 @@ Hosts can supply other positive limits. Ordinary subtitle selection behaves as b
 **`HLSLiveIngestReader`.** Allocates one ephemeral `URLSession` per tune (64 connections per host, private in-memory cookie store), shared by its companion audio reader and live reopen. Unsupported shapes surface a typed `HLSIngestError`.
 
 - **Headers.** They go with the playlist, every segment and every AES key, because a tokenized IPTV origin checks them per request.
-- **Credentials.** Credential headers (`Authorization`, `Cookie`, `X-Emby-Token`, `X-Plex-Token`, `X-Api-Key`, `Api-Key` and the like) go only to the playlist's own origin, never downgraded from https to http. A URI the playlist points at another host gets the non-credential headers without them, the same rule a redirect follows.
+- **Credentials.** Credential headers (the set listed under [Warming a source before it is loaded](#warming-a-source-before-it-is-loaded)) go only to the playlist's own origin, never downgraded from https to http. A URI the playlist points at another host gets the non-credential headers without them, the same rule a redirect follows.
 - **Cookies.** When a caller passes a `Cookie` header, the tune's stored `Set-Cookie` values merge with it instead of being suppressed. Another host gets the stored cookies scoped to it: the ones it set itself (a CDN session cookie such as Akamai `hdntl`) and any a server set for a shared parent domain. Another port or plain http on the playlist's host gets no stored cookies, since cookies are not scoped by port.
 - **Lifetime.** `cancel()` is `close()`, because the underlying FIFO is one-shot. A failed `load()`, `stop()` or `releaseVideoPipelineForBackground()` closes the reader and invalidates its tune transport; supply a fresh instance to retune.
 
@@ -1981,7 +2044,7 @@ engine.releaseOutgoingPicture()   // once the fade is done
 ```
 
 - **What is held.** The frame on screen, read by the same routes an audio switch uses: the native output, the software renderer, and for Dolby Vision without a displayable base layer the compositor or the reshaped still. An HDR source is held as HDR. Panel mode across the load is unchanged, since a `load()` keeps the display criteria anyway.
-- **It pauses playback first.** The native output vends a paused frame in about 20 ms and a playing one only after ~300 ms. An item that already played to its end vends nothing to a new output, so the engine steps it 1 ms back, which makes it render its last frame again (about 17 ms on a Mac), and puts it back at its end after the read. The call returns once the picture is up; call `load()` after it.
+- **It pauses playback first.** The native output vends a paused frame in about 20 ms and a playing one only after ~300 ms. An item that already played to its end vends nothing to a new output, so the engine steps it 1 ms back, which makes it render its last frame again (about 17 ms on a Mac), and puts it back at its end after the read. When the audio runs past the last frame, the step starts from where the picture ends (the end of the seekable range), because a step that lands after the picture renders nothing. The call returns once the picture is up; call `load()` after it.
 - **Dolby Vision through the compositor.** That still plays from a file in the session's cache, which the next `load()` deletes. The hold moves the file out first and deletes it when the picture comes down.
 - **Its own surface.** Pass a view of its own, not the one bound with `bindStillView(_:)`. An audio switch never lays its still on a view that holds the host's picture; it holds nothing there instead.
 - **It survives every `load()`,** whichever route the next item takes (native to software and back).
@@ -2227,7 +2290,7 @@ Two families: cache-backed stills from the active session (no second connection)
 1. **`scrubThumbnail`** works on single-connection sources where a second demuxer is refused (debrid / torrent links, IPTV accounts capped at one request). A native session decodes from its segment cache; a software session from its packet cache (VOD, AE#605) or its DVR packet ring (live, #544). A VOD target outside what is retained returns nil, not the nearest retained frame. A still whose session ended while it decoded (a `stop()`, a new `load()`) also returns nil, so a zap never puts the old item's picture on the new timeline.
 2. **The two variants** also serve software sessions. The live one reads the DVR packet ring (#544). The VOD one reads the packet cache its seeks land in (AE#605), from keyframe to target, on the same axis `seek(to:)` takes.
 
-**`supportsCacheBackedStills`** is true for any native session, a software live session, a software VOD session reading a remote source, and one playing a local file. False before load.
+**`supportsCacheBackedStills`** is true for any native session, a software live session, a software VOD session reading a remote source, and one playing a local file. A local `.mpd` counts as a remote source: its media is remote. False before load.
 
 - Show or hide the scrub-preview feature based on it. It reports capability, not whether a given frame is available. A brief nil from `scrubThumbnail` while a segment is still being produced, or for a position the cache does not hold, is expected and means "time only, no image".
 - A software session playing a local file keeps no packet cache, so a `FrameExtractor` decodes its stills from the file. No connection is opened. `scrubPreviewFrame` honours `isCancelled` and the 750 ms / 900 packet bound, and reports the decoded frame's own time as `actualSeconds`. A Dolby Vision Profile 7 title shows its base layer. A file URL on a network mount opens a second file handle to that mount.
@@ -2283,11 +2346,12 @@ This is the scrub preview for Dolby Vision without a displayable base layer (Pro
 
 ### `FrameExtractor`
 
-`FrameExtractor` is an `actor` that takes stills off playback: `thumbnail(at:maxWidth:)`, `preview(at:maxWidth:)`, `snapshot(at:maxSize:)`, `prewarm()`, `shutdown()`. Create it over a URL with `init(url:httpHeaders:selectTitleID:yieldWhile:)` or over an `IOReader` with `init(reader:formatHint:yieldWhile:)`. It opens its own demuxer, so it needs a source that tolerates a second connection.
+`FrameExtractor` is an `actor` that takes stills off playback: `thumbnail(at:maxWidth:)`, `preview(at:maxWidth:)`, `snapshot(at:maxSize:)`, `prewarm()`, `shutdown()`. Create it over a URL with `init(url:httpHeaders:selectTitleID:yieldWhile:)` or over an `IOReader` with `init(reader:formatHint:selectTitleID:yieldWhile:)`. On a disc source (an ISO, a `DiscDirectoryReader` folder), `selectTitleID` picks the title the stills come from; nil is the main title. It opens its own demuxer, so it needs a source that tolerates a second connection.
 
 It never touches the playback pipeline, the HLS loopback server or the engine's shared state, so a scrub-preview decode cannot disturb the frame on screen.
 
 - `makeFrameExtractor()` builds one for the loaded session. It is nil when nothing is loaded, or when a custom reader cannot give an independent clone.
+- On a disc it follows the title playing when it is built, for a URL and a custom reader alike. After `selectTitle(id:)`, build a new one.
 - The engine does not retain it, so the caller owns its lifecycle.
 - For an item with no session (a Recents row), create one directly.
 
@@ -2473,6 +2537,7 @@ These are counted from the metadata, like the `bed levels` log line, so an activ
 - Registrations are counted: a value registered twice stays redacted until it is unregistered twice.
 - Returns false for a value under four bytes.
 - `redacted(_:)` returns a line as the handler would receive it, for a line a host or tool prints itself next to the engine's.
+- `LoadOptions.decryption` keys need no registration. The engine never writes them to a log line (see [`decryption`](#decryption)).
 
 ### Failed live starts
 
@@ -2684,7 +2749,7 @@ All fields default to safe values; the tables below are the full set. Options wi
 
 Every field is a `var`. All but three are also `init` parameters. The three exceptions are `sourceDiagnosticsContext`, `softwareDVRRetention` and `liveDVRByteBudget`: set them as properties after `LoadOptions(...)`.
 
-A "tuning field" is one that `reloadAtCurrentPosition(applying:)` can correct on a running session. `isLive`, `audioOnly`, `nativeRemoteHLS`, `sequentialOrigin`, `sourceDiagnosticsContext`, `heldSourceConnection` and `sharedOutputRole` identify the session and cannot be corrected (see [Correcting a `LoadOption`](#correcting-a-loadoption-without-restarting-the-item)).
+A "tuning field" is one that `reloadAtCurrentPosition(applying:)` can correct on a running session. `isLive`, `audioOnly`, `nativeRemoteHLS`, `sequentialOrigin`, `sourceDiagnosticsContext`, `heldSourceConnection`, `sharedOutputRole` and `decryption` identify the session and cannot be corrected (see [Correcting a `LoadOption`](#correcting-a-loadoption-without-restarting-the-item)).
 
 ### Source and network
 
@@ -2694,12 +2759,14 @@ A "tuning field" is one that `reloadAtCurrentPosition(applying:)` can correct on
 | `sourceDiagnosticsContext` | nil | Optional opaque `SourceNetworkDiagnostics.Context`, kept by AVIO/HLS requests and internal reloads for host-side diagnostics. No effect on headers sent, request policy or playback. See [Source network events](#source-network-events). |
 | `maxConcurrentSourceRequests` | nil | Most requests the reader may have open against this origin at once. See [`maxConcurrentSourceRequests`](#maxconcurrentsourcerequests). |
 | `sourceOpenPolicy` | `SourceOpenPolicy()` | HTTP VOD opening budgets: `firstByteTimeout` (15 s) and `sizeProbeTimeout` (25 s). See [`sourceOpenPolicy`](#sourceopenpolicy). |
+| `detourBlockBudgetSeconds` | nil | The longest one detour block fetch waits before the reader reconnects, for this load only. nil keeps 4 s. See [`detourBlockBudgetSeconds`](#detourblockbudgetseconds). |
 | `heldSourceConnection` | false | Ask the source **once** and pull it, instead of asking again every 8 to 16 MB of drain (AE#377). **Names the session.** See [`heldSourceConnection`](#heldsourceconnection). |
 | `sequentialOrigin` | false | Declare an origin that fakes its range answers: one long-lived unranged GET, no ranged probes, a non-seekable byte source (pb). See [`sequentialOrigin`](#sequentialorigin). |
 | `declaredDurationSeconds` | nil | Trusted duration, overriding the container's. Required together with `sequentialOrigin` on VOD, where the tail read is gone. |
 | `probesize`, `maxAnalyzeDuration` | nil | Caller-bounded open-time probe budget (defaults 50 MiB / 60 s on VOD, 50 MiB / 15 s on live). `probesize` is in bytes, `maxAnalyzeDuration` in **microseconds** (60 s is `60_000_000`). See the note below. |
 | `skipsContainerAttachments` | false | Never read a Matroska source's attached files (AE#956). See [`skipsContainerAttachments`](#skipscontainerattachments). |
 | `readsContainerAttachmentsAtOpen` | false | Read a Matroska source's attached files while it opens, before the first frame, instead of after it (AE#1129). See [`readsContainerAttachmentsAtOpen`](#readscontainerattachmentsatopen). |
+| `decryption` | nil | Clear-key CENC keys (`ClearKeyDecryption`) for an encrypted MP4 or fragmented MP4 (AE#1180). **Names the session.** See [`decryption`](#decryption). |
 
 **`probesize`, `maxAnalyzeDuration`.** They fail **open** as long as some stream resolves: a budget that is too tight loads, with late-resolving tracks silently missing. If you tighten them, check that the tracks you need are there. A budget within which no stream resolves throws. Do not pass `0` for `maxAnalyzeDuration`; FFmpeg maps it to a shorter heuristic. Live loads default to 50 MiB / 15 s with a 6-frame `fps_probe_size` cap. That skips FFmpeg's 20-frame frame-rate wait on MPEG-TS while keeping mid-GOP HEVC headroom. Audio-only live HLS and companion audio renditions default to 8 MiB / 5 s with the same 6-frame cap. Raw live HTTP streams whose initial bytes carry at least three aligned 188-byte TS or 192-byte M2TS packets with valid TS headers and a non-text `Content-Type` open directly as `mpegts`.
 
@@ -2744,6 +2811,7 @@ A "tuning field" is one that `reloadAtCurrentPosition(applying:)` can correct on
 | `liveEdgeCushionSeconds` | nil | How far behind the live edge a live session plays, in seconds. See [`liveEdgeCushionSeconds`](#liveedgecushionseconds). |
 | `liveJoinsAtPlaylistStart` | false | Joins a live HLS ingest at the oldest segment its playlist lists instead of near the edge, for "start from the beginning" on a recording in progress. See [Starting a recording in progress from its beginning](#starting-a-recording-in-progress-from-its-beginning). |
 | `liveJoinStartsImmediately` | true | Cuts AVPlayer's stall-avoidance wait short once at the live join, on an item that has reached `readyToPlay`, over a buffer that is non-empty and at least 1.5 s deep (AE#684). No host can reach this join wait otherwise. See [The tail after the first serve](#the-tail-after-the-first-serve-and-which-signal-survives-it). |
+| `liveRebufferResumeSeconds` | nil | Ends a mid-stream rebuffer of a live session on the AVPlayer paths with `playImmediately` once this many seconds stand buffered ahead, and publishes the value as `rebufferProgress.targetSeconds` (AE#1168). Never for the join, a seek or a pause. Ignored for VOD and on the software path. Lowered to 1 s under the forward buffer when it would not fit. A resume on a thinner cushion can stall again sooner. See [Rebuffer progress](#rebuffer-progress). |
 | `liveBlockingReload` | nil (auto) | LL-HLS blocking-reload override for loopback live sessions. Auto decides from the observed upstream cadence, which is what keeps a bursty relay out of a `-15410` loop. |
 | `nativeRemoteHLS` | false | Hand a remote `master.m3u8` straight to AVPlayer: no demuxer probe, no loopback. Built for `isLive: true`; a remote HLS VOD URL reaches this route anyway (AE#154). The clock here is item time; see `clock.$sourceTime` (AE#616). |
 | `nativeRemoteHLSIngestFallback` | true | The #168 / #293 carriage recovery and the #363 recovery after a 401/403 refusal on the bypass. Setting it false turns both off. |
@@ -2765,7 +2833,7 @@ Neither live startup option (`liveStartupGraceSeconds`, `liveStartupSingleSegmen
 | `audioBridgeMode` | `.surroundCompat` | Bridge encoder for codecs that cannot be stream-copied into fMP4. `.surroundCompat` uses EAC3 for a source with more than two channels, and FLAC for two or fewer (no surround to carry). `.lossless` uses FLAC up to 7.1 throughout and needs a sink that accepts multichannel LPCM. A layout FLAC cannot label in fMP4 (7.1(wide) and others) goes out as 24-bit PCM instead ([formats › Layouts FLAC cannot label](formats.md#layouts-flac-cannot-label)). |
 | `objectAudioRendering` | `.off` | TrueHD Atmos and DTS:X with heights (#731), in a build with the object-audio traits. See [`objectAudioRendering`](#objectaudiorendering). |
 | `rendersDTSXObjectAudio` | true | `false` keeps DTS:X on the channel bridge while `objectAudioRendering` still renders TrueHD Atmos (#1060). See [`objectAudioRendering`](#objectaudiorendering). |
-| `confirmAtmos` | false | Confirms JOC per track in the background, and republishes `audioTracks` as tracks are confirmed. Never on the start path; skipped for live and forward-only readers. |
+| `confirmAtmos` | false | Confirms JOC per track in the background, and republishes `audioTracks` as tracks are confirmed. Never on the start path; skipped for live and forward-only readers. On a disc it checks the selected title, and a title switch checks the new title's tracks again. |
 | `preferredAudioLanguages` | empty | Audio pick for the first frame, from the engine's single probe. Ordered BCP-47 / ISO 639 tags; region and script are normalized and rank within one preference (#590). An explicit `audioSourceStreamIndex` still wins. |
 | `audioShaping` | `AudioShaping()` | Start the session with audio shaping in force (AE#923). Same value `setAudioShaping(_:)` reads and writes. |
 | `audioDelaySeconds` | 0 | Start the session with a lip-sync offset already in force; positive presents audio later. Same value `setAudioDelay(_:)` reads and writes, and a `reloadAtCurrentPosition(applying:)` can correct it. |
@@ -2817,6 +2885,7 @@ Neither live startup option (`liveStartupGraceSeconds`, `liveStartupSingleSegmen
 | Option | Default | What it does |
 | --- | --- | --- |
 | `preferredDecodePath` | `.automatic` | A `DecodePath`. `.software` serves this source through `SoftwarePlaybackHost`, whatever the routing concluded. One-way: there is no `.native`. See the note below and [Overriding the decode path](#overriding-the-decode-path). |
+| `softwarePathHardwareDecode` | false | H.264 and HEVC on the software path decode through libavcodec's VideoToolbox hwaccel instead of on the CPU. See [Hardware decode for H.264 and HEVC](architecture-software.md#hardware-decode-for-h264-and-hevc). |
 | `escalatesToSoftwarePath` | `true` | Whether a failing native session may be rebuilt once on the software path (AE#561). `false` surfaces the failure as `.error` instead, for a host with its own fallback ladder (AE#629). Correctable. See the note below. |
 | `upscalesLowResolutionVideo` | false | Opt in to upscaling SDR video below 1080p to the display's native pixel size (#846). See [`upscalesLowResolutionVideo`](#upscaleslowresolutionvideo). |
 | `upscalesFullHDVideo` | false | Opt in to upscaling SDR 1080p video to the display with Lanczos-3. See [`upscalesFullHDVideo`](#upscalesfullhdvideo). |
@@ -2829,7 +2898,7 @@ Neither live startup option (`liveStartupGraceSeconds`, `liveStartupSingleSegmen
 | `nativeVideoFrameRecovery` | false | Bounded recovery when native output stops advancing. See [Native video frame diagnostics and recovery](#native-video-frame-diagnostics-and-recovery). |
 
 - **`preferredDecodePath`.** The override applies to this session only and costs the source nothing: seeks, the audio switch and the title switch all keep working. It is the way out for the formats `VTCapabilityProbe` deliberately cannot classify, and for live H.264 / HEVC, which never reaches that check at all. On an `audioOnly` session it sends the audio to the FFmpeg host instead of AVPlayer.
-- **`escalatesToSoftwarePath`** covers two cases: a native session AVPlayer refuses over the media itself (`CoreMediaErrorDomain`), and a live join without an entry point the native route can open (`AetherEngine.LiveJoin`, AE#627).
+- **`escalatesToSoftwarePath`** covers three cases: a native session AVPlayer refuses over the media itself (`CoreMediaErrorDomain`), a live join without an entry point the native route can open (`AetherEngine.LiveJoin`, AE#627), and on tvOS an H.264 HDR source on the media playlist to a panel known to be in SDR (`AetherEngine.H264HDRMediaPlaylist`, PR #1165).
 
 ### Session
 
@@ -2872,6 +2941,20 @@ HTTP VOD opening budgets for the playback reader and its reopens.
 - Origins that allow a single request run the size probes one after another. Others run them in parallel and wait for the slower ones before playback starts.
 - When an open drops a failed ranged connection and switches to forward-only playback, the dropped connection's transport error cannot fail the replacement. A refusal or transport failure from the replacement itself still reaches the host.
 - Live, `sequentialOrigin`, remote HLS and disposable probes keep their own budgets.
+
+#### `detourBlockBudgetSeconds`
+
+A detour block is a request the reader sends beside the pump's connection, for a read outside the stream (an index at the end of the file, a sparse subtitle sample far ahead). It waits at most 4 s. Then the reader gives up on it and opens a fresh connection at that offset (the rescue reconnect, #93).
+
+Some origins answer a block they already hold at once, and anything else only behind the one upstream connection the pump is using. A local proxy that reads its provider over a single connection behaves like this. There, a block that is not held waits the whole 4 s, and the reconnect after it serves in milliseconds.
+
+- It applies to this load's playback reader, its reopens and the attachment side reader. Other loads and other engines keep 4 s.
+- It only shortens the wait. A value above 4 s keeps 4 s.
+- It also caps the wait for a free request slot on the origin, which the block takes before it is sent. On an origin limited to one request at a time (`maxConcurrentSourceRequests: 1`), a block that finds the pump holding the slot reconnects after the cap.
+- Values below 0.05 s are read as 0.05 s. nil, or a non-finite value, keeps the engine's cap.
+- The tail prefetch beside the open keeps 4 s. It is asked once and is worth its wait.
+- **Set it only for an origin like that.** On a normal remote origin a 4 MB block takes about 1 s. A cap below that sends every detour block to the reconnect, which re-anchors the stream and counts toward the #71 rate-limit streak.
+- It is a tuning field: a correction through `reloadAtCurrentPosition(applying:)` takes effect when the rebuild reopens the source.
 
 #### `heldSourceConnection`
 
@@ -2952,6 +3035,29 @@ Matroska carries the fonts of its ASS subtitles as attachments, tens of megabyte
 - Other containers are unaffected.
 - Correctable through `reloadAtCurrentPosition(applying:)` on a URL source, which re-runs `load()`.
 - `AetherEngine.probe(...)` honours it too (AE#1029). Without it, a probe of a Matroska file pays for the whole attachment set, so a probe under a `ProbeLimits.maxInputBytes` smaller than the fonts stops with `ProbeError.inputLimit` instead of answering from the header. With it, `SourceProbe.metadata` has no Matroska cover image.
+
+#### `decryption`
+
+Clear-key CENC keys for an MP4 or fragmented MP4 whose samples are encrypted (ISO/IEC 23001-7). No DRM system is involved. The host holds the keys in the clear (AE#1180).
+
+```swift
+let keys = ClearKeyDecryption(defaultKey: key)                 // one key for every track
+let byID = ClearKeyDecryption(keysByKeyID: [keyID: key])       // keys by the key ID in the track's tenc box
+try await player.load(url: url, options: LoadOptions(decryption: keys))
+```
+
+- **`ClearKeyDecryption(defaultKey:keysByKeyID:)`** takes 16-byte keys and 16-byte key IDs. It returns nil for any other length, and when no key is given at all. With both, a sample whose key ID is not in `keysByKeyID` uses `defaultKey`.
+- **The demuxer decrypts every sample** before either route sees it. The native route serves clear fMP4 (plain `avc1` / `mp4a` sample entries, no protection boxes), and the software path decodes clear samples. Every open of the session carries the keys. That covers the probe, each reopen and rebuild, the scrub stills (`makeFrameExtractor()`), the I-frame rendition, the embedded subtitle readers, the Dolby Vision record audit and the Atmos confirmation. `probe(url:options:)`, `probeDolbyVisionEnhancementLayer(url:options:)` and `swDecodeProbe(url:options:)` read them too.
+- **Without keys, an encrypted source fails the load** with `AetherEngineError.encryptedWithoutKey` and `PlaybackErrorKind.encryptedWithoutKey`. Nothing is decoded. Before this option the same file reached a decoder as ciphertext and stalled with a black picture. A demuxer that meets an encrypted sample it has no key for drops it and fails the read, whichever reader it is, so a `FrameExtractor(url:)` a host builds itself refuses the source too.
+- **A probe under `ProbeLimits` or a `ProbeCancellation` does not refuse at open.** Its base pass reads no packets by contract, so it reports the streams from the header. A detail pass that reads a sample meets the same refusal.
+- **A wrong key fails the load** with `AetherEngineError.decryptionFailed` and `PlaybackErrorKind.decryptionFailed`. CENC has no key check value and a wrong key of the right length decrypts to noise, so while the source opens the engine decodes the first few samples of every audio and video track from its first sync sample (`DecryptionKeyCheck.samplesPerStream`). A track with more failed or concealed frames than clean ones did not decode. The load fails when a video track did not decode, or when no track did. An audio track FFmpeg cannot decode beside tracks that play does not refuse the source. The check runs once per load, not again on scrub restarts, stills or the I-frame reader. A `keysByKeyID` that names none of a track's key IDs, with no `defaultKey`, fails the same way. Measured on 320x240 H.264 + AAC: the load failed in 0.1 to 1 s on both routes. Before, the native route played a black picture to `.ended` and the software route showed noise and stopped, with no error on either.
+- **Keys for a clear source change nothing.** Its samples decode, so the check passes.
+- **A file that starts clear fails where its encryption is read.** A packager can leave the first seconds clear (a "clear lead"). The checks at open read only the start, so such a file opened without keys passes them. The session fails with `.encryptedWithoutKey` when a reader reaches the first encrypted sample, and no revive reads the sample again. On the software route that is when playback gets there. On the native route the segment producer reads ahead of the playhead, so it fails within seconds of the start, or `load()` itself throws `AetherEngineError.encryptedWithoutKey` when the producer gets there before the load returns. A key ID that first appears later in the file, with no key for it and no `defaultKey`, fails the same way with `.decryptionFailed`. A VOD session only; a live one keeps its own recovery (`liveSourceReset`, `.liveSourceUnavailable`).
+- **A wrong key on such a file is not caught.** The clear samples decode at open, and the encrypted part plays as noise.
+- **Which stretch counts as clear is movdec's reading.** A fragment without a `senc` box under a `tenc` that defaults to clear is clear. movdec reads no `seig` sample group, so a stretch marked clear only by one is read as encrypted. Without keys that fails the load with `.encryptedWithoutKey`. With keys the clear samples are decrypted to noise, and the load fails with `.decryptionFailed`.
+- **The keys are secrets.** The engine never logs them, and `ClearKeyDecryption`'s `description`, `debugDescription` and mirror report only whether a default key is set and how many key IDs there are. They need no `EngineLog.registerSecret(_:)`.
+- **Names the session.** `reloadAtCurrentPosition(applying:)` refuses a change. Load the source again with the new keys.
+- **Scope.** MP4 and fragmented MP4 only. Encrypted HLS, DASH `ContentProtection` and DRM (FairPlay, Widevine) are not handled here. Which schemes the demuxer decrypts is in [formats.md › Encrypted MP4 (clear-key CENC)](formats.md#encrypted-mp4-clear-key-cenc).
 
 #### `readsContainerAttachmentsAtOpen`
 
@@ -3144,7 +3250,7 @@ See [formats.md](formats.md#dolby-vision-signaling).
 
 #### `untaggedVideoColor`
 
-Tells the engine what a video stream is when the stream says nothing about its colour (AE#1103). `.standard` is the default and keeps the engine's own reading, which is SDR shown as BT.709 (AE#654). `.hdr10` makes the stream BT.2020 / PQ and `.hlg` makes it BT.2020 / HLG, both with the BT.2020 non-constant-luminance matrix.
+Tells the engine what a video stream is when the stream says nothing about its colour (AE#1103). `.standard` is the default and keeps the engine's own reading, which is SDR shown as BT.709 (AE#654), or BT.601 for a stream under 1280 wide and at most 576 high. `.hdr10` makes the stream BT.2020 / PQ and `.hlg` makes it BT.2020 / HLG, both with the BT.2020 non-constant-luminance matrix.
 
 **When to use it.** Some IPTV and re-encoded files are HDR10 with every tag stripped. They carry no VUI colour, no HDR SEI and no container colour, so nothing tells them from SDR and they play pale. A host that knows better sets the option, from its own check of the decoded frames or from a per-title "Force HDR" switch.
 
@@ -3415,7 +3521,7 @@ So correcting it through `reloadAtCurrentPosition(applying:)` does nothing. Call
 
 | Type | Carries |
 | --- | --- |
-| `SourceProbe` | `url`, `durationSeconds`, `containerFormat`, `videoFormat`, `videoCodecID` / `videoCodecName`, `videoWidth` / `videoHeight`, `videoFrameRate`, `isDolbyVision`, `dvProfile`, `dvBLCompatID`, `carriesHDR10PlusMetadata`, `carriesHDRVividMetadata`, `dolbyVisionEnhancementLayer`, `discTitles`, `audioTracks`, `subtitleTracks`, `metadata`, `isLive`, `videoStreamFormat` (the same `VideoStreamFormat` a session publishes as `$sourceVideoStreamFormat`). See below. |
+| `SourceProbe` | `url`, `durationSeconds`, `containerFormat`, `videoFormat`, `videoCodecID` / `videoCodecName`, `videoWidth` / `videoHeight`, `videoFrameRate`, `isDolbyVision`, `dvProfile`, `dvBLCompatID`, `carriesHDR10PlusMetadata`, `carriesHDRVividMetadata`, `dolbyVisionEnhancementLayer`, `discTitles`, `selectedDiscTitleID`, `discChapters`, `audioTracks`, `subtitleTracks`, `metadata`, `isLive`, `videoStreamFormat` (the same `VideoStreamFormat` a session publishes as `$sourceVideoStreamFormat`). See below. |
 | `DolbyVisionEnhancementLayer` | `.fel` (the residual changes the picture; only the dual-layer route shows it) or `.mel` (the residual is empty; the base layer and RPU are the picture). Returned by `probeDolbyVisionEnhancementLayer`, and in `SourceProbe.dolbyVisionEnhancementLayer` by a probe asked for `.dolbyVisionEnhancementLayer`. |
 | `TrackInfo` | See [`TrackInfo`](#trackinfo). |
 | `MediaMetadata` | `title`, `artist`, `album`, `artworkData`, `hasDisplayMetadata`. There is no separate album-artist field: a container's album artist is a fallback the parser folds into `artist`. |
@@ -3424,14 +3530,16 @@ So correcting it through `reloadAtCurrentPosition(applying:)` does nothing. Call
 | `SubtitleTextPlacement` | `alignment` (numpad), `position` (a [0, 1] anchor). |
 | `SubtitleImage` | `cgImage`, `position`, `canvasSize`, `isForced`, `recognizedText` (nil unless `recognizesBitmapSubtitleText` is on and the picture was read). |
 | `SubtitleRecognizedText` | `lines` (each a `Line` with `text`, `confidence` 0 to 1, and a `boundingBox` normalized to the picture with a top-left origin), `language` (the pin used, nil when unpinned), `level` (`.accurate` or `.fast`), plus a `text` convenience joining the lines. See [formats.md › Bitmap cues as text](formats.md#bitmap-cues-as-text-ae1114). |
-| `ExternalSubtitleTrack` | `url`, `name`, `language`, `isForced`, `isHearingImpaired`, `isDefault`, `httpHeaders` (nil inherits `LoadOptions.httpHeaders` for a same-origin URL only, see [External subtitle request headers](#external-subtitle-request-headers)), `formatHint` for URLs whose path hides the format, and `sourceStreamIndex` for a container holding several subtitle streams. That index addresses the container at `url`, not the played media. |
+| `ExternalSubtitleTrack` | `url`, `name`, `language`, `isForced`, `isHearingImpaired`, `isDefault`, `httpHeaders` (nil inherits `LoadOptions.httpHeaders` for a same-origin URL only, see [External subtitle request headers](#external-subtitle-request-headers)), `formatHint` for URLs whose path hides the format, and `sourceStreamIndex` for a container holding several subtitle streams. That index addresses the container at `url`, not the played media. `language` also picks the code page of a sidecar whose text is not UTF-8, see [formats.md › Text codecs](formats.md#text-codecs). |
 | `NativeSubtitleTrack` | `ordinal`, `language`, `displayName`, plus `sameLanguageRank(of:in:)` for telling same-language options apart (eng Full against eng SDH). |
 | `NativeSubtitleSelectionState` | `idle`, `preparing(ordinal:)`, `selected(ordinal:)`, `refused(ordinal:)`, plus `ordinal` and `emptySelectionMeansOff`. Published by `nativeSubtitleSelectionState`. |
 | `RecordingState` | `.idle`, `.recording(RecordingProgress)`, `.ended(RecordingEndReason)`, `.failed(RecordingFailure)`. What the session's live recording is doing. |
 | `RecordingProgress` | `url`, `startedAt`, `bytesWritten`, `durationSeconds`. Republished at 1 Hz while recording. |
 | `RecordingEndReason` | `.stoppedByHost`, `.sourceReset`, `.sessionEnded`. Why a recording stopped without failing; the file is closed and playable in every case. |
 | `RecordingFailure` | `.unsupportedRoute(VideoRoute)`, `.notLive`, `.alreadyRecording(URL)`, `.cannotCreateFile(String)`, `.noStreamsToCopy`, `.diskFull(bytesWritten:)`, `.writeFailed(String)`, `.writeTooSlow(bytesWritten:queuedBytesDropped:)`. The first five are thrown out of `startRecording(to:)`; the last three arrive through `$recordingState`. |
-| `TitleInfo` | `id` (0-based, longest first; id 0 is the main feature and the key for `selectTitle`), `name`, `durationSeconds`, `chapterCount`, `playlist` (Blu-ray: the `.mpls` file name, e.g. "00800.mpls"), `titleSet` (DVD: the `NN` of `VTS_NN`). See note 1. |
+| `TitleInfo` | `id` (0-based, longest first; id 0 is the main feature and the key for `selectTitle`), `name`, `durationSeconds`, `chapterCount`, `playlist` (Blu-ray: the `.mpls` file name, e.g. "00800.mpls"), `titleSet` (DVD: the `NN` of `VTS_NN`), `clips` and `streams` (Blu-ray, AE#1172). See note 1. |
+| `DiscClipInfo` | One PlayItem of a Blu-ray playlist: `clipID` ("00001"), `inTicks` / `outTicks` (`IN_time` / `OUT_time` on the clip's clock, 45 kHz), `stcID`, `connectionCondition` (1 a plain cut, 5 and 6 seamless), and `durationSeconds`. |
+| `DiscStreamInfo` | One STN stream: `kind` (`.video`, `.audio`, `.subtitle`, `.interactiveGraphics`), `pid`, `codingType` (the STN `stream_coding_type`), `codec` (the libavcodec name `TrackInfo.codec` uses, nil for IG and MVC), `language` (ISO 639-2, nil when unset or "und"). |
 | `ChapterInfo` | `id`, `name`, `startSeconds`, `durationSeconds`. The two publishers use different time axes. See note 2. |
 | `AudioShaping` | `maxChannels` (nil or 1...8, never upmixes), `dialogueGainDB` (0...`maxDialogueGainDB`, 12), `compressor`, `loudnessTargetLUFS` (nil or within `loudnessTargetRange`, -36...-12; raises by at most `maxLoudnessGainDB`, 18 dB), `lfeMixDB` (nil or within `lfeMixRange`, -20...+10; the LFE level in a fold that drops it), `clamped`, `isActive`, `summary` (the wording the engine's log uses). |
 | `AudioShaping.Compressor` | `thresholdDB` (clamped to -60...0 dBFS), `ratio` (1...20), `makeupGainDB` (0...24 dB), `attackMilliseconds` (0.1...200), `releaseMilliseconds` (10...2000), `kneeDB` (0...18); a non-finite value reads back as a neutral default. `clamped`, and the `night` preset (-30 dB, 4:1, +10 dB makeup, 5 ms attack, 250 ms release, 6 dB knee). |
@@ -3455,6 +3563,11 @@ So correcting it through `reloadAtCurrentPosition(applying:)` does nothing. Call
 | `FontAttachment` | Attached font files for authored ASS rendering: `filename`, `mimeType`, `data`. |
 
 1. **`TitleInfo`.** `id` is a position in the current scan. `playlist` and `titleSet` name the title on the disc, so store those to recognize a title at a later open.
+   - `clips` and `streams` come from the playlist alone, so every title has them without opening a clip (AE#1172). Both are empty for a DVD title.
+   - `clips` holds the playlist's own times. Playback cuts each part at the clip's keyframes (AE#1169), so what plays can start and end a few frames inside them. To find two playlists that play the same thing, compare `clipID`, `inTicks` and `outTicks`; the first item's `connectionCondition` is arbitrary.
+   - The title a probe or load opened reports the duration and chapters of the cut parts, the others the playlist's. So the same title can read a slightly different `durationSeconds` in two probes. `clips` never changes.
+   - `streams` merges every PlayItem's STN table by PID: primary video, primary audio, PG and text subtitles (PiP PG among them), IG. Secondary audio and video are left out.
+   - Playlists under 10 s and repeated-clip decoys are not titles, so they are not in `discTitles` either.
 2. **`ChapterInfo`.** `discChapters` are relative to the title and reached through `selectChapter(id:)`. `mediaChapters` are on the 0-based `currentTime` / `seek(to:)` axis (the container start already subtracted): a host passes `startSeconds` straight to `seek(to:)`, and `selectChapter` does nothing for them.
 3. **`UpscaleStatus.degraded`** is true when the stage runs below its top step. Either a sustained overrun or missing MetalFX made it deliver the VideoToolbox output at its own size (which `targetSize` then is, with the source's pixel aspect ratio), a failing VideoToolbox pass left MetalFX alone at the same `targetSize` (`mlScale` nil), or a line-art overrun fell back to the automatic scaler. It stays true when the stage later switches itself off.
 
@@ -3470,6 +3583,7 @@ So correcting it through `reloadAtCurrentPosition(applying:)` does nothing. Call
 - `containerFormat` is the libavformat name (`"matroska,webm"`, `"mov,mp4,m4a,3gp,3g2,mj2"`, `"mpegts"`), the same string as `sourceContainerFormat`. It names what the bytes are: an MP4 renamed to `.mkv` reads `"mov,mp4,..."`.
 - `dvBLCompatID` is the base-layer signal compatibility id from the `dvcC` / `dvvC` record, the same value as `sourceDVBLCompatID` (1 HDR10, 2 SDR, 4 HLG, 6 Blu-ray HDR10, 0 none; nil without a record). So Profile 8.1 / 8.2 / 8.4 need no guess from the transfer.
 - `discTitles` is the same list as the session's `discTitles`, longest first, empty for a source that is not a disc. An id from it is valid for `load(..., discTitleID:)`.
+- `selectedDiscTitleID` is the title the probe opened, and `discChapters` its chapters, title-relative like the session's `discChapters` (AE#1172). Probe with `discTitleID` to read another title's tracks and chapters. Both are nil and empty for a source that is not a disc.
 
 ### `TrackInfo`
 

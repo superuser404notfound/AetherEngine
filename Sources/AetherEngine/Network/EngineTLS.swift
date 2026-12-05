@@ -98,6 +98,7 @@ public enum EngineTLS {
             var redirected = RedirectHeaderPolicy.redirectRequest(
                 request,
                 originalURL: original?.url,
+                redirectedBy: response.url,
                 originalRange: original?.value(forHTTPHeaderField: "Range"),
                 extraHeaders: originalAuthHeaders)
             if mergesIsolatedCookieJar,

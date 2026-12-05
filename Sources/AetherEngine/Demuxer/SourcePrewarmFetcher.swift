@@ -276,6 +276,7 @@ private final class RangeFetchDelegate: NSObject, URLSessionDataDelegate, @unche
         let next = RedirectHeaderPolicy.redirectRequest(
             request,
             originalURL: task.originalRequest?.url,
+            redirectedBy: response.url,
             originalRange: task.originalRequest?.value(forHTTPHeaderField: "Range"),
             extraHeaders: extraHeaders)
         if let from = task.originalRequest?.url, let to = next.url {

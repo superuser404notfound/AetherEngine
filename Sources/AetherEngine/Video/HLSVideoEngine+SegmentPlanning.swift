@@ -977,7 +977,7 @@ extension HLSVideoEngine {
     /// `moof`), so an `sdtp` (per-sample dependency flags) covering zero samples is meaningless. Apple TV's
     /// HEVC hardware track builder validates the box against the empty sample table and drops the video track
     /// (item fails -11829 / -12848); macOS and the Simulator ignore the stray box, and FFmpeg's own
-    /// fragmented init omits it. movenc (n8.1.2, the pinned FFmpegBuild) cannot emit this box under
+    /// fragmented init omits it. movenc (n9.1, the pinned FFmpegBuild, as n8.1.2 before it) cannot emit this box under
     /// `empty_moov` (it zeroes `track->entry` before writing the `stbl`), but a consumer that links an older
     /// FFmpeg the wrong way (AE#187: a `-force_load`ed 7.1.5 shadowing the vendored 2.2.0) still does, so the
     /// guard runs on the emitted init bytes and neutralizes the box regardless of who wrote it. Returns nil

@@ -60,6 +60,22 @@ public struct PlaybackErrorKind: RawRepresentable, Sendable, Equatable, Hashable
     public static let dolbyVisionRequiresHardware = PlaybackErrorKind(rawValue: "dolbyVisionRequiresHardware")
     /// A demuxed-audio live source on a codec path that cannot carry one.
     public static let demuxedAudioLiveUnsupported = PlaybackErrorKind(rawValue: "demuxedAudioLiveUnsupported")
+    /// A CENC-encrypted MP4 source loaded without `LoadOptions.decryption` keys for it (AE#1180). Not a
+    /// retry: load it again with the keys.
+    public static let encryptedWithoutKey = PlaybackErrorKind(rawValue: "encryptedWithoutKey")
+    /// The source's CENC samples decrypt with the `LoadOptions.decryption` keys but do not decode: the key
+    /// is wrong (AE#1180). Not a retry with the same key: fetch the right one and load again.
+    public static let decryptionFailed = PlaybackErrorKind(rawValue: "decryptionFailed")
+
+    /// AE#1180: the kind a demuxer read error stands for when it is about the keys, nil otherwise. A
+    /// file whose first samples are clear passes the open-time checks and meets these mid-session.
+    static func decryptionKind(of error: any Error) -> PlaybackErrorKind? {
+        switch error as? DemuxerError {
+        case .encryptedWithoutKey?: return .encryptedWithoutKey
+        case .decryptionFailed?: return .decryptionFailed
+        default: return nil
+        }
+    }
 
     // MARK: Session, after the load returned
 
@@ -200,6 +216,19 @@ extension AetherEngine {
         publishError(PlaybackErrorInfo(kind: kind, message: message, underlying: underlying))
     }
 
+    /// AE#1180: a native session whose first pump met a sample the keys do not cover holds a
+    /// `VODSourceFailure` of that kind. The load throws the public error a host catches for the same
+    /// refusal at open instead, so where in the file the encryption starts does not change what `load()`
+    /// throws. `publishLoadFailure` publishes the same kind for it.
+    nonisolated static func hostFacingLoadError(_ error: Error) -> Error {
+        guard let failure = error as? HLSVideoEngine.VODSourceFailure else { return error }
+        switch failure.kind {
+        case .encryptedWithoutKey: return AetherEngineError.encryptedWithoutKey
+        case .decryptionFailed: return AetherEngineError.decryptionFailed
+        default: return error
+        }
+    }
+
     /// A failed open the reader typed with the origin's answer (`AVIOReaderError.httpStatus`): the
     /// status becomes the kind, and stays in `underlyingCode` either way. A 429/503/509 is
     /// `sourceRateLimited`, not `sourceRefused` (#377): the source is not gone, the same request is
@@ -214,6 +243,15 @@ extension AetherEngine {
         // A native session that failed while starting already classified its failure.
         if let failure = error as? HLSVideoEngine.VODSourceFailure {
             publishError(failure.errorInfo)
+            return
+        }
+        // AE#1180: the same two refusals, whether the open or the session's first pump met them.
+        if case .encryptedWithoutKey? = error as? AetherEngineError {
+            publishError(.encryptedWithoutKey, AetherEngineError.encryptedWithoutKey.errorDescription ?? "")
+            return
+        }
+        if case .decryptionFailed? = error as? AetherEngineError {
+            publishError(.decryptionFailed, AetherEngineError.decryptionFailed.errorDescription ?? "")
             return
         }
         if let ingest = error as? HLSIngestError {

@@ -22,7 +22,64 @@ public protocol DiscDirectoryReader: IOReader {
     /// The `.mpls` file name of the title to play (`00800.mpls`), when the host already knows it. The
     /// engine then reads only that playlist and publishes it as the only title; nil reads every playlist
     /// and selects the main title by the engine's own rules, as on an ISO. Blu-ray only.
+    ///
+    /// To open a playlist and keep the whole title list, pass `discPlaylist:` to `load` or `probe`
+    /// instead; it overrides this value. `selectTitle(playlist:)` moves a folder opened this way to
+    /// another playlist, read the same way (AE#1171).
     var preferredPlaylist: String? { get }
+}
+
+/// Blu-ray playlist names as a host may write them: `00800.mpls`, `00800.MPLS` or `00800`.
+enum DiscPlaylistName {
+    static func matches(_ a: String, _ b: String) -> Bool { key(a) == key(b) }
+
+    static func key(_ name: String) -> String {
+        let upper = name.uppercased()
+        return upper.hasSuffix(".MPLS") ? String(upper.dropLast(5)) : upper
+    }
+
+    /// The index of the title that plays `playlist`, when one does.
+    static func index(of playlist: String, in titles: [DiscTitle]) -> Int? {
+        titles.firstIndex { $0.bdPlaylist.map { matches($0, playlist) } ?? false }
+    }
+
+    /// A playlist name as a folder lists it: the file under `BDMV/PLAYLIST/`, or nil when it has none.
+    static func listed(_ playlist: String, in folder: DiscDirectoryReader) -> String? {
+        folder.discFiles.lazy.compactMap { file -> String? in
+            let upper = file.path.uppercased()
+            guard upper.hasPrefix("BDMV/PLAYLIST/") else { return nil }
+            let name = String(file.path.dropFirst("BDMV/PLAYLIST/".count))
+            return matches(name, playlist) ? name : nil
+        }.first
+    }
+}
+
+/// The host's folder with the engine's own choice of `preferredPlaylist` (AE#1171). The engine swaps the
+/// session's folder for one of these, so every later open of it (a reload, the subtitle side demuxer,
+/// scrub previews) reads the same playlists and a title id keeps meaning the same title.
+final class DiscFolderPlaylistOverride: DiscDirectoryReader, @unchecked Sendable {
+    let base: DiscDirectoryReader
+    let preferredPlaylist: String?
+
+    init(base: DiscDirectoryReader, preferredPlaylist: String?) {
+        // An override of an override wraps the host's folder, never a chain.
+        self.base = (base as? DiscFolderPlaylistOverride)?.base ?? base
+        self.preferredPlaylist = preferredPlaylist
+    }
+
+    var discFiles: [(path: String, size: Int64)] { base.discFiles }
+    func openDiscFile(_ path: String) -> IOReader? { base.openDiscFile(path) }
+    var discImageProbeEnabled: Bool { base.discImageProbeEnabled }
+
+    func read(_ buffer: UnsafeMutablePointer<UInt8>?, size: Int32) -> Int32 { base.read(buffer, size: size) }
+    func seek(offset: Int64, whence: Int32) -> Int64 { base.seek(offset: offset, whence: whence) }
+    func close() { base.close() }
+    func cancel() { base.cancel() }
+
+    func makeIndependentReader() -> IOReader? {
+        guard let copy = base.makeIndependentReader() as? DiscDirectoryReader else { return nil }
+        return DiscFolderPlaylistOverride(base: copy, preferredPlaylist: preferredPlaylist)
+    }
 }
 
 /// A disc folder over HTTP: one URL per file, each read through its own range reader, so an origin
@@ -83,7 +140,10 @@ public final class HTTPDiscDirectoryReader: DiscDirectoryReader {
 final class MultiFileConcatIOReader: IOReader, SourceTransferCounting, @unchecked Sendable {
     struct Segment {
         let path: String
+        /// Bytes this segment adds to the concatenated stream.
         let size: Int64
+        /// Where those bytes start in the file: a Blu-ray play item can play only part of its clip (AE#1169).
+        var offset: Int64 = 0
     }
 
     /// The current clip, plus room for a read across a clip boundary and a seek back into the last one.
@@ -179,7 +239,7 @@ final class MultiFileConcatIOReader: IOReader, SourceTransferCounting, @unchecke
                 continue
             }
             guard let segmentReader = reader(for: index),
-                  segmentReader.seek(offset: intra, whence: SEEK_SET) >= 0 else {
+                  segmentReader.seek(offset: segments[index].offset + intra, whence: SEEK_SET) >= 0 else {
                 return got > 0 ? Int32(got) : -1
             }
             var chunk: Int64 = 0
@@ -281,13 +341,18 @@ extension DiscReader {
     /// A Blu-ray folder: the image path (`wrapBluRay`) with files in place of UDF extents. The playlist scan
     /// and the clip assembly are the same bounded code, so a folder cannot make recognition do more than
     /// an image can (audit NET-103).
-    static func wrapBluRayFolder(_ folder: DiscDirectoryReader, selectTitleID: Int?) -> DiscInfo? {
+    /// `selectPlaylist` picks the title by its playlist name and reads every playlist, so the title list is
+    /// the whole disc as on an image (AE#1171). A name equal to the folder's preference keeps the
+    /// one-playlist read, which is what the host asked for twice.
+    static func wrapBluRayFolder(_ folder: DiscDirectoryReader, selectTitleID: Int?,
+                                 selectPlaylist: String? = nil) -> DiscInfo? {
         let files = folder.discFiles
         let byPath = Dictionary(files.map { ($0.path.uppercased(), $0) }, uniquingKeysWith: { first, _ in first })
         func file(_ path: String) -> (path: String, size: Int64)? { byPath[path.uppercased()] }
 
         var playlists = files.filter { $0.path.uppercased().hasPrefix("BDMV/PLAYLIST/") }
-        if let preferred = folder.preferredPlaylist {
+        if let preferred = folder.preferredPlaylist,
+           selectPlaylist.map({ DiscPlaylistName.matches($0, preferred) }) ?? true {
             if let hit = file("BDMV/PLAYLIST/\(preferred)") {
                 playlists = [hit]
             } else {
@@ -307,17 +372,30 @@ extension DiscReader {
             EngineLog.emit("[disc] BDMV folder: no parseable .mpls (\(playlists.count) PLAYLIST entries, \(parsed.count) parsed)", category: .demux)
             return nil
         }
-        let selectedIndex = selectTitleID.flatMap { titles.indices.contains($0) ? $0 : nil } ?? 0
+        let selectedIndex = selectedTitleIndex(titles, selectTitleID: selectTitleID, selectPlaylist: selectPlaylist)
         let selected = titles[selectedIndex]
+        let entriesOf = clipEntryPoints { clip in
+            guard let info = file("BDMV/CLIPINF/\(clip).clpi"), info.size > 0,
+                  let reader = folder.openDiscFile(info.path) else { return nil }
+            defer { reader.close() }
+            return readAll(reader, [(offset: 0, length: info.size)])
+        }
+        let plan = PlayItemRanges.plan(selected, entriesOf: entriesOf, clipLength: { clip in
+            file("BDMV/STREAM/\(clip).m2ts").map(\.size).flatMap { $0 > 0 ? $0 : nil }
+        })
         let assembled = assembleBluRayTitle(
             clipIDs: selected.bdClipIDs ?? [],
-            subtractTicks: selected.bdClipSubtractTicks ?? [],
-            cumulativeBeforeTicks: selected.bdClipCumulativeBeforeTicks ?? [],
+            subtractTicks: plan.subtractTicks,
+            cumulativeBeforeTicks: plan.cumulativeBeforeTicks,
+            cuts: plan.cuts,
             piecesOfClip: { clip in
                 guard let stream = file("BDMV/STREAM/\(clip).m2ts"), stream.size > 0 else { return nil }
                 return [MultiFileConcatIOReader.Segment(path: stream.path, size: stream.size)]
             },
-            length: { (segment: MultiFileConcatIOReader.Segment) in segment.size })
+            length: { (segment: MultiFileConcatIOReader.Segment) in segment.size },
+            trim: { segment, skip, length in
+                MultiFileConcatIOReader.Segment(path: segment.path, size: length, offset: segment.offset + skip)
+            })
         let segments = assembled.pieces
         var clipTimeline = assembled.clipTimeline
         guard !segments.isEmpty else {
@@ -329,15 +407,13 @@ extension DiscReader {
             clipTimeline = []
         }
         let totalBytes = segments.reduce(Int64(0)) { $0 + $1.size }
-        EngineLog.emit("[disc] Blu-ray folder recognized: \(titles.count) title(s), selected \(selectedIndex) playlist=\(selected.bdPlaylist ?? "-") clips=\(selected.bdClipIDs ?? []) files=\(segments.count) bytes=\(totalBytes) clipSpans=\(clipTimeline.count) preferred=\(folder.preferredPlaylist ?? "-")", category: .demux)
-        let seekTable = buildSeekTable(title: selected, resolved: assembled.resolved) { clip in
-            guard let info = file("BDMV/CLIPINF/\(clip).clpi"), info.size > 0,
-                  let reader = folder.openDiscFile(info.path) else { return nil }
-            defer { reader.close() }
-            return readAll(reader, [(offset: 0, length: info.size)])
-        }
+        EngineLog.emit("[disc] Blu-ray folder recognized: \(titles.count) title(s), selected \(selectedIndex) playlist=\(selected.bdPlaylist ?? "-") clips=\(selected.bdClipIDs ?? []) files=\(segments.count) bytes=\(totalBytes) clipSpans=\(clipTimeline.count) cutItems=\(plan.cutCount) preferred=\(folder.preferredPlaylist ?? "-")", category: .demux)
+        let seekTable = buildSeekTable(title: selected, plan: plan, resolved: assembled.resolved, entriesOf: entriesOf)
+        // The selected title's duration and chapters as its cut parts play (AE#1169).
+        var published = titles
+        published[selectedIndex] = plan.retimed(selected)
         return DiscInfo(reader: MultiFileConcatIOReader(segments: segments, opener: { folder.openDiscFile($0) }),
-                        formatHint: "mpegts", titles: titles, selectedTitleIndex: selectedIndex,
+                        formatHint: "mpegts", titles: published, selectedTitleIndex: selectedIndex,
                         clipTimeline: clipTimeline, seekTable: seekTable)
     }
 }

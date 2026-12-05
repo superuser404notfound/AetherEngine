@@ -296,7 +296,7 @@ private final class StreamingDelegate: NSObject, URLSessionDataDelegate {
     ) {
         sourceTrace.redirect(task: task, response: response, request: request)
         completionHandler(redirectPreservingHeaders(
-            task: task, newRequest: request, extraHeaders: extraHeaders))
+            task: task, response: response, newRequest: request, extraHeaders: extraHeaders))
     }
 
     func urlSession(

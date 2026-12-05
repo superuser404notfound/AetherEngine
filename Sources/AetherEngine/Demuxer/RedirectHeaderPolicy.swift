@@ -18,7 +18,12 @@ enum RedirectHeaderPolicy {
         "x-plex-token",
         "x-api-key",
         "api-key",
+        "x-profile-token",
     ]
+
+    static func isCredentialHeader(_ name: String) -> Bool {
+        credentialHeaders.contains(name.lowercased())
+    }
 
     static func headersToReplay(
         extraHeaders: [String: String],
@@ -28,7 +33,7 @@ enum RedirectHeaderPolicy {
         if credentialsAllowed(from: originalURL, to: redirectURL) {
             return extraHeaders
         }
-        return extraHeaders.filter { !credentialHeaders.contains($0.key.lowercased()) }
+        return extraHeaders.filter { !isCredentialHeader($0.key) }
     }
 
     /// Audit NET-7: the headers a host handed over for `anchor` as they may be sent to `target`, a URI
@@ -46,14 +51,17 @@ enum RedirectHeaderPolicy {
     /// the target is not credential-worthy. URLSession's default redirect copies every custom
     /// header except `Authorization` to the new host (measured on CFNetwork 3896, audit
     /// NET-108), so the scrub is what keeps a token and a cookie off a cross-origin target.
+    /// `redirectedBy` is the hop that answered with this redirect (the response URL); nil means
+    /// the original request did.
     static func redirectRequest(
         _ request: URLRequest,
         originalURL: URL?,
+        redirectedBy: URL? = nil,
         originalRange: String?,
         extraHeaders: [String: String]
     ) -> URLRequest {
         var updated = request
-        if let upgraded = upgradedDowngrade(request.url, from: originalURL) {
+        if let upgraded = upgradedDowngrade(request.url, from: redirectedBy ?? originalURL) {
             updated.url = upgraded
         }
         if let originalRange {
@@ -63,7 +71,7 @@ enum RedirectHeaderPolicy {
             updated.httpShouldHandleCookies = false
         }
         if !credentialsAllowed(from: originalURL, to: updated.url) {
-            for name in credentialHeaders {
+            for name in (updated.allHTTPHeaderFields ?? [:]).keys where isCredentialHeader(name) {
                 updated.setValue(nil, forHTTPHeaderField: name)
             }
         }
@@ -115,19 +123,38 @@ enum RedirectHeaderPolicy {
     /// opening budget runs out and the load reads as a source that never answered. A server behind
     /// a TLS-terminating proxy builds exactly this link from the inner http request (an add-on
     /// bridge whose 302 names its own host over http). Ask for the same address over https.
-    /// Local names and IP literals keep the redirect as sent (ATS lets local ones through, and a
-    /// certificate rarely names an address), and so does any target the app's own ATS
-    /// configuration already lets through over http.
+    ///
+    /// `original` is the hop that answered with the redirect. A target that lands, once upgraded,
+    /// on that hop's origin is always asked over https: the origin just answered over TLS, and
+    /// following the http link sends the body and any token in it in the clear (AE#1159). The one
+    /// exception is the hop's own URL, which a server that sends https to http on purpose would
+    /// redirect again until the hop limit. Any other local name or IP literal keeps the redirect as
+    /// sent (ATS lets local ones through, and a certificate rarely names an address), and so does
+    /// any other target the app's own ATS configuration already lets through over http.
     static func upgradedDowngrade(_ target: URL?, from original: URL?) -> URL? {
-        guard original?.scheme?.lowercased() == "https",
+        upgradedDowngrade(target, from: original, plainHTTPAllowed: appATSRules.allows)
+    }
+
+    static func upgradedDowngrade(
+        _ target: URL?, from original: URL?, plainHTTPAllowed: (String) -> Bool
+    ) -> URL? {
+        guard let original, original.scheme?.lowercased() == "https",
               let target, target.scheme?.lowercased() == "http",
-              let host = target.host?.lowercased(), !isLocalNetworkHost(host),
-              !appATSRules.allows(host),
+              let host = target.host?.lowercased(),
               var components = URLComponents(url: target, resolvingAgainstBaseURL: false)
         else { return nil }
         components.scheme = "https"
         if components.port == 80 { components.port = nil }
-        return components.url
+        guard let upgraded = components.url else { return nil }
+        let returnsToSource = original.host?.lowercased() == host
+            && effectivePort(original, scheme: "https") == effectivePort(upgraded, scheme: "https")
+            && !sameResource(upgraded, original)
+        if !returnsToSource, isLocalNetworkHost(host) || plainHTTPAllowed(host) { return nil }
+        return upgraded
+    }
+
+    private static func sameResource(_ a: URL, _ b: URL) -> Bool {
+        a.path == b.path && a.query == b.query
     }
 
     /// Single-label names, `.local` and IP literals.

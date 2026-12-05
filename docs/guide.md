@@ -93,6 +93,7 @@ All of these are Combine `@Published` properties on the engine. Subscribe to the
 | `$state` | `.idle`, `.loading`, `.playing`, `.paused`, `.seeking`, `.ended`, `.error(String)` |
 | `$errorInfo` | `PlaybackErrorInfo?`, the machine-readable half of `.error` |
 | `$playbackPhase` | One status for a spinner: `.idle`, `.loading`, `.playing`, `.paused`, `.seeking`, `.rebuffering`, `.stalled(reconnecting:)`, `.ended`, `.error` |
+| `$rebufferProgress` | How far a `.rebuffering` phase is from resuming: buffered seconds, the target and a 0 to 1 `fraction` where the engine owns the resume |
 | `$duration` | Length of the media |
 | `$videoFormat` | `.sdr`, `.hdr10`, `.hdr10Plus`, `.dolbyVision`, `.hlg` |
 | `$isSeeking`, `$seekTarget`, `seekEvents` | Seek progress (see below) |
@@ -122,6 +123,8 @@ The reason: on the native paths the message is `AVPlayerItem.error.localizedDesc
 ### playbackPhase
 
 `playbackPhase` combines state, `isBuffering`, `isSeeking` and source reconnects into one value. Use it for your spinner instead of stitching the raw signals together or matching `EngineLog` text.
+
+During `.rebuffering`, `rebufferProgress.fraction` can drive a real progress bar. On the software path it is always there. On the AVPlayer paths AVPlayer decides when to resume, so a live session gets a fraction only when you load it with `liveRebufferResumeSeconds`, which hands that decision to the engine. Without a fraction, show a spinner. Details in [API › Rebuffer progress](api.md#rebuffer-progress).
 
 ### Seeking
 
@@ -336,9 +339,10 @@ For bilingual viewing and language learning.
 
 ```swift
 // DVD-Video / Blu-ray ISO, local or remote, or a BDMV / VIDEO_TS folder (empty for other sources)
-player.$discTitles             // [TitleInfo]: id, name, durationSeconds, chapterCount, playlist (Blu-ray .mpls), titleSet (DVD VTS) (longest first, id 0 is the main feature)
+player.$discTitles             // [TitleInfo]: id, name, durationSeconds, chapterCount, playlist (Blu-ray .mpls), titleSet (DVD VTS), clips + streams (Blu-ray) (longest first, id 0 is the main feature)
 player.$selectedDiscTitle      // TitleInfo?
 player.selectTitle(id: titleID)       // switch title (rebuilds from the new title's start)
+player.selectTitle(playlist: "00800.mpls")   // the same, by the Blu-ray playlist a host stored
 player.$discChapters           // [ChapterInfo] for the selected title
 player.selectChapter(id: chapterID)   // seek to a chapter (disc chapters only)
 
@@ -349,6 +353,17 @@ player.$mediaChapters          // [ChapterInfo]; startSeconds are seek(to:) valu
 - **A ripped disc folder** plays through `MediaSource.custom` with a `DiscDirectoryReader`, which lists the folder's files and opens one on request. `HTTPDiscDirectoryReader` is the ready-made one for files on a web server.
 - **A remote ISO** plays from its URL, on a server that honours `Range` requests.
 - **To come back to the same title later**, store `TitleInfo.playlist` (Blu-ray) or `titleSet` (DVD), not `id`. The `id` is only the title's place in the current scan.
+- **To open a stored Blu-ray title**, pass the name as `load(..., discPlaylist:)`. No probe is needed first, and `discTitles` still lists the whole disc.
+- **To read a disc before playing it**, call `AetherEngine.probe(..., discTitleID:)` once per title. The answer has that title's tracks and `discChapters`.
+- **Every Blu-ray title lists its PlayItems and STN streams** in `TitleInfo.clips` and `streams`, read from the playlist without opening a clip. A "play all" playlist shows up as the other titles' clips in a row, and two playlists whose clips match in `clipID`, `inTicks` and `outTicks` are the same title.
+
+```swift
+let probe = try AetherEngine.probe(url: isoURL)
+for title in probe.discTitles {
+    let detail = try AetherEngine.probe(url: isoURL, discTitleID: title.id)
+    print(title.playlist ?? "-", title.clips.map(\.clipID), detail.audioTracks.map(\.language), detail.discChapters.count)
+}
+```
 
 Details in [formats.md › Blu-ray folders](formats.md#blu-ray-folders) and [Remote disc images](formats.md#remote-disc-images-ae860).
 
@@ -535,6 +550,8 @@ It fires when the engine cannot revive the session itself and only a new URL can
 - a verified replay cannot reach new media (unless you opt into `hostRetriesExhaustedLiveReplay`, which publishes `liveSourceReplayExhausted` instead; see [api.md › Live: exhausted verified replay](api.md#live-exhausted-verified-replay)).
 
 In each case the engine stops production first. A dead provider then no longer advertises blocking reloads behind your back.
+
+**How a respawn is recognised.** The source's timestamps rewind to where the stream began, shortly after the reader reconnected without being asked to. Such a reconnect follows a connection that broke with an error, stalled, or was cut by the reader's own watchdog. A connection the source closes cleanly after real data does not count.
 
 **If you do not subscribe,** a channel can stop while the engine still reports a session. From the outside that looks exactly like a slow channel.
 

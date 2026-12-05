@@ -193,6 +193,10 @@ final class SoftwarePlaybackHost {
     /// to `.stalled`, and a host app watching the clock had nothing to tell a paused source from a
     /// dead session.
     @Published private(set) var isRebuffering: Bool = false
+    /// AE#1168: how far the hold behind `isRebuffering` is from resuming. Written by the pump that holds
+    /// the clock, cleared with the flag. The engine reads it only while it reports a rebuffer, so a
+    /// reading that lands after the clear is never shown.
+    @Published private(set) var rebufferProgress: RebufferProgress?
     /// A position on the session axis the live feeder wants the picture moved up to after an edge
     /// rebuffer resumed behind a backlog the source handed over at once (the join lead behind the
     /// newest media, decided by `SoftwareLiveJoinPolicy` as the join itself was). The engine seeks
@@ -1671,6 +1675,7 @@ final class SoftwarePlaybackHost {
         }
         // Applied here (not init) so it also covers a decoder replaced above.
         (videoDecoder as? SoftwareVideoDecoder)?.deinterlaceConfig = deinterlaceConfig
+        (videoDecoder as? SoftwareVideoDecoder)?.prefersVideoToolbox = prefersVideoToolbox
 
         let baseOnFrame: DecodedFrameHandler = { [weak self] pixelBuffer, pts, hdr10PlusData in
             guard let self else { return }
@@ -2076,6 +2081,7 @@ final class SoftwarePlaybackHost {
     var preserveASSMarkupForSubtitleTap = false
     var teletextPageForSubtitleTap: Int? = nil
     var deinterlaceConfig = DeinterlaceConfig()
+    var prefersVideoToolbox = false
 
     /// #112 rework: build an overlay decoder for any embedded subtitle stream, seeded from the
     /// session's video dims like the HLS tap routes. The drainer owns the returned decoder.
@@ -3144,6 +3150,7 @@ final class SoftwarePlaybackHost {
         pausedBeforeFirstFrame = false
         isPlaying = false
         isRebuffering = false
+        rebufferProgress = nil
         seekInFlight = false
         videoQueueFlushOwed = false
         // A teardown inside a seek's window would otherwise leave it open on this instance.
@@ -3229,8 +3236,34 @@ final class SoftwarePlaybackHost {
         // Pump-thread side of `isRebuffering`: hops to the main actor and writes only on a change.
         let noteRebuffering: @Sendable (Bool) -> Void = { [weak self] rebuffering in
             Task { @MainActor [weak self] in
-                guard let self, self.isRebuffering != rebuffering else { return }
-                self.isRebuffering = rebuffering
+                guard let self else { return }
+                // The flag first: the engine's phase leaves `.rebuffering` on it, so clearing the reading
+                // after it never shows a rebuffer without one.
+                if self.isRebuffering != rebuffering { self.isRebuffering = rebuffering }
+                if !rebuffering { self.rebufferProgress = nil }
+            }
+        }
+        // AE#1168: a reading, and with the hold's first and last one the flag change, in ONE hop, so the
+        // flag and its reading cannot land in the wrong order. The first reading is in place before the
+        // flag rises; the granting one is shown before the flag falls and cleared right after. A reading
+        // without a flag change lands only during a hold, so a late one cannot outlive it.
+        let noteRebufferProgress: @Sendable (RebufferProgress, Bool?) -> Void = { [weak self] progress, flag in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                switch flag {
+                case true?:
+                    self.rebufferProgress = progress
+                    if !self.isRebuffering { self.isRebuffering = true }
+                case false?:
+                    if self.isRebuffering {
+                        self.rebufferProgress = progress
+                        self.isRebuffering = false
+                    }
+                    self.rebufferProgress = nil
+                case nil:
+                    guard self.isRebuffering, self.rebufferProgress != progress else { return }
+                    self.rebufferProgress = progress
+                }
             }
         }
         // The feeder's resume re-placement, handed to the engine on the session axis: the engine's
@@ -3279,10 +3312,12 @@ final class SoftwarePlaybackHost {
         let subIndices = subtitleStreamIndices
         let subTimeBases = subtitleStreamTimeBases
         let subSplitSetIndices = splitDisplaySetSubtitleStreamIndices
-        let onErrorForGeneration: @Sendable (String, UInt64) -> Void = { [weak self] msg, generation in
+        let onErrorForGeneration: @Sendable (String, UInt64, PlaybackErrorKind?) -> Void = { [weak self] msg, generation, kind in
             Task { @MainActor [weak self] in
                 guard let self, self.admitsRead(generation: generation) else { return }
-                self.failure = PlaybackErrorInfo(kind: liveSession ? .liveSourceUnavailable : .softwarePipelineFailed, message: msg)
+                // A live session keeps liveSourceUnavailable, which is what a host retunes on.
+                self.failure = PlaybackErrorInfo(
+                    kind: liveSession ? .liveSourceUnavailable : (kind ?? .softwarePipelineFailed), message: msg)
             }
         }
         let onEndForGeneration: @Sendable (UInt64) -> Void = { [weak self] generation in
@@ -3303,7 +3338,7 @@ final class SoftwarePlaybackHost {
         }
         let onError: @Sendable (String) -> Void = { [weak self] message in
             guard let self else { return }
-            onErrorForGeneration(message, self.seekGeneration)
+            onErrorForGeneration(message, self.seekGeneration, nil)
         }
         let onEnd: @Sendable () -> Void = { [weak self] in
             guard let self else { return }
@@ -3460,6 +3495,7 @@ final class SoftwarePlaybackHost {
                     audioTapSink: getAudioTapSink,
                     noteDecodeGeneration: noteDecodeGeneration,
                     noteRebuffering: noteRebuffering,
+                    noteRebufferProgress: noteRebufferProgress,
                     noteLiveResumeCatchUp: noteLiveResumeCatchUp
                 )
             }
@@ -3526,7 +3562,8 @@ final class SoftwarePlaybackHost {
                 recordingTap: recordingTap,
                 playedMedia: playedMediaLedger,
                 keyframeLedger: keyframeLedger,
-                noteRebuffering: noteRebuffering
+                noteRebuffering: noteRebuffering,
+                noteRebufferProgress: noteRebufferProgress
             )
         }
     }
@@ -3757,6 +3794,7 @@ final class SoftwarePlaybackHost {
         audioTapSink: @Sendable () -> ((@Sendable (CMSampleBuffer) -> Void)?),
         noteDecodeGeneration: @Sendable () -> Void,
         noteRebuffering: @Sendable (Bool) -> Void = { _ in },
+        noteRebufferProgress: @Sendable (RebufferProgress, Bool?) -> Void = { _, _ in },
         noteLiveResumeCatchUp: @Sendable (Double, UInt64) -> Void = { _, _ in }
     ) {
         // The join's start is placed once, before the first packet is fed; a seek before then is
@@ -3777,6 +3815,14 @@ final class SoftwarePlaybackHost {
         var preArmPacketsFed = 0
         var hadLead = false
         var rebuffering = false
+        // AE#1168: the hold's distance from its resume. A reading that carries the flag (the hold's
+        // first and last) always goes out; the ones between only when they moved.
+        var publishedRebufferProgress: RebufferProgress?
+        func publishRebufferProgress(_ progress: RebufferProgress, flag: Bool? = nil) {
+            if flag == nil, let last = publishedRebufferProgress, !last.differsNoticeably(from: progress) { return }
+            publishedRebufferProgress = progress
+            noteRebufferProgress(progress, flag)
+        }
         var lastLowLeadLog = DispatchTime(uptimeNanoseconds: 0)
         var feederGeneration = seekGeneration()
         func pumpAudio(epoch audioEpoch: UInt64) {
@@ -3866,7 +3912,9 @@ final class SoftwarePlaybackHost {
                     // Clock first, flag second: `isRebuffering` reaches the main actor on its own hop,
                     // and a reader there must never see the flag over a clock that still runs.
                     aOut.pause()
-                    noteRebuffering(true)
+                    publishRebufferProgress(AudioLookaheadPolicy.rebufferProgress(
+                        lastFedAudioPTS: lastPTS, clockSeconds: clock,
+                        bufferedAheadSeconds: ahead, resumeCushionSeconds: cushion), flag: true)
                     resumePlacement = nil
                     let resumesAt = cushion.map { ", resumes at \(String(format: "%.1f", $0))s ahead" } ?? ""
                     EngineLog.emit(
@@ -3877,7 +3925,10 @@ final class SoftwarePlaybackHost {
                 case .resume:
                     rebuffering = false
                     aOut.setRate(currentRate())
-                    noteRebuffering(false)
+                    // The reading the resume was granted on, so a bar ends where the hold did.
+                    publishRebufferProgress(AudioLookaheadPolicy.rebufferProgress(
+                        lastFedAudioPTS: lastPTS, clockSeconds: clock,
+                        bufferedAheadSeconds: ahead, resumeCushionSeconds: cushion), flag: false)
                     EngineLog.emit(
                         "[SWHost] rebuffered: resuming clock (lead=\(String(format: "%.2f", lead))s "
                         + "ahead=\(String(format: "%.2f", ahead))s)",
@@ -3892,6 +3943,11 @@ final class SoftwarePlaybackHost {
                     // moving for), `.place` the lead behind what it handed over.
                     resumePlacement = SoftwareLiveJoinPolicy()
                 case .none:
+                    if rebuffering {
+                        publishRebufferProgress(AudioLookaheadPolicy.rebufferProgress(
+                            lastFedAudioPTS: lastPTS, clockSeconds: clock,
+                            bufferedAheadSeconds: ahead, resumeCushionSeconds: cushion))
+                    }
                     if var placement = resumePlacement, newest.isFinite, clock.isFinite {
                         let holdback = liveHoldback()
                         switch placement.observe(firstPts: clock, newestPts: newest,
@@ -4241,7 +4297,7 @@ final class SoftwarePlaybackHost {
         setDecodeGeneration: @Sendable (UInt64) -> Void,
         noteDecodeGeneration: @Sendable () -> Void,
         backgroundAudioOnly: @Sendable () -> Bool,
-        onError: @Sendable (String, UInt64) -> Void,
+        onError: @Sendable (String, UInt64, PlaybackErrorKind?) -> Void,
         onEnd: @Sendable (UInt64) -> Void,
         audioTapSink: @Sendable () -> ((@Sendable (CMSampleBuffer) -> Void)?),
         readGateBudget: SoftwareReadGateBudget = .ordinary,
@@ -4252,7 +4308,8 @@ final class SoftwarePlaybackHost {
         recordingTap: @escaping @Sendable (UnsafeMutablePointer<AVPacket>) -> Void = { _ in },
         playedMedia: PlayedMediaLedger? = nil,
         keyframeLedger: SWKeyframeLedger? = nil,
-        noteRebuffering: @Sendable (Bool) -> Void = { _ in }
+        noteRebuffering: @Sendable (Bool) -> Void = { _ in },
+        noteRebufferProgress: @Sendable (RebufferProgress, Bool?) -> Void = { _, _ in }
     ) {
         // The video packet's time on the clock's axis and whether it is a keyframe, for `keyframeLedger`.
         func keyframeTime(of packet: UnsafeMutablePointer<AVPacket>) -> (pts: Double, isKey: Bool)? {
@@ -4348,6 +4405,14 @@ final class SoftwarePlaybackHost {
         var terminalGeneration = SoftwareTerminalGeneration()
         var lastEnqueuedAudioPtsSec = Double.nan
         var rebuffering = false
+        // AE#1168: the hold's distance from its resume. A reading that carries the flag (the hold's
+        // first and last) always goes out; the ones between only when they moved.
+        var publishedRebufferProgress: RebufferProgress?
+        func publishRebufferProgress(_ progress: RebufferProgress, flag: Bool? = nil) {
+            if flag == nil, let last = publishedRebufferProgress, !last.differsNoticeably(from: progress) { return }
+            publishedRebufferProgress = progress
+            noteRebufferProgress(progress, flag)
+        }
         // The pause/rebuffer arm stays off until the source has proven it can deliver a real
         // lead once, or that it cannot keep up at all (AE#1025): an exactly-realtime origin whose
         // lead never leaves the start offset must not eat a rebuffer pause at every session start.
@@ -4685,7 +4750,9 @@ final class SoftwarePlaybackHost {
                 rebuffering = true
                 // Clock first, flag second, as in the DVR feeder: the flag hops to the main actor.
                 aOut.pause()
-                noteRebuffering(true)
+                publishRebufferProgress(AudioLookaheadPolicy.rebufferProgress(
+                    lastFedAudioPTS: lastEnqueuedAudioPtsSec, clockSeconds: aOut.currentTimeSeconds),
+                    flag: true)
                 EngineLog.emit(
                     "[SWHost] audio lead exhausted (\(String(format: "%.2f", lead))s); "
                     + "pausing clock for rebuffer",
@@ -4694,14 +4761,19 @@ final class SoftwarePlaybackHost {
             case .resume:
                 rebuffering = false
                 aOut.setRate(currentRate())
-                noteRebuffering(false)
+                publishRebufferProgress(AudioLookaheadPolicy.rebufferProgress(
+                    lastFedAudioPTS: lastEnqueuedAudioPtsSec, clockSeconds: aOut.currentTimeSeconds),
+                    flag: false)
                 EngineLog.emit(
                     "[SWHost] rebuffered to \(String(format: "%.2f", lead))s audio lead; "
                     + "resuming clock",
                     category: .swPlayback
                 )
             case .none:
-                break
+                if rebuffering {
+                    publishRebufferProgress(AudioLookaheadPolicy.rebufferProgress(
+                        lastFedAudioPTS: lastEnqueuedAudioPtsSec, clockSeconds: aOut.currentTimeSeconds))
+                }
             }
         }
 
@@ -4854,7 +4926,9 @@ final class SoftwarePlaybackHost {
                 }
                 EngineLog.emit("[SWHost] demux read failed: \(error)", category: .swPlayback)
                 if terminalGeneration.record(genBeforeRead) {
-                    onError("Playback error: \(error.localizedDescription)", genBeforeRead)
+                    // AE#1180: a sample the keys do not cover keeps its own kind, so a host asks for keys.
+                    onError("Playback error: \(error.localizedDescription)", genBeforeRead,
+                            PlaybackErrorKind.decryptionKind(of: error))
                 }
                 return !isLive
             }

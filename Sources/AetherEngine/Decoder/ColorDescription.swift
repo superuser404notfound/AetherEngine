@@ -122,3 +122,40 @@ extension ColorDescription {
         return max(0, Int(bitsPerRawSample))
     }
 }
+
+// MARK: - Untagged standard definition
+
+extension ColorDescription {
+
+    /// Standard definition as the other players draw the line: under 1280 wide and at most 576 high.
+    /// A size nobody stated is not standard definition.
+    static func isStandardDefinition(width: Int32, height: Int32) -> Bool {
+        width > 0 && height > 0 && width < 1280 && height <= 576
+    }
+
+    /// The description an untagged standard-definition stream is read with: the BT.601 matrix, and the
+    /// primaries of the system the line count names (EBU for 576 lines, SMPTE-C for 480 and 486, BT.709
+    /// for any other size), on the BT.601 curve, which CoreVideo names BT.709. This is mpv's and
+    /// libplacebo's guess (`mp_csp_guess_colorspace`, `pl_color_primaries_guess`), and swscale and TV
+    /// sets read such a picture the same way; read as BT.709, an untagged 720x576 MPEG-2 film showed a
+    /// colour cast against its source (Cb -5.6, Cr -7.3). Only a stream that declares neither primaries
+    /// nor matrix is touched, a declared transfer and range are kept, and a declared PQ or HLG transfer
+    /// leaves the stream alone, since an HDR picture is not BT.601. nil means the stream keeps what it
+    /// says. RGB pixel formats and Dolby Vision are the demuxer's to exclude.
+    static func standardDefinitionGuess(for declared: ColorDescription, width: Int32, height: Int32) -> ColorDescription? {
+        guard declared.primaries == AVCOL_PRI_UNSPECIFIED, declared.matrix == AVCOL_SPC_UNSPECIFIED,
+              !ColorAttachments.isHDRTransfer(declared.transfer),
+              isStandardDefinition(width: width, height: height) else { return nil }
+        let primaries: AVColorPrimaries
+        switch height {
+        case 576: primaries = AVCOL_PRI_BT470BG
+        case 480, 486: primaries = AVCOL_PRI_SMPTE170M
+        default: primaries = AVCOL_PRI_BT709
+        }
+        return ColorDescription(
+            primaries: primaries,
+            transfer: declared.transfer == AVCOL_TRC_UNSPECIFIED ? AVCOL_TRC_SMPTE170M : declared.transfer,
+            matrix: height == 576 ? AVCOL_SPC_BT470BG : AVCOL_SPC_SMPTE170M,
+            range: declared.range)
+    }
+}

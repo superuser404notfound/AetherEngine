@@ -33,6 +33,43 @@ final class DocumentedConstantsTests: XCTestCase {
         assertDocumented("to the other readers of the same source for 60 s", docs)
     }
 
+    func testDetourBlockBudgetMatchesDocumentation() throws {
+        let docs = try documentation()
+        XCTAssertEqual(AVIOReader.detourFetchBudgetSeconds, 4)
+        XCTAssertEqual(AVIOReader.hostDetourBlockBudgetFloorSeconds, 0.05)
+        assertDocumented("It waits at most 4 s. Then the reader gives up on it", docs)
+        assertDocumented("Values below 0.05 s are read as 0.05 s.", docs)
+    }
+
+    func testUntaggedStandardDefinitionBoundsMatchDocumentation() throws {
+        XCTAssertTrue(ColorDescription.isStandardDefinition(width: 1279, height: 576))
+        XCTAssertFalse(ColorDescription.isStandardDefinition(width: 1280, height: 576))
+        XCTAssertFalse(ColorDescription.isStandardDefinition(width: 720, height: 577))
+        XCTAssertEqual(ColorDescription.standardDefinitionGuess(for: .unspecified, width: 720, height: 576)?.primaries,
+                       AVCOL_PRI_BT470BG)
+        XCTAssertEqual(ColorDescription.standardDefinitionGuess(for: .unspecified, width: 720, height: 486)?.primaries,
+                       AVCOL_PRI_SMPTE170M)
+        XCTAssertEqual(ColorDescription.standardDefinitionGuess(for: .unspecified, width: 720, height: 540)?.primaries,
+                       AVCOL_PRI_BT709)
+        let docs = try documentation()
+        assertDocumented("A stream under 1280 wide and at most 576 high that declares neither primaries nor matrix", docs)
+        assertDocumented("EBU primaries at 576 lines, SMPTE-C at 480 and 486 lines, and BT.709 primaries at any other size", docs)
+    }
+
+    /// docs/formats.md states when a jump in stream-copied audio counts as a hole, and how far ahead of a
+    /// damaged stretch the skip is taken.
+    func testDamagedStretchThresholdsMatchDocumentation() throws {
+        let docs = try documentation()
+        XCTAssertEqual(HLSSegmentProducer.audioHoleThresholdSeconds, 0.25)
+        XCTAssertEqual(AetherEngine.DamagedStretch.leadSeconds, 0.25)
+        assertDocumented("jumps by more than a quarter of a second", docs)
+        assertDocumented("comes within a quarter second before it", docs)
+        XCTAssertEqual(AetherEngine.DamagedStretch.rearmSeconds, 1)
+        assertDocumented("arms again once the playhead is back more than a second before it", docs)
+        XCTAssertEqual(HLSSegmentProducer.videoSettleSeconds, 1)
+        assertDocumented("overlaps at least half of it", docs)
+    }
+
     func testResidentRunParkDepthMatchesDocumentation() throws {
         XCTAssertEqual(HLSSegmentProducer.residentRunMinimumDepth, 8)
         assertDocumented("The pump parks only when the run reaches at least 8 segments past its head",
@@ -299,6 +336,17 @@ final class DocumentedConstantsTests: XCTestCase {
         XCTAssertEqual(gate(height: 576), .sample)
         XCTAssertNotEqual(gate(height: 577), .sample)
         assertDocumented("of 576 lines or fewer", docs)
+    }
+
+    func testRebufferProgressNumbersMatchDocumentation() throws {
+        let docs = try documentation()
+        XCTAssertEqual(AudioLookaheadPolicy.rebufferResumeLeadSeconds, 2.0)
+        XCTAssertEqual(RebufferProgress.publishStepSeconds, 0.1)
+        XCTAssertEqual(NativeAVPlayerHost.maximumLiveRebufferTargetMargin, 1.0)
+        assertDocumented("| Software host | The audio lead, or the media buffered ahead when the cushion is further from its threshold. | 2 s of audio lead", docs)
+        assertDocumented("`fraction` changes in steps of at least 0.1 s of buffer", docs)
+        assertDocumented("a target closer than 1 s to it is lowered to 1 s under it", docs)
+        assertDocumented("Readings are throttled to 0.1 s of change.", docs)
     }
 
     private func documentation() throws -> String {

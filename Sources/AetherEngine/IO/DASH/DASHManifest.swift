@@ -62,6 +62,9 @@ struct DASHManifest: Equatable, Sendable {
     var periodCount: Int
     var durationSeconds: Double?
     var adaptationSets: [AdaptationSet]
+    /// The MPD element's own first `BaseURL`, resolved against the manifest's location. For a
+    /// manifest read from a file it names the origin the host's credentials go to (AE#1181).
+    var baseURL: URL? = nil
 
     /// Audio tracks carried at most. Each one is its own file, reader, URLSession and block cache (up to
     /// 8 MiB), and an 8 MB MPD can declare tens of thousands of sets (audit NET-204). Real
@@ -112,6 +115,7 @@ enum DASHSourceError: Error, Equatable, CustomStringConvertible {
     case malformedInitialization(String)
     case tooManySubsegments(Int)
     case representationUnreachable(String)
+    case manifestUnreadable(String)
     case cancelled
 
     var description: String {
@@ -126,6 +130,7 @@ enum DASHSourceError: Error, Equatable, CustomStringConvertible {
         case .malformedInitialization(let why): return "DASH: the initialization segment does not parse (\(why))"
         case .tooManySubsegments(let n): return "DASH: a representation has \(n) subsegments, more than one sidx can index"
         case .representationUnreachable(let why): return "DASH: a representation could not be read (\(why))"
+        case .manifestUnreadable(let why): return "DASH: the MPD file could not be read (\(why))"
         case .cancelled: return "DASH: the open was cancelled"
         }
     }
@@ -368,6 +373,9 @@ private final class MPDParserDelegate: NSObject, XMLParserDelegate {
         case "BaseURL":
             // The first BaseURL of a level wins; the others are alternative locations of the same bytes.
             withCurrentLevel { if $0.baseURL == nil, !value.isEmpty { $0.baseURL = value } }
+            if !inPeriod, manifest.baseURL == nil, !value.isEmpty {
+                manifest.baseURL = URL(string: value, relativeTo: manifestURL)?.absoluteURL
+            }
         case "Label" where inAdaptation && !inRepresentation:
             if adaptation.label == nil, !value.isEmpty { adaptation.label = value }
         case "Representation" where inRepresentation:

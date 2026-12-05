@@ -3,10 +3,13 @@ import AetherEngine
 
 // MARK: - probe
 
-func runProbe(url: URL, detecting: ProbeDetail = [], untaggedColor: UntaggedVideoColor = .standard) -> Int32 {
+func runProbe(url: URL, detecting: ProbeDetail = [], untaggedColor: UntaggedVideoColor = .standard,
+              discTitleID: Int? = nil, discPlaylist: String? = nil) -> Int32 {
     EngineLog.handler = { print($0) }
     print(EngineLog.redacted("aetherctl probe: \(url.absoluteString)"
-        + (untaggedColor == .standard ? "" : " [--untagged-color \(untaggedColor)]")))
+        + (untaggedColor == .standard ? "" : " [--untagged-color \(untaggedColor)]")
+        + (discTitleID.map { " [--title \($0)]" } ?? "")
+        + (discPlaylist.map { " [--playlist \($0)]" } ?? "")))
     if !detecting.isEmpty {
         var passes: [String] = []
         if detecting.contains(.hdr10Plus) { passes.append("hdr10plus (packet scan)") }
@@ -20,7 +23,8 @@ func runProbe(url: URL, detecting: ProbeDetail = [], untaggedColor: UntaggedVide
     do {
         var options = LoadOptions()
         options.untaggedVideoColor = untaggedColor
-        probe = try AetherEngine.probe(url: url, options: options, detecting: detecting)
+        probe = try AetherEngine.probe(url: url, options: options, detecting: detecting, discTitleID: discTitleID,
+                                     discPlaylist: discPlaylist)
     } catch {
         print("ERROR: \(error)")
         return 1
@@ -63,7 +67,22 @@ func runProbe(url: URL, detecting: ProbeDetail = [], untaggedColor: UntaggedVide
             print("  [\(title.id)] \(title.name) " + String(format: "%.1fs", title.durationSeconds)
                   + " chapters=\(title.chapterCount)"
                   + (title.playlist.map { " playlist=\($0)" } ?? "")
-                  + (title.titleSet.map { " titleSet=\($0)" } ?? ""))
+                  + (title.titleSet.map { " titleSet=\($0)" } ?? "")
+                  + (title.id == probe.selectedDiscTitleID ? " (probed)" : ""))
+            // AE#1172: the playlist's play items and its STN streams.
+            for clip in title.clips {
+                print("      clip \(clip.clipID) in=\(clip.inTicks) out=\(clip.outTicks) "
+                      + String(format: "(%.3fs)", clip.durationSeconds)
+                      + " stc=\(clip.stcID) cc=\(clip.connectionCondition)")
+            }
+            for stream in title.streams {
+                print("      stream \(stream.kind) pid=" + String(format: "0x%04X", stream.pid)
+                      + " coding=" + String(format: "0x%02X", stream.codingType)
+                      + " codec=\(stream.codec ?? "-") lang=\(stream.language ?? "-")")
+            }
+        }
+        for chapter in probe.discChapters {
+            print("  chapter \(chapter.id + 1) at " + String(format: "%.3fs", chapter.startSeconds))
         }
     }
     print("")

@@ -66,18 +66,19 @@ func printUsage() {
     aetherctl: standalone AetherEngine repro harness
 
     Usage:
-      aetherctl probe [--untagged-color hdr10|hlg] [--detect-hdr10plus] [--detect-hdr-vivid] [--detect-dv-el] [--detect-atmos] <url>
+      aetherctl probe [--title N | --playlist NAME] [--untagged-color hdr10|hlg] [--detect-hdr10plus] [--detect-hdr-vivid] [--detect-dv-el] [--detect-atmos] <url>
       aetherctl serve [--no-dv] [--force-dv] [--dv-base-layer] [--untagged-color hdr10|hlg] [--start-position S] [--iframes] [--atmos-bed 7.1.4 [--bed-format apac|lpcm|auto]] [--audio-index N] [--stereo auto|mono|sbs|ou] <url>
       aetherctl validate [--no-dv] [--force-dv] [--dv-base-layer] <url>
       aetherctl swdecode [--frames N] <url>
       aetherctl bench [--iterations N] [--json out.json] [--baseline base.json] [--tolerance PCT]
       aetherctl bench --compare <base.json> <new.json> [--tolerance PCT]
-      aetherctl play [--fel [--fel-output]] [--upscale [--line-art]] [--tone-map NITS] [--surface | --window] [--cycle-el SECONDS] [--dv-pin SPEC] [--seconds N] [--live] [--no-sw-escalation] [--standard-join] [--live-start-immediately] [--live-cushion SECONDS] [--live-join-at-start] [--dvr-window N] [--subs <codec-or-lang>]
+      aetherctl play [--fel [--fel-output]] [--upscale [--line-art]] [--tone-map NITS] [--surface | --window] [--cycle-el SECONDS] [--dv-pin SPEC] [--seconds N] [--live] [--no-sw-escalation] [--standard-join] [--live-start-immediately] [--live-rebuffer-resume SECONDS] [--live-cushion SECONDS] [--live-join-at-start] [--dvr-window N] [--subs <codec-or-lang>]
                  [--assert-dv] [--dv-base-layer | --dv-base-layer-p7]
                  [--start-position S] [--switch-audio <index>[@ms]] [--live-reopen-param NAME]
                  [--teletext-page N] [--switch-teletext-page <page|auto>[@ms]]
                  [--subtitle-offset-reach SECONDS] [--subtitle-delay-reach SECONDS] [--subtitle-advance-reach SECONDS]
                  [--audio-delay <ms>] [--switch-audio-delay <ms>[@ms]]... [--paused] [--timeline-origin S]
+                 [--decryption-key [KID:]KEY]...
                  [--audio-shaping <spec>] [--switch-audio-shaping <spec>[@ms]]...
                  [--reload-applying <key>=<value>]... [--reload-applying-at <ms>]
                  [--drop-audio]
@@ -921,6 +922,8 @@ if first == "play" {
     let liveStartImmediately = playLiveStartImmediately ? true : !playNoLiveStartImmediately
     // LoadOptions.liveEdgeCushionSeconds: how far behind the live edge the session plays.
     let liveCushion = takeDoubleFlag("--live-cushion", from: &rest)
+    // AE#1168: LoadOptions.liveRebufferResumeSeconds, the engine's own end to a mid-stream live stall.
+    let liveRebufferResume = takeDoubleFlag("--live-rebuffer-resume", from: &rest)
     // AE#1090: LoadOptions.liveJoinsAtPlaylistStart, "start from the beginning" on a recording in
     // progress. Pair with `hlsfixture --recording-backlog N`.
     let liveJoinAtStart = takeFlag("--live-join-at-start", from: &rest)
@@ -1305,6 +1308,41 @@ if first == "play" {
         playHeaders[String(spec[..<colon]).trimmingCharacters(in: .whitespaces)] =
             String(spec[spec.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
     }
+    // AE#1180: LoadOptions.decryption, repeatable as `--decryption-key [KID:]KEY` (32 hex digits each).
+    // Without a key ID it is the default key.
+    func hexData(_ text: Substring) -> Data? {
+        guard text.count.isMultiple(of: 2) else { return nil }
+        var bytes = Data()
+        var index = text.startIndex
+        while index < text.endIndex {
+            let next = text.index(index, offsetBy: 2)
+            guard let byte = UInt8(text[index..<next], radix: 16) else { return nil }
+            bytes.append(byte)
+            index = next
+        }
+        return bytes
+    }
+    var playDefaultKey: Data?
+    var playKeysByKeyID: [Data: Data] = [:]
+    while let spec = takeStringFlag("--decryption-key", from: &rest) {
+        let parts = spec.split(separator: ":", omittingEmptySubsequences: false).map(hexData)
+        switch (parts.count, parts.first ?? nil, parts.last ?? nil) {
+        case (1, let key?, _): playDefaultKey = key
+        case (2, let keyID?, let key?): playKeysByKeyID[keyID] = key
+        default:
+            print("ERROR: --decryption-key expects KEY or KID:KEY in hex")
+            exit(64)
+        }
+    }
+    let playDecryption: ClearKeyDecryption?
+    if playDefaultKey == nil, playKeysByKeyID.isEmpty {
+        playDecryption = nil
+    } else if let keys = ClearKeyDecryption(defaultKey: playDefaultKey, keysByKeyID: playKeysByKeyID) {
+        playDecryption = keys
+    } else {
+        print("ERROR: --decryption-key: every key and key ID is 16 bytes (32 hex digits)")
+        exit(64)
+    }
     // AE#551: warm the source before loading it, which is what a host does for the next episode.
     // Bare `--prewarm` takes the engine's default budget, `--prewarm-bytes N` names one. Measuring
     // this needs a real origin: against loopback the round trip it removes costs nothing to begin
@@ -1349,7 +1387,7 @@ if first == "play" {
         }
         done.wait()
     }
-    exit(runPlay(url: parseSourceURL(urlArg), seconds: seconds, live: live, nativeHLS: nativeHLS, liveIngest: liveIngest, fastZap: playFastZap, liveStartImmediately: liveStartImmediately, liveCushion: liveCushion, liveJoinAtStart: liveJoinAtStart, dvrWindow: dvrWindow, subsPick: subsPick, hostCalls: hostCalls, audioStats: audioStats, liveReopenParameter: liveReopenParameter, seekEvery: seekEvery, seekPattern: seekPattern, seekCount: seekCount, seekAfter: seekAfter, startPosition: playStartPosition, mallocCensus: mallocCensus, forceSoftware: playForceSW, softwareEscalation: playSoftwareEscalation,
+    exit(runPlay(url: parseSourceURL(urlArg), seconds: seconds, live: live, nativeHLS: nativeHLS, liveIngest: liveIngest, fastZap: playFastZap, liveStartImmediately: liveStartImmediately, liveRebufferResume: liveRebufferResume, liveCushion: liveCushion, liveJoinAtStart: liveJoinAtStart, dvrWindow: dvrWindow, subsPick: subsPick, hostCalls: hostCalls, audioStats: audioStats, liveReopenParameter: liveReopenParameter, seekEvery: seekEvery, seekPattern: seekPattern, seekCount: seekCount, seekAfter: seekAfter, startPosition: playStartPosition, mallocCensus: mallocCensus, forceSoftware: playForceSW, softwareEscalation: playSoftwareEscalation,
                  censusThresholdMB: censusThresholdMB, censusHz: censusHz, frameTimes: frameTimes, presentTimes: presentTimes, servedURL: servedURL, pictureProbe: pictureProbe, pictureOrigin: pictureOrigin, nativeVideoFrameDiagnostics: nativeVideoFrameDiagnostics, nativeVideoFrameRecovery: nativeVideoFrameRecovery, sidecars: sidecars,
                  audioSwitch: audioSwitch,
                  teletextPage: teletextPage, teletextSwitch: teletextSwitch,
@@ -1365,6 +1403,7 @@ if first == "play" {
                  rendersDTSX: playRendersDTSX,
                  declaredDuration: declaredDuration,
                  httpHeaders: playHeaders,
+                 decryption: playDecryption,
                  deinterlaceFieldRate: playFieldRate,
                  inverseTelecine: playInverseTelecine,
                  assertDolbyVision: playAssertDV,
@@ -1408,6 +1447,18 @@ if ["probe", "serve", "validate", "swdecode", "extract", "audio", "customio"].co
     let inMemory = takeFlag("--memory", from: &rest)
     let forwardOnly = takeFlag("--forward-only", from: &rest)
     let customAudioIndex = takeIntFlag("--audio-index", from: &rest).map(Int32.init)
+    // `--title N`: probe a disc title other than the main one (AE#1172).
+    let probeTitleID = takeIntFlag("--title", from: &rest)
+    if probeTitleID != nil, first != "probe" {
+        print("ERROR: --title applies to probe only")
+        exit(64)
+    }
+    // `--playlist 00800.mpls`: probe a Blu-ray title by its playlist file (AE#1171).
+    let probePlaylist = takeStringFlag("--playlist", from: &rest)
+    if probePlaylist != nil, first != "probe" {
+        print("ERROR: --playlist applies to probe only")
+        exit(64)
+    }
     // `--untagged-color hdr10|hlg`: LoadOptions.untaggedVideoColor (AE#1103), for probe and serve.
     let untaggedColor: UntaggedVideoColor
     switch takeStringFlag("--untagged-color", from: &rest) {
@@ -1524,7 +1575,8 @@ if ["probe", "serve", "validate", "swdecode", "extract", "audio", "customio"].co
     }
     switch first {
     case "probe":
-        exit(runProbe(url: url, detecting: probeDetail, untaggedColor: untaggedColor))
+        exit(runProbe(url: url, detecting: probeDetail, untaggedColor: untaggedColor, discTitleID: probeTitleID,
+                       discPlaylist: probePlaylist))
     case "serve":
         runServe(url: url, dvModeAvailable: dvModeAvailable, forceDVWithoutDisplay: forceDV,
                  dolbyVisionHandling: dvHandling,

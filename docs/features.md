@@ -23,6 +23,7 @@ What AetherEngine plays and what it does for your app (the host), one section pe
 | --- | --- |
 | Files | MKV, MP4, WebM, MPEG-TS, AVI, ASF / WMV, OGG, FLV, RealMedia (.rm / .rmvb), 3GP / 3G2 |
 | Discs | DVD-Video and Blu-ray (decrypted), as an ISO image or as a `BDMV` / `VIDEO_TS` folder (`DiscDirectoryReader`), with selectable titles and chapters, demuxed through the normal path. See [formats.md › Disc](formats.md#disc-dvd--blu-ray-iso) |
+| Encrypted MP4 | MP4 and fragmented MP4 with clear-key CENC encryption, when the host passes the keys (`LoadOptions.decryption`). No DRM. See [formats.md › Encrypted MP4](formats.md#encrypted-mp4-clear-key-cenc) |
 | MPEG-DASH | Remote on-demand manifests: static, one Period, `SegmentBase`, unencrypted |
 | HLS | Remote HLS through AVPlayer, live HLS through the engine's own ingest (see [Live TV and DVR](#live-tv-and-dvr)) |
 
@@ -38,7 +39,7 @@ The engine sends a format to hardware when the platform can decode it, and to it
 | Software | AV1 (dav1d) without hardware and on every Apple TV, and AV1 High / Professional (4:4:4, 4:2:2, 12-bit) everywhere; VP9 (VideoToolbox hardware when supported, otherwise libavcodec); VP8; MPEG-4 Part 2; MPEG-2; VC-1; QuickTime RLE; the Flash tail (Sorenson Spark, On2 VP6); RealVideo 1-4; H.263; Theora; anything else the FFmpeg build has a decoder for |
 
 - Software is the default route. Only HEVC, H.264 and hardware-decodable AV1 go native.
-- H.264 High 4:2:2 / 4:4:4 / 10 and HEVC Rext go to software where VideoToolbox has no hardware decoder for them (Intel Macs, older chips).
+- H.264 High 4:2:2 / 4:4:4 / 10 and HEVC Rext go to software where VideoToolbox has no hardware decoder for them (Intel Macs, older chips). On tvOS, H.264 High 4:2:2 / 4:4:4 VOD goes to software ([why](formats.md#high-profiles-without-a-hardware-decoder)).
 - **Interlaced H.264** goes to software, because AVPlayer does not deinterlace. On VOD (on-demand files, not live) the engine checks the declared field order against decoded frames. Progressive video that is only packed as interlaced therefore keeps hardware decode. While the host reports an AirPlay receiver that shows video, it plays natively instead, so the TV gets the picture (AE#1070).
 - **Deinterlacing** runs on the GPU (bwdif_videotoolbox, Metal, field rate by default; yadif_videotoolbox on older FFmpegBuilds), with a CPU bwdif fallback that runs the same algorithm.
 - **Inverse telecine** for hard-telecined NTSC film (the usual DVD of a film-shot series): a load-time sample finds the 3:2 pulldown, the fields are matched back into 23.976 fps film frames and the display is asked for 23.976 Hz, instead of deinterlacing (#853). See [formats › Inverse telecine](formats.md#inverse-telecine).
@@ -160,6 +161,8 @@ How to use all of this: [guide.md › Live TV and DVR](guide.md#live-tv-and-dvr)
 
 - One long-lived forward-streaming connection, reconnected when it drops. It rides out CDN stutter.
 - A reconnect that brings back only a few bytes is not counted as progress. A live source that answers every request with a short notice ("Channel starting.") gets five requests over about 15 s, then the open fails, instead of being asked again hundreds of times a second.
+- A live connection that the source closes after real data (more than 64 KB) is replaced at once and costs no retry, also when the reader is still working through what that connection delivered.
+- A live connection that breaks after real data (a transport error, or the reader's own watchdog) is also replaced at once, but logged and stamped as an unplanned reconnect. That stamp is how a Jellyfin transcode respawn is recognised.
 - Optional open-time probe budget (`LoadOptions.probesize` / `maxAnalyzeDuration`): how much the engine reads to analyse a file before playing. A smaller budget cuts first-frame latency on sparse remote remuxes.
 - Configurable forward buffer (`LoadOptions.forwardBufferSegments`): from the 40 s default up to an opt-in whole-source pre-buffer. That pre-buffer is bounded in bytes by the session's disk budget, not in segments.
 
@@ -210,4 +213,5 @@ These are deliberate:
 - **No playlist or queue.** Call `load(url:)` for the next item.
 - **No subtitle overlay.** The engine emits `SubtitleCue` (text or `CGImage`); your UI draws it.
 - **No custom renderer.** The picture goes through Apple's display stack (AVPlayerLayer or AVSampleBufferDisplayLayer). Metal runs only in opt-in stages (upscaling, tone mapping, the FEL composer) and in GPU deinterlacing.
+- **No DRM.** FairPlay, Widevine and PlayReady are out. Clear-key CENC MP4 plays when the host has the keys.
 - **No third-party networking.** `URLSession` moves the bytes, so TLS, HTTP/3, proxies and MDM rules work for free.

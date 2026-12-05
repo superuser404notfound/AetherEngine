@@ -76,6 +76,11 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// What this session tells AVPlayer about a stereo source; nil for 2D. Set with the video config.
     private(set) var stereoSignal: StereoVideoSignal?
 
+    /// Sodalite#268: whether init.mp4 carries a Dolby Vision record AVFoundation composes (HEVC Profile 5,
+    /// 8.1, 8.4, 20, and 7 served as 8.1). False for a source served as its base layer, Profile 8.2 and
+    /// AV1. Set with the video config; read by the macOS label upgrade (`dolbyVisionLabelUpgrade`).
+    private(set) var servesComposableDolbyVisionRecord = false
+
     /// AE#532: the profile this source's own RPU reports, when the container record was worth doubting
     /// (`DolbyVisionRecordAudit`). nil when nothing was read, which is every source but a Profile 5
     /// record over a BT.2020 YCbCr HDR VUI. The route believes it over the record.
@@ -1175,6 +1180,78 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// host to re-engage the consumer (zero-tolerance nudge seek, the same effect a manual
     /// back-out had). Fired at most once per re-anchor attempt; the re-anchor cap bounds the storm.
     var onConsumerReengageNeeded: (@Sendable (Double) -> Void)?
+
+    /// A damaged stretch of the source ahead of the playhead, in source seconds: where it starts, and
+    /// the start of the plan segment playback resumes at, which opens on a random-access point the plan
+    /// was built on. The host seeks there when its playhead reaches the stretch
+    /// (`AetherEngine.damagedStretches`).
+    var onDamagedStretch: (@Sendable (_ fromSourceSeconds: Double, _ resumeSourceSeconds: Double) -> Void)?
+
+    /// Asks the host to seek to this source time at once, past a folded index AVPlayer's loader
+    /// reached (`VideoSegmentProvider.foldReanchorContinuesRun`). nil keeps the #358 re-anchor.
+    var onSkipPastDamage: (@Sendable (_ sourceSeconds: Double) -> Void)?
+
+    /// The first plan segment start at or after `sourceSeconds`, nil past the plan's end.
+    static func resumeSourceSeconds(after sourceSeconds: Double, segmentStarts: [Double]) -> Double? {
+        segmentStarts.first { $0 >= sourceSeconds }
+    }
+
+    /// Plan boundaries in source seconds.
+    private func planBoundarySeconds() -> [Double] {
+        restartLock.lock()
+        defer { restartLock.unlock() }
+        let tb = sourceVideoTbSeconds
+        guard tb > 0 else { return [] }
+        return segmentPlan.map { Double($0.startPts) * tb }
+    }
+
+    /// An audio hole the video lost too, reported by the installed producer on its item axis, which
+    /// its shift folds onto source time.
+    func noteDamagedStretch(fromItemSeconds from: Double, toItemSeconds to: Double) {
+        let shift = playlistShiftSeconds
+        guard let resume = Self.resumeSourceSeconds(after: to + shift, segmentStarts: planBoundarySeconds())
+        else { return }
+        EngineLog.emit(
+            "[HLSVideoEngine] damaged stretch at source " + String(format: "%.3f-%.3f", from + shift, to + shift)
+            + "s; playback will skip to " + String(format: "%.3f", resume) + "s when it gets there",
+            category: .session
+        )
+        onDamagedStretch?(from + shift, resume)
+    }
+
+    /// Where playback resumes past a folded index: the segment after the one the fold landed in. The
+    /// cutter opened that one on the first keyframe behind the hole, somewhere inside its plan span, so
+    /// it starts late and with no media at its advertised start; the next one starts on its own plan
+    /// boundary, a random-access point the plan was built on. nil when the plan has nothing past it.
+    static func skipTargetIndex(folded index: Int, segmentCount: Int, isFolded: (Int) -> Bool) -> Int? {
+        var landed = index + 1
+        while landed < segmentCount, isFolded(landed) { landed += 1 }
+        let target = landed + 1
+        return target < segmentCount ? target : nil
+    }
+
+    /// A folded index AVPlayer's loader reached by fetching on. The skip is taken at once: the loader
+    /// waits on the folded request meanwhile, and a wait as long as its buffer runs into the retries and
+    /// re-anchors this path exists to avoid. Without a host to seek (`aetherctl serve`) it re-anchors.
+    func skipPastFold(at idx: Int) {
+        let boundaries = planBoundarySeconds()
+        let cache = self.cache
+        guard let skip = onSkipPastDamage, idx < boundaries.count,
+              let target = Self.skipTargetIndex(folded: idx, segmentCount: boundaries.count,
+                                                isFolded: { (cache?.foldCount($0) ?? 0) > 0 }) else {
+            EngineLog.emit("[HLSVideoEngine] #358 seg\(idx): no skip past the damage; re-anchoring there",
+                           category: .session)
+            requestRestart(at: idx)
+            cache?.resetHighWaterForRestart()
+            return
+        }
+        EngineLog.emit(
+            "[HLSVideoEngine] #358 seg\(idx): skipping the damage to seg\(target) at "
+            + String(format: "%.3f", boundaries[target]) + "s",
+            category: .session
+        )
+        skip(boundaries[target])
+    }
     static let consumerReengageGraceSeconds: TimeInterval = 6.0
 
     /// Locked snapshot/compare of the session epoch so detached watchdogs can verify the session
@@ -1342,7 +1419,9 @@ public final class HLSVideoEngine: @unchecked Sendable {
         dvrWindowSeconds: Double? = nil,
         liveJoinProfile: LiveJoinProfile = .standard,
         sourceOpenPolicy: SourceOpenPolicy = .init(),
+        detourBlockBudgetSeconds: TimeInterval? = nil,
         untaggedVideoColor: UntaggedVideoColor = .standard,
+        decryption: ClearKeyDecryption? = nil,
         diagnosticContext: SourceNetworkDiagnostics.Context? = nil,
         liveStartupGraceSeconds: TimeInterval? = nil,
         liveStartupSingleSegmentMinimumSeconds: TimeInterval? = nil,
@@ -1391,7 +1470,9 @@ public final class HLSVideoEngine: @unchecked Sendable {
             .withHeldSourceConnection(heldSourceConnection)
             .skippingAttachments()
             .withSourceOpenPolicy(sourceOpenPolicy)
+            .withDetourBlockCap(detourBlockBudgetSeconds)
             .withUntaggedVideoColor(untaggedVideoColor)
+            .withDecryption(decryption)
             .withDiagnosticContext(diagnosticContext)
         let companionBaseProfile: DemuxerOpenProfile = companionAudioReader is HLSLiveIngestReader
             ? .liveHLSAudioIngest
@@ -1402,7 +1483,9 @@ public final class HLSVideoEngine: @unchecked Sendable {
             .withHeldSourceConnection(heldSourceConnection)
             .skippingAttachments()
             .withSourceOpenPolicy(sourceOpenPolicy)
+            .withDetourBlockCap(detourBlockBudgetSeconds)
             .withUntaggedVideoColor(untaggedVideoColor)
+            .withDecryption(decryption)
             .withDiagnosticContext(diagnosticContext)
         self.dvModeAvailable = dvModeAvailable
         self.displaySupportsHDR = displaySupportsHDR
@@ -1648,6 +1731,19 @@ public final class HLSVideoEngine: @unchecked Sendable {
         isTVOS && !effectiveDvMode && !servesAsProfile5 && panelPresentsHDR
     }
 
+    /// Sodalite#268: the HEVC grades whose record reaches the sample entry and whose RPU AVFoundation
+    /// applies on a Mac (AE#493, measured on a 16" XDR against Dolby's reference content for 5 and 8.1;
+    /// 7 is served as 8.1). AV1 is left out: its record is read only on a display that takes it.
+    nonisolated static func servesComposableDolbyVisionRecord(
+        doviConfig: MP4SegmentMuxer.DoviConfigPolicy, dvVariant: DVVariant
+    ) -> Bool {
+        guard doviConfig != .strip else { return false }
+        switch dvVariant {
+        case .profile5, .profile20, .profile81, .profile84, .profile7: return true
+        default: return false
+        }
+    }
+
     /// Pre-opened demuxer reused by `start()` to skip `avformat_find_stream_info` (~1-3 s on slow CDN).
     /// Consumed in `start()`; unconsumed instances are closed by `stop()`.
     private var preopenedDemuxer: Demuxer?
@@ -1671,7 +1767,9 @@ public final class HLSVideoEngine: @unchecked Sendable {
     var restartReopenProfile: DemuxerOpenProfile {
         DemuxerOpenProfile.restartReopen
             .withSourceOpenPolicy(openProfile.sourceOpenPolicy)
+            .withDetourBlockCap(openProfile.avioDetourBlockCap)
             .withUntaggedVideoColor(openProfile.untaggedVideoColor)
+            .withDecryption(openProfile.decryption)
             .withDiagnosticContext(openProfile.diagnosticContext)
             .withSequentialOrigin(sequentialOrigin, declaredDuration: declaredDurationSeconds)
             .withHeldSourceConnection(heldSourceConnection)
@@ -1779,6 +1877,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         let codecpar = videoStream.pointee.codecpar!
         let isHEVC = codecpar.pointee.codec_id == AV_CODEC_ID_HEVC
         let isH264 = codecpar.pointee.codec_id == AV_CODEC_ID_H264
+        servedVideoIsH264 = isH264
         let isAV1 = codecpar.pointee.codec_id == AV_CODEC_ID_AV1
 
         // Log codecpar for AVPlayer -11821 triage: interlaced field_order and malformed Annex-B
@@ -2317,6 +2416,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
         var framingMeasuredLengthPrefixed = false
         if case .lengthPrefixed? = measuredVideoNALFraming { framingMeasuredLengthPrefixed = true }
         stereoSignal = stereo.signal
+        servesComposableDolbyVisionRecord = Self.servesComposableDolbyVisionRecord(
+            doviConfig: doviConfig, dvVariant: dvVariant)
         if stereo.signal != nil || stereoPresentation != .automatic
             || StereoVideoSignal.containerStereo(codecpar) != nil
             || (videoStream.pointee.disposition & AV_DISPOSITION_MULTILAYER) != 0 {
@@ -2591,7 +2692,9 @@ public final class HLSVideoEngine: @unchecked Sendable {
                     sourceTimeBase: audioStream.pointee.time_base,
                     bridge: nil,
                     stripAacAdts: stripAdts,
-                    language: audioLanguage
+                    language: audioLanguage,
+                    statesAACPriming: AACPrimingEditList.sourceStatesPriming(
+                        audioStream, containerFormatName: audioDem.containerFormatName)
                 )
                 // Audio fallback duration from codec-fixed frame sizes (AC3/EAC3=1536, AAC=1024).
                 let acp = audioStream.pointee.codecpar.pointee
@@ -2774,6 +2877,9 @@ public final class HLSVideoEngine: @unchecked Sendable {
             restartHandler: isLiveSession ? nil : { [weak self] idx in
                 self?.requestRestart(at: idx)
             },
+            continuousFoldHandler: isLiveSession ? nil : { [weak self] idx in
+                self?.skipPastFold(at: idx)
+            },
             // #358: a plan index no keyframe can open, asked for twice. Nothing downstream recovers
             // from it, so the session ends with an error the host can act on instead of a picture
             // that never moves again while the engine still reports playing.
@@ -2796,7 +2902,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
                 self?.demuxerBytesFetched ?? 0
             },
             // #93 residual: the first producer may be anchored at the resume segment; without this
-            // the cold-start heuristic (abs(index - lastRestartIndex) > 2) restarts it immediately.
+            // the cold-start rule (an empty-cache index below lastRestartIndex, or more than 2 past it)
+            // restarts it immediately.
             // AE#1128: only a keyframe-aligned plan lets the media playlist call its segments independent.
             segmentsStartOnRandomAccess: planBoundariesClaimRandomAccess,
             initialRestartIndex: initialProducerBaseIndex,
@@ -3108,6 +3215,9 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// Internal on purpose: it feeds the engine's own AirPlay routing, and hosts read the consequence
     /// (`AetherEngine.nativeSubtitleRenditionsServed`) rather than the input.
     private(set) var servedSourceIsHDR: Bool = false
+
+    /// The served video stream is H.264, read off this session's own codecpar after `start()`.
+    private(set) var servedVideoIsH264: Bool = false
 
     /// The Dolby Vision rewrite the producer applies to every served video packet, nil when it serves the
     /// source's own profile. Read after `start()`; published as `AetherEngine.dolbyVisionConversion`.
@@ -4111,14 +4221,16 @@ public final class HLSVideoEngine: @unchecked Sendable {
             extradata: cfg.codecpar.pointee.extradata.map { UnsafePointer($0) },
             size: Int(cfg.codecpar.pointee.extradata_size))
         let url = sourceURL, headers = sourceHTTPHeaders, headerStore = requestHeaders
+        let decryption = openProfile.decryption
         let reader = IFrameSideReader(
             open: { dem in
                 if let custom {
                     try dem.open(reader: custom.reader, formatHint: custom.formatHint,
-                                 profile: .iFrameSideDemuxer)
+                                 profile: DemuxerOpenProfile.iFrameSideDemuxer.withDecryption(decryption))
                 } else {
                     try dem.open(url: url, extraHeaders: headers,
-                                 profile: DemuxerOpenProfile.iFrameSideDemuxer.withRequestHeaders(headerStore),
+                                 profile: DemuxerOpenProfile.iFrameSideDemuxer.withRequestHeaders(headerStore)
+                                    .withDecryption(decryption),
                                  isLive: false)
                 }
             },
@@ -4294,6 +4406,11 @@ public final class HLSVideoEngine: @unchecked Sendable {
         prod.onFelFoldState = { [weak self] state in
             guard let self, self.isInstalledProducer(producerEpoch) else { return }
             self.onDolbyVisionFoldState?(state)
+        }
+        prod.onAudioHole = { [weak self] from, to in
+            // A replaced producer's holes sit on its own shift.
+            guard let self, self.isInstalledProducer(producerEpoch) else { return }
+            self.noteDamagedStretch(fromItemSeconds: from, toItemSeconds: to)
         }
         prod.onVideoShiftKnown = { [weak self] shiftPts, firstItemTfdtPts, normalizationShiftPts in
             self?.handleVideoShiftKnown(

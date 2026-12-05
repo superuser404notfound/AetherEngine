@@ -861,6 +861,36 @@ There is no other tick budget (#941 round 3). Ticks once ran on wall time and ex
 
 **The landing after a seek.** A hole behind the playhead has a third face: the landing itself. The gate that reconstructs the active line at a seek target seeds it from the newest set decoded behind the playhead, and that set is the active line only if nothing on its stream happened in between. The store's silence is read as that proof, and over a stretch nobody read, it proves nothing. A run re-aimed just after it harvested a set leaves that set's own clear on the far side of the skipped ground. The set then decodes at the landing looking unclosed and publishes over the new scene, ending at the next stored packet, which is the far side of the authored silence rather than its own successor (report: a two-second sound-effect caption standing ten seconds over the wrong scene, on both an Apple TV 4K and a Mac).
 
+### AAC priming over the relay (Sodalite#267)
+
+Measured 2026-12-04 on macOS 27 with AVPlayer, the click of a 1 kHz burst against a white frame every 2 s, the audio captured through ScreenCaptureKit and mapped to item time. A negative number is audio ahead of the picture; the run-to-run noise is about 10 ms. Rule: [formats › Audio](formats.md#audio).
+
+| Fixture | Source played directly | Relay before | Relay after |
+| --- | --- | --- | --- |
+| MP4, HE-AAC v1 (afconvert), audio edit list | -8 ms | -96 to -111 ms | -4 to -22 ms |
+| MP4, AAC-LC (ffmpeg `aac`), audio edit list | -9 ms | -67 ms | -22 ms |
+| MP4, AAC-LC (afconvert), audio edit list | -23 ms | -67 ms | -22 ms |
+| MKV, HE-AAC with `CodecDelay` | (AVPlayer does not open it) | not measured | -22 ms |
+| MP4, AAC-LC, no audio edit list | -10 ms | -23 ms | -22 ms (unchanged) |
+| ffmpeg's own HLS fMP4 of the HE-AAC MP4 | | 0 to -18 ms | |
+
+- Patching only the init of a "before" session with the one `elst` entry moved it from -96 to -10 / -23 ms. An `elst` on the video track as well changed nothing.
+- `AVAssetReader` on the relay's segments showed why: without an edit list it reports an implicit edit starting at 0.088 s, which is 2112 samples at the 24 kHz the HE-AAC track decodes at.
+- An end-of-item still read (`holdOutgoingPicture(on:)`) depends on this too. With the audio no longer cut 44 ms short, the item in `Issue1113OutgoingPictureTests` ended at 4.008 to 4.012 s against a last frame at 4.000 s, and a seek 1 ms back from the item end rendered nothing. The seekable range ended at 4.000 s.
+
+### H.264 HDR on the media playlist on tvOS
+
+Measured: on an Apple TV 4K (A10X, tvOS 26.6.1) an H.264 Main PQ 2160p film whose HDR master was refused with `-11848` showed wrong colours on the media playlist, and the right colours on the software path. That decided that tvOS moves such a session to the software path.
+
+Current rule: [formats.md › HDR routing](formats.md#hdr-routing).
+
+All figures are SSIM of the shown picture against the source, read by one host's picture judge (Playova's round tool):
+
+- 2026-11-29, engine 7.66.0 with host patches: the media playlist read 0.54; a build that reloads on the software path after the refusal read 0.87 the same morning, the colour judged right (that run kept no log of the path).
+- 2026-12-01, this rule on main with five other open fixes: 0.873, then 0.868 and 0.871 for two more opens in the same process, the second of them routed media-direct by the latch and moved at load (`code=0`). An HEVC HDR10 film in the same state stayed native, the colour right.
+- The box was locked to HDR output (Format 4K HDR, Match Content off). In the same process it had just accepted an HEVC HDR master, and the H.264 HDR master was still refused, so on the A10X the refusal comes from the H.264 PQ master, not from a panel in SDR.
+- An earlier judge, on 2026-11-22, read the media playlist at 0.82 against the source and the same film on a Mac at 0.95. Those two are not comparable with the figures above.
+
 ## Host API
 
 Measurements and API history behind [api.md](api.md).
@@ -873,6 +903,16 @@ Current rule: [api.md › `.ended` is terminal](api.md#ended-is-terminal).
 
 - Through 6.28.0 the software path's master clock kept its rate past end of media, so a session left standing published a position that grew without bound (20.13 s on a 12.0 s source after 20 s, against 11.97 s from a native session on the same file). A host reading the clock after `.ended` on those builds sees that, not a drifting session (AE#374).
 - The audio-only path (a source without a video track, decoded through FFmpeg) had the same defect through 7.27.0 and parks the same way since (AE#694).
+
+### A resumed title at its end (AE#1177)
+
+Through 7.78.0 a native session that started mid-title could take 20 s to report `.ended`. Both end checks read AVPlayer's raw clock against the display-axis `duration`.
+
+Current rule: [architecture-native.md › End-of-item recovery](architecture-native.md#end-of-item-recovery).
+
+- Fixture: 60 s HEVC TS over HTTP, keyframes every 2 s up to 49.49 s, none after. Resumed at 40 s, the gate opened on the keyframe at 43.48 s (shift 3.484 s against an origin of 1.478 s), so AVPlayer's clock ran 2.006 s behind the display axis.
+- The video ran out at AVPlayer 58.006 s, which is 60.012 s of the 60.024 s title. The #287 check took that for an early end and re-seeked into the empty playlist tail. The end came after the 20 s deadline, with the state on paused meanwhile. Same result after a seek to 58.5 s and when playing through.
+- With the fold, the item ends at the `didPlayToEndTime`, 2 of 2 seek runs and the play-through run. A title started from 0 (no offset) ended at once before and after. A 20 s video with 40 s of audio still gets its #287 recovery and ends at 40.0 s.
 
 ### Live resume clamp
 

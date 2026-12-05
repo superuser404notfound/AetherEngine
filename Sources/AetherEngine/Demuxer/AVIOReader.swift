@@ -815,7 +815,27 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     // lets the reconnect serve, without tripping healthy parse-time detour fetches (#69 stays intact:
     // its fetches complete well under this, and a genuinely slow parse fetch reconnecting is bounded by
     // the #71 rate-limit streak, far gentler than the pre-cache per-read storm).
-    private static let detourFetchBudgetSeconds: TimeInterval = 4
+    static let detourFetchBudgetSeconds: TimeInterval = 4
+    /// The shortest cap `LoadOptions.detourBlockBudgetSeconds` takes, so a zero or negative value cannot turn
+    /// every block into a reconnect.
+    static let hostDetourBlockBudgetFloorSeconds: TimeInterval = 0.05
+
+    /// What a load's requested cap becomes: nil stays nil, a non-finite value is no cap, and the rest is
+    /// held at or above the floor.
+    static func hostDetourBlockBudget(requested seconds: TimeInterval?) -> TimeInterval? {
+        guard let seconds, seconds.isFinite else { return nil }
+        return max(hostDetourBlockBudgetFloorSeconds, seconds)
+    }
+
+    /// The budget of one detour BLOCK fetch: the reader's cap, shortened by the load's
+    /// `detourBlockBudgetSeconds` and never lengthened by it. For an origin that serves a block it already
+    /// holds at once and anything else behind the one upstream connection its own pump is on: there the
+    /// fetch rode the whole 4 s while the pump's range kept flowing, and only then did the reconnect that
+    /// serves in milliseconds run.
+    static func detourBlockBudget(chunkRequestTimeout: TimeInterval, cap: TimeInterval,
+                                  host: TimeInterval?) -> TimeInterval {
+        effectiveDetourBudget(chunkRequestTimeout: chunkRequestTimeout, cap: host.map { min(cap, $0) } ?? cap)
+    }
 
     /// Effective per-fetch budget for a detour block: the tight interactive cap, never exceeding the
     /// caller's chunk budget (still-extraction passes a smaller one; it never reaches this path, but
@@ -1129,6 +1149,9 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     private var connTextNoticeLength: Int64 = 0
     private var connTextNoticeRetryAfter: TimeInterval = 0
     private var connEndedByTextNotice = false
+    /// The source finished the response itself: the task completed without an error. A watchdog
+    /// cancel (delivery gap, trickle) or a transport failure leaves it false. Lock-guarded.
+    private var connCompletedBySource = false
 
     /// Takes the held suspect body of `generation`, if there is one. Caller holds winCond.
     private func takeTextNoticeLocked(generation: Int) -> Data? {
@@ -1171,6 +1194,8 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     // The interactive cap on a detour fetch; tests that assert a block lands raise it, since 4 s is
     // a wall clock a loaded runner can spend before the fetch does.
     private let detourFetchBudget: TimeInterval
+    /// `LoadOptions.detourBlockBudgetSeconds` for this reader, already sanitised; nil for none.
+    private let detourBlockCap: TimeInterval?
     // Re-anchor run tracking (demux-thread-only): the file offset the next sequential detour read
     // would continue from, and how many contiguous bytes the current detour run has served.
     private var detourRunNextExpected: Int64 = -1
@@ -1446,7 +1471,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     /// AE#927: grows a controlled probe's sequential ranges. Demux thread only, like `position`.
     private var probeRangeGrowth: ProbeRangeGrowth?
 
-    init(url: URL, extraHeaders: [String: String] = [:], label: String = "source", chunkSize: Int = 4 * 1024 * 1024, prefetchEnabled: Bool = true, isLive: Bool = false, chunkRequestTimeout: TimeInterval = 35, chunkMaxRetries: Int = 3, boundedInitialFetch: Int64? = nil, sequentialOnly: Bool = false, connStallTimeout: TimeInterval = AVIOReader.connStallTimeoutDefault, trickleFloorBytes: Int64? = nil, windowHighWater: Int? = nil, streamHighWater: Int? = nil, detourIdleSeconds: TimeInterval? = nil, detourFetchBudget: TimeInterval? = nil, heldConnection: Bool = false, probeControl: ProbeControl? = nil, probeRequestSession: URLSession? = nil, probeRangeCeiling: Int? = nil, sourceOpenPolicy: SourceOpenPolicy = .init(), requestHeaderStore: RequestHeaderStore? = nil, backoffScale: Double = 1, pinIdleSeconds: TimeInterval = AVIOReader.pinIdleRepinSecondsDefault, liveRefusalRetryBudget: TimeInterval = AVIOReader.liveRefusalRetryBudget, persistentRequestSession: URLSession? = nil, diagnosticContext: SourceNetworkDiagnostics.Context? = SourceNetworkDiagnostics.context, routesDiscMediaType: Bool = false, liveReopenURL: (@Sendable (URL) -> URL?)? = nil) {
+    init(url: URL, extraHeaders: [String: String] = [:], label: String = "source", chunkSize: Int = 4 * 1024 * 1024, prefetchEnabled: Bool = true, isLive: Bool = false, chunkRequestTimeout: TimeInterval = 35, chunkMaxRetries: Int = 3, boundedInitialFetch: Int64? = nil, sequentialOnly: Bool = false, connStallTimeout: TimeInterval = AVIOReader.connStallTimeoutDefault, trickleFloorBytes: Int64? = nil, windowHighWater: Int? = nil, streamHighWater: Int? = nil, detourIdleSeconds: TimeInterval? = nil, detourFetchBudget: TimeInterval? = nil, detourBlockCap: TimeInterval? = nil, heldConnection: Bool = false, probeControl: ProbeControl? = nil, probeRequestSession: URLSession? = nil, probeRangeCeiling: Int? = nil, sourceOpenPolicy: SourceOpenPolicy = .init(), requestHeaderStore: RequestHeaderStore? = nil, backoffScale: Double = 1, pinIdleSeconds: TimeInterval = AVIOReader.pinIdleRepinSecondsDefault, liveRefusalRetryBudget: TimeInterval = AVIOReader.liveRefusalRetryBudget, persistentRequestSession: URLSession? = nil, diagnosticContext: SourceNetworkDiagnostics.Context? = SourceNetworkDiagnostics.context, routesDiscMediaType: Bool = false, liveReopenURL: (@Sendable (URL) -> URL?)? = nil) {
         self.diagnosticContext = diagnosticContext
         self.routesDiscMediaType = routesDiscMediaType
         self.sourceOpenPolicy = sourceOpenPolicy
@@ -1480,6 +1505,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         self.streamHighWater = max(1, streamHighWater ?? Self.streamHighWaterDefault)
         self.detourBlockIdleSeconds = detourIdleSeconds ?? Self.detourBlockIdleSecondsDefault
         self.detourFetchBudget = detourFetchBudget ?? Self.detourFetchBudgetSeconds
+        self.detourBlockCap = Self.hostDetourBlockBudget(requested: detourBlockCap)
         self.heldConnectionEnabled = heldConnection
     }
 
@@ -2881,7 +2907,21 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                 && (!connFirstDataSeen || (isLive && genDeliveredBytes <= Self.liveTextNoticeMaxBytes))
             if activeTransfer == nil, !connEndedByBackpressure, !windowCanServe, !endedInError {
                 let target = position
+                // Free, but not always planned: a live connection that broke (transport error,
+                // delivery-gap or trickle cancel) after real data reconnects here too. The stamp
+                // is what lets the live producer tie a backward PTS jump to a transcode respawn,
+                // and only a source that closed the connection itself goes without it.
+                let liveDropped = isLive && endedUnplanned && !connCompletedBySource
+                let droppedStatus = connStatus
+                let droppedKB = genDeliveredBytes / 1024
                 winCond.unlock()
+                if liveDropped {
+                    lastUnplannedReconnectAt = Date()
+                    EngineLog.emit(
+                        "[AVIOReader] \(label) live connection dropped at offset \(target) after"
+                        + " \(droppedKB)KB (status=\(droppedStatus)), reconnecting at once",
+                        category: .demux)
+                }
                 timedReconnect(seek: true, at: target)
                 continue
             }
@@ -3040,7 +3080,13 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                 let frontier = winStart + Int64(window.count)
                 if activeTransfer == nil, undrained <= Self.winLowWater,
                    isLive || fileSize <= 0 || frontier < fileSize {
-                    if connEndedAtRangeEnd || connEndedByBackpressure {
+                    // A live source that closed a connection itself after real data ended it on
+                    // plan. Charged here, a reader that lagged its source logged every such end as a
+                    // faulted connection and ran the unproductive streak up on a stream that never
+                    // failed. A watchdog cancel or a transport error is not this end and stays charged.
+                    let liveEndedHealthy = isLive && connEnded && connCompletedBySource
+                        && connFirstDataSeen && genDeliveredBytes > Self.liveTextNoticeMaxBytes
+                    if connEndedAtRangeEnd || connEndedByBackpressure || liveEndedHealthy {
                         refillFrom = frontier
                     } else if connEnded, Date() >= nextFaultedRefillAt {
                         refillFrom = frontier
@@ -3519,6 +3565,17 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         return .served(n, fetched: true)
     }
 
+    /// The wait of one detour block fetch on this reader.
+    var blockFetchBudget: TimeInterval {
+        Self.detourBlockBudget(chunkRequestTimeout: chunkRequestTimeout, cap: detourFetchBudget, host: detourBlockCap)
+    }
+
+    /// The wait of the tail prefetch beside the open. The load's block cap does not reach it: it is asked
+    /// once, and is worth its wait.
+    var tailPrefetchBudget: TimeInterval {
+        Self.effectiveDetourBudget(chunkRequestTimeout: chunkRequestTimeout, cap: detourFetchBudget)
+    }
+
     /// Single Range fetch for a detour block over the pooled chunkSession. Surfaces rate limiting with
     /// its Retry-After so the caller can back off in place rather than churn the connection (#71).
     ///
@@ -3526,7 +3583,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     /// took the last slot of a two-request origin and left the inner one waiting its whole budget for
     /// a slot this same fetch was holding, +4 s per block, with a third request on the books.
     private func detourFetchBlock(from offset: Int64, size: Int) -> DetourFetch {
-        let budget = Self.effectiveDetourBudget(chunkRequestTimeout: chunkRequestTimeout, cap: detourFetchBudget)
+        let budget = blockFetchBudget
         let rangeEnd = offset + Int64(size) - 1
         var request = URLRequest(engineURL: requestURL())
         request.setValue("bytes=\(offset)-\(rangeEnd)", forHTTPHeaderField: "Range")
@@ -3687,7 +3744,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         }
         var request = URLRequest(engineURL: url)
         request.setValue("bytes=-\(Self.tailPrefetchBytes)", forHTTPHeaderField: "Range")
-        request.timeoutInterval = Self.effectiveDetourBudget(chunkRequestTimeout: chunkRequestTimeout, cap: detourFetchBudget)
+        request.timeoutInterval = tailPrefetchBudget
         applyExtraHeaders(&request)
 
         // A delegate rather than a completion handler, and the distinction is load-bearing: a
@@ -4344,6 +4401,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         connRetryAfter = 0
         connTextNotice = nil
         connEndedByTextNotice = false
+        connCompletedBySource = false
         connStartedAt = DispatchTime.now()   // #93: time-to-first-data per generation
         connFirstDataSeen = false
         lastDeliveryAt = connStartedAt       // #309: the gap is measured from here until data lands
@@ -5064,6 +5122,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         if isCurrentGen {
             connURLFailureCode = SourceNetworkDiagnostics.urlErrorCode(error)
             recordTransportFailure(error)
+            if error == nil, !connEnded { connCompletedBySource = true }
             connEnded = true
             // #220: the refill below keys off there being no live connection, so the finished
             // task must not stay installed.
@@ -5085,7 +5144,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             noteTransportSecurityFailure(error)
         }
         if isCurrentGen && isLive {
-            EngineLog.emit("[AVIOReader] Live source: connection ended gen=\(generation) buffered=\(windowAhead / 1024)KB; reconnect will fire when buffer drains", category: .demux)
+            EngineLog.emit("[AVIOReader] \(label) live source: connection ended gen=\(generation) buffered=\(windowAhead / 1024)KB; reconnect will fire when buffer drains", category: .demux)
         }
     }
 
@@ -6057,6 +6116,7 @@ final class DetourBlockCache: @unchecked Sendable {
 /// RedirectHeaderPolicy (#126): same-host destinations only, never cross-origin.
 func redirectPreservingHeaders(
     task: URLSessionTask,
+    response: HTTPURLResponse,
     newRequest request: URLRequest,
     extraHeaders: [String: String]
 ) -> URLRequest {
@@ -6068,6 +6128,7 @@ func redirectPreservingHeaders(
     let next = RedirectHeaderPolicy.redirectRequest(
         request,
         originalURL: task.originalRequest?.url,
+        redirectedBy: response.url,
         originalRange: task.originalRequest?.value(forHTTPHeaderField: "Range"),
         extraHeaders: extraHeaders)
     if let from = task.originalRequest?.url, let to = next.url {
@@ -6278,7 +6339,7 @@ private final class PersistentReadDelegate: NSObject, URLSessionDataDelegate, @u
     ) {
         sourceTrace.redirect(task: task, response: response, request: request)
         completionHandler(redirectPreservingHeaders(
-            task: task, newRequest: request, extraHeaders: extraHeaders))
+            task: task, response: response, newRequest: request, extraHeaders: extraHeaders))
     }
 
     func urlSession(
@@ -6387,7 +6448,7 @@ private final class ChunkFetchDelegate: NSObject, URLSessionDataDelegate, @unche
     ) {
         sourceTrace.redirect(task: task, response: response, request: request)
         completionHandler(redirectPreservingHeaders(
-            task: task, newRequest: request, extraHeaders: extraHeaders))
+            task: task, response: response, newRequest: request, extraHeaders: extraHeaders))
     }
 
     func urlSession(
@@ -6502,7 +6563,7 @@ private final class ProbeDelegate: NSObject, URLSessionDataDelegate, @unchecked 
     ) {
         sourceTrace.redirect(task: task, response: response, request: request)
         completionHandler(redirectPreservingHeaders(
-            task: task, newRequest: request, extraHeaders: extraHeaders))
+            task: task, response: response, newRequest: request, extraHeaders: extraHeaders))
     }
 
     func urlSession(
@@ -6677,7 +6738,7 @@ private final class TailPrefetchDelegate: NSObject, URLSessionDataDelegate, @unc
         // to another host (the #126 cross-origin token replay).
         sourceTrace.redirect(task: task, response: response, request: request)
         completionHandler(redirectPreservingHeaders(
-            task: task, newRequest: request, extraHeaders: extraHeaders))
+            task: task, response: response, newRequest: request, extraHeaders: extraHeaders))
     }
 
     func urlSession(

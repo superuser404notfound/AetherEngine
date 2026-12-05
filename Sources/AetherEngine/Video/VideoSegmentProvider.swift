@@ -873,6 +873,9 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
 
     /// Synchronous teardown + relaunch at the given absolute segment index.
     private let restartHandler: ((Int) -> Void)?
+    /// A folded index AVPlayer reached by playing on into it (`foldReanchorContinuesRun`): the session
+    /// moves playback past the damage instead of rebuilding the index. nil falls back to the re-anchor.
+    private let continuousFoldHandler: ((Int) -> Void)?
     /// Called with a plan index the consumer wants and no pump will ever open (#358).
     private let unrecoverableGapHandler: ((Int) -> Void)?
     /// True while the engine's restart coalescer has an in-flight run (#93 residual): waiting
@@ -925,7 +928,8 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
     private var _forwardMissFront: Int = .min
 
     /// Base index of the engine's current producer. Guards against stale-producer waits:
-    /// abs(index - lastRestartIndex) <= 2 = cold start, wait; larger = restart needed.
+    /// With an empty cache, an index from the anchor to 2 past it is a cold start and waits; anything
+    /// below the anchor or further past it needs a restart.
     /// Guarded by stateLock (concurrent workQueue can double-trigger on stale value).
     private var lastRestartIndex: Int {
         get { stateLock.lock(); defer { stateLock.unlock() }; return _lastRestartIndex }
@@ -1149,6 +1153,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         blockingReloadOverride: Bool? = nil,
         liveCadencePolicy: LiveCadencePolicy? = nil,
         restartHandler: ((Int) -> Void)? = nil,
+        continuousFoldHandler: ((Int) -> Void)? = nil,
         unrecoverableGapHandler: ((Int) -> Void)? = nil,
         restartActivity: (() -> Bool)? = nil,
         activeProducerBase: (() -> Int?)? = nil,
@@ -1208,6 +1213,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         self.audioIsAtmosStreamCopy = audioIsAtmosStreamCopy
         self.videoLayout = videoLayout
         self.restartHandler = restartHandler
+        self.continuousFoldHandler = continuousFoldHandler
         self.unrecoverableGapHandler = unrecoverableGapHandler
         self.restartActivity = restartActivity
         self.activeProducerBase = activeProducerBase
@@ -1821,6 +1827,23 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         return index != previousTarget
     }
 
+    /// Whether AVPlayer reached a folded index by playing on into it, rather than by seeking there.
+    ///
+    /// A fold in the middle of a run means the source lost the keyframe at that boundary, usually to
+    /// damaged bytes: the segment before it already carries everything up to the hole, and nothing
+    /// can be put in the folded index that joins both sides of it. Rebuilding it there, by re-aiming
+    /// below the boundary (AE#408) or by stitching the run across the hole on a shifted axis, handed
+    /// AVPlayer media it had already enqueued or an axis it did not follow, and the sound went first:
+    /// on an Apple TV 4K (2nd generation) with a Matroska file whose clusters read as zeros at about
+    /// 1188 s and 1316 s, the output fell to -38 dB, then silence, or drifted far out of sync while the
+    /// picture played on. A seek past the hole is a fresh run on the path every seek takes, with its
+    /// placement measured (AE#418): a short cut, then picture, sound and subtitles together.
+    ///
+    /// A seek onto a folded index already is that fresh run, so it keeps the re-anchor.
+    static func foldReanchorContinuesRun(index: Int, previousTarget: Int) -> Bool {
+        previousTarget >= 0 && index == previousTarget + 1
+    }
+
     static func foldedTargetDecision(folds: Int, alreadyReanchoredHere: Bool) -> FoldedTargetDecision {
         guard folds > 0 else { return .wait }
         if folds >= HLSVideoEngine.foldsProvingUnrecoverableGap { return .fail }
@@ -1877,6 +1900,17 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
                 unrecoverableGapHandler?(index)
                 return
             case .reanchor:
+                if Self.foldReanchorContinuesRun(index: index, previousTarget: previousTarget),
+                   let skip = continuousFoldHandler {
+                    EngineLog.emit(
+                        "[VideoSegmentProvider] #358 seg\(index) was folded away by the cutter and AVPlayer "
+                        + "played on into it; moving playback past the damage instead of rebuilding it",
+                        category: .session
+                    )
+                    lastRestartIndex = index
+                    skip(index)
+                    return
+                }
                 guard let restart = restartHandler else { break }
                 EngineLog.emit(
                     "[VideoSegmentProvider] #358 seg\(index) was folded away by the cutter; "
@@ -2007,8 +2041,9 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         }
 
         // staleBelowProducer: indexRange() can still report stale lower bounds from a previous producer
-        // (cold-start probe wrote seg-0/1 before resume restart at baseIndex=N); tolerance of 2 matches
-        // the empty-cache cold-start heuristic.
+        // (cold-start probe wrote seg-0/1 before resume restart at baseIndex=N), so an index up to 2 below
+        // the anchor is not treated as stale here. The empty-cache branch has no such bounds and restarts
+        // any index below the anchor.
         //
         // producerPassedAndPruned: highWater alone is not enough -- during normal forward-march the producer
         // races ahead while segments are still resident (repro: cache=0..24 highWater=24, request seg15 ->
@@ -2152,7 +2187,9 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
             // Empty cache: cold start (producer at lastRestartIndex, hasn't written yet) vs. big scrub
             // (producer far from index, won't backfill). index > 2 heuristic missed the repro where
             // producer was at idx 1314 and AVPlayer requested seg-0 after a back-scrub (30 s timeout).
-            needsRestart = abs(index - lastRestartIndex) > 2
+            // Only AHEAD of the anchor is a cold start. A producer never writes below where it was
+            // anchored, so seg6 under a producer at seg8 waited the whole 30 s before its restart.
+            needsRestart = index < lastRestartIndex || index - lastRestartIndex > 2
         }
 
         if needsRestart, let restart = restartHandler {

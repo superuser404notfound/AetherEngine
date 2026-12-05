@@ -17,12 +17,14 @@ struct Issue515LoopbackDolbyVisionLabelTests {
         published: VideoFormat,
         source: VideoFormat = .dolbyVision,
         item: VideoFormat = .dolbyVision,
+        servesRecord: Bool = false,
         perModeCapabilities: Bool = false
     ) -> VideoFormat? {
         AetherEngine.dolbyVisionLabelUpgrade(
             publishedFormat: published,
             sourceFormat: source,
             itemFormat: item,
+            servesComposableRecord: servesRecord,
             perModeCapabilitiesObservable: perModeCapabilities)
     }
 
@@ -58,12 +60,45 @@ struct Issue515LoopbackDolbyVisionLabelTests {
         #expect(upgrade(published: .hdr10, perModeCapabilities: true) == nil)
     }
 
-    /// Profile 8.1 reports `hvc1` with the Dolby Vision configuration alongside it, and it composes on
-    /// that display all the same. Nothing in the stack reports that, so `.hdr10` is the honest label and
-    /// this rule does not guess past its evidence.
-    @Test("AE#515: an hvc1 item leaves the label where the clamp put it")
-    func hvc1ItemDoesNotUpgrade() {
+    /// An `hvc1` item with no record served (a source served as its base layer, Profile 8.2) is HDR10
+    /// on the panel, and the clamp's label stays.
+    @Test("AE#515: an hvc1 item without a served record leaves the label where the clamp put it")
+    func hvc1ItemWithoutRecordDoesNotUpgrade() {
         #expect(upgrade(published: .hdr10, item: .hdr10) == nil)
+    }
+
+    // MARK: - Sodalite#268: the served record as evidence
+
+    /// Profile 8.1, and Profile 7 served as 8.1, report `hvc1` with the record beside it and compose on a
+    /// Mac all the same (AE#493). The record in init.mp4 is the engine's own evidence for that.
+    @Test("Sodalite#268: an hvc1 item whose init.mp4 carries the record is labelled Dolby Vision on a Mac")
+    func servedRecordUpgradesHvc1Item() {
+        #expect(upgrade(published: .hdr10, item: .hdr10, servesRecord: true) == .dolbyVision)
+    }
+
+    @Test("Sodalite#268: the served record does not relabel tvOS or iOS, where the table answers")
+    func servedRecordKeepsPerModePlatforms() {
+        #expect(upgrade(published: .hdr10, item: .hdr10, servesRecord: true, perModeCapabilities: true) == nil)
+    }
+
+    @Test("Sodalite#268: the served record does not lift an SDR label or a source the probe calls HDR10")
+    func servedRecordKeepsTheOtherGuards() {
+        #expect(upgrade(published: .sdr, item: .hdr10, servesRecord: true) == nil)
+        #expect(upgrade(published: .hdr10, source: .hdr10, item: .hdr10, servesRecord: true) == nil)
+        #expect(upgrade(published: .hlg, item: .hlg, servesRecord: true) == nil)
+    }
+
+    @Test("Sodalite#268: which served routes count as a composable record")
+    func composableRecordRoutes() {
+        typealias E = HLSVideoEngine
+        #expect(E.servesComposableDolbyVisionRecord(doviConfig: .keep, dvVariant: .profile5))
+        #expect(E.servesComposableDolbyVisionRecord(doviConfig: .keep, dvVariant: .profile81))
+        #expect(E.servesComposableDolbyVisionRecord(doviConfig: .rewriteToProfile81, dvVariant: .profile7))
+        #expect(E.servesComposableDolbyVisionRecord(doviConfig: .rewriteToProfile5, dvVariant: .profile81))
+        #expect(!E.servesComposableDolbyVisionRecord(doviConfig: .strip, dvVariant: .profile81))
+        #expect(!E.servesComposableDolbyVisionRecord(doviConfig: .strip, dvVariant: .profile82))
+        #expect(!E.servesComposableDolbyVisionRecord(doviConfig: .keep, dvVariant: .none))
+        #expect(!E.servesComposableDolbyVisionRecord(doviConfig: .keep, dvVariant: .av1Profile101))
     }
 
     /// The engine's probe and AVFoundation's parse disagreeing is a packaging fault worth seeing in the

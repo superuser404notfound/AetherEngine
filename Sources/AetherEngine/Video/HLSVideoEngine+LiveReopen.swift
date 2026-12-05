@@ -85,7 +85,7 @@ extension HLSVideoEngine {
         sourceReopenable: Bool
     ) -> Bool {
         switch reason {
-        case .segmentStall:
+        case .segmentStall, .decryptionRefused:
             return true
         case .sourceReplay, .eof, .readError, .keyframeStarvation:
             return !sourceReopenable
@@ -335,6 +335,16 @@ extension HLSVideoEngine {
         // request within the forward-wait window of the dead producer's front: the wedge detector
         // died with the pump and the provider's restart escalation judged by index distance alone,
         // so the tail request parked 30 s at a time into -12889 (rrgomes' seg719 trace).
+        if case .decryptionRefused(let kind) = reason, !isLiveSession {
+            EngineLog.emit(
+                "[HLSVideoEngine] AE#1180 the pump met a sample the keys do not cover (\(kind.rawValue)); "
+                + "a revive would read it again, surfacing it",
+                category: .session
+            )
+            let error: AetherEngineError = kind == .encryptedWithoutKey ? .encryptedWithoutKey : .decryptionFailed
+            surfaceVODSourceFailure(-1, error.errorDescription ?? kind.rawValue, kind: kind)
+            return
+        }
         if case .readError(let code) = reason, !isLiveSession {
             // A sequential origin admits no revive: the fresh demuxer can only reopen from byte 0
             // and then fails its anchor seek on the non-seekable pb, burning a connection slot on
@@ -405,8 +415,10 @@ extension HLSVideoEngine {
             provider?.markLiveProductionHalted()
         }
         switch reason {
-        case .stopRequested, .muxerFailed, .backpressureWedge, .needsAudioSampleEntryPrime, .videoConfigurationChanged:
-            // muxerFailed and needsAudioSampleEntryPrime never reach here (their arms above return first).
+        case .stopRequested, .muxerFailed, .backpressureWedge, .needsAudioSampleEntryPrime, .videoConfigurationChanged,
+             .decryptionRefused:
+            // muxerFailed, needsAudioSampleEntryPrime and decryptionRefused never reach here (their arms
+            // above return first).
             return
         case .sourceReplay:
             if reopenTransport == .none {

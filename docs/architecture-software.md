@@ -67,6 +67,8 @@ Source URL ──► Demuxer ──┬─► video decoder ──► [UpscalingF
 - One trigger is described in [AVC configuration changes](architecture-native.md#avc-configuration-changes).
 - `videoRoute` reports the move ([Effective video route](architecture.md#effective-video-route-videoroute)).
 
+**The demux loop reads every stream the demuxer delivers.** Unlike the native route, this host does not call `discardAllStreamsExcept`, so streams it does not play still come through `av_read_frame` and are dropped there. One kind would hold the whole read: an MPEG-TS data track FFmpeg could only call `bin_data`, whose first packet starts a content check that queues every later packet. The demuxer therefore keeps such tracks at `AVDISCARD_ALL` for the whole MPEG-TS session, including tracks a later PMT version adds. See [formats › Raw live MPEG-TS and the live join](formats.md#raw-live-mpeg-ts-and-the-live-join) (AE#1087).
+
 **Inverse telecine on VOD.** Hard-telecined NTSC MPEG-2 film is sampled before the display criteria are written (`TelecineCadenceProbe`, #853). On film the deinterlace graph becomes `fieldmatch`, the deinterlacer for frames left combed, then `decimate`, and the session runs at 23.976 fps. On the GPU engine the two run after the upload as `fieldmatch_videotoolbox` and `decimate_videotoolbox` (AE#1108), with the CPU filters before the upload as the fallback. See [formats › Inverse telecine](formats.md#inverse-telecine).
 
 **Interlace check on VOD.** Interlaced H.264 comes here to be deinterlaced. On seekable VOD (#232) the declared field order is first checked against decoded frames (`InterlaceProbe`). The deinterlace filter engages on `AV_FRAME_FLAG_INTERLACED` alone. So if that flag never appears in a sample, the detour would do nothing, and the stream goes back to the native path.
@@ -108,6 +110,22 @@ The software host first tries a hardware-only VideoToolbox session for VP9 profi
 - Before that replacement it checks the feed epoch (a counter that every decoder flush advances, and every seek flushes) under the session lock. So a packet from before a seek cannot discard the current reference pictures.
 
 Playback stays on the software presentation route, because AVPlayer's HLS path does not accept VP9. HEVC hardware probing, Dolby Vision selection and HDR10+ delivery work as before.
+
+### Hardware decode for H.264 and HEVC
+
+H.264, and HEVC whose `hvcC` does not open a `HardwareVideoDecoder` session (in-band parameter sets, Annex-B extradata, so every live MPEG-TS), decode in `SoftwareVideoDecoder`. By default that is libavcodec on the CPU. With `LoadOptions.softwarePathHardwareDecode` on, the same decoder attaches a VideoToolbox device (`hw_device_ctx`) and its `get_format` picks `AV_PIX_FMT_VIDEOTOOLBOX`.
+
+- libavcodec still parses the stream, so A53 captions, timestamp repair, SAR and the colour backfill work as on the CPU.
+- A progressive frame is copied GPU-side into the decoder's own pool (`VTPixelTransferSession`), the same copy the hardware deinterlacer's frames take.
+- An interlaced frame is read back to memory (`av_hwframe_transfer_data`) and goes through the deinterlacer like a CPU-decoded one.
+- When VideoToolbox refuses the stream at `get_format`, libavcodec decodes it in software in the same session. When it accepts the stream but fails `SoftwareVideoDecoder.videoToolboxFailuresBeforeSoftware` packets before its first frame, the decoder reopens in software and continues from the next keyframe.
+- `[SWDecoder] VideoToolbox decodes` or `[SWDecoder] VideoToolbox refused` says which happened, once per session.
+- On tvOS, H.264 High 4:2:2 / 4:4:4 stays on the CPU. The routing sends it to this path because the hardware decoder took 33.5 s to show it, and the hwaccel would hand it back to that decoder.
+- HEVC whose config record VideoToolbox refused a hardware session for stays on the CPU (HEVC Rext on an A10X or an Intel Mac). libavcodec only enables hardware for HEVC instead of requiring it, so the hwaccel would open Apple's software HEVC decoder, which is slower than libavcodec and never fails, so the fallback never fires. A record the probe cannot judge (Annex-B, in-band parameter sets) still tries the hwaccel.
+- The hardware context decodes on one thread. The VideoToolbox hwaccel is not thread-safe, so libavcodec's frame threading would run it one frame at a time anyway, and each extra thread only adds a frame of delay and one more hardware surface in flight.
+- `[SWDecoder] VideoToolbox hwaccel did not open` says when the hardware context failed to open and the session runs on the CPU.
+
+The option is off by default: it trades a CPU decode the device can keep up with for one more session on the hardware decoder. A 2160p50 HEVC live channel on an A10X Apple TV is the case it is for: libavcodec reaches 35 to 38 fps there.
 
 ### VideoToolbox output metadata
 
@@ -247,6 +265,8 @@ A seek closes the arm again. Why both conditions:
 **Edge rebuffer.** The same pump pass handles a live source that delivers below real time. When the pump drains the ring at the live edge, the free-running clock would otherwise outrun the stream for good: every later sample lands in the clock's past, a continuous chopping that never recovers.
 
 So `AudioLookaheadPolicy.clockAction` pauses the clock at `underrunPauseLeadSeconds`, refills, and resumes at `rebufferResumeLeadSeconds`. This mirrors AVPlayer's stall handling on the native path.
+
+**Progress of the hold (AE#1168).** While the clock is held, the pump publishes `AudioLookaheadPolicy.rebufferProgress`: the audio lead against `rebufferResumeLeadSeconds`, or the buffered media against the resume cushion when that is further from its threshold. Its fraction is 1 exactly when `clockAction` resumes. The first reading goes out ahead of the flag and the granting one just before the flag clears, so the engine's `rebufferProgress` runs from the stall to a full bar. Readings are throttled to 0.1 s of change.
 
 **Seek landings near the frontier.** A host app seek does not trigger that rebuffer on purpose. A software live landing closer to the reader's frontier than `rebufferResumeLeadSeconds` is held that far back (`AetherEngine.softwareLiveLanding`, Sodalite#104).
 

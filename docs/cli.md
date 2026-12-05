@@ -35,7 +35,7 @@ swift run --enable-all-traits aetherctl …     # every trait, DolbyVisionFelCur
 
 Some drills (`bgaudio`, `play --host-calls stallclock`, `play --dv-pin`) use DEBUG-only engine hooks. Build a debug binary for them with `swift build --product aetherctl`.
 
-Most subcommands take a media source URL (`file://` or `http(s)://`). `live`, `dvr`, `hlsfixture` and `hlslive` run against built-in synthetic fixtures.
+Most subcommands take a media source URL (`file://` or `http(s)://`). A local `.mpd` path plays as a DASH manifest the host built ([formats.md, MPEG-DASH](formats.md#mpeg-dash-on-demand)). `live`, `dvr`, `hlsfixture` and `hlslive` run against built-in synthetic fixtures.
 
 **Exit codes.** Every subcommand section has an **Exit codes** table. One rule holds for all of them and is not repeated: every subcommand exits 64 on a bad flag value or a missing required argument, and every subcommand except `hlsfixture` also on an unknown flag.
 
@@ -244,15 +244,17 @@ Opens the demuxer, prints what it finds, then exits. No HLS server is started. I
 
 - the container format and the duration,
 - the video track: codec, resolution, frame rate, pixel format, bit depth and profile (`pixels:`), primaries, transfer, matrix and range (`colour:`), and for Dolby Vision the profile and `blCompatID` (#1032),
-- for a disc image, the titles with chapter count, `playlist=` and `titleSet=` (#1032, #1034),
+- for a disc image, the titles with chapter count, `playlist=` and `titleSet=` (#1032, #1034), the title the probe opened marked `(probed)`, and under each Blu-ray title its play items (`clip`, `in=`, `out=`, `stc=`, `cc=`) and STN streams (`stream`, `pid=`, `coding=`, `codec=`, `lang=`), then the probed title's chapters (AE#1172),
 - the audio track list: codec, channels, language, Atmos flag, `(default)`, `(audio description)`, `(commentary)`, then sample rate, bit depth, sample format, channel layout, profile and the track title,
 - the subtitle track list with language, `(default)` and title,
 - the parsed container metadata (`MediaMetadata`): title, artist, album, and the size of embedded cover art (`artwork: N bytes`).
 
-**Usage:** `aetherctl probe [--untagged-color hdr10|hlg] [--detect-hdr10plus] [--detect-hdr-vivid] [--detect-dv-el] [--detect-atmos] <url>`
+**Usage:** `aetherctl probe [--title N | --playlist NAME] [--untagged-color hdr10|hlg] [--detect-hdr10plus] [--detect-hdr-vivid] [--detect-dv-el] [--detect-atmos] <url>`
 
 | Flag | Meaning | Default |
 |---|---|---|
+| `--title N` | Probes disc title N (`discTitleID`, AE#1172): the tracks, duration and chapters printed are that title's. | main title |
+| `--playlist NAME` | Probes the Blu-ray title that plays `NAME` (`00800.mpls`, `discPlaylist`, AE#1171). Wins over `--title`; a name the disc lacks probes the main title and says so in a `[disc]` line. | main title |
 | `--detect-hdr10plus` | Adds the HDR10+ detail pass of `AetherEngine.probe(url:detecting:)`. | off |
 | `--detect-atmos` | Adds the Atmos detail pass: E-AC-3 JOC, and for TrueHD the major sync, printed as `truehd-atmos=atmos|noAtmos|unsettled` (#1035). | off |
 | `--detect-hdr-vivid` | Adds the HDR Vivid (CUVA) check to the same packet pass. Prints `HDR Vivid: CUVA metadata seen`. | off |
@@ -325,6 +327,7 @@ It prints:
 
 - the recognition verdict and the stages it went through (ISO9660 / UDF signatures, BDMV / VIDEO_TS contents, resolved extents),
 - the full selectable-title list with each title's duration and chapter offsets (the same titles and chapters the engine exposes through `discTitles` / `discChapters`),
+- on a Blu-ray whose main title plays only part of a clip, how many play items are cut to their `in_time`..`out_time` and how many bytes the title then plays (AE#1169),
 - the track languages the disc's navigation data declares per title, keyed by stream id (MPEG-TS PID on Blu-ray, MPEG-PS stream / substream id on DVD). A title with no `languages:` line declares none, which is why its tracks stay undetermined.
 
 **Usage:** `aetherctl disc-inspect [--dump] <disc.iso>`
@@ -594,8 +597,10 @@ Other lines `play` prints:
 | `--readiness-budget SECONDS` | `LoadOptions.nativeRemoteHLSReadinessBudgetSeconds` (AE#1123): how long the bypass waits with nothing happening before `.noPlayableTrackWithinBudget`. Pair with `--native-hls`. | engine default (45 s) |
 | `--standard-join`, `--fast-zap`, `--live-cushion SECONDS` | Live join profile and cushion. See [Shared flags](#shared-flags). | `.fastZap`, engine default |
 | `--live-start-immediately` / `--no-live-start-immediately` | `LoadOptions.liveJoinStartsImmediately` (AE#440). | on |
+| `--live-rebuffer-resume SECONDS` | `LoadOptions.liveRebufferResumeSeconds` (AE#1168): the engine ends a mid-stream live rebuffer at this depth. | off (AVPlayer decides) |
 | `--live-join-at-start` | `LoadOptions.liveJoinsAtPlaylistStart` (AE#1090): joins at the oldest listed segment. Pair with [`hlsfixture --recording-backlog`](#a-recording-in-progress---recording-backlog). | off |
 | `--header "Name: Value"` | `LoadOptions.httpHeaders`, repeatable. | none |
+| `--decryption-key [KID:]KEY` | `LoadOptions.decryption` (AE#1180), repeatable. 32 hex digits each; without a key ID it is the default key. | none |
 | `--trust-any-certificate` | Answers `EngineTLS.serverTrustEvaluator` for every origin (AE#495). | off |
 | `--record <path>` | Records the live source to a file (AE#560). | off |
 
@@ -845,9 +850,20 @@ Each drill first heals the session with pause + play, so a defect one drill prov
 
 **`--live-start-immediately` / `--no-live-start-immediately`** set `LoadOptions.liveJoinStartsImmediately`, which cuts AVPlayer's stall-avoidance hold short once at the live join (AE#440). It is **on by default** since 6.55.0, so `--no-live-start-immediately` drives the control arm. The positive one is still accepted.
 
+**`--live-rebuffer-resume SECONDS`** sets `LoadOptions.liveRebufferResumeSeconds` (AE#1168). Every `play` run prints `REBUFFER buffered=… target=… fraction=…` while the phase is `.rebuffering` and `REBUFFER end` when it leaves it, on every path. To provoke mid-stream stalls on a Mac, serve a live origin below the stream's bitrate:
+
+```bash
+Scripts/hls-burst-origin.py --dir seg6 --rate-kbps 1450 &
+aetherctl play --live --live-ingest --seconds 100 --live-rebuffer-resume 2 http://127.0.0.1:8684/live.m3u8
+```
+
+With the flag, each stall ends on an `AE#1168 live rebuffer: resuming at rate 1.0 (buffer ahead 2.09s, target 2.00s)` line and the last `REBUFFER` reads `fraction=1.00`. Without it, the lines carry `target=-` and AVPlayer resumes on its own. Add `--sw` to watch the software host's own target (2 s of audio lead).
+
 The hold it addresses does not reproduce on a Mac: loopback answers at memory speed, so AVPlayer starts at once either way. The flag drives the engine end of a device A/B and proves nothing from a Mac ([Measurements › the live-start hold](measurements.md#play-the-live-start-hold-ae440)). The device numbers are in the live-join section of `api.md`.
 
 **`--header "Name: Value"`** (repeatable) fills `LoadOptions.httpHeaders` and, with `--live-ingest`, the reader's own fetches. It is how the CLI drives origins that enforce a per-request `User-Agent` / `Referer` / `Authorization` (tokenized IPTV, STB profiles), which it could not before AE#363. Pair it with [`hlsfixture --require-header`](#the-header-enforcing-origin-ae363) to have both ends of the contract in one run.
+
+**`--decryption-key [KID:]KEY`** (repeatable) fills `LoadOptions.decryption` for a clear-key CENC MP4 or fragmented MP4 ([formats.md › Encrypted MP4](formats.md#encrypted-mp4-clear-key-cenc)). `KEY` alone is the default key, `KID:KEY` adds a key by its key ID. Without it, such a file fails with `LOAD FAILED: encryptedWithoutKey`. With `--sw` it exercises the software path.
 
 **`--trust-any-certificate`** answers `EngineTLS.serverTrustEvaluator` for every origin. That is what a host does for a media server behind a self-signed or private-CA certificate (AE#495).
 
@@ -1030,7 +1046,7 @@ The refusal half needs a native mount that fails on its media, and macOS AVPlaye
 
 See [dolby-vision-fel.md](dolby-vision-fel.md).
 
-**`--assert-dv`** sets `LoadOptions.panelPresentsDolbyVision` (AE#493), the host's claim that its display presents Dolby Vision. macOS has no per-mode display capability API, so a Mac run plays a Dolby Vision source as its HDR10 base layer (`effective-format=hdr10`) until the host says otherwise. The flag moves that label and the tvOS criteria request.
+**`--assert-dv`** sets `LoadOptions.panelPresentsDolbyVision` (AE#493), the host's claim that its display presents Dolby Vision. macOS has no per-mode display capability API, so a Mac run reports a Dolby Vision source as `effective-format=hdr10` at load, even though AVFoundation applies its RPU. At `readyToPlay` the published `videoFormat` moves to `dolbyVision` for any Profile 5, 8.1 or 7 the engine served with its record (AE#515, Sodalite#268). The flag sets that label from the start and moves the tvOS criteria request.
 
 - It does not change the packaging of a Profile 5 / 8.1 / 8.4 source. Those carry their `dvcC` and `SUPPLEMENTAL-CODECS` on every display since 6.72.0 / 6.73.0.
 - Profile 7 and AV1 Dolby Vision are still gated on it.

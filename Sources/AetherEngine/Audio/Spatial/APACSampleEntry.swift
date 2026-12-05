@@ -49,59 +49,17 @@ enum APACSampleEntry {
     /// init has no parseable sound track (the caller then forwards it unchanged, and the failure
     /// shows up as a load error naming the audio rather than as corrupt bytes).
     static func replacingSoundSampleEntry(in initBytes: Data, with entry: Data) -> Data? {
-        let b = [UInt8](initBytes)
-        let n = b.count
-
-        func u32(_ o: Int) -> UInt32? {
-            guard o >= 0, o + 4 <= n else { return nil }
-            return (UInt32(b[o]) << 24) | (UInt32(b[o + 1]) << 16) | (UInt32(b[o + 2]) << 8) | UInt32(b[o + 3])
-        }
-        func fourcc(_ o: Int) -> String? {
-            guard o >= 0, o + 4 <= n else { return nil }
-            return String(bytes: b[o..<o + 4], encoding: .ascii)
-        }
-        struct Box { let start: Int; let type: String; let payload: Int; let end: Int }
-        func boxes(_ start: Int, _ end: Int) -> [Box] {
-            var out: [Box] = []
-            var o = start
-            while o + 8 <= end {
-                guard let size = u32(o), size != 1, let t = fourcc(o + 4) else { break }
-                let boxSize = size == 0 ? (end - o) : Int(size)
-                guard boxSize >= 8, o + boxSize <= end else { break }
-                out.append(Box(start: o, type: t, payload: o + 8, end: o + boxSize))
-                o += boxSize
-            }
-            return out
-        }
-        func child(_ parent: Box, _ type: String) -> Box? {
-            boxes(parent.payload, parent.end).first { $0.type == type }
-        }
-
-        guard let moov = boxes(0, n).first(where: { $0.type == "moov" }) else { return nil }
-        for trak in boxes(moov.payload, moov.end) where trak.type == "trak" {
-            guard let mdia = child(trak, "mdia"),
-                  let hdlr = child(mdia, "hdlr"),
-                  fourcc(hdlr.payload + 8) == "soun",   // hdlr: version/flags(4) + pre_defined(4) + handler_type
-                  let minf = child(mdia, "minf"),
-                  let stbl = child(minf, "stbl"),
-                  let stsd = child(stbl, "stsd")
+        let walk = InitSegmentBoxes(initBytes)
+        guard let moov = walk.moov else { return nil }
+        for (trak, mdia) in walk.soundTracks(in: moov) {
+            guard let minf = walk.child(mdia, "minf"),
+                  let stbl = walk.child(minf, "stbl"),
+                  let stsd = walk.child(stbl, "stsd")
             else { continue }
             // stsd: version/flags(4) + entry_count(4), then the entries.
-            guard let first = boxes(stsd.payload + 8, stsd.end).first else { return nil }
-
-            var out = Array(b[0..<first.start])
-            out.append(contentsOf: entry)
-            out.append(contentsOf: b[first.end..<n])
-            let delta = entry.count - (first.end - first.start)
-            // Every ancestor's header precedes the replaced entry, so its offset is the same in `out`.
-            for ancestor in [stsd, stbl, minf, mdia, trak, moov] {
-                let old = Int(u32(ancestor.start)!)
-                // Size 0 means "to the end of the file", which stays true after the splice.
-                if old == 0 { continue }
-                let new = UInt32(old + delta)
-                out.replaceSubrange(ancestor.start..<ancestor.start + 4, with: bigEndian(new))
-            }
-            return Data(out)
+            guard let first = walk.boxes(stsd.payload + 8, stsd.end).first else { return nil }
+            return walk.splice(first.start..<first.end, with: [UInt8](entry),
+                               ancestors: [stsd, stbl, minf, mdia, trak, moov])
         }
         return nil
     }

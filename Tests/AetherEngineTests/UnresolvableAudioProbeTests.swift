@@ -229,8 +229,9 @@ enum SyntheticTS {
     /// What the PMT declares on the data PID. `.sparse` is a private stream with no descriptor (the
     /// STPP captions of an ATSC 3.0 channel, AE#1087), one PES before the first picture and then one
     /// every 20 s: `mpegts.c` can only call it `bin_data`, and the content sniff it asks for never
-    /// gets enough of its packets to finish.
-    enum DataShape { case none, sparse }
+    /// gets enough of its packets to finish. `.addedLater` is the same track arriving with a second PMT
+    /// version at access unit 300, its first PES at 400, as when captions start mid-broadcast.
+    enum DataShape { case none, sparse, addedLater }
 
     static func broadcast(accessUnits: Int, audio: AudioShape = .none,
                           subtitle: SubtitleShape = .none, data: DataShape = .none) -> Data {
@@ -238,11 +239,16 @@ enum SyntheticTS {
         var cc: [UInt16: UInt8] = [:]
         var out = Data()
         out.append(psi(pid: 0x0000, cc: &cc, section: patSection()))
-        out.append(psi(pid: pmtPID, cc: &cc, section: pmtSection(audio: audio, subtitle: subtitle, data: data)))
+        out.append(psi(pid: pmtPID, cc: &cc,
+                       section: pmtSection(audio: audio, subtitle: subtitle, data: data == .sparse ? .sparse : .none)))
         let caption = Data(#"<?xml version="1.0" encoding="UTF-8"?><tt xmlns="http://www.w3.org/ns/ttml"><body><div><p begin="0s" end="2s">.</p></div></body></tt>"#.utf8)
         for i in 0..<accessUnits {
             let pts = Int64(i) * frameTicks
-            if data == .sparse, i % 500 == 0 {
+            if data == .addedLater, i == 300 {
+                out.append(psi(pid: pmtPID, cc: &cc,
+                               section: pmtSection(audio: audio, subtitle: subtitle, data: .sparse, version: 1)))
+            }
+            if (data == .sparse && i % 500 == 0) || (data == .addedLater && i >= 400 && (i - 400) % 500 == 0) {
                 out.append(pes(pid: dataPID, streamID: 0xBD, payload: caption, pts: pts, cc: &cc, bounded: true))
             }
             out.append(pes(pid: videoPID, streamID: 0xE0, payload: au, pts: pts, cc: &cc))
@@ -263,9 +269,10 @@ enum SyntheticTS {
         return section(tableID: 0x00, body: body)
     }
 
-    private static func pmtSection(audio: AudioShape, subtitle: SubtitleShape, data: DataShape) -> Data {
+    private static func pmtSection(audio: AudioShape, subtitle: SubtitleShape, data: DataShape,
+                                   version: UInt8 = 0) -> Data {
         var body = Data([0x00, 0x01])
-        body.append(contentsOf: [0xC1, 0x00, 0x00])
+        body.append(contentsOf: [0xC1 | ((version & 0x1F) << 1), 0x00, 0x00])
         body.append(contentsOf: [UInt8(0xE0 | (videoPID >> 8)), UInt8(videoPID & 0xFF)])
         if subtitle == .pgs {
             // `mpegts.c` only reads the HDMV stream types under an `HDMV` program registration.

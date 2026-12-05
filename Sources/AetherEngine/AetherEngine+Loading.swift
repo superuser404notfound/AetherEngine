@@ -36,10 +36,84 @@ extension AetherEngine {
             .withHeldSourceConnection(options.heldSourceConnection)
             .skippingAttachments(!attachmentReadPlan.readsAtOpen)
             .withSourceOpenPolicy(options.sourceOpenPolicy)
+            .withDetourBlockCap(options.detourBlockBudgetSeconds)
             .withUntaggedVideoColor(options.untaggedVideoColor)
+            .withDecryption(options.decryption)
             .withDiagnosticContext(options.sourceDiagnosticsContext)
             .withRequestHeaders(sessionRequestHeaders)
             .withLiveReopenURL(options.isLive && !isCustomSource ? liveReopenURL : nil)
+    }
+
+    /// A damaged stretch of the source the session found ahead of the playhead, in source seconds,
+    /// kept for the session so a second pass over it skips too (`skipDamagedStretchIfReached`). A
+    /// report that overlaps a known stretch widens it, so one damage is one skip.
+    func noteDamagedStretch(fromSourceSeconds from: Double, resumeSourceSeconds resume: Double) {
+        guard !isLive, resume > from else { return }
+        if let index = damagedStretches.firstIndex(where: { $0.overlaps(from: from, resume: resume) }) {
+            damagedStretches[index].widen(from: from, resume: resume)
+            return
+        }
+        damagedStretches.append(DamagedStretch(from: from, resume: resume))
+    }
+
+    /// Seeks past a damaged stretch once AVPlayer's clock reaches it.
+    ///
+    /// Silence fills a hole in the audio exactly (`HLSSegmentProducer.fillAudioHole`) and the segments
+    /// AVPlayer is given stay on their timestamps across it, measured to the millisecond on the field
+    /// file. Played through all the same, the stretch let the sound and subtitles drift slightly from
+    /// the picture by the fifth of them on an Apple TV 4K (2nd generation), where the frames after the
+    /// hole refer to pictures the damage took. A seek past it is the fresh run every seek takes, which
+    /// on the same device and file kept picture, sound and subtitles together. Taken when the playhead
+    /// arrives rather than when the session finds the hole, which is seconds to minutes ahead, so
+    /// nothing before the damage is cut. A stretch arms again once the playhead is back before it.
+    ///
+    /// `itemSeconds` is the raw clock; the tick's own shift folds it onto source time, as it does for
+    /// the published playhead, and the same shift places the resume point.
+    func skipDamagedStretchIfReached(itemSeconds value: Double) {
+        // A seek or a recovery owns the clock; its samples bounce and are neither the playhead arriving
+        // nor the playhead going back.
+        guard !isLive, !damagedStretches.isEmpty, !isSeeking, pendingRecoverySeekClockTarget == nil else { return }
+        // The shift this tick folds with below; the stored one may still be the previous seam's.
+        let shift = presentationAxis.shiftSeconds(atItemSeconds: value) ?? playlistShiftSeconds
+        let source = value + shift
+        for index in damagedStretches.indices where source < damagedStretches[index].armingSeconds {
+            damagedStretches[index].armed = true
+        }
+        guard let index = damagedStretches.firstIndex(where: { $0.armed && $0.reached(atSourceSeconds: source) })
+        else { return }
+        damagedStretches[index].armed = false
+        let stretch = damagedStretches[index]
+        let target = PresentationAxis.display(sourcePTS: stretch.resume,
+                                              origin: displayOrigin(forShift: shift))
+        EngineLog.emit(
+            "[AetherEngine] damaged stretch from " + String(format: "%.3f", stretch.from)
+            + "s reached at " + String(format: "%.3f", source) + "s; skipping to "
+            + String(format: "%.3f", stretch.resume) + "s",
+            category: .engine
+        )
+        Task { @MainActor [weak self] in await self?.seek(to: target) }
+    }
+
+    /// One damaged stretch in source seconds.
+    struct DamagedStretch: Equatable, Sendable {
+        var from: Double
+        var resume: Double
+        /// Cleared by the skip, set again when the playhead is back before the stretch, so a seek that
+        /// lands a little short of `resume` cannot skip twice.
+        var armed = true
+        /// How far ahead of the hole the skip is taken, so it lands before the cut is heard rather than after.
+        static let leadSeconds = 0.25
+        /// How far before the stretch the playhead must be for it to arm again.
+        static let rearmSeconds = 1.0
+        var armingSeconds: Double { from - Self.leadSeconds - Self.rearmSeconds }
+        func reached(atSourceSeconds value: Double) -> Bool { value >= from - Self.leadSeconds && value < resume }
+        func overlaps(from other: Double, resume otherResume: Double) -> Bool {
+            other < resume && otherResume > from
+        }
+        mutating func widen(from other: Double, resume otherResume: Double) {
+            from = min(from, other)
+            resume = max(resume, otherResume)
+        }
     }
 
     /// Apply an AVPlayer clock tick (native VOD/live path) to the engine clock. `nativeClockSeconds`
@@ -55,6 +129,7 @@ extension AetherEngine {
     func applyNativeHostClockTick(_ value: Double) {
         // nativeClockSeconds preserves the raw AVPlayer clock for onPlaylistShiftChanged to re-derive against.
         nativeClockSeconds = value
+        skipDamagedStretchIfReached(itemSeconds: value)
         // AE#446 round 4: before anything folds, establish which axis this item's clock is even on.
         measureLiveItemAxisOffset()
         // AE#454: and if it could not be established, publish nothing derived from it. The raw clock
@@ -450,6 +525,8 @@ extension AetherEngine {
             host = makeNativeHost()
         }
         host.playerLayer.videoGravity = effectiveVideoGravity
+        // AE#1177: a host reused from a loopback session would keep folding with that session's axis.
+        host.endJudgeSeconds = nil
         if !pendingExternalMetadata.isEmpty {
             host.setExternalMetadata(pendingExternalMetadata)
         }
@@ -498,6 +575,7 @@ extension AetherEngine {
         host.$loadedVideoRanges
             .sink { [weak self] ranges in
                 self?.refreshRemoteHLSBufferedPosition(rendered: host.renderedTime, ranges: ranges)
+                self?.refreshRebufferProgress(nativeRanges: ranges)
             }
             .store(in: &nativeCancellables)
         // #168: mirror the item's parsed dynamic range into the published format AND program the panel.
@@ -708,7 +786,9 @@ extension AetherEngine {
                       readinessDeadline: RemoteHLSReadinessDeadline.resolvedBudgetSeconds(
                           requested: options.nativeRemoteHLSReadinessBudgetSeconds),
                       // No probe lists this route's audio, so the item's own tracks are the list.
-                      readsBackAudioTracks: true))
+                      readsBackAudioTracks: true,
+                      // AE#1168: the host keeps it for live only.
+                      liveRebufferResumeSeconds: options.liveRebufferResumeSeconds))
 
         // AE#984 R2: the injected renditions nobody picked were held so their extractions would not
         // compete with the origin's start. Subscribed after `host.load`, which reset `isReady`, so a
@@ -1039,7 +1119,9 @@ extension AetherEngine {
             // path only for the host's explicit fastZap profile.
             liveJoinProfile: loadedOptions.liveJoinProfile,
             sourceOpenPolicy: loadedOptions.sourceOpenPolicy,
+            detourBlockBudgetSeconds: loadedOptions.detourBlockBudgetSeconds,
             untaggedVideoColor: loadedOptions.untaggedVideoColor,
+            decryption: loadedOptions.decryption,
             diagnosticContext: loadedOptions.sourceDiagnosticsContext,
             liveStartupGraceSeconds: loadedOptions.liveStartupGraceSeconds,
             liveStartupSingleSegmentMinimumSeconds: loadedOptions.liveStartupSingleSegmentMinimumSeconds,
@@ -1157,6 +1239,21 @@ extension AetherEngine {
         // #93 retest: let the wedge re-anchor aim the producer at a pending unlanded user seek target
         // instead of the frozen clock (same decision the nudge and stage-2 reload apply).
         session.recoverySeekTargetProvider = { [recoverySeekTargetMirror] in recoverySeekTargetMirror.get() }
+        // A damaged stretch ahead, from an audio hole the video lost too. Skipped when the playhead
+        // gets there (`skipDamagedStretchIfReached`).
+        session.onDamagedStretch = { [weak self] from, resume in
+            self?.hop(for: generation) { [weak self] in
+                self?.noteDamagedStretch(fromSourceSeconds: from, resumeSourceSeconds: resume)
+            }
+        }
+        // A folded index the loader reached: skipped at once (`HLSVideoEngine.skipPastFold`).
+        session.onSkipPastDamage = { [weak self] sourceSeconds in
+            self?.hop(for: generation) { [weak self] in
+                guard let self else { return }
+                await self.seek(to: PresentationAxis.display(
+                    sourcePTS: sourceSeconds, origin: self.displayOrigin(forShift: self.playlistShiftSeconds)))
+            }
+        }
         // #93 residual: after a wedge re-anchor with a consumer that stopped requesting entirely,
         // nudge AVPlayer: a zero-tolerance seek to its own position rebuilds AVFoundation's loading
         // pipeline (the effect a manual back-out had). Opens the spurious-pause window too, since
@@ -1511,7 +1608,7 @@ extension AetherEngine {
         // instead of mounting a session that will never serve a segment.
         if let failure = session.pendingVODSourceFailure {
             session.stop(reason: .loadFailed)
-            throw failure
+            throw Self.hostFacingLoadError(failure)
         }
         self.nativeVideoSession = session
         outputRouteHandedOver = true
@@ -1596,6 +1693,7 @@ extension AetherEngine {
         // the session's FIRST item is covered as well as every swap: both used to reconstruct the axis
         // from the cache instead, and a reconstruction is only as good as the older of its two samples.
         host.iFramePlaylistWithheld = { [weak session] in session?.iFrameRenditionWithheld ?? false }
+        host.endJudgeSeconds = { [weak self] raw in self?.nativeEndJudgeSeconds(raw: raw) ?? raw }
         host.onWillAttachItem = { [weak self] in
             // The host owns this closure, so it reaches back for the host rather than capturing it.
             guard let self, let attaching = self.nativeHost else { return }
@@ -1792,6 +1890,10 @@ extension AetherEngine {
                 self.isBuffering = startedPlaying
                     && Self.nativeWaitIsRebuffer(status: host.timeControlStatus, reason: reason)
             }
+            .store(in: &nativeCancellables)
+        // AE#1168: AVPlayer's own buffer is what a stall waits on, so its growth moves the reading.
+        host.$loadedVideoRanges
+            .sink { [weak self] ranges in self?.refreshRebufferProgress(nativeRanges: ranges) }
             .store(in: &nativeCancellables)
 
         // #93 residual: every stall opens the spurious-pause recovery window (a fresh stall resets
@@ -2080,7 +2182,8 @@ extension AetherEngine {
                       // report the same two channels.
                       audioIsAtmosStreamCopy: nativeVideoSession?.audioIsAtmosStreamCopy == true,
                       nativeVideoFrameDiagnostics: loadedOptions.nativeVideoFrameDiagnostics,
-                      nativeVideoFrameRecovery: loadedOptions.nativeVideoFrameRecovery))
+                      nativeVideoFrameRecovery: loadedOptions.nativeVideoFrameRecovery,
+                      liveRebufferResumeSeconds: loadedOptions.liveRebufferResumeSeconds))
         forceNativeLegibleDeselectedUntilHostSelects()
         // Sodalite#175: from the session's own pick, since a track-switch reload has no active index yet.
         let sessionAudioPick = nativeVideoSession.map(\.activeAudioSourceStreamIndex).flatMap { $0 >= 0 ? Int($0) : nil }
@@ -2308,6 +2411,7 @@ extension AetherEngine {
             fieldRate: loadedOptions.deinterlaceFieldRate,
             inverseTelecine: inverseTelecine
         )
+        host.prefersVideoToolbox = loadedOptions.softwarePathHardwareDecode
         host.onFirstHDR10PlusDetected = { [weak self] in
             Task { @MainActor in self?.handleHDR10PlusDetected() }
         }
@@ -2435,6 +2539,10 @@ extension AetherEngine {
                 if case .error = self.state { return }
                 self.isBuffering = self.state == .playing && rebuffering
             }
+            .store(in: &softwareCancellables)
+        // AE#1168: the hold's distance from its resume, read off the pump that holds the clock.
+        host.$rebufferProgress
+            .sink { [weak self] reading in self?.refreshRebufferProgress(softwareReading: .some(reading)) }
             .store(in: &softwareCancellables)
         // The feeder's catch-up after an edge rebuffer that resumed behind a backlog: the engine's own
         // rejoin, not a scrub, so it is not bound by the scrubber's contract and lands like the AE#446
@@ -2732,6 +2840,7 @@ extension AetherEngine {
         audioStreamIndex: Int32?,
         expectedGeneration: UInt64,
         discTitleIDOverride: Int? = nil,
+        forcesTitleChange: Bool = false,
         resumeOverride: Double? = nil,
         resumePlaying: Bool? = nil,
         restoredDeinterlaceWarmupDecision: Bool? = nil,
@@ -2771,10 +2880,13 @@ extension AetherEngine {
         // already playing so an audio switch / background-resume doesn't silently revert to the main title (#67).
         let outgoingDiscTitleID = activeDiscTitleID
         let titleToReopen = discTitleIDOverride ?? outgoingDiscTitleID
+        // AE#1171: a folder moved to another playlist lists that one title under id 0 again, the id the
+        // outgoing title had, so the ids cannot tell the two apart and the caller says so.
+        let titleChanges = forcesTitleChange || titleToReopen != outgoingDiscTitleID
         // resumeOverride 0 restarts a title switch at the new title's head; nil keeps the current playhead.
         // AE#464 round 2: "the current playhead" is not `currentTime` while another load is in flight,
         // which has already zeroed that clock. See `AetherEngine.rebuildPosition`.
-        let resumeAt = resumeOverride ?? positionForSessionRebuild
+        var resumeAt = resumeOverride ?? positionForSessionRebuild
         let embeddedStreamToResume: Int32 = activeEmbeddedSubtitleStreamIndex
         let sidecarToResume: URL? = isSubtitleActive && activeEmbeddedSubtitleStreamIndex < 0
             ? loadedSidecarURL
@@ -2806,8 +2918,8 @@ extension AetherEngine {
         // (nothing showed) and flooded stale open-ended cues. resumeAt (== currentTime, or an explicit resume
         // override) is fresh, so map it onto the source axis for the true playhead. The switch does not move the
         // playhead, so this is the correct anchor for the reader re-arm and the preserved-cue snapshot.
-        let preSwitchSourceTime = PresentationAxis.source(displayTime: resumeAt, origin: sourcePresentationOrigin)
-        let preservedActiveImageCues = Self.activeImageCues(in: subtitleCues, at: preSwitchSourceTime)
+        var preSwitchSourceTime = PresentationAxis.source(displayTime: resumeAt, origin: sourcePresentationOrigin)
+        var preservedActiveImageCues = Self.activeImageCues(in: subtitleCues, at: preSwitchSourceTime)
         let secondaryToResume = secondarySelectionForRebuild
         EngineLog.emit(
             "[AetherEngine] reload begin: audioStream=\(audioStreamIndex.map(String.init) ?? "nil") resumeAt=\(String(format: "%.2f", resumeAt))s embeddedSub=\(embeddedStreamToResume) sidecar=\(sidecarToResume?.lastPathComponent ?? "nil")",
@@ -2890,20 +3002,43 @@ extension AetherEngine {
                 return nil
             }
         }
+        // A host seek stashed since `.loading` went up is where this rebuild has to come back to, and
+        // the teardown below would reject it. See `rebuildKeepsStashedSeek`.
+        let keepsStashedSeek = Self.rebuildKeepsStashedSeek(
+            pendingPreReadySeek, hostSeekOpen: hostSeekStashedDuringLoad, isLive: loadedOptions.isLive,
+            resumeOverride: resumeOverride, discTitleIDOverride: discTitleIDOverride)
+        if keepsStashedSeek, let carried = pendingPreReadySeek {
+            let target = Self.rebuildResumePosition(
+                planned: resumeAt, stashed: carried, isLive: loadedOptions.isLive, duration: duration)
+            EngineLog.emit(
+                "[AetherEngine] reload: seek to \(String(format: "%.2f", carried.seconds))s arrived before "
+                + "the teardown; resumeAt \(String(format: "%.2f", resumeAt))s -> \(String(format: "%.2f", target))s",
+                category: .engine
+            )
+            if target != resumeAt {
+                resumeAt = target
+                positionUnderReconstruction = target
+                preSwitchSourceTime = PresentationAxis.source(displayTime: target, origin: sourcePresentationOrigin)
+                preservedActiveImageCues = []
+            }
+        }
         // AE#849: read before the teardown resets it. See `MasterFallbackDecision.audioSwitchKeepsMediaRoute`.
         let keepsMediaRoute = keepsDisplayRefusedMediaRoute
             && MasterFallbackDecision.audioSwitchKeepsMediaRoute(
                 outgoingServingMaster: nativeVideoSession?.servingMasterPlaylist ?? true,
                 outgoingMasterRefusedByDisplay: masterRefusedByDisplay)
+        let carriedRefusalCode = masterRefusalCode
         stopInternal(resetDisplayCriteria: false,
                      keepNativeHost: !targetSoftwarePath && !mediaServicesWereReset,
-                     keepCustomReader: true, keepCurrentItem: keepAudioSwitchItem)
+                     keepCustomReader: true, keepCurrentItem: keepAudioSwitchItem,
+                     keepsStashedSeek: keepsStashedSeek)
         sessionCacheStatusToken &+= 1
         diagnostics.sessionCacheStatus = .inactive
         pendingInPlaceItemHandover = keepAudioSwitchItem
         // The rebuilt session starts on the media playlist and never falls back itself, so it inherits
         // the refusal, or the switch after this one would serve the master again.
         masterRefusedByDisplay = keepsMediaRoute
+        masterRefusalCode = keepsMediaRoute ? carriedRefusalCode : 0
         if mediaServicesWereReset { dropAudioPlayerHostAfterMediaServicesReset() }
         EngineLog.emit("[AetherEngine] reload: stopInternal done (\(elapsedMs(since: reloadStart))ms)", category: .engine)
         let gen = loadGeneration
@@ -3016,7 +3151,7 @@ extension AetherEngine {
         // A background teardown already cleared the outgoing title; its same-source reload hands
         // back the parked decision explicitly. An actual title switch never supplies that value.
         let reopenedRequiresDeinterlaceWarmup: Bool = if restoredDeinterlaceWarmupDecision == nil,
-                                                         titleToReopen != outgoingDiscTitleID,
+                                                         titleChanges,
                                                          let pre = customPreopened,
                                                          let stream = pre.stream(at: pre.videoStreamIndex),
                                                          let codecpar = stream.pointee.codecpar
@@ -3029,7 +3164,7 @@ extension AetherEngine {
             preservedRequiresDeinterlaceWarmup
         }
         // AE#983: a different title is a different stream; same declaration-only evidence as above.
-        if restoredDeinterlaceWarmupDecision == nil, titleToReopen != outgoingDiscTitleID {
+        if restoredDeinterlaceWarmupDecision == nil, titleChanges {
             if let pre = customPreopened,
                let stream = pre.stream(at: pre.videoStreamIndex),
                let codecpar = stream.pointee.codecpar {
@@ -3044,8 +3179,11 @@ extension AetherEngine {
 
         // Audit LOAD-202: loadNative builds the subtitle renditions and the AVKit audio menu from these
         // lists, so a different title's lists are in place before it runs.
-        if titleToReopen != outgoingDiscTitleID, !reopenedDiscTitles.isEmpty {
+        if titleChanges, !reopenedDiscTitles.isEmpty {
             audioTracks = reopenedAudioTracks
+            // The native path republishes these lists while the reload runs, so they count as the new
+            // title's from here.
+            ledgerDiscTitleID = reopenedSelectedTitleID
             applyConfirmedTrackFlags()
             subtitleTracks = reopenedSubtitleTracks
         }
@@ -3058,7 +3196,7 @@ extension AetherEngine {
             // decides differently plays on the rate the first title asked for.
             var reopenedInverseTelecine = preservedInverseTelecine
             lastInverseTelecineVerdict = nil  // a rebuild samples nothing unless the title changed
-            if targetSoftwarePath, restoredInverseTelecine == nil, titleToReopen != outgoingDiscTitleID,
+            if targetSoftwarePath, restoredInverseTelecine == nil, titleChanges,
                let pre = customPreopened, let stream = pre.stream(at: pre.videoStreamIndex),
                let codecpar = stream.pointee.codecpar {
                 var sampleOptions = loadedOptions
@@ -3280,8 +3418,12 @@ extension AetherEngine {
                 applyConfirmedTrackFlags()   // #214 follow-up: a title switch re-applies probe lists
                 subtitleTracks = reopenedSubtitleTracks
             }
+            // Another title has other audio tracks, and the teardown stopped the pass over the old ones.
+            // A URL disc switches through load(), which starts it there.
+            if titleChanges, loadGeneration == gen { startAtmosConfirmation() }
         } else {
             activeDiscTitleID = nil
+            ledgerDiscTitleID = nil
         }
 
         // Re-arm subtitle: sidecar branch wins because loadedSidecarURL is set only for sidecar sources.
@@ -3400,12 +3542,15 @@ extension AetherEngine {
             publishedFormat: videoFormat,
             sourceFormat: sourceVideoFormat,
             itemFormat: itemFormat,
+            servesComposableRecord: nativeVideoSession?.servesComposableDolbyVisionRecord ?? false,
             perModeCapabilitiesObservable: Self.perModeDisplayCapabilitiesObservable
         ) else { return }
+        let evidence = itemFormat == .dolbyVision
+            ? "item carries a Dolby Vision sample entry" : "served init.mp4 carries the Dolby Vision record"
         EngineLog.emit(
-            "[AetherEngine] item carries a Dolby Vision sample entry, upgrading videoFormat "
+            "[AetherEngine] \(evidence), upgrading videoFormat "
             + "\(videoFormat) → \(upgraded); this display reports no per-mode capabilities and the "
-            + "clamp had nothing to read (#515)",
+            + "clamp had nothing to read (#515, Sodalite#268)",
             category: .engine)
         videoFormat = upgraded
     }

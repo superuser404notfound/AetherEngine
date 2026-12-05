@@ -99,6 +99,13 @@ public final class AetherEngine: ObservableObject {
         didSet { recomputePlaybackPhase() }
     }
 
+    /// How far a mid-playback rebuffer is from resuming (AE#1168). Non-nil exactly while `playbackPhase`
+    /// is `.rebuffering`, and set before the phase is, so a `$playbackPhase` sink can read it. `targetSeconds` and `fraction` are set only where the engine owns the resume: always on
+    /// the software path, and on the AVPlayer video paths for a live session loaded with
+    /// `LoadOptions.liveRebufferResumeSeconds`. Elsewhere AVPlayer decides on an estimate no API exposes,
+    /// so only `bufferedSeconds` is known; the audio-only paths report neither.
+    @Published public internal(set) var rebufferProgress: RebufferProgress? = nil
+
     /// Where the loopback segment cache or software VOD packet cache holds picture right now,
     /// with selected audio coverage required for software A/V, on the same 0-based display axis as
     /// `currentTime`, `duration` and `seek(to:)`. An empty array is the nil-equivalent, and live
@@ -284,6 +291,8 @@ public final class AetherEngine: ObservableObject {
                                         isSeeking: isSeeking,
                                         stall: readerStall,
                                         transportHasRolled: hasTransportRolled)
+        // AE#1168: before the phase, so a `$playbackPhase` sink already reads this phase's reading.
+        refreshRebufferProgress(phase: next)
         if playbackPhase != next { playbackPhase = next }
     }
 
@@ -421,6 +430,9 @@ public final class AetherEngine: ObservableObject {
         recomputeSeekSignal()
     }
 
+    /// Whether a host is waiting on a seek stashed during a load. The engine's own stashes open no ticket.
+    var hostSeekStashedDuringLoad: Bool { deferredSeekTicket != nil }
+
     /// Opens (or replaces) the deferred stash entry. A second stashed seek supersedes the first, matching
     /// `pendingPreReadySeek`'s own latest-wins rule.
     func beginDeferredSeek(target: Double, departure: Double? = nil) {
@@ -435,6 +447,46 @@ public final class AetherEngine: ObservableObject {
         guard deferredSeekInFlight || deferredSeekTicket != nil else { return }
         closeSeekTicket(&deferredSeekTicket, with: outcome)
         setDeferredSeek(inFlight: false, target: nil)
+    }
+
+    /// Whether a session-preserving rebuild keeps a seek stashed since its `.loading` went up. The audio
+    /// switch raises `.loading` before it tears the old session down, so a host seek in that window was
+    /// stashed (#178) and then rejected by the teardown, and the rebuilt session came back at the old
+    /// playhead. Only a rebuild of the SAME title at the playhead keeps it: a title switch
+    /// (`resumeOverride`, `discTitleIDOverride`) starts elsewhere on purpose, and a target measured on the
+    /// old title means nothing there.
+    ///
+    /// Only a seek a host is waiting on is kept (`hostSeekOpen`, the open deferred ticket). The engine
+    /// stashes seeks of its own in the same slot: `.liveRejoin`, and the sequential origin's seek to 0,
+    /// which `loadNative` arms again anyway. Live keeps nothing. The teardown resets the live window and
+    /// the item axis a DVR target was measured on, and a live seek replayed on `.playing` does not wait
+    /// for the rebuilt item to be ready.
+    nonisolated static func rebuildKeepsStashedSeek(
+        _ stashed: PendingPreReadySeek?, hostSeekOpen: Bool, isLive: Bool,
+        resumeOverride: Double?, discTitleIDOverride: Int?
+    ) -> Bool {
+        guard let stashed, hostSeekOpen, !isLive else { return false }
+        return resumeOverride == nil && discTitleIDOverride == nil && stashed.origin.followsHostContract
+    }
+
+    /// How close to the end a kept seek may be and still move the rebuild's reopen. A producer asked to
+    /// start on the last frame has no segment there to start from.
+    nonisolated static let rebuildReopenEndMarginSeconds: Double = 2.0
+
+    /// Where a session-preserving rebuild reopens when a seek was stashed during its teardown: at the
+    /// seek's target rather than at the playhead the rebuild sampled before it, so the rebuilt session
+    /// opens where the host asked. A target within `rebuildReopenEndMarginSeconds` of the end keeps the
+    /// planned position, and the replay then ends playback the way any seek to the end does.
+    ///
+    /// The stash still replays once the rebuild settles, as a seek to where the item already opened.
+    /// That replay is what ends the host's seek with `.landed`. A rebuilt item reports no landing of its
+    /// own that the stashed ticket could be closed on.
+    nonisolated static func rebuildResumePosition(
+        planned: Double, stashed: PendingPreReadySeek?, isLive: Bool, duration: Double
+    ) -> Double {
+        guard let stashed, !isLive, stashed.seconds.isFinite else { return planned }
+        if duration > 0, stashed.seconds > duration - rebuildReopenEndMarginSeconds { return planned }
+        return max(0, stashed.seconds)
     }
 
     /// AE#412: run `preparedSeekLanding` off the main actor. It parks on the pump while a re-cut
@@ -1854,6 +1906,10 @@ public final class AetherEngine: ObservableObject {
     /// cues around the playhead still land in the first batch and the rest of the 60 s lead fills
     /// over the following ticks.
     nonisolated static let subtitleDrainMaxPacketsPerTick: Int = 256
+    /// AE#1174: a capped tick runs again at once while its cursor is short of playhead + this, see
+    /// `SubtitleOverlayDrainer.needsCatchUp`. Ten seconds keeps a dense passage well ahead of the
+    /// picture without draining the whole 60 s lead in one burst.
+    nonisolated static let subtitleDrainCatchUpHorizonSeconds: Double = 10
     /// Phase D: the OCR worker decodes bitmap compositions to playhead + this lead so AVKit's
     /// ~240 s forward .vtt prefetch burst at selection is served populated, never cached empty.
     nonisolated static let subtitleOCRLeadSeconds: Double = 240
@@ -2668,6 +2724,19 @@ public final class AetherEngine: ObservableObject {
     /// Format hint for the active custom source; reused on reload and when opening clones.
     private(set) var customFormatHint: String?
 
+    /// Who the active custom source is, new on every `load(source: .custom)`. Every custom source shares
+    /// the placeholder `aether-custom://source` as `loadedURL`, so state kept per source needs this.
+    private(set) var customSourceIdentity: String?
+
+    /// The source the confirmed-track ledgers (Atmos, DTS:X) belong to. A custom source counts by its
+    /// load, not by the shared placeholder.
+    var trackLedgerSource: String? { isCustomSource ? customSourceIdentity : loadedURL?.absoluteString }
+
+    /// The disc title whose track list `audioTracks` describes, for the ledgers. It moves only where a
+    /// title's lists are published (load, a title switch, a non-disc reload), never in `stopInternal`, which
+    /// clears `activeDiscTitleID` for the length of every reload while the native path republishes tracks.
+    var ledgerDiscTitleID: Int?
+
     /// False for forward-only custom sources; reload features (audio switch, background reload) no-op for them.
     private(set) var customSourceIsSeekable = false
 
@@ -2728,6 +2797,16 @@ public final class AetherEngine: ObservableObject {
     /// origin (#368) it is the shift itself, so the published value is the item-axis position.
     func displayOrigin(forShift shift: Double) -> Double {
         displayAxisIsItemAxis ? shift : sourcePresentationOrigin
+    }
+
+    /// AE#1177: a raw AVPlayer reading on the display axis, which `duration` is on, for the two end
+    /// judges (#169 tail park, #287 premature end). A session that started mid-title can open on a
+    /// keyframe above its start while AVPlayer still places that segment at its advertised time, so
+    /// the raw clock runs behind the display axis for the rest of the session. Same fold as the
+    /// published clock. Live keeps the raw reading, since both judges refuse live anyway.
+    func nativeEndJudgeSeconds(raw: Double) -> Double {
+        guard !isLive, raw.isFinite else { return raw }
+        return displaySeconds(forPlaylistSeconds: raw)
     }
 
     /// Diagnostics only. Reads HLSVideoEngine's videoShiftPts synchronously, bypassing the async
@@ -3150,6 +3229,8 @@ public final class AetherEngine: ObservableObject {
             /// Absolute AVStream index in this container, nil for its first subtitle stream.
             let streamIndex: Int32?
             let store: NativeSubtitleCueStore
+            /// The host's language for the track, which picks the code page of text that is not UTF-8.
+            var language: String? = nil
         }
         let url: URL
         let headers: [String: String]
@@ -3205,17 +3286,16 @@ public final class AetherEngine: ObservableObject {
 
     /// #214 follow-up: `LoadOptions.confirmAtmos` state. The ledger is the session's authority on which
     /// stream indices carry JOC, because a mid-session audio switch republishes `audioTracks` and would
-    /// otherwise drop a confirmed flag. It is keyed to the source it was gathered from, so it invalidates
-    /// itself on a new item and survives a session-preserving reload of the same one.
+    /// otherwise drop a confirmed flag. It holds one set per disc title of one source, so it starts over
+    /// on a new item, keeps each title's flags across title switches and survives a session-preserving
+    /// reload of the same one.
     var atmosConfirmationTask: Task<Void, Never>?
     var atmosConfirmationDemuxer: Demuxer?
-    var confirmedAtmosStreamIndices: Set<Int32> = []
-    var confirmedAtmosSource: URL?
+    var atmosLedger = ConfirmedTrackLedger()
 
     /// #744 follow-up: the stream indices the DTS:X decoder confirmed as DTS:X while they played, keyed to their
     /// source like the Atmos ledger above and republished through `applyConfirmedTrackFlags()`.
-    var confirmedDTSXStreamIndices: Set<Int32> = []
-    var confirmedDTSXSource: URL?
+    var dtsxLedger = ConfirmedTrackLedger()
 
     /// AE#154: publishes the remote-HLS bypass item's legible options as `subtitleTracks`.
     /// Session-scoped; cancelled on load()/stop() alongside the other subtitle tasks.
@@ -3401,6 +3481,11 @@ public final class AetherEngine: ObservableObject {
     /// switch does not change. Per session like `masterFallbackUsed`, and reset with it.
     var masterRefusedByDisplay = false
 
+    /// The code of that display refusal (`-11848`, `-11868`), 0 without one. Kept so the H.264 HDR check at
+    /// the end of load reports the refusal the #35 gate absorbed, not 0 as if the route had been
+    /// media-direct from the start. Per session, reset and carried with `masterRefusedByDisplay`.
+    var masterRefusalCode = 0
+
     /// #93 PiP skips: AVKit-side seeks (PiP +-15s buttons) bypass the engine seek API, so a far
     /// playhead jump is detected on $renderedTime and, once settled, the native subtitle readers
     /// re-anchor and the remembered rendition selection replays (its deselect/reselect busts
@@ -3420,6 +3505,8 @@ public final class AetherEngine: ObservableObject {
     /// the target's neighbourhood, on organic playback progress elsewhere (stale: AVPlayer
     /// abandoned the seek), and on load reset / stop.
     var pendingRecoverySeekClockTarget: Double? = nil
+    /// Damaged stretches ahead of the playhead in this session (`skipDamagedStretchIfReached`).
+    var damagedStretches: [DamagedStretch] = []
     /// The rendered-time sink owns clock/subtitle finalization only after the bounded seek wait
     /// expires. Ordinary in-flight seeks remain owned by their normal continuation.
     var pendingRecoverySeekDeadlineExpired = false
@@ -3624,6 +3711,7 @@ public final class AetherEngine: ObservableObject {
         session.notePanelPresentsHDR(false)   // AE#1018: the fold resumes at the next keyframe
         masterRefusedByDisplay = MasterFallbackDecision.isDisplayRejectionCode(rejection.code)
             && session.servedSourceIsHDR
+        masterRefusalCode = masterRefusedByDisplay ? rejection.code : 0
         latchPanelRefusalIfDue(code: rejection.code, session: session)
         session.markServingMediaAfterFallback()
         nativeSubtitleRenditionsServed = false
@@ -3649,6 +3737,7 @@ public final class AetherEngine: ObservableObject {
         // Resume only a viewer who was playing; the host's intent (#122) survives the in-place swap.
         // A paused title refused behind the tvOS screensaver used to start itself and wake it.
         if host.transportIntentIsPlaying { host.play() }
+        escalateH264HDRMediaPlaylistIfDue(code: rejection.code, expectedGeneration: expectedGeneration)
     }
 
     /// #35 readiness-gate settle windows. Generous enough that a slow-but-healthy cold start reads as
@@ -3919,6 +4008,7 @@ public final class AetherEngine: ObservableObject {
                 // learns, so it latches the same way. A cold start that only failed or parked does not:
                 // the next title then still gets the DV master over a link that is warm by now (#35).
                 masterRefusedByDisplay = refusal != nil && session.servedSourceIsHDR
+                masterRefusalCode = masterRefusedByDisplay ? (refusal?.code ?? 0) : 0
                 if let refusal {
                     latchPanelRefusalIfDue(code: refusal.code, session: session,
                                            eligibleAtRefusal: refusal.eligible, switchingAtRefusal: refusal.switching)
@@ -4961,14 +5051,16 @@ public final class AetherEngine: ObservableObject {
         startPosition: Double? = nil,
         options: LoadOptions = .init(),
         audioSourceStreamIndex: Int32? = nil,
-        discTitleID: Int? = nil
+        discTitleID: Int? = nil,
+        discPlaylist: String? = nil
     ) async throws -> SourceProbe? {
         try await load(
             source: .url(url),
             startPosition: startPosition,
             options: options,
             audioSourceStreamIndex: audioSourceStreamIndex,
-            discTitleID: discTitleID
+            discTitleID: discTitleID,
+            discPlaylist: discPlaylist
         )
     }
 
@@ -5062,12 +5154,20 @@ public final class AetherEngine: ObservableObject {
     ///   `discTitles`). nil opens the main title. Threaded into the probe so the chosen title is honored
     ///   on the first frame; an out-of-range id clamps to the main title. `selectTitle(id:)` and
     ///   background-resume route through here to (re)open at the right title (#67).
+    /// - Parameter discPlaylist: For a Blu-ray (image, image over HTTP, or folder), the title to open by
+    ///   its playlist file (`00800.mpls`, as `TitleInfo.playlist` names it; case and the `.mpls` suffix
+    ///   do not matter). Wins over `discTitleID`; a name the disc lacks or does not list as a title (under
+    ///   10 s, a decoy), or any name on a DVD, opens the main title. `discTitles` stays the whole disc: a
+    ///   folder reads every playlist for it on every open of the session, so `selectTitle(id:)` can move to
+    ///   any title afterwards. A name equal to the folder's `preferredPlaylist` keeps its one-playlist read
+    ///   (AE#1171).
     public func load(
         source: MediaSource,
         startPosition: Double? = nil,
         options: LoadOptions = .init(),
         audioSourceStreamIndex: Int32? = nil,
-        discTitleID: Int? = nil
+        discTitleID: Int? = nil,
+        discPlaylist: String? = nil
     ) async throws -> SourceProbe? {
         // Sodalite#173: a task cancelled before the load began has nothing to end; the running session stays.
         // A reroute's #361 continuation armed for this load is withdrawn with it.
@@ -5089,7 +5189,7 @@ public final class AetherEngine: ObservableObject {
                     try await loadSession(
                         source: source, startPosition: startPosition, options: options,
                         audioSourceStreamIndex: audioSourceStreamIndex, discTitleID: discTitleID,
-                        attempt: attempt)
+                        discPlaylist: discPlaylist, attempt: attempt)
                 }
             } onCancel: {
                 Task { @MainActor [weak self] in self?.abandonCancelledLoad(attempt) }
@@ -5189,9 +5289,19 @@ public final class AetherEngine: ObservableObject {
         options: LoadOptions,
         audioSourceStreamIndex: Int32?,
         discTitleID: Int?,
+        discPlaylist: String? = nil,
         attempt: LoadAttempt
     ) async throws -> SourceProbe? {
         var source = source
+        // AE#1171: a folder that reads only its preferred playlist has a one-title list, and every later
+        // open of the session (reload, side demuxer, scrub previews) would read it that way again, so the
+        // title id the pick resolves to would name a different title there. The session runs on the whole
+        // disc instead. A pick of the preferred playlist itself keeps the one-playlist read.
+        if let discPlaylist, case .custom(let reader, let hint) = source,
+           let folder = reader as? DiscDirectoryReader, let preferred = folder.preferredPlaylist,
+           !DiscPlaylistName.matches(preferred, discPlaylist) {
+            source = .custom(DiscFolderPlaylistOverride(base: folder, preferredPlaylist: nil), formatHint: hint)
+        }
         var startPosition = startPosition
         var options = options
         // AE#1148: a killed session's directories go at the next load of any route, not only at the
@@ -5297,11 +5407,13 @@ public final class AetherEngine: ObservableObject {
             isCustomSource = false
             customReader = nil
             customFormatHint = nil
+            customSourceIdentity = nil
         case .custom(let reader, let hint):
             url = URL(string: "aether-custom://source")!
             isCustomSource = true
             customReader = reader
             customFormatHint = hint
+            customSourceIdentity = "aether-custom://source/\(UUID().uuidString)"
         }
         loadedURL = url
         loadedOptions = options
@@ -5522,10 +5634,12 @@ public final class AetherEngine: ObservableObject {
             case .url(let u):
                 // isLive configures the AVIOReader for endless-feed mode; must be set at open time because
                 // the probe demuxer is reused as the session demuxer (avformat_open_input runs only once).
-                try probe.open(url: u, extraHeaders: options.httpHeaders, profile: probeProfile, isLive: options.isLive, selectTitleID: discTitleID)
+                try probe.open(url: u, extraHeaders: options.httpHeaders, profile: probeProfile, isLive: options.isLive,
+                               selectTitleID: discTitleID, selectPlaylist: discPlaylist)
             case .custom(let reader, let formatHint):
                 // isLive suppresses SEEK_END duration estimate on forward-only live readers; same open-time requirement.
-                try probe.open(reader: reader, formatHint: formatHint, profile: probeProfile, isLive: options.isLive, selectTitleID: discTitleID)
+                try probe.open(reader: reader, formatHint: formatHint, profile: probeProfile, isLive: options.isLive,
+                               selectTitleID: discTitleID, selectPlaylist: discPlaylist)
             }
         }
         // #114: guarantee the AVAudioSession category is declared off-main before any branch
@@ -5591,8 +5705,10 @@ public final class AetherEngine: ObservableObject {
                        colorTransfer: stream.pointee.codecpar.pointee.color_trc,
                        colorMatrix: stream.pointee.codecpar.pointee.color_space) {
                     let auditHeaders = options.httpHeaders
+                    let auditKeys = options.decryption
                     detectedDVRPUProfile = await BlockingWork.detached(priority: .userInitiated) {
-                        DolbyVisionRecordAudit.rpuProfileOfSource(url: auditURL, extraHeaders: auditHeaders)
+                        DolbyVisionRecordAudit.rpuProfileOfSource(
+                            url: auditURL, extraHeaders: auditHeaders, decryption: auditKeys)
                     }.value
                     correctedDVProfile = DolbyVisionRecordAudit.correctedProfile(
                         record: detectedDVProfileNum, rpu: detectedDVRPUProfile)
@@ -5690,6 +5806,17 @@ public final class AetherEngine: ObservableObject {
             sourceVideoHeight = probedGeometry.height
             if let pixelAspect = probedGeometry.pixelAspect { sourceVideoPixelAspectRatio = pixelAspect }
             lastDetectedVideoCodec = detectedCodecID
+        }
+
+        // AE#1180: an encrypted source without keys is the host's answer to give, on a URL as on a
+        // custom reader. Reopening it on either route would only meet the same refusal.
+        if case .encryptedWithoutKey? = probeFailure as? DemuxerError {
+            publishError(.encryptedWithoutKey, AetherEngineError.encryptedWithoutKey.errorDescription ?? "")
+            throw AetherEngineError.encryptedWithoutKey
+        }
+        if case .decryptionFailed? = probeFailure as? DemuxerError {
+            publishError(.decryptionFailed, AetherEngineError.decryptionFailed.errorDescription ?? "")
+            throw AetherEngineError.decryptionFailed
         }
 
         // Custom sources have no URL to reopen from: a failed probe is fatal.
@@ -5840,6 +5967,7 @@ public final class AetherEngine: ObservableObject {
             : avcodec_get_name(detectedCodecID).map { String(cString: $0) }
         sourceContainerFormat = probeOpened ? probe.containerFormatName : nil
         audioTracks = probedAudioTracks
+        ledgerDiscTitleID = probeOpened ? probe.selectedDiscTitleID : nil
         applyConfirmedTrackFlags()
         subtitleTracks = probedSubtitleTracks
         // #88: load-declared external tracks join the list now, BEFORE preferred-language selection
@@ -6541,19 +6669,31 @@ public final class AetherEngine: ObservableObject {
             // AE#883: called in place rather than through a stored closure. Swift 6.2 infers a stored local
             // closure main-actor and rejects it capturing `codecpar` ("sending risks causing data races");
             // a non-escaping argument is not sent.
+            let h264AheadOfProbe = detectedCodecID == AV_CODEC_ID_H264 && VideoRoutingPolicy.routesH264AheadOfProbe(
+                profile: codecpar.pointee.profile, pixelFormat: codecpar.pointee.format)
             var routesSoftware = VideoRoutingPolicy.forcesSoftwareForUndecodableFormat(
-                codecID: detectedCodecID, dvProfile: gateDVProfile,
+                codecID: detectedCodecID, dvProfile: gateDVProfile, h264Profile: codecpar.pointee.profile,
+                pixelFormat: codecpar.pointee.format,
                 canHardwareDecode: { VTCapabilityProbe.canHardwareDecode(codecpar: codecpar) })
             // AE#348: with the pre-flight gate beside the load, this probe's throwaway session can open while
             // the panel switches, which the serial order never did. Only a refusal changes the route, so a
             // refusal taken then is asked again once the panel has settled, where the serial order asked it.
-            if routesSoftware, !panelRoutingSettled {
+            // The tvOS 4:2:2 / 4:4:4 rule asks no probe, so it has nothing to ask again.
+            if routesSoftware, !h264AheadOfProbe, !panelRoutingSettled {
                 try await settlePanelRouting(ownsProbe: true)
                 routesSoftware = VideoRoutingPolicy.forcesSoftwareForUndecodableFormat(
-                    codecID: detectedCodecID, dvProfile: gateDVProfile,
+                    codecID: detectedCodecID, dvProfile: gateDVProfile, h264Profile: codecpar.pointee.profile,
+                    pixelFormat: codecpar.pointee.format,
                     canHardwareDecode: { VTCapabilityProbe.canHardwareDecode(codecpar: codecpar) })
             }
-            if routesSoftware {
+            if routesSoftware, h264AheadOfProbe {
+                useSoftwarePath = true
+                EngineLog.emit(
+                    "[AetherEngine] H.264 profile=\(codecpar.pointee.profile) is 4:2:2 or 4:4:4, which the native "
+                    + "path on tvOS shows only after a long wait; routing to the software path",
+                    category: .engine
+                )
+            } else if routesSoftware {
                 useSoftwarePath = true
                 EngineLog.emit(
                     "[AetherEngine] codec=\(detectedCodecID.rawValue) not hardware-decodable by "
@@ -7006,6 +7146,7 @@ public final class AetherEngine: ObservableObject {
                 armPlaybackPanelProbe(gen: gen, effectiveFormat: effectiveFormat,
                                       panelPresentedHDRAtLoad: panelHDRAfterHandshake,
                                       sessionIsPlaying: Self.loadPerformsAutostart(options))
+                escalateH264HDRMediaPlaylistIfDue(code: masterRefusalCode, expectedGeneration: gen)
             }
         } catch is CancellationError {
             // Superseded.
@@ -9426,6 +9567,88 @@ public final class AetherEngine: ObservableObject {
         }
     }
 
+    /// Switch to the Blu-ray title that plays `playlist` (`00800.mpls`, as `TitleInfo.playlist` names it;
+    /// case and the `.mpls` suffix do not matter), the way `selectTitle(id:)` does (AE#1171).
+    ///
+    /// A title in `discTitles` switches by its id. A folder opened with a `preferredPlaylist` lists only
+    /// that one title, so there the engine reads the new playlist the same way and opens it: the folder
+    /// stays a one-playlist read, and `discTitles` again holds the one title playing. A playlist the disc
+    /// does not have, a DVD, a forward-only source or no disc at all is a no-op. Like `selectTitle(id:)` it
+    /// returns at once; a pick made while a `load` runs is decided once that load has returned.
+    public func selectTitle(playlist: String) {
+        if isCustomSource && !customSourceIsSeekable {
+            EngineLog.emit("[AetherEngine] selectTitle(playlist: \(playlist)) ignored: forward-only custom source "
+                           + "cannot rebuild its pipeline", category: .engine)
+            return
+        }
+        guard loadedURL != nil else { return }
+        // Replaces a pick queued before this one, as selectTitle(id:) does.
+        titleSelectionToken &+= 1
+        let token = titleSelectionToken
+        let gen = loadGeneration
+        Task { @MainActor [weak self] in
+            guard let self = self else { return }
+            // The title list is empty while a load runs, so the name is looked up once it has returned.
+            await self.awaitLoadInFlightSettled(pick: "selectTitle(playlist: \(playlist))")
+            guard self.titleSelectionToken == token else {
+                EngineLog.emit("[AetherEngine] selectTitle(playlist: \(playlist)) replaced by a newer pick; dropped",
+                               category: .engine)
+                return
+            }
+            if case .error = self.state { return }
+            // A stop() or another load() since the pick: the session it named is gone.
+            guard self.loadGeneration == gen else {
+                EngineLog.emit("[AetherEngine] selectTitle(playlist: \(playlist)) superseded before start; ignored",
+                               category: .engine)
+                return
+            }
+            if let hit = self.discTitles.first(where: { $0.playlist.map { DiscPlaylistName.matches($0, playlist) } ?? false }) {
+                if self.activeDiscTitleID != hit.id { self.selectTitle(id: hit.id) }
+                return
+            }
+            await self.switchFolderPlaylist(to: playlist)
+        }
+    }
+
+    /// `selectTitle(playlist:)` on a folder that reads only its preferred playlist: the session's folder
+    /// moves to the new playlist and rebuilds on it.
+    private func switchFolderPlaylist(to playlist: String) async {
+        guard let url = loadedURL,
+              let folder = customReader as? DiscDirectoryReader, folder.preferredPlaylist != nil,
+              let listed = DiscPlaylistName.listed(playlist, in: folder) else {
+            EngineLog.emit(
+                "[AetherEngine] selectTitle(playlist: \(playlist)) ignored: not a title of this disc "
+                + "(\(discTitles.compactMap(\.playlist)))",
+                category: .engine
+            )
+            return
+        }
+        EngineLog.emit("[AetherEngine] selectTitle: switching the folder to playlist \(listed)", category: .engine)
+        loadedOptions.initialSubtitleTrackID = nil
+        // The reload and every side reader after it open `customReader`, so the folder moves before the
+        // reload starts. The one title it lists is id 0 again, like the outgoing one, so the reload is told
+        // the title changed, and the source takes a new identity so the Atmos and DTS:X evidence the
+        // outgoing title earned under (source, 0) does not pass to the new one.
+        let previousIdentity = customSourceIdentity
+        let moved = DiscFolderPlaylistOverride(base: folder, preferredPlaylist: listed)
+        customReader = moved
+        customSourceIdentity = "aether-custom://source/\(UUID().uuidString)"
+        let failure = await reloadWithAudioOverride(
+            url: url,
+            audioStreamIndex: nil,
+            expectedGeneration: loadGeneration,
+            discTitleIDOverride: 0,
+            forcesTitleChange: true,
+            resumeOverride: 0
+        )
+        // A rebuild that failed left the published title as it was, so the folder goes back to it, or the
+        // next reopen (background return, side demuxer) would read a playlist nobody sees.
+        if failure != nil, (customReader as AnyObject?) === moved {
+            customReader = folder
+            customSourceIdentity = previousIdentity
+        }
+    }
+
     /// Publishes `mediaChapters` from `containerChapterSource` on the axis of the current backend. While no
     /// backend is settled (the probe at load, before the route is chosen) nothing is published: the origin
     /// is not known, and raw container times must not reach a host as seek targets. The backend's `didSet`
@@ -9619,13 +9842,14 @@ public final class AetherEngine: ObservableObject {
     ///   black-screen latency per audio switch on the old fixed 5 s
     ///   poll; capped at ~2 s since #117, but still worth skipping).
     func stopInternal(resetDisplayCriteria: Bool = true, keepNativeHost: Bool = false, keepCustomReader: Bool = false, keepCurrentItem: Bool = false, finalTeardown: Bool = false,
-                      cacheCleanupReason: SessionCacheCleanupReason = .sourceChanged) {
+                      cacheCleanupReason: SessionCacheCleanupReason = .sourceChanged, keepsStashedSeek: Bool = false) {
         // AE#560: a recording never outlives its session. This covers stop(), a new load() and
         // every reload, all of which pass through here before the demuxer goes away.
         endRecordingIfRunning(reason: .sessionEnded)
         // AE#1049: an audio switch keeps the old item on screen until the new one is ready, and
         // that item re-reports the pick that started the switch. Its watch ends with its session.
         cancelAudioMenuPicks()
+        damagedStretches.removeAll()
         // Bump generation to invalidate in-flight load() checkpoints.
         loadGeneration &+= 1
         clearDisplaySwitchGate()
@@ -9671,6 +9895,7 @@ public final class AetherEngine: ObservableObject {
         // surfaced `.masterPlaylistRejected` instead of falling back (#849).
         masterFallbackUsed = false
         masterRefusedByDisplay = false
+        masterRefusalCode = 0
         // #95: stop the tap reader before the session (and its SegmentCache) goes away.
         // #356: counterpart to the install line, because a session-preserving reload lands here
         // too. The host sees its stream finish and has to re-install; without this the device log
@@ -9682,7 +9907,7 @@ public final class AetherEngine: ObservableObject {
         }
         audioTapController?.teardown()
         audioTapController = nil
-        // #214 follow-up: the confirmation ledger is NOT cleared here. It is keyed to loadedURL and a
+        // #214 follow-up: the confirmation ledger is NOT cleared here. It is keyed to the source and a
         // session-preserving reload runs through stopInternal too; clearing would re-pay the pass on
         // every audio switch. A new item invalidates it in startAtmosConfirmation().
         cancelAtmosConfirmation()
@@ -9748,7 +9973,7 @@ public final class AetherEngine: ObservableObject {
         // over the new source's whole join.
         hasTransportRolled = false
         sessionPublishesVideoDisplaySignal = false
-        pendingPreReadySeek = nil
+        if !keepsStashedSeek { pendingPreReadySeek = nil }
         liveItemAxisOffsetSeconds = 0
         liveItemAxisOffsetGeneration = -1
         liveRejoinPlacementGeneration = -1
@@ -9876,16 +10101,18 @@ public final class AetherEngine: ObservableObject {
         // give-up path (recovery intent) dies here too: the session it aimed at no longer exists.
         closeSeekTicket(&programmaticSeekTicket, with: .rejected(.noActiveSession))
         closeSeekTicket(&nativeScrubSeekTicket, with: .rejected(.noActiveSession))
-        closeSeekTicket(&deferredSeekTicket, with: .rejected(.noActiveSession))
+        // A rebuild that keeps a stashed seek (`rebuildKeepsStashedSeek`) keeps its ticket and its published
+        // target too, so `isSeeking` does not drop to false between the teardown and the rebuild.
+        if !keepsStashedSeek { closeSeekTicket(&deferredSeekTicket, with: .rejected(.noActiveSession)) }
         pendingScrubLanding = nil
         scrubLandingWatchdog?.cancel()
         scrubLandingWatchdog = nil
         programmaticSeekInFlight = false
         nativeScrubSeekInFlight = false
-        deferredSeekInFlight = false
+        if !keepsStashedSeek { deferredSeekInFlight = false }
         programmaticSeekTarget = nil
         nativeScrubSeekTarget = nil
-        deferredSeekTarget = nil
+        if !keepsStashedSeek { deferredSeekTarget = nil }
         // Through the recompute rather than assigning the two properties: it also releases the #240 side
         // reader link gate, which a stop landing mid-seek otherwise leaves owned by the video path for the
         // whole next session (the gate is per engine, not per session).
@@ -9995,6 +10222,12 @@ public enum AetherEngineError: Error, LocalizedError {
     /// The local relay that carries a `timelineOrigin` could not be stood up, so the load stops rather
     /// than play the stream on its own clock.
     case timelineOriginRelayUnavailable
+    /// AE#1180: the source's audio or video is CENC-encrypted and `LoadOptions.decryption` holds no
+    /// key for it. Load it again with the keys; nothing was decoded.
+    case encryptedWithoutKey
+    /// AE#1180: `LoadOptions.decryption` holds a key for the source, but the samples it decrypts do not
+    /// decode: the key is wrong. Fetch the right key and load again.
+    case decryptionFailed
 
     public var errorDescription: String? {
         switch self {
@@ -10015,6 +10248,10 @@ public enum AetherEngineError: Error, LocalizedError {
             return "timelineOrigin needs LoadOptions.nativeRemoteHLS and a URL source"
         case .timelineOriginRelayUnavailable:
             return "The local relay for timelineOrigin could not start"
+        case .encryptedWithoutKey:
+            return "The source is encrypted and LoadOptions.decryption holds no key for it"
+        case .decryptionFailed:
+            return "The key in LoadOptions.decryption does not decrypt the source"
         }
     }
 }

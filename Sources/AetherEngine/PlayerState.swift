@@ -475,6 +475,40 @@ public enum UntaggedVideoColor: Sendable, Equatable {
     case hlg
 }
 
+/// Clear-key CENC keys for an MP4 or fragmented MP4 source (ISO/IEC 23001-7). See
+/// `LoadOptions.decryption` (AE#1180).
+///
+/// Every key and key ID is 16 bytes. The initializer returns nil for any other length, and when no key
+/// is given at all. A key is a secret: `description`, `debugDescription` and the mirror say how many
+/// keys there are and never their bytes.
+public struct ClearKeyDecryption: Sendable, Equatable, CustomStringConvertible,
+                                  CustomDebugStringConvertible, CustomReflectable {
+    /// The key for every sample whose key ID is not in `keysByKeyID`.
+    public let defaultKey: Data?
+    /// Keys by the key ID the track's `tenc` box (or a sample's encryption info) names.
+    public let keysByKeyID: [Data: Data]
+
+    public init?(defaultKey: Data? = nil, keysByKeyID: [Data: Data] = [:]) {
+        guard defaultKey != nil || !keysByKeyID.isEmpty,
+              defaultKey.map({ $0.count == Self.byteCount }) ?? true,
+              keysByKeyID.allSatisfy({ $0.key.count == Self.byteCount && $0.value.count == Self.byteCount })
+        else { return nil }
+        self.defaultKey = defaultKey
+        self.keysByKeyID = keysByKeyID
+    }
+
+    /// The length of a CENC key and of a key ID.
+    static let byteCount = 16
+
+    public var description: String {
+        "ClearKeyDecryption(defaultKey: \(defaultKey == nil ? "none" : "set"), keyIDs: \(keysByKeyID.count))"
+    }
+
+    public var debugDescription: String { description }
+
+    public var customMirror: Mirror { Mirror(self, children: [], displayStyle: .struct) }
+}
+
 public struct LoadOptions: Sendable, Equatable {
     /// Diagnostic identity only; retained with the source across internal reloads.
     public var sourceDiagnosticsContext: SourceNetworkDiagnostics.Context? = nil
@@ -490,6 +524,12 @@ public struct LoadOptions: Sendable, Equatable {
     public var displayCriteriaOwner: DisplayCriteriaOwner = .engine
     /// Extra HTTP headers for HEAD probe, Range chunks, side-demuxer fetches. On the loopback paths they are NOT forwarded to AVPlayer (it hits the local server); on `nativeRemoteHLS` they ride into the AVURLAsset so header-enforcing origins (IPTV Referer / User-Agent / Authorization) work (#119). Forwarded to `selectSidecarSubtitle` by default; pass explicit headers to override (#32). Default empty.
     public var httpHeaders: [String: String]
+    /// Clear-key CENC keys for an encrypted MP4 or fragmented MP4 source (AE#1180). The demuxer
+    /// decrypts every sample before either route sees it, so the native and the software path both get
+    /// clear media. Without keys, a source whose audio or video is encrypted fails the load with
+    /// `AetherEngineError.encryptedWithoutKey` instead of decoding ciphertext. Names the session.
+    /// Default nil.
+    public var decryption: ClearKeyDecryption? = nil
 
     /// Opt-in decoded-frame diagnostics for SDR native loopback playback. Default off.
     /// Samples an additional AVPlayerItemVideoOutput; reports output gaps, not physical display
@@ -868,6 +908,16 @@ public struct LoadOptions: Sendable, Equatable {
     /// live, sequential-only sources and disposable frame probes retain their own policies.
     public var sourceOpenPolicy: SourceOpenPolicy = .init()
 
+    /// The longest one detour block fetch waits before the reader reconnects at its offset, for this load's
+    /// readers only. nil keeps the engine's 4 s. It only shortens the wait; values below 0.05 s read as 0.05 s.
+    /// For an origin that serves the blocks it already holds at once and anything else behind its one
+    /// upstream connection (a local proxy). On a normal remote origin a cap under the time a 4 MB block
+    /// takes (about 1 s) sends every block to the reconnect. The tail prefetch keeps 4 s.
+    /// A non-finite value is stored as nil, since NaN would make two equal option sets compare unequal.
+    public var detourBlockBudgetSeconds: TimeInterval? = nil {
+        didSet { if let v = detourBlockBudgetSeconds, !v.isFinite { detourBlockBudgetSeconds = nil } }
+    }
+
     /// Extra wait after an eligible finalized window for `.fastZap` loopback live joins, in the hope of
     /// a deeper first window. Nil (default), zero, invalid or negative values serve as soon as the
     /// minimum media exists. A positive value waits up to that long and ends early once the next
@@ -942,6 +992,24 @@ public struct LoadOptions: Sendable, Equatable {
     /// arms, the guards keeping the lever out of the starved case as designed. Set `false` to keep
     /// AVPlayer's own policy for the join.
     public var liveJoinStartsImmediately: Bool = true
+
+    /// Seconds of buffer at which the engine itself ends a mid-stream rebuffer of a live session on the
+    /// AVPlayer paths (the native loopback and `nativeRemoteHLS`). Default nil: AVPlayer decides (AE#1168).
+    ///
+    /// Without it AVPlayer resumes on its own estimate of the delivery rate, which no API exposes, so
+    /// `rebufferProgress` carries no target there. Set, the engine calls `playImmediately(atRate:)` once
+    /// this much media stands contiguously ahead of the playhead, and publishes the value as
+    /// `rebufferProgress.targetSeconds`. A progress bar then never fills without playback resuming.
+    /// AVPlayer can still resume earlier by itself; the bar then ends short of full.
+    ///
+    /// The trade is the one `liveJoinStartsImmediately` makes for the join: a resume on a thinner
+    /// cushion stalls again sooner on a link that is still slow. About 2 s matches the software path,
+    /// which resumes at a 2 s audio lead. AVPlayer never buffers past its forward buffer (4 s on the
+    /// loopback), so a target closer than 1 s to that is lowered to 1 s under it, and a target above the
+    /// live cushion is never reached at all. Only after the session's first roll, never for
+    /// the join, a seek or a pause. Ignored for VOD, and on the software path, whose resume rule is its
+    /// own (`liveEdgeCushionSeconds` sets its cushion). Non-finite or non-positive values read as nil.
+    public var liveRebufferResumeSeconds: Double? = nil
 
     /// Join a live HLS ingest at the oldest segment its playlist lists instead of near the live edge.
     /// Default `false` (AE#1090).
@@ -1356,6 +1424,11 @@ public struct LoadOptions: Sendable, Equatable {
     /// `InverseTelecineMode`.
     public var inverseTelecine: InverseTelecineMode = .auto
 
+    /// H.264 and HEVC that play on the software path decode through libavcodec's VideoToolbox hwaccel
+    /// instead of on the CPU. libavcodec keeps parsing the stream, so A53 captions, timestamps and the
+    /// deinterlacer work as before; a stream VideoToolbox refuses is decoded in software. Default false.
+    public var softwarePathHardwareDecode: Bool = false
+
     /// AE#461: which decode path this session runs on when the host needs to overrule the engine's
     /// own routing. `.automatic` (default) leaves the routing alone. `.software` serves the source
     /// through `SoftwarePlaybackHost` (libavcodec / dav1d) whatever the routing concluded, scoped to
@@ -1430,6 +1503,7 @@ public struct LoadOptions: Sendable, Equatable {
         suppressDisplayCriteria: Bool = false,
         displayCriteriaOwner: DisplayCriteriaOwner = .engine,
         httpHeaders: [String: String] = [:],
+        decryption: ClearKeyDecryption? = nil,
         keepDvh1TagWithoutDV: Bool = false,
         forceDolbyVisionOnNonDVDisplay: Bool = false,
         preferHDR10PlusOverForcedDolbyVision: Bool = false,
@@ -1456,10 +1530,12 @@ public struct LoadOptions: Sendable, Equatable {
         liveBlockingReload: Bool? = nil,
         liveJoinProfile: LiveJoinProfile = .fastZap,
         sourceOpenPolicy: SourceOpenPolicy = .init(),
+        detourBlockBudgetSeconds: TimeInterval? = nil,
         liveStartupGraceSeconds: Double? = nil,
         liveStartupSingleSegmentMinimumSeconds: Double? = nil,
         liveEdgeCushionSeconds: Double? = nil,
         liveJoinStartsImmediately: Bool = true,
+        liveRebufferResumeSeconds: Double? = nil,
         liveJoinsAtPlaylistStart: Bool = false,
         clampsLiveResumeToWindow: Bool = true,
         nativeRemoteHLS: Bool = false,
@@ -1513,6 +1589,7 @@ public struct LoadOptions: Sendable, Equatable {
         self.suppressDisplayCriteria = suppressDisplayCriteria
         self.displayCriteriaOwner = displayCriteriaOwner
         self.httpHeaders = httpHeaders
+        self.decryption = decryption
         self.keepDvh1TagWithoutDV = keepDvh1TagWithoutDV
         self.forceDolbyVisionOnNonDVDisplay = forceDolbyVisionOnNonDVDisplay
         self.preferHDR10PlusOverForcedDolbyVision = preferHDR10PlusOverForcedDolbyVision
@@ -1539,10 +1616,12 @@ public struct LoadOptions: Sendable, Equatable {
         self.liveBlockingReload = liveBlockingReload
         self.liveJoinProfile = liveJoinProfile
         self.sourceOpenPolicy = sourceOpenPolicy
+        self.detourBlockBudgetSeconds = detourBlockBudgetSeconds.flatMap { $0.isFinite ? $0 : nil }
         self.liveStartupGraceSeconds = liveStartupGraceSeconds
         self.liveStartupSingleSegmentMinimumSeconds = liveStartupSingleSegmentMinimumSeconds
         self.liveEdgeCushionSeconds = liveEdgeCushionSeconds
         self.liveJoinStartsImmediately = liveJoinStartsImmediately
+        self.liveRebufferResumeSeconds = liveRebufferResumeSeconds
         self.liveJoinsAtPlaylistStart = liveJoinsAtPlaylistStart
         self.clampsLiveResumeToWindow = clampsLiveResumeToWindow
         self.nativeRemoteHLS = nativeRemoteHLS
@@ -1685,6 +1764,13 @@ public struct SourceProbe: Sendable {
     /// (AE#1032). Empty for a source that is no disc. The same list a loaded session publishes as
     /// `discTitles`, so an id from here is valid for `load(..., discTitleID:)`.
     public let discTitles: [TitleInfo]
+    /// The disc title this probe opened, whose stream the tracks and `durationSeconds` describe: the
+    /// `discTitleID` passed to `probe`, or the main title (0) without one or for an id the disc does not
+    /// have (AE#1172). Nil for a source that is no disc.
+    public let selectedDiscTitleID: Int?
+    /// The chapters of `selectedDiscTitleID`, title-relative like a loaded session's `discChapters`.
+    /// Empty for a source that is no disc and for a title without chapter marks (AE#1172).
+    public let discChapters: [ChapterInfo]
     /// AE#658: pixel format, bit depth, colour description and profile of the video stream; nil when
     /// the source has no video.
     public let videoStreamFormat: VideoStreamFormat?
@@ -1733,6 +1819,8 @@ public struct SourceProbe: Sendable {
         dvBLCompatID: Int? = nil,
         containerFormat: String? = nil,
         discTitles: [TitleInfo] = [],
+        selectedDiscTitleID: Int? = nil,
+        discChapters: [ChapterInfo] = [],
         carriesHDR10PlusMetadata: Bool = false,
         carriesHDRVividMetadata: Bool = false,
         dolbyVisionEnhancementLayer: DolbyVisionEnhancementLayer? = nil,
@@ -1756,6 +1844,8 @@ public struct SourceProbe: Sendable {
         self.dvBLCompatID = dvBLCompatID
         self.containerFormat = containerFormat
         self.discTitles = discTitles
+        self.selectedDiscTitleID = selectedDiscTitleID
+        self.discChapters = discChapters
         self.carriesHDR10PlusMetadata = carriesHDR10PlusMetadata
         self.carriesHDRVividMetadata = carriesHDRVividMetadata
         self.dolbyVisionEnhancementLayer = dolbyVisionEnhancementLayer

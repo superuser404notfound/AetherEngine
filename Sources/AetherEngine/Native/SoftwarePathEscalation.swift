@@ -111,6 +111,52 @@ enum SoftwarePathEscalation {
     /// stream by decoding through it.
     static let liveJoinErrorDomain = "AetherEngine.LiveJoin"
 
+    /// An H.264 HDR session playing the media playlist to a panel in SDR on a platform where AVPlayer's
+    /// conversion of it is wrong (`h264HDRMediaPlaylistGoesToSoftware`). A verdict on what the native route
+    /// does with this source on this display, which the software host, drawing its own tagged buffers, does
+    /// not share.
+    static let h264HDRMediaPlaylistErrorDomain = "AetherEngine.H264HDRMediaPlaylist"
+
+    /// Whether AVPlayer shows an H.264 HDR source wrongly when it plays the media playlist to a panel in
+    /// SDR. Measured on an Apple TV 4K (A10X) with an H.264 Main PQ film after `-11848`: SSIM 0.54 against the
+    /// source on the media playlist, 0.87 on the software path with the same judge (docs/measurements.md).
+    /// Only tvOS was measured, so only tvOS answers yes; HEVC and AV1 HDR keep the media playlist everywhere.
+    #if os(tvOS)
+    static let mediaPlaylistMisconvertsH264HDR = true
+    #else
+    static let mediaPlaylistMisconvertsH264HDR = false
+    #endif
+
+    /// What a native session is serving, read when the route has settled or after a fallback.
+    struct MediaPlaylistRoute: Equatable, Sendable {
+        let isH264: Bool
+        let sourceIsHDR: Bool
+        let servingMasterPlaylist: Bool
+        /// The panel is known to be in SDR: a display refusal the engine trusted enough to latch for the
+        /// process (`panelRefusedHDRMaster`, this session's or an earlier one), or a display not eligible for
+        /// HDR. A refusal the latch distrusts (a host asserting `panelIsInHDRMode`, a display switch in
+        /// progress, an ineligible display at the refusal) is not, and neither is the FEL fold gate's flag.
+        let panelKnownInSDR: Bool
+    }
+
+    /// `MediaPlaylistRoute.panelKnownInSDR` from what the engine knows. An unknown display (`nil`) is not
+    /// evidence of SDR.
+    static func panelKnownInSDR(refusalLatched: Bool, displayEligibleForHDR: Bool?) -> Bool {
+        refusalLatched || displayEligibleForHDR == false
+    }
+
+    /// Whether the session moves to the software path instead of staying on the media playlist. Decided on
+    /// the state that shows the wrong colours, not on how the session got there: a refusal in this session,
+    /// a refusal latched by an earlier title (`panelRefusedHDRMaster`) and a display that never took HDR all
+    /// leave an H.264 HDR source on the media playlist to a panel in SDR.
+    static func h264HDRMediaPlaylistGoesToSoftware(
+        _ route: MediaPlaylistRoute,
+        mediaPlaylistMisconverts: Bool = mediaPlaylistMisconvertsH264HDR
+    ) -> Bool {
+        mediaPlaylistMisconverts && route.isH264 && route.sourceIsHDR
+            && !route.servingMasterPlaylist && route.panelKnownInSDR
+    }
+
     /// Whether a failed native item is worth handing to the engine's own decoder.
     ///
     /// The domain is the discriminator. A CoreMedia failure is a verdict on the MEDIA, which is the
@@ -130,6 +176,6 @@ enum SoftwarePathEscalation {
         // mounts AVPlayer once more, whose failure then surfaces. A live one has its own reroutes.
         guard !availability.nativeRemoteHLS || availability.finitePlaylist else { return false }
         return errorDomain == mediaErrorDomain || errorDomain == liveJoinErrorDomain
-            || errorDomain == videoConfigurationErrorDomain
+            || errorDomain == videoConfigurationErrorDomain || errorDomain == h264HDRMediaPlaylistErrorDomain
     }
 }

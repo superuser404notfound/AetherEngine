@@ -51,7 +51,8 @@ extension AetherEngine {
         do {
             try Task.checkCancellation()
             let decoded = try await SubtitleDecoder.decodeFile(
-                url: track.url, httpHeaders: [:], preserveASSMarkup: loadedOptions.preserveASSMarkup, preparationPolicy: policy)
+                url: track.url, httpHeaders: [:], preserveASSMarkup: loadedOptions.preserveASSMarkup, preparationPolicy: policy,
+                language: track.language)
             try Task.checkCancellation()
             guard generation == loadGeneration, intent == externalSubtitleIntentGeneration,
                   isPreparableSessionState else {

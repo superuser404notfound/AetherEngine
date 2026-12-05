@@ -263,6 +263,73 @@ struct RedirectHeaderPolicyTests {
         #expect(!RedirectHeaderPolicy.atsAllowsPlainHTTP(to: "other.example", in: exceptions))
     }
 
+    @Test("AE#1159: a downgrade back to the source's own origin is upgraded even where ATS allows http")
+    func sameOriginDowngradeUpgradedDespiteATS() {
+        let allowsAll: (String) -> Bool = { _ in true }
+        let source = url("https://media.example/Videos/42/stream.mkv")
+        let back = RedirectHeaderPolicy.upgradedDowngrade(
+            url("http://media.example/stream/7.mkv?t=1"), from: source, plainHTTPAllowed: allowsAll)
+        #expect(back?.absoluteString == "https://media.example/stream/7.mkv?t=1")
+        let explicit80 = RedirectHeaderPolicy.upgradedDowngrade(
+            url("http://media.example:80/s.mkv"), from: url("https://media.example:443/x"),
+            plainHTTPAllowed: allowsAll)
+        #expect(explicit80?.absoluteString == "https://media.example/s.mkv")
+        let lan = RedirectHeaderPolicy.upgradedDowngrade(
+            url("http://192.168.1.20:8920/s.mkv"), from: url("https://192.168.1.20:8920/x"),
+            plainHTTPAllowed: allowsAll)
+        #expect(lan?.absoluteString == "https://192.168.1.20:8920/s.mkv")
+
+        // Another port or another host is not proved to speak TLS, so the app's ATS rule decides.
+        #expect(RedirectHeaderPolicy.upgradedDowngrade(
+            url("http://media.example:8096/s.mkv"), from: source, plainHTTPAllowed: allowsAll) == nil)
+        #expect(RedirectHeaderPolicy.upgradedDowngrade(
+            url("http://cdn.example/s.mkv"), from: source, plainHTTPAllowed: allowsAll) == nil)
+        #expect(RedirectHeaderPolicy.upgradedDowngrade(
+            url("http://cdn.example/s.mkv"), from: source, plainHTTPAllowed: { _ in false })?.scheme == "https")
+    }
+
+    @Test("AE#1159: X-Profile-Token is a credential header")
+    func profileTokenIsCredential() {
+        let headers = ["X-Profile-Token": "p", "User-Agent": "AetherTest/1.0"]
+        let out = RedirectHeaderPolicy.headersToReplay(
+            extraHeaders: headers,
+            originalURL: url("https://media.example/x"),
+            redirectURL: url("https://cdn.example/x"))
+        #expect(out == ["User-Agent": "AetherTest/1.0"])
+
+        var carried = URLRequest(url: url("https://cdn.example/x"))
+        carried.setValue("p", forHTTPHeaderField: "X-Profile-Token")
+        let scrubbed = RedirectHeaderPolicy.redirectRequest(
+            carried, originalURL: url("https://media.example/x"), originalRange: nil, extraHeaders: [:])
+        #expect(scrubbed.value(forHTTPHeaderField: "X-Profile-Token") == nil)
+    }
+
+    @Test("AE#1159: a server that sends a URL from https to http on purpose is not upgraded back into a loop")
+    func deliberateDowngradeOfTheSameURLIsNotLooped() {
+        let allowsAll: (String) -> Bool = { _ in true }
+        #expect(RedirectHeaderPolicy.upgradedDowngrade(
+            url("http://media.example/x?a=1"), from: url("https://media.example/x?a=1"),
+            plainHTTPAllowed: allowsAll) == nil)
+        // Without an ATS allowance the http hop would fail anyway, so the old upgrade stands.
+        #expect(RedirectHeaderPolicy.upgradedDowngrade(
+            url("http://media.example/x"), from: url("https://media.example/x"),
+            plainHTTPAllowed: { _ in false })?.scheme == "https")
+    }
+
+    @Test("AE#1159: the upgrade is decided against the hop that redirected, not the first URL of the chain")
+    func upgradeFollowsTheRedirectingHop() {
+        // https://media.example -> https://edge.example/y -> http://edge.example/z
+        let out = RedirectHeaderPolicy.redirectRequest(
+            URLRequest(url: url("http://edge.example/z")),
+            originalURL: url("https://media.example/x"),
+            redirectedBy: url("https://edge.example/y"),
+            originalRange: nil, extraHeaders: [:])
+        let edgeOrigin = RedirectHeaderPolicy.upgradedDowngrade(
+            url("http://edge.example/z"), from: url("https://edge.example/y"), plainHTTPAllowed: { _ in true })
+        #expect(edgeOrigin?.absoluteString == "https://edge.example/z")
+        #expect(out.url?.scheme == "https")
+    }
+
     @Test("A cross-port hop on the same host gets no jar cookies, another host and the same origin keep them")
     func crossOriginRedirectDisablesAutomaticCookies() {
         let sameOrigin = RedirectHeaderPolicy.redirectRequest(

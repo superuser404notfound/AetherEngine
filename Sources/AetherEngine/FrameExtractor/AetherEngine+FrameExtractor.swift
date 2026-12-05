@@ -114,7 +114,12 @@ extension AetherEngine {
             // Scrub preview runs a second demuxer concurrently with playback, so it
             // needs an independent reader; nil (scrub skipped) if the source can't clone.
             guard let clone = customReader?.makeIndependentReader() else { return nil }
+            // The selected disc title applies here too (AE#1170): a disc folder or a custom ISO
+            // reader is recognized like a URL image, and without the id the stills came from the
+            // main title whatever was playing.
             return FrameExtractor(reader: clone, formatHint: customFormatHint,
+                                  selectTitleID: activeDiscTitleID,
+                                  decryption: loadedOptions.decryption,
                                   yieldWhile: sessionYieldSignal())
         }
         guard let url = loadedURL else { return nil }
@@ -123,6 +128,7 @@ extension AetherEngine {
         // extractor when the disc title changes.
         return FrameExtractor(url: url, requestHeaderStore: sessionRequestHeaders,
                               selectTitleID: activeDiscTitleID,
+                              decryption: loadedOptions.decryption,
                               yieldWhile: sessionYieldSignal())
     }
 

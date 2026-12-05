@@ -418,6 +418,8 @@ extension AetherEngine {
         }
         guard let work = prepareSubtitleDrainTick() else { return }
         finishSubtitleDrainTick(work, events: work.decodeHandoff.decode())
+        // AE#1174: this path does not chain a catch-up, so it leaves no request behind either.
+        subtitleDrainTickRequested = false
     }
 
     /// AE#628: the MainActor half before the decode. Plans every channel, states the ticks that
@@ -558,6 +560,8 @@ extension AetherEngine {
                 channel: channel, streamIndex: streamIndex, store: store, isReset: isReset,
                 window: window, coverageStart: coverageStart, retained: retained,
                 decoder: decoder, entries: entries, decodeEnd: step.decodeEnd,
+                capped: step.hold == nil && step.decodeEnd > 0 && step.decodeEnd == batchEnd
+                    && batchEnd < entries.count,
                 gapHold: step.hold))
         }
         return work
@@ -652,6 +656,14 @@ extension AetherEngine {
                 coverageStart: coverageStart ?? window.from,
                 retained: runRetained,
                 harvestGap: gapHold)
+            // The live playhead, not the planned one: a slow decode lands with `playhead` stale.
+            if let lastDecoded,
+               SubtitleOverlayDrainer.needsCatchUp(
+                capped: job.capped, lastDecodedPts: lastDecoded,
+                playhead: max(playhead, sourceTime),
+                horizon: Self.subtitleDrainCatchUpHorizonSeconds) {
+                subtitleDrainTickRequested = true   // AE#1174
+            }
             // #143/#204: a renderable composition at/after the playhead ends reconstruction while
             // decoding above. If the pass remains active with a candidate after the whole window,
             // finalize it. Raw packet presence cannot answer this: the landing line's own zero-object
@@ -908,6 +920,7 @@ extension AetherEngine {
         if isCustom, customReader == nil { return }
         let headers = loadedOptions.httpHeaders
         let headerStore = sessionRequestHeaders
+        let decryption = loadedOptions.decryption
         let formatHint = customFormatHint
         let probesize = loadedOptions.probesize
         let maxAnalyzeDuration = loadedOptions.maxAnalyzeDuration
@@ -961,7 +974,7 @@ extension AetherEngine {
                 guard let self else { return }
                 let outcome = await self.runSubtitleForwardPrefetchSession(
                     url: url, reader: attemptReader, formatHint: formatHint, headers: headers,
-                    headerStore: headerStore, startAt: resumeAt, callerProbesize: probesize,
+                    headerStore: headerStore, decryption: decryption, startAt: resumeAt, callerProbesize: probesize,
                     callerMaxAnalyzeDuration: maxAnalyzeDuration,
                     selectTitleID: titleID, store: store, leadSeconds: lead,
                     landingWindow: landingWindow, link: link)
@@ -1080,7 +1093,7 @@ extension AetherEngine {
     /// packets to the SubtitlePacketStore instead of decoded cues to native stores.
     nonisolated private func runSubtitleForwardPrefetchSession(
         url: URL, reader: IOReader?, formatHint: String?, headers: [String: String],
-        headerStore: RequestHeaderStore?,
+        headerStore: RequestHeaderStore?, decryption: ClearKeyDecryption?,
         startAt: Double, callerProbesize: Int64?, callerMaxAnalyzeDuration: Int64?,
         selectTitleID: Int?, store: SubtitlePacketStore, leadSeconds: Double,
         landingWindow: SubtitleForwardPrefetcher.LandingWindow,
@@ -1090,6 +1103,8 @@ extension AetherEngine {
         let openProfile = DemuxerOpenProfile.subtitleSideDemuxer(
             callerProbesize: callerProbesize, callerMaxAnalyzeDuration: callerMaxAnalyzeDuration).withReaderLabel("prefetch")
             .withRequestHeaders(headerStore)
+            // AE#1180: the pacing stream is video, whose samples are encrypted too.
+            .withDecryption(decryption)
         let registered = await MainActor.run { [weak self] () -> Bool in
             guard !Task.isCancelled, let self else { return false }
             self.subtitleForwardPrefetchDemuxer = demuxer
@@ -1838,7 +1853,8 @@ extension AetherEngine {
         job.markPending()
         if let results = try? await SubtitleDecoder.decodeFile(
             url: job.url, httpHeaders: job.headers,
-            sourceStreamIndices: job.targets.map(\.streamIndex), formatHint: job.formatHint
+            sourceStreamIndices: job.targets.map(\.streamIndex), formatHint: job.formatHint,
+            languages: job.targets.map(\.language)
         ) {
             for (target, result) in zip(job.targets, results) {
                 target.store.appendCues(result.cues)
@@ -1858,7 +1874,7 @@ extension AetherEngine {
             if Task.isCancelled { return }
             guard let result = try? await SubtitleDecoder.decodeFile(
                 url: job.url, httpHeaders: job.headers, sourceStreamIndex: target.streamIndex,
-                formatHint: job.formatHint
+                formatHint: job.formatHint, language: target.language
             ) else {
                 if !Task.isCancelled { target.store.markExternalFillFailed() }
                 EngineLog.emit("[AetherEngine] external native store fill failed: \(job.url.lastPathComponent) stream=\(target.streamIndex.map(String.init) ?? "auto")", category: .engine)
@@ -1926,6 +1942,7 @@ extension AetherEngine {
         let registered = externalTrackID.flatMap { externalSubtitleRegistry[$0] }
         let preparationPolicy = registered?.preparationPolicy
         let formatHint = registered?.formatHint
+        let language = registered?.language
         let preserveASS = loadedOptions.preserveASSMarkup
         sidecarTask = Task { [weak self] in
             let result: SidecarDecodeResult
@@ -1934,7 +1951,7 @@ extension AetherEngine {
                     url: url, httpHeaders: effectiveHeaders,
                     preserveASSMarkup: preserveASS,
                     sourceStreamIndex: sourceStreamIndex, preparationPolicy: preparationPolicy,
-                    keepsBitmapPackets: true, formatHint: formatHint
+                    keepsBitmapPackets: true, formatHint: formatHint, language: language
                 )
             } catch {
                 EngineLog.emit("[AetherEngine] sidecar decode failed: \(error)", category: .engine)
@@ -2047,6 +2064,7 @@ extension AetherEngine {
         let selectedExternal = externalTrackID.flatMap { externalSubtitleRegistry[$0] }
         let preparationPolicy = selectedExternal?.preparationPolicy
         let formatHint = selectedExternal?.formatHint
+        let language = selectedExternal?.language
         let preserveASS = loadedOptions.preserveASSMarkup
         let sessionGeneration = loadGeneration
         let sourceIsPQ = sourceIsPQForBitmapSubtitles
@@ -2059,7 +2077,7 @@ extension AetherEngine {
                 result = try await SubtitleDecoder.decodeFile(
                     url: url, httpHeaders: effectiveHeaders, preserveASSMarkup: preserveASS,
                     sourceStreamIndex: sourceStreamIndex, preparationPolicy: preparationPolicy,
-                    keepsBitmapPackets: true, formatHint: formatHint)
+                    keepsBitmapPackets: true, formatHint: formatHint, language: language)
             } catch {
                 EngineLog.emit("[AetherEngine] secondary sidecar decode failed: \(error)", category: .engine)
                 await MainActor.run {
@@ -2263,6 +2281,7 @@ extension AetherEngine {
         }
         let headers = loadedOptions.httpHeaders
         let headerStore = sessionRequestHeaders
+        let decryption = loadedOptions.decryption
         let formatHint = customFormatHint
         let w = sourceVideoWidth > 0 ? sourceVideoWidth : 1920
         let h = sourceVideoHeight > 0 ? sourceVideoHeight : 1080
@@ -2299,7 +2318,7 @@ extension AetherEngine {
                 guard let self else { return }
                 let outcome = await self.runNativeSubtitleReaders(
                     url: url, reader: attemptReader, formatHint: formatHint, headers: headers,
-                    headerStore: headerStore, pairs: pairs, startAt: resumeAt, videoWidth: w, videoHeight: h,
+                    headerStore: headerStore, decryption: decryption, pairs: pairs, startAt: resumeAt, videoWidth: w, videoHeight: h,
                     callerProbesize: probesize, callerMaxAnalyzeDuration: maxAnalyzeDuration,
                     selectTitleID: titleID, readToEOF: readToEOF, link: link
                 )
@@ -2420,7 +2439,7 @@ extension AetherEngine {
     nonisolated func runNativeSubtitleReaders(
         url: URL, reader: IOReader?, formatHint: String?,
         headers: [String: String],
-        headerStore: RequestHeaderStore?,
+        headerStore: RequestHeaderStore?, decryption: ClearKeyDecryption? = nil,
         pairs: [(streamIndex: Int32, store: NativeSubtitleCueStore)],
         startAt: Double, videoWidth: Int32, videoHeight: Int32,
         callerProbesize: Int64? = nil, callerMaxAnalyzeDuration: Int64? = nil,
@@ -2431,6 +2450,7 @@ extension AetherEngine {
         let openProfile = DemuxerOpenProfile.subtitleSideDemuxer(
             callerProbesize: callerProbesize, callerMaxAnalyzeDuration: callerMaxAnalyzeDuration).withReaderLabel("nativesubs")
             .withRequestHeaders(headerStore)
+            .withDecryption(decryption)
         let registered = await MainActor.run { [weak self] () -> Bool in
             guard !Task.isCancelled, let self else { return false }
             self.nativeSubtitleReadersDemuxer = demuxer
@@ -3045,7 +3065,7 @@ extension AetherEngine {
                 mediaHeaders: defaultHeaders))
             if targetsByKey[key] == nil { order.append(key) }
             targetsByKey[key, default: []].append(
-                .init(streamIndex: track.sourceStreamIndex, store: stores[ordinal]))
+                .init(streamIndex: track.sourceStreamIndex, store: stores[ordinal], language: track.language))
             if hintByKey[key] == nil, let hint = track.formatHint { hintByKey[key] = hint }
         }
         return order.map {
@@ -3685,6 +3705,8 @@ struct SubtitleDrainChannelWork {
     let decoder: EmbeddedSubtitleDecoder
     let entries: [StoredSubtitlePacket]
     let decodeEnd: Int
+    /// AE#1174: the cap ended this batch (not a harvest hole, not the window's end).
+    let capped: Bool
     let gapHold: SubtitleOverlayDrainer.HarvestGapHold?
 }
 

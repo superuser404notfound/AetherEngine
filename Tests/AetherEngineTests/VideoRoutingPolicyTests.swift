@@ -208,6 +208,56 @@ struct VideoRoutingPolicyTests {
             codecID: AV_CODEC_ID_HEVC, dvProfile: nil, canHardwareDecode: { true }))
     }
 
+    @Test("H.264 High 4:2:2 / 4:4:4 goes software where the native path does not render it")
+    func non420H264SoftwareWhereNativeDoesNotRenderIt() {
+        for profile: Int32 in [122, 244, 44, 122 | 0x800, 244 | 0x800] {
+            #expect(VideoRoutingPolicy.forcesSoftwareForUndecodableFormat(
+                codecID: AV_CODEC_ID_H264, dvProfile: nil, h264Profile: profile,
+                nativeRendersNon420H264: false, canHardwareDecode: { true }))
+        }
+    }
+
+    /// x264 writes High 4:4:4 Predictive (244) for lossless 4:2:0, and High 4:2:2 can carry 4:2:0.
+    @Test("the pixel format decides the chroma when the probe found one")
+    func non420RuleReadsThePixelFormat() {
+        for format in [AV_PIX_FMT_YUV420P, AV_PIX_FMT_YUV420P10LE, AV_PIX_FMT_YUVJ420P] {
+            #expect(!VideoRoutingPolicy.forcesSoftwareForUndecodableFormat(
+                codecID: AV_CODEC_ID_H264, dvProfile: nil, h264Profile: 244, pixelFormat: format.rawValue,
+                nativeRendersNon420H264: false, canHardwareDecode: { true }))
+        }
+        for format in [AV_PIX_FMT_YUV422P, AV_PIX_FMT_YUV444P, AV_PIX_FMT_YUV422P10LE] {
+            #expect(VideoRoutingPolicy.forcesSoftwareForUndecodableFormat(
+                codecID: AV_CODEC_ID_H264, dvProfile: nil, h264Profile: 100, pixelFormat: format.rawValue,
+                nativeRendersNon420H264: false, canHardwareDecode: { true }))
+        }
+        #expect(VideoRoutingPolicy.routesH264AheadOfProbe(
+            profile: 244, pixelFormat: AV_PIX_FMT_YUV444P.rawValue, nativeRendersNon420H264: false))
+        #expect(!VideoRoutingPolicy.routesH264AheadOfProbe(
+            profile: 244, pixelFormat: AV_PIX_FMT_YUV444P.rawValue, nativeRendersNon420H264: true))
+    }
+
+    @Test("4:2:0 H.264, an unknown profile, and HEVC keep the probe's answer")
+    func non420RuleLeavesOtherStreamsToTheProbe() {
+        for profile: Int32 in [66, 77, 100, 110, AV_PROFILE_UNKNOWN] {
+            #expect(!VideoRoutingPolicy.forcesSoftwareForUndecodableFormat(
+                codecID: AV_CODEC_ID_H264, dvProfile: nil, h264Profile: profile,
+                nativeRendersNon420H264: false, canHardwareDecode: { true }))
+        }
+        #expect(!VideoRoutingPolicy.forcesSoftwareForUndecodableFormat(
+            codecID: AV_CODEC_ID_HEVC, dvProfile: nil, h264Profile: 244,
+            nativeRendersNon420H264: false, canHardwareDecode: { true }))
+    }
+
+    @Test("where the native path renders non-4:2:0 H.264 the probe still decides")
+    func non420RuleOffWhereNativeRendersIt() {
+        #expect(!VideoRoutingPolicy.forcesSoftwareForUndecodableFormat(
+            codecID: AV_CODEC_ID_H264, dvProfile: nil, h264Profile: 244,
+            nativeRendersNon420H264: true, canHardwareDecode: { true }))
+        #expect(VideoRoutingPolicy.forcesSoftwareForUndecodableFormat(
+            codecID: AV_CODEC_ID_H264, dvProfile: nil, h264Profile: 244,
+            nativeRendersNon420H264: true, canHardwareDecode: { false }))
+    }
+
     @Test("codecs outside the gate ignore it (own policy governs them)")
     func otherCodecsIgnoreUndecodableGate() {
         // Must never reclassify VP9 / MPEG-2 / etc. off a codec it doesn't apply to.

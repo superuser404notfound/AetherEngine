@@ -51,7 +51,11 @@ enum BDTitleSelector {
                                  bdClipCumulativeBeforeTicks: playlist.cumulativeBefore.count == playlist.clipIDs.count ? playlist.cumulativeBefore : nil,
                                  streamLanguages: playlist.streamLanguages,
                                  bdClipInTimes: playlist.inTimes.count == playlist.clipIDs.count ? playlist.inTimes : nil,
-                                 bdPlaylist: playlist.fileName)
+                                 bdClipOutTimes: playlist.outTimes.count == playlist.clipIDs.count ? playlist.outTimes : nil,
+                                 bdClipSTCIDs: playlist.stcIDs.count == playlist.clipIDs.count ? playlist.stcIDs : nil,
+                                 bdPlaylist: playlist.fileName,
+                                 bdConnectionConditions: playlist.connectionConditions.count == playlist.clipIDs.count ? playlist.connectionConditions : nil,
+                                 bdStreams: playlist.streams)
             }
     }
 
@@ -65,9 +69,18 @@ enum BDTitleSelector {
         let inT = playlist.inTimes
         let cumB = playlist.cumulativeBefore
         guard inT.count == playlist.clipIDs.count, cumB.count == playlist.clipIDs.count,
-              let first = inT.first else { return nil }
-        return inT.indices.map { k in
-            Int64(bitPattern: inT[k]) - Int64(bitPattern: first) - Int64(bitPattern: cumB[k])
+              !inT.isEmpty else { return nil }
+        return foldSubtractTicks(starts: inT, cumulativeBefore: cumB)
+    }
+
+    /// The fold offset of each play item from where it starts on its clip's clock and the title time
+    /// before it: `start[k] - start[0] - cumulativeBefore[k]`. The one place this formula lives; the
+    /// playlist's own numbers and the cut parts of AE#1169 both go through it.
+    static func foldSubtractTicks(starts: [UInt64], cumulativeBefore: [UInt64]) -> [Int64] {
+        guard let first = starts.first else { return [] }
+        return starts.indices.map { k in
+            Int64(bitPattern: starts[k]) - Int64(bitPattern: first)
+                - Int64(bitPattern: k < cumulativeBefore.count ? cumulativeBefore[k] : 0)
         }
     }
 }

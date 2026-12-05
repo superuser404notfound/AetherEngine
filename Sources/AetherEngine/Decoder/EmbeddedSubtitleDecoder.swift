@@ -65,19 +65,24 @@ final class EmbeddedSubtitleDecoder {
     /// AE#1006: a PGS track of a PQ source carries a PQ palette, converted to sRGB per display set.
     private let pqPalette: Bool
 
+    /// Reads text that is not UTF-8 in the page the stream's language names (`SubtitleTextCharset`). Mutable
+    /// because it remembers what earlier packets showed.
+    private var textReader: SubtitleTextCharset.Reader
+
     /// Open the subtitle decoder for `stream`. Returns `nil` if the codec couldn't be opened.
     convenience init?(stream: UnsafeMutablePointer<AVStream>, sourceVideoWidth: Int32, sourceVideoHeight: Int32, sourceIsPQ: Bool = false, preserveASSMarkup: Bool = false, teletextPage: Int? = nil) {
         guard let codecpar = stream.pointee.codecpar else { return nil }
         self.init(codecpar: codecpar, sourceVideoWidth: sourceVideoWidth,
                   sourceVideoHeight: sourceVideoHeight, sourceIsPQ: sourceIsPQ,
-                  preserveASSMarkup: preserveASSMarkup, teletextPage: teletextPage)
+                  preserveASSMarkup: preserveASSMarkup, teletextPage: teletextPage,
+                  textLanguage: SubtitleTextCharset.declaredLanguage(of: stream))
         // Some demuxers default to AVDISCARD_DEFAULT and swallow packets; force NONE so everything reaches av_read_frame.
         stream.pointee.discard = AVDISCARD_NONE
     }
 
     /// Open the subtitle decoder for a stream's parameters alone. #921: a bitmap sidecar keeps a
     /// copy of its parameters after its container is closed, and builds its drain decoders from it.
-    init?(codecpar: UnsafePointer<AVCodecParameters>, sourceVideoWidth: Int32, sourceVideoHeight: Int32, sourceIsPQ: Bool = false, preserveASSMarkup: Bool = false, teletextPage: Int? = nil) {
+    init?(codecpar: UnsafePointer<AVCodecParameters>, sourceVideoWidth: Int32, sourceVideoHeight: Int32, sourceIsPQ: Bool = false, preserveASSMarkup: Bool = false, teletextPage: Int? = nil, textLanguage: String? = nil) {
         guard codecpar.pointee.codec_type == AVMEDIA_TYPE_SUBTITLE else { return nil }
         let id = codecpar.pointee.codec_id
         guard let codec = avcodec_find_decoder(id) else { return nil }
@@ -108,6 +113,7 @@ final class EmbeddedSubtitleDecoder {
             && (id == AV_CODEC_ID_ASS || id == AV_CODEC_ID_SSA)
         self.teletextPage = teletextPage
         self.pqPalette = sourceIsPQ && id == AV_CODEC_ID_HDMV_PGS_SUBTITLE
+        self.textReader = SubtitleTextCharset.Reader(language: textLanguage)
 
         var playRes = SubtitleRectText.defaultASSPlayRes
         if let extra = codecpar.pointee.extradata, codecpar.pointee.extradata_size > 0 {
@@ -477,13 +483,14 @@ final class EmbeddedSubtitleDecoder {
         capturedPayload: inout [UInt8]?
     ) -> Int32 {
         guard let data = pkt.pointee.data, pkt.pointee.size > 2 else {
-            return avcodec_decode_subtitle2(ctx, sub, gotSub, pkt)
+            return decodeText(ctx: ctx, pkt: pkt, sub: sub, gotSub: gotSub)
         }
 
         // 1. zlib-wrapped (RFC 1950), `78 01/5E/9C/DA` magic.
         if data[0] == 0x78,
            data[1] == 0x01 || data[1] == 0x5E || data[1] == 0x9C || data[1] == 0xDA {
-            if let decompressed = inflateZlibBlock(data, size: Int(pkt.pointee.size)) {
+            if let inflated = inflateZlibBlock(data, size: Int(pkt.pointee.size)) {
+                let decompressed = textPayload(inflated, codecID: ctx.pointee.codec_id)
                 capturedPayload = decompressed
                 return decodeWithReplacedPayload(
                     ctx: ctx, pkt: pkt, payload: decompressed,
@@ -495,7 +502,8 @@ final class EmbeddedSubtitleDecoder {
         // 1b. gzip-wrapped (RFC 1952), `1F 8B` magic.
         if pkt.pointee.size > 18,
            data[0] == 0x1F, data[1] == 0x8B {
-            if let decompressed = inflateGzipBlock(data, size: Int(pkt.pointee.size)) {
+            if let inflated = inflateGzipBlock(data, size: Int(pkt.pointee.size)) {
+                let decompressed = textPayload(inflated, codecID: ctx.pointee.codec_id)
                 capturedPayload = decompressed
                 return decodeWithReplacedPayload(
                     ctx: ctx, pkt: pkt, payload: decompressed,
@@ -514,7 +522,27 @@ final class EmbeddedSubtitleDecoder {
             return decodeWithStrippedPrefix(ctx: ctx, pkt: pkt, prefix: 10, sub: sub, gotSub: gotSub)
         }
 
+        // 3. Text in a single-byte code page, which libavcodec refuses as invalid UTF-8.
+        return decodeText(ctx: ctx, pkt: pkt, sub: sub, gotSub: gotSub)
+    }
+
+    /// `pkt` as it is, or re-encoded to UTF-8 first when it is text in a single-byte code page.
+    private func decodeText(
+        ctx: UnsafeMutablePointer<AVCodecContext>,
+        pkt: UnsafeMutablePointer<AVPacket>,
+        sub: UnsafeMutablePointer<AVSubtitle>,
+        gotSub: UnsafeMutablePointer<Int32>
+    ) -> Int32 {
+        if let utf8 = textReader.reencodedPayload(of: pkt, codecID: ctx.pointee.codec_id) {
+            return decodeWithReplacedPayload(ctx: ctx, pkt: pkt, payload: utf8, sub: sub, gotSub: gotSub)
+        }
         return avcodec_decode_subtitle2(ctx, sub, gotSub, pkt)
+    }
+
+    /// An inflated text payload in a single-byte code page, re-encoded like an uncompressed one.
+    private func textPayload(_ inflated: [UInt8], codecID: AVCodecID) -> [UInt8] {
+        guard SubtitleTextCharset.isPlainText(codecID) else { return inflated }
+        return textReader.utf8Payload(inflated) ?? inflated
     }
 
     private func inflateGzipBlock(_ src: UnsafePointer<UInt8>, size: Int) -> [UInt8]? {
@@ -591,20 +619,7 @@ final class EmbeddedSubtitleDecoder {
         sub: UnsafeMutablePointer<AVSubtitle>,
         gotSub: UnsafeMutablePointer<Int32>
     ) -> Int32 {
-        let paddingSize = 64
-        var buffer = payload
-        buffer.append(contentsOf: repeatElement(0, count: paddingSize))
-        return buffer.withUnsafeMutableBufferPointer { bufPtr -> Int32 in
-            var temp = AVPacket()
-            temp.data = bufPtr.baseAddress
-            temp.size = Int32(payload.count)
-            temp.pts = pkt.pointee.pts
-            temp.dts = pkt.pointee.dts
-            temp.duration = pkt.pointee.duration
-            temp.stream_index = pkt.pointee.stream_index
-            temp.flags = pkt.pointee.flags
-            return avcodec_decode_subtitle2(ctx, sub, gotSub, &temp)
-        }
+        SubtitleTextCharset.decode(payload, as: pkt, ctx: ctx, sub: sub, gotSub: gotSub)
     }
 
     private func decodeWithStrippedPrefix(
