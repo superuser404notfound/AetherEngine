@@ -35,6 +35,7 @@ The audio columns describe the native path. The software host decodes every trac
 | DVD and Blu-ray ISO images and folders | Decrypted only | No menus, BD-J or multi-angle ([Disc](#disc-dvd--blu-ray-iso)) |
 | SMB shares | Yes | With the `AetherEngineSMB` product, SMB 2.0.2 and 2.1 ([Network sources](#network-sources-smb)) |
 | Custom byte source (`IOReader`) | Yes | [Custom byte sources](#custom-byte-sources-ioreader) |
+| `udp://`, `rtp://`, `rtsp://` (IPTV multicast) | Host-fed only | The engine opens no sockets in FFmpeg. Feed MPEG-TS through an `IOReader`; RTSP is out of scope ([udp, rtp and rtsp](#udp-rtp-and-rtsp-host-fed-only)) |
 
 ### Video codecs
 
@@ -106,6 +107,7 @@ Native renditions need a master playlist, so they are not served for HDR on an S
 - [Frame extraction](#frame-extraction)
 - [Disc (DVD / Blu-ray ISO)](#disc-dvd--blu-ray-iso)
 - [Custom byte sources (`IOReader`)](#custom-byte-sources-ioreader)
+- [udp, rtp and rtsp (host-fed only)](#udp-rtp-and-rtsp-host-fed-only)
 - [Network sources (SMB)](#network-sources-smb)
 - [Live ingest, AES-128, SSAI](#live-ingest-aes-128-ssai)
 - [Known limitations](#known-limitations)
@@ -1967,6 +1969,21 @@ Raw container times are on the `sourceTime` axis instead.
 ## Custom byte sources (`IOReader`)
 
 `MediaSource.custom(reader, formatHint:)` plays from a host-owned byte source (a memory buffer, an encrypted container, a tuner spool) through the same decode paths as a URL. Its contract (`cancel()`, in-place rebuilds, where a reopen starts, the position axis) is in [api › Custom byte sources](api.md#custom-byte-sources-ioreader).
+
+## udp, rtp and rtsp (host-fed only)
+
+A `MediaSource.url` with a `udp://`, `rtp://` or `rtsp://` scheme does not open, and that is on purpose (AE#1184). The FFmpeg build ships no network protocols, only `file`, `pipe` and `data`. Every byte the engine plays goes through its own reader, which is where cancellation, timeouts, header rules and log redaction live. FFmpeg's socket code would bypass all of that and add attack surface to every app that links the engine.
+
+IPTV channels that an ISP lists as multicast addresses (`udp://@239.x.x.x:port`, `rtp://239.x.x.x:port`) play when the host reads the socket itself and hands the bytes over:
+
+- Pass a forward-only `IOReader` with `formatHint: "mpegts"` and load with `isLive: true` ([Custom byte sources](#custom-byte-sources-ioreader)). `HLSLiveIngestReader` is a public example of a forward-only reader.
+- Plain UDP carries the MPEG-TS packets as they are.
+- RTP puts a header in front of each datagram: 12 bytes, plus 4 per CSRC and the extension block when its flag is set. The reader strips it and puts the datagrams back in sequence-number order.
+- On iOS and tvOS, joining a multicast group needs Apple's `com.apple.developer.networking.multicast` entitlement, which Apple grants per app on request.
+
+The same channels relayed as HTTP (for example by udpxy) need none of this. They play as [raw live MPEG-TS](#raw-live-mpeg-ts-and-the-live-join).
+
+RTSP (catch-up on many ISP lists) is out of scope. The host would have to implement the RTSP session itself. The `udp`, `rtp` and `rtsp` entries in `SourceProbe`'s live heuristic only mark a source as live and do not mean the schemes open.
 
 ## Network sources (SMB)
 
