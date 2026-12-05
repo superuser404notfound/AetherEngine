@@ -2907,7 +2907,21 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                 && (!connFirstDataSeen || (isLive && genDeliveredBytes <= Self.liveTextNoticeMaxBytes))
             if activeTransfer == nil, !connEndedByBackpressure, !windowCanServe, !endedInError {
                 let target = position
+                // Free, but not always planned: a live connection that broke (transport error,
+                // delivery-gap or trickle cancel) after real data reconnects here too. The stamp
+                // is what lets the live producer tie a backward PTS jump to a transcode respawn,
+                // and only a source that closed the connection itself goes without it.
+                let liveDropped = isLive && endedUnplanned && !connCompletedBySource
+                let droppedStatus = connStatus
+                let droppedKB = genDeliveredBytes / 1024
                 winCond.unlock()
+                if liveDropped {
+                    lastUnplannedReconnectAt = Date()
+                    EngineLog.emit(
+                        "[AVIOReader] \(label) live connection dropped at offset \(target) after"
+                        + " \(droppedKB)KB (status=\(droppedStatus)), reconnecting at once",
+                        category: .demux)
+                }
                 timedReconnect(seek: true, at: target)
                 continue
             }

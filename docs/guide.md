@@ -551,6 +551,8 @@ It fires when the engine cannot revive the session itself and only a new URL can
 
 In each case the engine stops production first. A dead provider then no longer advertises blocking reloads behind your back.
 
+**How a respawn is recognised.** The source's timestamps rewind to where the stream began, shortly after the reader reconnected without being asked to. Such a reconnect follows a connection that broke with an error, stalled, or was cut by the reader's own watchdog. A connection the source closes cleanly after real data does not count.
+
 **If you do not subscribe,** a channel can stop while the engine still reports a session. From the outside that looks exactly like a slow channel.
 
 How to answer it:

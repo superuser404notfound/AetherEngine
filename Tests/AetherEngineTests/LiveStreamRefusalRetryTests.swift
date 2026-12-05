@@ -26,6 +26,10 @@ struct LiveStreamRefusalRetryTests {
             var headers: [String: String] = [:]
             var body = Data()
             var contentType = "video/mp2t"
+            /// Write only this much of `body`, wait `holdBeforeCut`, then close: a connection that
+            /// breaks mid-response (the declared length stays the whole body's).
+            var cutAfter: Int? = nil
+            var holdBeforeCut: TimeInterval = 0
         }
 
         let port: UInt16
@@ -84,12 +88,16 @@ struct LiveStreamRefusalRetryTests {
             header += "Content-Length: \(response.body.count)\r\nConnection: close\r\n\r\n"
             _ = header.withCString { write(conn, $0, strlen($0)) }
             response.body.withUnsafeBytes { raw in
+                let end = min(raw.count, response.cutAfter ?? raw.count)
                 var offset = 0
-                while offset < raw.count {
-                    let n = write(conn, raw.baseAddress!.advanced(by: offset), raw.count - offset)
+                while offset < end {
+                    let n = write(conn, raw.baseAddress!.advanced(by: offset), end - offset)
                     guard n > 0 else { return }
                     offset += n
                 }
+            }
+            if response.cutAfter != nil, response.holdBeforeCut > 0 {
+                Thread.sleep(forTimeInterval: response.holdBeforeCut)
             }
         }
     }
@@ -435,6 +443,38 @@ struct LiveStreamRefusalRetryTests {
         #expect(drained.bytes == chunk.count * 16)
         let charged = Self.chargedReconnects(tap, label: label)
         #expect(charged.isEmpty, "\(charged)")
+        // A source closing its own connections is not a drop the producer should hear about.
+        #expect(reader.lastUnplannedReconnectAt == nil)
+    }
+
+    @Test("a live connection that breaks after real data reconnects at once and is stamped as unplanned")
+    func brokenConnectionAfterDataIsStamped() throws {
+        // 200 KB of a declared 1 MB, then the socket closes: URLSession ends it with an error. The
+        // hold lets the reader drain what came first, so the end lands on an empty window, the
+        // free reconnect path.
+        let first = Self.streamBytes(count: 5_600)
+        let cut = 188 * 1_100
+        let next = Self.streamBytes(count: 700)
+        let origin = try #require(ScriptedOrigin { index in
+            index == 0
+                ? .init(status: 200, body: first, cutAfter: cut, holdBeforeCut: 0.3)
+                : .init(status: 200, body: next)
+        })
+        defer { origin.stop() }
+        let tap = EngineLogCapture()
+        defer { tap.end() }
+        let label = "live-\(origin.port)"
+        let reader = Self.makeLiveReader(origin.url, label: label, backoffScale: 1)
+        defer { reader.markClosed(); reader.close() }
+        try reader.open()
+
+        let drained = Self.drain(reader, expectedBytes: cut + next.count)
+
+        #expect(drained.failure == nil)
+        #expect(drained.bytes == cut + next.count)
+        // The live producer reads this stamp to tie a backward PTS jump to a transcode respawn.
+        #expect(reader.lastUnplannedReconnectAt != nil)
+        #expect(origin.requestCount >= 2)
     }
 
     @Test("a reader that lags a healthy live source does not charge its connection ends")

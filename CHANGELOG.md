@@ -117,6 +117,13 @@ the public-API contract.
 
 ### Fixed
 
+- **A live connection that breaks after real data counts as an unplanned reconnect.** When the
+  window was empty, a live connection that ended with a transport error or a watchdog cancel after more than
+  64 KB reconnected on the free path, with no log line and no `lastUnplannedReconnectAt`. The live producer
+  reads that stamp to tie a backward timestamp jump to a Jellyfin transcode respawn, so such a respawn could
+  slip past it. The reconnect stays immediate; it is now logged and stamped. Only a connection the source
+  closed cleanly goes without.
+
 - **A live reader that lags its source no longer counts healthy connection ends as faults.** A live
   source that closes every connection after real data was reconnected for free once the reader had read
   everything, but when the reader was still behind, the same end went through the faulted-runway refill.
