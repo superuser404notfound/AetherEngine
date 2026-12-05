@@ -127,6 +127,11 @@ the public-API contract.
 
 ### Fixed
 
+- **macOS PiP: the docs now say to clear `pictureInPictureActive` in `willStop` (AE#1201).** Cleared in
+  `didStop`, as the guide said, the software layer went back to full-view size while the system tore the
+  PiP window down, and Apple's `PIPAgent` process crashed. The guide, `docs/api.md` and the
+  `makePictureInPictureController()` doc comment also say to clear it on a failed start. No code change.
+
 - **A speed set on a paused mount before it is ready no longer starts it (AE#1187, PR #1189).**
   `load(autoplay: false)` can return while `state` is still `.loading`, and `setRate` kept a speed from being
   a play press only at `.paused` (#730). A `setRate(1)` in that window started the item. Now it becomes the

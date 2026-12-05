@@ -2068,7 +2068,7 @@ engine.releaseOutgoingPicture()   // once the fade is done
 
 - `SoftwarePiPSource.isSupported` (static) says whether the system offers PiP at all.
 - `makePictureInPictureController()` returns a ready `AVPictureInPictureController` (nil when `isSupported` is false). Its content source uses `playbackDelegate`, a `SoftwarePiPPlaybackDelegate` that maps play, pause, skip (clamped to the VOD duration) and the time range onto the engine's transport.
-- The host keeps the controller and sets `pictureInPictureActive` from its callbacks.
+- The host keeps the controller and sets `pictureInPictureActive` from its callbacks: true in `willStart`, false in `didStop` and in `failedToStartPictureInPictureWithError` (AVKit can fail after `willStart`). On macOS, false in `willStop` instead of `didStop`, see below.
 - A reload replaces `softwarePiPSource`, and the content source holds its delegate weakly. So rebuild the controller on every `$softwarePiPSource` change.
 
 **Lifecycle.**
@@ -2088,6 +2088,7 @@ engine.releaseOutgoingPicture()   // once the fade is done
 
 - The bound view also follows the system PiP window. It finds it through public AppKit: a new visible panel with the picture's aspect, when exactly one matches. The search stops after a few seconds. It runs again when the window goes away, or when the picture's aspect changes while no window was found.
 - The layer is laid out at the window's size, so the layer's own `videoGravity` fits the picture. A window matched under a known aspect is kept through later aspect changes until PiP ends, and the layout follows its size as the window resizes to the new picture. Without a match, the picture-shaped layout stays.
+- Clear `pictureInPictureActive` in `willStop`. Clearing it restores the full-view layout, and when that lands during the window's teardown (`didStop`), Apple's `PIPAgent` process crashes while it frees the window (AE#1201: 7 of 7 runs on macOS 27.0 with a host window larger than the PiP window, none in 14 runs with `willStop`). The native route does not crash either way.
 - The system draws an opaque bar over the top of that window for sample-buffer sources, covering part of the picture. There is no public API to remove it or read its height (FB22411168).
 
 ### Upscale status

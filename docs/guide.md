@@ -793,12 +793,15 @@ player.$softwarePiPSource
     .store(in: &cancellables)
 
 // Both routes: report the window's state from the controller's delegate
-player.pictureInPictureActive = true    // in willStart; false in didStop
+player.pictureInPictureActive = true    // in willStart
+player.pictureInPictureActive = false   // in didStop (macOS: willStop), and in failedToStart
 ```
 
 Which one applies depends on `$videoRoute`. `nativePlayerLayer` is nil on the software route, and `softwarePiPSource` is nil everywhere else. So the nil check is also the right test for showing a PiP button. A host on `AVPlayerViewController` gets PiP from AVKit on the native route and needs neither.
 
 - **Set `pictureInPictureActive`.** It keeps the pipeline alive in the background. On the software route it also turns on the frame compositor that draws subtitles into the window.
+- **Clear it on a failed start too.** AVKit can call `failedToStartPictureInPictureWithError` after `willStart`. Left at true, the software layer keeps its PiP shape and the compositor stays on.
+- **macOS: clear it in `willStop`, not `didStop`.** Clearing it gives the software layer back its full-view size. If that happens while the system tears the PiP window down, Apple's `PIPAgent` process crashes (AE#1201). iOS showed no difference between the two callbacks.
 - **Rebuild on every change of `softwarePiPSource`.** Each software load builds a new display layer, so any load ends PiP on that route and the old controller points at nothing. When the source becomes nil, the engine stops the controller it made and resets `pictureInPictureActive`.
 - **tvOS:** AVKit accepts the software route's source but does not show sample-buffer content. In practice software PiP works on iOS and macOS only.
 - **Subtitles in the window** come from native renditions (`prepareNativeSubtitles`) on the native route, and from the frame compositor on the software route. Never from your overlay.
