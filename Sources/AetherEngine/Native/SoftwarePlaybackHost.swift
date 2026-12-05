@@ -408,6 +408,11 @@ final class SoftwarePlaybackHost {
     /// `pause()` / `play()` so an explicit transport call inside the window still wins.
     private var inFlightSeekResumeIntent = false
 
+    /// AE#1190: the transport the viewer asked for last, readable inside a seek window, where
+    /// `isPlaying` is the parked loop flag. `play()`, `pause()` and every seek write the stash, so it
+    /// always holds the last intent, and the seek lands in it.
+    var transportIntentIsPlaying: Bool { inFlightSeekResumeIntent }
+
     /// Guards isPlaying/stopRequested across demux thread reads and main-actor writes.
     private let flagsLock = NSLock()
     nonisolated(unsafe) private var _isPlaying: Bool = false

@@ -9337,12 +9337,20 @@ public final class AetherEngine: ObservableObject {
     ///
     /// The parked intent is not asked outside a rebuild: nothing clears it, so after the load it
     /// still holds that load's `autoplay`, which a viewer's later play or pause has outlived.
+    ///
+    /// `.seeking` (AE#1190) answers from the transport the seek lands in, which is what the landing
+    /// reads too: the native host's intent, or the software and audio hosts' stash. A scrub that
+    /// started paused, or a seek a paused load held and replays, stays paused. Forwarded, the native
+    /// host's `setRate` set its play intent and started AVPlayer under the seek. Where no host
+    /// states an intent (the audio AVPlayer host, whose `setRate` already leaves a paused player
+    /// paused) the speed goes through as before.
     nonisolated static func rateWaitsForPlay(
         state: PlaybackState,
         rebuildResumesPlaying: Bool?,
         freshLoadInFlight: Bool,
         nativeTransportIntent: Bool?,
-        mountAutostarts: Bool
+        mountAutostarts: Bool,
+        seekTransportIntent: Bool? = nil
     ) -> Bool {
         switch state {
         case .paused: return true
@@ -9350,7 +9358,8 @@ public final class AetherEngine: ObservableObject {
             if let rebuildResumesPlaying { return !rebuildResumesPlaying }
             if freshLoadInFlight { return true }
             return !(nativeTransportIntent ?? mountAutostarts)
-        case .idle, .playing, .seeking, .ended, .error: return false
+        case .seeking: return seekTransportIntent.map { !$0 } ?? false
+        case .idle, .playing, .ended, .error: return false
         }
     }
 
@@ -9362,8 +9371,17 @@ public final class AetherEngine: ObservableObject {
                 ? (transportIntentUnderReconstruction ?? Self.loadPerformsAutostart(loadedOptions)) : nil,
             freshLoadInFlight: loadInFlight && !sessionPreservingReloadInFlight,
             nativeTransportIntent: nativeIsTransport ? nativeHost?.transportIntentIsPlaying : nil,
-            mountAutostarts: Self.loadPerformsAutostart(loadedOptions)
+            mountAutostarts: Self.loadPerformsAutostart(loadedOptions),
+            seekTransportIntent: seekTransportIntent
         )
+    }
+
+    /// AE#1190: the transport the seek in flight lands in, from the host the landing reads.
+    private var seekTransportIntent: Bool? {
+        if audioAVPlayerActive { return nil }
+        if let audioHost { return audioHost.transportIntentIsPlaying }
+        if let softwareHost { return softwareHost.transportIntentIsPlaying }
+        return nativeHost?.transportIntentIsPlaying
     }
 
     /// Maximum reliable forward rate: 3x for audio-only sessions, 2x for video.

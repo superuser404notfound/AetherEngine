@@ -262,6 +262,80 @@ struct Issue436ResumeRateTests {
         #expect(!waits(.loading, mount: true))
     }
 
+    @Test("AE#1190: `.seeking` answers from the transport the seek lands in")
+    func rateWaitsDuringSeekTable() {
+        func waits(seek: Bool?) -> Bool {
+            AetherEngine.rateWaitsForPlay(state: .seeking, rebuildResumesPlaying: nil,
+                                          freshLoadInFlight: false, nativeTransportIntent: nil,
+                                          mountAutostarts: true, seekTransportIntent: seek)
+        }
+        #expect(waits(seek: false))
+        #expect(!waits(seek: true))
+        // No host states an intent (the audio AVPlayer host): the speed goes through as before.
+        #expect(!waits(seek: nil))
+    }
+
+    @Test("AE#1190: a speed set during a paused scrub does not start the item")
+    func speedDuringPausedSeekStaysPaused() throws {
+        let engine = try AetherEngine()
+        let host = NativeAVPlayerHost()
+        engine.nativeHost = host
+        engine.setLoadedOptionsForTesting(LoadOptions())
+        host.pause()
+        // The seek raises `.seeking` and lands in the host's intent; a replayed seek held by a paused
+        // load takes the same state.
+        engine.state = .seeking
+
+        engine.setRate(1.5)
+        #expect(!host.transportIntentIsPlaying, "a speed change must not be a play press")
+        #expect(host.avPlayer.rate == 0)
+        #expect(host.avPlayer.defaultRate == 1.5)
+    }
+
+    @Test("AE#1190: a speed set during a scrub of a playing item reaches the transport")
+    func speedDuringPlayingSeekReRates() throws {
+        let engine = try AetherEngine()
+        let host = NativeAVPlayerHost()
+        engine.nativeHost = host
+        engine.setLoadedOptionsForTesting(LoadOptions())
+        host.play()
+        engine.state = .seeking
+
+        engine.setRate(1.25)
+        #expect(host.transportIntentIsPlaying)
+        #expect(host.avPlayer.defaultRate == 1.25)
+    }
+
+    @Test("AE#1190: the software host's seek intent decides, not its parked loop flag")
+    func softwareSeekAnswersFromTheStash() throws {
+        let engine = try AetherEngine()
+        let host = SoftwarePlaybackHost()
+        engine.softwareHost = host
+        engine.state = .seeking
+        // Never played: the stash says paused, so the speed only seeds the resume.
+        #expect(!host.transportIntentIsPlaying)
+        engine.setRate(1.5)
+        #expect(host.rate == 0, "a paused seek must not take the speed as a play press")
+    }
+
+    @Test("AE#1190: a pause during an autoplay load that returned before readiness holds the speed")
+    func speedAfterPauseDuringAutoplayMountStaysPaused() throws {
+        let engine = try AetherEngine()
+        let host = NativeAVPlayerHost()
+        engine.nativeHost = host
+        // Autoplay mount: the load played the host and returned while AVPlayer was not ready yet,
+        // which leaves `.loading` with nothing in flight (AE#1187's native loopback path).
+        engine.setLoadedOptionsForTesting(LoadOptions())
+        host.play()
+        engine.state = .loading
+        engine.pause()
+
+        engine.setRate(1.5)
+        #expect(!host.transportIntentIsPlaying)
+        #expect(host.avPlayer.rate == 0)
+        #expect(host.avPlayer.defaultRate == 1.5)
+    }
+
     @Test("a speed set while playing still re-rates the transport")
     func speedWhilePlayingReRates() throws {
         let engine = try AetherEngine()

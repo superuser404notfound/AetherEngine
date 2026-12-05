@@ -49,6 +49,10 @@ final class AudioPlaybackHost {
     /// its off-main reposition (#254) must not read the `isPlaying` its predecessor cleared.
     private var inFlightSeekResumeIntent = false
 
+    /// AE#1190: the last transport intent, readable inside a seek window (see
+    /// `SoftwarePlaybackHost.transportIntentIsPlaying`).
+    var transportIntentIsPlaying: Bool { inFlightSeekResumeIntent }
+
     /// Guards playing/stop flags: read on demux thread every iteration, written on main actor.
     private let flagsLock = NSLock()
     nonisolated(unsafe) private var _isPlaying: Bool = false
