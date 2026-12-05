@@ -1255,6 +1255,18 @@ public struct LoadOptions: Sendable, Equatable {
     /// Default false.
     public var readsContainerAttachmentsAtOpen: Bool = false
 
+    /// Start the deferred read of a Matroska source's attached files as soon as the first frame is up,
+    /// without waiting for the forward buffer to reach `deferredAttachmentBufferSeconds` (15 s, or 10 s
+    /// at most). By default that wait keeps the read's bytes away from the thinnest part of the
+    /// startup, which is right for tens of megabytes on a link near the stream's bitrate. A host that
+    /// renders ASS with the embedded fonts pays for it on every start: the fonts land about 10 s after
+    /// the first frame even on a fast link, so every sign in those seconds is drawn in a fallback font
+    /// and then redrawn. With this on the second reader opens right after the first frame; the
+    /// session's own open still passes over the attachments, so the first frame is not delayed. No
+    /// effect where the engine reads at open (`readsContainerAttachmentsAtOpen` and the cases listed
+    /// there) or not at all (`skipsContainerAttachments`). Default false.
+    public var readsContainerAttachmentsAtFirstFrame: Bool = false
+
     /// Ordered audio-language preference (ISO 639-1 / 639-2 codes or English names, e.g. `["en", "de"]`). When non-empty and no explicit `audioSourceStreamIndex` is passed to `load`, the engine resolves the first-frame audio track from its single internal probe: the first track whose language matches an entry (preferences scanned in order, case-insensitive, ISO 639-1/2 B+T and English-name synonyms), falling back to the container default when none match. This lets a host honor a saved language preference on the first frame from one open, instead of probing separately or reloading via `selectAudioTrack` after load (#72). An explicit `audioSourceStreamIndex` still wins. Default empty.
     public var preferredAudioLanguages: [String]
 
@@ -1559,6 +1571,7 @@ public struct LoadOptions: Sendable, Equatable {
         maxAnalyzeDuration: Int64? = nil,
         skipsContainerAttachments: Bool = false,
         readsContainerAttachmentsAtOpen: Bool = false,
+        readsContainerAttachmentsAtFirstFrame: Bool = false,
         preferredAudioLanguages: [String] = [],
         preferredSubtitleLanguages: [String] = [],
         externalSubtitles: [ExternalSubtitleTrack] = [],
@@ -1645,6 +1658,7 @@ public struct LoadOptions: Sendable, Equatable {
         self.maxAnalyzeDuration = maxAnalyzeDuration
         self.skipsContainerAttachments = skipsContainerAttachments
         self.readsContainerAttachmentsAtOpen = readsContainerAttachmentsAtOpen
+        self.readsContainerAttachmentsAtFirstFrame = readsContainerAttachmentsAtFirstFrame
         self.preferredAudioLanguages = preferredAudioLanguages
         self.preferredSubtitleLanguages = preferredSubtitleLanguages
         self.externalSubtitles = externalSubtitles

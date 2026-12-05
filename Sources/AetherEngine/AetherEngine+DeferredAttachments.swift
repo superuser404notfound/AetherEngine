@@ -159,7 +159,8 @@ extension AetherEngine {
 
     /// Waits for `attachmentReadMayStart` in two bounded steps: up to 30 s for the first frame, then up
     /// to `deferredAttachmentCushionWaitNanos` for the cushion, so a session whose buffer stays shallow
-    /// (a link near the stream's bitrate) still gets its fonts. A 100 ms check on the main actor: the
+    /// (a link near the stream's bitrate) still gets its fonts. With
+    /// `LoadOptions.readsContainerAttachmentsAtFirstFrame` the second step is skipped. A 100 ms check on the main actor: the
     /// wait normally ends within a few seconds, and a Combine subscription across the task boundary is
     /// not Sendable.
     private func awaitAttachmentReadStart(hasPicture: Bool) async {
@@ -168,13 +169,22 @@ extension AetherEngine {
               DispatchTime.now().uptimeNanoseconds < frameDeadline {
             try? await Task.sleep(nanoseconds: 100_000_000)
         }
-        let cushionDeadline = DispatchTime.now().uptimeNanoseconds + deferredAttachmentCushionWaitNanos
+        let cushionWait = Self.attachmentCushionWaitNanos(
+            atFirstFrame: loadedOptions.readsContainerAttachmentsAtFirstFrame,
+            configured: deferredAttachmentCushionWaitNanos)
+        let cushionDeadline = DispatchTime.now().uptimeNanoseconds + cushionWait
         while !Task.isCancelled, DispatchTime.now().uptimeNanoseconds < cushionDeadline,
               !Self.attachmentReadMayStart(hasPicture: hasPicture, firstFrame: hasFirstFrameReadyForDisplay,
                                            currentTime: currentTime, bufferedPosition: bufferedPosition,
                                            duration: duration) {
             try? await Task.sleep(nanoseconds: 100_000_000)
         }
+    }
+
+    /// How long the side read waits for the cushion once the first frame is up. A host that needs the
+    /// fonts for the first subtitles (`LoadOptions.readsContainerAttachmentsAtFirstFrame`) does not wait.
+    nonisolated static func attachmentCushionWaitNanos(atFirstFrame: Bool, configured: UInt64) -> UInt64 {
+        atFirstFrame ? 0 : configured
     }
 
     /// The bound on the first-frame wait. Long enough for any healthy start, short of leaving a session

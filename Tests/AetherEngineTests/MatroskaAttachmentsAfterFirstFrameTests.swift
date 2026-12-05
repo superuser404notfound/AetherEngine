@@ -62,6 +62,15 @@ struct AttachmentReadPlanTests {
         #expect(!may(false, false, 0, 5))
     }
 
+    @Test("readsContainerAttachmentsAtFirstFrame skips the cushion wait and nothing else")
+    func firstFrameOptionSkipsTheCushionWait() {
+        #expect(AetherEngine.attachmentCushionWaitNanos(atFirstFrame: false, configured: 10_000_000_000) == 10_000_000_000)
+        #expect(AetherEngine.attachmentCushionWaitNanos(atFirstFrame: true, configured: 10_000_000_000) == 0)
+        // The plan is unchanged: the session's open still passes over the attachments.
+        #expect(plan() == .afterFirstFrame)
+        #expect(!LoadOptions().readsContainerAttachmentsAtFirstFrame)
+    }
+
     @Test("AE#1129: the side reader reads the attachments and skips the stream analysis")
     func sideReaderReadsAttachments() throws {
         let profile = DemuxerOpenProfile.attachmentSideReader
@@ -96,6 +105,26 @@ struct MatroskaAttachmentsAfterFirstFrameTests {
         #expect(engine.fontAttachments.isEmpty)
         try await waitFor { !engine.fontAttachments.isEmpty }
         #expect(engine.fontAttachments.map(\.filename) == ["a.ttf", "b.otf"])
+    }
+
+    @Test("readsContainerAttachmentsAtFirstFrame: the fonts arrive without the cushion wait")
+    func fontsArriveRightAfterTheFirstFrame() async throws {
+        let url = try writeAttachmentFixture()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let engine = try AetherEngine()
+        defer { engine.stop() }
+        engine.volume = 0
+        // The production cushion wait (10 s) stays in place: the option alone must skip it.
+        var options = LoadOptions()
+        options.readsContainerAttachmentsAtFirstFrame = true
+        let started = DispatchTime.now().uptimeNanoseconds
+        _ = try await engine.load(url: url, options: options)
+        #expect(engine.attachmentReadPlan == .afterFirstFrame)
+        #expect(engine.fontAttachments.isEmpty)
+        try await waitFor { !engine.fontAttachments.isEmpty }
+        #expect(engine.fontAttachments.map(\.filename) == ["a.ttf", "b.otf"])
+        let seconds = Double(DispatchTime.now().uptimeNanoseconds - started) / 1_000_000_000
+        #expect(seconds < 8, "the fonts landed after \(seconds) s: the cushion wait was not skipped")
     }
 
     @Test("AE#1129: readsContainerAttachmentsAtOpen has them when load() returns")
