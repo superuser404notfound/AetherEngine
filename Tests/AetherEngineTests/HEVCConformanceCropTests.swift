@@ -261,15 +261,16 @@ struct HEVCConformanceCropTests {
 
     // A 2.40:1 film stored as 3840x2160 with a clap of 3840x1600 (a Disney+ DV Profile 20 rip) played
     // squeezed vertically on an iPad Pro: for HDR AVFoundation scales the coded lines into the clap.
-    private func initSegment(transfer: AVColorTransferCharacteristic, dolbyVision: Bool = false) throws -> Data {
+    private func initSegment(transfer: AVColorTransferCharacteristic, dolbyVision: Bool = false,
+                             doviConfig: MP4SegmentMuxer.DoviConfigPolicy = .keep, cropLines: Int = 280) throws -> Data {
         var source: UnsafeMutablePointer<AVCodecParameters>? = try codecpar(extradata: hvcC(vps: realVPS, sps: uncropped2160, pps: realPPS))
         defer { avcodec_parameters_free(&source) }
         source!.pointee.color_trc = transfer
         let crop = try #require(av_packet_side_data_new(&source!.pointee.coded_side_data, &source!.pointee.nb_coded_side_data,
                                                          AV_PKT_DATA_FRAME_CROPPING, 16, 0))
         memset(crop.pointee.data, 0, 16)
-        crop.pointee.data[0] = UInt8(280 & 0xFF); crop.pointee.data[1] = UInt8(280 >> 8)
-        crop.pointee.data[4] = UInt8(280 & 0xFF); crop.pointee.data[5] = UInt8(280 >> 8)
+        crop.pointee.data[0] = UInt8(cropLines & 0xFF); crop.pointee.data[1] = UInt8(cropLines >> 8)
+        crop.pointee.data[4] = UInt8(cropLines & 0xFF); crop.pointee.data[5] = UInt8(cropLines >> 8)
         if dolbyVision {
             let dovi = try #require(av_dovi_alloc(nil))
             dovi.pointee.dv_version_major = 1
@@ -288,7 +289,8 @@ struct HEVCConformanceCropTests {
         let initial = InitBytes()
         let muxer = try MP4SegmentMuxer(initialSegmentIndex: 0, sessionDir: directory,
             video: .init(codecpar: UnsafePointer(source!), timeBase: AVRational(num: 1, den: 90_000),
-                         codecTagOverride: dolbyVision ? "dvh1" : "hvc1", nalFramingLatch: NALFramingLatch(confirmed: true),
+                         codecTagOverride: dolbyVision && doviConfig != .strip ? "dvh1" : "hvc1", doviConfig: doviConfig,
+                         nalFramingLatch: NALFramingLatch(confirmed: true),
                          clearsUHDPaddingCrop: false),
             audio: nil, onInitCaptured: { initial.set($0) })
         let sample = [uncropped2160, idr].flatMap { [0, 0, UInt8($0.count >> 8), UInt8($0.count & 0xFF)] + $0 }
@@ -326,5 +328,18 @@ struct HEVCConformanceCropTests {
         let segment = try initSegment(transfer: transfer, dolbyVision: dolbyVision)
         #expect(!segment.isEmpty)
         #expect(clapWords(segment) == nil)
+    }
+
+    @Test("A Dolby Vision source served without its record still loses the clap")
+    func strippedDolbyVisionDropsSourceClap() throws {
+        let segment = try initSegment(transfer: AVCOL_TRC_UNSPECIFIED, dolbyVision: true, doviConfig: .strip)
+        #expect(!segment.isEmpty)
+        #expect(clapWords(segment) == nil)
+    }
+
+    @Test("A small HDR crop keeps its clap, since squeezing 8 lines is invisible and showing them is not")
+    func smallHDRCropKeepsClap() throws {
+        let segment = try initSegment(transfer: AVCOL_TRC_SMPTE2084, cropLines: 4)
+        #expect(clapWords(segment) == [3840, 1, 2152, 1, 0, 1, 0, 1])
     }
 }
