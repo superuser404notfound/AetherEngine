@@ -693,6 +693,11 @@ final class MP4SegmentMuxer {
             // `clap` of 3840x2160, so AVFoundation hides the padding lines the decoder now hands out.
             videoStream.pointee.codecpar.pointee.height = 2160 + Int32(HEVCConformanceCrop.paddingLines)
             Self.setTVOSPaddingClap(videoStream.pointee.codecpar, lines: HEVCConformanceCrop.paddingLines)
+        } else if Self.dropsSourceCleanAperture(videoStream.pointee.codecpar) {
+            av_packet_side_data_remove(videoStream.pointee.codecpar.pointee.coded_side_data,
+                                       &videoStream.pointee.codecpar.pointee.nb_coded_side_data,
+                                       AV_PKT_DATA_FRAME_CROPPING)
+            EngineLog.emit("[MP4SegmentMuxer] HDR source crop left out of the init segment: AVFoundation squeezes PQ and Dolby Vision into a clap instead of cropping, so the full frame goes out with its bars")
         }
         if video.stereo == .multiview {
             // movenc writes `lhvC` (the second layer's parameter sets, which the extradata carries after
@@ -1393,6 +1398,26 @@ final class MP4SegmentMuxer {
                 rec.pointee.dv_version_minor = 0
             }
             return
+        }
+    }
+
+    /// Whether the source's crop (an MP4 `clap`, which FFmpeg reads into `AV_PKT_DATA_FRAME_CROPPING`)
+    /// has to stay out of the init segment. movenc would write it back as a `clap`, and for HDR
+    /// AVFoundation does not crop to it: it scales every coded line into the aperture. A 2.40:1 film
+    /// stored as 3840x2160 with a clap of 3840x1600 then played squeezed vertically on an iPad Pro
+    /// (DV Profile 20 served as P5), and PQ on an Apple TV did the same with the 2176 padding crop
+    /// (AE#1094). Without the clap the full frame plays at its real geometry, bars included.
+    /// SDR keeps it, since AVFoundation crops correctly there. HLG is unmeasured and treated as PQ:
+    /// the cost of a wrong guess is visible bars instead of a squeezed picture.
+    static func dropsSourceCleanAperture(_ codecpar: UnsafePointer<AVCodecParameters>) -> Bool {
+        let sideData = codecpar.pointee.coded_side_data
+        let count = codecpar.pointee.nb_coded_side_data
+        guard av_packet_side_data_get(sideData, count, AV_PKT_DATA_FRAME_CROPPING) != nil else { return false }
+        switch codecpar.pointee.color_trc {
+        case AVCOL_TRC_SMPTE2084, AVCOL_TRC_ARIB_STD_B67:
+            return true
+        default:
+            return av_packet_side_data_get(sideData, count, AV_PKT_DATA_DOVI_CONF) != nil
         }
     }
 
