@@ -558,7 +558,7 @@ extension AetherEngine {
                 channel: channel, streamIndex: streamIndex, store: store, isReset: isReset,
                 window: window, coverageStart: coverageStart, retained: retained,
                 decoder: decoder, entries: entries, decodeEnd: step.decodeEnd,
-                gapHold: step.hold))
+                batchEnd: batchEnd, gapHold: step.hold))
         }
         return work
     }
@@ -652,6 +652,13 @@ extension AetherEngine {
                 coverageStart: coverageStart ?? window.from,
                 retained: runRetained,
                 harvestGap: gapHold)
+            if let lastDecoded,
+               SubtitleOverlayDrainer.needsCatchUp(
+                decodeEnd: decodeEnd, batchEnd: job.batchEnd, count: entries.count,
+                gapHeld: gapHold != nil, lastDecodedPts: lastDecoded, playhead: playhead,
+                horizon: Self.subtitleDrainCatchUpHorizonSeconds) {
+                subtitleDrainTickRequested = true   // AE#1174
+            }
             // #143/#204: a renderable composition at/after the playhead ends reconstruction while
             // decoding above. If the pass remains active with a candidate after the whole window,
             // finalize it. Raw packet presence cannot answer this: the landing line's own zero-object
@@ -3688,6 +3695,8 @@ struct SubtitleDrainChannelWork {
     let decoder: EmbeddedSubtitleDecoder
     let entries: [StoredSubtitlePacket]
     let decodeEnd: Int
+    /// AE#1174: where the cap alone would have cut, so the apply half can tell a capped batch.
+    let batchEnd: Int
     let gapHold: SubtitleOverlayDrainer.HarvestGapHold?
 }
 

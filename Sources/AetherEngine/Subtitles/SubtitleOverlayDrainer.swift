@@ -89,6 +89,23 @@ enum SubtitleOverlayDrainer {
         return end
     }
 
+    /// AE#1174: whether a tick the cap cut short runs again right away instead of on the loop's
+    /// next 0.5 s beat. On its own the cap is a throughput ceiling of about 512 packets a second,
+    /// and a typeset ASS passage at 60 events a frame needs about 1,440, so the cursor fell behind
+    /// the playhead and every later line of the passage was published past its end (reported on
+    /// the tvOS simulator: a 6 s passage drew for 2.5 s).
+    ///
+    /// Only while the cursor is short of `playhead + horizon`: past that the window's remainder is
+    /// not due yet and fills over the following beats, as #271 intends. Not when a harvest hole
+    /// stopped the tick (the store has nothing to give until the reader fills it) and not when the
+    /// window was decoded whole. Each chained tick still decodes off the MainActor and applies one
+    /// capped batch, so the actor is handed back between batches.
+    static func needsCatchUp(decodeEnd: Int, batchEnd: Int, count: Int, gapHeld: Bool,
+                             lastDecodedPts: Double, playhead: Double, horizon: Double) -> Bool {
+        guard !gapHeld, decodeEnd > 0, decodeEnd == batchEnd, batchEnd < count else { return false }
+        return lastDecodedPts < playhead + horizon
+    }
+
     /// #362: where a tick has to stop because the stored window has a hole the harvest is still
     /// filling, rather than a stretch the author left empty. Returns how many entries may decode,
     /// the position the hold is anchored on and the harvest sequence there, or nil when the window
