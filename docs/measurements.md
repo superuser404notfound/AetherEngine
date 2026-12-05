@@ -878,6 +878,19 @@ Measured 2026-12-04 on macOS 27 with AVPlayer, the click of a 1 kHz burst agains
 - `AVAssetReader` on the relay's segments showed why: without an edit list it reports an implicit edit starting at 0.088 s, which is 2112 samples at the 24 kHz the HE-AAC track decodes at.
 - An end-of-item still read (`holdOutgoingPicture(on:)`) depends on this too. With the audio no longer cut 44 ms short, the item in `Issue1113OutgoingPictureTests` ended at 4.008 to 4.012 s against a last frame at 4.000 s, and a seek 1 ms back from the item end rendered nothing. The seekable range ended at 4.000 s.
 
+### H.264 HDR on the media playlist on tvOS
+
+Measured: on an Apple TV 4K (A10X, tvOS 26.6.1) an H.264 Main PQ 2160p film whose HDR master was refused with `-11848` showed wrong colours on the media playlist, and the right colours on the software path. That decided that tvOS moves such a session to the software path.
+
+Current rule: [formats.md › HDR routing](formats.md#hdr-routing).
+
+All figures are SSIM of the shown picture against the source, read by one host's picture judge (Playova's round tool):
+
+- 2026-11-29, engine 7.66.0 with host patches: the media playlist read 0.54; a build that reloads on the software path after the refusal read 0.87 the same morning, the colour judged right (that run kept no log of the path).
+- 2026-12-01, this rule on main with five other open fixes: 0.873, then 0.868 and 0.871 for two more opens in the same process, the second of them routed media-direct by the latch and moved at load (`code=0`). An HEVC HDR10 film in the same state stayed native, the colour right.
+- The box was locked to HDR output (Format 4K HDR, Match Content off). In the same process it had just accepted an HEVC HDR master, and the H.264 HDR master was still refused, so on the A10X the refusal comes from the H.264 PQ master, not from a panel in SDR.
+- An earlier judge, on 2026-11-22, read the media playlist at 0.82 against the source and the same film on a Mac at 0.95. Those two are not comparable with the figures above.
+
 ## Host API
 
 Measurements and API history behind [api.md](api.md).
