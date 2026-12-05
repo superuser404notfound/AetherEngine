@@ -2872,7 +2872,7 @@ Neither live startup option (`liveStartupGraceSeconds`, `liveStartupSingleSegmen
 | `nativeVideoFrameRecovery` | false | Bounded recovery when native output stops advancing. See [Native video frame diagnostics and recovery](#native-video-frame-diagnostics-and-recovery). |
 
 - **`preferredDecodePath`.** The override applies to this session only and costs the source nothing: seeks, the audio switch and the title switch all keep working. It is the way out for the formats `VTCapabilityProbe` deliberately cannot classify, and for live H.264 / HEVC, which never reaches that check at all. On an `audioOnly` session it sends the audio to the FFmpeg host instead of AVPlayer.
-- **`escalatesToSoftwarePath`** covers two cases: a native session AVPlayer refuses over the media itself (`CoreMediaErrorDomain`), and a live join without an entry point the native route can open (`AetherEngine.LiveJoin`, AE#627).
+- **`escalatesToSoftwarePath`** covers three cases: a native session AVPlayer refuses over the media itself (`CoreMediaErrorDomain`), a live join without an entry point the native route can open (`AetherEngine.LiveJoin`, AE#627), and on tvOS an H.264 HDR source on the media playlist to a panel known to be in SDR (`AetherEngine.H264HDRMediaPlaylist`, PR #1165).
 
 ### Session
 
