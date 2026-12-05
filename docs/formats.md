@@ -915,7 +915,9 @@ The viewer sees a short jump at each stretch, then picture, sound and subtitles 
 | LFE in the fold | `lfeMixDB` | Keeps the LFE when the cap folds it away (AE#1044) |
 | Binaural | `binaural` | Renders surround and heights to stereo for headphones |
 
-**Channel cap (`maxChannels`).** The source is folded to at most that many channels with libswresample's own downmix (centre and surrounds at -3 dB, LFE dropped), the same fold the route would otherwise make. One addition: libswresample has no rule for a wide pair (WL/WR) and drops it, so the engine folds each wide into the front and the side (or back) on its side at -3 dB each. The same applies to a fold without shaping, in the bridge and the software decode; every layout without wides keeps libswresample's fold exactly. A cap decides the bridge encoder as a source with that many channels would, so a 5.1 source capped to stereo is FLAC, not stereo E-AC-3. A source is never upmixed.
+**Channel cap (`maxChannels`).** The source is folded to at most that many channels with libswresample's own downmix (centre and surrounds at -3 dB, LFE dropped), the same fold the route would otherwise make. A cap decides the bridge encoder as a source with that many channels would, so a 5.1 source capped to stereo is FLAC, not stereo E-AC-3. A source is never upmixed.
+
+**Wide speakers in a fold (AE#1197).** libswresample has no downmix rule for a wide pair (WL/WR) and leaves both channels silent. So whenever a layout with wides is folded into one without them, the engine folds each wide into the front and the side (or back) speaker on its side, at -3 dB each. This holds for every fold, with or without shaping: the cap, the bridge's E-AC-3 and FLAC folds, and the software decode. A 9.1.6 bed always has wides, so this matters most there. A layout without wides keeps libswresample's fold exactly.
 
 **LFE in the fold (`lfeMixDB`, -20 to +10 dB).** By default a fold that leaves the output without an LFE drops it. With a level set, the LFE is mixed into the fold instead (AE#1044).
 
