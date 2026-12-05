@@ -38,6 +38,7 @@ struct Issue1087DataStreamProbeParkingTests {
           arguments: [false, true])
     func dataTrackRetainsMetadata(isLive: Bool) throws {
         let ts = SyntheticTS.broadcast(accessUnits: 3000, audio: .ac4, data: .sparse)
+        #expect(ts.count > 5_000_000)
         let reader = ProbeReachReader(data: ts)
         let demuxer = Demuxer()
         try demuxer.open(reader: reader, formatHint: "mpegts", profile: .playback, isLive: isLive)
@@ -76,6 +77,22 @@ struct Issue1087DataStreamProbeParkingTests {
         defer { demuxer.close() }
         try demuxer.open(url: url)
         try expectVideoAcrossSparseData(demuxer)
+    }
+
+    @Test("a data track a later PMT adds is discarded before its first packet (AE#1087)")
+    func dataTrackAddedByLaterPMTIsDiscarded() throws {
+        let ts = SyntheticTS.broadcast(accessUnits: 3000, data: .addedLater)
+        let reader = ProbeReachReader(data: ts)
+        let demuxer = Demuxer()
+        try demuxer.open(reader: reader, formatHint: "mpegts", profile: .playback, isLive: true)
+        defer { demuxer.close() }
+        #expect(demuxer.stream(at: 1) == nil)
+
+        try expectVideoAcrossSparseData(demuxer)
+        let data = try #require(demuxer.stream(at: 1))
+        #expect(data.pointee.codecpar.pointee.codec_id == AV_CODEC_ID_BIN_DATA)
+        #expect(data.pointee.discard == AVDISCARD_ALL)
+        #expect(reader.highWaterMark < ts.count / 2)
     }
 
     private func expectVideoAcrossSparseData(_ demuxer: Demuxer) throws {

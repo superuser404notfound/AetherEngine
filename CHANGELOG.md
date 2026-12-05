@@ -207,7 +207,7 @@ the public-API contract.
 - **MPEG-TS keeps playing when an unidentified data track sends a packet (AE#1087 follow-up).**
   On the software path, restoring that track after stream analysis let FFmpeg hold audio and video
   while it tried to identify the track. MPEG-TS now keeps the track discarded after the analysis,
-  both on live sources and in recordings.
+  both on live sources and in recordings, and also discards such a track when a later PMT version adds it.
 
 - **`releaseScrubPreviewDecoders()` also closes the software session's still decoder (AE#1153).** The decoder
   that serves scrub stills from the packet cache or the live DVR ring stayed open after one hover until playback

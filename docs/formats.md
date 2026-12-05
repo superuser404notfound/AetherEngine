@@ -2047,6 +2047,7 @@ Measured through `aetherctl play --live` on a live-paced synthetic channel, medi
 - The content check ends after 2500 packets of that track, or once the queue holds the probe size (50 MiB). A caption track sends a packet every few seconds, so it is always the 50 MiB, read at the wire rate on a live source. The reported channel spent 13 to 17 s there before the host's watchdog gave up.
 - Whether it happens depends on which comes first after the tune, a caption packet or the first picture. That is why the same channel sometimes opened at once.
 - The engine sets such a track to `AVDISCARD_ALL` during the analysis. Live and recorded MPEG-TS keep that setting so a later packet cannot hold up software playback. Other containers restore the previous discard setting after the analysis.
+- A track that a later PMT version adds mid-broadcast (captions that start after the tune) is set to `AVDISCARD_ALL` on the read that creates it, before its first packet arrives.
 - This skips content identification for the discarded track. Tracks missing the descriptor FFmpeg needs stay `bin_data`. Tracks FFmpeg identifies from their descriptors, such as DTS, AC-3, teletext and DVB subtitles, keep their usual handling.
 
 Measured with `aetherctl play --live` on a synthetic channel shaped like the report (HEVC Main 10 720p59.94, two AC-4 tracks, one caption track whose first packet comes before the first picture), paced at 7.3 Mbit/s. Before, the analysis had not finished after 40 s and 36 MB. After, it took 366 ms and 329 KB, and the session played.

@@ -468,6 +468,9 @@ public final class Demuxer: @unchecked Sendable {
     /// that is not the exact defect shape, which is decided once, on the first read.
     private var compositionRepair: (any H264TimestampRepairSession)?
     private var compositionRepairEvaluated = false
+    /// Set by the probe on MPEG-TS: unnamed data streams stay at `AVDISCARD_ALL` for the whole session,
+    /// including ones a later PMT version adds. (#1087)
+    private var keepsUnnamedDataDiscarded = false
 
     /// Audit HLS-103: packets `peekPackets` read ahead of the cursor on a source that cannot rewind.
     /// They are already through everything `readPacket` does to a packet (the #409 repair, the
@@ -1482,8 +1485,8 @@ public final class Demuxer: @unchecked Sendable {
         let callReturn = DispatchTime.now().uptimeNanoseconds
         unparkUnresolvableAudio(ctx, parked)
         unparkPGSSubtitles(ctx, parkedPGS)
-        let isMPEGTS = ctx.pointee.iformat.map { String(cString: $0.pointee.name) == "mpegts" } ?? false
-        if !isMPEGTS {
+        keepsUnnamedDataDiscarded = Demuxer.isMPEGTS(ctx)
+        if !keepsUnnamedDataDiscarded {
             unparkUnnamedDataStreams(ctx, parkedData)
         }
         unparkUnnamedAttachments(ctx, parkedAttachments)
@@ -1522,7 +1525,7 @@ public final class Demuxer: @unchecked Sendable {
     private func makeProbeReport(_ ctx: UnsafeMutablePointer<AVFormatContext>, parkedAudio: [Int],
                                  bytesBefore: Int64, callStart: UInt64, callReturn: UInt64,
                                  headerWaitReleasedAfter: UInt64?, attachmentsParked: Int) -> ProbeReport {
-        let isMPEGTS = ctx.pointee.iformat.map { String(cString: $0.pointee.name) == "mpegts" } ?? false
+        let isMPEGTS = Demuxer.isMPEGTS(ctx)
         var programs = 0
         var pmtMissing = 0
         for i in 0..<Int(ctx.pointee.nb_programs) {
@@ -1707,9 +1710,11 @@ public final class Demuxer: @unchecked Sendable {
     /// its content, so an undescribed audio track in such a mux stays `bin_data` instead of turning
     /// into, say, DTS. FFmpeg names every descriptor-carrying form (AC-3, E-AC-3, DTS, AC-4, Opus,
     /// teletext, DVB subtitles), so what is left is a broken mux.
-    private func parkUnnamedDataStreams(_ ctx: UnsafeMutablePointer<AVFormatContext>) -> [(Int, AVDiscard)] {
+    private func parkUnnamedDataStreams(_ ctx: UnsafeMutablePointer<AVFormatContext>,
+                                        from first: Int = 0) -> [(Int, AVDiscard)] {
         var parked: [(Int, AVDiscard)] = []
-        for i in 0..<Int(ctx.pointee.nb_streams) {
+        let count = Int(ctx.pointee.nb_streams)
+        for i in min(max(0, first), count)..<count {
             guard let stream = ctx.pointee.streams[i], let codecpar = stream.pointee.codecpar,
                   Self.dataNeedsNoProbe(codecID: codecpar.pointee.codec_id,
                                         codecType: codecpar.pointee.codec_type)
@@ -2527,6 +2532,10 @@ public final class Demuxer: @unchecked Sendable {
     /// nil before open. This is what the demuxer is actually reading, which on a remux or transcode session
     /// is the delivered container and not the one the library holds; the two differ exactly when a host's
     /// server-side metadata would mislead.
+    static func isMPEGTS(_ ctx: UnsafeMutablePointer<AVFormatContext>) -> Bool {
+        ctx.pointee.iformat.map { String(cString: $0.pointee.name) == "mpegts" } ?? false
+    }
+
     var containerFormatName: String? {
         guard let ctx = formatContext, let name = ctx.pointee.iformat?.pointee.name else { return nil }
         return String(cString: name)
@@ -3316,7 +3325,12 @@ public final class Demuxer: @unchecked Sendable {
         var packet: UnsafeMutablePointer<AVPacket>? = trackedPacketAlloc()
         guard packet != nil else { return nil }
         let ret = av_read_frame(ctx, packet)
-        if Int(ctx.pointee.nb_streams) != streamTableSize { refreshStreamTableLocked() }
+        if Int(ctx.pointee.nb_streams) != streamTableSize {
+            // A PMT update can add an undescribed private PID mid-playback. Discard it before its first
+            // PES, or that PES starts the same content sniff the probe kept out. (#1087)
+            if keepsUnnamedDataDiscarded { _ = parkUnnamedDataStreams(ctx, from: streamTableSize) }
+            refreshStreamTableLocked()
+        }
         do {
             try probeControl?.check()
             if ret >= 0, let packet { try probeControl?.receivedPacket(packet) }
@@ -4251,6 +4265,7 @@ public final class Demuxer: @unchecked Sendable {
         formatContext = nil
         compositionRepair = nil
         compositionRepairEvaluated = false
+        keepsUnnamedDataDiscarded = false
         refreshStreamTableLocked()
         accessLock.unlock()
 
@@ -4353,7 +4368,7 @@ private final class DemuxInterrupt: @unchecked Sendable {
 
     func armHeaderWait(_ ctx: UnsafeMutablePointer<AVFormatContext>, startedAt: UInt64) {
         headerWaitContext = ctx
-        headerWaitIsMPEGTS = ctx.pointee.iformat.map { String(cString: $0.pointee.name) == "mpegts" } ?? false
+        headerWaitIsMPEGTS = Demuxer.isMPEGTS(ctx)
         headerWaitStart = startedAt
         headerWaitCounted = 0
         headerWaitLastProgress = startedAt
