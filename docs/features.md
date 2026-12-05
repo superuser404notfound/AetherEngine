@@ -23,6 +23,7 @@ What AetherEngine plays and what it does for your app (the host), one section pe
 | --- | --- |
 | Files | MKV, MP4, WebM, MPEG-TS, AVI, ASF / WMV, OGG, FLV, RealMedia (.rm / .rmvb), 3GP / 3G2 |
 | Discs | DVD-Video and Blu-ray (decrypted), as an ISO image or as a `BDMV` / `VIDEO_TS` folder (`DiscDirectoryReader`), with selectable titles and chapters, demuxed through the normal path. See [formats.md › Disc](formats.md#disc-dvd--blu-ray-iso) |
+| Encrypted MP4 | MP4 and fragmented MP4 with clear-key CENC encryption, when the host passes the keys (`LoadOptions.decryption`). No DRM. See [formats.md › Encrypted MP4](formats.md#encrypted-mp4-clear-key-cenc) |
 | MPEG-DASH | Remote on-demand manifests: static, one Period, `SegmentBase`, unencrypted |
 | HLS | Remote HLS through AVPlayer, live HLS through the engine's own ingest (see [Live TV and DVR](#live-tv-and-dvr)) |
 
@@ -210,4 +211,5 @@ These are deliberate:
 - **No playlist or queue.** Call `load(url:)` for the next item.
 - **No subtitle overlay.** The engine emits `SubtitleCue` (text or `CGImage`); your UI draws it.
 - **No custom renderer.** The picture goes through Apple's display stack (AVPlayerLayer or AVSampleBufferDisplayLayer). Metal runs only in opt-in stages (upscaling, tone mapping, the FEL composer) and in GPU deinterlacing.
+- **No DRM.** FairPlay, Widevine and PlayReady are out. Clear-key CENC MP4 plays when the host has the keys.
 - **No third-party networking.** `URLSession` moves the bytes, so TLS, HTTP/3, proxies and MDM rules work for free.
