@@ -201,8 +201,11 @@ the public-API contract.
 - **A fold no longer drops a wide pair (AE#1197).** libswresample's downmix has no rule for wide speakers
   (WL/WR), so a layout with wides folded into one without them lost both channels. That hit the software
   decode of an 8-channel `FL FR FC LFE SL SR WL WR` (whose 7.1 output has backs, not wides), its E-AC-3 5.1
-  bridge, and any `maxChannels` cap. Each wide now folds into the front and the side on its side at -3 dB.
-  Every layout without wides keeps libswresample's fold exactly (`docs/formats.md`, PR #1198).
+  bridge, the audio tap's mono downmix, and any `maxChannels` cap. Each wide now folds into the front and the
+  side on its side at -3 dB, scaled to the front's power, so in a stereo fold it is never louder than the front.
+  On an integer output (the FLAC bridge) the rest of a fold with wides plays 3 to 4.6 dB lower, since the fold is
+  still scaled to full scale. Every layout without wides keeps libswresample's fold exactly (`docs/formats.md`,
+  PR #1198).
 - **Scrub previews of a disc folder or a custom ISO reader show the selected title (AE#1170).** For a custom
   reader, `makeFrameExtractor()` built its extractor without the title, so after `selectTitle(id:)` the
   stills of a `DiscDirectoryReader`, an `HTTPDiscDirectoryReader` or a custom ISO still came from the main

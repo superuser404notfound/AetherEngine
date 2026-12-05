@@ -917,7 +917,11 @@ The viewer sees a short jump at each stretch, then picture, sound and subtitles 
 
 **Channel cap (`maxChannels`).** The source is folded to at most that many channels with libswresample's own downmix (centre and surrounds at -3 dB, LFE dropped), the same fold the route would otherwise make. A cap decides the bridge encoder as a source with that many channels would, so a 5.1 source capped to stereo is FLAC, not stereo E-AC-3. A source is never upmixed.
 
-**Wide speakers in a fold (AE#1197).** libswresample has no downmix rule for a wide pair (WL/WR) and leaves both channels silent. So whenever a layout with wides is folded into one without them, the engine folds each wide into the front and the side (or back) speaker on its side, at -3 dB each. This holds for every fold, with or without shaping: the cap, the bridge's E-AC-3 and FLAC folds, and the software decode. A 9.1.6 bed always has wides, so this matters most there. A layout without wides keeps libswresample's fold exactly.
+**Wide speakers in a fold (AE#1197).** libswresample has no downmix rule for a wide pair (WL/WR) and leaves both channels silent. So whenever a layout with wides is folded into one without them, the engine folds each wide into the front and the side (or back) speaker on its side, at -3 dB each, and scales that to the front speaker's power. Where front and side reach different speakers (a 5.1 or 7.1 fold) the wide splits 0.707 / 0.707. Where they land on one speaker (stereo, mono) the wide comes out at the front's own level there, never louder. A side without a side or back channel gets the front's column as it is.
+
+This covers every fold in the engine: the `maxChannels` cap, the bridge's E-AC-3 and FLAC folds without shaping, the software decode and the audio tap's mono downmix. A 9.1.6 bed always has wides, so it matters most there. A layout without wides keeps libswresample's fold exactly.
+
+On an integer output (the FLAC bridge) libswresample scales its fold so no output channel sums past full scale. The wides add to those sums, so after a fold with wides the other channels play lower than libswresample's fold without the wides did. That is 3 dB in a stereo fold and 4.6 dB in a 5.1 fold.
 
 **LFE in the fold (`lfeMixDB`, -20 to +10 dB).** By default a fold that leaves the output without an LFE drops it. With a level set, the LFE is mixed into the fold instead (AE#1044).
 

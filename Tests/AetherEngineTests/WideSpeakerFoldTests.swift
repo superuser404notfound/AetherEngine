@@ -11,7 +11,7 @@ import AetherLibavutil
 /// one without them lost both channels outright: the software decode of an 8-channel
 /// `FL FR FC LFE SL SR WL WR` (its 7.1 output has backs, not wides), the E-AC-3 5.1 bridge, and any
 /// `AudioShaping` cap.
-@Suite("Folds keep the wide pair", .timeLimit(.minutes(3)))
+@Suite("Folds keep the wide pair (AE#1197)", .timeLimit(.minutes(3)))
 struct WideSpeakerFoldTests {
 
     static let withWides = "FL+FR+FC+LFE+SL+SR+WL+WR"
@@ -23,7 +23,7 @@ struct WideSpeakerFoldTests {
         return layout
     }
 
-    @Test("the shaping matrix sends every wide into the fold", arguments: ["stereo", "5.1", "7.1"])
+    @Test("AE#1197: the shaping matrix sends every wide into the fold", arguments: ["stereo", "5.1", "7.1"])
     func shapingMatrix(target: String) throws {
         var input = try Self.layout(Self.withWides)
         defer { av_channel_layout_uninit(&input) }
@@ -37,7 +37,32 @@ struct WideSpeakerFoldTests {
         }
     }
 
-    @Test("a layout without wides folds exactly as libswresample folds it")
+    /// The wide lands at the front's power: split -3 dB / -3 dB where front and side reach different
+    /// speakers, and at the front's own level where both land on one (stereo, mono). The first version
+    /// put it at 1.207 on L in stereo, 1.6 dB over the front.
+    @Test("AE#1197: a folded wide is as loud as the front on its side", arguments: ["mono", "stereo", "5.1", "7.1"])
+    func wideLevel(target: String) throws {
+        var input = try Self.layout(Self.withWides)
+        defer { av_channel_layout_uninit(&input) }
+        var output = try Self.layout(target)
+        defer { av_channel_layout_uninit(&output) }
+        let matrix = try #require(AudioShapingMatrix.plainFold(input: &input, output: &output, normalized: false))
+        let n = Int(input.nb_channels)
+        func power(_ c: Int) -> Double { (0..<Int(output.nb_channels)).reduce(0) { $0 + pow(matrix[$1 * n + c], 2) } }
+        for (wide, front) in [(6, 0), (7, 1)] {
+            #expect(abs(power(wide) - power(front)) < 1e-9, "\(target): wide \(power(wide)), front \(power(front))")
+            // Where front and side share speakers, the wide must not top the front on any of them.
+            for o in 0..<Int(output.nb_channels) where target == "mono" || target == "stereo" {
+                #expect(matrix[o * n + wide] <= matrix[o * n + front] + 1e-9, "\(target): wide over the front on \(o)")
+            }
+        }
+        if target == "5.1" {
+            let half = 0.5.squareRoot()
+            #expect(abs(matrix[0 * n + 6] - half) < 1e-9 && abs(matrix[4 * n + 6] - half) < 1e-9, "WL splits FL / SL")
+        }
+    }
+
+    @Test("AE#1197: a layout without wides folds exactly as libswresample folds it")
     func otherLayoutsUntouched() throws {
         for (source, target) in [("7.1", "5.1"), ("7.1(wide)", "stereo"), ("5.1", "stereo")] {
             var input = try Self.layout(source)
@@ -49,7 +74,7 @@ struct WideSpeakerFoldTests {
         }
     }
 
-    @Test("a normalized plain fold is the plain one scaled to a loudest row of 1", arguments: ["stereo", "5.1"])
+    @Test("AE#1197: a normalized plain fold is the plain one scaled to a loudest row of 1", arguments: ["stereo", "5.1"])
     func normalizedPlainFold(target: String) throws {
         var input = try Self.layout(Self.withWides)
         defer { av_channel_layout_uninit(&input) }
@@ -109,7 +134,7 @@ struct WideSpeakerFoldTests {
         return peaks
     }
 
-    @Test("the software decode of FL FR FC LFE SL SR WL WR plays both wides")
+    @Test("AE#1197: the software decode of FL FR FC LFE SL SR WL WR plays both wides")
     func softwareDecodeKeepsWides() throws {
         for (channel, name) in [(6, "WL"), (7, "WR")] {
             let peaks = try softwareDecodePeaks(toneOn: channel)

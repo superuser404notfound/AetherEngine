@@ -165,6 +165,11 @@ final class AudioTapDecoder: @unchecked Sendable {
             return false
         }
         deliveredChannels = .downmix
+        // libswresample's mono fold drops a wide pair; the dialogue matrix below replaces this one.
+        if let swr = swrContext {
+            AudioShapingMatrix.applyPlainFold(to: swr, input: &inLayout, output: &outLayout,
+                                              outputFormat: AV_SAMPLE_FMT_FLT)
+        }
         if requestedChannels == .dialogue, let centre = Self.centreIndex(of: &inLayout) {
             // One output row: the centre at unity, every other input channel at zero.
             var matrix = [Double](repeating: 0, count: Int(inLayout.nb_channels))

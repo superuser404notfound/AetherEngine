@@ -89,14 +89,17 @@ enum AudioShapingMatrix {
     /// libswresample's downmix drops a wide pair (WL/WR) it has no output for: it has rules for the
     /// front-of-centre pair, the sides and the backs, none for wides. A wide sits between the front and
     /// the side speaker, so a dropped wide's column becomes the front's and the surround's columns at
-    /// -3 dB each (the front's alone when that side has no side or back channel). Columns libswresample
-    /// placed are left as they are.
+    /// -3 dB each (the front's alone when that side has no side or back channel), scaled to the front
+    /// column's power. Without that scale a stereo fold, where front and side both land on L, put the
+    /// wide at 1.207 there, 1.6 dB over the front itself (AE#1197 review). Columns libswresample placed
+    /// are left as they are.
     static func foldWides(_ matrix: inout [Double], input: UnsafePointer<AVChannelLayout>, inCount: Int, outCount: Int) {
         func index(_ channel: AVChannel) -> Int? {
             let i = av_channel_layout_index_from_channel(input, channel)
             return i >= 0 && Int(i) < inCount ? Int(i) : nil
         }
         func column(_ c: Int) -> [Double] { (0..<outCount).map { matrix[$0 * inCount + c] } }
+        func power(_ column: [Double]) -> Double { column.reduce(0) { $0 + $1 * $1 } }
         let sides: [(AVChannel, AVChannel, [AVChannel])] = [
             (AV_CHAN_WIDE_LEFT, AV_CHAN_FRONT_LEFT, [AV_CHAN_SIDE_LEFT, AV_CHAN_BACK_LEFT]),
             (AV_CHAN_WIDE_RIGHT, AV_CHAN_FRONT_RIGHT, [AV_CHAN_SIDE_RIGHT, AV_CHAN_BACK_RIGHT]),
@@ -105,10 +108,16 @@ enum AudioShapingMatrix {
         for (wide, front, surrounds) in sides {
             guard let w = index(wide), column(w).allSatisfy({ $0 == 0 }), let f = index(front) else { continue }
             let frontColumn = column(f)
-            let surroundColumn = surrounds.lazy.compactMap(index).first.map(column)
-            for o in 0..<outCount {
-                matrix[o * inCount + w] = surroundColumn.map { half * frontColumn[o] + half * $0[o] } ?? frontColumn[o]
+            var folded = frontColumn
+            if let surround = surrounds.lazy.compactMap(index).first.map(column) {
+                folded = zip(frontColumn, surround).map { half * $0 + half * $1 }
+                let foldedPower = power(folded)
+                if foldedPower > 0 {
+                    let scale = (power(frontColumn) / foldedPower).squareRoot()
+                    folded = folded.map { $0 * scale }
+                }
             }
+            for o in 0..<outCount { matrix[o * inCount + w] = folded[o] }
         }
     }
 
@@ -129,18 +138,8 @@ enum AudioShapingMatrix {
             av_channel_layout_index_from_channel(&input, channel) >= 0
                 && av_channel_layout_index_from_channel(&output, channel) < 0
         }
-        guard dropsWide else { return nil }
-        var matrix = [Double](repeating: 0, count: inCount * outCount)
-        // maxval stays INT_MAX and the normalization is done below: a maxval libswresample's own fold
-        // exceeds (1, for an integer output) makes swr_build_matrix2 rescale a full SWR_CH_MAX x SWR_CH_MAX
-        // grid at this stride, far past this inCount x outCount buffer, the overrun `coefficients` avoids.
-        let built = matrix.withUnsafeMutableBufferPointer { buf in
-            swr_build_matrix2(&input, &output, 0.5.squareRoot(), 0.5.squareRoot(), 0,
-                              Double(Int32.max), 0,
-                              buf.baseAddress, inCount, AV_MATRIX_ENCODING_NONE, nil)
-        }
-        guard built >= 0 else { return nil }
-        foldWides(&matrix, input: &input, inCount: inCount, outCount: outCount)
+        guard dropsWide, var matrix = coefficients(input: &input, output: &output, dialogueGain: 1) else { return nil }
+        // Normalized here, not through swr_build_matrix2's maxval: see the overrun note in `coefficients`.
         if normalized {
             let peak = (0..<outCount).map { o in (0..<inCount).reduce(0) { $0 + abs(matrix[o * inCount + $1]) } }.max() ?? 1
             if peak > 1 { matrix = matrix.map { $0 / peak } }
@@ -158,6 +157,17 @@ enum AudioShapingMatrix {
         if ret < 0 {
             EngineLog.emit("[AudioShaping] swr_set_matrix refused the wide-pair fold (\(ret)); "
                            + "the default downmix stands", category: .session)
+        }
+    }
+
+    /// The matrix every resampler in the engine gets before `swr_init`: the shaping stage's when there
+    /// is one, else the plain fold, which differs from libswresample's own only for a wide pair.
+    static func applyFold(stage: AudioShapingStage?, to swr: OpaquePointer, input: UnsafePointer<AVChannelLayout>,
+                          output: UnsafePointer<AVChannelLayout>, outputFormat: AVSampleFormat) {
+        if let stage {
+            stage.applyMatrix(to: swr, input: input, output: output)
+        } else {
+            applyPlainFold(to: swr, input: input, output: output, outputFormat: outputFormat)
         }
     }
 
