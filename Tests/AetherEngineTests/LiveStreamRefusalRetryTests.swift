@@ -402,25 +402,72 @@ struct LiveStreamRefusalRetryTests {
         #expect(origin.requestCount <= 8, "\(origin.requestCount) requests for \(drained.bytes) B")
     }
 
+    /// What a charged reconnect writes for this reader. Every rung of the ladder logs one of these,
+    /// so their absence is the property itself; a wall-clock bound stood in for it and tripped once
+    /// in the full suite at 18 s while the reader logged nothing of the kind (2026-12-05).
+    private static func chargedReconnects(_ tap: EngineLogCapture, label: String) -> [String] {
+        let marks = ["faulted", "conn ended at", "stall", "exhausted", "gave up"]
+        return tap.lines.filter { line in
+            line.contains("] \(label) ") && marks.contains { line.contains($0) }
+        }
+    }
+
+    private static func makeTappedLiveReader(_ url: URL, label: String) -> AVIOReader {
+        // The real backoff: a charged reconnect would cost seconds, not milliseconds.
+        AVIOReader(url: url, label: label, prefetchEnabled: true, isLive: true,
+                   backoffScale: 1, liveRefusalRetryBudget: AVIOReader.liveRefusalRetryBudget)
+    }
+
     @Test("a live source that ends every connection after real data keeps playing at full pace")
     func healthyShortConnectionsStayOffTheLadder() throws {
         // 128 KB: past what any notice is, short of minReconnectProgress, the low-bitrate shape.
         let chunk = Self.streamBytes(count: 700)
         let origin = try #require(ScriptedOrigin { _ in .init(status: 200, body: chunk) })
         defer { origin.stop() }
-        // The real backoff: a charged reconnect would cost seconds, not milliseconds.
-        let reader = Self.makeLiveReader(origin.url, backoffScale: 1)
+        let tap = EngineLogCapture()
+        defer { tap.end() }
+        let label = "live-\(origin.port)"
+        let reader = Self.makeTappedLiveReader(origin.url, label: label)
         defer { reader.markClosed(); reader.close() }
         try reader.open()
 
-        let started = DispatchTime.now()
         let drained = Self.drain(reader, expectedBytes: chunk.count * 16)
-        let spent = Double(DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds) / 1e9
 
         // Sixteen connections: past the never-productive cap and past the full twelve, so a charged
         // ladder would have given up, not just slowed down.
         #expect(drained.failure == nil)
         #expect(drained.bytes == chunk.count * 16)
-        #expect(spent < 2, "sixteen connections took \(spent) s")
+        #expect(Self.chargedReconnects(tap, label: label).isEmpty,
+                "\(Self.chargedReconnects(tap, label: label))")
+    }
+
+    @Test("a reader that lags a healthy live source does not charge its connection ends")
+    func laggingReaderDoesNotChargeHealthyEnds() throws {
+        let chunk = Self.streamBytes(count: 700)
+        let origin = try #require(ScriptedOrigin { _ in .init(status: 200, body: chunk) })
+        defer { origin.stop() }
+        let tap = EngineLogCapture()
+        defer { tap.end() }
+        let label = "live-\(origin.port)"
+        let reader = Self.makeTappedLiveReader(origin.url, label: label)
+        defer { reader.markClosed(); reader.close() }
+        try reader.open()
+
+        // Small reads with a pause each: every connection ends while the window still holds its
+        // bytes, which is the serve path's refill rather than the empty window's. Before, each of
+        // those ends was logged as a faulted connection and charged to the unproductive streak.
+        let buf = UnsafeMutablePointer<UInt8>.allocate(capacity: 16 * 1024)
+        defer { buf.deallocate() }
+        var total = 0
+        while total < chunk.count * 6 {
+            Thread.sleep(forTimeInterval: 0.01)
+            let n = reader.read(into: buf, size: Int32(min(16 * 1024, chunk.count * 6 - total)))
+            if n <= 0 { break }
+            total += Int(n)
+        }
+
+        #expect(total == chunk.count * 6)
+        #expect(Self.chargedReconnects(tap, label: label).isEmpty,
+                "\(Self.chargedReconnects(tap, label: label))")
     }
 }

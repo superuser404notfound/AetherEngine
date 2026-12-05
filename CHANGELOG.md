@@ -117,6 +117,14 @@ the public-API contract.
 
 ### Fixed
 
+- **A live reader that lags its source no longer counts healthy connection ends as faults.** A live
+  source that closes every connection after real data was reconnected for free once the reader had read
+  everything, but when the reader was still behind, the same end went through the faulted-runway refill.
+  The log said `replacing a faulted connection` for every connection, and the unproductive streak rose on a
+  stream that never failed. Both paths now apply the same rule (more than 64 KB delivered is a healthy end).
+  The full-pace test checks the log for charged reconnects instead of a two-second clock, which once read
+  18 s in the full suite.
+
 - **A resumed title ends on time when it reaches its end (AE#1177).** A session that started mid-title can
   run with AVPlayer's clock a second or two behind the title's own time. At the real end the engine read that
   as an early end and seeked into nothing, so the state sat on buffering or paused and `.ended` came 20 s

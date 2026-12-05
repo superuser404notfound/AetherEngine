@@ -3063,7 +3063,13 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                 let frontier = winStart + Int64(window.count)
                 if activeTransfer == nil, undrained <= Self.winLowWater,
                    isLive || fileSize <= 0 || frontier < fileSize {
-                    if connEndedAtRangeEnd || connEndedByBackpressure {
+                    // A live generation that delivered real data and then ended is the healthy end
+                    // the empty-window path reconnects for free (`endedInError` above). Charged here
+                    // instead, a reader that lagged its source logged every such end as a faulted
+                    // connection and ran the unproductive streak up on a stream that never failed.
+                    let liveEndedHealthy = isLive && connEnded && connFirstDataSeen
+                        && genDeliveredBytes > Self.liveTextNoticeMaxBytes
+                    if connEndedAtRangeEnd || connEndedByBackpressure || liveEndedHealthy {
                         refillFrom = frontier
                     } else if connEnded, Date() >= nextFaultedRefillAt {
                         refillFrom = frontier
