@@ -89,10 +89,10 @@ struct DamagedStretchSkipTests {
     @Test("The skip is taken a quarter second before the hole, and only until the resume point")
     func reachedWindow() {
         let stretch = AetherEngine.DamagedStretch(from: 1714.517, resume: 1720)
-        #expect(!stretch.reached(atItemSeconds: 1714.2))
-        #expect(stretch.reached(atItemSeconds: 1714.3))
-        #expect(stretch.reached(atItemSeconds: 1716))
-        #expect(!stretch.reached(atItemSeconds: 1720))
+        #expect(!stretch.reached(atSourceSeconds: 1714.2))
+        #expect(stretch.reached(atSourceSeconds: 1714.3))
+        #expect(stretch.reached(atSourceSeconds: 1716))
+        #expect(!stretch.reached(atSourceSeconds: 1720))
     }
 
     @Test("A stretch arms again only once the playhead is back before it")
@@ -102,5 +102,15 @@ struct DamagedStretchSkipTests {
         // fire twice; a viewer who goes back to before the stretch gets it skipped again.
         #expect(stretch.armingSeconds < stretch.from - AetherEngine.DamagedStretch.leadSeconds)
         #expect(abs(stretch.armingSeconds - (1714.517 - 1.25)) < 1e-9)
+    }
+
+    @Test("A fold and an audio hole from one damage make one stretch")
+    func overlappingReportsWiden() {
+        var stretch = AetherEngine.DamagedStretch(from: 1714.517, resume: 1720)
+        #expect(stretch.overlaps(from: 1716, resume: 1724))
+        stretch.widen(from: 1716, resume: 1724)
+        #expect(stretch.from == 1714.517)
+        #expect(stretch.resume == 1724)
+        #expect(!stretch.overlaps(from: 1730, resume: 1736))
     }
 }

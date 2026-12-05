@@ -5569,7 +5569,8 @@ final class HLSSegmentProducer: @unchecked Sendable {
                 let inferred = SourceTimestampBounds.difference(next, packet.pointee.dts)
                 // A frame before a hole would take the whole hole as its duration and hide it from
                 // fillAudioHole (Matroska AAC without BlockDuration). It plays one codec frame.
-                let frame = isLive ? nil : Self.codecFrameDuration(audio)
+                let frame = isLive ? nil : (Self.codecFrameDuration(audio)
+                                            ?? (audioFallbackDurationPts > 0 ? audioFallbackDurationPts : nil))
                 if let frame, Double(inferred) * av_q2d(audio.inputTimeBase) >= Self.audioHoleThresholdSeconds {
                     packet.pointee.duration = frame
                 } else {

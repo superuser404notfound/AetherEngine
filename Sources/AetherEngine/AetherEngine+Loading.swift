@@ -43,13 +43,13 @@ extension AetherEngine {
             .withLiveReopenURL(options.isLive && !isCustomSource ? liveReopenURL : nil)
     }
 
-    /// A damaged stretch of the source the session found ahead of the playhead, on the item axis,
-    /// kept for the session so a second pass over it skips too (`skipDamagedStretchIfReached`).
-    func noteDamagedStretch(fromItemSeconds from: Double, resumeItemSeconds resume: Double) {
+    /// A damaged stretch of the source the session found ahead of the playhead, in source seconds,
+    /// kept for the session so a second pass over it skips too (`skipDamagedStretchIfReached`). A
+    /// report that overlaps a known stretch widens it, so one damage is one skip.
+    func noteDamagedStretch(fromSourceSeconds from: Double, resumeSourceSeconds resume: Double) {
         guard !isLive, resume > from else { return }
-        if let index = damagedStretches.firstIndex(where: { abs($0.from - from) < 0.5 }) {
-            // A re-mux reports the same stretch again; the later resume point wins.
-            damagedStretches[index].resume = max(damagedStretches[index].resume, resume)
+        if let index = damagedStretches.firstIndex(where: { $0.overlaps(from: from, resume: resume) }) {
+            damagedStretches[index].widen(from: from, resume: resume)
             return
         }
         damagedStretches.append(DamagedStretch(from: from, resume: resume))
@@ -65,33 +65,35 @@ extension AetherEngine {
     /// on the same device and file kept picture, sound and subtitles together. Taken when the playhead
     /// arrives rather than when the session finds the hole, which is seconds to minutes ahead, so
     /// nothing before the damage is cut. A stretch arms again once the playhead is back before it.
+    ///
+    /// `itemSeconds` is the raw clock; the tick's own shift folds it onto source time, as it does for
+    /// the published playhead, and the same shift places the resume point.
     func skipDamagedStretchIfReached(itemSeconds value: Double) {
-        guard !isLive, !damagedStretches.isEmpty else { return }
-        for index in damagedStretches.indices where value < damagedStretches[index].armingSeconds {
+        // A seek or a recovery owns the clock; its samples bounce and are neither the playhead arriving
+        // nor the playhead going back.
+        guard !isLive, !damagedStretches.isEmpty, !isSeeking, pendingRecoverySeekClockTarget == nil else { return }
+        let source = value + playlistShiftSeconds
+        for index in damagedStretches.indices where source < damagedStretches[index].armingSeconds {
             damagedStretches[index].armed = true
         }
-        // A seek or a recovery owns the clock; its samples bounce and are not the playhead arriving.
-        guard !isSeeking, pendingRecoverySeekClockTarget == nil,
-              let index = damagedStretches.firstIndex(where: { $0.armed && $0.reached(atItemSeconds: value) })
+        guard let index = damagedStretches.firstIndex(where: { $0.armed && $0.reached(atSourceSeconds: source) })
         else { return }
         damagedStretches[index].armed = false
         let stretch = damagedStretches[index]
-        // The resume point on the published axis, folded with the shift that applies there.
-        let shift = presentationAxis.shiftSeconds(atItemSeconds: stretch.resume) ?? playlistShiftSeconds
-        let target = PresentationAxis.display(
-            sourcePTS: stretch.resume + shift + liveItemAxisOffsetSeconds,
-            origin: displayOrigin(forShift: shift))
+        let target = PresentationAxis.display(sourcePTS: stretch.resume,
+                                              origin: displayOrigin(forShift: playlistShiftSeconds))
         EngineLog.emit(
             "[AetherEngine] damaged stretch from " + String(format: "%.3f", stretch.from)
-            + "s reached at " + String(format: "%.3f", value) + "s; skipping to "
+            + "s reached at " + String(format: "%.3f", source) + "s; skipping to "
             + String(format: "%.3f", stretch.resume) + "s",
             category: .engine
         )
         Task { @MainActor [weak self] in await self?.seek(to: target) }
     }
 
+    /// One damaged stretch in source seconds.
     struct DamagedStretch: Equatable, Sendable {
-        let from: Double
+        var from: Double
         var resume: Double
         /// Cleared by the skip, set again when the playhead is back before the stretch, so a seek that
         /// lands a little short of `resume` cannot skip twice.
@@ -101,7 +103,14 @@ extension AetherEngine {
         /// How far before the stretch the playhead must be for it to arm again.
         static let rearmSeconds = 1.0
         var armingSeconds: Double { from - Self.leadSeconds - Self.rearmSeconds }
-        func reached(atItemSeconds value: Double) -> Bool { value >= from - Self.leadSeconds && value < resume }
+        func reached(atSourceSeconds value: Double) -> Bool { value >= from - Self.leadSeconds && value < resume }
+        func overlaps(from other: Double, resume otherResume: Double) -> Bool {
+            other < resume && otherResume > from
+        }
+        mutating func widen(from other: Double, resume otherResume: Double) {
+            from = min(from, other)
+            resume = max(resume, otherResume)
+        }
     }
 
     /// Apply an AVPlayer clock tick (native VOD/live path) to the engine clock. `nativeClockSeconds`
@@ -117,6 +126,7 @@ extension AetherEngine {
     func applyNativeHostClockTick(_ value: Double) {
         // nativeClockSeconds preserves the raw AVPlayer clock for onPlaylistShiftChanged to re-derive against.
         nativeClockSeconds = value
+        skipDamagedStretchIfReached(itemSeconds: value)
         // AE#446 round 4: before anything folds, establish which axis this item's clock is even on.
         measureLiveItemAxisOffset()
         // AE#454: and if it could not be established, publish nothing derived from it. The raw clock
@@ -130,7 +140,6 @@ extension AetherEngine {
         if let active = presentationAxis.shiftSeconds(atItemSeconds: value), active != playlistShiftSeconds {
             playlistShiftSeconds = active
         }
-        skipDamagedStretchIfReached(itemSeconds: value)
         if pendingRecoverySeekClockTarget == nil {
             // AE#105: fold the disc's clip-0 STC base back out so the published playhead sits on the same
             // 0-based axis as the MPLS duration (origin 0 for normal/live -> no-op).
@@ -1224,11 +1233,19 @@ extension AetherEngine {
         // #93 retest: let the wedge re-anchor aim the producer at a pending unlanded user seek target
         // instead of the frozen clock (same decision the nudge and stage-2 reload apply).
         session.recoverySeekTargetProvider = { [recoverySeekTargetMirror] in recoverySeekTargetMirror.get() }
-        // A damaged stretch ahead, from an audio hole the video lost too or a folded index the loader
-        // reached. Skipped when the playhead gets there (`skipDamagedStretchIfReached`).
+        // A damaged stretch ahead, from an audio hole the video lost too. Skipped when the playhead
+        // gets there (`skipDamagedStretchIfReached`).
         session.onDamagedStretch = { [weak self] from, resume in
             self?.hop(for: generation) { [weak self] in
-                self?.noteDamagedStretch(fromItemSeconds: from, resumeItemSeconds: resume)
+                self?.noteDamagedStretch(fromSourceSeconds: from, resumeSourceSeconds: resume)
+            }
+        }
+        // A folded index the loader reached: skipped at once (`HLSVideoEngine.skipPastFold`).
+        session.onSkipPastDamage = { [weak self] sourceSeconds in
+            self?.hop(for: generation) { [weak self] in
+                guard let self else { return }
+                await self.seek(to: PresentationAxis.display(
+                    sourcePTS: sourceSeconds, origin: self.displayOrigin(forShift: self.playlistShiftSeconds)))
             }
         }
         // #93 residual: after a wedge re-anchor with a consumer that stopped requesting entirely,

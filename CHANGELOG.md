@@ -175,7 +175,7 @@ the public-API contract.
   not fold, the muxer stretched the last audio frame across the hole, and the sound ran ahead of the picture and
   subtitles by the hole's length. Audio holes are now filled with silence, and playback seeks past each damaged
   stretch, folded or not, when the playhead reaches it: a short jump, then picture, sound and subtitles together.
-  A gap in the audio alone, where the video played on, is left as it was.
+  A gap in the audio alone, where the video played on, is not skipped.
   See [formats.md › Damaged stretches in a file](docs/formats.md#damaged-stretches-in-a-file).
 
 - **`releaseScrubPreviewDecoders()` also closes the software session's still decoder (AE#1153).** The decoder

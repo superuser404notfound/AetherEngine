@@ -1181,18 +1181,22 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// back-out had). Fired at most once per re-anchor attempt; the re-anchor cap bounds the storm.
     var onConsumerReengageNeeded: (@Sendable (Double) -> Void)?
 
-    /// A damaged stretch of the source ahead of the playhead, on the item axis (AVPlayer's clock):
-    /// where it starts, and the start of the plan segment playback resumes at, which opens on a
-    /// random-access point the plan was built on. The host seeks there when its playhead reaches the
-    /// stretch (`AetherEngine.damagedStretches`). nil keeps the #358 re-anchor for a folded index.
-    var onDamagedStretch: (@Sendable (_ fromItemSeconds: Double, _ resumeItemSeconds: Double) -> Void)?
+    /// A damaged stretch of the source ahead of the playhead, in source seconds: where it starts, and
+    /// the start of the plan segment playback resumes at, which opens on a random-access point the plan
+    /// was built on. The host seeks there when its playhead reaches the stretch
+    /// (`AetherEngine.damagedStretches`).
+    var onDamagedStretch: (@Sendable (_ fromSourceSeconds: Double, _ resumeSourceSeconds: Double) -> Void)?
+
+    /// Asks the host to seek to this source time at once, past a folded index AVPlayer's loader
+    /// reached (`VideoSegmentProvider.foldReanchorContinuesRun`). nil keeps the #358 re-anchor.
+    var onSkipPastDamage: (@Sendable (_ sourceSeconds: Double) -> Void)?
 
     /// The first plan segment start at or after `sourceSeconds`, nil past the plan's end.
     static func resumeSourceSeconds(after sourceSeconds: Double, segmentStarts: [Double]) -> Double? {
         segmentStarts.first { $0 >= sourceSeconds }
     }
 
-    /// Plan boundaries in source seconds, the axis the item axis is folded onto with the producer's shift.
+    /// Plan boundaries in source seconds.
     private func planBoundarySeconds() -> [Double] {
         restartLock.lock()
         defer { restartLock.unlock() }
@@ -1201,17 +1205,18 @@ public final class HLSVideoEngine: @unchecked Sendable {
         return segmentPlan.map { Double($0.startPts) * tb }
     }
 
-    /// An audio hole the video lost too, reported by the installed producer on its own item axis.
+    /// An audio hole the video lost too, reported by the installed producer on its item axis, which
+    /// its shift folds onto source time.
     func noteDamagedStretch(fromItemSeconds from: Double, toItemSeconds to: Double) {
         let shift = playlistShiftSeconds
         guard let resume = Self.resumeSourceSeconds(after: to + shift, segmentStarts: planBoundarySeconds())
         else { return }
         EngineLog.emit(
-            "[HLSVideoEngine] damaged stretch at " + String(format: "%.3f-%.3f", from, to)
-            + "s; playback will skip to " + String(format: "%.3f", resume - shift) + "s when it gets there",
+            "[HLSVideoEngine] damaged stretch at source " + String(format: "%.3f-%.3f", from + shift, to + shift)
+            + "s; playback will skip to " + String(format: "%.3f", resume) + "s when it gets there",
             category: .session
         )
-        onDamagedStretch?(from, resume - shift)
+        onDamagedStretch?(from + shift, resume)
     }
 
     /// Where playback resumes past a folded index: the segment after the one the fold landed in. The
@@ -1225,13 +1230,13 @@ public final class HLSVideoEngine: @unchecked Sendable {
         return target < segmentCount ? target : nil
     }
 
-    /// A folded index AVPlayer's loader reached by fetching on. The loader runs a buffer ahead of the
-    /// playhead, so the skip is handed to the host as a damaged stretch from the folded boundary and
-    /// taken when the playhead gets there; seeking now would drop every buffered second before it.
+    /// A folded index AVPlayer's loader reached by fetching on. The skip is taken at once: the loader
+    /// waits on the folded request meanwhile, and a wait as long as its buffer runs into the retries and
+    /// re-anchors this path exists to avoid. Without a host to seek (`aetherctl serve`) it re-anchors.
     func skipPastFold(at idx: Int) {
         let boundaries = planBoundarySeconds()
         let cache = self.cache
-        guard onDamagedStretch != nil, idx < boundaries.count,
+        guard let skip = onSkipPastDamage, idx < boundaries.count,
               let target = Self.skipTargetIndex(folded: idx, segmentCount: boundaries.count,
                                                 isFolded: { (cache?.foldCount($0) ?? 0) > 0 }) else {
             EngineLog.emit("[HLSVideoEngine] #358 seg\(idx): no skip past the damage; re-anchoring there",
@@ -1240,13 +1245,12 @@ public final class HLSVideoEngine: @unchecked Sendable {
             cache?.resetHighWaterForRestart()
             return
         }
-        let shift = playlistShiftSeconds
         EngineLog.emit(
-            "[HLSVideoEngine] #358 seg\(idx): playback will skip the damage to seg\(target) at "
-            + String(format: "%.3f", boundaries[target] - shift) + "s when it gets there",
+            "[HLSVideoEngine] #358 seg\(idx): skipping the damage to seg\(target) at "
+            + String(format: "%.3f", boundaries[target]) + "s",
             category: .session
         )
-        onDamagedStretch?(boundaries[idx] - shift, boundaries[target] - shift)
+        skip(boundaries[target])
     }
     static let consumerReengageGraceSeconds: TimeInterval = 6.0
 

@@ -324,7 +324,7 @@ final class MP4SegmentMuxer {
     /// stretch takes both tracks, a gap in the audio alone is a property of the file (PR #1175).
     private(set) var recentVideoGaps: [(start: Int64, end: Int64)] = []
     static let videoGapSeconds = 0.25
-    static let recentVideoGapLimit = 8
+    static let recentVideoGapLimit = 32
     /// AE#847: the earliest video pts of the segment being written, Int64.min before its first.
     private(set) var segmentVideoStartPts: Int64 = Int64.min
 
