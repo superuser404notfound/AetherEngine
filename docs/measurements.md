@@ -891,6 +891,16 @@ Current rule: [api.md › `.ended` is terminal](api.md#ended-is-terminal).
 - Through 6.28.0 the software path's master clock kept its rate past end of media, so a session left standing published a position that grew without bound (20.13 s on a 12.0 s source after 20 s, against 11.97 s from a native session on the same file). A host reading the clock after `.ended` on those builds sees that, not a drifting session (AE#374).
 - The audio-only path (a source without a video track, decoded through FFmpeg) had the same defect through 7.27.0 and parks the same way since (AE#694).
 
+### A resumed title at its end (AE#1177)
+
+Through 7.78.0 a native session that started mid-title could take 20 s to report `.ended`. Both end checks read AVPlayer's raw clock against the display-axis `duration`.
+
+Current rule: [architecture-native.md › End-of-item recovery](architecture-native.md#end-of-item-recovery).
+
+- Fixture: 60 s HEVC TS over HTTP, keyframes every 2 s up to 49.49 s, none after. Resumed at 40 s, the gate opened on the keyframe at 43.48 s (shift 3.484 s against an origin of 1.478 s), so AVPlayer's clock ran 2.006 s behind the display axis.
+- The video ran out at AVPlayer 58.006 s, which is 60.012 s of the 60.024 s title. The #287 check took that for an early end and re-seeked into the empty playlist tail. The end came after the 20 s deadline, with the state on paused meanwhile. Same result after a seek to 58.5 s and when playing through.
+- With the fold, the item ends at the `didPlayToEndTime`, 2 of 2 seek runs and the play-through run. A title started from 0 (no offset) ended at once before and after. A 20 s video with 40 s of audio still gets its #287 recovery and ends at 40.0 s.
+
 ### Live resume clamp
 
 Measured: a live resume whose position had slid out of the window moved silently. That is why `liveResumeClamped` exists.

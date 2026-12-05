@@ -99,6 +99,13 @@ the public-API contract.
 
 ### Fixed
 
+- **A resumed title ends on time when it reaches its end (AE#1177).** A session that started mid-title can
+  run with AVPlayer's clock a second or two behind the title's own time. At the real end the engine read that
+  as an early end and seeked into nothing, so the state sat on buffering or paused and `.ended` came 20 s
+  later. Both end checks now read the position on the title's own axis, so the item ends at once and a host's
+  next item starts. A title played from the start, and an audio track that outlasts the video (AE#287),
+  behave as before.
+
 - **HDR with a `clap` crop plays at its real shape (Dolby Vision Profile 20 report on Discord).** A 2.40:1
   film stored as 3840x2160 with a `clap` of 3840x1600 played squeezed vertically on an iPad Pro, while Files
   played it right. The native remux copied the source crop into the init segment, and for PQ and Dolby Vision

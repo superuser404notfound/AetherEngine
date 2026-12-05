@@ -127,3 +127,63 @@ struct NearEndOfMediaParkTests {
         #expect(AetherEngine.shouldSynthesizeEndOfMediaFromPark(frozenTicks: AetherEngine.endOfMediaParkGraceTicks + 1))
     }
 }
+
+// AE#1177: a session that started mid-title can run with AVPlayer's clock behind the display axis
+// `duration` is on. Measured on a resumed HEVC TS (shift 3.484 s, origin 1.478 s), the video ran out
+// at AVPlayer 58.006 s, display 60.012 s of a 60.024 s title. Judged raw, that real end looked 2 s short.
+@Suite("End judged on the display axis (AE#1177)")
+struct EndJudgeAxisTests {
+
+    @MainActor
+    private func resumedEngine() throws -> AetherEngine {
+        let engine = try AetherEngine()
+        engine.isLive = false
+        engine.videoRoute = .loopback
+        engine.sourcePresentationOrigin = 1.478
+        engine.playlistShiftSeconds = 3.484
+        engine.setPresentationAxis(.anchored(shiftSeconds: 3.484))
+        return engine
+    }
+
+    @MainActor
+    @Test("A raw clock folds with the epoch's shift and origin, like the published clock")
+    func foldsRawClock() throws {
+        let engine = try resumedEngine()
+        #expect(abs(engine.nativeEndJudgeSeconds(raw: 58.006) - 60.012) < 0.0005)
+        #expect(engine.nativeEndJudgeSeconds(raw: 58.006)
+                == engine.displaySeconds(forPlaylistSeconds: 58.006))
+    }
+
+    @MainActor
+    @Test("Each reading folds with the seam active at it")
+    func followsSeams() throws {
+        let engine = try resumedEngine()
+        var axis = engine.presentationAxis
+        axis.appendSeam(shiftSeconds: 1.478, activatingAtItemSeconds: 50)
+        engine.setPresentationAxis(axis)
+        #expect(abs(engine.nativeEndJudgeSeconds(raw: 40) - 42.006) < 0.0005)
+        #expect(abs(engine.nativeEndJudgeSeconds(raw: 55) - 55) < 0.0005)
+    }
+
+    @MainActor
+    @Test("Live keeps the raw reading")
+    func liveStaysRaw() throws {
+        let engine = try resumedEngine()
+        engine.isLive = true
+        #expect(engine.nativeEndJudgeSeconds(raw: 58.006) == 58.006)
+    }
+
+    @MainActor
+    @Test("The resumed tail park qualifies once judged on the display axis")
+    func shiftedTailParkQualifies() throws {
+        let engine = try resumedEngine()
+        #expect(!AetherEngine.endOfMediaParkTickQualifies(
+            isLive: false, duration: 60.024, playhead: 58.0, loadedEnd: 58.006,
+            waitingToPlay: true, minimizingStalls: true))
+        #expect(AetherEngine.endOfMediaParkTickQualifies(
+            isLive: false, duration: 60.024,
+            playhead: engine.nativeEndJudgeSeconds(raw: 58.0),
+            loadedEnd: engine.nativeEndJudgeSeconds(raw: 58.006),
+            waitingToPlay: true, minimizingStalls: true))
+    }
+}

@@ -2799,6 +2799,16 @@ public final class AetherEngine: ObservableObject {
         displayAxisIsItemAxis ? shift : sourcePresentationOrigin
     }
 
+    /// AE#1177: a raw AVPlayer reading on the display axis, which `duration` is on, for the two end
+    /// judges (#169 tail park, #287 premature end). A session that started mid-title can open on a
+    /// keyframe above its start while AVPlayer still places that segment at its advertised time, so
+    /// the raw clock runs behind the display axis for the rest of the session. Same fold as the
+    /// published clock. Live keeps the raw reading, since both judges refuse live anyway.
+    func nativeEndJudgeSeconds(raw: Double) -> Double {
+        guard !isLive, raw.isFinite else { return raw }
+        return displaySeconds(forPlaylistSeconds: raw)
+    }
+
     /// Diagnostics only. Reads HLSVideoEngine's videoShiftPts synchronously, bypassing the async
     /// onPlaylistShiftChanged relay. A persistent gap vs `playlistShiftSeconds` means the clock is folding
     /// with a stale shift (AetherEngine#49 divergence). Poll alongside `frameAhead` when tracing divergence.
