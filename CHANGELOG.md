@@ -99,6 +99,13 @@ the public-API contract.
 
 ### Fixed
 
+- **HDR with a `clap` crop plays at its real shape (Dolby Vision Profile 20 report on Discord).** A 2.40:1
+  film stored as 3840x2160 with a `clap` of 3840x1600 played squeezed vertically on an iPad Pro, while Files
+  played it right. The native remux copied the source crop into the init segment, and for PQ and Dolby Vision
+  AVFoundation scales every coded line into the `clap` instead of cropping (the same behaviour as AE#1094).
+  The crop now stays out for PQ, HLG and Dolby Vision, so the full frame plays with its black bars. SDR keeps it,
+  and so does a crop of 16 lines or less.
+
 - **Dense typeset ASS reaches a host renderer in time (AE#1174).** The subtitle drainer decoded at most 256
   packets per 0.5 s, about 512 a second. A passage at 60 events a frame needs about 1,440, so a host drawing
   ASS through `preserveASSMarkup` got every later line of it after its end time (a 6 s passage drew for 2.5 s).

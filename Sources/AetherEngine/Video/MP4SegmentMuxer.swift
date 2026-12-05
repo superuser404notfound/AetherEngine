@@ -374,6 +374,9 @@ final class MP4SegmentMuxer {
             // A one-shot builder (I-frame, JPEG, preview) makes a muxer per keyframe: one line per session is enough.
             EngineLog.emit("[MP4SegmentMuxer] 3840x2176 HEVC cropped to 2160: conformance window cleared in the init segment and in-band SPS, clap crops to 2160 (Apple TV hardware decode)", category: .session, level: isOneShot ? .verbose : .info)
         }
+        if !removesUHDPaddingCrop, Self.dropsSourceCleanAperture(for: video) {
+            EngineLog.emit("[MP4SegmentMuxer] HDR source crop left out of the init segment: AVFoundation squeezes PQ and Dolby Vision into a clap instead of cropping, so the full frame goes out with its bars", category: .session, level: isOneShot ? .verbose : .info)
+        }
         // AE#561: the override, when there is one, is the record that reaches the sample entry. Both
         // carry the same width (the #19 rebuild keeps the source header's first 22 bytes), so this
         // only matters for a source whose own extradata is missing or Annex B.
@@ -693,6 +696,10 @@ final class MP4SegmentMuxer {
             // `clap` of 3840x2160, so AVFoundation hides the padding lines the decoder now hands out.
             videoStream.pointee.codecpar.pointee.height = 2160 + Int32(HEVCConformanceCrop.paddingLines)
             Self.setTVOSPaddingClap(videoStream.pointee.codecpar, lines: HEVCConformanceCrop.paddingLines)
+        } else if Self.dropsSourceCleanAperture(for: video) {
+            av_packet_side_data_remove(videoStream.pointee.codecpar.pointee.coded_side_data,
+                                       &videoStream.pointee.codecpar.pointee.nb_coded_side_data,
+                                       AV_PKT_DATA_FRAME_CROPPING)
         }
         if video.stereo == .multiview {
             // movenc writes `lhvC` (the second layer's parameter sets, which the extradata carries after
@@ -1393,6 +1400,36 @@ final class MP4SegmentMuxer {
                 rec.pointee.dv_version_minor = 0
             }
             return
+        }
+    }
+
+    /// Whether the source's crop (an MP4 `clap`, which FFmpeg reads into `AV_PKT_DATA_FRAME_CROPPING`)
+    /// has to stay out of the init segment. movenc would write it back as a `clap`, and for HDR
+    /// AVFoundation does not crop to it: it scales every coded line into the aperture. A 2.40:1 film
+    /// stored as 3840x2160 with a clap of 3840x1600 then played squeezed vertically on an iPad Pro
+    /// (DV Profile 20 served as P5), and PQ on an Apple TV did the same with the 2176 padding crop
+    /// (AE#1094). Without the clap the full frame plays at its real geometry, bars included.
+    /// SDR keeps it, since AVFoundation crops correctly there. HLG is unmeasured and treated as PQ:
+    /// the cost of a wrong guess is visible bars instead of a squeezed picture.
+    /// Reads the source, not the output stream: a `.strip` route has already removed the DV record
+    /// there. A crop of at most 16 lines and 16 columns (padding or a few garbage lines) keeps its
+    /// `clap`, since squeezing it is invisible and showing those lines is not.
+    static func dropsSourceCleanAperture(for video: VideoConfig) -> Bool {
+        let source = video.codecpar
+        let sideData = source.pointee.coded_side_data
+        let count = source.pointee.nb_coded_side_data
+        guard let crop = av_packet_side_data_get(sideData, count, AV_PKT_DATA_FRAME_CROPPING),
+              crop.pointee.size >= 16, let raw = crop.pointee.data else { return false }
+        // Four little-endian UInt32 in movenc's order: top, bottom, left, right.
+        let edges = (0..<4).map { index in
+            (0..<4).reduce(UInt64(0)) { $0 | UInt64(raw[index * 4 + $1]) << (8 * $1) }
+        }
+        guard edges[0] + edges[1] > 16 || edges[2] + edges[3] > 16 else { return false }
+        switch video.colorOverride?.trc ?? source.pointee.color_trc {
+        case AVCOL_TRC_SMPTE2084, AVCOL_TRC_ARIB_STD_B67:
+            return true
+        default:
+            return av_packet_side_data_get(sideData, count, AV_PKT_DATA_DOVI_CONF) != nil
         }
     }
 
