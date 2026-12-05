@@ -289,7 +289,12 @@ final class AudioDecoder: @unchecked Sendable {
             nil
         )
         guard ret >= 0, let swr = swrContext else { return false }
-        shapingStage?.applyMatrix(to: swr, input: &inLayout, output: &swrOutLayout)
+        if let stage = shapingStage {
+            stage.applyMatrix(to: swr, input: &inLayout, output: &swrOutLayout)
+        } else {
+            AudioShapingMatrix.applyPlainFold(to: swr, input: &inLayout, output: &swrOutLayout,
+                                              outputFormat: AV_SAMPLE_FMT_FLT)
+        }
         guard swr_init(swr) >= 0 else {
             swr_free(&swrContext)
             return false

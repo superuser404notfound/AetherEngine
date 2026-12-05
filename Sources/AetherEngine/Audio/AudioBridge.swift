@@ -564,7 +564,12 @@ final class AudioBridge: @unchecked Sendable {
             cleanup()
             throw AudioBridgeError.resamplerAllocFailed(code: swrRet)
         }
-        shapingStage?.applyMatrix(to: swrAllocated, input: &inLayout, output: &swrOutLayout)
+        if let stage = shapingStage {
+            stage.applyMatrix(to: swrAllocated, input: &inLayout, output: &swrOutLayout)
+        } else {
+            AudioShapingMatrix.applyPlainFold(to: swrAllocated, input: &inLayout, output: &swrOutLayout,
+                                              outputFormat: swrOutFmt)
+        }
         let initRet = swr_init(swrCtx)
         guard initRet >= 0 else {
             cleanup()
@@ -1159,7 +1164,12 @@ final class AudioBridge: @unchecked Sendable {
             nil
         )
         if setRet >= 0, let scratchCtx = scratch {
-            shapingStage?.applyMatrix(to: scratchCtx, input: &sf.pointee.ch_layout, output: &outLayout)
+            if let stage = shapingStage {
+                stage.applyMatrix(to: scratchCtx, input: &sf.pointee.ch_layout, output: &outLayout)
+            } else {
+                AudioShapingMatrix.applyPlainFold(to: scratchCtx, input: &sf.pointee.ch_layout, output: &outLayout,
+                                                  outputFormat: swrOutFmt)
+            }
         }
         let initRet = setRet >= 0 && scratch != nil ? swr_init(scratch) : setRet
         guard initRet >= 0 else {
