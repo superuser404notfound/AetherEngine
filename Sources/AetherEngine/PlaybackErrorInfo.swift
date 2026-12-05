@@ -216,18 +216,10 @@ extension AetherEngine {
         publishError(PlaybackErrorInfo(kind: kind, message: message, underlying: underlying))
     }
 
-    /// A failed open the reader typed with the origin's answer (`AVIOReaderError.httpStatus`): the
-    /// status becomes the kind, and stays in `underlyingCode` either way. A 429/503/509 is
-    /// `sourceRateLimited`, not `sourceRefused` (#377): the source is not gone, the same request is
-    /// expected to work later, and a host that reacts to a refusal by handing off to a second player
-    /// would have that player metered by the same origin. Anything the reader did not type keeps the
-    /// historical `sourceOpenFailed` with whatever was underneath. A failed live start keeps
-    /// `liveSourceUnavailable`; preserving its cause must not change the host's recovery contract.
-    /// `transportFailureCode` is the URL error the reader last recorded before the start gave up; it
-    /// names the cause of a live start the error itself (an FFmpeg open failure) cannot.
-    /// AE#1180: a native session whose first pump met a sample the keys do not cover fails the load with
-    /// a `VODSourceFailure` of that kind. The load throws the public error a host catches for the same
-    /// refusal at open, so where in the file the encryption starts does not change what `load()` throws.
+    /// AE#1180: a native session whose first pump met a sample the keys do not cover holds a
+    /// `VODSourceFailure` of that kind. The load throws the public error a host catches for the same
+    /// refusal at open instead, so where in the file the encryption starts does not change what `load()`
+    /// throws. `publishLoadFailure` publishes the same kind for it.
     nonisolated static func hostFacingLoadError(_ error: Error) -> Error {
         guard let failure = error as? HLSVideoEngine.VODSourceFailure else { return error }
         switch failure.kind {
@@ -237,11 +229,29 @@ extension AetherEngine {
         }
     }
 
+    /// A failed open the reader typed with the origin's answer (`AVIOReaderError.httpStatus`): the
+    /// status becomes the kind, and stays in `underlyingCode` either way. A 429/503/509 is
+    /// `sourceRateLimited`, not `sourceRefused` (#377): the source is not gone, the same request is
+    /// expected to work later, and a host that reacts to a refusal by handing off to a second player
+    /// would have that player metered by the same origin. Anything the reader did not type keeps the
+    /// historical `sourceOpenFailed` with whatever was underneath. A failed live start keeps
+    /// `liveSourceUnavailable`; preserving its cause must not change the host's recovery contract.
+    /// `transportFailureCode` is the URL error the reader last recorded before the start gave up; it
+    /// names the cause of a live start the error itself (an FFmpeg open failure) cannot.
     @MainActor
     func publishLoadFailure(_ error: Error, isLiveStart: Bool = false, transportFailureCode: Int? = nil) {
         // A native session that failed while starting already classified its failure.
         if let failure = error as? HLSVideoEngine.VODSourceFailure {
             publishError(failure.errorInfo)
+            return
+        }
+        // AE#1180: the same two refusals, whether the open or the session's first pump met them.
+        if case .encryptedWithoutKey? = error as? AetherEngineError {
+            publishError(.encryptedWithoutKey, AetherEngineError.encryptedWithoutKey.errorDescription ?? "")
+            return
+        }
+        if case .decryptionFailed? = error as? AetherEngineError {
+            publishError(.decryptionFailed, AetherEngineError.decryptionFailed.errorDescription ?? "")
             return
         }
         if let ingest = error as? HLSIngestError {

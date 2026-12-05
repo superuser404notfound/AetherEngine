@@ -335,16 +335,14 @@ extension HLSVideoEngine {
         // request within the forward-wait window of the dead producer's front: the wedge detector
         // died with the pump and the provider's restart escalation judged by index distance alone,
         // so the tail request parked 30 s at a time into -12889 (rrgomes' seg719 trace).
-        if case .decryptionRefused(let kind) = reason {
+        if case .decryptionRefused(let kind) = reason, !isLiveSession {
             EngineLog.emit(
                 "[HLSVideoEngine] AE#1180 the pump met a sample the keys do not cover (\(kind.rawValue)); "
                 + "a revive would read it again, surfacing it",
                 category: .session
             )
-            surfaceVODSourceFailure(-1, kind == .encryptedWithoutKey
-                                        ? "The source is encrypted and no decryption key was given"
-                                        : "The decryption key does not decrypt the source",
-                                    kind: kind)
+            let error: AetherEngineError = kind == .encryptedWithoutKey ? .encryptedWithoutKey : .decryptionFailed
+            surfaceVODSourceFailure(-1, error.errorDescription ?? kind.rawValue, kind: kind)
             return
         }
         if case .readError(let code) = reason, !isLiveSession {

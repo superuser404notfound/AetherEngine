@@ -3315,8 +3315,9 @@ final class SoftwarePlaybackHost {
         let onErrorForGeneration: @Sendable (String, UInt64, PlaybackErrorKind?) -> Void = { [weak self] msg, generation, kind in
             Task { @MainActor [weak self] in
                 guard let self, self.admitsRead(generation: generation) else { return }
+                // A live session keeps liveSourceUnavailable, which is what a host retunes on.
                 self.failure = PlaybackErrorInfo(
-                    kind: kind ?? (liveSession ? .liveSourceUnavailable : .softwarePipelineFailed), message: msg)
+                    kind: liveSession ? .liveSourceUnavailable : (kind ?? .softwarePipelineFailed), message: msg)
             }
         }
         let onEndForGeneration: @Sendable (UInt64) -> Void = { [weak self] generation in

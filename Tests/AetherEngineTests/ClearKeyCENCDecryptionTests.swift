@@ -221,10 +221,13 @@ struct ClearKeyCENCDecryptionTests {
         #expect(PlaybackErrorKind.decryptionKind(of: DemuxerError.readFailed(code: -5)) == nil)
         let byID = ClearKeyDecryption(keysByKeyID: [Self.wrongKey: Self.wrongKey])
         let withDefault = ClearKeyDecryption(defaultKey: Self.wrongKey, keysByKeyID: [Self.wrongKey: Self.wrongKey])
-        #expect(Demuxer.isMissingKeyID(code: -EPERM, decryption: byID))
-        #expect(!Demuxer.isMissingKeyID(code: -EPERM, decryption: withDefault))
-        #expect(!Demuxer.isMissingKeyID(code: -EPERM, decryption: nil))
-        #expect(!Demuxer.isMissingKeyID(code: -5, decryption: byID))
+        #expect(Demuxer.isMissingKeyID(code: -1, ioError: 0, decryption: byID))
+        #expect(!Demuxer.isMissingKeyID(code: -1, ioError: 0, decryption: withDefault))
+        #expect(!Demuxer.isMissingKeyID(code: -1, ioError: 0, decryption: nil))
+        #expect(!Demuxer.isMissingKeyID(code: -5, ioError: 0, decryption: byID))
+        // A reader's -1 (deadline, byte budget, close) sets pb->error. That is a read failure with its
+        // revive, never a wrong key.
+        #expect(!Demuxer.isMissingKeyID(code: -1, ioError: -1, decryption: byID))
     }
 
     @MainActor

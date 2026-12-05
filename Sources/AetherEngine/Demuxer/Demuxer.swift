@@ -2160,10 +2160,12 @@ public final class Demuxer: @unchecked Sendable {
     }
 
     /// AE#1180: movdec answers a sample whose key ID has no key, with no default key to fall back on,
-    /// with AVERROR(EPERM) ("unable to find KID"). EPERM is -1, which other FFmpeg paths return too, so
-    /// it counts only on an open that has keys by key ID and no default key.
-    static func isMissingKeyID(code: Int32, decryption: ClearKeyDecryption?) -> Bool {
-        guard code == -EPERM, let decryption else { return false }
+    /// with -1 ("unable to find KID"). The readers return -1 too, on a deadline, a spent byte budget or
+    /// a close, and avio records that in `pb->error`, which the KID miss leaves alone. So it counts only
+    /// with a clean `pb`, on an open that has keys by key ID and no default key. A network stall stays a
+    /// read failure with its revive, never a wrong key.
+    static func isMissingKeyID(code: Int32, ioError: Int32, decryption: ClearKeyDecryption?) -> Bool {
+        guard code == -1, ioError == 0, let decryption else { return false }
         return decryption.defaultKey == nil && !decryption.keysByKeyID.isEmpty
     }
 
@@ -3513,7 +3515,8 @@ public final class Demuxer: @unchecked Sendable {
         if ret < 0 {
             trackedPacketFree(&packet)
             guard let code = Self.readFailureCode(ret, closeRequested: isCloseRequested) else { return nil }
-            if Self.isMissingKeyID(code: code, decryption: openProfile.decryption) {
+            if Self.isMissingKeyID(code: code, ioError: ctx.pointee.pb?.pointee.error ?? 0,
+                                   decryption: openProfile.decryption) {
                 throw DemuxerError.decryptionFailed
             }
             throw DemuxerError.readFailed(code: code)

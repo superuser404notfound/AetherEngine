@@ -67,7 +67,8 @@ the public-API contract.
   and no reader hands out an encrypted sample. A wrong key, or keys that name none of a track's key IDs,
   fails the load with `AetherEngineError.decryptionFailed` (`PlaybackErrorKind.decryptionFailed`) instead of
   playing a black picture or noise. Both checks read the start of the file. A file with a clear lead fails
-  at its first encrypted sample, with the same kinds on both routes, and no revive reads it again. The
+  once a reader reaches its first encrypted sample, with the same kinds on both routes, and no revive reads
+  it again. The
   keys are never logged.
 - **`failureDisposition(of:event:)` says whether an item failure is the engine's (AE#1151).** A host that
   observes `currentAVPlayer`'s items saw a failure a millisecond before the engine claimed it, and rebuilt a

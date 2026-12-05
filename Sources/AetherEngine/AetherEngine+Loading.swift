@@ -1608,7 +1608,7 @@ extension AetherEngine {
         // instead of mounting a session that will never serve a segment.
         if let failure = session.pendingVODSourceFailure {
             session.stop(reason: .loadFailed)
-            throw failure
+            throw Self.hostFacingLoadError(failure)
         }
         self.nativeVideoSession = session
         outputRouteHandedOver = true

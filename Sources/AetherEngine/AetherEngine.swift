@@ -7190,7 +7190,7 @@ public final class AetherEngine: ObservableObject {
             }
             closeFailedLoadLiveIngest()
             publishLoadFailure(error)
-            throw Self.hostFacingLoadError(error)
+            throw error
         }
         // Honor a saved subtitle-language preference on the first frame (#73). Runs only on the successful
         // video path (the audio-only branch returns earlier and renders no subtitles); a no-op when the

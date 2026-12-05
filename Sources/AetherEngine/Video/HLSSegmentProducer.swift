@@ -1453,8 +1453,8 @@ final class HLSSegmentProducer: @unchecked Sendable {
         /// position (#65). Live keeps its own watchdogs; this only fires on VOD.
         case backpressureWedge
         /// AE#1180: a sample the keys do not cover (`encryptedWithoutKey`, `decryptionFailed`). A file
-        /// whose first samples are clear passes the open-time checks and ends here. Terminal: a revive
-        /// reads the same sample again.
+        /// whose first samples are clear passes the open-time checks and ends here. It is terminal, since
+        /// a revive reads the same sample again. VOD only; a live pump keeps `readError` and its reopen.
         case decryptionRefused(kind: PlaybackErrorKind)
 
         var description: String {
@@ -5015,7 +5015,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
             if case DemuxerError.readFailed(let code) = error {
                 lastError = code
                 exitReason = .readError(code: code)
-            } else if let kind = PlaybackErrorKind.decryptionKind(of: error) {
+            } else if !isLive, let kind = PlaybackErrorKind.decryptionKind(of: error) {
                 lastError = -1
                 exitReason = .decryptionRefused(kind: kind)
             } else {
