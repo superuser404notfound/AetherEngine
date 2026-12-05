@@ -1,5 +1,4 @@
 import Foundation
-import AetherLibavcodec
 
 /// AE#561: the rung under every native recovery, taken when AVPlayer refuses the media itself.
 ///
@@ -54,7 +53,7 @@ extension AetherEngine {
     var currentMediaPlaylistRoute: SoftwarePathEscalation.MediaPlaylistRoute? {
         guard let session = nativeVideoSession else { return nil }
         return SoftwarePathEscalation.MediaPlaylistRoute(
-            isH264: lastDetectedVideoCodec == AV_CODEC_ID_H264,
+            isH264: session.servedVideoIsH264,
             sourceIsHDR: session.servedSourceIsHDR,
             servingMasterPlaylist: session.servingMasterPlaylist,
             panelKnownInSDR: SoftwarePathEscalation.panelKnownInSDR(
@@ -67,16 +66,16 @@ extension AetherEngine {
     /// Asked once the route has settled at load and again after a master fallback. The media item is
     /// already mounted when this runs, and the rebuild replaces it straight away, as the one escalation per
     /// session a CoreMedia refusal takes. `route` and `mediaPlaylistMisconverts` are parameters so a test
-    /// on any platform can drive the decision.
-    @MainActor
+    /// on any platform can drive the decision. Returns whether a rebuild was scheduled.
+    @MainActor @discardableResult
     func escalateH264HDRMediaPlaylistIfDue(
         code: Int, expectedGeneration: UInt64,
         route: SoftwarePathEscalation.MediaPlaylistRoute? = nil,
         mediaPlaylistMisconverts: Bool = SoftwarePathEscalation.mediaPlaylistMisconvertsH264HDR
-    ) {
+    ) -> Bool {
         guard let route = route ?? currentMediaPlaylistRoute,
               SoftwarePathEscalation.h264HDRMediaPlaylistGoesToSoftware(
-                route, mediaPlaylistMisconverts: mediaPlaylistMisconverts) else { return }
+                route, mediaPlaylistMisconverts: mediaPlaylistMisconverts) else { return false }
         let request = SoftwarePathEscalation.Request(
             domain: SoftwarePathEscalation.h264HDRMediaPlaylistErrorDomain, code: code,
             message: "an H.264 HDR source plays the media playlist to a panel in SDR, which AVPlayer shows "
@@ -87,11 +86,12 @@ extension AetherEngine {
             EngineLog.emit(
                 "[AetherEngine] H.264 HDR on the media playlist (code=\(code)); the software path is not "
                 + "on offer for this session, so it stays on the media playlist", category: .engine)
-            return
+            return false
         }
         Task { @MainActor in
             await self.escalateToSoftwarePath(request, expectedGeneration: expectedGeneration)
         }
+        return true
     }
 
     /// Rebuild this session on the software path, once, because the native one refused the media.
@@ -167,6 +167,15 @@ extension AetherEngine {
                 EngineLog.emit(
                     "[AetherEngine] #561 the software rebuild failed after its teardown (\(error)); "
                     + "its own failure is the one surfaced",
+                    category: .engine)
+                return
+            }
+            // The H.264 HDR media playlist move is not a failure: the native item still plays, only in
+            // the wrong colours, so a refused rebuild leaves it playing instead of closing the player.
+            if request.domain == SoftwarePathEscalation.h264HDRMediaPlaylistErrorDomain {
+                EngineLog.emit(
+                    "[AetherEngine] #561 the software path cannot serve this session (\(error)); "
+                    + "it stays on the media playlist",
                     category: .engine)
                 return
             }

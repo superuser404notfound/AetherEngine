@@ -1873,6 +1873,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         let codecpar = videoStream.pointee.codecpar!
         let isHEVC = codecpar.pointee.codec_id == AV_CODEC_ID_HEVC
         let isH264 = codecpar.pointee.codec_id == AV_CODEC_ID_H264
+        servedVideoIsH264 = isH264
         let isAV1 = codecpar.pointee.codec_id == AV_CODEC_ID_AV1
 
         // Log codecpar for AVPlayer -11821 triage: interlaced field_order and malformed Annex-B
@@ -3210,6 +3211,9 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// Internal on purpose: it feeds the engine's own AirPlay routing, and hosts read the consequence
     /// (`AetherEngine.nativeSubtitleRenditionsServed`) rather than the input.
     private(set) var servedSourceIsHDR: Bool = false
+
+    /// The served video stream is H.264, read off this session's own codecpar after `start()`.
+    private(set) var servedVideoIsH264: Bool = false
 
     /// The Dolby Vision rewrite the producer applies to every served video packet, nil when it serves the
     /// source's own profile. Read after `start()`; published as `AetherEngine.dolbyVisionConversion`.

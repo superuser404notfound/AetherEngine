@@ -112,15 +112,16 @@ struct RefusedHDRMasterEscalationTests {
         let sub = engine.softwarePathEscalations.sink { events.append($0) }
         defer { sub.cancel() }
 
+        // The decision is synchronous, so "nothing scheduled" is the answer itself, not a race with a Task.
         for route in [Self.route(isH264: false), Self.route(servingMasterPlaylist: true),
                       Self.route(panelKnownInSDR: false), Self.route(sourceIsHDR: false)] {
-            engine.escalateH264HDRMediaPlaylistIfDue(
+            #expect(!engine.escalateH264HDRMediaPlaylistIfDue(
                 code: 0, expectedGeneration: engine.loadGeneration,
-                route: route, mediaPlaylistMisconverts: true)
+                route: route, mediaPlaylistMisconverts: true))
         }
-        engine.escalateH264HDRMediaPlaylistIfDue(
+        #expect(!engine.escalateH264HDRMediaPlaylistIfDue(
             code: 0, expectedGeneration: engine.loadGeneration,
-            route: Self.h264HDROnMedia, mediaPlaylistMisconverts: false)
+            route: Self.h264HDROnMedia, mediaPlaylistMisconverts: false))
         await Task.yield()
         #expect(events.isEmpty)
         #expect(engine.softwarePathEscalationBudget.isSpent == false)
