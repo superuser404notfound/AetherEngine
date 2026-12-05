@@ -5705,8 +5705,10 @@ public final class AetherEngine: ObservableObject {
                        colorTransfer: stream.pointee.codecpar.pointee.color_trc,
                        colorMatrix: stream.pointee.codecpar.pointee.color_space) {
                     let auditHeaders = options.httpHeaders
+                    let auditKeys = options.decryption
                     detectedDVRPUProfile = await BlockingWork.detached(priority: .userInitiated) {
-                        DolbyVisionRecordAudit.rpuProfileOfSource(url: auditURL, extraHeaders: auditHeaders)
+                        DolbyVisionRecordAudit.rpuProfileOfSource(
+                            url: auditURL, extraHeaders: auditHeaders, decryption: auditKeys)
                     }.value
                     correctedDVProfile = DolbyVisionRecordAudit.correctedProfile(
                         record: detectedDVProfileNum, rpu: detectedDVRPUProfile)

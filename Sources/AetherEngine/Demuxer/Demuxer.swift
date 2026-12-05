@@ -122,9 +122,19 @@ struct DemuxerOpenProfile: Sendable {
     /// `probe(url:options:)` all have to read clear samples, or all refuse the source alike.
     var decryption: ClearKeyDecryption? = nil
 
+    /// AE#1180: whether an open with keys decodes its first samples to prove the key. Off for the
+    /// readers that reopen a source the load already checked, where it would only repeat the decode.
+    var checksDecryptionKey = true
+
     func withDecryption(_ keys: ClearKeyDecryption?) -> DemuxerOpenProfile {
         var copy = self
         copy.decryption = keys
+        return copy
+    }
+
+    func withoutDecryptionKeyCheck() -> DemuxerOpenProfile {
+        var copy = self
+        copy.checksDecryptionKey = false
         return copy
     }
 
@@ -218,7 +228,7 @@ struct DemuxerOpenProfile: Sendable {
         skipsAttachments: true,
         readerLabel: "extract",
         auditsRecordlessDolbyVision: false
-    )
+    ).withoutDecryptionKeyCheck()
 
     /// AE#682: the I-frame rendition's side reader. Reads one keyframe per request, so it takes the
     /// still extractor's tuning under a name of its own (#240: a connection line without a name
@@ -291,6 +301,7 @@ struct DemuxerOpenProfile: Sendable {
         // open-ended at the seek target immediately after, so sustained reads are untouched.
         profile.boundedInitialFetch = 8 * 1024 * 1024
         profile.skipsAttachments = true
+        profile.checksDecryptionKey = false
         return profile
     }()
 
@@ -1540,7 +1551,8 @@ public final class Demuxer: @unchecked Sendable {
             let idx = av_find_best_stream(ctx, AVMEDIA_TYPE_VIDEO, -1, -1, nil, 0)
             if idx >= 0, let codecpar = ctx.pointee.streams[Int(idx)]?.pointee.codecpar {
                 DolbyVisionRecordAudit.addRecordIfProfile5(
-                    codecpar: codecpar, url: source.url, extraHeaders: source.headers)
+                    codecpar: codecpar, url: source.url, extraHeaders: source.headers,
+                    decryption: openProfile.decryption)
             }
         }
     }
@@ -2097,38 +2109,51 @@ public final class Demuxer: @unchecked Sendable {
     /// interleaved file. A stream that has not shown up by then is caught on its first read instead.
     static let encryptionCheckPacketBudget = 64
 
-    /// AE#1180: refuse an encrypted MP4 opened without keys while it opens, so the load fails with a
-    /// typed error instead of the session failing later on its first read. The verdict comes from the
-    /// read guard in `readDemuxedPacketLocked`: movdec gives no stream-level sign of encryption
-    /// (`frma` rewrites `codec_tag` back to the clear format), only the per-sample encryption info.
-    /// Peeks, so playback still gets every packet looked at. Skipped where the stream analysis is skipped
-    /// (the side readers): they read no picture or sound, or meet the guard on their first read. Skipped
-    /// under a `ProbeControl` too, whose base pass reads no packets by contract: such a probe answers
-    /// from the header, and any sample it does read meets the guard.
-    private func refuseEncryptedSamplesWithoutKey(_ ctx: UnsafeMutablePointer<AVFormatContext>) throws {
-        guard openProfile.decryption == nil, !openProfile.skipStreamInfo, probeControl == nil,
+    /// AE#1180: the streams both open-time checks look at. nil when the checks do not apply to this
+    /// open: not an MP4 (only movdec takes the keys), no stream analysis (the side readers read no
+    /// picture or sound, or meet the read guard on their first read), or a `ProbeControl`, whose base
+    /// pass reads no packets by contract.
+    private func encryptionCheckStreams(_ ctx: UnsafeMutablePointer<AVFormatContext>) -> Set<Int32>? {
+        guard !openProfile.skipStreamInfo, probeControl == nil,
               let name = ctx.pointee.iformat?.pointee.name,
-              String(cString: name).split(separator: ",").contains("mov") else { return }
-        var waiting = Set((0..<Int(ctx.pointee.nb_streams)).compactMap { index -> Int32? in
+              String(cString: name).split(separator: ",").contains("mov") else { return nil }
+        let streams = Set((0..<Int(ctx.pointee.nb_streams)).compactMap { index -> Int32? in
             guard let stream = ctx.pointee.streams[index], stream.pointee.discard != AVDISCARD_ALL,
                   let par = stream.pointee.codecpar,
                   par.pointee.codec_type == AVMEDIA_TYPE_VIDEO || par.pointee.codec_type == AVMEDIA_TYPE_AUDIO,
                   !Self.isAttachedPicture(disposition: stream.pointee.disposition) else { return nil }
             return Int32(index)
         })
-        guard !waiting.isEmpty else { return }
+        return streams.isEmpty ? nil : streams
+    }
+
+    /// AE#1180: ends an open-time check with a refusal. The peeked packets go, since the open fails.
+    private func refuseEncryptedOpen(_ error: DemuxerError, log line: String) -> DemuxerError {
+        accessLock.lock()
+        dropPeekedPacketsLocked()
+        accessLock.unlock()
+        EngineLog.emit("[Demuxer] AE#1180 " + line, category: .demux)
+        return error
+    }
+
+    /// AE#1180: refuse an encrypted MP4 opened without keys while it opens, so the load fails with a
+    /// typed error instead of the session failing later on its first read. The verdict comes from the
+    /// read guard in `readDemuxedPacketLocked`. movdec gives no stream-level sign of encryption
+    /// (`frma` rewrites `codec_tag` back to the clear format), only the per-sample encryption info.
+    /// Peeks, so playback still gets every packet looked at. A file whose first samples are clear (a
+    /// packager's clear lead) passes here and fails on the first encrypted read.
+    private func refuseEncryptedSamplesWithoutKey(_ ctx: UnsafeMutablePointer<AVFormatContext>) throws {
+        guard openProfile.decryption == nil, var waiting = encryptionCheckStreams(ctx) else { return }
         do {
             try peekPackets(maxPackets: Self.encryptionCheckPacketBudget) { packet in
                 waiting.remove(packet.pointee.stream_index)
                 return waiting.isEmpty
             }
         } catch DemuxerError.encryptedWithoutKey {
-            accessLock.lock()
-            dropPeekedPacketsLocked()
-            accessLock.unlock()
-            EngineLog.emit("[Demuxer] AE#1180 the source's samples are encrypted (CENC) and no decryption "
-                           + "key was given (LoadOptions.decryption); refusing it", category: .demux)
-            throw DemuxerError.encryptedWithoutKey
+            throw refuseEncryptedOpen(
+                .encryptedWithoutKey,
+                log: "the source's samples are encrypted (CENC) and no decryption key was given "
+                    + "(LoadOptions.decryption); refusing it")
         } catch {
             // Not this check's verdict: playback meets a read failure where it reads.
         }
@@ -2140,21 +2165,21 @@ public final class Demuxer: @unchecked Sendable {
     /// AE#1180: refuse keys that do not decrypt the source while it opens. A wrong key of the right
     /// length decrypts to noise without any error from movdec, so the samples are decoded
     /// (`DecryptionKeyCheck`) from each audio and video stream's first sync sample. Peeks, so playback
-    /// still gets every packet. Skipped where `refuseEncryptedSamplesWithoutKey` is, for the same
-    /// reasons.
+    /// still gets every packet.
+    ///
+    /// The load fails when a video stream does not decode, or when no stream decodes. An audio track
+    /// FFmpeg cannot decode (a damaged commentary, an xHE-AAC feature it lacks) beside tracks that play
+    /// does not refuse the source, so a key that is wrong for one audio KID only is not caught here.
+    /// Neither is a wrong key on a file whose first samples are clear.
+    ///
+    /// Runs once per load: the readers that reopen the same source with the same keys
+    /// (`checksDecryptionKey` off: scrub restarts, stills, the I-frame reader) would only decode the
+    /// same samples again.
     private func refuseKeysThatDoNotDecrypt(_ ctx: UnsafeMutablePointer<AVFormatContext>) throws {
-        guard openProfile.decryption != nil, !openProfile.skipStreamInfo, probeControl == nil,
-              let name = ctx.pointee.iformat?.pointee.name,
-              String(cString: name).split(separator: ",").contains("mov") else { return }
-        var samples: [Int32: [UnsafeMutablePointer<AVPacket>]] = [:]
-        for index in 0..<Int(ctx.pointee.nb_streams) {
-            guard let stream = ctx.pointee.streams[index], stream.pointee.discard != AVDISCARD_ALL,
-                  let par = stream.pointee.codecpar,
-                  par.pointee.codec_type == AVMEDIA_TYPE_VIDEO || par.pointee.codec_type == AVMEDIA_TYPE_AUDIO,
-                  !Self.isAttachedPicture(disposition: stream.pointee.disposition) else { continue }
-            samples[Int32(index)] = []
-        }
-        guard !samples.isEmpty else { return }
+        guard openProfile.decryption != nil, openProfile.checksDecryptionKey,
+              let streams = encryptionCheckStreams(ctx) else { return }
+        var samples: [Int32: [UnsafeMutablePointer<AVPacket>]] = Dictionary(
+            uniqueKeysWithValues: streams.map { ($0, []) })
         defer {
             for packets in samples.values {
                 for packet in packets {
@@ -2178,27 +2203,28 @@ public final class Demuxer: @unchecked Sendable {
                     where code == -EPERM && openProfile.decryption?.defaultKey == nil {
             // movdec answers a sample whose key ID has no key, and no default key to fall back on,
             // with AVERROR(EPERM) ("unable to find KID"). Measured: the session failed on its first read.
-            accessLock.lock()
-            dropPeekedPacketsLocked()
-            accessLock.unlock()
-            EngineLog.emit("[Demuxer] AE#1180 a sample's key ID has no key in LoadOptions.decryption",
-                           category: .demux)
-            throw DemuxerError.decryptionFailed
+            throw refuseEncryptedOpen(.decryptionFailed,
+                                      log: "a sample's key ID has no key in LoadOptions.decryption")
         } catch {
             // Any other read failure is not this check's verdict; whatever was sampled is still judged.
         }
+        var refusals: [String] = []
+        var videoRefused = false, anyDecrypts = false
         for (index, packets) in samples.sorted(by: { $0.key < $1.key }) {
-            guard let par = ctx.pointee.streams[Int(index)]?.pointee.codecpar,
-                  case .wrongKey(let failures) = DecryptionKeyCheck.verdict(codecpar: par, packets: packets)
-            else { continue }
-            accessLock.lock()
-            dropPeekedPacketsLocked()
-            accessLock.unlock()
-            EngineLog.emit("[Demuxer] AE#1180 stream \(index): \(failures) of the first \(packets.count) "
-                           + "decrypted samples failed to decode; the decryption key does not fit the source",
-                           category: .demux)
-            throw DemuxerError.decryptionFailed
+            guard let par = ctx.pointee.streams[Int(index)]?.pointee.codecpar else { continue }
+            switch DecryptionKeyCheck.verdict(codecpar: par, packets: packets) {
+            case .decrypts: anyDecrypts = true
+            case .wrongKey(let failures):
+                refusals.append("stream \(index) \(failures)/\(packets.count)")
+                if par.pointee.codec_type == AVMEDIA_TYPE_VIDEO { videoRefused = true }
+            case .inconclusive: continue
+            }
         }
+        guard !refusals.isEmpty, videoRefused || !anyDecrypts else { return }
+        throw refuseEncryptedOpen(
+            .decryptionFailed,
+            log: "the decrypted samples do not decode (failed: \(refusals.joined(separator: ", "))); "
+                + "the decryption key does not fit the source")
     }
 
     /// AE#839: a stream that declares a backward-compatible transfer and names HLG in an

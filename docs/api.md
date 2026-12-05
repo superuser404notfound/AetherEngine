@@ -2534,7 +2534,7 @@ These are counted from the metadata, like the `bed levels` log line, so an activ
 - Registrations are counted: a value registered twice stays redacted until it is unregistered twice.
 - Returns false for a value under four bytes.
 - `redacted(_:)` returns a line as the handler would receive it, for a line a host or tool prints itself next to the engine's.
-- `LoadOptions.decryption` keys need no registration: the engine never writes them to a log line (see [`decryption`](#decryption)).
+- `LoadOptions.decryption` keys need no registration. The engine never writes them to a log line (see [`decryption`](#decryption)).
 
 ### Failed live starts
 
@@ -3035,7 +3035,7 @@ Matroska carries the fonts of its ASS subtitles as attachments, tens of megabyte
 
 #### `decryption`
 
-Clear-key CENC keys for an MP4 or fragmented MP4 whose samples are encrypted (ISO/IEC 23001-7). No DRM system is involved: the host holds the keys in the clear (AE#1180).
+Clear-key CENC keys for an MP4 or fragmented MP4 whose samples are encrypted (ISO/IEC 23001-7). No DRM system is involved. The host holds the keys in the clear (AE#1180).
 
 ```swift
 let keys = ClearKeyDecryption(defaultKey: key)                 // one key for every track
@@ -3044,14 +3044,15 @@ try await player.load(url: url, options: LoadOptions(decryption: keys))
 ```
 
 - **`ClearKeyDecryption(defaultKey:keysByKeyID:)`** takes 16-byte keys and 16-byte key IDs. It returns nil for any other length, and when no key is given at all. With both, a sample whose key ID is not in `keysByKeyID` uses `defaultKey`.
-- **The demuxer decrypts every sample** before either route sees it. The native route serves clear fMP4 (plain `avc1` / `mp4a` sample entries, no protection boxes), and the software path decodes clear samples. Every open of the session carries the keys: the probe, each reopen and rebuild, the scrub stills (`makeFrameExtractor()`), the I-frame rendition and the Atmos confirmation. `probe(url:options:)` reads them too.
+- **The demuxer decrypts every sample** before either route sees it. The native route serves clear fMP4 (plain `avc1` / `mp4a` sample entries, no protection boxes), and the software path decodes clear samples. Every open of the session carries the keys. That covers the probe, each reopen and rebuild, the scrub stills (`makeFrameExtractor()`), the I-frame rendition, the embedded subtitle readers, the Dolby Vision record audit and the Atmos confirmation. `probe(url:options:)`, `probeDolbyVisionEnhancementLayer(url:options:)` and `swDecodeProbe(url:options:)` read them too.
 - **Without keys, an encrypted source fails the load** with `AetherEngineError.encryptedWithoutKey` and `PlaybackErrorKind.encryptedWithoutKey`. Nothing is decoded. Before this option the same file reached a decoder as ciphertext and stalled with a black picture. A demuxer that meets an encrypted sample it has no key for drops it and fails the read, whichever reader it is, so a `FrameExtractor(url:)` a host builds itself refuses the source too.
 - **A probe under `ProbeLimits` or a `ProbeCancellation` does not refuse at open.** Its base pass reads no packets by contract, so it reports the streams from the header. A detail pass that reads a sample meets the same refusal.
-- **A wrong key fails the load** with `AetherEngineError.decryptionFailed` and `PlaybackErrorKind.decryptionFailed`. CENC has no key check value and a wrong key of the right length decrypts to noise, so while the source opens the engine decodes the first few samples of every audio and video track from its first sync sample (`DecryptionKeyCheck.samplesPerStream`). More failed or concealed frames than clean ones on any track is a wrong key. A `keysByKeyID` that names none of a track's key IDs, with no `defaultKey`, fails the same way. Measured on 320x240 H.264 + AAC: the load failed in 0.1 to 1 s on both routes. Before, the native route played a black picture to `.ended` and the software route showed noise and stopped, with no error on either.
+- **A wrong key fails the load** with `AetherEngineError.decryptionFailed` and `PlaybackErrorKind.decryptionFailed`. CENC has no key check value and a wrong key of the right length decrypts to noise, so while the source opens the engine decodes the first few samples of every audio and video track from its first sync sample (`DecryptionKeyCheck.samplesPerStream`). A track with more failed or concealed frames than clean ones did not decode. The load fails when a video track did not decode, or when no track did. An audio track FFmpeg cannot decode beside tracks that play does not refuse the source. The check runs once per load, not again on scrub restarts, stills or the I-frame reader. A `keysByKeyID` that names none of a track's key IDs, with no `defaultKey`, fails the same way. Measured on 320x240 H.264 + AAC: the load failed in 0.1 to 1 s on both routes. Before, the native route played a black picture to `.ended` and the software route showed noise and stopped, with no error on either.
 - **Keys for a clear source change nothing.** Its samples decode, so the check passes.
+- **Both checks read the start of the file.** A packager can leave the first seconds clear (a "clear lead", Shaka Packager's default is 5 s). Such a file opened without keys loads and plays its clear part, then fails at the first encrypted sample with a source read failure (`.vodSourceFailed`), not `.encryptedWithoutKey`. A wrong key on such a file is not caught at load either, and plays noise after the clear part. The same holds for a key ID that first appears later in the file.
 - **The keys are secrets.** The engine never logs them, and `ClearKeyDecryption`'s `description`, `debugDescription` and mirror report only whether a default key is set and how many key IDs there are. They need no `EngineLog.registerSecret(_:)`.
-- **Names the session.** `reloadAtCurrentPosition(applying:)` refuses a change; load the source again with the new keys.
-- Scope: MP4 and fragmented MP4 only. Encrypted HLS, DASH `ContentProtection` and DRM (FairPlay, Widevine) are not handled here. Which schemes the demuxer decrypts is in [formats.md › Encrypted MP4 (clear-key CENC)](formats.md#encrypted-mp4-clear-key-cenc).
+- **Names the session.** `reloadAtCurrentPosition(applying:)` refuses a change. Load the source again with the new keys.
+- **Scope.** MP4 and fragmented MP4 only. Encrypted HLS, DASH `ContentProtection` and DRM (FairPlay, Widevine) are not handled here. Which schemes the demuxer decrypts is in [formats.md › Encrypted MP4 (clear-key CENC)](formats.md#encrypted-mp4-clear-key-cenc).
 
 #### `readsContainerAttachmentsAtOpen`
 

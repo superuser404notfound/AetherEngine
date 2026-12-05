@@ -138,6 +138,40 @@ struct ClearKeyCENCDecryptionTests {
         #expect { _ = try demuxer.readPacket() } throws: { Self.isRefusal($0) }
     }
 
+    @Test("AE#1180 review: a side reader opened with the session's keys reads clear samples")
+    func sideReaderWithKeysReads() throws {
+        let clip = try EncryptedMP4Fixture.make(fragmented: false)
+        let keys = try #require(ClearKeyDecryption(defaultKey: clip.key))
+        let demuxer = Demuxer()
+        defer { demuxer.close() }
+        // The embedded subtitle readers pace on the video stream, so they read encrypted samples too.
+        try demuxer.open(reader: DataIOReader(data: clip.data), formatHint: "mp4",
+                         profile: DemuxerOpenProfile.subtitleSideDemuxer(callerProbesize: nil, callerMaxAnalyzeDuration: nil)
+                            .withDecryption(keys))
+        #expect(try EncryptedMP4Fixture.payloads(of: demuxer).values.allSatisfy { !$0.isEmpty })
+    }
+
+    @Test("AE#1180 review: the key check runs once per load, not on the readers that reopen the source")
+    func keyCheckRunsOncePerLoad() {
+        let keys = ClearKeyDecryption(defaultKey: Data(repeating: 7, count: 16))
+        #expect(DemuxerOpenProfile.playback.withDecryption(keys).checksDecryptionKey)
+        #expect(!DemuxerOpenProfile.restartReopen.withDecryption(keys).checksDecryptionKey)
+        #expect(!DemuxerOpenProfile.stillExtraction.withDecryption(keys).checksDecryptionKey)
+        #expect(!DemuxerOpenProfile.iFrameSideDemuxer.withDecryption(keys).checksDecryptionKey)
+    }
+
+    @Test("AE#1180 review: swDecodeProbe takes the keys from its options")
+    func swDecodeProbeTakesTheKeys() throws {
+        let clip = try EncryptedMP4Fixture.make(fragmented: false)
+        #expect { _ = try AetherEngine.swDecodeProbe(data: clip.data, formatHint: "mp4") } throws: {
+            Self.isRefusal($0)
+        }
+        let keys = try #require(ClearKeyDecryption(defaultKey: clip.key))
+        let result = try AetherEngine.swDecodeProbe(data: clip.data, formatHint: "mp4",
+                                                    options: LoadOptions(decryption: keys))
+        #expect(result.framesDecoded > 0)
+    }
+
     // MARK: The public surface
 
     @Test("AE#1180: probe(url:) without keys throws the typed error, with keys it reads the streams")

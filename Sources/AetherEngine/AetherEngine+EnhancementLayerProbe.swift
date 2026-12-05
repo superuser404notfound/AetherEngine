@@ -19,7 +19,7 @@ extension AetherEngine {
     ///
     /// - Parameters:
     ///   - url: Media source.
-    ///   - options: Only `httpHeaders` is read.
+    ///   - options: Only `httpHeaders` and `decryption` are read.
     /// - Throws: Open errors.
     public nonisolated static func probeDolbyVisionEnhancementLayer(
         url: URL,
@@ -31,7 +31,8 @@ extension AetherEngine {
         // its NAL framing survives it.
         try demuxer.open(
             url: url, extraHeaders: options.httpHeaders,
-            profile: .dolbyVisionRecordAuditDemuxer(callerProbesize: nil, callerMaxAnalyzeDuration: nil))
+            profile: .dolbyVisionRecordAuditDemuxer(callerProbesize: nil, callerMaxAnalyzeDuration: nil)
+                .withDecryption(options.decryption))
         let videoIdx = demuxer.videoStreamIndex
         guard videoIdx >= 0 else { return nil }
         return DolbyVisionRecordAudit.probeEnhancementLayerType(demuxer: demuxer, streamIndex: videoIdx)

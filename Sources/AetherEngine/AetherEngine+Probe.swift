@@ -469,7 +469,8 @@ extension AetherEngine {
         options: LoadOptions = .init()
     ) throws -> SoftwareDecodeProbeResult {
         let demuxer = Demuxer()
-        try demuxer.open(url: url, extraHeaders: options.httpHeaders)
+        try demuxer.open(url: url, extraHeaders: options.httpHeaders,
+                         profile: .playback.withDecryption(options.decryption))
         defer { demuxer.close() }
         return try swDecodeProbeRun(demuxer: demuxer, maxPackets: maxPackets)
     }
@@ -485,7 +486,8 @@ extension AetherEngine {
         options: LoadOptions = .init()
     ) throws -> SoftwareDecodeProbeResult {
         let demuxer = Demuxer()
-        try demuxer.open(reader: DataIOReader(data: data), formatHint: formatHint)
+        try demuxer.open(reader: DataIOReader(data: data), formatHint: formatHint,
+                         profile: .playback.withDecryption(options.decryption))
         defer { demuxer.close() }
         return try swDecodeProbeRun(demuxer: demuxer, maxPackets: maxPackets)
     }
