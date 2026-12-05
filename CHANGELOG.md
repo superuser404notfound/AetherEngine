@@ -119,12 +119,13 @@ the public-API contract.
 
 - **An audio-only session starts at a speed set right after `load` (AE#1186).** The FFmpeg audio host
   kept the speed from when `play()` ran and armed its clock at it on the first decoded sample, so a
-  `setRate` in between was lost: the clock ran at 1.0 while `rate` said 2.0. It now reads the speed when the
+  `setRate` in between was lost. The clock ran at 1.0 while `rate` said 2.0. It now reads the speed when the
   clock arms.
 
-- **A pause right after `play()` on an audio-only session holds (AE#1186).** The same gap lost a `pause()`:
-  the clock armed on the first decoded sample at the old speed and ran under a paused state. The host now
-  stops rate changes before the clock arms, and checks the transport once more right after arming.
+- **A pause right after `play()` on an audio-only session holds (AE#1186).** The same gap lost a
+  `pause()`, and the clock armed on the first decoded sample at the old speed and ran under a paused state.
+  The host now leaves the clock alone until it arms, and checks the transport once more right after arming.
+  A non-zero `setRate` while paused or after the end no longer starts the clock either.
 
 - **A live connection that breaks after real data counts as an unplanned reconnect.** When the
   window was empty, a live connection that ended with a transport error or a watchdog cancel after more than

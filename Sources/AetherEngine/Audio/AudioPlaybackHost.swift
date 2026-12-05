@@ -228,7 +228,9 @@ final class AudioPlaybackHost {
         ) {
         case .resumeHostPause:
             pausedByHost = false
-            if demuxLoopStarted {
+            // Armed, not just started: a pause and play before the first sample would otherwise start
+            // the un-anchored synchronizer (#107). The arm starts it at lastRate itself.
+            if clockArmed {
                 audioOutput?.setRate(lastRate)
             }
         case .restartStalledClock:
@@ -273,10 +275,10 @@ final class AudioPlaybackHost {
     #endif
 
     func pause() {
-        // Before the clock arms too: the demux loop can be between reading the rate and arming, and a
-        // disabled output arms at 0 instead of starting a clock this pause meant to stop.
+        // Stops the clock, and also covers the moment before it arms. The demux loop can be between
+        // reading the rate and arming, and a disabled output arms at 0 instead of starting a clock
+        // this pause meant to stop.
         audioOutput?.setPlaybackEnabled(false)
-        audioOutput?.pause()
         pausedByHost = true
         rate = 0
         isPlaying = false
@@ -293,7 +295,8 @@ final class AudioPlaybackHost {
         rate = newRate
         // Never rate-change the un-anchored synchronizer (#107 on the software host). The arming
         // seekClock reads lastRate, and the correction after it covers a rate that lands in between.
-        if clockArmed {
+        // A paused or ended session keeps the rate for the next play() and does not start (#730).
+        if clockArmed, isPlaying {
             audioOutput?.setRate(newRate)
         }
     }
@@ -488,8 +491,10 @@ final class AudioPlaybackHost {
             let revision = aOut.clockCommandRevision
             self.clockArmed = true
             DispatchQueue.main.async { [weak self] in
-                guard let self, self.audioOutput === aOut, self.seekGeneration == generation,
-                      !self.didParkClockAtEnd, !self.didReachEnd else { return }
+                guard let self, self.audioOutput === aOut, self.seekGeneration == generation else { return }
+                // A short file can reach its end before this runs. It may still play its queued
+                // tail, but an explicit pause before the arm wins.
+                guard self.pausedByHost || (!self.didParkClockAtEnd && !self.didReachEnd) else { return }
                 // `setRate` skips a rate the output already commanded, so an arm that read the
                 // right rate costs nothing here.
                 aOut.setRate(self.isPlaying ? self.lastRate : 0, ifRevision: revision)
