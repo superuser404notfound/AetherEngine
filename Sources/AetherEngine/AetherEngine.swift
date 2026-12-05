@@ -9977,7 +9977,7 @@ public final class AetherEngine: ObservableObject {
             isResettingPictureInPictureForStop = false
         }
         softwareHost?.setVideoFrameTimeObserver(nil)
-        softwareHost?.stop()
+        softwareHost?.stopDetachingTeardown(detachAudioStop: !finalTeardown).finishInBackground()
         softwarePiPSource = nil
         softwareHost = nil
 
@@ -9986,7 +9986,9 @@ public final class AetherEngine: ObservableObject {
         // Sodalite#242: the figures die with the hosts, so they are kept (and logged) first.
         captureNormalizationGainReport()
         audioCancellables.removeAll()
-        audioHost?.stop()
+        if let dem = audioHost?.stopDetachingDemuxer() {
+            BlockingWork.detached { dem.close() }
+        }
         audioHost = nil
 
         // AVPlayer audio host is KEPT alive (MPNowPlayingSession must persist). Mark inactive; next audio load

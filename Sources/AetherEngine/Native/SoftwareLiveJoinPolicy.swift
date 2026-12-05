@@ -111,6 +111,10 @@ struct SoftwareLiveJoinPolicy: Equatable {
     }
 
     static let maximumAlignmentWaitSeconds: TimeInterval = 3
+    /// Shorter wall-clock keyframe wait for fast-join ringless live playback: a connect burst still
+    /// skips pre-IDR media in milliseconds so audio and picture start together, while a slow/real-time
+    /// mid-GOP stream starts audio after 0.45 s instead of holding up to 3 s of silence.
+    static let directLiveFastJoinAlignmentWaitSeconds: TimeInterval = 0.45
     /// Media a live join without a ring drops before it gives up on a keyframe.
     static let maximumAlignmentSkipSeconds: Double = 6
 
@@ -118,9 +122,13 @@ struct SoftwareLiveJoinPolicy: Equatable {
     /// skip ahead: audio read before the first video keyframe is dropped instead of decoded, so the
     /// clock arms with the picture. `waited` is the time since the first dropped packet,
     /// `droppedSpanSeconds` the media it covered. A stream that flags no keyframe keeps its audio
-    /// after `maximumAlignmentWaitSeconds`, or sooner on a burst.
-    static func dropsAudioBeforeFirstKeyframe(waited: TimeInterval, droppedSpanSeconds: Double) -> Bool {
-        waited < maximumAlignmentWaitSeconds && !(droppedSpanSeconds >= maximumAlignmentSkipSeconds)
+    /// after `maxWaitSeconds`, or sooner on a burst.
+    static func dropsAudioBeforeFirstKeyframe(
+        waited: TimeInterval,
+        droppedSpanSeconds: Double,
+        maxWaitSeconds: TimeInterval = maximumAlignmentWaitSeconds
+    ) -> Bool {
+        waited < maxWaitSeconds && !(droppedSpanSeconds >= maximumAlignmentSkipSeconds)
     }
 
     /// The lead a move has to keep: what the unmoved start had over the newest media when the join
