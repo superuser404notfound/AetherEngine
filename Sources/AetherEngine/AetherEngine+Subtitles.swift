@@ -418,6 +418,8 @@ extension AetherEngine {
         }
         guard let work = prepareSubtitleDrainTick() else { return }
         finishSubtitleDrainTick(work, events: work.decodeHandoff.decode())
+        // AE#1174: this path does not chain a catch-up, so it leaves no request behind either.
+        subtitleDrainTickRequested = false
     }
 
     /// AE#628: the MainActor half before the decode. Plans every channel, states the ticks that
@@ -558,6 +560,8 @@ extension AetherEngine {
                 channel: channel, streamIndex: streamIndex, store: store, isReset: isReset,
                 window: window, coverageStart: coverageStart, retained: retained,
                 decoder: decoder, entries: entries, decodeEnd: step.decodeEnd,
+                capped: step.hold == nil && step.decodeEnd > 0 && step.decodeEnd == batchEnd
+                    && batchEnd < entries.count,
                 gapHold: step.hold))
         }
         return work
@@ -652,6 +656,14 @@ extension AetherEngine {
                 coverageStart: coverageStart ?? window.from,
                 retained: runRetained,
                 harvestGap: gapHold)
+            // The live playhead, not the planned one: a slow decode lands with `playhead` stale.
+            if let lastDecoded,
+               SubtitleOverlayDrainer.needsCatchUp(
+                capped: job.capped, lastDecodedPts: lastDecoded,
+                playhead: max(playhead, sourceTime),
+                horizon: Self.subtitleDrainCatchUpHorizonSeconds) {
+                subtitleDrainTickRequested = true   // AE#1174
+            }
             // #143/#204: a renderable composition at/after the playhead ends reconstruction while
             // decoding above. If the pass remains active with a candidate after the whole window,
             // finalize it. Raw packet presence cannot answer this: the landing line's own zero-object
@@ -3688,6 +3700,8 @@ struct SubtitleDrainChannelWork {
     let decoder: EmbeddedSubtitleDecoder
     let entries: [StoredSubtitlePacket]
     let decodeEnd: Int
+    /// AE#1174: the cap ended this batch (not a harvest hole, not the window's end).
+    let capped: Bool
     let gapHold: SubtitleOverlayDrainer.HarvestGapHold?
 }
 

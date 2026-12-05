@@ -1906,6 +1906,10 @@ public final class AetherEngine: ObservableObject {
     /// cues around the playhead still land in the first batch and the rest of the 60 s lead fills
     /// over the following ticks.
     nonisolated static let subtitleDrainMaxPacketsPerTick: Int = 256
+    /// AE#1174: a capped tick runs again at once while its cursor is short of playhead + this, see
+    /// `SubtitleOverlayDrainer.needsCatchUp`. Ten seconds keeps a dense passage well ahead of the
+    /// picture without draining the whole 60 s lead in one burst.
+    nonisolated static let subtitleDrainCatchUpHorizonSeconds: Double = 10
     /// Phase D: the OCR worker decodes bitmap compositions to playhead + this lead so AVKit's
     /// ~240 s forward .vtt prefetch burst at selection is served populated, never cached empty.
     nonisolated static let subtitleOCRLeadSeconds: Double = 240

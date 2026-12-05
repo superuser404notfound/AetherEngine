@@ -89,6 +89,16 @@ enum SubtitleOverlayDrainer {
         return end
     }
 
+    /// AE#1174: whether a tick the cap cut short runs again at once instead of on the next 0.5 s beat.
+    /// The cap alone is a ceiling of about 512 packets a second, and typeset ASS at 60 events a frame
+    /// needs about 1,440. Only while the cursor is short of `playhead + horizon`, so the rest of the
+    /// lead still fills over the beats as #271 intends. A batch stopped by a harvest hole or a window
+    /// decoded whole is not `capped`.
+    static func needsCatchUp(capped: Bool, lastDecodedPts: Double, playhead: Double,
+                             horizon: Double) -> Bool {
+        capped && lastDecodedPts < playhead + horizon
+    }
+
     /// #362: where a tick has to stop because the stored window has a hole the harvest is still
     /// filling, rather than a stretch the author left empty. Returns how many entries may decode,
     /// the position the hold is anchored on and the harvest sequence there, or nil when the window

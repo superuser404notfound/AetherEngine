@@ -99,6 +99,12 @@ the public-API contract.
 
 ### Fixed
 
+- **Dense typeset ASS reaches a host renderer in time (AE#1174).** The subtitle drainer decoded at most 256
+  packets per 0.5 s, about 512 a second. A passage at 60 events a frame needs about 1,440, so a host drawing
+  ASS through `preserveASSMarkup` got every later line of it after its end time (a 6 s passage drew for 2.5 s).
+  A run the cap cuts short now starts the next one at once while it is less than 10 s ahead of the playhead.
+  Sparse tracks never hit the cap and run as before.
+
 - **A Mac labels Profile 8.1 and Profile 7 Dolby Vision as Dolby Vision, not HDR10 (Sodalite#268).** macOS
   applies the RPU of these grades (measured in AE#493), but their items report `hvc1`, so the AE#515 upgrade
   never fired and `videoFormat` stayed `.hdr10`. A host badged every streaming-grade DV title HDR10 while
