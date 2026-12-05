@@ -72,7 +72,9 @@ extension AetherEngine {
         // A seek or a recovery owns the clock; its samples bounce and are neither the playhead arriving
         // nor the playhead going back.
         guard !isLive, !damagedStretches.isEmpty, !isSeeking, pendingRecoverySeekClockTarget == nil else { return }
-        let source = value + playlistShiftSeconds
+        // The shift this tick folds with below; the stored one may still be the previous seam's.
+        let shift = presentationAxis.shiftSeconds(atItemSeconds: value) ?? playlistShiftSeconds
+        let source = value + shift
         for index in damagedStretches.indices where source < damagedStretches[index].armingSeconds {
             damagedStretches[index].armed = true
         }
@@ -81,7 +83,7 @@ extension AetherEngine {
         damagedStretches[index].armed = false
         let stretch = damagedStretches[index]
         let target = PresentationAxis.display(sourcePTS: stretch.resume,
-                                              origin: displayOrigin(forShift: playlistShiftSeconds))
+                                              origin: displayOrigin(forShift: shift))
         EngineLog.emit(
             "[AetherEngine] damaged stretch from " + String(format: "%.3f", stretch.from)
             + "s reached at " + String(format: "%.3f", source) + "s; skipping to "
