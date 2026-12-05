@@ -239,8 +239,9 @@ extension AetherEngine {
     /// tvOS only: the switch is an HDMI one, and on iOS and macOS a second unmuted player beside the
     /// engine's would compete with it for Now Playing and the audio session for no gain. Follows the
     /// engine's `AVPlayer` while it plays a rendered bed (TrueHD Atmos or DTS:X, APAC or PCM), or else a
-    /// software host whose renderer receives a rendered bed or compressed E-AC-3 JOC. The PCM decode of
-    /// a source has no heights to bring across and never runs it.
+    /// software host whose renderer receives a rendered bed or compressed E-AC-3 JOC. A wide PCM source
+    /// (`WidePCMLayout`) is a bed with heights too and runs it on either path; any other PCM decode of a
+    /// source has no heights to bring across and never runs it.
     func followAtmosOutput() {
         #if os(tvOS)
         if let player = currentAVPlayer {
@@ -248,7 +249,7 @@ extension AetherEngine {
             atmosOutputActivator = activator
             activator.attach(to: player) { [weak self] _ in
                 guard let session = self?.nativeVideoSession else { return false }
-                return session.audioIsRenderedBed
+                return session.audioIsRenderedBed || session.audioIsWidePCM
             }
         } else if let host = softwareHost, host.audioRouteTakesAtmosActivator {
             let activator = atmosOutputActivator ?? AtmosOutputActivator()

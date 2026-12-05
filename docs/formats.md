@@ -776,7 +776,7 @@ HDR Vivid (CUVA T/UWA 005.1) is built to be backward compatible: the base layer 
 | --- | --- |
 | Stream-copy (lossless into fMP4) | AAC-LC, AC3, EAC3, FLAC, ALAC. See the exceptions below. |
 | Bridged (`AudioBridge`) | TrueHD, MLP, DTS, DTS-HD MA, MP3, MP2, Opus, Vorbis, PCM (raw shapes plus G.711 A-law / mu-law and DVD LPCM), WMA (Standard, Pro, Lossless, Voice), the Flash tail Nellymoser Asao / ADPCM-SWF / Speex, RealAudio (Cook, ATRAC3, Sipro, Lossless, 14.4 / 28.8) and AMR-NB / AMR-WB: decoded to PCM and re-encoded |
-| Surround | 5.1 / 7.1 with correct `AudioChannelLayout` preserved through the wrapper |
+| Surround | 5.1 / 7.1 with correct `AudioChannelLayout` preserved through the wrapper, and 7.1.4 / 9.1.6 PCM ([PCM wider than 7.1](#pcm-wider-than-71)) |
 
 Stream-copy exceptions:
 
@@ -842,6 +842,27 @@ Such a track leaves the engine as 24-bit PCM in its own layout instead (`ipcm`, 
 - **Channels PCM cannot name stay FLAC.** An ambisonic order, or a channel movenc's `chnl` table has no position for (Lt/Rt), would fail the PCM header write and cost the session its audio.
 - **If the PCM track cannot be built,** the bridge falls back to FLAC in the default layout. swr folds the source into it, so every channel still plays on a speaker that exists.
 
+#### PCM wider than 7.1
+
+A linear PCM track that is a 7.1.4 or 9.1.6 Atmos bed plays at full width under `audioBridgeMode = .lossless`. It is what a server writes when it renders TrueHD Atmos or DTS:X to a bed itself. It needs none of the object-audio traits. Before, the bridge counted anything above 8 channels as unresolved and played it as stereo. `WidePCMLayout` holds the rule.
+
+| The track | Needs |
+| --- | --- |
+| Codec | `pcm_s16le/be`, `pcm_s24le/be`, `pcm_s32le/be`, `pcm_f32le/be` or `pcm_f64le/be` |
+| Layout | Exactly the speakers of the 7.1.4 bed (12) or of the 9.1.6 bed with wides (16), each once, in any order |
+| Bridge mode | `.lossless`, on every path (AVPlayer, software host, audio-only). The mode is the host saying its sink takes multichannel PCM; under `.surroundCompat` the track plays as stereo, as before |
+| Container | One whose demuxer reports the layout: MP4 with a `chnl` box carries both beds, MOV or WAV 7.1.4. Matroska stores only a count for PCM, so a 12-channel `A_PCM` track does not qualify |
+
+What the engine does with it:
+
+- **AVPlayer route.** The bridge packs it as 24-bit PCM (`ipcm`, `CODECS="…,ipcm"`). FLAC stops at 8 channels, so it would fold the heights away. 1.15 Mbit/s per channel: 13.8 Mbit/s for 7.1.4, 18.4 Mbit/s for 9.1.6.
+- **Software host.** `AudioDecoder` keeps the width and stamps the sample buffers with the same layout.
+- **Order.** The track leaves in CoreAudio's order for its bed, the order `PCMBedPacker` writes the engine's own rendered bed in, so it reads back as `Atmos_7_1_4` / `Atmos_9_1_6`, the format that bed was measured in ([PCM or APAC](#pcm-or-apac)).
+- **tvOS.** On an all-HDMI route the session runs `AtmosOutputActivator`, as for a rendered bed. Without it some sinks stay on stereo PCM.
+- **Shaping.** Any active `AudioShaping` folds the bed to 7.1 first, and shaping then runs as for any 7.1 source (FLAC, or a smaller cap, or binaural). The fold keeps every speaker: libswresample folds the heights, and the wides fold into front and side as in any [channel cap](#audio-shaping). A cap of 8 is no cap, as before, so the bed keeps its width. Shaping at the full 12 or 16 channels is not supported.
+- **Anything else above 8 channels** plays as stereo, as before, and the log says why (`cannot keep its width: …`). That includes any bed under `.surroundCompat`, 5.1.4, 7.1.2 and FFmpeg's own `9.1.6`, which names its extra front pair FLC/FRC (CoreAudio's Lc/Rc) where the Atmos 9.1.6 bed has wides (WL/WR).
+- **If the PCM track cannot be built,** the FLAC fallback carries 7.1, everything else folded in, wides included.
+
 **The host picks the mode (AE#794).** The engine does not pick between the two from the route, because it cannot tell them apart. With tvOS's Continuous Audio Connection on, every HDMI route reports 32 unlabelled channels, whatever the sink takes. An eARC soundbar and a legacy-ARC one look the same, and a wrong FLAC pick on the second plays stereo.
 
 `.surroundCompat` is the default because the soundbar / basic-AVR install base is the majority.
@@ -900,7 +921,7 @@ The viewer sees a short jump at each stretch, then picture, sound and subtitles 
 | LFE in the fold | `lfeMixDB` | Keeps the LFE when the cap folds it away (AE#1044) |
 | Binaural | `binaural` | Renders surround and heights to stereo for headphones |
 
-**Channel cap (`maxChannels`).** The source is folded to at most that many channels with libswresample's own downmix (centre and surrounds at -3 dB, LFE dropped), the same fold the route would otherwise make. A cap decides the bridge encoder as a source with that many channels would, so a 5.1 source capped to stereo is FLAC, not stereo E-AC-3. A source is never upmixed.
+**Channel cap (`maxChannels`).** The source is folded to at most that many channels with libswresample's own downmix (centre and surrounds at -3 dB, LFE dropped), the same fold the route would otherwise make. One addition: libswresample has no rule for a wide pair (WL/WR) and drops it, so the engine folds each wide into the front and the side (or back) on its side at -3 dB each. The same applies to a fold without shaping, in the bridge and the software decode; every layout without wides keeps libswresample's fold exactly. A cap decides the bridge encoder as a source with that many channels would, so a 5.1 source capped to stereo is FLAC, not stereo E-AC-3. A source is never upmixed.
 
 **LFE in the fold (`lfeMixDB`, -20 to +10 dB).** By default a fold that leaves the output without an LFE drops it. With a level set, the LFE is mixed into the fold instead (AE#1044).
 

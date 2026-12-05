@@ -60,8 +60,12 @@ final class AudioBridge: @unchecked Sendable {
     /// A FLAC source is only here for that layout, so it is PCM in either mode: its stream copy already
     /// needed a sink that takes multichannel PCM, and E-AC-3 would trade lossless for a sink this track
     /// never asked for.
+    ///
+    /// A 7.1.4 or 9.1.6 PCM bed (`WidePCMLayout`, `.lossless`, no shaping) is PCM too: FLAC stops at 8,
+    /// so it would fold away the heights the track exists to carry.
     static func bridgeEncoder(for mode: Mode, sourceChannels: Int32, flacCarriesLayout: Bool = true,
-                              sourceIsFLAC: Bool = false) -> AVCodecID {
+                              sourceIsFLAC: Bool = false, widePCM: Bool = false) -> AVCodecID {
+        if widePCM && sourceChannels > 8 { return pcmOutputCodecID }
         let lossless = flacCarriesLayout ? AV_CODEC_ID_FLAC : pcmOutputCodecID
         if sourceIsFLAC && !flacCarriesLayout { return pcmOutputCodecID }
         switch mode {
@@ -88,13 +92,15 @@ final class AudioBridge: @unchecked Sendable {
 
     /// Channel ceiling per bridge encoder. EAC3 sits at 6 because FFmpeg's encoder caps there until the
     /// dependent-substream patch lands upstream (a 7.1 source is folded to 5.1); FLAC carries 7.1 whole,
-    /// and 8 is also Apple's HDMI LPCM ceiling.
+    /// and 8 is also Apple's HDMI LPCM ceiling for a plain layout. PCM goes to `WidePCMLayout.maxChannels`
+    /// (16), which only a wide PCM source reaches: tvOS carries 12 and 16 channel beds to the receiver as
+    /// Dolby Atmos.
     ///
     /// Pure and named rather than inline, because docs/formats.md quotes both numbers and
     /// `DocumentedConstantsTests` pins them: a cap that moves without the sentence moving with it
     /// is a doc that lies in a paragraph that still reads perfectly.
     static func maxEncodedChannels(for encoder: AVCodecID) -> Int32 {
-        encoder == AV_CODEC_ID_EAC3 ? 6 : 8
+        encoder == AV_CODEC_ID_EAC3 ? 6 : encoder == pcmOutputCodecID ? WidePCMLayout.maxChannels : 8
     }
 
     /// EAC3 scales at 128 kbps per resolved channel (Dolby's transparent reference profile): 256
@@ -357,17 +363,38 @@ final class AudioBridge: @unchecked Sendable {
         // 5.1/7.1, which the WARNING logs as a repro (proper fix: peek the first packet before opening the encoder).
         let containerChannels = srcCodecpar.pointee.ch_layout.nb_channels
         let decoderChannels = dec.pointee.ch_layout.nb_channels
+        // A 7.1.4 or 9.1.6 PCM bed keeps its width (`WidePCMLayout`). Shaped, it folds to 7.1 first, so the
+        // shaping runs on the 8-channel layouts it was built and tested on.
+        let wideVerdict = containerChannels > 0
+            ? WidePCMLayout.verdict(codecID: srcCodecID, layout: &srcCodecpar.pointee.ch_layout, mode: mode)
+            : WidePCMLayout.verdict(codecID: srcCodecID, layout: &dec.pointee.ch_layout, mode: mode)
+        let carriedBed: SpatialSpeakerLayout?
+        if case .carried(let bed) = wideVerdict { carriedBed = bed } else { carriedBed = nil }
+        let carriesWide = carriedBed != nil && !self.shaping.isActive
         let resolvedChannels: Int32
         let resolvedSource: String
         if containerChannels > 0 && containerChannels <= 8 {
             resolvedChannels = containerChannels
             resolvedSource = "container"
+        } else if carriesWide {
+            resolvedChannels = containerChannels > 0 ? containerChannels : decoderChannels
+            resolvedSource = containerChannels > 0 ? "container, wide PCM" : "decoder, wide PCM"
+        } else if carriedBed != nil {
+            resolvedChannels = 8
+            resolvedSource = "wide PCM folded to 7.1 for shaping"
         } else if decoderChannels > 0 && decoderChannels <= 8 {
             resolvedChannels = decoderChannels
             resolvedSource = "decoder"
         } else {
             resolvedChannels = 2
             resolvedSource = "fallback (stereo)"
+            if case .refused(let reason) = wideVerdict {
+                EngineLog.emit(
+                    "[AudioBridge] \(max(containerChannels, decoderChannels))-channel source cannot keep its width: "
+                    + "\(reason). It plays as stereo.",
+                    category: .session
+                )
+            }
             EngineLog.emit(
                 "[AudioBridge] WARNING: source channel layout unresolved at bridge init "
                 + "(container=\(containerChannels), decoder=\(decoderChannels)); "
@@ -396,7 +423,7 @@ final class AudioBridge: @unchecked Sendable {
         let flacCarriesLayout = self.shaping.isActive || FLACChannelLabels.carries(&sourceLayout)
         let encoderCodecID = forcedEncoder
             ?? Self.bridgeEncoder(for: mode, sourceChannels: shapedChannels, flacCarriesLayout: flacCarriesLayout,
-                                  sourceIsFLAC: srcCodecID == AV_CODEC_ID_FLAC)
+                                  sourceIsFLAC: srcCodecID == AV_CODEC_ID_FLAC, widePCM: carriesWide)
         outputCodecID = encoderCodecID
         let packsPCM = encoderCodecID == Self.pcmOutputCodecID
         if encoderCodecID == AV_CODEC_ID_EAC3 {
@@ -444,7 +471,8 @@ final class AudioBridge: @unchecked Sendable {
         let encoderName = avcodec_get_name(encoderCodecID).map { String(cString: $0) } ?? "?"
         let logBitRate: String = encoderCodecID == AV_CODEC_ID_EAC3
             ? "\(Int64(nChannels) * 128) kbps"
-            : packsPCM ? "\(Int64(nChannels) * 24 * Int64(sampleRate) / 1000) kbps (PCM, the layout FLAC cannot label)" : "VBR"
+            : packsPCM ? "\(Int64(nChannels) * 24 * Int64(sampleRate) / 1000) kbps (PCM, "
+                + (nChannels > 8 ? "wider than FLAC carries)" : "the layout FLAC cannot label)") : "VBR"
         EngineLog.emit(
             "[AudioBridge] init: mode=\(mode.rawValue) encoder=\(encoderName)"
             + (forcedEncoder != nil ? " (forced)" : "")
@@ -470,7 +498,10 @@ final class AudioBridge: @unchecked Sendable {
         // mix its front-of-centre pair into the fronts.
         var encLayout = AVChannelLayout()
         defer { av_channel_layout_uninit(&encLayout) }
-        if packsPCM, sourceLayout.nb_channels == nChannels, sourceLayout.order != AV_CHANNEL_ORDER_UNSPEC {
+        if packsPCM, let bed = carriedBed, nChannels == Int32(bed.channelCount) {
+            // The bed's own order, the format the rendered bed leaves in and was measured in.
+            WidePCMLayout.outputLayout(for: bed, into: &encLayout)
+        } else if packsPCM, sourceLayout.nb_channels == nChannels, sourceLayout.order != AV_CHANNEL_ORDER_UNSPEC {
             _ = av_channel_layout_copy(&encLayout, &sourceLayout)
         } else {
             av_channel_layout_default(&encLayout, nChannels)
@@ -564,7 +595,12 @@ final class AudioBridge: @unchecked Sendable {
             cleanup()
             throw AudioBridgeError.resamplerAllocFailed(code: swrRet)
         }
-        shapingStage?.applyMatrix(to: swrAllocated, input: &inLayout, output: &swrOutLayout)
+        if let stage = shapingStage {
+            stage.applyMatrix(to: swrAllocated, input: &inLayout, output: &swrOutLayout)
+        } else {
+            AudioShapingMatrix.applyPlainFold(to: swrAllocated, input: &inLayout, output: &swrOutLayout,
+                                              outputFormat: swrOutFmt)
+        }
         let initRet = swr_init(swrCtx)
         guard initRet >= 0 else {
             cleanup()
@@ -1159,7 +1195,12 @@ final class AudioBridge: @unchecked Sendable {
             nil
         )
         if setRet >= 0, let scratchCtx = scratch {
-            shapingStage?.applyMatrix(to: scratchCtx, input: &sf.pointee.ch_layout, output: &outLayout)
+            if let stage = shapingStage {
+                stage.applyMatrix(to: scratchCtx, input: &sf.pointee.ch_layout, output: &outLayout)
+            } else {
+                AudioShapingMatrix.applyPlainFold(to: scratchCtx, input: &sf.pointee.ch_layout, output: &outLayout,
+                                                  outputFormat: swrOutFmt)
+            }
         }
         let initRet = setRet >= 0 && scratch != nil ? swr_init(scratch) : setRet
         guard initRet >= 0 else {
@@ -1185,9 +1226,11 @@ final class AudioBridge: @unchecked Sendable {
         // or rematrix and the FLAC is no longer bit-perfect. Surface it loudly; a deferred encoder open (open
         // the encoder from the first decoded frame) is the follow-up if this ever fires on real material.
         // AE#923: shaping changes the layout on purpose and is not lossless to begin with.
+        // A wide PCM source leaves in the matching bed's order, a reorder that stays bit-perfect.
         if mode == .lossless, !shaping.isActive,
            frameRate != enc.pointee.sample_rate
-            || av_channel_layout_compare(&sf.pointee.ch_layout, &enc.pointee.ch_layout) != 0 {
+            || (av_channel_layout_compare(&sf.pointee.ch_layout, &enc.pointee.ch_layout) != 0
+                && !WidePCMLayout.sameSpeakers(&sf.pointee.ch_layout, &enc.pointee.ch_layout)) {
             EngineLog.emit(
                 "[AudioBridge] WARNING: lossless not bit-perfect - decoded "
                 + "\(frameRate)Hz/\(sf.pointee.ch_layout.nb_channels)ch differs from encoder "
@@ -1388,7 +1431,7 @@ final class AudioBridge: @unchecked Sendable {
             if allocRet < 0 { break }
 
             // FIFO read into the frame's data planes: interleaved uses data[0], planar uses data[0..N-1]
-            // (data[] suffices since EAC3 caps 6 / FLAC 8 ch, below the 8-plane extended_data threshold).
+            // (data[] suffices: EAC3 caps 6 / FLAC 8 ch, below the 8-plane extended_data threshold, and PCM is packed).
             // av_audio_fifo_read takes void **data and respects the FIFO's format to fan out or not.
             let isPlanar = av_sample_fmt_is_planar(pcmSampleFmt) != 0
             let planes = isPlanar ? Int(nChannels) : 1

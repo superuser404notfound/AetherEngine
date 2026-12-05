@@ -27,6 +27,15 @@ the public-API contract.
   condition) and `TitleInfo.streams` the STN table (kind, PID, coding type, codec, language), both read from
   the playlist alone. `aetherctl probe --title N` prints them.
 
+- **A 7.1.4 or 9.1.6 PCM track plays at full width.** Such a track, a server's own render of TrueHD Atmos or
+  DTS:X, played as stereo: the bridge counted anything above 8 channels as unresolved. A linear PCM track
+  whose speakers are exactly the 7.1.4 bed or the 9.1.6 bed with wides (MP4 or MOV with a `chnl` box, not
+  Matroska) now goes out as 24-bit PCM on the AVPlayer route and on the software host under
+  `audioBridgeMode = .lossless`, without the object-audio traits. `.surroundCompat` keeps it stereo. It
+  leaves in CoreAudio's order for its `Atmos_*` tag, and tvOS runs the Atmos output activator for it as for a
+  rendered bed. Active audio shaping folds it to 7.1 first. Any other layout above 8 channels plays as before,
+  and the log says why (`docs/formats.md`).
+
 - **`rebufferProgress` says how far a rebuffer is from resuming (AE#1168).** A host knew only that playback
   was rebuffering, not the threshold it waits for, so any bar it drew was a guess: it filled before playback
   resumed, or playback resumed at 40 %. The value carries the buffered seconds, the target and a 0 to 1
@@ -140,6 +149,12 @@ the public-API contract.
   The flags are now kept per source load and per title, and a title switched back to keeps its own. The
   Atmos pass also reads the selected title instead of the main one, and runs again after a title switch on a
   custom disc.
+- **A fold no longer drops a wide pair.** libswresample's downmix has no rule for wide speakers (WL/WR), so
+  a layout with wides folded into one without them lost both channels: the software decode of an 8-channel
+  `FL FR FC LFE SL SR WL WR` (whose 7.1 output has backs, not wides), its E-AC-3 5.1 bridge, and any
+  `maxChannels` cap played the wides silent. Each wide now folds into the front and the side on its side at
+  -3 dB. Every layout without wides keeps libswresample's fold exactly (`docs/formats.md`).
+
 - **Scrub previews of a disc folder or a custom ISO reader show the selected title (AE#1170).** For a custom
   reader, `makeFrameExtractor()` built its extractor without the title, so after `selectTitle(id:)` the
   stills of a `DiscDirectoryReader`, an `HTTPDiscDirectoryReader` or a custom ISO still came from the main
