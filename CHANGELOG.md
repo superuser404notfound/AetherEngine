@@ -121,6 +121,9 @@ the public-API contract.
   can return while `state` is still `.loading`, and `setRate` kept a speed from being a play press only at
   `.paused` (#730). A `setRate(1)` in that window started the item. Now it becomes the rate the next `play()`
   starts at, and the session settles `.paused` as before.
+  The same window opens during a rebuild, such as an audio switch, which reads `.loading` too. There the
+  check follows what the rebuild comes back in, not the mount flag. A paused session mounted with autoplay no
+  longer starts on a speed change during an audio switch. A playing one mounted paused changes speed at once.
 
 - **An audio-only session starts at a speed set right after `load` (AE#1186).** The FFmpeg audio host
   kept the speed from when `play()` ran and armed its clock at it on the first decoded sample, so a

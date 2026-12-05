@@ -180,6 +180,40 @@ struct Issue436ResumeRateTests {
         #expect(host.avPlayer.defaultRate == 1.5)
     }
 
+    @Test("AE#1187: a speed set while a rebuild of a paused session is loading does not start it")
+    func speedDuringPausedRebuildStaysPaused() throws {
+        let engine = try AetherEngine()
+        let host = NativeAVPlayerHost()
+        engine.nativeHost = host
+        // Mounted playing, paused since, and now in an audio switch: that rebuild raises `.loading`
+        // without touching the mount flag, and parks the transport it comes back in.
+        engine.setLoadedOptionsForTesting(LoadOptions())
+        engine.transportIntentUnderReconstruction = false
+        engine.state = .loading
+
+        engine.setRate(1.5)
+        #expect(!host.transportIntentIsPlaying, "a speed change must not be a play press")
+        #expect(host.avPlayer.rate == 0)
+        #expect(host.avPlayer.defaultRate == 1.5)
+    }
+
+    @Test("AE#1187: a speed set while a rebuild of a playing session is loading reaches the transport")
+    func speedDuringPlayingRebuildOfPausedMountReRates() throws {
+        let engine = try AetherEngine()
+        let host = NativeAVPlayerHost()
+        engine.nativeHost = host
+        // Mounted paused, playing since: the mount flag still says paused, the rebuild says playing.
+        var options = LoadOptions()
+        options.autoplay = false
+        engine.setLoadedOptionsForTesting(options)
+        engine.transportIntentUnderReconstruction = true
+        engine.state = .loading
+
+        engine.setRate(1.25)
+        #expect(host.transportIntentIsPlaying)
+        #expect(host.avPlayer.defaultRate == 1.25)
+    }
+
     @Test("a speed set while playing still re-rates the transport")
     func speedWhilePlayingReRates() throws {
         let engine = try AetherEngine()

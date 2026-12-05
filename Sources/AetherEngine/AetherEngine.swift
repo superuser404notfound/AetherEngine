@@ -9322,13 +9322,18 @@ public final class AetherEngine: ObservableObject {
     }
 
     /// #730: whether a non-zero `setRate` only seeds the speed the next `play()` starts at, because
-    /// the transport is not meant to run. `.paused`, and `.loading` on a paused mount: that one stays
-    /// `.loading` from `load()` returning until readiness settles it `.paused` (AE#1000), and a
-    /// `play()` in between writes `.playing`.
-    nonisolated static func rateWaitsForPlay(state: PlaybackState, mountAutostarts: Bool) -> Bool {
+    /// the transport is not meant to run. `.paused`, and `.loading` when the load in flight comes back
+    /// paused. A paused mount stays `.loading` from `load()` returning until readiness settles it
+    /// `.paused` (AE#1000), and a `play()` in between writes `.playing` (AE#1187).
+    ///
+    /// `loadResumesPlaying` is what the load in flight was handed (`transportIntentUnderReconstruction`),
+    /// not the mount flag: an audio switch raises `.loading` without writing `loadedOptions.autoplay`,
+    /// so on a session mounted playing and since paused the flag still said "autostarts", and the speed
+    /// started the outgoing item under a rebuild meant to come back paused.
+    nonisolated static func rateWaitsForPlay(state: PlaybackState, loadResumesPlaying: Bool) -> Bool {
         switch state {
         case .paused: return true
-        case .loading: return !mountAutostarts
+        case .loading: return !loadResumesPlaying
         case .idle, .playing, .seeking, .ended, .error: return false
         }
     }
@@ -9362,7 +9367,8 @@ public final class AetherEngine: ObservableObject {
         // #730: while paused a speed is a speed, not a play press. Handing it to the host would play
         // (`avPlayer.rate = x`) behind a state that still says paused; seeding the resume rate is what
         // the next play() reads on every host.
-        if clamped != 0, Self.rateWaitsForPlay(state: state, mountAutostarts: Self.loadPerformsAutostart(loadedOptions)) {
+        let loadResumesPlaying = transportIntentUnderReconstruction ?? Self.loadPerformsAutostart(loadedOptions)
+        if clamped != 0, Self.rateWaitsForPlay(state: state, loadResumesPlaying: loadResumesPlaying) {
             activeTransportHost?.setResumeRate(clamped)
             return
         }
