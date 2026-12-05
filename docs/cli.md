@@ -600,6 +600,7 @@ Other lines `play` prints:
 | `--live-rebuffer-resume SECONDS` | `LoadOptions.liveRebufferResumeSeconds` (AE#1168): the engine ends a mid-stream live rebuffer at this depth. | off (AVPlayer decides) |
 | `--live-join-at-start` | `LoadOptions.liveJoinsAtPlaylistStart` (AE#1090): joins at the oldest listed segment. Pair with [`hlsfixture --recording-backlog`](#a-recording-in-progress---recording-backlog). | off |
 | `--header "Name: Value"` | `LoadOptions.httpHeaders`, repeatable. | none |
+| `--decryption-key [KID:]KEY` | `LoadOptions.decryption` (AE#1180), repeatable. 32 hex digits each; without a key ID it is the default key. | none |
 | `--trust-any-certificate` | Answers `EngineTLS.serverTrustEvaluator` for every origin (AE#495). | off |
 | `--record <path>` | Records the live source to a file (AE#560). | off |
 
@@ -861,6 +862,8 @@ With the flag, each stall ends on an `AE#1168 live rebuffer: resuming at rate 1.
 The hold it addresses does not reproduce on a Mac: loopback answers at memory speed, so AVPlayer starts at once either way. The flag drives the engine end of a device A/B and proves nothing from a Mac ([Measurements › the live-start hold](measurements.md#play-the-live-start-hold-ae440)). The device numbers are in the live-join section of `api.md`.
 
 **`--header "Name: Value"`** (repeatable) fills `LoadOptions.httpHeaders` and, with `--live-ingest`, the reader's own fetches. It is how the CLI drives origins that enforce a per-request `User-Agent` / `Referer` / `Authorization` (tokenized IPTV, STB profiles), which it could not before AE#363. Pair it with [`hlsfixture --require-header`](#the-header-enforcing-origin-ae363) to have both ends of the contract in one run.
+
+**`--decryption-key [KID:]KEY`** (repeatable) fills `LoadOptions.decryption` for a clear-key CENC MP4 or fragmented MP4 ([formats.md › Encrypted MP4](formats.md#encrypted-mp4-clear-key-cenc)). `KEY` alone is the default key, `KID:KEY` adds a key by its key ID. Without it, such a file fails with `LOAD FAILED: encryptedWithoutKey`. With `--sw` it exercises the software path.
 
 **`--trust-any-certificate`** answers `EngineTLS.serverTrustEvaluator` for every origin. That is what a host does for a media server behind a self-signed or private-CA certificate (AE#495).
 

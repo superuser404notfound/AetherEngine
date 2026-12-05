@@ -74,6 +74,8 @@ The event subjects below (`liveSourceReset`, `liveSourceReplayExhausted`, `liveR
 | A custom `IOReader` whose initial probe failed | throws | `.error` |
 | Dolby Vision with no compatible base layer on the software path | throws `AetherEngineError.dolbyVisionUnplayableOnSoftwarePath(profile:)` | `.error` |
 | An HLS playlist handed to the raw live path by a custom reader | throws `AetherEngineError.hlsPlaylistOnRawLivePath` | `.error` |
+| An encrypted MP4 loaded without `LoadOptions.decryption` keys for it (AE#1180) | throws `AetherEngineError.encryptedWithoutKey` | `.error` |
+| An encrypted MP4 whose `LoadOptions.decryption` key is wrong, or names none of its key IDs (AE#1180) | throws `AetherEngineError.decryptionFailed` | `.error` |
 | The session died after the load returned (source loss, a reload that never became ready, a track switch that failed) | already returned | `.error(message)` only |
 | A live session the engine cannot revive | already returned | no `.error`; `liveSourceReset` fires instead |
 
@@ -119,7 +121,7 @@ player.$state
 
 A string-backed struct, not an enum, so a kind added in a minor release cannot break a host's `switch`. Raw values are API and do not change.
 
-The kinds: `.sourceOpenFailed`, `.sourceRefused`, `.customSourceProbeFailed`, `.hlsFormatUnsupported`, `.hlsIngestFailed`, `.liveSourceUnavailable`, `.hlsPlaylistOnRawLivePath`, `.dolbyVisionRequiresHardware`, `.demuxedAudioLiveUnsupported`, `.nativeItemFailed`, `.noPlayableTrackWithinBudget`, `.masterPlaylistRejected`, `.vodSourceFailed`, `.sourceRateLimited`, `.softwarePipelineFailed`, `.audioSessionFailed`, `.reloadFailed`, `.liveReloadNeverReady`, `.audioTrackSwitchFailed`, `.audioBridgeProducedNoOutput`, `.storageExhausted`, `.sourceCertificateRejected`, `.sourceFabricatesRanges`.
+The kinds: `.sourceOpenFailed`, `.sourceRefused`, `.customSourceProbeFailed`, `.hlsFormatUnsupported`, `.hlsIngestFailed`, `.liveSourceUnavailable`, `.hlsPlaylistOnRawLivePath`, `.dolbyVisionRequiresHardware`, `.demuxedAudioLiveUnsupported`, `.nativeItemFailed`, `.noPlayableTrackWithinBudget`, `.masterPlaylistRejected`, `.vodSourceFailed`, `.sourceRateLimited`, `.softwarePipelineFailed`, `.audioSessionFailed`, `.reloadFailed`, `.liveReloadNeverReady`, `.audioTrackSwitchFailed`, `.audioBridgeProducedNoOutput`, `.storageExhausted`, `.sourceCertificateRejected`, `.sourceFabricatesRanges`, `.encryptedWithoutKey`, `.decryptionFailed`.
 
 Kinds that need their own handling:
 
@@ -131,6 +133,8 @@ Kinds that need their own handling:
   - Before the first segment is stored it arrives at once, without a muxer rebuild: every rebuild would fail the same way and restart at 0:00, losing the resume position. Later in a session the rebuilds run first, since a brief dip below the free reserve can clear.
   - A track switch or reload that rebuilds the session onto a full volume reports `.storageExhausted` too, not `.audioTrackSwitchFailed`. Switching again would fail the same way.
 - **`.sourceFabricatesRanges`** asks for a different load, not a retry. Load the source again with `sequentialOrigin` and `declaredDurationSeconds` (see [`sequentialOrigin`](#sequentialorigin)). The origin answered a byte range with other bytes (AE#958): a `206` named the requested offset, but the body did not hold the bytes the reader already had there. An IPTV timeshift archive answering on its own chunk boundary does this. Nothing past byte 0 can be placed.
+- **`.encryptedWithoutKey`** asks for keys, not a retry. The source's audio or video is CENC-encrypted and `LoadOptions.decryption` held no key for it. Load it again with the keys (see [`decryption`](#decryption)).
+- **`.decryptionFailed`** asks for the right key, not a retry. Keys were given, but the samples they decrypt do not decode, or a track's key ID has none of them. Fetch the key again and load with it.
 - **`.liveSourceUnavailable`**, **`.hlsFormatUnsupported`**, **`.hlsIngestFailed`**, **`.customSourceProbeFailed`**: see the sections below.
 
 How these kinds arrived in earlier releases is in [measurements.md › API history notes](measurements.md#api-history-notes).
@@ -483,7 +487,7 @@ Both refusals are thrown BEFORE any teardown, so a refused correction leaves the
 
 | Thrown | When |
 | --- | --- |
-| `AetherEngineError.loadIdentityNotCorrectable(fields:)` | the closure changed `isLive`, `audioOnly`, `nativeRemoteHLS`, `sequentialOrigin`, `heldSourceConnection`, `sharedOutputRole`, `timelineOrigin` or `sourceDiagnosticsContext`. Load the source again instead. See note 1. |
+| `AetherEngineError.loadIdentityNotCorrectable(fields:)` | the closure changed `isLive`, `audioOnly`, `nativeRemoteHLS`, `sequentialOrigin`, `heldSourceConnection`, `sharedOutputRole`, `timelineOrigin`, `decryption` or `sourceDiagnosticsContext`. Load the source again instead. See note 1. |
 | `AetherEngineError.sessionNotReloadable(_:)` | there is no session, or the source is a custom `IOReader` that reported itself non-seekable and cannot be reopened at the current position. Its `SessionReloadRefusal` says which (`.noActiveSession` / `.customSourceNotSeekable`); a correction can also throw the cases below. |
 | `AetherEngineError.sessionNotReloadable(.softwarePathCannotRepresentSource)` | the correction moves a native session onto the software path, and the source's only signal is IPT-PQ-c2 (Dolby Vision HEVC Profile 5 or 20, AV1 Profile 10.0). The software decoders pass that on as YCbCr, so the picture would render green/purple. |
 | `AetherEngineError.sessionNotReloadable(.dualLayerRouteNeedsFreshLoad)` | the correction changes `preferDualLayerDolbyVision` (or `dolbyVisionHandling` or `dualLayerRoute` while the preference is on) on a custom `IOReader` Profile 7 session. The in-place rebuild keeps the route the session was loaded with; call `load()` again with the new option. |
@@ -2530,6 +2534,7 @@ These are counted from the metadata, like the `bed levels` log line, so an activ
 - Registrations are counted: a value registered twice stays redacted until it is unregistered twice.
 - Returns false for a value under four bytes.
 - `redacted(_:)` returns a line as the handler would receive it, for a line a host or tool prints itself next to the engine's.
+- `LoadOptions.decryption` keys need no registration: the engine never writes them to a log line (see [`decryption`](#decryption)).
 
 ### Failed live starts
 
@@ -2741,7 +2746,7 @@ All fields default to safe values; the tables below are the full set. Options wi
 
 Every field is a `var`. All but three are also `init` parameters. The three exceptions are `sourceDiagnosticsContext`, `softwareDVRRetention` and `liveDVRByteBudget`: set them as properties after `LoadOptions(...)`.
 
-A "tuning field" is one that `reloadAtCurrentPosition(applying:)` can correct on a running session. `isLive`, `audioOnly`, `nativeRemoteHLS`, `sequentialOrigin`, `sourceDiagnosticsContext`, `heldSourceConnection` and `sharedOutputRole` identify the session and cannot be corrected (see [Correcting a `LoadOption`](#correcting-a-loadoption-without-restarting-the-item)).
+A "tuning field" is one that `reloadAtCurrentPosition(applying:)` can correct on a running session. `isLive`, `audioOnly`, `nativeRemoteHLS`, `sequentialOrigin`, `sourceDiagnosticsContext`, `heldSourceConnection`, `sharedOutputRole` and `decryption` identify the session and cannot be corrected (see [Correcting a `LoadOption`](#correcting-a-loadoption-without-restarting-the-item)).
 
 ### Source and network
 
@@ -2758,6 +2763,7 @@ A "tuning field" is one that `reloadAtCurrentPosition(applying:)` can correct on
 | `probesize`, `maxAnalyzeDuration` | nil | Caller-bounded open-time probe budget (defaults 50 MiB / 60 s on VOD, 50 MiB / 15 s on live). `probesize` is in bytes, `maxAnalyzeDuration` in **microseconds** (60 s is `60_000_000`). See the note below. |
 | `skipsContainerAttachments` | false | Never read a Matroska source's attached files (AE#956). See [`skipsContainerAttachments`](#skipscontainerattachments). |
 | `readsContainerAttachmentsAtOpen` | false | Read a Matroska source's attached files while it opens, before the first frame, instead of after it (AE#1129). See [`readsContainerAttachmentsAtOpen`](#readscontainerattachmentsatopen). |
+| `decryption` | nil | Clear-key CENC keys (`ClearKeyDecryption`) for an encrypted MP4 or fragmented MP4 (AE#1180). **Names the session.** See [`decryption`](#decryption). |
 
 **`probesize`, `maxAnalyzeDuration`.** They fail **open** as long as some stream resolves: a budget that is too tight loads, with late-resolving tracks silently missing. If you tighten them, check that the tracks you need are there. A budget within which no stream resolves throws. Do not pass `0` for `maxAnalyzeDuration`; FFmpeg maps it to a shorter heuristic. Live loads default to 50 MiB / 15 s with a 6-frame `fps_probe_size` cap. That skips FFmpeg's 20-frame frame-rate wait on MPEG-TS while keeping mid-GOP HEVC headroom. Audio-only live HLS and companion audio renditions default to 8 MiB / 5 s with the same 6-frame cap. Raw live HTTP streams whose initial bytes carry at least three aligned 188-byte TS or 192-byte M2TS packets with valid TS headers and a non-text `Content-Type` open directly as `mpegts`.
 
@@ -3026,6 +3032,26 @@ Matroska carries the fonts of its ASS subtitles as attachments, tens of megabyte
 - Other containers are unaffected.
 - Correctable through `reloadAtCurrentPosition(applying:)` on a URL source, which re-runs `load()`.
 - `AetherEngine.probe(...)` honours it too (AE#1029). Without it, a probe of a Matroska file pays for the whole attachment set, so a probe under a `ProbeLimits.maxInputBytes` smaller than the fonts stops with `ProbeError.inputLimit` instead of answering from the header. With it, `SourceProbe.metadata` has no Matroska cover image.
+
+#### `decryption`
+
+Clear-key CENC keys for an MP4 or fragmented MP4 whose samples are encrypted (ISO/IEC 23001-7). No DRM system is involved: the host holds the keys in the clear (AE#1180).
+
+```swift
+let keys = ClearKeyDecryption(defaultKey: key)                 // one key for every track
+let byID = ClearKeyDecryption(keysByKeyID: [keyID: key])       // keys by the key ID in the track's tenc box
+try await player.load(url: url, options: LoadOptions(decryption: keys))
+```
+
+- **`ClearKeyDecryption(defaultKey:keysByKeyID:)`** takes 16-byte keys and 16-byte key IDs. It returns nil for any other length, and when no key is given at all. With both, a sample whose key ID is not in `keysByKeyID` uses `defaultKey`.
+- **The demuxer decrypts every sample** before either route sees it. The native route serves clear fMP4 (plain `avc1` / `mp4a` sample entries, no protection boxes), and the software path decodes clear samples. Every open of the session carries the keys: the probe, each reopen and rebuild, the scrub stills (`makeFrameExtractor()`), the I-frame rendition and the Atmos confirmation. `probe(url:options:)` reads them too.
+- **Without keys, an encrypted source fails the load** with `AetherEngineError.encryptedWithoutKey` and `PlaybackErrorKind.encryptedWithoutKey`. Nothing is decoded. Before this option the same file reached a decoder as ciphertext and stalled with a black picture. A demuxer that meets an encrypted sample it has no key for drops it and fails the read, whichever reader it is, so a `FrameExtractor(url:)` a host builds itself refuses the source too.
+- **A probe under `ProbeLimits` or a `ProbeCancellation` does not refuse at open.** Its base pass reads no packets by contract, so it reports the streams from the header. A detail pass that reads a sample meets the same refusal.
+- **A wrong key fails the load** with `AetherEngineError.decryptionFailed` and `PlaybackErrorKind.decryptionFailed`. CENC has no key check value and a wrong key of the right length decrypts to noise, so while the source opens the engine decodes the first few samples of every audio and video track from its first sync sample (`DecryptionKeyCheck.samplesPerStream`). More failed or concealed frames than clean ones on any track is a wrong key. A `keysByKeyID` that names none of a track's key IDs, with no `defaultKey`, fails the same way. Measured on 320x240 H.264 + AAC: the load failed in 0.1 to 1 s on both routes. Before, the native route played a black picture to `.ended` and the software route showed noise and stopped, with no error on either.
+- **Keys for a clear source change nothing.** Its samples decode, so the check passes.
+- **The keys are secrets.** The engine never logs them, and `ClearKeyDecryption`'s `description`, `debugDescription` and mirror report only whether a default key is set and how many key IDs there are. They need no `EngineLog.registerSecret(_:)`.
+- **Names the session.** `reloadAtCurrentPosition(applying:)` refuses a change; load the source again with the new keys.
+- Scope: MP4 and fragmented MP4 only. Encrypted HLS, DASH `ContentProtection` and DRM (FairPlay, Widevine) are not handled here. Which schemes the demuxer decrypts is in [formats.md › Encrypted MP4 (clear-key CENC)](formats.md#encrypted-mp4-clear-key-cenc).
 
 #### `readsContainerAttachmentsAtOpen`
 

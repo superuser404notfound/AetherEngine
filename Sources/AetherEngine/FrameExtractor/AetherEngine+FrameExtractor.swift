@@ -119,6 +119,7 @@ extension AetherEngine {
             // main title whatever was playing.
             return FrameExtractor(reader: clone, formatHint: customFormatHint,
                                   selectTitleID: activeDiscTitleID,
+                                  decryption: loadedOptions.decryption,
                                   yieldWhile: sessionYieldSignal())
         }
         guard let url = loadedURL else { return nil }
@@ -127,6 +128,7 @@ extension AetherEngine {
         // extractor when the disc title changes.
         return FrameExtractor(url: url, requestHeaderStore: sessionRequestHeaders,
                               selectTitleID: activeDiscTitleID,
+                              decryption: loadedOptions.decryption,
                               yieldWhile: sessionYieldSignal())
     }
 

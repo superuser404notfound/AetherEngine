@@ -72,6 +72,7 @@ struct Issue460SessionOptionCorrectionTests {
         proposed.heldSourceConnection = true
         proposed.sharedOutputRole = .secondary
         proposed.timelineOrigin = 31.25
+        proposed.decryption = ClearKeyDecryption(defaultKey: Data(repeating: 7, count: 16))
         #expect(SessionOptionCorrection.refusedFields(from: base, to: proposed)
                 == SessionOptionCorrection.loadIdentityFields)
     }

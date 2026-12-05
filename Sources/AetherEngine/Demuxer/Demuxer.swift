@@ -117,6 +117,17 @@ struct DemuxerOpenProfile: Sendable {
         return copy
     }
 
+    /// `LoadOptions.decryption` (AE#1180). In the profile for the same reason as the colour above: the
+    /// probe, the session's own open, every reopen and rebuild, the scrub readers and
+    /// `probe(url:options:)` all have to read clear samples, or all refuse the source alike.
+    var decryption: ClearKeyDecryption? = nil
+
+    func withDecryption(_ keys: ClearKeyDecryption?) -> DemuxerOpenProfile {
+        var copy = self
+        copy.decryption = keys
+        return copy
+    }
+
     func withLiveReopenURL(_ provider: (@Sendable (URL) -> URL?)?) -> DemuxerOpenProfile {
         var copy = self
         copy.liveReopenURL = provider
@@ -882,7 +893,8 @@ public final class Demuxer: @unchecked Sendable {
 
         let urlString = url.isFileURL ? url.path : url.absoluteString
         var opts: OpaquePointer? = nil
-        Self.applyDemuxerOptions(&opts, skipAttachments: openProfile.skipsAttachments)
+        Self.applyDemuxerOptions(&opts, skipAttachments: openProfile.skipsAttachments,
+                                 decryption: openProfile.decryption)
         let ret = avformat_open_input(&ctx, urlString, nil, &opts)
         av_dict_free(&opts)
         guard ret == 0, let openedCtx = ctx else {
@@ -895,6 +907,8 @@ public final class Demuxer: @unchecked Sendable {
 
         do {
             try probeStreams(openedCtx)
+            try refuseEncryptedSamplesWithoutKey(openedCtx)
+            try refuseKeysThatDoNotDecrypt(openedCtx)
         } catch {
             var closingCtx: UnsafeMutablePointer<AVFormatContext>? = openedCtx
             avformat_close_input(&closingCtx)
@@ -1273,7 +1287,8 @@ public final class Demuxer: @unchecked Sendable {
         var opts: OpaquePointer? = nil
         Self.applyDemuxerOptions(&opts, isLive: isLive,
                                  skipDurationEstimate: openProfile.avioSequentialOnly,
-                                 skipAttachments: openProfile.skipsAttachments)
+                                 skipAttachments: openProfile.skipsAttachments,
+                                 decryption: openProfile.decryption)
         if fragmentRandomAccess != nil { av_dict_set(&opts, "lazy_frag_index", "1", 0) }
         // URL is nil because pb is already bound. When a live HTTP open verified aligned MPEG-TS
         // or M2TS sync bytes in its initial prefix, pass an explicit mpegts input format so
@@ -1300,6 +1315,8 @@ public final class Demuxer: @unchecked Sendable {
         do {
             declareDiscSubpictureStreams(ctxPtr!)
             try probeStreams(ctxPtr!)
+            try refuseEncryptedSamplesWithoutKey(ctxPtr!)
+            try refuseKeysThatDoNotDecrypt(ctxPtr!)
         } catch {
             var closingCtx = formatContext
             if closingCtx != nil {
@@ -1413,8 +1430,21 @@ public final class Demuxer: @unchecked Sendable {
     /// (3.24 MB/s -> ~1.7 MB/s). Tried+reverted: +sortdts (worse RSS), +discardcorrupt
     /// (worse RSS), +igndts (AetherEngine#5: matroska still emits dts=0 on HEVC open-GOP
     /// CRA B-frames, NOPTS repair stack stayed load-bearing).
-    private static func applyDemuxerOptions(_ opts: inout OpaquePointer?, isLive: Bool = false, skipDurationEstimate: Bool = false, skipAttachments: Bool = false) {
+    private static func applyDemuxerOptions(_ opts: inout OpaquePointer?, isLive: Bool = false, skipDurationEstimate: Bool = false, skipAttachments: Bool = false, decryption: ClearKeyDecryption? = nil) {
         av_dict_set(&opts, "fflags", "+genpts", 0)
+        if let decryption {
+            // AE#1180: movdec's clear-key CENC options, both hex. `decryption_keys` is parsed as
+            // `kid=key:kid=key`, and movdec looks a sample's key ID up in lowercase hex.
+            // Other demuxers ignore both. Never logged: the dictionary is freed after the open.
+            func hex(_ bytes: Data) -> String { bytes.map { String(format: "%02x", $0) }.joined() }
+            if let key = decryption.defaultKey {
+                av_dict_set(&opts, "decryption_key", hex(key), 0)
+            }
+            if !decryption.keysByKeyID.isEmpty {
+                let pairs = decryption.keysByKeyID.map { "\(hex($0.key))=\(hex($0.value))" }.joined(separator: ":")
+                av_dict_set(&opts, "decryption_keys", pairs, 0)
+            }
+        }
         // movdec's lazy_frag_index (FFmpegBuild patch) is set by `openWithProvider` only, and only
         // when the file's mfra gives the plan its keyframes (`FragmentedMP4RandomAccess`): the lazy
         // index holds only the fragments read so far.
@@ -2061,6 +2091,115 @@ public final class Demuxer: @unchecked Sendable {
     static let alternativeTransferVideoPacketBudget = 8
     /// The same scan's cap on packets of any stream, so interleaved audio cannot stretch it.
     static let alternativeTransferPacketBudget = 64
+
+    /// AE#1180: how far the open-time encryption check reads for a packet of every audio and video
+    /// stream. The packets come out of the stream analysis' buffer, so this costs no extra bytes on an
+    /// interleaved file. A stream that has not shown up by then is caught on its first read instead.
+    static let encryptionCheckPacketBudget = 64
+
+    /// AE#1180: refuse an encrypted MP4 opened without keys while it opens, so the load fails with a
+    /// typed error instead of the session failing later on its first read. The verdict comes from the
+    /// read guard in `readDemuxedPacketLocked`: movdec gives no stream-level sign of encryption
+    /// (`frma` rewrites `codec_tag` back to the clear format), only the per-sample encryption info.
+    /// Peeks, so playback still gets every packet looked at. Skipped where the stream analysis is skipped
+    /// (the side readers): they read no picture or sound, or meet the guard on their first read. Skipped
+    /// under a `ProbeControl` too, whose base pass reads no packets by contract: such a probe answers
+    /// from the header, and any sample it does read meets the guard.
+    private func refuseEncryptedSamplesWithoutKey(_ ctx: UnsafeMutablePointer<AVFormatContext>) throws {
+        guard openProfile.decryption == nil, !openProfile.skipStreamInfo, probeControl == nil,
+              let name = ctx.pointee.iformat?.pointee.name,
+              String(cString: name).split(separator: ",").contains("mov") else { return }
+        var waiting = Set((0..<Int(ctx.pointee.nb_streams)).compactMap { index -> Int32? in
+            guard let stream = ctx.pointee.streams[index], stream.pointee.discard != AVDISCARD_ALL,
+                  let par = stream.pointee.codecpar,
+                  par.pointee.codec_type == AVMEDIA_TYPE_VIDEO || par.pointee.codec_type == AVMEDIA_TYPE_AUDIO,
+                  !Self.isAttachedPicture(disposition: stream.pointee.disposition) else { return nil }
+            return Int32(index)
+        })
+        guard !waiting.isEmpty else { return }
+        do {
+            try peekPackets(maxPackets: Self.encryptionCheckPacketBudget) { packet in
+                waiting.remove(packet.pointee.stream_index)
+                return waiting.isEmpty
+            }
+        } catch DemuxerError.encryptedWithoutKey {
+            accessLock.lock()
+            dropPeekedPacketsLocked()
+            accessLock.unlock()
+            EngineLog.emit("[Demuxer] AE#1180 the source's samples are encrypted (CENC) and no decryption "
+                           + "key was given (LoadOptions.decryption); refusing it", category: .demux)
+            throw DemuxerError.encryptedWithoutKey
+        } catch {
+            // Not this check's verdict: playback meets a read failure where it reads.
+        }
+    }
+
+    /// AE#1180: how far the open-time key check reads for the samples it decodes, across all streams.
+    static let keyCheckPacketBudget = 256
+
+    /// AE#1180: refuse keys that do not decrypt the source while it opens. A wrong key of the right
+    /// length decrypts to noise without any error from movdec, so the samples are decoded
+    /// (`DecryptionKeyCheck`) from each audio and video stream's first sync sample. Peeks, so playback
+    /// still gets every packet. Skipped where `refuseEncryptedSamplesWithoutKey` is, for the same
+    /// reasons.
+    private func refuseKeysThatDoNotDecrypt(_ ctx: UnsafeMutablePointer<AVFormatContext>) throws {
+        guard openProfile.decryption != nil, !openProfile.skipStreamInfo, probeControl == nil,
+              let name = ctx.pointee.iformat?.pointee.name,
+              String(cString: name).split(separator: ",").contains("mov") else { return }
+        var samples: [Int32: [UnsafeMutablePointer<AVPacket>]] = [:]
+        for index in 0..<Int(ctx.pointee.nb_streams) {
+            guard let stream = ctx.pointee.streams[index], stream.pointee.discard != AVDISCARD_ALL,
+                  let par = stream.pointee.codecpar,
+                  par.pointee.codec_type == AVMEDIA_TYPE_VIDEO || par.pointee.codec_type == AVMEDIA_TYPE_AUDIO,
+                  !Self.isAttachedPicture(disposition: stream.pointee.disposition) else { continue }
+            samples[Int32(index)] = []
+        }
+        guard !samples.isEmpty else { return }
+        defer {
+            for packets in samples.values {
+                for packet in packets {
+                    var owned: UnsafeMutablePointer<AVPacket>? = packet
+                    av_packet_free(&owned)
+                }
+            }
+        }
+        let wanted = DecryptionKeyCheck.samplesPerStream
+        do {
+            try peekPackets(maxPackets: Self.keyCheckPacketBudget) { packet in
+                let index = packet.pointee.stream_index
+                if let taken = samples[index], taken.count < wanted,
+                   !taken.isEmpty || (packet.pointee.flags & AV_PKT_FLAG_KEY) != 0,
+                   let copy = av_packet_clone(packet) {
+                    samples[index]?.append(copy)
+                }
+                return samples.values.allSatisfy { $0.count >= wanted }
+            }
+        } catch DemuxerError.readFailed(let code)
+                    where code == -EPERM && openProfile.decryption?.defaultKey == nil {
+            // movdec answers a sample whose key ID has no key, and no default key to fall back on,
+            // with AVERROR(EPERM) ("unable to find KID"). Measured: the session failed on its first read.
+            accessLock.lock()
+            dropPeekedPacketsLocked()
+            accessLock.unlock()
+            EngineLog.emit("[Demuxer] AE#1180 a sample's key ID has no key in LoadOptions.decryption",
+                           category: .demux)
+            throw DemuxerError.decryptionFailed
+        } catch {
+            // Any other read failure is not this check's verdict; whatever was sampled is still judged.
+        }
+        for (index, packets) in samples.sorted(by: { $0.key < $1.key }) {
+            guard let par = ctx.pointee.streams[Int(index)]?.pointee.codecpar,
+                  case .wrongKey(let failures) = DecryptionKeyCheck.verdict(codecpar: par, packets: packets)
+            else { continue }
+            accessLock.lock()
+            dropPeekedPacketsLocked()
+            accessLock.unlock()
+            EngineLog.emit("[Demuxer] AE#1180 stream \(index): \(failures) of the first \(packets.count) "
+                           + "decrypted samples failed to decode; the decryption key does not fit the source",
+                           category: .demux)
+            throw DemuxerError.decryptionFailed
+        }
+    }
 
     /// AE#839: a stream that declares a backward-compatible transfer and names HLG in an
     /// `alternative_transfer_characteristics` SEI is HLG, and its `codecpar` says so from here on.
@@ -3343,6 +3482,13 @@ public final class Demuxer: @unchecked Sendable {
             guard let code = Self.readFailureCode(ret, closeRequested: isCloseRequested) else { return nil }
             throw DemuxerError.readFailed(code: code)
         }
+        // AE#1180: movdec attaches the sample's encryption info only when it had no key to decrypt
+        // with, so this payload is ciphertext. No consumer may see it: a decoder turns it into a stream
+        // of errors and the native route would serve it as media.
+        if let pkt = packet, av_packet_get_side_data(pkt, AV_PKT_DATA_ENCRYPTION_INFO, nil) != nil {
+            trackedPacketFree(&packet)
+            throw DemuxerError.encryptedWithoutKey
+        }
         if let pkt = packet { boundTimestampsLocked(pkt) }
         // #407: before anything reads a timestamp off this packet. The PTS on these streams was
         // invented by `+genpts` out of decode order and transposes every B/P pair; dropping it leaves
@@ -4287,15 +4433,21 @@ enum DemuxerError: Error, CustomNSError, CustomStringConvertible, LocalizedError
     case openFailed(code: Int32)
     case streamInfoFailed(code: Int32)
     case readFailed(code: Int32)
+    /// AE#1180: the demuxer handed out an encrypted sample, which it does only when no key was given
+    /// for it. The packet is dropped, never passed on.
+    case encryptedWithoutKey
+    /// AE#1180: keys were given, but the samples they decrypt do not decode: the key is wrong.
+    case decryptionFailed
 
     static var errorDomain: String { "AetherEngine.DemuxerError" }
     static let ffmpegErrorCodeKey = "AetherFFmpegErrorCode"
     var errorUserInfo: [String: Any] {
-        let code: Int32
         switch self {
-        case .openFailed(let value), .streamInfoFailed(let value), .readFailed(let value): code = value
+        case .openFailed(let code), .streamInfoFailed(let code), .readFailed(let code):
+            return [NSLocalizedDescriptionKey: description, Self.ffmpegErrorCodeKey: Int(code)]
+        case .encryptedWithoutKey, .decryptionFailed:
+            return [NSLocalizedDescriptionKey: description]
         }
-        return [NSLocalizedDescriptionKey: description, Self.ffmpegErrorCodeKey: Int(code)]
     }
     // Preserve Swift's implicit NSError codes from before CustomNSError conformance.
     var errorCode: Int {
@@ -4303,6 +4455,8 @@ enum DemuxerError: Error, CustomNSError, CustomStringConvertible, LocalizedError
         case .openFailed: 0
         case .streamInfoFailed: 1
         case .readFailed: 2
+        case .encryptedWithoutKey: 3
+        case .decryptionFailed: 4
         }
     }
 
@@ -4326,6 +4480,8 @@ enum DemuxerError: Error, CustomNSError, CustomStringConvertible, LocalizedError
         case .openFailed(let code): "Demuxer: open failed (\(FFmpegErr.text(for: code)))"
         case .streamInfoFailed(let code): "Demuxer: stream info failed (\(FFmpegErr.text(for: code)))"
         case .readFailed(let code): "Demuxer: read failed (\(FFmpegErr.text(for: code)))"
+        case .encryptedWithoutKey: "Demuxer: the source is encrypted and no decryption key was given"
+        case .decryptionFailed: "Demuxer: the decryption key does not decrypt the source"
         }
     }
 
