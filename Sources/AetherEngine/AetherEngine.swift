@@ -2799,22 +2799,14 @@ public final class AetherEngine: ObservableObject {
         displayAxisIsItemAxis ? shift : sourcePresentationOrigin
     }
 
-    /// AE#1177: where a raw AVPlayer reading sits on the axis `duration` is on, for the two end
-    /// judges (#169 tail park, #287 premature end). A session that started mid-title can open its
-    /// gate on a keyframe above the requested start, and AVPlayer still places that first segment at
-    /// its advertised time, so its whole axis runs behind the item axis by the difference. Measured on
-    /// a resumed HEVC TS: shift 3.484 s, origin 1.478 s, and the video ran out at AVPlayer 58.006 s,
-    /// which is item 60.012 s of a 60.024 s title. Read raw, that real end looked 2 s short.
-    nonisolated static func endJudgeSeconds(raw: Double, shift: Double, origin: Double) -> Double {
-        PresentationAxis.display(sourcePTS: raw + shift, origin: origin)
-    }
-
-    /// `endJudgeSeconds` with the seam active at `raw`, the same fold the published clock takes. Live
-    /// keeps its raw reading: both end judges refuse live on their own.
+    /// AE#1177: a raw AVPlayer reading on the display axis, which `duration` is on, for the two end
+    /// judges (#169 tail park, #287 premature end). A session that started mid-title can open on a
+    /// keyframe above its start while AVPlayer still places that segment at its advertised time, so
+    /// the raw clock runs behind the display axis for the rest of the session. Same fold as the
+    /// published clock. Live keeps the raw reading, since both judges refuse live anyway.
     func nativeEndJudgeSeconds(raw: Double) -> Double {
         guard !isLive, raw.isFinite else { return raw }
-        let shift = presentationAxis.shiftSeconds(atItemSeconds: raw) ?? playlistShiftSeconds
-        return Self.endJudgeSeconds(raw: raw, shift: shift, origin: displayOrigin(forShift: shift))
+        return displaySeconds(forPlaylistSeconds: raw)
     }
 
     /// Diagnostics only. Reads HLSVideoEngine's videoShiftPts synchronously, bypassing the async

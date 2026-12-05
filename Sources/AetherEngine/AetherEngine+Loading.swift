@@ -524,6 +524,8 @@ extension AetherEngine {
             host = makeNativeHost()
         }
         host.playerLayer.videoGravity = effectiveVideoGravity
+        // AE#1177: a host reused from a loopback session would keep folding with that session's axis.
+        host.endJudgeSeconds = nil
         if !pendingExternalMetadata.isEmpty {
             host.setExternalMetadata(pendingExternalMetadata)
         }

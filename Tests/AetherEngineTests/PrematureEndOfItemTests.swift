@@ -221,9 +221,9 @@ struct PrematureEndOfItemTests {
         #expect(host.prematureEndAttemptsForTesting == 0)
     }
 
-    /// AE#1177: a real end on an epoch whose AVPlayer axis sits behind the item axis is not premature.
-    /// Measured: the video ran out at AVPlayer 58.018 s, item 60.024 s, of a 60.024 s title. Judged raw,
-    /// the in-place re-seek went past the media and the end only stood 20 s later.
+    /// AE#1177: a real end on an epoch whose AVPlayer clock runs behind the display axis is not
+    /// premature. The video ran out at AVPlayer 58.018 s, display 60.024 s, of a 60.024 s title (measured).
+    /// Judged raw, the in-place re-seek went past the media and the end stood only 20 s later.
     @Test(.timeLimit(.minutes(3)))
     @MainActor
     func test_endReading_shiftedEpochRealEnd_acceptsEnd() async throws {

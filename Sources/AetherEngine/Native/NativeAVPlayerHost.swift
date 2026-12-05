@@ -152,8 +152,8 @@ final class NativeAVPlayerHost {
     private var prematureEndRecoveryInFlight = false
     /// AE#962: the highest clock the observer published since the last seek, and when (uptime ns).
     private var publishedClockPeak: (seconds: Double, uptimeNanos: UInt64)?
-    /// AE#1177: folds a raw AVPlayer reading onto the axis `duration` is on, set by the engine. nil
-    /// judges raw, which is right whenever AVPlayer's axis is the item axis.
+    /// AE#1177: folds a raw AVPlayer reading onto the display axis, set by the engine for a loopback
+    /// VOD. nil judges raw, which is right wherever AVPlayer's clock is the display axis.
     var endJudgeSeconds: ((Double) -> Double)?
 
     #if DEBUG
@@ -2479,12 +2479,14 @@ final class NativeAVPlayerHost {
             peak: peak?.seconds,
             peakAgeSeconds: peakAgeSeconds)
         let seekEnd = reading.seekableEnd
-        // AE#1177: judged on the item axis, where `duration` is. The re-seek below stays raw.
+        // AE#1177: judged on the display axis. `duration` is the playlist's length, which the segment
+        // plan writes on that axis from 0. The re-seek below stays raw.
         let judge = endJudgeSeconds ?? { $0 }
+        let judgedPlayhead = judge(playhead)
         guard AetherEngine.prematureEndRecoveryQualifies(
             isLive: isLiveSession,
             duration: duration,
-            playhead: judge(playhead),
+            playhead: judgedPlayhead,
             seekableEnd: seekEnd.map(judge),
             attemptsUsed: prematureEndRecoveryAttempts,
             lastAttemptPlayhead: lastPrematureEndRecoveryPlayhead
@@ -2496,14 +2498,15 @@ final class NativeAVPlayerHost {
 
         prematureEndRecoveryAttempts += 1
         // Same axis the next check compares it on.
-        lastPrematureEndRecoveryPlayhead = judge(playhead)
+        lastPrematureEndRecoveryPlayhead = judgedPlayhead
         prematureEndRecoveryInFlight = true
         EngineLog.emit(
             "[NativeAVPlayerHost] #\(sessionID) AE#287 premature end: playhead="
             + "\(String(format: "%.3f", playhead))s duration=\(String(format: "%.3f", duration))s "
             + "seekableEnd=\(String(format: "%.3f", seekEnd ?? -1))s "
             + "loadedEnd=\(String(format: "%.3f", reading.loadedEnd ?? -1))s; "
-            + "\(String(format: "%.1f", duration - playhead))s of the presentation lies past the end "
+            + "judged=\(String(format: "%.3f", judgedPlayhead))s; "
+            + "\(String(format: "%.1f", duration - judgedPlayhead))s of the presentation lies past the end "
             + "AVPlayer reported, re-seeking in place (attempt \(prematureEndRecoveryAttempts))",
             category: .engine)
         // The seek bumps the generation before it suspends, so a different one afterwards is a newer seek.
