@@ -318,6 +318,8 @@ final class MP4SegmentMuxer {
 
     /// AE#847: where each track's written samples end, in its own muxer time base, audio before
     /// the AE#464 offset (the axis the producer stamps). Int64.min until a packet has landed.
+    /// Not a measure of how far the video got: the frame before a gap is written as lasting the whole
+    /// gap, so the video end reaches across it. Reach checks read `writtenVideoLatestStartPts`.
     private(set) var writtenVideoEndPts: Int64 = Int64.min
     private(set) var writtenAudioEndPts: Int64 = Int64.min
     /// Recent jumps in the written video, in `muxerVideoTimeBase`: spans no video sample covers. A damaged
@@ -328,17 +330,31 @@ final class MP4SegmentMuxer {
     /// AE#847: the earliest video pts of the segment being written, Int64.min before its first.
     private(set) var segmentVideoStartPts: Int64 = Int64.min
 
-    /// Decode time of the last video sample written, Int64.min before the first.
+    /// Decode time of the last video sample written, Int64.min before the first or after a sample
+    /// without one, so a gap is never measured across a stretch of unknown time.
     private var lastVideoDts: Int64 = Int64.min
+    /// Whether the last video sample's own container duration covered the step to the next one.
+    private var lastVideoHoldDeclared = false
+    /// Set by the producer before writing a video sample whose container duration (Matroska
+    /// BlockDuration, an MP4 sample table) already covers the step to the next sample: a frame held on
+    /// purpose, as in a still scene of a variable frame rate file, not a gap. Consumed by the write.
+    var nextVideoSampleDeclaresHold = false
     /// The latest presentation time a written video sample STARTS at, Int64.min before the first. What
-    /// the damage check asks ("did the video reach into the hole"): `writtenVideoEndPts` includes the
-    /// duration, and the frame before a gap is written as lasting the whole gap.
+    /// the damage check reads ("did the video reach into the hole").
     private(set) var writtenVideoLatestStartPts: Int64 = Int64.min
 
-    private func noteVideoGap(before dts: Int64) {
-        defer { if dts != Int64.min { lastVideoDts = dts } }
-        guard let gap = Self.videoGap(previousDts: lastVideoDts, dts: dts, timeBase: muxerVideoTimeBase) else { return }
-        recentVideoGaps.append(gap)
+    private func noteVideoGap(pts: Int64, dts: Int64) {
+        let declared = nextVideoSampleDeclaresHold
+        nextVideoSampleDeclaresHold = false
+        defer {
+            lastVideoDts = dts
+            lastVideoHoldDeclared = declared
+        }
+        guard !lastVideoHoldDeclared,
+              let gap = Self.videoGap(previousDts: lastVideoDts, dts: dts, timeBase: muxerVideoTimeBase) else { return }
+        // Onto the presentation axis the audio holes are on: decode times run a reorder delay behind.
+        let reorder = pts != Int64.min ? pts &- dts : 0
+        recentVideoGaps.append((gap.start &+ reorder, gap.end &+ reorder))
         if recentVideoGaps.count > Self.recentVideoGapLimit { recentVideoGaps.removeFirst() }
     }
 
@@ -960,7 +976,7 @@ final class MP4SegmentMuxer {
         // must keep the exact stock code path, no extra early fragment flush, so nothing perturbs its audio.
         if rc >= 0, clean.pts != Int64.min {
             if streamIndex == videoOutputStreamIndex {
-                noteVideoGap(before: clean.dts)
+                noteVideoGap(pts: clean.pts, dts: clean.dts)
                 writtenVideoLatestStartPts = max(writtenVideoLatestStartPts, clean.pts)
                 writtenVideoEndPts = max(writtenVideoEndPts, clean.pts &+ writtenDuration)
                 segmentVideoStartPts = segmentVideoStartPts == Int64.min

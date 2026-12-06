@@ -922,7 +922,11 @@ A file can hold stretches of bytes that read as zeros: a broken download, a fail
 
 **Only a stretch both tracks lost counts as damage.** Some intact files have gaps in the audio alone: Opus with DTX leaves out packets during silence, and joined files can have less audio than video at a seam. Such a gap is filled like any other hole, because left open it put the sound ahead of the picture for the rest of the segment, but playback never skips it.
 
-A hole counts as damage when a gap in the video overlaps at least half of it. The video's gaps are measured between the decode times of two samples in a row. Where the written samples end does not work for this: the frame before a gap is written as lasting the whole gap, since a fragment cannot leave one, so every video gap shorter than 10 s used to stay hidden, and a stretch both tracks lost read as one the video played through. For the same reason, a hole counts as played through only once a video sample starts inside it. The producer logs `the video played through it, no skip` for those.
+A hole counts as damage when a gap in the video overlaps at least half of it. The video's gaps are measured between the decode times of two samples in a row, moved onto the presentation axis by the reorder delay. Where the written samples end does not work for this: the frame before a gap is written as lasting the whole gap, since a fragment cannot leave one, so every video gap shorter than 10 s used to stay hidden, and a stretch both tracks lost read as one the video played through.
+
+A frame whose own container duration covers the step to the next one is held on purpose, not lost: a still in a file with a variable frame rate. It never counts as a gap. MP4 always states that duration; Matroska only with BlockDuration or DefaultDuration, which then cover one frame. A held still without a stated duration that lines up with a gap in the audio is the one case still read as damage.
+
+A hole is judged once the video has passed it by a second. Without a video gap over it, the producer logs `the video played through it, no skip`.
 
 A skipped stretch arms again once the playhead is back more than a second before it, so going back over it skips it again.
 

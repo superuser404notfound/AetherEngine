@@ -94,6 +94,18 @@ struct VideoGapTests {
         #expect(MP4SegmentMuxer.videoGap(previousDts: 0, dts: Int64.min, timeBase: tb90k) == nil)
     }
 
+    @Test("A frame whose container duration covers the step is held on purpose, not a gap")
+    func declaredHold() {
+        let tb = AVRational(num: 1, den: 1000)
+        // A 3 s still in a variable frame rate file, duration stated (MP4, Matroska BlockDuration).
+        #expect(HLSSegmentProducer.declaresHold(existingDuration: 3000, dts: 10_000, nextDts: 13_000, timeBase: tb))
+        // Matroska DefaultDuration of one frame before a lost stretch.
+        #expect(!HLSSegmentProducer.declaresHold(existingDuration: 42, dts: 5958, nextDts: 8042, timeBase: tb))
+        // No stated duration: nothing to tell a still from a loss.
+        #expect(!HLSSegmentProducer.declaresHold(existingDuration: 0, dts: 10_000, nextDts: 13_000, timeBase: tb))
+        #expect(!HLSSegmentProducer.declaresHold(existingDuration: 3000, dts: 10_000, nextDts: nil, timeBase: tb))
+    }
+
     @Test("At the hole, the frame held across it does not count as video inside it")
     func heldFrameIsNotPlayedThrough() {
         // The frame before the gap starts at 5.958 s; written as lasting to 8.042 s, it used to make

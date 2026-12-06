@@ -5264,12 +5264,9 @@ final class HLSSegmentProducer: @unchecked Sendable {
                                             timeBase: audioTb) else { return }
         let from = Double(span.start) * av_q2d(audioTb)
         let to = Double(span.end) * av_q2d(audioTb)
-        let video = Self.videoEvidence(muxer)
-        // A video sample already starts inside the hole: a gap in the audio alone, which some files carry
-        // on purpose (Opus DTX, joined files). Filled all the same, since left open it put the sound two
-        // seconds ahead of the picture for the rest of the segment, but never skipped.
-        let playedThrough = Self.audioHoleVerdict(from: from, to: to, videoGaps: video.gaps,
-                                                  videoReached: video.reached, settled: false) == .intact
+        // Filled whether or not the video lost the stretch too: a gap in the audio alone (Opus DTX,
+        // joined files) left open put the sound ahead of the picture by its length for the rest of the
+        // segment. Whether to skip it is `settleAudioHoles`' call, once the video has passed it.
         var written = 0
         let outcome = AudioTailPadding.streamSilence(codecpar: audio.codecpar, startTicks: span.start,
                                                      endTicks: span.end, timeBase: audioTb, write: { silent in
@@ -5278,11 +5275,14 @@ final class HLSSegmentProducer: @unchecked Sendable {
             var pkt: UnsafeMutablePointer<AVPacket>? = silent
             trackedPacketFree(&pkt)
         })
-        if !playedThrough { unconfirmedAudioHoles.append((from, to)) }
+        unconfirmedAudioHoles.append((from, to))
         switch outcome {
         case .unavailable(let reason):
+            // Once per producer: an Opus DTX track has a hole at every pause, and the reason never changes.
+            guard !loggedUnfillableAudioHole else { break }
+            loggedUnfillableAudioHole = true
             EngineLog.emit("[HLSSegmentProducer] audio hole \(String(format: "%.3f", from))-\(String(format: "%.3f", to))s "
-                           + "not filled: \(reason)", category: .session)
+                           + "not filled: \(reason) (later holes of this run not logged)", category: .session)
         case .streamed(let encoder, _):
             EngineLog.emit("[HLSSegmentProducer] audio hole \(String(format: "%.3f", from))-\(String(format: "%.3f", to))s "
                            + "filled with \(written) silent \(encoder) frame(s)", category: .session)
@@ -5290,21 +5290,17 @@ final class HLSSegmentProducer: @unchecked Sendable {
     }
 
     /// AE#1208: the bridged counterpart of `fillAudioHole`. The bridge already filled each gap in its
-    /// own codec; here a gap the video did not play through waits, like a stream-copy hole, for the
-    /// video to confirm it as damage, which arms the same skip.
+    /// own codec; here each gap waits, like a stream-copy hole, for the video to say whether it lost
+    /// the stretch too, which arms the same skip.
     private func noteBridgeFilledGaps(_ bridge: any AudioTranscodingBridge) {
         // Gaps stay with the bridge until a muxer can judge them.
         guard let muxer = currentMuxer else { return }
-        let gaps = bridge.takeFilledGaps()
-        if !gaps.isEmpty {
-            let video = Self.videoEvidence(muxer)
-            for gap in gaps where Self.audioHoleVerdict(from: gap.from, to: gap.to, videoGaps: video.gaps,
-                                                        videoReached: video.reached, settled: false) != .intact {
-                unconfirmedAudioHoles.append((gap.from, gap.to))
-            }
-        }
+        for gap in bridge.takeFilledGaps() { unconfirmedAudioHoles.append((gap.from, gap.to)) }
         settleAudioHoles(muxer: muxer)
     }
+
+    /// One "not filled" line per producer (pump thread).
+    private var loggedUnfillableAudioHole = false
 
     /// Audio holes waiting for the video to say whether it lost the same stretch (pump thread).
     private var unconfirmedAudioHoles: [(from: Double, to: Double)] = []
@@ -5433,6 +5429,17 @@ final class HLSSegmentProducer: @unchecked Sendable {
         return existingDuration > 0 && existingDuration <= capTicks ? existingDuration : fallback
     }
 
+    /// Whether a video sample's own container duration covers the step to the next one, within a
+    /// video gap's threshold: a frame held on purpose (a still in a variable frame rate file), which
+    /// the damage check must not read as lost video. MP4 always states it; Matroska with a
+    /// BlockDuration or DefaultDuration of one frame does not cover a lost stretch.
+    static func declaresHold(existingDuration: Int64, dts: Int64, nextDts: Int64?, timeBase: AVRational) -> Bool {
+        guard existingDuration > 0, let next = nextDts, dts != Int64.min, next != Int64.min,
+              timeBase.num > 0, timeBase.den > 0 else { return false }
+        let uncovered = SourceTimestampBounds.difference(next, dts) &- existingDuration
+        return Double(uncovered) * av_q2d(timeBase) <= MP4SegmentMuxer.videoGapSeconds
+    }
+
     /// #369: the sample-duration cap in source-video ticks (`discontinuityThresholdSeconds`, so
     /// live rebases and the duration cap share one definition of "discontinuity").
     private var videoSampleDurationCapTicks: Int64 {
@@ -5446,6 +5453,9 @@ final class HLSSegmentProducer: @unchecked Sendable {
         nextDts: Int64?,
         muxer: MP4SegmentMuxer
     ) {
+        muxer.nextVideoSampleDeclaresHold = Self.declaresHold(
+            existingDuration: packet.pointee.duration, dts: packet.pointee.dts, nextDts: nextDts,
+            timeBase: sourceVideoTimeBase)
         packet.pointee.duration = Self.resolveVideoSampleDuration(
             existingDuration: packet.pointee.duration,
             dts: packet.pointee.dts,
