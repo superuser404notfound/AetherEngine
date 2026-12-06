@@ -133,6 +133,11 @@ the public-API contract.
 
 ### Fixed
 
+- **The engine builds for an Apple TV device with Xcode 27.3 again (reported on AE#1151 by @hp561).** The
+  27.3 SDK marks MetalFX's spatial scaler as tvOS 27.2, and the upscale stage checked for 27.1, so every
+  `appletvos` build failed in `FrameUpscaler.swift`. The check is now tvOS 27.2. On tvOS 27.1 the stage
+  starts without MetalFX: the ML pass runs and the display scales the rest, as on a GPU without it.
+
 - **A software-path load no longer walks the whole temporary directory before the first frame (AE#1203).** The disk
   packet spool put its session directories straight into the temporary directory and swept it on every
   session start. A non-sandboxed process (a macOS host outside the sandbox, `swift test`) shares that

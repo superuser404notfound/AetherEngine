@@ -45,7 +45,7 @@ extension AetherEngine {
             osSupportsStage = true
             // The stage is not built for the simulator, which therefore counts as a device without it.
             #if !targetEnvironment(simulator)
-            if #available(tvOS 27.1, *) {
+            if #available(tvOS 27.2, *) {
                 metalFXSupported = MTLCreateSystemDefaultDevice().map { MTLFXSpatialScalerDescriptor.supportsDevice($0) }
                     ?? false
             }

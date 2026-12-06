@@ -3375,7 +3375,7 @@ Opt in to upscaling SDR video below 1080p (coded width under 1920 and height und
 
 **How.** Such a source routes through `SoftwarePlaybackHost`. Each decoded frame runs VideoToolbox low-latency super resolution where the device and frame size allow it. Then MetalFX spatial scaling fits it, at the source's display aspect, into the display, never beyond it. Needs tvOS / iOS / macOS 26. Status is published as `$activeUpscale`.
 
-Without MetalFX spatial scaling (tvOS before 27.1, or a GPU without it), the stage starts on its VideoToolbox-only step, and the display scales the rest. This is logged as `[Upscale] MetalFX unavailable on this device, starting ML only` and published with `degraded` true. A plan with no VideoToolbox pass is then not taken.
+Without MetalFX spatial scaling (tvOS before 27.2, or a GPU without it), the stage starts on its VideoToolbox-only step, and the display scales the rest. This is logged as `[Upscale] MetalFX unavailable on this device, starting ML only` and published with `degraded` true. A plan with no VideoToolbox pass is then not taken.
 
 **Not taken** for these; they keep their usual route:
 
