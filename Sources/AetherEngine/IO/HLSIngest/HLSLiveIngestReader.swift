@@ -179,6 +179,8 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, @uncheck
 
         init(id: UInt64) { self.id = id }
 
+        var waiterCount: Int { waiters.count }
+
         func reserveWaiterID(owner: HLSLiveIngestReader) -> UInt64 {
             nextWaiterID &+= 1
             waiters[nextWaiterID] = Waiter(owner: ObjectIdentifier(owner), reader: owner)
@@ -524,6 +526,9 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, @uncheck
         /// One admission wait. Past it a learned cap may be gone over. `budgetSlotWaitSecondsForTesting`
         /// still wins where a test sets it.
         var slotWait: TimeInterval = HLSLiveIngestReader.budgetSlotWaitSeconds
+        /// Playlist refreshes in a row without a new segment before the ingest ends as stalled. At
+        /// most 6 s apart, so this is a clock too.
+        var stalledRefreshes: Int = 6
 
         static let shipped = Deadlines()
     }
@@ -777,7 +782,7 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, @uncheck
 
                 let isJoin = !sniffedFirstSegment
                 let fresh = tracker.newSegments(in: media)
-                if tracker.stallCount > 6 { throw HLSIngestError.ingestStalled }
+                if tracker.stallCount > transport.deadlines.stalledRefreshes { throw HLSIngestError.ingestStalled }
                 if pacer != nil, !fresh.isEmpty, tracker.lastBatchRejoinedAtEdge {
                     pacer = nil
                     EngineLog.emit(
@@ -1982,4 +1987,7 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, @uncheck
 
     var cachedKeyCount: Int { transport.keyLock.withLock { transport.keyCache.count } }
     var inFlightKeyFetchCount: Int { transport.keyLock.withLock { transport.inFlightKeyFetches.count } }
+    var inFlightKeyWaiterCount: Int {
+        transport.keyLock.withLock { transport.inFlightKeyFetches.values.reduce(0) { $0 + $1.waiterCount } }
+    }
 }

@@ -117,14 +117,14 @@ struct MatroskaAttachmentsAfterFirstFrameTests {
         // The production cushion wait (10 s) stays in place: the option alone must skip it.
         var options = LoadOptions()
         options.readsContainerAttachmentsAtFirstFrame = true
-        let started = DispatchTime.now().uptimeNanoseconds
         _ = try await engine.load(url: url, options: options)
         #expect(engine.attachmentReadPlan == .afterFirstFrame)
         #expect(engine.fontAttachments.isEmpty)
         try await waitFor { !engine.fontAttachments.isEmpty }
         #expect(engine.fontAttachments.map(\.filename) == ["a.ttf", "b.otf"])
-        let seconds = Double(DispatchTime.now().uptimeNanoseconds - started) / 1_000_000_000
-        #expect(seconds < 8, "the fonts landed after \(seconds) s: the cushion wait was not skipped")
+        // Read off the side read, not timed: a loaded runner took 12 s from load() to the fonts with
+        // the wait skipped.
+        #expect(engine.lastDeferredAttachmentCushionWaitNanos == 0)
     }
 
     @Test("AE#1129: readsContainerAttachmentsAtOpen has them when load() returns")

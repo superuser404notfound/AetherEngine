@@ -173,6 +173,7 @@ extension AetherEngine {
         let cushionWait = Self.attachmentCushionWaitNanos(
             atFirstFrame: atFirstFrame,
             configured: deferredAttachmentCushionWaitNanos)
+        lastDeferredAttachmentCushionWaitNanos = cushionWait
         let cushionDeadline = DispatchTime.now().uptimeNanoseconds + cushionWait
         while !Task.isCancelled, DispatchTime.now().uptimeNanoseconds < cushionDeadline,
               !Self.attachmentReadMayStart(hasPicture: hasPicture, firstFrame: hasFirstFrameReadyForDisplay,

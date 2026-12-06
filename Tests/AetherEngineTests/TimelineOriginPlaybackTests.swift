@@ -108,6 +108,10 @@ struct TimelineOriginPlaybackTests {
         defer { origin.stop() }
         let engine = try AetherEngine()
         defer { engine.stop() }
+        // A viewer's drag posts its jumps milliseconds apart. Three awaited seeks on a loaded runner
+        // were more than 0.3 s apart, and the first one was reported on its own (2 reports, the first
+        // at 20). The settle is what this test pins, not how fast the runner seeks.
+        engine.timelineGapSettleSeconds = 10
         var reported: [Double] = []
         let subscription = engine.timelineGapSeek.sink { reported.append($0) }
         defer { subscription.cancel() }

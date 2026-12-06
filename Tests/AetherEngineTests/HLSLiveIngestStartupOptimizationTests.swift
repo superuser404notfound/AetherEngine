@@ -637,7 +637,8 @@ struct HLSLiveIngestStartupOptimizationTests {
         return Data(base64Encoded: b64, options: .ignoreUnknownCharacters)!
     }
 
-    @Test("eagerly started companion with no attached consumer does not block main joinIsSpent")
+    @Test("eagerly started companion with no attached consumer does not block main joinIsSpent",
+          .patientPlaylistStall)
     func unreadEagerCompanionDoesNotBlockMainJoinIsSpent() async throws {
         let v1 = Self.makeTSSegment(tag: 1)
         let v2 = Self.makeTSSegment(tag: 2)
@@ -676,7 +677,8 @@ struct HLSLiveIngestStartupOptimizationTests {
         #expect(reader.joinIsSpent)
     }
 
-    @Test("closing a companion on muxed-audio fallback unblocks joinIsSpent and frees buffered bytes")
+    @Test("closing a companion on muxed-audio fallback unblocks joinIsSpent and frees buffered bytes",
+          .patientPlaylistStall)
     func closedCompanionOnMuxedFallbackUnblocksJoinIsSpentAndFreesBuffer() async throws {
         let v1 = Self.makeTSSegment(tag: 1)
         let v2 = Self.makeTSSegment(tag: 2)
@@ -1241,8 +1243,11 @@ struct HLSLiveIngestStartupOptimizationTests {
         let waiter1 = Task { try await reader.fetchKey(keyURL) }
         let waiter2 = Task { try await reader.fetchKey(keyURL) }
 
+        // Both waiters on the one fetch. Counting requests alone passed with only waiter1 in: a waiter2
+        // that started after waiter1's cancel opened a fetch of its own, three requests in all.
         try await waitFor {
             origin.hitCount(for: "/hung-key.bin") == 1 && reader.inFlightKeyFetchCount == 1
+                && reader.inFlightKeyWaiterCount == 2
         }
 
         // Cancelling only one waiter keeps the shared key fetch alive for the remaining waiter.

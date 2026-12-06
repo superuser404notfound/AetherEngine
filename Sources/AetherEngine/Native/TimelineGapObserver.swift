@@ -18,7 +18,8 @@ final class TimelineGapObserver {
     private var jumpObserver: NSObjectProtocol?
     private var pending: Task<Void, Never>?
 
-    init(item: AVPlayerItem, origin: Double, onGap: @escaping @MainActor (Double) -> Void) {
+    init(item: AVPlayerItem, origin: Double, settleSeconds: Double = TimelineGapObserver.settleSeconds,
+         onGap: @escaping @MainActor (Double) -> Void) {
         self.item = item
         jumpObserver = NotificationCenter.default.addObserver(
             forName: AVPlayerItem.timeJumpedNotification, object: item, queue: .main
@@ -30,7 +31,7 @@ final class TimelineGapObserver {
                 // read after the settle would report a later point than the viewer chose.
                 let landed = self.item?.currentTime().seconds ?? .nan
                 self.pending = Task { @MainActor in
-                    try? await Task.sleep(for: .seconds(Self.settleSeconds))
+                    try? await Task.sleep(for: .seconds(settleSeconds))
                     guard !Task.isCancelled, landed.isFinite,
                           let target = AetherEngine.timelineGapTarget(seekTo: landed, origin: origin)
                     else { return }

@@ -600,7 +600,10 @@ struct HLSLiveIngestSessionConfigTests {
         #expect(companion.isTransportInvalidated)
     }
 
-    @Test("background pipeline release closes live ingest readers, invalidates transport, and preserves customSourceNotSeekable refusal")
+    // Its one-segment playlist never grows. On a loaded one-thread runner the load outlasted the
+    // shipped stall rule, and the reader had ended as ingestStalled before the release it watches.
+    @Test("background pipeline release closes live ingest readers, invalidates transport, and preserves customSourceNotSeekable refusal",
+          .patientPlaylistStall)
     @MainActor
     func backgroundReleaseClosesLiveIngestAndKeepsReloadRefusal() async throws {
         let seg = try LongGOPTransportStreamFixture.data()

@@ -855,7 +855,8 @@ extension AetherEngine {
                                            expectedGeneration: UInt64) {
         detachTimelineGapObserver()
         guard let origin = options.effectiveTimelineOrigin, let item = host.currentPlayerItem else { return }
-        timelineGapObserver = TimelineGapObserver(item: item, origin: origin) { [weak self] target in
+        timelineGapObserver = TimelineGapObserver(item: item, origin: origin,
+                                                  settleSeconds: timelineGapSettleSeconds) { [weak self] target in
             guard let self, self.loadGeneration == expectedGeneration else { return }
             EngineLog.emit("[AetherEngine] AVPlayer jumped to \(String(format: "%.2f", target)) s, before the timeline origin; reported", category: .engine)
             self.timelineGapSeek.send(target)

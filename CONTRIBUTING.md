@@ -55,6 +55,10 @@ The lane is for long CPU or GPU loops. A suite whose cases take milliseconds tak
 
 A test that holds a request at a gated origin must not race the engine's own clocks either. Rule 2 covers the test's waits, and the code under test has deadlines of its own. A live ingest reader ends a request that sends no bytes after 10 s, and a CI runner can leave a test unscheduled for longer than that, so the reader frees the slot before the test looks. Such a suite takes `.patientLiveIngest` (`Support/PatientLiveIngest.swift`), which sets the reader's request, resource, admission and slot-wait limits past the time limit through `HLSLiveIngestReader.deadlinesForTesting`. It reaches only readers built on the test's own task tree. The trait covers the whole suite, so a test whose subject is one of those limits goes in a suite without it. Main CI was red for half a day after PR #1147 because its tests raced the 10 s limit.
 
+A live playlist that never grows is a clock too. Seven refreshes without a new segment end the ingest as `ingestStalled`, about 18 s in for 6 s segments. A test that waits for a reader state on such a playlist takes `.patientPlaylistStall`, which lifts only that rule. `.patientLiveIngest` leaves it alone on purpose, because some tests end their load through it. Three tests failed every night on the one-thread runner until they had it.
+
+Where the code under test has a short timer of its own for something the test drives step by step (the 0.3 s settle of a scrub into the timeline gap, the 10 s cushion wait before the font read), give the test a seam to lengthen it, or read the decision the code made instead of timing it.
+
 ## Where playback bugs get fixed
 
 A bug that reproduces in a host app but traces back to decoding, demuxing, the audio bridge, or display routing gets fixed **in the engine**, not worked around in the host. If a change starts adding host-side compensation for engine behavior, that is a signal the fix belongs here instead. PRs that move logic in the right direction are very welcome.

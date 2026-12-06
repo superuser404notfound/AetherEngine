@@ -3144,6 +3144,9 @@ public final class AetherEngine: ObservableObject {
     /// How long the side read waits after the first frame for playback to build its cushion
     /// (`AetherEngine.deferredAttachmentBufferSeconds`). 10 s; tests set 0.
     var deferredAttachmentCushionWaitNanos: UInt64 = 10_000_000_000
+    /// The cushion wait the last side read was given, after `readsContainerAttachmentsAtFirstFrame`.
+    /// Nil until a side read gets that far. Tests read it instead of timing the fonts.
+    var lastDeferredAttachmentCushionWaitNanos: UInt64?
 
     /// AE#1129: the side read's results land here, on the session that started it. A cover only fills a
     /// `metadata` that has none, so a container tag is never replaced.
@@ -3333,6 +3336,10 @@ public final class AetherEngine: ObservableObject {
     var remoteHLSCueClock: RemoteHLSCueClockObserver?
     /// `LoadOptions.timelineOrigin`: reports jumps into the gap the engine did not make.
     var timelineGapObserver: TimelineGapObserver?
+    /// How long a jump into the timeline gap settles before it is reported
+    /// (`TimelineGapObserver.settleSeconds`). Tests that drive a scrub step by step set more, since a
+    /// loaded runner can spend 0.3 s between two of their seeks.
+    var timelineGapSettleSeconds: Double = TimelineGapObserver.settleSeconds
 
     /// AE#616: the last offset `remoteHLSCueClock` measured, subtracted from item time to publish
     /// `sourceTime`. Zero on every other path and until the first injected line is presented.
