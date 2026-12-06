@@ -249,7 +249,12 @@ struct Issue451SessionSweepLivenessTests {
         defer { try? FileManager.default.removeItem(at: deadSpool) }
         #expect(backdate(deadSpool))
 
-        _ = SessionDirectoryLiveness.sweepCrashRemnants(segmentsBase: segmentsBase)
+        // The folder is shared with every earlier run on this machine, and one sweep removes at most
+        // eight dead spools, so sweep until this one is gone or a pass finds nothing left to remove.
+        for _ in 0..<64 where FileManager.default.fileExists(atPath: deadSpool.path) {
+            let result = SessionDirectoryLiveness.sweepCrashRemnants(segmentsBase: segmentsBase)
+            if result.packetSpool.removedCount == 0 { break }
+        }
 
         #expect(!FileManager.default.fileExists(atPath: deadSpool.path))
     }

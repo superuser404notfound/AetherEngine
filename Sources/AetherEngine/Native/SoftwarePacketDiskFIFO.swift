@@ -93,7 +93,10 @@ final class SoftwarePacketDiskFIFO: @unchecked Sendable {
          leaseAcquisition: ((URL) throws -> Int32)? = nil) throws {
         guard chunkTargetBytes >= 8 else { throw Failure.invalidChunkTarget }
         self.chunkTargetBytes = chunkTargetBytes
-        try FileManager.default.createDirectory(at: parentDirectory, withIntermediateDirectories: true)
+        if parentDirectory.standardizedFileURL == Self.defaultParentDirectory.standardizedFileURL {
+            // Only the engine's own folder is made here. A caller's parent that is missing stays a failure.
+            try FileManager.default.createDirectory(at: parentDirectory, withIntermediateDirectories: true)
+        }
         storageDirectory = parentDirectory.appendingPathComponent(
             "\(Self.directoryPrefix)\(UUID().uuidString)", isDirectory: true)
         // mkdir, not createDirectory's existing-directory success: cleanup must own this root.

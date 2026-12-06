@@ -115,7 +115,7 @@ the public-API contract.
 
 ### Fixed
 
-- **A software-path load no longer walks the whole temporary directory before the first frame.** The disk
+- **A software-path load no longer walks the whole temporary directory before the first frame (AE#1203).** The disk
   packet spool put its session directories straight into the temporary directory and swept it on every
   session start. A non-sandboxed process (a macOS host outside the sandbox, `swift test`) shares that
   directory with every other process of the user; with 80k entries there one walk took 8 s, and loads that
