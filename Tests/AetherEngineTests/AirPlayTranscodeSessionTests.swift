@@ -450,15 +450,6 @@ struct AirPlayTranscodeDecisionTests {
 @MainActor
 struct AirPlayTranscodeLoadTests {
 
-    private func waitUntil(timeout: Duration, _ condition: () -> Bool) async throws -> Bool {
-        let deadline = ContinuousClock.now + timeout
-        while ContinuousClock.now < deadline {
-            if condition() { return true }
-            try await Task.sleep(for: .milliseconds(50))
-        }
-        return condition()
-    }
-
     @Test("VP9 plays on the native route while a video receiver holds the route, seeks and pauses",
           .enabled(if: fixtureExists("transcode-vp9.webm") && hardwareEncodes(.hevc),
                    "run Scripts/fetch-fixtures.sh; needs a hardware HEVC encoder"))
@@ -475,23 +466,20 @@ struct AirPlayTranscodeLoadTests {
         #expect(engine.videoTranscode?.codec == .hevc)
         #expect(engine.videoTranscode?.width == 1280)
         engine.play()
-        #expect(try await waitUntil(timeout: .seconds(15)) { engine.currentTime > 1 },
-                "the transcoded session never played: \(engine.state) at \(engine.currentTime)")
+        try await waitFor { engine.currentTime > 1 }
 
         // Into the last segment: the encoder restarts on the keyframe before the target.
         await engine.seek(to: 9)
-        #expect(try await waitUntil(timeout: .seconds(15)) { engine.currentTime > 9.5 && engine.currentTime < 13 },
-                "the seek did not land and play on: \(engine.state) at \(engine.currentTime)")
+        try await waitFor { engine.currentTime > 9.5 && engine.currentTime < 13 }
         engine.pause()
         let pausedAt = engine.currentTime
-        try await Task.sleep(for: .milliseconds(600))
-        #expect(abs(engine.currentTime - pausedAt) < 0.2)
+        let moved = try await waitFor(upTo: .milliseconds(600)) { abs(engine.currentTime - pausedAt) >= 0.2 }
+        #expect(!moved, "a paused session kept moving: \(engine.currentTime) from \(pausedAt)")
 
         // Back before the start of the forward window.
         await engine.seek(to: 2)
         engine.play()
-        #expect(try await waitUntil(timeout: .seconds(15)) { engine.currentTime > 2.5 && engine.currentTime < 6 },
-                "the backward seek did not land: \(engine.state) at \(engine.currentTime)")
+        try await waitFor { engine.currentTime > 2.5 && engine.currentTime < 6 }
     }
 
     @Test("without a video receiver the source keeps the route the routing chose, and says it could move",
