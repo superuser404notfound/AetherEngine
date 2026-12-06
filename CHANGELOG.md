@@ -87,6 +87,11 @@ the public-API contract.
   `file://` URL ending in `.mpd` now takes the AE#859 path, on both routes and in `probe`. Its MPD-level
   `BaseURL` names the origin that gets credential headers; every other header reaches every representation host.
 
+- **`$airPlayRouteAwaitsLoad` tells a host when only its load moves the picture to the AirPlay receiver.**
+  Interlaced H.264 follows a video receiver by itself on a URL source (AE#1070), but a custom source keeps
+  the route it loaded with, and nothing told the host that the receiver answer had changed under it. The flag
+  is true while that is the case, so a host can load the source again at the playhead.
+
 - **Clear-key CENC decryption for MP4 and fragmented MP4 (AE#1180).** `LoadOptions.decryption` takes a
   `ClearKeyDecryption` with a default key, keys by key ID, or both, 16 bytes each. The demuxer decrypts every
   sample, so the native route serves clear fMP4 and the software path decodes clear samples. Before, an

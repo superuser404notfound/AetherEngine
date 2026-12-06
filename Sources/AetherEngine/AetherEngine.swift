@@ -943,6 +943,15 @@ public final class AetherEngine: ObservableObject {
     /// "show it on the TV" action exactly while this is true, without knowing the routing rules.
     @Published public internal(set) var airPlayPictureCanMoveToReceiver = false
 
+    /// iOS: true while this session's route was decided for an AirPlay receiver answer that no longer holds,
+    /// and the engine will not move the session itself. Today that is interlaced H.264 on a seekable custom
+    /// source: the interlace rule (AE#1070) picked the software deinterlacer or the native route for the
+    /// receiver at load, the receiver answer changed since (`setAirPlayReceiverShowsVideo(_:)` or the
+    /// wireless route), and a custom source keeps the route it loaded with until the next `load()`. A host
+    /// that wants the picture to follow the receiver loads the source again at the playhead while this is
+    /// true; the next load decides the route again and the flag drops.
+    @Published public internal(set) var airPlayRouteAwaitsLoad = false
+
     nonisolated static func airPlayPictureStaysLocal(backend: PlaybackBackend,
                                                      wirelessAirPlayRoute: Bool,
                                                      screenMirrored: Bool = false) -> Bool {
@@ -992,6 +1001,7 @@ public final class AetherEngine: ObservableObject {
         EngineLog.emit("[AirPlay] host reports the receiver \(shows ? "shows" : "does not show") video: \(effect)",
             category: .engine)
         recheckInterlaceRouteForAirPlayReceiver()
+        recomputeAirPlayRouteAwaitsLoad()
     }
 
     /// Whether the dual-layer decision should yield to a receiver: a wireless AirPlay output holds the
@@ -1001,8 +1011,34 @@ public final class AetherEngine: ObservableObject {
         wirelessAirPlayRoute && receiverShowsVideo
     }
 
+    /// Whether a session whose route the receiver answer decided waits for the host to load it again:
+    /// the answer changed and the engine cannot reopen the source at its position by itself. nil
+    /// `receiverAtLoad` means the receiver had no say in the route.
+    nonisolated static func airPlayRouteAwaitsLoad(receiverAtLoad: Bool?, receiverNow: Bool,
+                                                   reopensAtPosition: Bool, customSourceIsSeekable: Bool) -> Bool {
+        guard let receiverAtLoad, !reopensAtPosition, customSourceIsSeekable else { return false }
+        return receiverAtLoad != receiverNow
+    }
+
+    func recomputeAirPlayRouteAwaitsLoad() {
+        let awaits = playbackBackend != .none && isCustomSource && Self.airPlayRouteAwaitsLoad(
+            receiverAtLoad: interlaceRouteReceiverAtLoad,
+            receiverNow: Self.airPlayVideoReceiverHoldsRoute(
+                wirelessAirPlayRoute: Self.isWirelessAirPlayRoute(),
+                receiverShowsVideo: airPlayReceiverShowsVideo),
+            reopensAtPosition: interlaceRouteReopensAtPosition,
+            customSourceIsSeekable: customSourceIsSeekable)
+        guard airPlayRouteAwaitsLoad != awaits else { return }
+        airPlayRouteAwaitsLoad = awaits
+        if awaits {
+            EngineLog.emit("[AirPlay] interlaced H.264 on a custom source: the receiver answer its route was "
+                           + "decided with changed; the route follows at the host's next load", category: .engine)
+        }
+    }
+
     /// Idempotent, and logged on each change, so a report shows when the receiver lost the picture.
     func recomputeAirPlayPictureStaysLocal() {
+        recomputeAirPlayRouteAwaitsLoad()
         let next = Self.airPlayPictureStaysLocal(backend: playbackBackend,
                                                  wirelessAirPlayRoute: Self.isWirelessAirPlayRoute(),
                                                  screenMirrored: screenMirrored)
