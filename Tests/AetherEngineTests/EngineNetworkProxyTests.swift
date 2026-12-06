@@ -263,6 +263,61 @@ struct EngineNetworkProxyTests {
         Self.expectOnlyProxiedConnects(proxy, to: origin.port)
     }
 
+    @Test("The native remote HLS route hands AVPlayer the relay, never the origin, once the list covers it")
+    @MainActor
+    func nativeRouteMountsTheRelayForACoveredOrigin() async throws {
+        let origin = try #require(Self.hlsOrigin())
+        defer { origin.stop() }
+        let proxy = try #require(LoopbackSOCKS5Proxy())
+        defer { proxy.stop() }
+        let master = try Self.url("/master.m3u8", port: origin.port)
+        let engine = try AetherEngine()
+
+        // Outside the list there is nothing to stand in for: AVPlayer gets the origin as before.
+        let uncovered = try await engine.prepareRemoteHLSStandIn(
+            originURL: master, options: LoadOptions(nativeRemoteHLS: true), startPosition: nil,
+            expectedGeneration: engine.loadGeneration)
+        #expect(uncovered == nil)
+        #expect(engine.remoteHLSSubtitleProxy == nil)
+
+        // Set by hand: `withProxies` takes a closure that cannot carry the main-actor engine.
+        let previous = EngineNetwork.proxyConfigurations
+        defer { EngineNetwork.proxyConfigurations = previous }
+        EngineNetwork.proxyConfigurations = [try Self.socks(port: proxy.port)]
+        do {
+            for isLive in [false, true] {
+                var options = LoadOptions(nativeRemoteHLS: true)
+                options.isLive = isLive
+                let playbackURL = try await engine.prepareRemoteHLSStandIn(
+                    originURL: master, options: options, startPosition: nil,
+                    expectedGeneration: engine.loadGeneration)
+                let served = try #require(playbackURL, "live: \(isLive)")
+                #expect(served.host == "127.0.0.1", "live: \(isLive)")
+                #expect(served != master)
+                #expect(engine.remoteHLSSubtitleProxy != nil)
+                engine.remoteHLSSubtitleProxy?.tearDown()
+                engine.remoteHLSSubtitleProxy = nil
+            }
+        }
+        // Mounting the relay asks the origin nothing; the player's own reads would go through it.
+        #expect(origin.requests.isEmpty)
+    }
+
+    @Test("A relay that cannot come up fails the load for a covered origin")
+    func missingRelayRefusesACoveredOrigin() {
+        let proxied = AetherEngine.standInRefusal(timelineOrigin: nil, proxied: true)
+        guard case .proxiedOriginRelayUnavailable? = proxied else {
+            Issue.record("expected proxiedOriginRelayUnavailable, got \(String(describing: proxied))")
+            return
+        }
+        let timeline = AetherEngine.standInRefusal(timelineOrigin: 10, proxied: true)
+        guard case .timelineOriginRelayUnavailable? = timeline else {
+            Issue.record("expected timelineOriginRelayUnavailable, got \(String(describing: timeline))")
+            return
+        }
+        #expect(AetherEngine.standInRefusal(timelineOrigin: nil, proxied: false) == nil)
+    }
+
     // MARK: - A proxy that is not there
 
     @Test("With the proxy unreachable every request fails and none reaches the origin")

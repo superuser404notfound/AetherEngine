@@ -23,7 +23,7 @@ the public-API contract.
   that on its own sessions and not on the engine's, which are built internally. `EngineNetwork.proxyConfigurations`
   takes the same `[ProxyConfiguration]` and every session the engine builds carries it, the stream-task
   transports included. It is engine-wide and scoped with `matchDomains`; a change applies from the next load,
-  and a load that is running keeps its sessions. Empty, the default, changes nothing. AVPlayer takes no proxy
+  and a load that is running keeps its shared sessions (a reconnect of the forward-only download or the held connection reads the list again). Empty, the default, changes nothing. AVPlayer takes no proxy
   configuration, so native remote HLS on a covered host goes through the loopback relay, a load whose relay
   cannot start throws `AetherEngineError.proxiedOriginRelayUnavailable` instead of reaching the origin
   directly, and an audio-only source on a covered host is decoded by libavcodec.

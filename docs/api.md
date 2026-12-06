@@ -2453,7 +2453,8 @@ EngineNetwork.proxyConfigurations = [home]     // before load()
 
 **When a change applies.** The list is read when a network session is built, so a change applies from the next `load`.
 
-- A source that is already open keeps the sessions it was opened with, the process-wide ones included, and requests in flight finish where they started.
+- A source that is already open keeps the process-wide sessions it was opened with, and requests in flight finish where they started.
+- Two transports build a new session each time they connect: the forward-only download of a source that cannot seek, and [`heldSourceConnection`](#heldsourceconnection). A reconnect of either, after a stall or a seek, reads the list as it stands at that moment.
 - Anything that opens the source again reads the list again: `reloadAtCurrentPosition`, an audio track switch that rebuilds the session, a live reopen. So set the list before the load it is meant for and leave it alone while that item plays.
 - It can be set from any thread.
 - Build a new `ProxyConfiguration` for every change and set the list again. A copy of a `ProxyConfiguration` shares its state with the original (measured), so editing one that was handed over would change the engine's sessions with no new session being built.

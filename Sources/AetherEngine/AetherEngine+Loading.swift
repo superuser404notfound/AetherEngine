@@ -898,7 +898,7 @@ extension AetherEngine {
     /// carries them, and the player only ever talks to loopback. Where that relay cannot be stood
     /// up the load throws: the origin URL in AVPlayer's hands would be a request past the proxy.
     @MainActor
-    private func prepareRemoteHLSStandIn(originURL: URL,
+    func prepareRemoteHLSStandIn(originURL: URL,
                                          options: LoadOptions,
                                          startPosition: Double?,
                                          expectedGeneration: UInt64) async throws -> URL? {
@@ -938,11 +938,9 @@ extension AetherEngine {
         if loadGeneration != expectedGeneration { prepared?.tearDown() }
         try checkLoadCurrent(expectedGeneration)
         guard let prepared else {
-            // Played from the origin, the stream would run on its own clock while the host reads
-            // item time: no picture of the item is better than one off by the origin.
-            if timelineOrigin != nil { throw AetherEngineError.timelineOriginRelayUnavailable }
-            // Never the origin URL: AVPlayer would fetch it without the host's proxy.
-            if proxied { throw AetherEngineError.proxiedOriginRelayUnavailable }
+            if let refusal = Self.standInRefusal(timelineOrigin: timelineOrigin, proxied: proxied) {
+                throw refusal
+            }
             return nil
         }
         remoteHLSSubtitleProxy = prepared
@@ -960,6 +958,17 @@ extension AetherEngine {
         #else
         return prepared.masterURL
         #endif
+    }
+
+    /// Why a load must fail when the relay it needs did not come up, or nil when AVPlayer may take
+    /// the origin URL after all.
+    nonisolated static func standInRefusal(timelineOrigin: Double?, proxied: Bool) -> AetherEngineError? {
+        // Played from the origin, the stream would run on its own clock while the host reads
+        // item time: no picture of the item is better than one off by the origin.
+        if timelineOrigin != nil { return .timelineOriginRelayUnavailable }
+        // AE#1196: never the origin URL, AVPlayer would fetch it without the host's proxy.
+        if proxied { return .proxiedOriginRelayUnavailable }
+        return nil
     }
 
     /// #168: program `preferredDisplayCriteria` for an HDR range detected on the probe-free nativeRemoteHLS
