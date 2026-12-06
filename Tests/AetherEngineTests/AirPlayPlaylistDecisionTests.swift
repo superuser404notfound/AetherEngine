@@ -126,7 +126,24 @@ struct AirPlayPlaylistDecisionTests {
             isCustomSource: true, customSourceIsSeekable: true, toWirelessReceiver: true) == .swapItem)
     }
 
-    @Test("AE#1150: the way back to the device and a live URL session onto a receiver still rebuild")
+    @Test("AE#1213: the way back swaps to the device's own item when the session went onto the receiver by a swap")
+    func wayBackSwapsToTheLocalItem() {
+        #expect(AirPlayPlaylistDecision.routeChangeHop(
+            sequentialOrigin: false, isLive: false,
+            isCustomSource: false, customSourceIsSeekable: false,
+            toWirelessReceiver: false, hasLocalItem: true) == .swapItem)
+        #expect(AirPlayPlaylistDecision.routeChangeHop(
+            sequentialOrigin: false, isLive: false,
+            isCustomSource: true, customSourceIsSeekable: true,
+            toWirelessReceiver: false, hasLocalItem: true) == .swapItem)
+        // A live session rejoins at the edge whatever it played before.
+        #expect(AirPlayPlaylistDecision.routeChangeHop(
+            sequentialOrigin: false, isLive: true,
+            isCustomSource: false, customSourceIsSeekable: false,
+            toWirelessReceiver: false, hasLocalItem: true) == .rebuild)
+    }
+
+    @Test("AE#1150: the way back of a session built for the receiver and a live URL session onto a receiver still rebuild")
     func backToDeviceAndLiveStillRebuild() {
         #expect(AirPlayPlaylistDecision.routeChangeHop(
             sequentialOrigin: false, isLive: false,
