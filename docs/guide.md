@@ -611,11 +611,11 @@ Full contract in [api.md › Recording a live stream](api.md#recording-a-live-st
 
 `HLSLiveIngestReader` (the "live ingest") reads a live HLS stream straight from its source, with no media server in between. It covers:
 
-- MPEG-TS, with demuxed-audio and packed-audio renditions (audio delivered separately from the video),
+- MPEG-TS and fMP4 / CMAF (`EXT-X-MAP`), with demuxed-audio and packed-audio renditions (audio delivered separately from the video),
 - in-line AES-128 clear-key decryption,
 - SSAI ad pods (ads the server stitches into the stream), played directly: versioned init segments, audio re-anchoring, a no-cut watchdog.
 
-Unsupported encryption and fMP4 playlists throw a typed `HLSIngestError`, so your app can fall back. Details in [formats.md › Live ingest](formats.md#live-ingest-aes-128-ssai).
+Unsupported encryption throws a typed `HLSIngestError`, so your app can fall back. Pass `formatHint: "mpegts"` for any channel: an fMP4 one is opened with the `mp4` demuxer all the same, because the reader reports its own carriage. Details in [formats.md › Live ingest](formats.md#live-ingest-aes-128-ssai).
 
 **Subtitle renditions.** If a channel's master playlist declares an `EXT-X-MEDIA:TYPE=SUBTITLES` group, those subtitles show up as ordinary entries in `subtitleTracks`.
 

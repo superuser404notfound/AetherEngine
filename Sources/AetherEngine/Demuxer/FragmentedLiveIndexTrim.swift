@@ -1,0 +1,48 @@
+import Foundation
+import AetherLibavformat
+
+/// A forward-only source that delivers a fragmented MP4 stream one segment at a time: no read returns
+/// bytes of two segments, and the source says when the bytes delivered so far end on a segment.
+/// `HLSLiveIngestReader` is one for an `EXT-X-MAP` playlist.
+protocol FragmentedSegmentBoundarySource: AnyObject {
+    /// True when the last read ended exactly at the end of a segment.
+    var deliveredUpToSegmentBoundary: Bool { get }
+}
+
+/// Keeps the `mp4` demuxer's index bounded on an endless fMP4 stream.
+///
+/// FFmpeg's `mp4` demuxer adds an index entry for every sample of every fragment it reads and frees
+/// none of them on a forward-only source: about 61 bytes per packet, so a 50 fps channel with AAC grows
+/// by about 21 MB an hour. MPEG-TS keeps no such index. Measured in docs/measurements.md (live fMP4
+/// demux index growth).
+///
+/// The demuxer drops all of it by itself when its byte position reads 0 at a packet read
+/// (`mov_read_packet`, the reset FFmpeg's own HLS demuxer uses after a seek) and then reads the next
+/// fragment from where it stands. So at a segment boundary, with the AVIO buffer fully consumed, the
+/// position is set to 0. The `moov` state (tracks, sample descriptions, `trex` defaults) is kept, and
+/// the next fragment's samples are placed by their own `tfdt`, so the packets read do not change.
+enum FragmentedLiveIndexTrim {
+    /// Whether the read position is at a segment boundary the index can be dropped at. Every byte
+    /// handed to the AVIO buffer must be consumed (`bufferedBytes == 0`), the last one must end a
+    /// segment, and the position must not already be 0 (a reset that the demuxer has not read past).
+    static func isAtTrimPoint(bufferedBytes: Int, position: Int64, deliveredUpToSegmentBoundary: Bool) -> Bool {
+        bufferedBytes == 0 && position > 0 && deliveredUpToSegmentBoundary
+    }
+
+    /// Applies the trim to the AVIO context when it is at a trim point. Returns whether it did.
+    static func trimIfAtSegmentBoundary(_ pb: UnsafeMutablePointer<AVIOContext>,
+                                        source: FragmentedSegmentBoundarySource) -> Bool {
+        let buffered = pb.pointee.buf_ptr.map { pointer in
+            pb.pointee.buf_end.map { $0 - pointer } ?? 0
+        } ?? 0
+        guard isAtTrimPoint(bufferedBytes: buffered, position: pb.pointee.pos,
+                            deliveredUpToSegmentBoundary: source.deliveredUpToSegmentBoundary) else {
+            return false
+        }
+        pb.pointee.buf_ptr = pb.pointee.buffer
+        pb.pointee.buf_end = pb.pointee.buffer
+        pb.pointee.pos = 0
+        pb.pointee.eof_reached = 0
+        return true
+    }
+}

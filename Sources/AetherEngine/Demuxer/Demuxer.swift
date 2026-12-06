@@ -386,6 +386,11 @@ public final class Demuxer: @unchecked Sendable {
     /// Test seam: invoked with `Thread.isMainThread` whenever this `Demuxer` tears down a live
     /// `formatContext` or `avioProvider` (either in `close()` or when `probeStreams` unwinds).
     var onResourceTeardownForTesting: (@Sendable (_ onMainThread: Bool) -> Void)?
+    /// An fMP4 source that says where its segments end, set at open when the `mp4` demuxer reads it.
+    /// Read on the demux thread under `accessLock`; see `FragmentedLiveIndexTrim`.
+    private weak var fragmentedSegmentSource: FragmentedSegmentBoundarySource?
+    /// How many times the `mp4` demuxer's index was dropped at a segment boundary. Diagnostics and tests.
+    private(set) var fragmentIndexTrimCount = 0
     private var _avioProvider: AVIOProvider?
     private var avioProvider: AVIOProvider? {
         get {
@@ -974,9 +979,28 @@ public final class Demuxer: @unchecked Sendable {
             }
             return
         }
-        let bridge = CustomIOReaderBridge(reader: reader, preservesSourcePosition: isLive)
-        let inputFormat: UnsafePointer<AVInputFormat>? = formatHint.flatMap { av_find_input_format($0) }
+        // A live HLS ingest knows its own carriage (MPEG-TS, packed audio or fMP4) once its first
+        // segment is in, before the first byte reaches this open; its answer wins over the caller's
+        // hint, which the engine's own reroutes and existing hosts pass as "mpegts".
+        let source = (reader as? ProbeIOReader)?.wrappedReader ?? reader
+        var hint = formatHint
+        if let ingest = source as? LiveIngestSourceInfo, let resolved = ingest.resolveSegmentFormatHint() {
+            if resolved != formatHint {
+                EngineLog.emit("[Demuxer] live ingest names its own demuxer: \(resolved) (hint was \(formatHint ?? "nil"))",
+                               category: .demux)
+            }
+            hint = resolved
+        }
+        // The `mp4` demuxer treats a source FFmpeg thinks is seekable as a file: it skips every `mdat`
+        // to read the next `moof` and so reads a live stream to its end before the first packet.
+        let declaresForwardOnly = hint == "mp4" && source is FragmentedSegmentBoundarySource
+        let bridge = CustomIOReaderBridge(reader: reader, preservesSourcePosition: isLive,
+                                          declaresForwardOnly: declaresForwardOnly)
+        let inputFormat: UnsafePointer<AVInputFormat>? = hint.flatMap { av_find_input_format($0) }
         try openWithProvider(bridge, inputFormat: inputFormat, isLive: isLive)
+        if let fragmented = source as? FragmentedSegmentBoundarySource, isFragmentedMP4Container {
+            fragmentedSegmentSource = fragmented
+        }
     }
 
     /// A remote disc image (ISO 9660 / UDF / BDMV) by URL extension, or an extensionless URL this
@@ -2715,6 +2739,11 @@ public final class Demuxer: @unchecked Sendable {
         return String(cString: name)
     }
 
+    /// The `mp4` demuxer reads this source (the libavformat name "mov,mp4,m4a,3gp,3g2,mj2").
+    var isFragmentedMP4Container: Bool {
+        containerFormatName?.split(separator: ",").contains("mp4") == true
+    }
+
     func splitDisplaySetSubtitleStreamIndices() -> Set<Int32> {
         answeredFromStreams(\.splitDisplaySetSubtitleStreamIndices) {
             Self.splitDisplaySetSubtitleStreamIndices(in: $0)
@@ -3499,6 +3528,10 @@ public final class Demuxer: @unchecked Sendable {
         try probeControl?.willReadPacket()
         var packet: UnsafeMutablePointer<AVPacket>? = trackedPacketAlloc()
         guard packet != nil else { return nil }
+        if let source = fragmentedSegmentSource, let pb = ctx.pointee.pb,
+           FragmentedLiveIndexTrim.trimIfAtSegmentBoundary(pb, source: source) {
+            fragmentIndexTrimCount += 1
+        }
         let ret = av_read_frame(ctx, packet)
         if Int(ctx.pointee.nb_streams) != streamTableSize {
             // A PMT update can add an undescribed private PID mid-playback. Discard it before its first

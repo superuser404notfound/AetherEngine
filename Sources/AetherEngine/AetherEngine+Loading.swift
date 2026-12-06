@@ -1096,7 +1096,8 @@ extension AetherEngine {
         }
         let upstreamSelfReportedTargetDuration = liveIngest?.upstreamTargetDuration
         // #199: in-engine reopen transport for live ingest sessions. Only HLSLiveIngestReader main
-        // readers are reconstructible blind (immutable URL + headers, hint always "mpegts"). Active
+        // readers are reconstructible blind (immutable URL + headers; the demuxer takes the fresh
+        // reader's own carriage, MPEG-TS or fMP4, over the "mpegts" hint). Active
         // side-audio sessions gate out reopen dynamically inside HLSVideoEngine (`sideAudioDemuxer == nil`),
         // so a demuxed session whose companion failed over to muxed variant audio at startup keeps live reopen.
         let ingestReopenFactory: HLSVideoEngine.CustomSourceReopenFactory?

@@ -12,6 +12,10 @@ final class ByteFIFO: @unchecked Sendable {
     private let capacity: Int
     private let condition = NSCondition()
     private var queue: [Data] = []
+    /// Parallel to `queue`: the chunk is the last of a segment, and a read stops at its end.
+    private var chunkEndsSegment: [Bool] = []
+    /// The last read stopped at the end of a chunk written with `endsSegment`.
+    private var lastReadEndedOnSegment = false
     private var headOffset = 0
     private var pendingCount = 0
     private var finished = false
@@ -45,8 +49,17 @@ final class ByteFIFO: @unchecked Sendable {
         self.capacity = capacity
     }
 
-    /// Append, blocking while at capacity. Returns false when finished or cancelled.
-    func write(_ data: Data) -> Bool {
+    /// True when the bytes read so far end exactly where a segment written with `endsSegment` ends,
+    /// so the next read starts a new segment. A fragmented MP4 demuxer can drop its index there.
+    var lastReadEndedOnSegmentBoundary: Bool {
+        condition.lock()
+        defer { condition.unlock() }
+        return lastReadEndedOnSegment
+    }
+
+    /// Append, blocking while at capacity. Returns false when finished or cancelled. With `endsSegment`
+    /// no read returns bytes past the end of this chunk together with bytes before it.
+    func write(_ data: Data, endsSegment: Bool = false) -> Bool {
         condition.lock()
         defer { condition.unlock() }
         // Empty writes neither occupy capacity nor make a reader's EOF condition true.
@@ -58,6 +71,7 @@ final class ByteFIFO: @unchecked Sendable {
         parked -= 1
         if finished || cancelled { return false }
         queue.append(data)
+        chunkEndsSegment.append(endsSegment)
         pendingCount += data.count
         condition.broadcast()
         return true
@@ -77,6 +91,7 @@ final class ByteFIFO: @unchecked Sendable {
         guard !queue.isEmpty else { return 0 } // finished + drained
 
         var copied = 0
+        lastReadEndedOnSegment = false
         while copied < maxLength, !queue.isEmpty {
             let available = queue[0].count - headOffset
             let n = min(maxLength - copied, available)
@@ -90,7 +105,12 @@ final class ByteFIFO: @unchecked Sendable {
             pendingCount -= n
             if headOffset == queue[0].count {
                 queue.removeFirst()
+                let endsSegment = chunkEndsSegment.removeFirst()
                 headOffset = 0
+                if endsSegment {
+                    lastReadEndedOnSegment = true
+                    break
+                }
             }
         }
         condition.broadcast()

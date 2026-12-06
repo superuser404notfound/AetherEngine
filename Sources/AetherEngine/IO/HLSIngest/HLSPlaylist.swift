@@ -37,7 +37,7 @@ struct HLSMasterPlaylist: Equatable {
 }
 
 /// AES-128 clear-key context (Pluto/Samsung-TV+ style). `iv`: explicit EXT-X-KEY IV attribute or big-endian media-sequence number per RFC 8216 §5.2.
-struct HLSSegmentCrypt: Equatable {
+struct HLSSegmentCrypt: Hashable {
     let keyURI: String
     let iv: Data
 }
@@ -45,7 +45,7 @@ struct HLSSegmentCrypt: Equatable {
 /// EXT-X-BYTERANGE (RFC 8216 4.3.2.2): the segment is `length` bytes of its URI's resource starting
 /// at `offset`, not the whole resource. A packager that writes one file per stream lists every
 /// segment against that file.
-struct HLSByteRange: Equatable {
+struct HLSByteRange: Hashable {
     let offset: Int
     let length: Int
 
@@ -80,6 +80,17 @@ struct HLSByteRange: Equatable {
     }
 }
 
+/// EXT-X-MAP (RFC 8216 4.3.2.5): the init section (an fMP4 `ftyp` + `moov`) that every segment after
+/// the tag needs, until the next tag. A segment without one is self-contained (MPEG-TS).
+struct HLSInitSection: Hashable {
+    let uri: String
+    /// Nil when the init section is its whole resource.
+    let byteRange: HLSByteRange?
+    /// The AES-128 key in effect at the tag. Its IV is the tag's explicit one, or empty when the
+    /// playlist gave none (an encrypted init section has no media sequence number to derive it from).
+    let crypt: HLSSegmentCrypt?
+}
+
 struct HLSMediaSegment: Equatable {
     let uri: String
     let duration: Double
@@ -91,13 +102,16 @@ struct HLSMediaSegment: Equatable {
     let programDateTime: Date?
     /// Nil when the segment is its whole resource.
     let byteRange: HLSByteRange?
+    /// The EXT-X-MAP in effect for this segment, nil for a self-contained (MPEG-TS) segment.
+    let initSection: HLSInitSection?
 
     init(uri: String, duration: Double, discontinuityBefore: Bool, crypt: HLSSegmentCrypt? = nil,
-         programDateTime: Date? = nil, byteRange: HLSByteRange? = nil) {
+         programDateTime: Date? = nil, byteRange: HLSByteRange? = nil, initSection: HLSInitSection? = nil) {
         self.uri = uri
         self.duration = duration
         self.discontinuityBefore = discontinuityBefore
         self.crypt = crypt
+        self.initSection = initSection
         self.programDateTime = programDateTime
         self.byteRange = byteRange
     }
@@ -230,6 +244,8 @@ enum HLSPlaylistParser {
         // previous segment, which must then be a sub-range of the same resource.
         var pendingByteRange: (length: Int, offset: Int?)?
         var previousRangeEnd: (uri: String, end: Int)?
+        // EXT-X-MAP is sticky like EXT-X-KEY: it applies to every segment after it until the next one.
+        var currentInitSection: HLSInitSection?
 
         for line in lines {
             if line.hasPrefix("#EXT-X-TARGETDURATION:") {
@@ -278,6 +294,7 @@ enum HLSPlaylistParser {
                 pendingByteRange = try parseByteRange(line.dropFirst("#EXT-X-BYTERANGE:".count))
             } else if line.hasPrefix("#EXT-X-MAP:") {
                 hasMap = true
+                currentInitSection = try parseInitSection(line, keyURI: currentKeyURI, explicitIV: currentExplicitIV)
             } else if line.hasPrefix("#EXT-X-ENDLIST") {
                 hasEndList = true
             } else if !line.hasPrefix("#") {
@@ -317,7 +334,8 @@ enum HLSPlaylistParser {
                     discontinuityBefore: pendingDiscontinuity,
                     crypt: crypt,
                     programDateTime: segmentDate,
-                    byteRange: byteRange
+                    byteRange: byteRange,
+                    initSection: currentInitSection
                 ))
                 pendingDuration = nil
                 pendingDiscontinuity = false
@@ -352,6 +370,28 @@ enum HLSPlaylistParser {
             throw HLSIngestError.playlistInvalid(reason: "\(tag) out of range")
         }
         return value
+    }
+
+    /// An `EXT-X-MAP` line. `URI` is required. `BYTERANGE` without an offset starts at byte 0, since
+    /// there is no previous sub-range for it to continue. An AES-128 key in effect at the tag applies
+    /// to the init section too. RFC 8216 4.3.2.5 requires that key to carry an explicit IV; without one
+    /// the IV is left empty here, and the reader keeps an init section that arrives clear and fails one
+    /// that does not, rather than guess.
+    private static func parseInitSection(_ line: String, keyURI: String?, explicitIV: Data?) throws -> HLSInitSection {
+        guard let uri = attribute("URI", in: line), !uri.isEmpty else {
+            throw HLSIngestError.playlistInvalid(reason: "EXT-X-MAP without URI")
+        }
+        var byteRange: HLSByteRange?
+        if let raw = attribute("BYTERANGE", in: line) {
+            let parsed = try parseByteRange(Substring(raw))
+            let offset = parsed.offset ?? 0
+            guard offset <= Int.max - parsed.length else {
+                throw HLSIngestError.playlistInvalid(reason: "BYTERANGE out of range")
+            }
+            byteRange = HLSByteRange(offset: offset, length: parsed.length)
+        }
+        let crypt = keyURI.map { HLSSegmentCrypt(keyURI: $0, iv: explicitIV ?? Data()) }
+        return HLSInitSection(uri: uri, byteRange: byteRange, crypt: crypt)
     }
 
     /// `<length>[@<offset>]`, both decimal integers. A zero length names no bytes, so it is refused

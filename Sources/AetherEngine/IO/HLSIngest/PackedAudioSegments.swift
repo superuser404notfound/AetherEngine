@@ -15,6 +15,25 @@ enum LiveSegmentFormat: Equatable {
         if head.count >= 3, head[0] == 0x49, head[1] == 0x44, head[2] == 0x33 { return .id3PackedAudio }
         return nil
     }
+
+    /// Box types an fMP4 init section or media segment starts with (ISO/IEC 14496-12, ISO/IEC
+    /// 23000-19 CMAF, DASH `emsg`). The check is for an HLS `EXT-X-MAP` playlist, which declares the
+    /// carriage, so it only has to tell those bytes from an MPEG-TS, HTML or error body.
+    static let fragmentedMP4LeadingBoxTypes: Set<String> = [
+        "ftyp", "styp", "moov", "moof", "sidx", "prft", "emsg", "free", "skip",
+    ]
+
+    /// Whether `bytes` open with an ISO BMFF box of a type an fMP4 init section or segment starts with.
+    static func isFragmentedMP4(_ bytes: Data) -> Bool {
+        let head = [UInt8](bytes.prefix(8))
+        guard head.count == 8 else { return false }
+        let size = UInt32(head[0]) << 24 | UInt32(head[1]) << 16 | UInt32(head[2]) << 8 | UInt32(head[3])
+        // 0 runs to the end of the resource and 1 has a 64-bit size after the type; otherwise a box
+        // is at least its own 8-byte header.
+        guard size == 0 || size == 1 || size >= 8 else { return false }
+        let type = String(decoding: head[4..<8], as: UTF8.self)
+        return fragmentedMP4LeadingBoxTypes.contains(type)
+    }
 }
 
 /// ID3v2 tag parser for Apple HLS packed-audio segments. Extracts the PRIV frame "com.apple.streaming.transportStreamTimestamp" (8-byte big-endian 90 kHz PTS masked to 33 bits). FFmpeg's "aac" demuxer discards these tags; the ingest parses them here to anchor `HLSSegmentProducer.PackedAudioSynthClock`.
