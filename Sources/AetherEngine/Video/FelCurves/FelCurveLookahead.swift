@@ -30,6 +30,9 @@ final class FelCurveLookahead {
     /// The drift (`FelCurveFit.drift`) past which a carried scene curve is fitted again at a keyframe, in
     /// 12-bit VDR codes. Four is one 10-bit code.
     static let refitDrift = 8.0
+    /// Base-decoder reopens that may fail in a row before the fold reports `.failed` for the rest of the
+    /// load (AE#1209: the sessions reopen for every fit).
+    static let maxReopenFailures = 3
 
     private let videoStreamIndex: Int32
     private let stream: UnsafeMutablePointer<AVStream>
@@ -57,7 +60,7 @@ final class FelCurveLookahead {
     /// The decoders write their open lines the first time only, since they open again for every fit.
     private var baseDecoderOpened = false
     private var enhancementDecoderOpened = false
-    /// Reopens of the base decoder that failed after it had opened once; logged on the first only.
+    /// Opens of the base decoder that failed in a row.
     private var reopenFailures = 0
     private let pictures = PictureStore()
 
@@ -382,6 +385,8 @@ final class FelCurveLookahead {
     private func decode(_ frames: [Frame], wanted: Set<Int64>, spacing: Int64) -> [Int64: PicturePair] {
         guard let base = openBaseDecoder() else { return [:] }
         defer { closeDecoders() }
+        // One failed open per fit, not one per enhancement packet.
+        var enhancementOpenFailed = false
         pictures.begin(wanted: wanted, timeBase: timeBase, frameSpacing: spacing)
         defer { pictures.end() }
         let lastNeeded = frames.lastIndex { wanted.contains($0.pts) } ?? (frames.count - 1)
@@ -393,8 +398,16 @@ final class FelCurveLookahead {
             var el = layers.elPacket
             defer { if el != nil { trackedPacketFree(&el) } }
             base.decode(packet: copy)
-            if let el, let decoder = enhancementDecoder ?? openEnhancementDecoder(from: el) {
-                decoder.decode(packet: el)
+            if let el {
+                if enhancementDecoder == nil, !enhancementOpenFailed {
+                    // The stored sets only at a keyframe, where the enhancement layer starts an IRAP too.
+                    let isKey = frame.packet.pointee.flags & AV_PKT_FLAG_KEY != 0
+                    if let sets = Self.parameterSets(in: el) ?? (isKey ? enhancementParameterSets : nil),
+                       openEnhancementDecoder(parameterSets: sets) == nil {
+                        enhancementOpenFailed = true
+                    }
+                }
+                enhancementDecoder?.decode(packet: el)
             }
         }
         base.flushKeepingEpoch()
@@ -412,10 +425,10 @@ final class FelCurveLookahead {
         do {
             try decoder.open(stream: stream) { buffer, time, _ in store.put(buffer, at: time, layer: 0) }
         } catch {
-            // A reopen that fails mid-film costs only this fit: the scenes it would have fitted keep the
-            // stream's mapping, and the next fit tries again.
-            guard !baseDecoderOpened else {
-                reopenFailures += 1
+            // A reopen that fails mid-film costs only this fit. Its scenes keep the stream's mapping and the
+            // next fit tries again, until `maxReopenFailures` in a row say the session is not coming back.
+            reopenFailures += 1
+            if baseDecoderOpened, reopenFailures < Self.maxReopenFailures {
                 if reopenFailures == 1 {
                     EngineLog.emit("[FelCurves] base-layer decoder failed to reopen: \(error); this fit keeps "
                                    + "the stream's mapping", category: .session)
@@ -430,6 +443,7 @@ final class FelCurveLookahead {
         }
         baseDecoder = decoder
         baseDecoderOpened = true
+        reopenFailures = 0
         return decoder
     }
 
@@ -443,10 +457,9 @@ final class FelCurveLookahead {
         enhancementDecoder = nil
     }
 
-    /// The enhancement-layer decoder opens on the in-band parameter sets of the GOP's first enhancement
-    /// packet, or on the last ones seen when that packet carries none.
-    private func openEnhancementDecoder(from el: UnsafeMutablePointer<AVPacket>) -> HardwareVideoDecoder? {
-        guard let sets = Self.parameterSets(in: el) ?? enhancementParameterSets else { return nil }
+    /// The enhancement-layer decoder opens on the in-band parameter sets of the fit's first enhancement
+    /// packet that carries them, or at a keyframe on the last ones seen.
+    private func openEnhancementDecoder(parameterSets sets: [[UInt8]]) -> HardwareVideoDecoder? {
         enhancementParameterSets = sets
         let store = pictures
         guard let decoder = Self.enhancementDecoder(parameterSets: sets, timeBase: timeBase,

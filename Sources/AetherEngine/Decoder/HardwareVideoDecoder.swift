@@ -152,9 +152,10 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
     var allowsInPlaceOutputMetadata: Bool = false
 
     /// Off for a decoder whose frames are only read as pixels and never shown, like the FEL fold's
-    /// lookahead (AE#1209): the colour, aspect and HDR10 attachments go unread there, and a frame that
+    /// lookahead (AE#1209). Nobody reads the colour, aspect and HDR10 attachments there, and a frame that
     /// lacks one would otherwise be copied into a pool of its own (a 4K P010 pool is about 315 MB). Such
-    /// a decoder also skips the in-band HDR10 scan, whose find rebuilds the session. Set before `open`.
+    /// a decoder also skips the in-band HDR10 scan, whose find rebuilds the session, and the HDR10+ scan.
+    /// Set before `open`.
     var appliesOutputMetadata = true
     /// Off for a decoder that is opened again and again (the FEL lookahead opens one per fit), so its
     /// open lines are written once by the owner rather than every second.
@@ -403,7 +404,7 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         streamColor = ColorDescription(codecpar: codecpar)
         streamCodecID = codecpar.pointee.codec_id
         streamProfile = codecpar.pointee.profile
-        scansHDR10Plus = codecpar.pointee.color_trc == AVCOL_TRC_SMPTE2084
+        scansHDR10Plus = appliesOutputMetadata && codecpar.pointee.color_trc == AVCOL_TRC_SMPTE2084
         hdr10PlusFraming = .lengthPrefixed(size: NALUnitChain.lengthPrefixSize(
             codecID: streamCodecID, extradata: codecpar.pointee.extradata,
             extradataSize: Int(codecpar.pointee.extradata_size)) ?? 4)
