@@ -223,6 +223,55 @@ struct ForwardPacketReadTests {
         #expect(try result.get() == expected)
     }
 
+    /// DirectLiveAudioReadAhead allows compressed packet bursts to grow past 4 s / 4 MiB.
+    @Test
+    func test_directLiveReadAhead_growsForwardReservoirPastFourSeconds() async throws {
+        let demuxer = Demuxer()
+        defer { demuxer.close() }
+        try demuxer.open(
+            reader: ProbeRecordingReader(data: LongGOPTransportStreamFixture.data()),
+            formatHint: "mpegts",
+            isLive: true
+        )
+        let videoIndex = demuxer.videoStreamIndex
+        let vb = try #require(demuxer.withStream(at: videoIndex, { $0.pointee.time_base }))
+        let videoTimeBase = av_q2d(vb)
+        #expect(videoTimeBase > 0)
+        let source = try DirectLiveAudioReadAhead(
+            demuxer: demuxer,
+            videoIndex: videoIndex,
+            audioIndex: demuxer.audioStreamIndex
+        )
+        defer { source.close() }
+        #expect(source.parkedByteLimit == 16 << 20)
+
+        source.packets.start()
+        // Consume until the first video packet so `consumedVideoSeconds` anchors the reservoir
+        // (independent of the fixture's initial PTS offset vs `resolvedSourceStartOrigin`).
+        var firstVideoSeconds: Double?
+        var lastVideoSeconds: Double?
+        while firstVideoSeconds == nil {
+            guard let packet = try source.packets.read() else { break }
+            guard packet.streamIndex == videoIndex, packet.pts != Int64.min else { continue }
+            let sec = Double(packet.pts) * videoTimeBase
+            firstVideoSeconds = sec
+            lastVideoSeconds = sec
+        }
+
+        try await waitFor { source.packets.producerParkedForTesting || source.packets.snapshot.sourceEnded }
+        let parkedCount = source.packets.snapshot.packetCount
+        #expect(parkedCount > 0)
+
+        for _ in 0..<parkedCount {
+            guard let packet = try source.packets.read(maximumWait: 0) else { break }
+            guard packet.streamIndex == videoIndex, packet.pts != Int64.min else { continue }
+            lastVideoSeconds = Double(packet.pts) * videoTimeBase
+        }
+        let span = try #require(lastVideoSeconds) - #require(firstVideoSeconds)
+        #expect(span > AudioLookaheadPolicy.targetLeadSeconds)
+        #expect(span >= AudioLookaheadPolicy.directLivePacketReadAheadSeconds - 2.0)
+    }
+
     /// A valid packet larger than the forward window remains deliverable and parks further reads.
     @Test
     func test_forwardSource_oversizedPacketDeliversAndConsumptionResumes() async throws {

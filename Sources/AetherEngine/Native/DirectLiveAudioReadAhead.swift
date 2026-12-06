@@ -9,8 +9,10 @@ final class DirectLiveAudioReadAhead: @unchecked Sendable {
     /// Compressed source packets, admitted through replay filtering before reaching the consumer.
     let packets: SoftwarePacketReadAhead
     /// Pauses further source consumption after parked video reaches this in-memory cost.
+    /// Sized to hold escalated mid-stream rebuffer cushions (up to ~8-10 s at high bitrates)
+    /// without prematurely releasing the rebuffer hold at the read gate.
     /// One valid packet may cross the bound; packet envelopes and side data count toward it.
-    let parkedByteLimit = 4 << 20
+    let parkedByteLimit = 16 << 20
 
     // Failure modes:
     // - No usable audio/video tracks: fail before starting a worker.
@@ -34,15 +36,15 @@ final class DirectLiveAudioReadAhead: @unchecked Sendable {
             videoIndex: videoIndex, audioIndex: audioIndex,
             videoTimeBase: av_q2d(vb), audioTimeBase: av_q2d(ab)
         )
-        // The producer parks after one record crosses its 4 MiB pacing bound. Consumed
-        // packets retain no seek history; replay admission keeps its existing quarantine policy.
+        // The producer parks after crossing its 24 MiB / 16 s forward pacing bound so bursts and
+        // catch-up chunks grow the cushion dynamically. Consumed packets retain no seek history.
         let fifo = SoftwarePacketMemoryFIFO(
             chunkTargetBytes: Int(getpagesize()), historyCapBytes: 0
         )
         packets = SoftwarePacketReadAhead(
             video: .init(index: videoIndex, numerator: vb.num, denominator: vb.den),
             audio: .init(index: audioIndex, numerator: ab.num, denominator: ab.den),
-            byteBudget: 4 << 20, forwardSeconds: AudioLookaheadPolicy.targetLeadSeconds,
+            byteBudget: 24 << 20, forwardSeconds: AudioLookaheadPolicy.directLivePacketReadAheadSeconds,
             initialSourceClock: demuxer.resolvedSourceStartOrigin, fifo: fifo,
             forwardOnly: true
         ) { isCurrent in

@@ -501,6 +501,19 @@ final class AudioOutput: @unchecked Sendable {
         renderer.flush()
     }
 
+    /// Silences output and prevents any further enqueue or clock start without blocking the caller
+    /// on CoreAudio queue pause/dispose. Pair with a subsequent off-main `stop()` once any attached
+    /// video layer finishes detaching.
+    func silenceAndDisableForTeardown() {
+        renderer.volume = 0
+        lock.lock()
+        defer { lock.unlock() }
+        _clockCommandRevision &+= 1
+        _epoch &+= 1
+        playbackEnabled = false
+        endPreroll()
+    }
+
     func stop() {
         lock.lock()
         defer { lock.unlock() }
