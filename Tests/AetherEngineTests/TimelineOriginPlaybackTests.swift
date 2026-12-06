@@ -115,6 +115,9 @@ struct TimelineOriginPlaybackTests {
                                   startPosition: 32, options: Self.options())
         try await waitFor { Self.playing(engine) && engine.currentTime >= 32 }
         let player = try #require(engine.nativeHost?.avPlayer)
+        // AVKit holds the rate at 0 while the viewer drags. Played on, AVPlayer ran 0.83 s further in
+        // the gap before a loaded runner delivered the jump notification, and the report read that.
+        player.rate = 0
         for target in [20.0, 15.0, 8.0] {
             _ = await player.seek(to: CMTime(seconds: target, preferredTimescale: 600),
                                   toleranceBefore: .zero, toleranceAfter: .zero)

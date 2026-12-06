@@ -180,7 +180,9 @@ struct Issue1113OutgoingPictureTests {
         try await loadSoftware(engine, file)
 
         let tile = AetherStillView(frame: CGRect(x: 0, y: 0, width: 128, height: 72))
-        #expect(await engine.holdOutgoingPicture(on: tile))
+        let held = await engine.holdOutgoingPicture(on: tile)
+        // Failed once on CI with nothing else to go on; the skip reason says which path refused.
+        #expect(held, "not held: \(engine.heldPictureLastSkip ?? "no skip reason")")
         let audioIndex = try #require(engine.activeAudioTrackIndex)
         let failure = await engine.reloadWithAudioOverride(
             url: file, audioStreamIndex: Int32(audioIndex), expectedGeneration: engine.loadGeneration)

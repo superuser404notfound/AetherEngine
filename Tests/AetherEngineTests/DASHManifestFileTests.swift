@@ -248,9 +248,15 @@ struct DASHManifestFilePlaybackTests {
         #expect(engine.videoRoute == (software ? .software : .loopback))
         engine.play()
         try await waitFor { engine.isSessionReady && engine.currentTime > 0.5 }
+        // Seek while paused, so the landing is read before the clock can move on. Checked after a
+        // playing seek, a loaded runner sat up to 4 s between the wait and the read (12.02 s on a 12 s
+        // source), and a seek that never happened passed anyway, at 8.2 s of plain playback.
+        engine.pause()
         await engine.seek(to: 8)
+        try await waitFor { engine.currentTime > 7 }
+        #expect(abs(engine.currentTime - 8) < 1, "landed at \(engine.currentTime) s")
+        engine.play()
         try await waitFor { engine.currentTime > 8.2 }
-        #expect(engine.currentTime < 11, "played on at \(engine.currentTime) s")
         #expect(origin.requests.allSatisfy { $0.headers["referer"] == "https://site.example.invalid/" })
     }
 
