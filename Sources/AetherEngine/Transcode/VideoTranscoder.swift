@@ -439,6 +439,22 @@ final class VideoTranscoder: @unchecked Sendable {
         return session
     }
 
+    /// The source's colour description on a frame, as the session's own properties state it.
+    private static func tagColor(_ buffer: CVPixelBuffer, configuration: Configuration) {
+        if let primaries = CVColorPrimariesGetStringForIntegerCodePoint(Int32(configuration.colorPrimaries.rawValue)) {
+            CVBufferSetAttachment(buffer, kCVImageBufferColorPrimariesKey, primaries.takeUnretainedValue(),
+                                  .shouldPropagate)
+        }
+        if let transfer = CVTransferFunctionGetStringForIntegerCodePoint(Int32(configuration.colorTransfer.rawValue)) {
+            CVBufferSetAttachment(buffer, kCVImageBufferTransferFunctionKey, transfer.takeUnretainedValue(),
+                                  .shouldPropagate)
+        }
+        if let matrix = CVYCbCrMatrixGetStringForIntegerCodePoint(Int32(configuration.colorMatrix.rawValue)) {
+            CVBufferSetAttachment(buffer, kCVImageBufferYCbCrMatrixKey, matrix.takeUnretainedValue(),
+                                  .shouldPropagate)
+        }
+    }
+
     /// Encodes one black frame and reads the parameter sets off its format description, as the
     /// `hvcC` / `avcC` record the sample entry carries.
     private static func primedConfigurationRecord(session: VTCompressionSession,
@@ -453,6 +469,8 @@ final class VideoTranscoder: @unchecked Sendable {
             throw VideoTranscoderError.primingFailed(reason: "pixel buffer \(made)")
         }
         fillBlack(buffer, isTenBit: configuration.isTenBit, fullRange: configuration.fullRange)
+        // The encoder refuses an untagged frame for an HLG session (-12902); it takes one for PQ and SDR.
+        tagColor(buffer, configuration: configuration)
 
         let box = PrimingResult()
         let status = VTCompressionSessionEncodeFrame(

@@ -126,8 +126,15 @@ if [ ${#AV1_ENC[@]} -gt 0 ]; then
         "${AV1_ENC[@]}" -g 240 \
         -c:a libopus -b:a 64k \
         "$FIXTURES_DIR/transcode-av1-hdr.mkv"
+    echo "→ transcode-av1-hlg.mkv (AV1 10-bit BT.2020 / HLG 720p @ 24fps + Opus, 14 s)"
+    ffmpeg -hide_banner -loglevel error -y \
+        -f lavfi -i "testsrc2=size=1280x720:rate=24" "${TRANSCODE_AUDIO[@]}" \
+        -t 14 -vf "format=yuv420p10le,setparams=color_primaries=bt2020:color_trc=arib-std-b67:colorspace=bt2020nc" \
+        "${AV1_ENC[@]}" -g 240 \
+        -c:a libopus -b:a 64k \
+        "$FIXTURES_DIR/transcode-av1-hlg.mkv"
 else
-    echo "→ transcode-av1-hdr.mkv SKIPPED (no AV1 encoder in this ffmpeg)"
+    echo "→ transcode-av1-hdr.mkv, transcode-av1-hlg.mkv SKIPPED (no AV1 encoder in this ffmpeg)"
 fi
 
 # VP9 SDR 1080p

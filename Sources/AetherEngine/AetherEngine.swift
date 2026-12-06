@@ -8993,7 +8993,8 @@ public final class AetherEngine: ObservableObject {
         airPlayItemSwapSettling = false
     }
 
-    private func handleExternalPlaybackChange(active: Bool) {
+    /// Internal for the tests, which stand in for the player's external-playback edge.
+    func handleExternalPlaybackChange(active: Bool) {
         // The AVPlayer-output FEL route draws the picture in a layer of this device; a screen that takes
         // the picture does not show it. Hand the picture back to AVPlayer (the 8.1 base layer) first, so
         // the reload or item swap below starts from a player that renders its own frames again.
@@ -9139,6 +9140,9 @@ public final class AetherEngine: ObservableObject {
             applyNativeSubtitleSelection(track: ordinal)
         }
         armAirPlayProgressWatchdog(gen: loadGeneration, position: position ?? 0)
+        // A session that started on the device meets its receiver here, not at the load: this is
+        // where the codec is first judged.
+        armAirPlayTranscodeWatchdog(gen: loadGeneration)
         return true
     }
 

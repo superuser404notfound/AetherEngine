@@ -245,6 +245,18 @@ struct AirPlayTranscodeSessionTests {
         #expect(decoded.frames == 336)
         #expect(decoded.transfer == (kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ as String))
     }
+
+    @Test("10-bit HLG AV1 comes out as HEVC Main10 that still says HLG",
+          .enabled(if: fixtureExists("transcode-av1-hlg.mkv") && hardwareEncodes(.hevc, tenBit: true),
+                   "run Scripts/fetch-fixtures.sh; needs a hardware 10-bit HEVC encoder"),
+          .timeLimit(.minutes(3)))
+    func hlgAV1() async throws {
+        let session = try serve("transcode-av1-hlg.mkv", codec: .hevc)
+        let decoded = try await decode(session)
+        #expect(decoded.codec == fourCC("hvc1"))
+        #expect(decoded.frames == 336)
+        #expect(decoded.transfer == (kCVImageBufferTransferFunction_ITU_R_2100_HLG as String))
+    }
 }
 
 @Suite("AirPlay transcode route: the encoder", .serialized)
@@ -480,6 +492,31 @@ struct AirPlayTranscodeLoadTests {
         await engine.seek(to: 2)
         engine.play()
         try await waitFor { engine.currentTime > 2.5 && engine.currentTime < 6 }
+    }
+
+    @Test("a session that started on the device and then goes onto a receiver by an item swap is watched",
+          .enabled(if: fixtureExists("transcode-vp9.webm") && hardwareEncodes(.hevc),
+                   "run Scripts/fetch-fixtures.sh; needs a hardware HEVC encoder"))
+    func theSwapOntoAReceiverArmsTheStartWatch() async throws {
+        AetherEngine.forceAirPlayTranscodeRouteForTesting = true
+        defer { AetherEngine.forceAirPlayTranscodeRouteForTesting = false }
+        let engine = try AetherEngine()
+        defer { engine.stop() }
+        engine.volume = 0
+        var options = LoadOptions()
+        options.transcodesVideoForAirPlayReceiver = true
+        _ = try await engine.load(url: fixtureURL("transcode-vp9.webm"), options: options)
+        #expect(engine.videoTranscode?.codec == .hevc)
+        // The route is the receiver's, but the player has not reported external playback yet: nothing
+        // to judge a receiver on.
+        #expect(engine.airPlayTranscodeWatchdog == nil)
+        engine.play()
+        try await waitFor { engine.currentTime > 0.5 }
+
+        engine.handleExternalPlaybackChange(active: true)
+        #expect(engine.airPlayActive)
+        #expect(engine.airPlayTranscodeWatchdog != nil,
+                "the swap onto the receiver left the transcode start unwatched")
     }
 
     @Test("without a video receiver the source keeps the route the routing chose, and says it could move",
