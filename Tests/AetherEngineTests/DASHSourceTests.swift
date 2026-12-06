@@ -249,6 +249,42 @@ struct DASHVirtualMP4Tests {
         return out
     }
 
+    /// A source that fetches ranges itself and answers the first request for each range short, the way
+    /// a dropped connection does.
+    final class ShortOnceFetcher: IOReader, ByteRangeFetching, @unchecked Sendable {
+        let data: Data
+        private let inner: DataIOReader
+        private let lock = NSLock()
+        private var answered: Set<Int64> = []
+        private(set) var shortAnswers = 0
+        init(_ data: Data) { self.data = data; inner = DataIOReader(data: data) }
+        func read(_ buffer: UnsafeMutablePointer<UInt8>?, size: Int32) -> Int32 { inner.read(buffer, size: size) }
+        func seek(offset: Int64, whence: Int32) -> Int64 { inner.seek(offset: offset, whence: whence) }
+        func close() {}
+        func fetchRange(offset: Int64, length: Int) -> [UInt8]? {
+            let first = lock.withLock { answered.insert(offset).inserted }
+            let end = min(Int(offset) + length, data.count)
+            guard Int(offset) < end else { return nil }
+            let count = first && end - Int(offset) > 1 ? (end - Int(offset)) / 2 : end - Int(offset)
+            if count < end - Int(offset) { lock.withLock { shortAnswers += 1 } }
+            return [UInt8](data[Int(offset)..<(Int(offset) + count)])
+        }
+    }
+
+    /// AE#1212: a short answer is a failed fetch. Kept as the block, it served the end of the short body
+    /// as the end of the subsegment.
+    @Test("a short answer is never kept as a whole subsegment")
+    func shortAnswerIsAskedAgain() throws {
+        let sources = [ShortOnceFetcher(DASHFixture.video), ShortOnceFetcher(DASHFixture.audio1),
+                       ShortOnceFetcher(DASHFixture.audio2)]
+        let reader = try DASHVirtualMP4Reader(layout: Self.layout(), sources: sources)
+        defer { reader.close() }
+        reader.prefetchOpeningSubsegments()
+        let served = Self.readAll(reader, chunk: 32 * 1024)
+        #expect(sources.allSatisfy { $0.shortAnswers > 0 })
+        #expect(served == Self.readAll(try Self.reader(), chunk: 32 * 1024))
+    }
+
     @Test("every subsegment of every file is placed once, interleaved by start time")
     func layoutShape() throws {
         let layout = try Self.layout()
@@ -472,6 +508,55 @@ struct DASHOverHTTPTests {
         #expect(HLSVideoEngine.cuePrewarmMayRun(hasSegmentedReader: false,
                                                 isSourceSeekable: plain.isSourceSeekable,
                                                 isDASHSource: plain.isDASHSource))
+    }
+
+    /// AE#1212: the open read each file in 1 MiB blocks counted from byte 0, through the ranged
+    /// reader's 256 KiB, 512 KiB, 1 MiB ramp: the head again, and megabytes past the first frame.
+    @Test("an open asks for whole subsegments only, each once, and never for a file's head again (AE#1212)")
+    func openFetchesSubsegments() throws {
+        let origin = try Self.origin()
+        defer { origin.stop() }
+        let demuxer = Demuxer()
+        try demuxer.open(url: URL(string: "\(origin.baseURL)/play")!)
+        defer { demuxer.close() }
+        let layout = try DASHVirtualMP4Tests.layout()
+        let paths = ["/media/v.mp4", "/a1.mp4", "/a2.mp4"]
+        for (source, path) in paths.enumerated() {
+            let subsegments = layout.pieces.filter { $0.source == source }
+                .map { "bytes=\($0.sourceOffset)-\($0.sourceOffset + $0.size - 1)" }
+            let ranges = origin.requests(to: path).compactMap(\.range)
+            // The first is the opener's head (initialization and index); every other one is a subsegment.
+            #expect(ranges.first?.hasPrefix("bytes=0-") == true)
+            #expect(ranges.dropFirst().allSatisfy { subsegments.contains($0) }, "\(path): \(ranges)")
+            #expect(Set(ranges).count == ranges.count, "\(path) asked twice: \(ranges)")
+        }
+    }
+
+    /// AE#1212: a connection that drops part-way still ends in a 206 that starts where asked, and the cache
+    /// kept the short body as the whole subsegment. Every read past where it stopped came back short, the
+    /// demuxer read `partial file`, and the session's pump died. Whether URLSession hands over the half
+    /// before the early end varies by run; when it does, the rest is asked for from where it stopped, and
+    /// when it does not, the range is retried whole. Either way the stream matches the files.
+    @Test("a subsegment body cut off part-way is completed, never kept short")
+    func cutOffBodyIsCompleted() throws {
+        let origin = try Self.origin()
+        defer { origin.stop() }
+        origin.cutOff("/media/v.mp4", count: 2)
+        origin.cutOff("/a1.mp4")
+        let layout = try DASHVirtualMP4Tests.layout()
+        let files = [("/media/v.mp4", DASHFixture.video), ("/a1.mp4", DASHFixture.audio1), ("/a2.mp4", DASHFixture.audio2)]
+        let sources: [IOReader] = try files.map { path, data in
+            try #require(HTTPDiscIOReader(url: URL(string: "\(origin.baseURL)\(path)")!, extraHeaders: [:],
+                                          requestTimeout: 10, knownSize: Int64(data.count)))
+        }
+        let reader = DASHVirtualMP4Reader(layout: layout, sources: sources)
+        defer { reader.close() }
+        reader.prefetchOpeningSubsegments()
+        let served = DASHVirtualMP4Tests.readAll(reader, chunk: 32 * 1024)
+        let expected = DASHVirtualMP4Tests.readAll(try DASHVirtualMP4Tests.reader(), chunk: 32 * 1024)
+        #expect(origin.cutsLeft == 0)
+        #expect(served.count == expected.count)
+        #expect(served == expected)
     }
 
     @Test("an origin that ignores Range is refused with that reason")
