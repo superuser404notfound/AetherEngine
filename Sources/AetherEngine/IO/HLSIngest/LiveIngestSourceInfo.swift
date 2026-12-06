@@ -71,6 +71,10 @@ protocol LiveIngestSourceInfo: AnyObject, Sendable {
     /// FFmpeg demuxer name for THIS reader ("mpegts", "aac" or "mp4"). `Demuxer.open(reader:)` asks it and prefers it to the caller's hint. Blocks, bounded, until the first segment is classified. Classification happens before any FIFO byte; resolving consumes no stream data. Returns nil when the ingest went terminal or timed out.
     func resolveSegmentFormatHint() -> String?
 
+    /// The reader ended its stream in front of a segment whose fMP4 init section (or carriage)
+    /// changed. The source goes on; a fresh reader continues there.
+    var endedAtCarriageSeam: Bool { get }
+
     /// `resolveSegmentFormatHint()` that gives up, returning nil, once `shouldAbort` returns true.
     func resolveSegmentFormatHint(abortingWhen shouldAbort: () -> Bool) -> String?
 

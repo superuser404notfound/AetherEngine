@@ -693,6 +693,8 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
         -1 // forward-only, unknown length; reject including AVSEEK_SIZE
     }
 
+    var endedAtCarriageSeam: Bool { startLock.withLock { _carriageSeamSequence != nil } }
+
     /// fMP4: the bytes read so far end where a segment does (`FragmentedSegmentBoundarySource`).
     var deliveredUpToSegmentBoundary: Bool { fifo.lastReadEndedOnSegmentBoundary }
 

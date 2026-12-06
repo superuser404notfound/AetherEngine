@@ -81,6 +81,7 @@ struct HLSLiveFragmentedMP4IngestTests {
 
         #expect(reader.terminalError == nil)
         #expect(got.lastRead == 0, "an ENDLIST playlist ends the stream cleanly")
+        #expect(!reader.endedAtCarriageSeam, "an ENDLIST is the source's own end")
         #expect(got.data == FragmentedMP4LiveFixture.initSection(.video) + (0..<3).map(Self.videoSegment).reduce(Data(), +))
         #expect(origin.requests(to: "/live/init.mp4").count == 1)
     }
@@ -168,9 +169,14 @@ struct HLSLiveFragmentedMP4IngestTests {
         #expect(reader.terminalError == nil, "a new init is not a failure of the source")
         #expect(got.lastRead == 0)
         #expect(got.data == FragmentedMP4LiveFixture.initSection(.video) + Self.videoSegment(0))
+        #expect(reader.endedAtCarriageSeam, "the session tells this end from the source's")
         let fresh = try #require(reader.makeFreshMainReader())
         defer { fresh.close() }
         #expect(fresh.joinPoint == .sequence(41))
+        // The seam join is one-off: the reader after it rejoins a live-edge session at the edge.
+        let next = try #require(fresh.makeFreshMainReader())
+        defer { next.close() }
+        #expect(next.joinPoint == .liveEdge)
     }
 
     @Test("a single-file stream: the map and every segment are sub-ranges of one resource",

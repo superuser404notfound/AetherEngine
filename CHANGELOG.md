@@ -18,7 +18,8 @@ the public-API contract.
   init section followed by the segments, read by FFmpeg's `mp4` demuxer. The reader names that demuxer
   itself, so the `"mpegts"` hint hosts pass needs no change. Map `BYTERANGE`, an AES-128 key with an IV over
   the map, a repeated map and fMP4 audio renditions are handled. A map whose bytes change ends the stream
-  there for the live reopen; a changed video configuration then asks the host to retune. The demuxer's
+  there for the live reopen; where the session cannot continue in place (a changed video configuration, a
+  demuxed audio rendition, the software route) it asks the host to retune, never `.ended`. The demuxer's
   sample index is dropped at each segment end, so it does not grow with the session.
 
 - **`LoadOptions.readsContainerAttachmentsAtFirstFrame` starts the font side read right after the first

@@ -119,6 +119,13 @@ struct HLSInitSectionParsingTests {
         #expect(read(100) == 0)
     }
 
+    @Test("the software route asks for a retune at an init-section seam and ends only at a real end")
+    func softwareLiveEndAtSeam() {
+        #expect(SoftwarePlaybackHost.liveEndIsSeam(isLive: true, sourceEndedAtSeam: true))
+        #expect(!SoftwarePlaybackHost.liveEndIsSeam(isLive: true, sourceEndedAtSeam: false))
+        #expect(!SoftwarePlaybackHost.liveEndIsSeam(isLive: false, sourceEndedAtSeam: true))
+    }
+
     @Test("the index is dropped only with every buffered byte consumed, at a segment end, once")
     func trimPoint() {
         #expect(FragmentedLiveIndexTrim.isAtTrimPoint(bufferedBytes: 0, position: 5000, deliveredUpToSegmentBoundary: true))

@@ -2426,6 +2426,15 @@ extension AetherEngine {
                 SoftwareLiveHoldback.deliveryUnit(segmentDuration: ingest?.upstreamSegmentDurationSeconds,
                                                   closedCadence: ingest?.closedLiveCadenceSeconds)
             }
+            // The software route has no in-session reopen: a stream the ingest ended at a changed fMP4
+            // init section goes to the host as a retune, the same answer the native route gives when
+            // its reopen cannot continue, instead of a terminal `.ended`.
+            host.liveSourceEndedAtSeam = { [weak ingest] in ingest?.endedAtCarriageSeam ?? false }
+            host.onLiveSourceSeam = { [weak self] in
+                EngineLog.emit("[AetherEngine] software live source ended at a changed fMP4 init section; "
+                               + "publishing liveSourceReset to host", category: .engine)
+                self?.liveSourceReset.send()
+            }
         }
         // #853: inverse telecine is the load's decision (it chose the display rate), never re-read from
         // the options here: a rebuild hands in the session's decision.
