@@ -629,3 +629,27 @@ private final class RangeFetchDelegate: NSObject, URLSessionDataDelegate, @unche
         onCompletion?()
     }
 }
+
+/// AE#1212: the DASH cache fetches each subsegment in one exact request, and the next one ahead of the
+/// read. `fetchWithRetry` touches only the cancel flag and the transfer tally, each under its own lock,
+/// so it is safe beside a `read` on another thread and leaves the read cursor where it was.
+extension HTTPDiscIOReader: ByteRangeFetching {
+    /// All of `offset..<offset + length` or nil, never less. A connection that drops part-way (Wi-Fi
+    /// roaming, a CDN reset) still ends in a 206 that starts where asked, so `fetchWithRetry` hands back
+    /// the shorter body as a success; `read` copes because its caller asks again for the rest, but a
+    /// caller that keeps the answer as the whole range would serve the missing tail as the end of it.
+    /// The rest is asked for from where the body stopped. Every request either brings bytes or uses up
+    /// `fetchWithRetry`'s own retries, so a link that keeps failing ends in nil.
+    func fetchRange(offset: Int64, length: Int) -> [UInt8]? {
+        guard length > 0, offset >= 0 else { return nil }
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(length)
+        while bytes.count < length {
+            guard let data = fetchWithRetry(offset: offset + Int64(bytes.count), length: length - bytes.count) else {
+                return nil
+            }
+            bytes.append(contentsOf: data)
+        }
+        return bytes
+    }
+}

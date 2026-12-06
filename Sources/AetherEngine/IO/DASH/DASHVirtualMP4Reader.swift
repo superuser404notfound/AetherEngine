@@ -9,8 +9,8 @@ import Foundation
 /// video fragment and the audio fragments next to it, and every switch is an AVIO seek and a fresh
 /// buffer fill. A ranged reader with one window answers each return to the video fragment with a new
 /// request a few kilobytes behind the last one (measured: 1042 requests for 45 s of one video file).
-/// With the last few blocks of each file kept, those returns are memory reads, and each file is
-/// fetched forward once, in requests that grow the way they do for any single file.
+/// With the last few subsegments of each file kept, those returns are memory reads, and each file is
+/// fetched forward once, one subsegment per request, the next one already on its way (AE#1212).
 ///
 /// The moofs are rewritten on the way out (`DASHFragmentPatcher`). Their positions are only known
 /// once read, so each piece is scanned box by box up to the end of whatever range is being read,
@@ -19,7 +19,7 @@ final class DASHVirtualMP4Reader: IOReader, SourceTransferCounting, @unchecked S
 
     private let layout: DASHVirtualLayout
     private let sources: [IOReader]
-    private let caches: [BlockCache]
+    private let caches: [SubsegmentCache]
     private let lock = NSLock()
     private var position: Int64 = 0
 
@@ -34,10 +34,25 @@ final class DASHVirtualMP4Reader: IOReader, SourceTransferCounting, @unchecked S
         precondition(sources.count == layout.trackIDMaps.count)
         self.layout = layout
         self.sources = sources
-        caches = sources.map { BlockCache(reader: $0) }
+        caches = sources.indices.map { s in
+            SubsegmentCache(reader: sources[s],
+                            spans: layout.pieces.filter { $0.source == s }.map { ($0.sourceOffset, $0.sourceOffset + $0.size) },
+                            label: "source \(s)")
+        }
     }
 
     var totalSize: Int64 { layout.totalSize }
+
+    /// AE#1212: requests the first subsegment of every file at once. The open reads each of them
+    /// before it returns (the first moof of each track), and asking for them one after another as the
+    /// demuxer reaches them cost one first byte and transfer per file in series.
+    func prefetchOpeningSubsegments() {
+        for s in caches.indices {
+            if let first = layout.pieces.first(where: { $0.source == s }) {
+                caches[s].prefetch(at: first.sourceOffset)
+            }
+        }
+    }
 
     /// AE#1075: see `DASHVirtualLayout.randomAccessStartsSeconds`.
     var randomAccessStartsSeconds: [Double] { layout.randomAccessStartsSeconds }
@@ -103,7 +118,14 @@ final class DASHVirtualMP4Reader: IOReader, SourceTransferCounting, @unchecked S
         return target
     }
 
+    /// AE#1212: a fetch running ahead holds its file's reader, so it is stopped and waited for before
+    /// the readers close (a request started on a closed reader's session is an exception, not an error).
     func close() {
+        let running = caches.flatMap { $0.shutDown() }
+        if !running.isEmpty {
+            sources.forEach { $0.cancel() }
+            running.forEach { $0.wait() }
+        }
         sources.forEach { $0.close() }
     }
 
@@ -166,18 +188,72 @@ final class DASHVirtualMP4Reader: IOReader, SourceTransferCounting, @unchecked S
         return state.patches
     }
 
-    /// The last few aligned blocks of one representation file. Only used under the reader's lock.
-    private final class BlockCache {
-        static let blockSize: Int64 = 1024 * 1024
-        static let capacity = 8
+    /// The subsegments of one representation file, fetched whole (AE#1212).
+    ///
+    /// The sidx already says where every subsegment of the file starts and ends, so a block is a
+    /// subsegment (or a `maxBlock` slice of a larger one) and costs exactly one ranged request. The
+    /// earlier cache cut the file into 1 MiB blocks counted from byte 0 and filled each through the
+    /// ranged reader's adaptive window, so the first video and audio reads each re-fetched the file's
+    /// head and ramped 256 KiB, 512 KiB, 1 MiB in serial requests: 3.5 MB in six requests before the
+    /// first frame of a 480p Bilibili title that needs about 400 KB (fixture at 150 ms first byte and
+    /// 8 Mb/s: 4.8 s to open; device logs: 10 to 23 s on a slower link).
+    ///
+    /// A source that can fetch a range on its own (`ByteRangeFetching`, the HTTP reader) also gets
+    /// the next block requested whenever a block is read, from the cache or not, so playback keeps one
+    /// request in flight per file instead of paying each first byte in series. Other sources are read
+    /// in place.
+    ///
+    /// Only a whole block is kept. A short answer is a failed fetch, never a block: kept, it served the
+    /// end of the short body as the end of the subsegment, and the demuxer read `partial file` there.
+    ///
+    /// Memory per file: at most `byteBudget` kept plus one `maxBlock` in flight, 12 MiB, reached only
+    /// where a subsegment is 4 MiB or more (4K); a 480p one is about 330 KB. The 1 MiB block cache before
+    /// held 8 MiB per file.
+    final class SubsegmentCache: @unchecked Sendable {
+        static let maxBlock: Int64 = 4 * 1024 * 1024
+        /// Kept bytes per file, beyond which the least recently used block goes: the block being read
+        /// and the next one, at the largest. Two blocks at the least.
+        static let byteBudget: Int64 = 2 * maxBlock
+        /// Fetches logged one by one per reader: the open and the first segments (AE#1212 tracing).
+        static let tracedFetches = 12
 
         private let reader: IOReader
+        private let fetcher: ByteRangeFetching?
+        private let label: String
+        /// Start and end (exclusive) of every subsegment of this file, in file order.
+        private let spans: [(start: Int64, end: Int64)]
         private let fileSize: Int64
+
+        private let lock = NSLock()
         private var blocks: [Int64: [UInt8]] = [:]
         private var recency: [Int64] = []
+        private var inFlight: [Int64: Pending] = [:]
+        private var fetchCount = 0
+        private var shutDownCalled = false
 
-        init(reader: IOReader) {
+        final class Pending: @unchecked Sendable {
+            let done = DispatchSemaphore(value: 0)
+            var bytes: [UInt8]?
+            /// Returns once the fetch has ended, for any number of callers.
+            func wait() {
+                done.wait()
+                done.signal()
+            }
+        }
+
+        /// Starts no more fetches ahead and returns the ones still running.
+        func shutDown() -> [Pending] {
+            lock.withLock {
+                shutDownCalled = true
+                return Array(inFlight.values)
+            }
+        }
+
+        init(reader: IOReader, spans: [(start: Int64, end: Int64)], label: String) {
             self.reader = reader
+            fetcher = reader as? ByteRangeFetching
+            self.spans = spans.sorted { $0.start < $1.start }
+            self.label = label
             fileSize = reader.seek(offset: 0, whence: 65536)
         }
 
@@ -187,8 +263,7 @@ final class DASHVirtualMP4Reader: IOReader, SourceTransferCounting, @unchecked S
             var done: Int64 = 0
             while done < count {
                 let at = offset + done
-                let start = at - at % Self.blockSize
-                guard let block = block(at: start), at - start < Int64(block.count) else { break }
+                guard let (start, block) = block(containing: at), at - start < Int64(block.count) else { break }
                 let n = min(count - done, Int64(block.count) - (at - start))
                 block.withUnsafeBufferPointer { src in
                     (out + Int(done)).update(from: src.baseAddress! + Int(at - start), count: Int(n))
@@ -198,33 +273,134 @@ final class DASHVirtualMP4Reader: IOReader, SourceTransferCounting, @unchecked S
             return done > 0 ? done : -1
         }
 
-        private func block(at start: Int64) -> [UInt8]? {
-            if let hit = blocks[start] {
-                if recency.last != start {
-                    recency.removeAll { $0 == start }
-                    recency.append(start)
-                }
-                return hit
+        /// The block holding `offset`: inside a subsegment, a `maxBlock` slice of it counted from its
+        /// start; outside every subsegment (never served by the layout), a `maxBlock` slice of the file.
+        func range(containing offset: Int64) -> (start: Int64, end: Int64)? {
+            guard offset >= 0, fileSize <= 0 || offset < fileSize else { return nil }
+            var lo = 0, hi = spans.count - 1, hit: (start: Int64, end: Int64)?
+            while lo <= hi {
+                let mid = (lo + hi) / 2
+                if spans[mid].end <= offset { lo = mid + 1 } else if spans[mid].start > offset { hi = mid - 1 } else { hit = spans[mid]; break }
             }
-            let length = fileSize > 0 ? min(Self.blockSize, fileSize - start) : Self.blockSize
-            guard length > 0, reader.seek(offset: start, whence: SEEK_SET) == start else { return nil }
-            var bytes = [UInt8](repeating: 0, count: Int(length))
-            var got = 0
-            while got < Int(length) {
-                let r = bytes.withUnsafeMutableBufferPointer { buf in
-                    autoreleasepool { reader.read(buf.baseAddress! + got, size: Int32(Int(length) - got)) }
-                }
-                if r <= 0 { break }
-                got += Int(r)
+            let (base, limit) = hit.map { ($0.start, $0.end) } ?? (0, fileSize > 0 ? fileSize : Int64.max)
+            let start = base + (offset - base) / Self.maxBlock * Self.maxBlock
+            return (start, min(limit, start + Self.maxBlock))
+        }
+
+        private func block(containing offset: Int64) -> (Int64, [UInt8])? {
+            guard let range = range(containing: offset) else { return nil }
+            lock.lock()
+            if let hit = blocks[range.start] {
+                touch(range.start)
+                lock.unlock()
+                prefetch(after: range)
+                return (range.start, hit)
             }
-            guard got > 0 else { return nil }
-            if got < bytes.count { bytes.removeSubrange(got...) }
-            blocks[start] = bytes
-            recency.append(start)
-            if recency.count > Self.capacity {
-                blocks[recency.removeFirst()] = nil
+            let pending = inFlight[range.start]
+            lock.unlock()
+            var bytes: [UInt8]?
+            if let pending {
+                pending.wait()
+                bytes = pending.bytes
+            }
+            // A fetch ahead that failed is asked again here, where the read needs it.
+            if bytes == nil { bytes = fetch(range, prefetch: false) }
+            guard let bytes else { return nil }
+            lock.lock()
+            store(range.start, bytes)
+            lock.unlock()
+            prefetch(after: range)
+            return (range.start, bytes)
+        }
+
+        /// Requests the block after `range` in the background, once, when the source can fetch a
+        /// range without its read cursor.
+        private func prefetch(after range: (start: Int64, end: Int64)) {
+            guard fileSize <= 0 || range.end < fileSize else { return }
+            prefetch(at: range.end)
+        }
+
+        /// Requests the block holding `offset` in the background, once, when the source can fetch a
+        /// range without its read cursor.
+        func prefetch(at offset: Int64) {
+            guard fetcher != nil, let next = self.range(containing: offset) else { return }
+            lock.lock()
+            guard !shutDownCalled, blocks[next.start] == nil, inFlight[next.start] == nil else {
+                lock.unlock()
+                return
+            }
+            let pending = Pending()
+            inFlight[next.start] = pending
+            lock.unlock()
+            DispatchQueue.global(qos: .userInitiated).async { [self] in
+                let bytes = fetch(next, prefetch: true)
+                lock.lock()
+                inFlight[next.start] = nil
+                if let bytes { store(next.start, bytes) }
+                lock.unlock()
+                pending.bytes = bytes
+                pending.done.signal()
+            }
+        }
+
+        private func fetch(_ range: (start: Int64, end: Int64), prefetch: Bool) -> [UInt8]? {
+            let length = Int(range.end - range.start)
+            let began = DispatchTime.now().uptimeNanoseconds
+            var bytes: [UInt8]?
+            if let fetcher {
+                bytes = fetcher.fetchRange(offset: range.start, length: length)
+            } else if reader.seek(offset: range.start, whence: SEEK_SET) == range.start {
+                var buffer = [UInt8](repeating: 0, count: length)
+                var got = 0
+                while got < length {
+                    let r = buffer.withUnsafeMutableBufferPointer { buf in
+                        autoreleasepool { reader.read(buf.baseAddress! + got, size: Int32(length - got)) }
+                    }
+                    if r <= 0 { break }
+                    got += Int(r)
+                }
+                bytes = got == length ? buffer : nil
+            }
+            // A body cut short is a failure; the caller asks again rather than keep the short one.
+            if let got = bytes, got.count != length { bytes = nil }
+            lock.lock()
+            fetchCount += 1
+            let ordinal = fetchCount
+            lock.unlock()
+            if ordinal <= Self.tracedFetches {
+                let ms = Double(DispatchTime.now().uptimeNanoseconds - began) / 1e6
+                EngineLog.emit("[DASH] fetch #\(ordinal) \(label) bytes \(range.start)-\(range.end - 1) "
+                               + "(\(length / 1024) KiB\(prefetch ? ", ahead" : "")): "
+                               + (bytes.map { "\($0.count) B" } ?? "failed")
+                               + " in \(String(format: "%.0f", ms)) ms", category: .demux)
             }
             return bytes
         }
+
+        /// Under `lock`.
+        private func store(_ start: Int64, _ bytes: [UInt8]) {
+            if blocks[start] == nil { recency.append(start) } else { touch(start) }
+            blocks[start] = bytes
+            var held = blocks.values.reduce(Int64(0)) { $0 + Int64($1.count) }
+            while held > Self.byteBudget, recency.count > 2 {
+                let old = recency.removeFirst()
+                held -= Int64(blocks.removeValue(forKey: old)?.count ?? 0)
+            }
+        }
+
+        /// Under `lock`.
+        private func touch(_ start: Int64) {
+            guard recency.last != start else { return }
+            recency.removeAll { $0 == start }
+            recency.append(start)
+        }
     }
+}
+
+/// A source that can fetch a byte range on its own, without moving its read cursor, and may be asked
+/// to from another thread while it is being read (AE#1212). The DASH cache uses it to request each
+/// subsegment exactly, in one request, and the next one ahead of the read.
+protocol ByteRangeFetching: AnyObject {
+    /// The bytes `offset..<offset + length`, or nil when they could not be fetched.
+    func fetchRange(offset: Int64, length: Int) -> [UInt8]?
 }
