@@ -46,6 +46,14 @@ final class SoftwarePacketDiskFIFO: @unchecked Sendable {
     }
 
     static let directoryPrefix = "aether-software-packets-"
+    /// Where session directories go unless a caller names a parent: a folder of the spool's own, as the
+    /// segment cache has `aether-segments/`. The stale sweep walks every entry of the parent on each
+    /// session start, and the bare temporary directory of a non-sandboxed process is shared with every
+    /// other process of the user, so a walk there grows with whatever they leave in it.
+    static var defaultParentDirectory: URL {
+        URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            .appendingPathComponent("aether-software-packets", isDirectory: true)
+    }
     private static let liveMarkerName = SessionDirectoryLiveness.markerName
 
     /// Always an explicitly created, unique child, never the caller's parent directory.
@@ -80,11 +88,15 @@ final class SoftwarePacketDiskFIFO: @unchecked Sendable {
     private var failure: (any Error)?
 
     init(chunkTargetBytes: Int = 4 * 1024 * 1024,
-         parentDirectory: URL = FileManager.default.temporaryDirectory,
+         parentDirectory: URL = SoftwarePacketDiskFIFO.defaultParentDirectory,
          now: Date = Date(),
          leaseAcquisition: ((URL) throws -> Int32)? = nil) throws {
         guard chunkTargetBytes >= 8 else { throw Failure.invalidChunkTarget }
         self.chunkTargetBytes = chunkTargetBytes
+        if parentDirectory.standardizedFileURL == Self.defaultParentDirectory.standardizedFileURL {
+            // Only the engine's own folder is made here. A caller's parent that is missing stays a failure.
+            try FileManager.default.createDirectory(at: parentDirectory, withIntermediateDirectories: true)
+        }
         storageDirectory = parentDirectory.appendingPathComponent(
             "\(Self.directoryPrefix)\(UUID().uuidString)", isDirectory: true)
         // mkdir, not createDirectory's existing-directory success: cleanup must own this root.

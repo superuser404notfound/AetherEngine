@@ -663,6 +663,8 @@ Ordinary live software playback with audio uses `DirectLiveAudioReadAhead` on th
 
 **Disk (default).** A session-owned temporary disk FIFO.
 
+Each session gets its own directory under `$TMPDIR/aether-software-packets/`, a folder only the spool uses (AE#1203). The stale sweep lists that folder on every session start. A non-sandboxed process shares the bare temporary directory with every other process of the user, and a walk of one holding 83k entries took 8 s before the first frame. Directories an older build left in the bare temporary directory are not swept.
+
 - Metadata reads and seek intent are main-thread safe. Disk operations and source reads stay on worker threads.
 - Stop releases the session's directory. Bounded stale cleanup uses session leases, without following symlinks or deleting live stores.
 - If creating the store fails, the original direct playback loop is still available.

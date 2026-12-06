@@ -13,7 +13,7 @@ extension SessionDirectoryLiveness {
     /// whatever its route.
     static func sweepCrashRemnants(
         segmentsBase: URL = SegmentCache.defaultBaseDirectory,
-        packetSpoolParent: URL = FileManager.default.temporaryDirectory,
+        packetSpoolParent: URL = SoftwarePacketDiskFIFO.defaultParentDirectory,
         now: Date = Date()
     ) -> (segments: SweepResult, packetSpool: SweepResult) {
         let segments = SegmentCache.sweepStaleSessionDirs(baseDir: segmentsBase, currentSession: nil, now: now)
@@ -22,8 +22,7 @@ extension SessionDirectoryLiveness {
     }
 
     /// How often the sweep may run at all. Directories only qualify after an hour, so ten minutes loses
-    /// nothing, and the spool half lists the whole temporary directory, which a channel zap every few
-    /// seconds should not pay for each time.
+    /// nothing, and a channel zap every few seconds should not pay for two directory listings each time.
     static let loadSweepInterval: TimeInterval = 600
 
     /// When the last sweep was scheduled. Nil until the first.

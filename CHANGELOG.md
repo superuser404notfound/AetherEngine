@@ -133,6 +133,13 @@ the public-API contract.
 
 ### Fixed
 
+- **A software-path load no longer walks the whole temporary directory before the first frame (AE#1203).** The disk
+  packet spool put its session directories straight into the temporary directory and swept it on every
+  session start. A non-sandboxed process (a macOS host outside the sandbox, `swift test`) shares that
+  directory with every other process of the user; with 80k entries there one walk took 8 s, and loads that
+  ran together queued behind it. Spools now live under `aether-software-packets/`, as segment caches live
+  under `aether-segments/`, and the sweep at load lists that folder. Spool directories an older build left in
+  the bare temporary directory are no longer swept.
 - **The software path reports its real buffer, and Matroska fonts no longer wait 10 s for it (AE#1202).**
   Matroska stores millisecond timestamps, and an AAC frame there can start a tick or two later than the
   sample clock says. The strict audio coverage splits at such a jump, which is right for a cached seek, but
