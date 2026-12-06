@@ -1210,7 +1210,7 @@ Build the twin with `Scripts/timecode-fixture.sh <dir> 600`, which writes an off
 
 | Line | Meaning |
 |---|---|
-| `#418 segN placement confirmed` | The measured base matches the axis (residual under a millisecond). |
+| `#418 segN placement confirmed` | The measured base matches the axis (residual under a millisecond). `(audio from Xs after the picture)` after the held start means the run's audio starts that much late, and the reading took it off (AE#1211). |
 | `#418 segN placed on base Xs, not Ys (... residual Zs)` | AVPlayer placed the segment elsewhere; the session now maps with the measured base. |
 | `#418 segN opened no run of its own to measure` | No reading was possible for this segment. |
 | `#418 segN superseded before it was measured` | A later placement replaced it first. |

@@ -145,6 +145,15 @@ the public-API contract.
 
 ### Fixed
 
+- **After a resume or a seek out of the buffer, the clock no longer runs a frame or two behind the picture
+  (AE#1211, reported by @samimt55).** The engine checks where AVPlayer put each new run by reading where
+  `loadedTimeRanges` begins. That range begins where both tracks have samples, and the first audio packet after
+  the opening keyframe usually starts a little after the picture. The check took that gap for a shift of the
+  whole segment, so `presentationAxisMap` and `sourceTime` ran that far behind the picture until the next run:
+  57 ms on a FLAC clip resumed at 33 s, 11 ms with AAC, and up to 136 ms after a few seeks, because the next
+  placement built on the wrong value. The producer now reports how late each run's audio starts, and the check
+  takes that off first. A real shift (the AE#418 cases, seconds) still reads as before.
+
 - **Damaged stretches shorter than 10 s are found again, and a gap in the audio alone no longer moves the
   sound (follow-up to PR #1175).** The check for whether the video lost the same stretch as the audio looked at
   where the written video ended. The frame before a gap is written as lasting the whole gap, so every video gap
