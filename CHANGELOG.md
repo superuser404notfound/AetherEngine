@@ -441,6 +441,14 @@ the public-API contract.
 
 ### Performance
 
+- **The FEL curve fold holds far less memory between fits (AE#1209, reported by @dlev02).** Its two
+  VideoToolbox sessions (the 4K base layer and the 1080p enhancement layer) stayed open for the whole film
+  next to the player's own decoder, and every enhancement-layer frame was copied into a pool of its own just
+  to carry colour tags nobody reads. Both decoders now hand out their frames as decoded and close after each
+  fit; the next fit opens them again at its keyframe, where every fit starts anyway. Peak footprint of
+  `aetherctl felcurves` on five UHD Blu-ray FEL clips (M3 Max): 38 to 98 MB before, 28 to 36 MB after, run
+  time unchanged and the RPUs bit for bit the same. `felcurves` now prints the engine's log lines as well.
+
 - **Live channels start faster without loosening probe safety or origin caps.** Raw live MPEG-TS over HTTP
   used to wait on FFmpeg's multi-kilobyte format probe and 20-frame frame-rate probe, cold loads serialized
   `AVAudioSession` and `DisplayCapabilities` ahead of the network open, and the tvOS `.brief` display gate

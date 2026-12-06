@@ -2253,6 +2253,7 @@ Runs a whole Profile 7 FEL source through the curve fold the segment producer us
 - It writes the Profile 8.1 RPUs it produced (stream mapping kept, luma residual folded in), in presentation order, as a dovi_tool RPU file.
 - `dovi_tool inject-rpu` puts them into the base layer for playback through the platform decoder.
 - It prints how many scenes were fitted, had no residual or failed, and the time taken.
+- It prints the engine's log lines as they come, the `[FelCurves]` ones included.
 
 Needs the `DolbyVisionFelCurves` trait; without it the subcommand exits 64 and says so.
 

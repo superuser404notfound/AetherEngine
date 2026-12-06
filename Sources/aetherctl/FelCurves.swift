@@ -5,6 +5,7 @@ import Foundation
 /// `aetherctl felcurves <url> <out.rpu>`: runs a Profile 7 FEL source through the curve fold and writes the
 /// Profile 8.1 RPUs it produced as a dovi_tool RPU file (presentation order), for `dovi_tool inject-rpu`.
 func runFelCurves(url: URL, outPath: String) -> Int32 {
+    EngineLog.handler = { print($0) }
     do {
         let r = try AetherEngine.felCurveFold(url: url)
         var file = Data()

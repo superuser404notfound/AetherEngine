@@ -51,6 +51,14 @@ final class FelCurveLookahead {
     private var baseDecoder: HardwareVideoDecoder?
     private var enhancementDecoder: HardwareVideoDecoder?
     private var baseDecoderFailed = false
+    /// The enhancement layer's VPS, SPS and PPS, kept for the next open in case a later keyframe does
+    /// not repeat them.
+    private var enhancementParameterSets: [[UInt8]]?
+    /// The decoders write their open lines the first time only, since they open again for every fit.
+    private var baseDecoderOpened = false
+    private var enhancementDecoderOpened = false
+    /// Reopens of the base decoder that failed after it had opened once; logged on the first only.
+    private var reopenFailures = 0
     private let pictures = PictureStore()
 
     /// Decided on the first video packet: true for a FEL source, which is then folded; false for anything
@@ -98,8 +106,7 @@ final class FelCurveLookahead {
 
     deinit {
         reset()
-        baseDecoder?.close()
-        enhancementDecoder?.close()
+        closeDecoders()
     }
 
     /// The next packet in read order, or nil at the end of the source. `read` is the demuxer's own read.
@@ -366,8 +373,15 @@ final class FelCurveLookahead {
     }
 
     /// Decodes both layers in decode order until every wanted picture has come out of both decoders.
+    ///
+    /// Both sessions close again once the pictures are out (AE#1209). Every decode starts at the GOP's
+    /// keyframe, so nothing carries over from one fit to the next, and between fits (about one a second
+    /// with the AE#1156 check) a 4K and a 1080p session would otherwise sit next to the player's own
+    /// decoder for the whole film. Reopening per fit cost no measurable time on an M3 Max
+    /// (dolby-vision-fel.md, "What it holds in memory").
     private func decode(_ frames: [Frame], wanted: Set<Int64>, spacing: Int64) -> [Int64: PicturePair] {
         guard let base = openBaseDecoder() else { return [:] }
+        defer { closeDecoders() }
         pictures.begin(wanted: wanted, timeBase: timeBase, frameSpacing: spacing)
         defer { pictures.end() }
         let lastNeeded = frames.lastIndex { wanted.contains($0.pts) } ?? (frames.count - 1)
@@ -392,10 +406,22 @@ final class FelCurveLookahead {
         if let baseDecoder { return baseDecoder }
         guard !baseDecoderFailed else { return nil }
         let decoder = HardwareVideoDecoder()
+        decoder.appliesOutputMetadata = false
+        decoder.logsOpen = !baseDecoderOpened
         let store = pictures
         do {
             try decoder.open(stream: stream) { buffer, time, _ in store.put(buffer, at: time, layer: 0) }
         } catch {
+            // A reopen that fails mid-film costs only this fit: the scenes it would have fitted keep the
+            // stream's mapping, and the next fit tries again.
+            guard !baseDecoderOpened else {
+                reopenFailures += 1
+                if reopenFailures == 1 {
+                    EngineLog.emit("[FelCurves] base-layer decoder failed to reopen: \(error); this fit keeps "
+                                   + "the stream's mapping", category: .session)
+                }
+                return nil
+            }
             baseDecoderFailed = true
             EngineLog.emit("[FelCurves] base-layer decoder failed to open: \(error); scenes keep the mode 2 mapping",
                            category: .session)
@@ -403,16 +429,33 @@ final class FelCurveLookahead {
             return nil
         }
         baseDecoder = decoder
+        baseDecoderOpened = true
         return decoder
     }
 
-    /// The enhancement-layer decoder opens on the in-band parameter sets of its first keyframe.
+    /// True while either lookahead decoder holds a VideoToolbox session; false between fits (AE#1209).
+    var holdsDecoders: Bool { baseDecoder != nil || enhancementDecoder != nil }
+
+    private func closeDecoders() {
+        baseDecoder?.close()
+        baseDecoder = nil
+        enhancementDecoder?.close()
+        enhancementDecoder = nil
+    }
+
+    /// The enhancement-layer decoder opens on the in-band parameter sets of the GOP's first enhancement
+    /// packet, or on the last ones seen when that packet carries none.
     private func openEnhancementDecoder(from el: UnsafeMutablePointer<AVPacket>) -> HardwareVideoDecoder? {
+        guard let sets = Self.parameterSets(in: el) ?? enhancementParameterSets else { return nil }
+        enhancementParameterSets = sets
         let store = pictures
-        guard let decoder = Self.enhancementDecoder(from: el, timeBase: timeBase, onFrame: { buffer, time, _ in
+        guard let decoder = Self.enhancementDecoder(parameterSets: sets, timeBase: timeBase,
+                                                    logsOpen: !enhancementDecoderOpened,
+                                                    onFrame: { buffer, time, _ in
             store.put(buffer, at: time, layer: 1)
         }) else { return nil }
         enhancementDecoder = decoder
+        enhancementDecoderOpened = true
         return decoder
     }
 
@@ -420,6 +463,12 @@ final class FelCurveLookahead {
     /// keyframe with 4-byte length-prefixed NALs, as `separateDualLayers` hands it out); nil without them.
     static func enhancementDecoder(from el: UnsafeMutablePointer<AVPacket>, timeBase: AVRational,
                                    onFrame: @escaping DecodedFrameHandler) -> HardwareVideoDecoder? {
+        guard let sets = parameterSets(in: el) else { return nil }
+        return enhancementDecoder(parameterSets: sets, timeBase: timeBase, logsOpen: true, onFrame: onFrame)
+    }
+
+    /// The VPS, SPS and PPS of an enhancement-layer packet, nil unless it carries all three.
+    static func parameterSets(in el: UnsafeMutablePointer<AVPacket>) -> [[UInt8]]? {
         guard let data = el.pointee.data else { return nil }
         var vps: [UInt8]?, sps: [UInt8]?, pps: [UInt8]?
         A53SEIParser.forEachNAL(data, Int(el.pointee.size), .lengthPrefixed(size: 4)) { nal, len in
@@ -432,9 +481,16 @@ final class FelCurveLookahead {
             }
         }
         guard let vps, let sps, let pps else { return nil }
+        return [vps, sps, pps]
+    }
+
+    private static func enhancementDecoder(parameterSets: [[UInt8]], timeBase: AVRational, logsOpen: Bool,
+                                           onFrame: @escaping DecodedFrameHandler) -> HardwareVideoDecoder? {
         let decoder = HardwareVideoDecoder()
+        decoder.appliesOutputMetadata = false
+        decoder.logsOpen = logsOpen
         do {
-            try decoder.open(parameterSets: [vps, sps, pps], timeBase: timeBase, onFrame: onFrame)
+            try decoder.open(parameterSets: parameterSets, timeBase: timeBase, onFrame: onFrame)
         } catch {
             return nil
         }

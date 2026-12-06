@@ -898,6 +898,10 @@ The check runs only at a real keyframe, and not when a scene starts before it in
 
 On the nine FEL clips below, the drift stayed under 5.1 codes at every keyframe but one, which reached 16.8. The check costs one more decoded picture pair per GOP, about 1 s per minute of UHD on an M1. It never runs in a load's first GOP, so the start is as fast as before.
 
+**What it holds in memory** (AE#1209). Both VideoToolbox sessions are open only while a fit decodes. Every fit starts at its GOP's keyframe, so nothing carries over from one to the next, and the sessions close once the pictures are out. Their frames are only read as pixels, so they skip the colour and HDR10 attachments the playback decoders add, and with them the copy into a pool of their own. The enhancement layer's parameter sets are kept for the next open, in case a later keyframe does not repeat them. A reopen that fails mid-film costs only that fit: its scenes keep the stream's mapping, and the next fit tries again. Only a first open that fails reports `.failed`.
+
+Measured with `aetherctl felcurves` on an M3 Max, peak footprint before and after: Panem 55 to 36 MB, Mockingjay 98 to 32 MB, La La Land 63 to 29 MB, Minions battle 1 38 to 32 MB, WALL-E 55 to 35 MB. Run time stayed the same and every RPU came out bit for bit the same. On a Mac VideoToolbox keeps part of its surfaces outside the process, so an Apple TV saves more than these numbers show.
+
 A scene without a residual (`disable_residual_flag`, MEL) or whose picture cannot be decoded keeps the stream's mapping as it is.
 
 A GOP with a picture that has neither a PTS nor a DTS keeps the stream's mapping for all of its frames, because its pictures cannot be matched to their decoded output. The fit starts afresh at the next GOP. Stream-copy cuts can begin this way (PR #1064).

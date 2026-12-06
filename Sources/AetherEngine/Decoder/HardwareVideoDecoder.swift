@@ -151,6 +151,15 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
     /// VideoToolbox grants `imageBufferModifiable`.
     var allowsInPlaceOutputMetadata: Bool = false
 
+    /// Off for a decoder whose frames are only read as pixels and never shown, like the FEL fold's
+    /// lookahead (AE#1209): the colour, aspect and HDR10 attachments go unread there, and a frame that
+    /// lacks one would otherwise be copied into a pool of its own (a 4K P010 pool is about 315 MB). Such
+    /// a decoder also skips the in-band HDR10 scan, whose find rebuilds the session. Set before `open`.
+    var appliesOutputMetadata = true
+    /// Off for a decoder that is opened again and again (the FEL lookahead opens one per fit), so its
+    /// open lines are written once by the owner rather than every second.
+    var logsOpen = true
+
     func outputIsModifiable(_ infoFlags: VTDecodeInfoFlags) -> Bool {
         allowsInPlaceOutputMetadata || infoFlags.contains(.imageBufferModifiable)
     }
@@ -332,7 +341,7 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
             width: width,
             height: height
         )
-        if let sar = pixelAspectRatio {
+        if let sar = pixelAspectRatio, logsOpen {
             EngineLog.emit(
                 "[HWDecoder] SAR \(sar.num):\(sar.den) on \(width)x\(height) "
                 + "(bitstream=\(codecpar.pointee.sample_aspect_ratio.num):"
@@ -429,6 +438,7 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         beginSessionLocked()
 
         attachesAV1DolbyVisionRPU = Self.decodesAV1DolbyVision(stream: stream)
+        guard logsOpen else { return }
         EngineLog.emit(
             "[HardwareVideoDecoder] opened \(codecName) \(width)x\(height) "
             + (attachesAV1DolbyVisionRPU ? "Dolby Vision 10.1 (RPU attached per frame) " : "")
@@ -696,6 +706,7 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         // the RPU it extracted; letting VideoToolbox propagate HDR display metadata as well would put a
         // second, possibly different, attachment on the base-layer buffer a bypassed frame goes out as.
 
+        guard logsOpen else { return }
         EngineLog.emit(
             "[HardwareVideoDecoder] opened secondary HEVC \(width)x\(height) 10-bit from parameter sets",
             category: .swPlayback
@@ -958,11 +969,14 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
             // and VP9 has no in-band HDR10 metadata.
             let scansInBand = codecpar.pointee.codec_id == AV_CODEC_ID_HEVC
                 || codecpar.pointee.codec_id == AV_CODEC_ID_AV1
-            keyFrames = values.isComplete || !scansInBand ? 0 : HDR10StaticMetadataSEI.keyFramesToScan
-            EngineLog.emit("[HardwareVideoDecoder] HDR10 static metadata: \(source) "
-                           + Self.describe(values)
-                           + (keyFrames > 0 ? ", scanning the first \(keyFrames) key frames" : ""),
-                           category: .swPlayback)
+            keyFrames = values.isComplete || !scansInBand || !appliesOutputMetadata
+                ? 0 : HDR10StaticMetadataSEI.keyFramesToScan
+            if logsOpen {
+                EngineLog.emit("[HardwareVideoDecoder] HDR10 static metadata: \(source) "
+                               + Self.describe(values)
+                               + (keyFrames > 0 ? ", scanning the first \(keyFrames) key frames" : ""),
+                               category: .swPlayback)
+            }
         }
         setStaticHDR10(values, keyFramesToScan: keyFrames)
     }
@@ -1105,7 +1119,7 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
 
         // A VT output may remain a reference frame after delivery. Only change its metadata
         // in place when the decoder explicitly grants permission; otherwise use an owned copy.
-        var outputBuffer = outputMetadataNormalizer.applyingOutputMetadata(
+        var outputBuffer = !appliesOutputMetadata ? imageBuffer : outputMetadataNormalizer.applyingOutputMetadata(
             to: imageBuffer,
             isModifiable: outputIsModifiable(infoFlags),
             colorPrimaries: colorPrimaries,
