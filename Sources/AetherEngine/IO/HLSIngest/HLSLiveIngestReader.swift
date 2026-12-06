@@ -544,7 +544,7 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, @uncheck
         config.timeoutIntervalForRequest = deadlines.request
         // 30s resource ceiling: one-shot fetches must fail fast so the host can fall back. The c7592ed no-ceiling lesson applies to long-lived stream connections, not bounded one-shot fetches.
         config.timeoutIntervalForResource = deadlines.resource
-        return config
+        return EngineNetwork.configure(config)
     }
 
     /// Tune-scoped ephemeral `URLSession`, private cookie jar, and bounded AES-128 key cache shared

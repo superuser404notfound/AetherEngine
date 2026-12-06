@@ -21,6 +21,7 @@ The host contracts come first. A mistake there costs a shipped app a bug report,
 - [Now Playing and the audio session](#now-playing-and-the-audio-session)
 - [Stills and thumbnails](#stills-and-thumbnails)
 - [Certificate trust](#certificate-trust)
+- [Proxy configurations](#proxy-configurations)
 - [Diagnostics](#diagnostics)
 - [Optional components](#optional-components)
 - [LoadOptions](#loadoptions)
@@ -2428,6 +2429,45 @@ It is a per-origin closure, not a flag. A host often has a LAN address behind a 
 
 A certificate the host does not accept still reaches the host as `PlaybackErrorKind.sourceCertificateRejected`, not as unreadable media, on the relayed route too.
 
+## Proxy configurations
+
+A host that sends one source through a SOCKS5 or HTTP CONNECT endpoint sets that on its own sessions with `URLSessionConfiguration.proxyConfigurations`. The typical case is a media server at home, reached through a tunnel that lives inside the app's process. The engine builds its sessions itself, so the host hands the same list to the engine (AE#1196).
+
+| Symbol | Notes |
+| --- | --- |
+| `EngineNetwork` | Network routing for the engine's outbound HTTP connections. Off by default: the list is empty and no session is touched. |
+| `EngineNetwork.proxyConfigurations` | `[ProxyConfiguration]` (Network.framework), put on every session the engine builds. Empty, the default, is exactly the behaviour without it. See the notes below. |
+| `AetherEngineError.proxiedOriginRelayUnavailable` | Thrown by a native remote HLS load when the list covers the origin and the local relay could not start. See *AVPlayer* below. |
+
+```swift
+var home = ProxyConfiguration(socksv5Proxy: .hostPort(host: "127.0.0.1", port: tunnelPort))
+home.matchDomains = ["media.example"]          // only this source
+EngineNetwork.proxyConfigurations = [home]     // before load()
+```
+
+**Engine-wide, scoped by the configurations.** The list is not a `LoadOptions` field: several of the engine's sessions are process-wide, and some fetches run before a load exists (a prewarm, a sidecar). One source is singled out with `ProxyConfiguration.matchDomains` and `excludedDomains`, which the system reads as follows (measured, see [measurements.md](measurements.md#which-hosts-a-proxy-configuration-takes)):
+
+- A configuration with no `matchDomains` takes every host. With some, it takes a host that equals an entry or is a subdomain of one. `excludedDomains` takes hosts out again.
+- A host outside `matchDomains` is fetched **directly**. That includes a host a redirect or a playlist names, so a source whose media sits on another domain needs that domain in the list too.
+- A request to the machine itself (`localhost`, `127.0.0.1`) never goes to a proxy.
+
+**When a change applies.** The list is read when a network session is built, so a change applies from the next `load`.
+
+- A source that is already open keeps the sessions it was opened with, the process-wide ones included, and requests in flight finish where they started.
+- Anything that opens the source again reads the list again: `reloadAtCurrentPosition`, an audio track switch that rebuilds the session, a live reopen. So set the list before the load it is meant for and leave it alone while that item plays.
+- It can be set from any thread.
+- Build a new `ProxyConfiguration` for every change and set the list again. A copy of a `ProxyConfiguration` shares its state with the original (measured), so editing one that was handed over would change the engine's sessions with no new session being built.
+
+**The engine does not touch the configurations.** `allowFailover` stays what the host set. False, the system's default, fails a request whose proxy is unreachable rather than sending it directly, and the load then fails with the usual network error. Credentials are the host's `applyCredential`. Names are resolved at the proxy.
+
+**AVPlayer.** AVPlayer takes no proxy configuration, so the engine never hands it a URL the list covers:
+
+- On native remote HLS the engine puts its loopback relay in front of the origin, the one [certificate trust](#certificate-trust) uses, and fetches playlists, keys and segments on a session that carries the list. This happens only for an origin a `matchDomains` covers; `excludedDomains` is not consulted for this, so an excluded origin is relayed too and the relay's session then fetches it directly.
+- If that relay cannot start, the load throws `AetherEngineError.proxiedOriginRelayUnavailable`. It does not fall back to the origin URL.
+- An audio-only source on a covered host is decoded by libavcodec, not by AVPlayer, so its bytes come through the engine's sessions.
+
+**What it covers.** Every HTTP session the engine owns, [`heldSourceConnection`](#heldsourceconnection) and the other stream-task transports included. It does not cover a custom `IOReader`, which does its own I/O, or the SMB reader.
+
 ## Diagnostics
 
 | Symbol | Notes |
@@ -2970,7 +3010,7 @@ Ask the source **once** and keep pulling from that connection (AE#377). Without 
 **Limits.** The read path is the engine's own HTTP/1.1 over a demand-driven stream task, so:
 
 - **HTTP/1.1 only** (no ALPN; an HTTP/2-only origin is out of scope)
-- the **system proxy configuration does not apply**
+- the **system proxy configuration does not apply**; [`EngineNetwork.proxyConfigurations`](#proxy-configurations) does, a stream task follows its session's list like any other task
 - TLS is the OS's, through the same host trust decision as every other engine session, but it has not been tested against a self-signed origin
 
 **Behaviour.**

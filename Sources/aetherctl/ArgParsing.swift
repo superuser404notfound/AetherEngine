@@ -1,6 +1,19 @@
 // Shared CLI argument helpers for every aetherctl subcommand.
 
 import Foundation
+import Network
+
+/// `HOST:PORT` as a SOCKS5 proxy configuration for `EngineNetwork.proxyConfigurations` (AE#1196).
+/// Nil for anything else. No `matchDomains`: a harness run sends every origin through the proxy.
+func socks5ProxyConfiguration(_ argument: String) -> ProxyConfiguration? {
+    guard let colon = argument.lastIndex(of: ":"),
+          let port = UInt16(argument[argument.index(after: colon)...]),
+          let endpointPort = NWEndpoint.Port(rawValue: port)
+    else { return nil }
+    let host = String(argument[..<colon]).trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
+    guard !host.isEmpty else { return nil }
+    return ProxyConfiguration(socksv5Proxy: .hostPort(host: NWEndpoint.Host(host), port: endpointPort))
+}
 
 /// Remove a boolean flag from `rest` in place; returns whether it was present.
 func takeFlag(_ name: String, from rest: inout [String]) -> Bool {

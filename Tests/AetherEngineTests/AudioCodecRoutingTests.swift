@@ -38,6 +38,16 @@ struct AudioCodecRoutingTests {
         }
     }
 
+    /// AE#1196: AVPlayer fetches a URL with its own networking, which takes no proxy configuration,
+    /// so a source on a host the host app wants behind its proxy is read by the engine instead.
+    @Test("a source behind EngineNetwork.proxyConfigurations goes to the FFmpeg host")
+    func proxiedSourceLeavesAVPlayer() {
+        for id in [AV_CODEC_ID_FLAC, AV_CODEC_ID_ALAC, AV_CODEC_ID_AAC, AV_CODEC_ID_MP3] {
+            #expect(AetherEngine.audioOnlyUsesAVPlayer(
+                codecID: id, isCustomSource: false, flacBlocksTooSmall: false, flacFramesMistimed: false, flacSeeksMisplaced: false, proxied: true, preferred: .automatic) == false)
+        }
+    }
+
     @Test("what already ruled AVPlayer out still does, whatever the preference")
     func existingRulesHold() {
         for preferred in DecodePath.allCases {

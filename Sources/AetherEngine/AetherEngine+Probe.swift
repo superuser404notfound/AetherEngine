@@ -747,7 +747,9 @@ extension AetherEngine {
     /// are smaller than `STREAMINFO`'s `max_blocksize` (AE#946, AVPlayer mistimes it), nor a raw FLAC
     /// file (AE#946, AVPlayer seeks it to the wrong place), nor an AAC whose layout lives in a PCE
     /// (AE#1047, the item ends at 0 s), nor a container AVFoundation cannot open (MP2 in Matroska
-    /// failed with "Cannot Open" and a silent clock), nor a session the host asked onto `.software`.
+    /// failed with "Cannot Open" and a silent clock), nor a source on a host that
+    /// `EngineNetwork.proxyConfigurations` covers (AE#1196, AVPlayer fetches a URL itself and takes
+    /// no proxy configuration), nor a session the host asked onto `.software`.
     nonisolated static func audioOnlyUsesAVPlayer(
         codecID: AVCodecID,
         isCustomSource: Bool,
@@ -756,10 +758,12 @@ extension AetherEngine {
         flacSeeksMisplaced: Bool,
         aacLayoutInPCE: Bool = false,
         containerUnreadable: Bool = false,
+        proxied: Bool = false,
         preferred: DecodePath
     ) -> Bool {
         !isCustomSource && avPlayerCanDecodeAudio(codecID) && !flacBlocksTooSmall && !flacFramesMistimed
-            && !flacSeeksMisplaced && !aacLayoutInPCE && !containerUnreadable && preferred != .software
+            && !flacSeeksMisplaced && !aacLayoutInPCE && !containerUnreadable && !proxied
+            && preferred != .software
     }
 
     /// libavformat demuxer names whose files AVFoundation opens itself: QuickTime/MP4/M4A, raw MPEG

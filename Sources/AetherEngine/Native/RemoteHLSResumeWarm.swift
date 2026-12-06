@@ -78,7 +78,8 @@ enum RemoteHLSResumeWarm {
         config.timeoutIntervalForResource = waitSeconds
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         let session = URLSession(
-            configuration: config, delegate: EngineTLS.sessionDelegate, delegateQueue: nil)
+            configuration: EngineNetwork.configure(config), delegate: EngineTLS.sessionDelegate,
+            delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         var request = URLRequest(engineURL: target.url)
         for (field, value) in headers { request.setValue(value, forHTTPHeaderField: field) }

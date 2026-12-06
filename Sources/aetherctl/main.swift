@@ -900,6 +900,10 @@ if first == "play" {
     // Without it the relay had no harness at all: every run here reaches an origin the system
     // already trusts, which is the one case the relay is deliberately not used for.
     let trustAnyCertificate = takeFlag("--trust-any-certificate", from: &rest)
+    // AE#1196: stand in for a host that sends its sources through a proxy of its own
+    // (`EngineNetwork.proxyConfigurations`). With `--native-hls` it is also what mounts the relay
+    // for an origin the system trusts, since AVPlayer cannot be given a proxy.
+    let socks5Proxy = takeStringFlag("--socks5", from: &rest)
     let liveIngest = takeFlag("--live-ingest", from: &rest)
     // AE#374: the join profile a host ships, against an origin of its own rather than the built-in
     // fixture `live` carries. fastZap plus an external HLS origin is the shape a downstream player
@@ -1366,6 +1370,14 @@ if first == "play" {
         // The blunt answer the engine documents, which is the one a harness wants: every origin.
         EngineTLS.serverTrustEvaluator = { _ in true }
         print("[aetherctl] AE#495: accepting any server certificate for this run")
+    }
+    if let socks5Proxy {
+        guard let configuration = socks5ProxyConfiguration(socks5Proxy) else {
+            print("ERROR: --socks5 takes HOST:PORT, got \(socks5Proxy)")
+            exit(64)
+        }
+        EngineNetwork.proxyConfigurations = [configuration]
+        print("[aetherctl] AE#1196: every engine request goes through the SOCKS5 proxy at \(socks5Proxy)")
     }
     if prewarmRequested || prewarmBytes != nil {
         let target = parseSourceURL(urlArg)

@@ -99,8 +99,11 @@ enum RemoteHLSSubtitleProxy {
             try server.start()
         } catch {
             EngineLog.emit(
-                "[AetherEngine] AE#495: relay did not start (\(error)). AVPlayer goes to the origin, "
-                + "which needs a certificate the system trusts", category: .engine)
+                EngineNetwork.proxies(originURL)
+                    ? "[AetherEngine] AE#1196: relay did not start (\(error)). The load fails rather "
+                        + "than hand AVPlayer an origin the host wants behind its proxy"
+                    : "[AetherEngine] AE#495: relay did not start (\(error)). AVPlayer goes to the origin, "
+                        + "which needs a certificate the system trusts", category: .engine)
             relay.stop()
             return nil
         }
@@ -110,8 +113,11 @@ enum RemoteHLSSubtitleProxy {
             return nil
         }
         EngineLog.emit(
-            "[AetherEngine] AE#495: routing \(originURL.host ?? "the origin") through the relay so the "
-            + "handshake runs where the evaluator is asked", category: .engine)
+            EngineNetwork.proxies(originURL)
+                ? "[AetherEngine] AE#1196: routing \(originURL.host ?? "the origin") through the relay so "
+                    + "the requests carry the host's proxy configurations"
+                : "[AetherEngine] AE#495: routing \(originURL.host ?? "the origin") through the relay so the "
+                    + "handshake runs where the evaluator is asked", category: .engine)
         return Prepared(server: server, provider: nil, masterURL: entry)
     }
 
@@ -229,7 +235,8 @@ enum RemoteHLSSubtitleProxy {
         config.timeoutIntervalForResource = budgetSeconds
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         return URLSession(
-            configuration: config, delegate: EngineTLS.sessionDelegate, delegateQueue: nil)
+            configuration: EngineNetwork.configure(config), delegate: EngineTLS.sessionDelegate,
+            delegateQueue: nil)
     }
 
     /// Matches the sibling HLS fetchers (`HLSCarriageProbe`, `HLSVODIngestReader`). This proxy fetches

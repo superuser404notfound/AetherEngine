@@ -32,10 +32,13 @@ enum SourcePrewarmFetcher {
 
     static let defaultByteBudget = 8 * 1024 * 1024
 
-    private static let session: URLSession = URLSession(
-        configuration: AVIOReader.makeSessionConfig(),
-        delegate: EngineTLS.sessionDelegate,
-        delegateQueue: AVIOReader.makePlaybackDelegateQueue())
+    /// Rebuilt when `EngineNetwork.proxyConfigurations` changes (AE#1196).
+    private static let session = EngineNetwork.SharedSession {
+        URLSession(
+            configuration: AVIOReader.makeSessionConfig(),
+            delegate: EngineTLS.sessionDelegate,
+            delegateQueue: AVIOReader.makePlaybackDelegateQueue())
+    }
 
     /// One warm at a time, process-wide.
     ///
@@ -62,6 +65,10 @@ enum SourcePrewarmFetcher {
         }
         await queue.acquire()
         defer { Task { await queue.release() } }
+        // One session for the whole warm, head and tail, kept valid until both requests are made.
+        let lease = Self.session.lease()
+        defer { withExtendedLifetime(lease) {} }
+        let session = lease.session
 
         let head: RangeFetch.Result
         do {
@@ -90,14 +97,15 @@ enum SourcePrewarmFetcher {
             break
         case .suffix where head.total > Int64(head.body.count) + Int64(tailBytes):
             tail = await fetchTail(url: tailURL, extraHeaders: tailHeaders, source: url,
-                                   start: head.total - Int64(tailBytes), length: tailBytes)
+                                   start: head.total - Int64(tailBytes), length: tailBytes,
+                                   session: session)
         case .suffix:
             break
         case .range(let start):
             let length = Int(clamping: head.total - start)
             if length > 0 {
                 tail = await fetchTail(url: tailURL, extraHeaders: tailHeaders, source: url,
-                                       start: start, length: length)
+                                       start: start, length: length, session: session)
             }
         }
         if Task.isCancelled { return decline(url, "cancelled") }
@@ -127,7 +135,8 @@ enum SourcePrewarmFetcher {
                                   extraHeaders: [String: String],
                                   source: URL,
                                   start: Int64,
-                                  length: Int) async -> ResidentSpan? {
+                                  length: Int,
+                                  session: URLSession) async -> ResidentSpan? {
         if let fetched = try? await RangeFetch.run(
             url: url, extraHeaders: extraHeaders,
             requestedStart: start, requestedLength: length,

@@ -735,8 +735,10 @@ final class PersistentHTTP1Connection: @unchecked Sendable {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = readTimeout
         configuration.timeoutIntervalForResource = .greatestFiniteMagnitude
+        // AE#1196: a stream task follows the session's proxy configurations like a data task does.
         let session = URLSession(
-            configuration: configuration, delegate: EngineTLS.sessionDelegate, delegateQueue: nil)
+            configuration: EngineNetwork.configure(configuration),
+            delegate: EngineTLS.sessionDelegate, delegateQueue: nil)
         let task = session.streamTask(withHostName: origin.host, port: origin.port)
         self.session = session
         self.task = task

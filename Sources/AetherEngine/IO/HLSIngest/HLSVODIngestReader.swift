@@ -86,8 +86,8 @@ final class HLSVODIngestReader: TimeSeekableIOReader, @unchecked Sendable {
             configuration.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
             configuration.urlCache = nil
             self.session = URLSession(
-                configuration: configuration, delegate: EngineTLS.sessionDelegate,
-                delegateQueue: nil)
+                configuration: EngineNetwork.configure(configuration),
+                delegate: EngineTLS.sessionDelegate, delegateQueue: nil)
             ownsSession = true
         }
     }

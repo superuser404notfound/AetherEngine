@@ -214,21 +214,26 @@ extension AetherEngine {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 10
         configuration.timeoutIntervalForResource = 30
-        return configuration
+        return EngineNetwork.configure(configuration)
     }
 
     /// `URLSession.shared` cannot carry a delegate, so this was the one engine fetch a host's trust
     /// decision could never reach. Owned and process-wide for the same reason the carriage probe's
-    /// is: an uninvalidated session outlives its caller.
-    nonisolated static let renditionSession = URLSession(
-        configuration: liveSubtitleRenditionSessionConfiguration(),
-        delegate: EngineTLS.sessionDelegate, delegateQueue: nil)
+    /// is: an uninvalidated session outlives its caller. Rebuilt when
+    /// `EngineNetwork.proxyConfigurations` changes (AE#1196).
+    nonisolated static let renditionSession = EngineNetwork.SharedSession {
+        URLSession(
+            configuration: liveSubtitleRenditionSessionConfiguration(),
+            delegate: EngineTLS.sessionDelegate, delegateQueue: nil)
+    }
 
     /// One poll of a rendition playlist, fetched under a size cap with its status checked and parsed
     /// off the main actor (audit FEA-104, FEA-107). nil when the URL answers with a master playlist.
     nonisolated static func fetchLiveSubtitleRenditionPlaylist(
-        _ url: URL, headers: [String: String], session: URLSession = renditionSession
+        _ url: URL, headers: [String: String], session: URLSession? = nil
     ) async throws -> HLSMediaPlaylist? {
+        let (session, lease) = renditionSession.session(or: session)
+        defer { withExtendedLifetime(lease) {} }
         var request = URLRequest(engineURL: url)
         for (key, value) in headers { request.setValue(value, forHTTPHeaderField: key) }
         let (data, response) = try await BoundedPlaylistFetch.data(
@@ -245,8 +250,10 @@ extension AetherEngine {
     /// One WebVTT segment: nil for anything that is not a parsable body within the cap (audit SUB-106,
     /// FEA-107). A segment that fails is not retried, as before.
     nonisolated static func fetchLiveSubtitleRenditionSegment(
-        _ url: URL, headers: [String: String], session: URLSession = renditionSession
+        _ url: URL, headers: [String: String], session: URLSession? = nil
     ) async -> WebVTTSegment? {
+        let (session, lease) = renditionSession.session(or: session)
+        defer { withExtendedLifetime(lease) {} }
         var request = URLRequest(engineURL: url)
         for (key, value) in headers { request.setValue(value, forHTTPHeaderField: key) }
         guard let (data, response) = try? await BoundedFetch.data(

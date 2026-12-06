@@ -56,7 +56,8 @@ final class DASHSourceOpener: @unchecked Sendable {
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         // The request timeout is an idle timeout; this one ends a body that trickles forever (audit NET-204).
         config.timeoutIntervalForResource = 120
-        session = URLSession(configuration: config, delegate: EngineTLS.sessionDelegate, delegateQueue: nil)
+        session = URLSession(configuration: EngineNetwork.configure(config),
+                             delegate: EngineTLS.sessionDelegate, delegateQueue: nil)
     }
 
     deinit { session.invalidateAndCancel() }

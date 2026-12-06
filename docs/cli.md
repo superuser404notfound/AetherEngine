@@ -493,6 +493,7 @@ swift run aetherctl play --live --dvr-window 1800 --audio-stats <url>           
 swift run aetherctl play --live --native-hls <master.m3u8>      # nativeRemoteHLS bypass (carriage watchdog + #293 probe)
 swift run aetherctl play --sidecar de=/tmp/de.srt --subs de <master.m3u8>   # declare a sidecar at load (#316)
 swift run aetherctl play --native-hls --trust-any-certificate <https master.m3u8>  # the AE#495 origin relay
+swift run aetherctl play --native-hls --socks5 127.0.0.1:1080 <master.m3u8>     # every request through a SOCKS5 proxy (AE#1196)
 swift run aetherctl play --atmos-bed 7.1.4 <truehd-atmos.mkv>  # render TrueHD Atmos or DTS:X into a bed as APAC (LoadOptions.objectAudioRendering); the 1 Hz line adds obj=<active>/<declared> up=<overhead> bed=<layout>, and hch=<n> for height channels
 swift run aetherctl play --fel <p7-file.mkv>                    # opt in to the Profile 7 FEL dual-layer route (off by default, like LoadOptions.preferDualLayerDolbyVision)
 swift run aetherctl play --fel --fel-output <p7-file.mkv>      # compose it on AVPlayer's frames instead (LoadOptions.dualLayerRoute = .avPlayerOutput)
@@ -602,6 +603,7 @@ Other lines `play` prints:
 | `--header "Name: Value"` | `LoadOptions.httpHeaders`, repeatable. | none |
 | `--decryption-key [KID:]KEY` | `LoadOptions.decryption` (AE#1180), repeatable. 32 hex digits each; without a key ID it is the default key. | none |
 | `--trust-any-certificate` | Answers `EngineTLS.serverTrustEvaluator` for every origin (AE#495). | off |
+| `--socks5 HOST:PORT` | Sets `EngineNetwork.proxyConfigurations` to one SOCKS5 proxy for every origin (AE#1196). | off |
 | `--record <path>` | Records the live source to a file (AE#560). | off |
 
 **Subtitles**
@@ -868,12 +870,18 @@ The hold it addresses does not reproduce on a Mac: loopback answers at memory sp
 
 **`--trust-any-certificate`** answers `EngineTLS.serverTrustEvaluator` for every origin. That is what a host does for a media server behind a self-signed or private-CA certificate (AE#495).
 
-It is the only way to reach the loopback ORIGIN RELAY from the CLI. The relay stands up when the system refuses the origin's certificate and a host has answered for it. It exists because `AVURLAsset` asks no delegate and cannot be told about that certificate. Every other run here reaches an origin the system already trusts, which is the one case the relay deliberately does not handle.
+It is one of two ways to reach the loopback ORIGIN RELAY from the CLI (`--socks5` is the other). The relay stands up when the system refuses the origin's certificate and a host has answered for it. It exists because `AVURLAsset` asks no delegate and cannot be told about that certificate. Every other run here reaches an origin the system already trusts, which is the one case the relay deliberately does not handle.
 
 Serve an HLS master over https with a self-signed certificate, and the two arms read:
 
 - without the flag: `The system does not trust the origin's certificate`
 - with it: `AE#495: routing <host> through the relay so the handshake runs where the evaluator is asked`
+
+**`--socks5 HOST:PORT`** sets `EngineNetwork.proxyConfigurations` to one SOCKS5 proxy with no `matchDomains`, so every origin of the run goes through it (AE#1196). That is what a host does for a source it reaches through a tunnel of its own.
+
+- Any SOCKS5 proxy will do, `ssh -D 1080 <host>` for one.
+- With `--native-hls` the engine mounts the origin relay, because AVPlayer takes no proxy configuration. The log reads `AE#1196: routing <host> through the relay so the requests carry the host's proxy configurations`.
+- With the proxy stopped, the load fails with the usual network error. No request reaches the origin.
 
 ### Audio stream switch (`--switch-audio`)
 

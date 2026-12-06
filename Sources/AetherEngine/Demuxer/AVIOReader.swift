@@ -147,7 +147,8 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         // No URLCache instance, kills the in-memory cache that the
         // long-lived-session fix from fef8ef4 was working around.
         config.urlCache = nil
-        return config
+        // AE#1196: every session built from this configuration follows the host's proxy list.
+        return EngineNetwork.configure(config)
     }
     var position: Int64 = 0
     private var fileSize: Int64 = -1
@@ -1333,12 +1334,12 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     private var fragmentHeaderShareKey: String { "\(url.absoluteString)#\(fileSize)" }
     /// This reader published ranges and takes them back when it closes.
     private var fragmentHeadersPublished = false
-    private static let fragmentHeaderSession: URLSession = {
+    private static let fragmentHeaderSession = EngineNetwork.SharedSession {
         let config = makeSessionConfig()
         config.httpMaximumConnectionsPerHost = fragmentHeaderConnections
         return URLSession(configuration: config, delegate: EngineTLS.sessionDelegate,
                           delegateQueue: AVIOReader.makePlaybackDelegateQueue())
-    }()
+    }
     private var headSpanPlaybackServeLogged = false
     private var tailSpanServeLogged = false
 
@@ -3816,7 +3817,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                     category: .demux)
             }
         }
-        let task = Self.chunkSession.dataTask(with: request)
+        let task = sharedSessions.chunk.session.dataTask(with: request)
         task.delegate = delegate
         winCond.lock()
         tailPrefetchTask = task
@@ -4047,7 +4048,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         request.timeoutInterval = budget
         applyExtraHeaders(&request)
         guard let (data, response) = try? syncRequest(request, budget: budget, slotLabel: "fragment headers",
-                                                      slotWait: budget, session: Self.fragmentHeaderSession),
+                                                      slotWait: budget, session: sharedSessions.fragmentHeader.session),
               let http = response as? HTTPURLResponse, http.statusCode == 206,
               Self.misplacedRangeStart(http, requestedOffset: offset) == nil,
               data.count == size else { return nil }
@@ -4483,7 +4484,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                 ticket: ticket,
                 originURL: requestURLForBudget
             )
-            let task = (persistentRequestSession ?? Self.persistentSession).dataTask(with: request)
+            let task = (persistentRequestSession ?? sharedSessions.persistent.session).dataTask(with: request)
             task.delegate = delegate
             transfer = task
         }
@@ -5236,12 +5237,32 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     /// Long-lived session for file-size probes. Per-request sessions force fresh TLS
     /// handshakes, which Cloudflare-fronted origins can flag as suspicious. Distinct
     /// from syncRequest's per-request pattern (load-bearing for chunk-fetch leak control).
-    private static let probeSession: URLSession = {
+    private static let probeSession = EngineNetwork.SharedSession {
         let config = URLSessionConfiguration.default
         config.urlCache = nil
         config.timeoutIntervalForRequest = 20
-        return URLSession(configuration: config, delegate: EngineTLS.sessionDelegate, delegateQueue: AVIOReader.makePlaybackDelegateQueue())
-    }()
+        return URLSession(configuration: EngineNetwork.configure(config), delegate: EngineTLS.sessionDelegate, delegateQueue: AVIOReader.makePlaybackDelegateQueue())
+    }
+
+    /// AE#1196: the four process-wide sessions as they stood when this reader was built. They are
+    /// rebuilt when `EngineNetwork.proxyConfigurations` changes, and a reader that is already open
+    /// stays on the ones it started with: a film that is playing does not move to another route
+    /// between two of its ranges. The leases keep those sessions valid for as long as the reader
+    /// lives, since a task made on an invalidated session raises.
+    struct SharedSessions {
+        let probe: EngineNetwork.Lease
+        let chunk: EngineNetwork.Lease
+        let persistent: EngineNetwork.Lease
+        let fragmentHeader: EngineNetwork.Lease
+
+        static func current() -> SharedSessions {
+            SharedSessions(probe: AVIOReader.probeSession.lease(),
+                           chunk: AVIOReader.chunkSession.lease(),
+                           persistent: AVIOReader.persistentSession.lease(),
+                           fragmentHeader: AVIOReader.fragmentHeaderSession.lease())
+        }
+    }
+    private let sharedSessions = SharedSessions.current()
 
     /// Audit DMX-5: where a 206 says its body starts, when that is not where it was asked to.
     /// Every ranged path here places the body at the REQUESTED offset, so a 206 aligned to an
@@ -5441,7 +5462,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         guard !scope.isStopped, !isClosed, remaining() > 0 else { return -1 }
         request.timeoutInterval = max(0.001, remaining())
         let delegate = ProbeDelegate(extraHeaders: headers(for: request.url), diagnosticContext: diagnosticContext)
-        let task = Self.probeSession.dataTask(with: request)
+        let task = sharedSessions.probe.session.dataTask(with: request)
         task.delegate = delegate
         let completion = DispatchSemaphore(value: 0)
         delegate.onCompletion = { [weak self] response in
@@ -5505,7 +5526,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         defer { lease.release() }
 
         let delegate = ProbeDelegate(extraHeaders: headers(for: request.url), diagnosticContext: diagnosticContext)
-        let task = (probeRequestSession ?? Self.probeSession).dataTask(with: request)
+        let task = (probeRequestSession ?? sharedSessions.probe.session).dataTask(with: request)
         task.delegate = delegate
 
         let semaphore = DispatchSemaphore(value: 0)
@@ -5660,10 +5681,10 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     /// releases source dispatch_data per delivery on the delegate queue, so the body never
     /// reaches the demux thread's autorelease pool, which is what drove the original leak.
     /// No invalidation overhead.
-    private static let chunkSession: URLSession = {
+    private static let chunkSession = EngineNetwork.SharedSession {
         let config = makeSessionConfig()
         return URLSession(configuration: config, delegate: EngineTLS.sessionDelegate, delegateQueue: AVIOReader.makePlaybackDelegateQueue())
-    }()
+    }
 
     /// #220: long-lived session for the persistent streaming path, paired with a per-task
     /// `PersistentReadDelegate`. Bounded ranges end a connection every `persistentRangeBytes`,
@@ -5676,10 +5697,12 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     /// bridges it out, not the session. This path is delegate-based, so the body is released on
     /// the delegate queue and never reaches that pool.
     ///
-    /// Never invalidated. Releasing a connection is `task.cancel()` now, not session teardown.
-    private static let persistentSession: URLSession = {
+    /// Never invalidated while its proxy list stands (AE#1196: a changed
+    /// `EngineNetwork.proxyConfigurations` builds a new one, and this one goes when its last reader
+    /// has closed). Releasing a connection is `task.cancel()` now, not session teardown.
+    private static let persistentSession = EngineNetwork.SharedSession {
         URLSession(configuration: makeSessionConfig(longLived: true), delegate: EngineTLS.sessionDelegate, delegateQueue: AVIOReader.makePlaybackDelegateQueue())
-    }()
+    }
 
     /// Outcome of an abortable semaphore wait (issue #27).
     enum WaitOutcome: Equatable { case signaled, timedOut, aborted }
@@ -5830,7 +5853,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
 
         let delegate = ChunkFetchDelegate(extraHeaders: headers(for: request.url),
                                           bodyLimit: Self.expectedBodyBytes(for: request), diagnosticContext: diagnosticContext)
-        let task = (probeRequestSession ?? session ?? Self.chunkSession).dataTask(with: request)
+        let task = (probeRequestSession ?? session ?? sharedSessions.chunk.session).dataTask(with: request)
         task.delegate = delegate
         delegate.onBodyReserve = { [weak self] reserve in
             guard let self else { return }

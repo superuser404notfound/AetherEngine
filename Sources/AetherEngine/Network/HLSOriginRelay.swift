@@ -103,8 +103,10 @@ final class HLSOriginRelay: @unchecked Sendable {
         config.urlCache = nil
         config.timeoutIntervalForRequest = 30
         config.timeoutIntervalForResource = 120
+        // AE#1196: with a proxy list set this session is the reason the relay is mounted at all.
         session = URLSession(
-            configuration: config, delegate: EngineTLS.sessionDelegate, delegateQueue: nil)
+            configuration: EngineNetwork.configure(config), delegate: EngineTLS.sessionDelegate,
+            delegateQueue: nil)
     }
 
     func stop() {
@@ -141,7 +143,8 @@ final class HLSOriginRelay: @unchecked Sendable {
         // ask the host and get back the answer that hides what is being measured. The redirect rule
         // still applies (audit NET-108).
         let session = URLSession(
-            configuration: config, delegate: EngineTLS.redirectDelegate, delegateQueue: nil)
+            configuration: EngineNetwork.configure(config), delegate: EngineTLS.redirectDelegate,
+            delegateQueue: nil)
         defer { session.invalidateAndCancel() }
 
         var request = URLRequest(engineURL: origin)

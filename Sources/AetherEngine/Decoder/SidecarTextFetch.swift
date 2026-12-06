@@ -41,18 +41,23 @@ enum SidecarTextFetch {
         configuration.timeoutIntervalForRequest = requestTimeout
         configuration.timeoutIntervalForResource = resourceTimeout
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-        return configuration
+        return EngineNetwork.configure(configuration)
     }
 
     /// Owned and process-wide: an uninvalidated session outlives its caller, and the trust delegate
-    /// is what lets a host's certificate decision reach this fetch.
-    static let session = URLSession(
-        configuration: sessionConfiguration(), delegate: EngineTLS.sessionDelegate, delegateQueue: nil)
+    /// is what lets a host's certificate decision reach this fetch. Rebuilt when
+    /// `EngineNetwork.proxyConfigurations` changes (AE#1196).
+    static let session = EngineNetwork.SharedSession {
+        URLSession(
+            configuration: sessionConfiguration(), delegate: EngineTLS.sessionDelegate, delegateQueue: nil)
+    }
 
     /// The whole body, written to a temporary file named with the sidecar's own extension so
     /// libavformat probes it exactly as it probed the URL. The caller removes the file.
     static func download(_ url: URL, headers: [String: String], formatHint: String?,
-                         session: URLSession = session) async throws -> URL {
+                         session: URLSession? = nil) async throws -> URL {
+        let (session, lease) = Self.session.session(or: session)
+        defer { withExtendedLifetime(lease) {} }
         var request = URLRequest(engineURL: url)
         for (field, value) in headers { request.setValue(value, forHTTPHeaderField: field) }
         let data: Data

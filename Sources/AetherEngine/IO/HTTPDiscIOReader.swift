@@ -188,7 +188,7 @@ final class HTTPDiscIOReader: IOReader, SourceTransferCounting, @unchecked Senda
         let config = sessionConfiguration ?? {
             let c = URLSessionConfiguration.ephemeral
             c.requestCachePolicy = .reloadIgnoringLocalCacheData
-            return c
+            return EngineNetwork.configure(c)
         }()
         return URLSession(configuration: config, delegate: EngineTLS.sessionDelegate, delegateQueue: nil)
     }

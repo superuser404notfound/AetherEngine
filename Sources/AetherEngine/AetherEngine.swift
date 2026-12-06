@@ -6066,6 +6066,8 @@ public final class AetherEngine: ObservableObject {
                     AACAudioSpecificConfig.coreMediaRejects(UnsafePointer($0.pointee.codecpar))
                 } ?? false)
             let containerUnreadable = !Self.avPlayerReadsAudioContainer(probeOpened ? probe.containerFormatName : nil)
+            // AE#1196: AVPlayer would fetch this URL itself, without the host's proxy configurations.
+            let proxied = !isCustomSource && EngineNetwork.proxies(url)
             // AE#946: AVPlayer times every fixed-blocksize FLAC frame by STREAMINFO's max_blocksize, so a
             // stream whose frames are smaller runs its clock past the real length or fails. Peeked only
             // when AVPlayer would otherwise get the stream.
@@ -6074,7 +6076,7 @@ public final class AetherEngine: ObservableObject {
                     codecID: audioCodecID, isCustomSource: isCustomSource,
                     flacBlocksTooSmall: flacBlocksTooSmall, flacFramesMistimed: false,
                     flacSeeksMisplaced: flacSeeksMisplaced, containerUnreadable: containerUnreadable,
-                    preferred: options.preferredDecodePath)
+                    proxied: proxied, preferred: options.preferredDecodePath)
                 ? Self.firstFLACFrameBlockSize(demuxer: probe, streamIndex: resolvedInitialAudio)
                 : nil
             let flacDeclaredMax = probe.stream(at: resolvedInitialAudio)
@@ -6088,7 +6090,7 @@ public final class AetherEngine: ObservableObject {
                 codecID: audioCodecID, isCustomSource: isCustomSource,
                 flacBlocksTooSmall: flacBlocksTooSmall, flacFramesMistimed: flacFramesMistimed,
                 flacSeeksMisplaced: flacSeeksMisplaced, aacLayoutInPCE: aacLayoutInPCE,
-                containerUnreadable: containerUnreadable,
+                containerUnreadable: containerUnreadable, proxied: proxied,
                 preferred: options.preferredDecodePath)
             // Named only when it decided the route (AVPlayer otherwise), so a host can tell its
             // preference arrived.
@@ -6096,11 +6098,11 @@ public final class AetherEngine: ObservableObject {
                 codecID: audioCodecID, isCustomSource: isCustomSource,
                 flacBlocksTooSmall: flacBlocksTooSmall, flacFramesMistimed: flacFramesMistimed,
                 flacSeeksMisplaced: flacSeeksMisplaced, aacLayoutInPCE: aacLayoutInPCE,
-                containerUnreadable: containerUnreadable, preferred: .automatic)
+                containerUnreadable: containerUnreadable, proxied: proxied, preferred: .automatic)
             let mistimedNote = flacFramesMistimed
                 ? " (FLAC frames carry \(flacFrameBlockSize ?? 0) samples, STREAMINFO declares \(flacDeclaredMax ?? 0), AE#946)"
                 : ""
-            EngineLog.emit("[AetherEngine] audio dispatch: codec=\(audioCodecID.rawValue) -> \(useNativeAudio ? "AVPlayer" : "FFmpeg")\(flacBlocksTooSmall ? " (FLAC min_blocksize below CoreMedia's floor)" : "")\(mistimedNote)\(flacSeeksMisplaced ? " (raw FLAC, CoreMedia misplaces its seeks, AE#946)" : "")\(aacLayoutInPCE ? " (AAC layout in a PCE, CoreMedia refuses it, AE#1047)" : "")\(containerUnreadable && Self.avPlayerCanDecodeAudio(audioCodecID) ? " (container \(probe.containerFormatName ?? "?") is not one AVPlayer opens)" : "")\(hostAskedSoftware ? " (host asked for the software path, #461)" : "")", category: .engine)
+            EngineLog.emit("[AetherEngine] audio dispatch: codec=\(audioCodecID.rawValue) -> \(useNativeAudio ? "AVPlayer" : "FFmpeg")\(flacBlocksTooSmall ? " (FLAC min_blocksize below CoreMedia's floor)" : "")\(mistimedNote)\(flacSeeksMisplaced ? " (raw FLAC, CoreMedia misplaces its seeks, AE#946)" : "")\(aacLayoutInPCE ? " (AAC layout in a PCE, CoreMedia refuses it, AE#1047)" : "")\(containerUnreadable && Self.avPlayerCanDecodeAudio(audioCodecID) ? " (container \(probe.containerFormatName ?? "?") is not one AVPlayer opens)" : "")\(proxied && Self.avPlayerCanDecodeAudio(audioCodecID) ? " (host behind EngineNetwork.proxyConfigurations, AE#1196)" : "")\(hostAskedSoftware ? " (host asked for the software path, #461)" : "")", category: .engine)
             // A preserved video NativeAVPlayerHost from a native->native reload must be released before an audio
             // session; otherwise the old AVPlayer stays alive in currentAVPlayer and the volume setter writes into it.
             if nativeHost != nil {
@@ -10275,6 +10277,10 @@ public enum AetherEngineError: Error, LocalizedError {
     /// The local relay that carries a `timelineOrigin` could not be stood up, so the load stops rather
     /// than play the stream on its own clock.
     case timelineOriginRelayUnavailable
+    /// AE#1196: `EngineNetwork.proxyConfigurations` covers the source's host and the local relay that
+    /// fetches it for AVPlayer could not be stood up. The load stops rather than hand AVPlayer the
+    /// origin URL, which it would fetch without the proxy.
+    case proxiedOriginRelayUnavailable
     /// AE#1180: the source's audio or video is CENC-encrypted and `LoadOptions.decryption` holds no
     /// key for it. Load it again with the keys; nothing was decoded.
     case encryptedWithoutKey
@@ -10301,6 +10307,8 @@ public enum AetherEngineError: Error, LocalizedError {
             return "timelineOrigin needs LoadOptions.nativeRemoteHLS and a URL source"
         case .timelineOriginRelayUnavailable:
             return "The local relay for timelineOrigin could not start"
+        case .proxiedOriginRelayUnavailable:
+            return "The local relay for a source behind EngineNetwork.proxyConfigurations could not start"
         case .encryptedWithoutKey:
             return "The source is encrypted and LoadOptions.decryption holds no key for it"
         case .decryptionFailed:

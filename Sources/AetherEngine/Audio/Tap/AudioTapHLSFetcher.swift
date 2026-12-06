@@ -36,7 +36,8 @@ final class AudioTapHLSFetcher: @unchecked Sendable {
             cfg.timeoutIntervalForRequest = 10
             cfg.timeoutIntervalForResource = 30
             self.session = URLSession(
-                configuration: cfg, delegate: EngineTLS.sessionDelegate, delegateQueue: nil)
+                configuration: EngineNetwork.configure(cfg), delegate: EngineTLS.sessionDelegate,
+                delegateQueue: nil)
         }
         credentials = CredentialScope(headers: httpHeaders, anchor: credentialOrigin)
     }

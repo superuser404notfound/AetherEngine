@@ -22,16 +22,18 @@ enum HLSCarriageProbe {
 
     /// One process-wide session rather than one per probe: an uninvalidated `URLSession` outlives its
     /// caller. The request timeout is short because a verdict that arrives after the watchdog grace has
-    /// already been overtaken by the grace it was meant to replace.
-    private static let sharedSession: URLSession = {
+    /// already been overtaken by the grace it was meant to replace. Rebuilt when
+    /// `EngineNetwork.proxyConfigurations` changes (AE#1196).
+    private static let sharedSession = EngineNetwork.SharedSession {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 10
         // The request timeout is an idle timeout; without a resource ceiling an origin trickling a
         // byte every few seconds kept a probe open for the 7-day default (audit NET-10).
         configuration.timeoutIntervalForResource = 30
         return URLSession(
-            configuration: configuration, delegate: EngineTLS.sessionDelegate, delegateQueue: nil)
-    }()
+            configuration: EngineNetwork.configure(configuration),
+            delegate: EngineTLS.sessionDelegate, delegateQueue: nil)
+    }
 
     /// AE#296: what the playlist chain established, and whether a media byte is still needed to settle it.
     /// The two stages are separated because they have different costs: playlists are free of a per-token
@@ -66,12 +68,14 @@ enum HLSCarriageProbe {
         advertisesFragmentedMP4OnlyVideo: Bool,
         session: URLSession? = nil
     ) async -> PlaylistEvidence {
+        let (session, lease) = sharedSession.session(or: session)
+        defer { withExtendedLifetime(lease) {} }
         do {
             return try await resolveFirstSegment(
                 playlistURL: playlistURL,
                 httpHeaders: httpHeaders,
                 advertisesFragmentedMP4OnlyVideo: advertisesFragmentedMP4OnlyVideo,
-                session: session ?? sharedSession
+                session: session
             )
         } catch {
             EngineLog.emit(
@@ -98,7 +102,8 @@ enum HLSCarriageProbe {
         credentialOrigin: URL,
         session: URLSession? = nil
     ) async -> MPEGTransportStreamCodecProbe.Verdict {
-        let session = session ?? sharedSession
+        let (session, lease) = sharedSession.session(or: session)
+        defer { withExtendedLifetime(lease) {} }
         do {
             var decryption: (key: Data, iv: Data)?
             if let key {

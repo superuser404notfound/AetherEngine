@@ -227,7 +227,8 @@ final class HeldSourceConnection: @unchecked Sendable {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = Self.readTimeout
         configuration.timeoutIntervalForResource = .greatestFiniteMagnitude
-        let session = URLSession(configuration: configuration,
+        // AE#1196: a stream task follows the session's proxy configurations like a data task does.
+        let session = URLSession(configuration: EngineNetwork.configure(configuration),
                                  delegate: EngineTLS.sessionDelegate,
                                  delegateQueue: AVIOReader.makePlaybackDelegateQueue())
         let task = session.streamTask(withHostName: host, port: port)

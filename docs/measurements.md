@@ -1109,6 +1109,44 @@ golfista's bare-AVPlayer runs on tvOS 27 and macOS 27 match the first and third 
 
 A sidecar that takes exactly 120 s sits on `SidecarTextFetch`'s 120 s idle budget. In one run it was cut off, the rendition stayed unselected, and playback carried on with the buffer filling to 300 s.
 
+### Which hosts a proxy configuration takes
+
+Measured 2026-12-05 on macOS 27.2 for AE#1196: a `URLSession` whose configuration carries one `ProxyConfiguration(socksv5Proxy:)` pointing at a SOCKS5 listener on loopback, asked for `http://<host>:<port>/` where the listener connects every request to a local origin. A host name that exists nowhere can then only be answered through the proxy. It decided `EngineNetwork.proxies(host:configurations:)`, which the native remote HLS route reads; the current rule is [api.md › Proxy configurations](api.md#proxy-configurations).
+
+| List | Host asked | Result |
+| --- | --- | --- |
+| no `matchDomains` | `media.aether-proxy.test` | `CONNECT` with a domain address, name resolved by the proxy |
+| no `matchDomains` | `127.0.0.1`, `localhost` | answered directly, nothing at the proxy |
+| `matchDomains` `aether-proxy.test` | `aether-proxy.test`, `media.…`, `a.b.…`, `AETHER-PROXY.TEST` | through the proxy |
+| same | `xaether-proxy.test`, `other.test` | not sent to the proxy (`NSURLErrorCannotFindHost`, the name does not exist) |
+| `matchDomains` `*.aether-proxy.test` or `.aether-proxy.test` | `aether-proxy.test`, `media.aether-proxy.test` | through the proxy, both spellings |
+| `matchDomains` `10.9.8.7` | `10.9.8.7` | `CONNECT` with an IPv4 address |
+| `excludedDomains` `cdn.aether-proxy.test` | `cdn.…`, `a.cdn.…` | not sent to the proxy |
+| same | `media.aether-proxy.test`, `xcdn.aether-proxy.test` | through the proxy |
+| `matchDomains` and `excludedDomains` together | `cdn.aether-proxy.test` | not sent to the proxy: the exclusion wins |
+
+The getter of `excludedDomains` does not return what was set, which is why the engine's own check reads `matchDomains` only (same date and system, Xcode 27.1):
+
+| Set | `matchDomains` reads | `excludedDomains` reads |
+| --- | --- | --- |
+| `matchDomains = ["m.test"]` | `["m.test"]` | `["m.test"]` |
+| `excludedDomains = ["x.m.test"]` | `[]` | `[]` |
+| both, in either order | `["m.test"]` | `["m.test"]` |
+
+The system still honours the exclusion that was set, as the table above shows.
+
+A `ProxyConfiguration` is a struct, but a copy shares its state with the original:
+
+- `var copy = original; copy.matchDomains = ["copy.test"]` leaves `original.matchDomains` at `["copy.test"]` too, and the same for `allowFailover`.
+- A `URLSessionConfiguration` that was given `[original]` reads `["later.test"]` after `copy.matchDomains = ["later.test"]`.
+
+So a host builds a new configuration for a change and sets the list again, rather than editing one it has handed over.
+
+Two more readings from the same listener, taken on 2026-12-04 before the request was filed:
+
+- A stream task (`streamTask(withHostName:port:)`, a hand-written HTTP/1.1 exchange) arrives as the same `CONNECT`, so `HeldSourceConnection` and `PersistentHTTP1Transport` need no case of their own.
+- With the proxy's port closed and `allowFailover` left at its default (false), the request fails with `NSURLErrorCannotConnectToHost` and nothing reaches the origin.
+
 ### API history notes
 
 Short notes on how an API behaved before its current rule. Each note starts with the API it belongs to; the current rule is that API's section in [api.md](api.md).
