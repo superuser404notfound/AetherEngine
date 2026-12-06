@@ -5265,10 +5265,11 @@ final class HLSSegmentProducer: @unchecked Sendable {
         let from = Double(span.start) * av_q2d(audioTb)
         let to = Double(span.end) * av_q2d(audioTb)
         let video = Self.videoEvidence(muxer)
-        // Video already written across the hole: a gap in the audio alone, which some files carry on
-        // purpose (Opus DTX, joined files). Left as it was, and never skipped.
-        guard Self.audioHoleVerdict(from: from, to: to, videoGaps: video.gaps, writtenVideoEnd: video.end,
-                                    settled: false) != .intact else { return }
+        // A video sample already starts inside the hole: a gap in the audio alone, which some files carry
+        // on purpose (Opus DTX, joined files). Filled all the same, since left open it put the sound two
+        // seconds ahead of the picture for the rest of the segment, but never skipped.
+        let playedThrough = Self.audioHoleVerdict(from: from, to: to, videoGaps: video.gaps,
+                                                  videoReached: video.reached, settled: false) == .intact
         var written = 0
         let outcome = AudioTailPadding.streamSilence(codecpar: audio.codecpar, startTicks: span.start,
                                                      endTicks: span.end, timeBase: audioTb, write: { silent in
@@ -5277,7 +5278,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
             var pkt: UnsafeMutablePointer<AVPacket>? = silent
             trackedPacketFree(&pkt)
         })
-        unconfirmedAudioHoles.append((from, to))
+        if !playedThrough { unconfirmedAudioHoles.append((from, to)) }
         switch outcome {
         case .unavailable(let reason):
             EngineLog.emit("[HLSSegmentProducer] audio hole \(String(format: "%.3f", from))-\(String(format: "%.3f", to))s "
@@ -5298,7 +5299,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
         if !gaps.isEmpty {
             let video = Self.videoEvidence(muxer)
             for gap in gaps where Self.audioHoleVerdict(from: gap.from, to: gap.to, videoGaps: video.gaps,
-                                                        writtenVideoEnd: video.end, settled: false) != .intact {
+                                                        videoReached: video.reached, settled: false) != .intact {
                 unconfirmedAudioHoles.append((gap.from, gap.to))
             }
         }
@@ -5315,7 +5316,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
         let video = Self.videoEvidence(muxer)
         unconfirmedAudioHoles.removeAll { hole in
             switch Self.audioHoleVerdict(from: hole.from, to: hole.to, videoGaps: video.gaps,
-                                         writtenVideoEnd: video.end, settled: true) {
+                                         videoReached: video.reached, settled: true) {
             case .damage:
                 onAudioHole?(hole.from, hole.to)
                 return true
@@ -5330,30 +5331,33 @@ final class HLSSegmentProducer: @unchecked Sendable {
         }
     }
 
-    private static func videoEvidence(_ muxer: MP4SegmentMuxer) -> (gaps: [(Double, Double)], end: Double?) {
+    /// The video's gaps and the latest time a written video sample starts at. Not where the written
+    /// video ends: the frame before a gap is written as lasting the whole gap, so the end reaches past
+    /// a hole the video lost too, and the hole read as one the video played through.
+    private static func videoEvidence(_ muxer: MP4SegmentMuxer) -> (gaps: [(Double, Double)], reached: Double?) {
         let tb = av_q2d(muxer.muxerVideoTimeBase)
         guard tb > 0 else { return ([], nil) }
         let gaps = muxer.recentVideoGaps.map { (Double($0.start) * tb, Double($0.end) * tb) }
-        let end = muxer.writtenVideoEndPts == Int64.min ? nil : Double(muxer.writtenVideoEndPts) * tb
-        return (gaps, end)
+        let latest = muxer.writtenVideoLatestStartPts
+        return (gaps, latest == Int64.min ? nil : Double(latest) * tb)
     }
 
     enum AudioHoleVerdict: Equatable { case damage, intact, undecided }
 
     /// Whether the video lost the stretch an audio hole covers. `damage` when a gap in the written video
-    /// overlaps at least half of it. Without one, `intact` once the video is written past the hole's
+    /// overlaps at least half of it. Without one, `intact` once a video sample starts past the hole's
     /// start (`settled: false`, at the hole) or a second past its end (`settled: true`, later), since
     /// the demuxer interleaves the tracks by time and the video can lag the audio a little.
     static func audioHoleVerdict(from: Double, to: Double, videoGaps: [(Double, Double)],
-                                 writtenVideoEnd: Double?, settled: Bool) -> AudioHoleVerdict {
+                                 videoReached: Double?, settled: Bool) -> AudioHoleVerdict {
         let length = to - from
         let overlapped = videoGaps.contains { gap in
             min(gap.1, to) - max(gap.0, from) >= length * 0.5
         }
         if overlapped { return .damage }
-        guard let end = writtenVideoEnd else { return .undecided }
+        guard let reached = videoReached else { return .undecided }
         let past = settled ? to + videoSettleSeconds : from + audioHoleThresholdSeconds
-        return end > past ? .intact : .undecided
+        return reached > past ? .intact : .undecided
     }
 
     static let videoSettleSeconds = 1.0

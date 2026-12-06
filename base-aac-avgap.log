@@ -1,0 +1,143 @@
+aetherctl play: file:///Volumes/Dev/Builds/vgap-media/base-aac-avgap.mkv (seconds=15.0 live=false nativeHLS=false liveIngest=false dvrWindow=nil subs=off hostCalls=none audioStats=false seekEvery=off seekCount=unbounded seekPattern=off startPosition=0)
+
+[FFmpeg] libavcodec 63.24.100, libavformat 63.16.100, libavutil 61.19.100, libswresample 7.6.100
+  FIRSTFRAME hasFirstFrameReadyForDisplay=false t+0.00s
+[AetherEngine] #361 startup 0/8 dispatched (gen 1)
+  PHASE loading t+0.00s
+[Demuxer] Opened: 2 streams, duration=18021000 us
+[Demuxer]   stream[0] type=video codec=hevc 640x360
+[Demuxer]   stream[1] type=audio codec=aac 0x0
+[Demuxer] open timings (pump): connect -, open_input 3ms, find_stream_info 1ms, total 5ms; 2 stream(s), probesize 50 MiB, analyzeduration 60 s; probe stop=resolved, unresolved=0, programs=0, pmtMissing=0, headerWait=-, probeBytes=0, closeToReturn=-, attachmentsParked=0
+[Demuxer] stream=0: untagged standard-definition video read as BT.601 (BT.709 primaries)
+[DisplayCapabilities] observed: hdr=true hdr10=true hlg=true dv=false
+[SourceOpen] phase=capability seekability=seekable
+[AetherEngine] load url=file:///Volumes/Dev/Builds/vgap-media/base-aac-avgap.mkv source-format=sdr effective-format=sdr rate=24.000
+[DisplayCriteria] panel unproven but HDR-eligible: serving the master and letting AVPlayer answer (refusal costs one in-place media fallback)
+[AetherEngine] #361 startup 4/8 displayPrepared (gen 1)
+[VTProbe] canHardwareDecode codec=172 640x360 -> true (status=0)
+[AetherEngine] dispatch: codec=172 → native
+[AetherEngine] #361 startup 5/8 routed (gen 1)
+[AetherEngine] native subtitles: prepare=false eager=false textTracks=0 bitmapOCR=0 enable=false
+[AetherEngine] A53 SEI caption tap armed (synthetic id 99608)
+[HLSVideoEngine] video codecpar: codec=172 640x360 profile=1 level=63 fieldOrder=1 extradata=2428B head=0101600000009000
+[DemuxReposition] flags=0
+[HLSVideoEngine] cue prewarm: seek to 9.0s took 0.5ms
+[HLSVideoEngine] segment plan: keyframe-aligned, 7 IRAPs → 5 segments [firstKeyframePts=0 (0.000s) videoStream.start_time=0 format.start_time=0us plan[0].startSeconds=0.000]
+[HLSVideoEngine] canonicalized hvcC (stripped non-parameter-set NAL arrays): 2428 B → 111 B (AE#187)
+[HLSVideoEngine] segment retention budget: requested=automatic effective=2048 MiB (volumeAvailable=30920 MiB, forwardWindow=10 seg)
+[HLSVideoEngine] AE#886 frame grid: source TB 1/1000 is coarser than the frame, muxing on 1/24000 (1000 ticks a frame, origin 0)
+[HLSVideoEngine] peak segment bitrate: 1043428 bps (source average 930833 bps)
+[HLSVideoEngine] audio: codec=aac → stream-copy as `mp4a.40.2` (fallback duration=21 in audioTb 1/1000)
+[HLSSegmentProducer] init OK (baseIndex=0, segments=4, targetDur=0.500s, srcVideoTb=1/1000) audio=stream-copy inTb=1/1000
+[HLSVideoEngine] prepared: codec=hvc1.1.6.L63.90,mp4a.40.2 resolution=640x360 fps=24.000 range=SDR DV=none segments=4 duration=18.0s
+[HLSLocalServer] Listening on port 57348
+[HLSSegmentProducer] pump thread qos=userInitiated
+[HLSVideoEngine] serving on http://127.0.0.1:57348/<redacted>/media.m3u8 (dvModeAvailable=false effectiveDvMode=false panelIsHDR=true displaySupportsHDR=true matchContent=true sourceIsHDR=false useMaster=false videoRange=sdr dvVariant=none audioLang=none)
+[HLSSegmentProducer] video gate open: actual=0 anchorPts=0 target=-9223372036854775808 desired=0 shift=0 videoPID=0 reconstructed=false
+[HLSSegmentProducer] first video pkt: dts=0 pts=0 duration=42 size=7943 (fallback=41 in srcVideoTb)
+[HLSSegmentProducer] audio gate open: actual=0 target=0 desired=0 shift=0 gapMs=0.0
+[HLSSegmentProducer] #65 ledger seg-0 base=0 itemAxis=0.000s sourceStart=0.000s planSource=0.000s drift=0.000s shift=0.000s
+[HLSSegmentProducer] init.mp4 captured (1352 B)
+[AetherEngine] #361 startup 6/8 sessionConstructed (gen 1)
+[NativeAVPlayerHost] #1 load url=http://127.0.0.1:57348/<redacted>/media.m3u8 startPos=nil headers=none
+[NativeAVPlayerHost] #1 layer.isReadyForDisplay=false t+0.00s (carried in from the previous item when true)
+[HLSSegmentProducer] #65 ledger seg-1 base=0 itemAxis=4.000s sourceStart=4.000s planSource=4.000s drift=0.000s shift=0.000s
+[NativeAVPlayerHost] #1 timeControlStatus=paused reason=- t+0.00s
+[NativeAVPlayerHost] #1 mount seek: item axis 0.00s (startPosition=nil, live=false)
+[AetherEngine] #321: effective video route = loopback
+[AetherEngine] AE#462: audio delivery = streamCopy
+[NativeAVPlayerHost] #1 rate=1.0
+[NativeAVPlayerHost] #1 timeControlStatus=waitingToPlay reason=AVPlayerWaitingWhileEvaluatingBufferingRateReason t+0.00s
+[NativeAVPlayerHost] #1 rate change reason=AVPlayerRateDidChangeReasonSetRateCalled rate=1.0 ready=false play intent true -> true
+  SOURCE codec=hevc container=matroska,webm 640x360 fps=24.000 bitrate=0 fmt=sdr
+
+backend=native route=loopback duration=0.0s isLive=false
+audio delivery=streamCopy pipeline=Stream-copy (AAC) tracks=1 shaping=off
+  audio    id=1 codec=aac lang=? ch=2
+
+[StillLadder] complete: 0 rungs cached
+[aac @ 0x785f21f480] [warning] 1 frames left in the queue on closing
+[HLSSegmentProducer] audio hole 6.016-8.021s filled with 93 silent aac frame(s)
+[HLSVideoEngine] damaged stretch at source 6.016-8.021s; playback will skip to 10.000s when it gets there
+[mp4 @ 0x785f1d7c00] [warning] Packet duration: -16 / dts: 193000 in stream 0 is out of range
+[mp4 @ 0x785f1d7c00] [warning] pts has no value
+[HLSSegmentProducer] #65 ledger seg-2 base=0 itemAxis=10.000s sourceStart=10.000s planSource=10.000s drift=0.000s shift=0.000s
+[HLSSegmentProducer] #65 ledger seg-3 base=0 itemAxis=12.000s sourceStart=12.000s planSource=12.000s drift=0.000s shift=0.000s
+[HLSLocalServer] GET /media.m3u8 HTTP/1.1 fd=15
+[HLSLocalServer] #227 client 127.0.0.1 first request: GET /media.m3u8 HTTP/1.1
+[HLSLocalServer] first request headers fd=15: Host: 127.0.0.1:57348 | X-Playback-Session-Id: 2F860CAC-C889-4044-A689-CC020FC6FBBE | Accept: */* | User-Agent: AppleCoreMedia/1.0.0.26B131 (Macintosh; U; Intel Mac OS X 27_2_1; de_de) | Accept-Language | Accept-Encoding | Connection
+[HLSSegmentProducer] pump finished: reason=eof packetsRead=1133 packetsWritten=383 lastError=0 elapsed=35ms cacheCount=4 frameGrid=1/24000x1000 onGrid=383 offGrid=0 pulldownRetimed=0
+[NativeAVPlayerHost] #1 asset.load(isPlayable) ok url=http://127.0.0.1:57348/<redacted>/media.m3u8 value=true
+[NativeAVPlayerHost] #1 asset.load(tracks) ok url=http://127.0.0.1:57348/<redacted>/media.m3u8 count=0
+[NativeAVPlayerHost] #1 asset.load(duration) ok url=http://127.0.0.1:57348/<redacted>/media.m3u8 seconds=18.021
+[NativeAVPlayerHost] #1 timeControlStatus=waitingToPlay reason=AVPlayerWaitingWithNoItemToPlayReason t+0.03s
+[NativeAVPlayerHost] #1 timeControlStatus=waitingToPlay reason=AVPlayerWaitingToMinimizeStallsReason t+0.03s
+[HLSLocalServer] GET /init.mp4 HTTP/1.1 fd=15
+[HLSLocalServer] GET /seg0.mp4 HTTP/1.1 fd=16
+[HLSVideoEngine] #418 seg0 placed (advertised 0.000s, worth 0.000s, sitting 0.000s below its axis): axis shift 0.000s -> 0.000s from item 0.000s
+[AetherEngine] VOD shift published: 0.000s (prev 0.000s, delta 0.000s, changed=no) seamAt=0.000s seams=1 foldShift=0.000s presentationOrigin=0.000s rawClock=0.00s avBufAhead=0.00s
+[NativeAVPlayerHost] #1 layer.isReadyForDisplay=true t+0.05s
+  FIRSTFRAME hasFirstFrameReadyForDisplay=true t+0.18s
+[AetherEngine] #361 startup 8/8 presenting (gen 1)
+[NativeAVPlayerHost] #1 accessLog uri=http://127.0.0.1:57348/<redacted>/media.m3u8 server=127.0.0.1 bytes=132424 reqs=0
+[NativeAVPlayerHost] #1 item.status=readyToPlay
+[NativeAVPlayerHost] #1 timeControlStatus=playing reason=- t+0.09s
+  PHASE playing t+0.22s
+[AetherEngine] AE#458 audible readback: served=none, media playlist, no audible group, as declared
+[NativeAVPlayerHost] #1 item.videoTrack codec='hvc1' enabled=true dim=640x360 primaries=ITU_R_709_2 transfer=ITU_R_709_2 matrix=ITU_R_601_4 fullRange=false (readyToPlay)
+[NativeAVPlayerHost] #1 item videoFormat=sdr subType='hvc1' transfer=ITU_R_709_2 rate=0.000
+[NativeAVPlayerHost] #1 item.audioTrack codec='aac ' enabled=true sr=48000 ch=2 bits=0 fmt=aac  layoutTag=<missing> (readyToPlay)
+[Demuxer] Opened: 2 streams, duration=18021000 us
+[Demuxer]   stream[0] type=video codec=hevc 640x360
+[Demuxer]   stream[1] type=audio codec=aac 0x0
+[Attachments] side read: 0 font(s), 0 B, cover=no, 0 ms
+  ONSCREEN - at=0.00
+[HLSLocalServer] GET /seg1.mp4 HTTP/1.1 fd=15
+[HLSVideoEngine] #418 seg0 placement confirmed: AVPlayer holds it from item 0.000s, base 0.000s as published; taught the standing distance 0.000s again
+  t=01 state=playing phase=playing cur=0.90 src=0.90 buf=18.02 dur=18.0 rfd=y origin=0.0MB
+  t=02 state=playing phase=playing cur=1.90 src=1.90 buf=18.02 dur=18.0 rfd=y inst=0.94Mbps avg=0.94Mbps net=871.71Mbps rx=1.0MB origin=0.0MB fwd=9.1s drop=0
+  t=03 state=playing phase=playing cur=2.90 src=2.90 buf=18.02 dur=18.0 rfd=y inst=0.95Mbps avg=0.95Mbps net=871.71Mbps rx=1.0MB origin=0.0MB fwd=8.1s drop=0
+  t=04 state=playing phase=playing cur=3.90 src=3.90 buf=18.02 dur=18.0 rfd=y inst=1.00Mbps avg=1.00Mbps net=871.71Mbps rx=1.0MB origin=0.0MB fwd=7.1s drop=0
+  t=05 state=playing phase=playing cur=5.00 src=5.00 buf=18.02 dur=18.0 rfd=y inst=1.02Mbps avg=1.02Mbps net=871.71Mbps rx=1.0MB origin=0.0MB fwd=6.0s drop=0
+[AetherEngine] damaged stretch from 6.016s reached at 5.800s; skipping to 10.000s
+[AetherEngine] seek#1 programmatic began target=10.00 from=5.80
+  PHASE seeking t+6.09s
+[HLSLocalServer] GET /seg2.mp4 HTTP/1.1 fd=15
+[NativeAVPlayerHost] #1 timeControlStatus=waitingToPlay reason=AVPlayerWaitingWhileEvaluatingBufferingRateReason t+6.03s
+[NativeAVPlayerHost] #1 timeControlStatus=waitingToPlay reason=AVPlayerWaitingToMinimizeStallsReason t+6.05s
+[NativeAVPlayerHost] seek completion target=10.00 actual=10.01 finished=true landed=true current=true
+  REBUFFER buffered=1.99 target=- fraction=- t+6.18s
+  PHASE rebuffering t+6.18s
+[AetherEngine] seek#1 programmatic landed rendered=10.01 target=10.00 from=5.80
+[HLSLocalServer] GET /seg3.mp4 HTTP/1.1 fd=15
+[NativeAVPlayerHost] #1 accessLog uri=http://127.0.0.1:57348/<redacted>/media.m3u8 server=127.0.0.1 bytes=261539 reqs=1
+[NativeAVPlayerHost] #1 timeControlStatus=playing reason=- t+6.06s
+  REBUFFER end t+6.19s
+  PHASE playing t+6.19s
+  t=06 state=playing phase=playing cur=10.01 src=10.01 buf=18.02 dur=18.0 rfd=y inst=1.05Mbps avg=1.05Mbps net=871.71Mbps rx=1.0MB origin=0.0MB fwd=5.0s drop=0
+  t=07 state=playing phase=playing cur=11.00 src=11.00 buf=18.02 dur=18.0 rfd=y inst=1.05Mbps avg=1.05Mbps net=1408.08Mbps rx=2.0MB origin=0.0MB fwd=8.0s drop=0
+  t=08 state=playing phase=playing cur=12.00 src=12.00 buf=18.02 dur=18.0 rfd=y inst=1.04Mbps avg=1.04Mbps net=1408.08Mbps rx=2.0MB origin=0.0MB fwd=7.0s drop=0
+  t=09 state=playing phase=playing cur=13.00 src=13.00 buf=18.02 dur=18.0 rfd=y inst=1.05Mbps avg=1.05Mbps net=1408.08Mbps rx=2.0MB origin=0.0MB fwd=6.0s drop=0
+  t=10 state=playing phase=playing cur=14.10 src=14.10 buf=18.02 dur=18.0 rfd=y inst=1.03Mbps avg=1.03Mbps net=1408.08Mbps rx=2.0MB origin=0.0MB fwd=4.9s drop=0
+  t=11 state=playing phase=playing cur=15.10 src=15.10 buf=18.02 dur=18.0 rfd=y inst=1.03Mbps avg=1.03Mbps net=1408.08Mbps rx=2.0MB origin=0.0MB fwd=3.9s drop=0
+  t=12 state=playing phase=playing cur=16.10 src=16.10 buf=18.02 dur=18.0 rfd=y inst=1.03Mbps avg=1.03Mbps net=1408.08Mbps rx=2.0MB origin=0.0MB fwd=2.8s drop=0
+  t=13 state=playing phase=playing cur=17.20 src=17.20 buf=18.02 dur=18.0 rfd=y inst=1.05Mbps avg=1.04Mbps net=1408.08Mbps rx=2.0MB origin=0.0MB fwd=1.8s drop=0
+[NativeAVPlayerHost] #1 didPlayToEndTime
+[NativeAVPlayerHost] #1 rate=0.0
+[NativeAVPlayerHost] #1 rate change reason=nil rate=0.0 ready=true play intent true -> true
+[NativeAVPlayerHost] #1 timeControlStatus=paused reason=- t+14.14s
+  PHASE paused t+14.27s
+  PHASE ended t+14.27s
+  t=14 state=ended phase=ended cur=18.01 src=18.01 buf=18.02 dur=18.0 rfd=y inst=1.07Mbps avg=1.05Mbps net=1408.08Mbps rx=2.0MB origin=0.0MB fwd=0.8s drop=0
+  t=15 state=ended phase=ended cur=18.01 src=18.01 buf=18.02 dur=18.0 rfd=y inst=1.06Mbps avg=1.05Mbps net=1408.08Mbps rx=2.0MB origin=0.0MB fwd=0.0s drop=0
+  FIRSTFRAME hasFirstFrameReadyForDisplay=false t+15.48s
+[HLSLocalServer] stop: port 57348 released, 2 connection(s) shut down
+[SharedOutput] engine-6648 left last, release=false
+  PHASE idle t+15.48s
+
+=== PLAY RESULT ===
+settled SOURCE codec=hevc 640x360 fmt=sdr stream=VideoStreamFormat(pixelFormat: Optional("yuv420p"), bitDepth: Optional(8), colorPrimaries: Optional("bt709"), transfer: Optional("smpte170m"), matrix: Optional("smpte170m"), range: Optional("tv"), profile: Optional("Main"))
+audio tracks: #1 Track 1 (aac) codec=aac ch=2 sr=48000 profile=LC active=1
+final t=18.01s state=ended cues=0
+WINDOW 0 cues in the last published window
+VERDICT: OK

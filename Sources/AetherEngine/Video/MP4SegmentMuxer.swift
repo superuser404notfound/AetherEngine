@@ -328,12 +328,28 @@ final class MP4SegmentMuxer {
     /// AE#847: the earliest video pts of the segment being written, Int64.min before its first.
     private(set) var segmentVideoStartPts: Int64 = Int64.min
 
-    private func noteVideoGap(before pts: Int64) {
-        let tb = av_q2d(muxerVideoTimeBase)
-        guard writtenVideoEndPts != Int64.min, tb > 0,
-              Double(pts &- writtenVideoEndPts) * tb > Self.videoGapSeconds else { return }
-        recentVideoGaps.append((writtenVideoEndPts, pts))
+    /// Decode time of the last video sample written, Int64.min before the first.
+    private var lastVideoDts: Int64 = Int64.min
+    /// The latest presentation time a written video sample STARTS at, Int64.min before the first. What
+    /// the damage check asks ("did the video reach into the hole"): `writtenVideoEndPts` includes the
+    /// duration, and the frame before a gap is written as lasting the whole gap.
+    private(set) var writtenVideoLatestStartPts: Int64 = Int64.min
+
+    private func noteVideoGap(before dts: Int64) {
+        defer { if dts != Int64.min { lastVideoDts = dts } }
+        guard let gap = Self.videoGap(previousDts: lastVideoDts, dts: dts, timeBase: muxerVideoTimeBase) else { return }
+        recentVideoGaps.append(gap)
         if recentVideoGaps.count > Self.recentVideoGapLimit { recentVideoGaps.removeFirst() }
+    }
+
+    /// The span between two consecutive video samples when it is a gap. Measured on decode times, not on
+    /// where the written samples end: the producer writes the frame before a gap as lasting the whole
+    /// gap (`resolveVideoSampleDuration`, up to 10 s), since a fragment cannot leave one, so the written
+    /// end never showed a gap below that. Decode times run in order, B-frames or not.
+    static func videoGap(previousDts: Int64, dts: Int64, timeBase: AVRational) -> (start: Int64, end: Int64)? {
+        guard previousDts != Int64.min, dts != Int64.min, timeBase.num > 0, timeBase.den > 0,
+              Double(dts &- previousDts) * av_q2d(timeBase) > videoGapSeconds else { return nil }
+        return (previousDts, dts)
     }
 
     let videoOutputStreamIndex: Int32 = 0
@@ -944,7 +960,8 @@ final class MP4SegmentMuxer {
         // must keep the exact stock code path, no extra early fragment flush, so nothing perturbs its audio.
         if rc >= 0, clean.pts != Int64.min {
             if streamIndex == videoOutputStreamIndex {
-                noteVideoGap(before: clean.pts)
+                noteVideoGap(before: clean.dts)
+                writtenVideoLatestStartPts = max(writtenVideoLatestStartPts, clean.pts)
                 writtenVideoEndPts = max(writtenVideoEndPts, clean.pts &+ writtenDuration)
                 segmentVideoStartPts = segmentVideoStartPts == Int64.min
                     ? clean.pts : min(segmentVideoStartPts, clean.pts)

@@ -43,30 +43,65 @@ struct AudioHoleVerdictTests {
     @Test("A video gap over the same stretch makes it damage")
     func videoLostItToo() {
         #expect(HLSSegmentProducer.audioHoleVerdict(from: 98.56, to: 105.9, videoGaps: [(98.6, 106.0)],
-                                                    writtenVideoEnd: 106.1, settled: true) == .damage)
+                                                    videoReached: 106.1, settled: true) == .damage)
         // The gap covers only a sliver of the hole: not the same stretch.
         #expect(HLSSegmentProducer.audioHoleVerdict(from: 98.56, to: 105.9, videoGaps: [(100.0, 100.5)],
-                                                    writtenVideoEnd: 107.0, settled: true) == .intact)
+                                                    videoReached: 107.0, settled: true) == .intact)
     }
 
     @Test("Video written through the hole makes it an audio-only gap")
     func videoPlayedThrough() {
         // At the hole: the video already reaches into it.
         #expect(HLSSegmentProducer.audioHoleVerdict(from: 10, to: 12, videoGaps: [],
-                                                    writtenVideoEnd: 11.9, settled: false) == .intact)
+                                                    videoReached: 11.9, settled: false) == .intact)
         // Later: a second past the hole without a gap.
         #expect(HLSSegmentProducer.audioHoleVerdict(from: 10, to: 12, videoGaps: [],
-                                                    writtenVideoEnd: 13.1, settled: true) == .intact)
+                                                    videoReached: 13.1, settled: true) == .intact)
     }
 
     @Test("Video still behind the hole leaves it open")
     func videoLagging() {
         #expect(HLSSegmentProducer.audioHoleVerdict(from: 10, to: 12, videoGaps: [],
-                                                    writtenVideoEnd: 10.1, settled: false) == .undecided)
+                                                    videoReached: 10.1, settled: false) == .undecided)
         #expect(HLSSegmentProducer.audioHoleVerdict(from: 10, to: 12, videoGaps: [],
-                                                    writtenVideoEnd: 12.5, settled: true) == .undecided)
+                                                    videoReached: 12.5, settled: true) == .undecided)
         #expect(HLSSegmentProducer.audioHoleVerdict(from: 10, to: 12, videoGaps: [],
-                                                    writtenVideoEnd: nil, settled: true) == .undecided)
+                                                    videoReached: nil, settled: true) == .undecided)
+    }
+}
+
+// The video's own gaps, measured on decode times. The frame before a gap is written as lasting the whole
+// gap (a fragment cannot leave one), so the written end hid every gap below 10 s, and a stretch the video
+// lost too read as one it played through: the audio hole went unfilled and no skip armed.
+@Suite("Video gaps in the written video")
+struct VideoGapTests {
+    private let tb90k = AVRational(num: 1, den: 90000)
+
+    @Test("A jump between two decode times is a gap, whatever duration the frame before it was given")
+    func gapBetweenDecodeTimes() {
+        // 24 fps, then the 6.0 s to 8.042 s stretch is missing.
+        let gap = MP4SegmentMuxer.videoGap(previousDts: 538_500, dts: 723_780, timeBase: tb90k)
+        #expect(gap?.start == 538_500)
+        #expect(gap?.end == 723_780)
+    }
+
+    @Test("Consecutive frames, a slow frame rate and a missing first sample are no gap")
+    func noGap() {
+        #expect(MP4SegmentMuxer.videoGap(previousDts: 0, dts: 3750, timeBase: tb90k) == nil)
+        // 5 fps: 0.2 s per frame.
+        #expect(MP4SegmentMuxer.videoGap(previousDts: 0, dts: 18_000, timeBase: tb90k) == nil)
+        #expect(MP4SegmentMuxer.videoGap(previousDts: Int64.min, dts: 723_780, timeBase: tb90k) == nil)
+        #expect(MP4SegmentMuxer.videoGap(previousDts: 0, dts: Int64.min, timeBase: tb90k) == nil)
+    }
+
+    @Test("At the hole, the frame held across it does not count as video inside it")
+    func heldFrameIsNotPlayedThrough() {
+        // The frame before the gap starts at 5.958 s; written as lasting to 8.042 s, it used to make
+        // the hole read as played through.
+        #expect(HLSSegmentProducer.audioHoleVerdict(from: 6.0, to: 8.0, videoGaps: [],
+                                                    videoReached: 5.958, settled: false) == .undecided)
+        #expect(HLSSegmentProducer.audioHoleVerdict(from: 6.0, to: 8.0, videoGaps: [(5.958, 8.042)],
+                                                    videoReached: 8.042, settled: true) == .damage)
     }
 }
 

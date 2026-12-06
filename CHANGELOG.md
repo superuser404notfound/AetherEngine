@@ -145,6 +145,14 @@ the public-API contract.
 
 ### Fixed
 
+- **Damaged stretches shorter than 10 s are found again, and a gap in the audio alone no longer moves the
+  sound (follow-up to PR #1175).** The check for whether the video lost the same stretch as the audio looked at
+  where the written video ended. The frame before a gap is written as lasting the whole gap, so every video gap
+  under 10 s stayed hidden: the audio hole read as one the video played through, it was not filled, and the
+  skip never armed. On a test clip with 2 s missing from both tracks, the sound ran 2 s ahead of the picture for
+  the rest of the segment. Video gaps are now measured between decode times. A gap in the audio alone is now
+  filled too, since left open it had the same effect; playback still never skips it.
+
 - **Re-encoded audio stays with the picture after a gap in the source (AE#1208, reported with a repro by
   @dlev02).** A TrueHD or DTS-HD MA track goes through the audio bridge, which stamps its output from its own
   sample count. A gap in the source audio (a damaged stretch, packets the decoder rejected) put the sound ahead
