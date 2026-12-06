@@ -33,10 +33,45 @@ enum AirPlayTranscodeDecision: Equatable {
         return nil
     }
 
-    /// What a receiver has refused of the transcode route so far, per receiver for the process.
+    /// What a receiver has refused of the transcode route, as the decision reads it.
     struct ReceiverRefusals: Equatable, Sendable {
         var hevc = false
         var h264 = false
+    }
+
+    /// What a receiver refused and when. A refusal is a guess: a receiver that was only slow once (a
+    /// cold link, a 4K master) looks the same as one without the decoder. So the first refusal of a
+    /// codec lapses after `firstRefusalLifetime` and the codec is offered again; a receiver that
+    /// refuses it a second time keeps the refusal for the process. A session that starts on a codec
+    /// takes that codec's refusal away.
+    struct RefusalBook: Equatable, Sendable {
+        struct Entry: Equatable, Sendable {
+            var count: Int
+            /// Seconds on the caller's monotonic clock.
+            var lastRefusedAt: Double
+        }
+
+        /// How long a first refusal stands.
+        static let firstRefusalLifetime: Double = 600
+
+        private(set) var entries: [VideoTranscodeCodec: Entry] = [:]
+
+        mutating func refuse(_ codec: VideoTranscodeCodec, at now: Double) {
+            entries[codec] = Entry(count: (entries[codec]?.count ?? 0) + 1, lastRefusedAt: now)
+        }
+
+        mutating func started(_ codec: VideoTranscodeCodec) {
+            entries[codec] = nil
+        }
+
+        func refuses(_ codec: VideoTranscodeCodec, at now: Double) -> Bool {
+            guard let entry = entries[codec] else { return false }
+            return entry.count >= 2 || now - entry.lastRefusedAt < Self.firstRefusalLifetime
+        }
+
+        func refusals(at now: Double) -> ReceiverRefusals {
+            ReceiverRefusals(hevc: refuses(.hevc, at: now), h264: refuses(.h264, at: now))
+        }
     }
 
     /// The source side of the decision: everything but the receiver.
@@ -91,12 +126,42 @@ enum AirPlayTranscodeDecision: Equatable {
         case keepWatching
     }
 
-    /// Whether a receiver took the codec. Unlike a refused playlist (`AirPlayPlaylistDecision.receiverStart`)
-    /// a receiver that cannot decode the video fetches its segments all the same, so only the clock
-    /// counts, and the deadline has to cover the playlist ladder that runs first.
-    static func receiverStart(elapsed: Double, clockAdvanced: Double, deadline: Double) -> ReceiverStart {
-        if clockAdvanced >= AirPlayPlaylistDecision.startedClockAdvance { return .started }
-        return elapsed >= deadline ? .refused : .keepWatching
+    /// Whether a receiver took the codec, from the playhead read at each poll. Unlike a refused playlist
+    /// (`AirPlayPlaylistDecision.receiverStart`) a receiver that cannot decode the video fetches its
+    /// segments all the same, so only the clock counts, and the deadline has to cover the playlist
+    /// ladder that runs first.
+    ///
+    /// What counts is the clock running, not where it stands: playback is the sum of the small steps
+    /// between polls. A step backwards, or one larger than playback makes between two polls, is a seek.
+    /// It says nothing about the receiver, which starts over at the new place, so the progress so far
+    /// is dropped and the deadline runs again from there. (Measured against the position at load, a
+    /// viewer who resumed at 40:00 and went back to the start read as a receiver that never played.)
+    struct StartWatch: Equatable {
+        /// The largest step between two polls that is still playback: the poll interval at the top
+        /// playback rate, with room for a late poll.
+        static let largestPlaybackStep: Double = 1.5
+
+        private var lastPosition: Double
+        private var windowStartedAt: Double
+        private(set) var progressed: Double = 0
+
+        init(position: Double, at now: Double) {
+            lastPosition = position
+            windowStartedAt = now
+        }
+
+        mutating func observe(position: Double, at now: Double, deadline: Double) -> ReceiverStart {
+            let step = position - lastPosition
+            lastPosition = position
+            if step < 0 || step > Self.largestPlaybackStep {
+                progressed = 0
+                windowStartedAt = now
+                return .keepWatching
+            }
+            progressed += step
+            if progressed >= AirPlayPlaylistDecision.startedClockAdvance { return .started }
+            return now - windowStartedAt >= deadline ? .refused : .keepWatching
+        }
     }
 
     /// Whether the receiver would get no picture from the source as the routing left it. That is every
@@ -133,16 +198,6 @@ enum AirPlayTranscodeDecision: Equatable {
         }
         if !refusals.h264, hardwareEncoder(.h264) { return .taken(.h264) }
         return .notTaken(refusals.hevc || refusals.h264 ? .receiverRefusedEveryCodec : .noHardwareEncoder)
-    }
-
-    /// The refusals after a receiver did not start on a session encoded to `codec`.
-    static func refusals(_ refusals: ReceiverRefusals, afterRefusing codec: VideoTranscodeCodec) -> ReceiverRefusals {
-        var next = refusals
-        switch codec {
-        case .hevc: next.hevc = true
-        case .h264: next.h264 = true
-        }
-        return next
     }
 
     var logLine: String? {

@@ -704,7 +704,7 @@ The transcode route (`LoadOptions.transcodesVideoForAirPlayReceiver`): a source 
 | `AirPlayTranscodeDecision.swift` | Pure decision: whether a load takes the route and to which codec (HEVC first, H.264 for an SDR source a receiver refused as HEVC), the reasons it does not, and whether a receiver started on what it was handed. |
 | `VideoTranscoder.swift` | One `VTCompressionSession` for a native session, hardware only, no frame reordering, keyframes where asked. Primes itself to learn its parameter sets, so `init.mp4` is written before a source frame is decoded. Bounds the frames in flight. |
 | `VideoTranscodeStage.swift` | The route's place in `HLSSegmentProducer`, between the Demuxer and the pump: decodes video with `SoftwareVideoDecoder` (deinterlacing to one frame a field), places a keyframe on every plan boundary with a copy of the producer's cutter, and holds the other packets back so the pump still reads in timestamp order. |
-| `AetherEngine+AirPlayTranscode.swift` | The receiver ladder: watches whether a receiver started the transcode, remembers a refused codec for that receiver, and has the route decided again. |
+| `AetherEngine+AirPlayTranscode.swift` | The receiver ladder: watches whether a receiver's clock runs on the transcode (counted since the last seek), remembers a refused codec for that receiver until it lapses or the receiver plays it, and has the route decided again. |
 
 ## `View/`
 

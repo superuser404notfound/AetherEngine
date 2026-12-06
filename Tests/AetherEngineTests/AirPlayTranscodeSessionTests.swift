@@ -338,16 +338,40 @@ struct AirPlayTranscodeDecisionTests {
     @Test("a receiver that refused HEVC gets H.264 for SDR, and nothing below it")
     func ladder() {
         let sdr = source(AV_CODEC_ID_VP9, software: true)
-        let afterHEVC = AirPlayTranscodeDecision.refusals(.init(), afterRefusing: .hevc)
-        #expect(decide(sdr, refusals: afterHEVC) == .taken(.h264))
-        let afterBoth = AirPlayTranscodeDecision.refusals(afterHEVC, afterRefusing: .h264)
-        #expect(decide(sdr, refusals: afterBoth) == .notTaken(.receiverRefusedEveryCodec))
+        var book = AirPlayTranscodeDecision.RefusalBook()
+        book.refuse(.hevc, at: 0)
+        #expect(decide(sdr, refusals: book.refusals(at: 1)) == .taken(.h264))
         // H.264 carries no HDR a receiver honours, so an HDR source has one rung.
         let hdr = source(AV_CODEC_ID_AV1, software: true, hdr: true)
         #expect(decide(hdr) == .taken(.hevc))
-        #expect(decide(hdr, refusals: afterHEVC) == .notTaken(.receiverRefusedEveryCodec))
+        #expect(decide(hdr, refusals: book.refusals(at: 1)) == .notTaken(.receiverRefusedEveryCodec))
+        book.refuse(.h264, at: 1)
+        #expect(decide(sdr, refusals: book.refusals(at: 2)) == .notTaken(.receiverRefusedEveryCodec))
         #expect(decide(hdr, encoders: [.h264]) == .notTaken(.noHardwareEncoder))
         #expect(decide(sdr, encoders: [.h264]) == .taken(.h264))
+    }
+
+    @Test("a first refusal lapses, a start takes it away, a second one stays")
+    func refusalsCorrectThemselves() {
+        let lifetime = AirPlayTranscodeDecision.RefusalBook.firstRefusalLifetime
+        var book = AirPlayTranscodeDecision.RefusalBook()
+        book.refuse(.hevc, at: 100)
+        #expect(book.refuses(.hevc, at: 100 + lifetime - 1))
+        // A receiver that was only slow gets the codec again.
+        #expect(!book.refuses(.hevc, at: 100 + lifetime))
+        #expect(!book.refuses(.h264, at: 100))
+
+        var started = book
+        started.started(.hevc)
+        #expect(!started.refuses(.hevc, at: 101))
+        // Playing H.264 says nothing about HEVC.
+        var other = book
+        other.started(.h264)
+        #expect(other.refuses(.hevc, at: 101))
+
+        // Refused again when it was offered again: it has no decoder for it.
+        book.refuse(.hevc, at: 100 + lifetime + 5)
+        #expect(book.refuses(.hevc, at: 100 + lifetime * 10))
     }
 
     @Test("the picture follows a receiver only where one was missing at load and the source can come back")
@@ -365,12 +389,60 @@ struct AirPlayTranscodeDecisionTests {
         #expect(!follows(true, false, url: false, custom: false))
     }
 
-    @Test("only the clock says a receiver took the codec")
+    @Test("the clock running says a receiver took the codec, wherever the playhead stands")
     func receiverStart() {
-        #expect(AirPlayTranscodeDecision.receiverStart(elapsed: 3, clockAdvanced: 0.6, deadline: 20) == .started)
-        #expect(AirPlayTranscodeDecision.receiverStart(elapsed: 3, clockAdvanced: 0.1, deadline: 20) == .keepWatching)
-        #expect(AirPlayTranscodeDecision.receiverStart(elapsed: 20, clockAdvanced: 0.1, deadline: 20) == .refused)
+        typealias Watch = AirPlayTranscodeDecision.StartWatch
+        var playing = Watch(position: 10, at: 0)
+        #expect(playing.observe(position: 10.25, at: 0.25, deadline: 20) == .keepWatching)
+        #expect(playing.observe(position: 10.5, at: 0.5, deadline: 20) == .started)
+
+        var silent = Watch(position: 10, at: 0)
+        #expect(silent.observe(position: 10, at: 19.75, deadline: 20) == .keepWatching)
+        #expect(silent.observe(position: 10.1, at: 20, deadline: 20) == .refused)
     }
+
+    @Test("resumed at 40:00, cast, back to the start within 20 s: the receiver is not called a refusal")
+    func backwardSeekIsNotARefusal() {
+        var watch = AirPlayTranscodeDecision.StartWatch(position: 2400, at: 0)
+        var now = 0.0
+        var position = 2400.0
+        // The receiver plays for three seconds.
+        var verdicts: [AirPlayTranscodeDecision.ReceiverStart] = []
+        for _ in 0..<12 {
+            now += 0.25; position += 0.25
+            verdicts.append(watch.observe(position: position, at: now, deadline: 20))
+        }
+        #expect(verdicts.contains(.started))
+
+        // The same seek on a watch that has seen no playback yet, and playback from the start after it.
+        watch = AirPlayTranscodeDecision.StartWatch(position: 2400, at: 0)
+        now = 3
+        #expect(watch.observe(position: 2400, at: now, deadline: 20) == .keepWatching)
+        now = 5; position = 0
+        #expect(watch.observe(position: position, at: now, deadline: 20) == .keepWatching)
+        var afterSeek: [AirPlayTranscodeDecision.ReceiverStart] = []
+        // The receiver buffers at the new place past the deadline counted from the load...
+        while now < 21 {
+            now += 0.25
+            afterSeek.append(watch.observe(position: position, at: now, deadline: 20))
+        }
+        #expect(!afterSeek.contains(.refused))
+        // ...and then plays.
+        now += 0.25; position += 0.25
+        #expect(watch.observe(position: position, at: now, deadline: 20) == .keepWatching)
+        now += 0.25; position += 0.25
+        #expect(watch.observe(position: position, at: now, deadline: 20) == .started)
+    }
+
+    @Test("a seek forward is not playback, and a receiver silent after it is still called")
+    func forwardSeekIsNotAStart() {
+        var watch = AirPlayTranscodeDecision.StartWatch(position: 0, at: 0)
+        #expect(watch.observe(position: 600, at: 1, deadline: 20) == .keepWatching)
+        #expect(watch.progressed == 0)
+        #expect(watch.observe(position: 600, at: 20.5, deadline: 20) == .keepWatching)
+        #expect(watch.observe(position: 600, at: 21, deadline: 20) == .refused)
+    }
+
 }
 
 /// The engine's own load, with the receiver stood in for: a Mac never has a wireless AirPlay route.

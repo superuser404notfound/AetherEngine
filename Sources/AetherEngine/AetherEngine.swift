@@ -3244,7 +3244,7 @@ public final class AetherEngine: ObservableObject {
     var sessionVideoTranscodeCodec: VideoTranscodeCodec?
     /// What a receiver refused of the transcode route this process, by route UID. Nothing reports what
     /// a receiver decodes, so each rung is offered once and remembered, like `airPlayReceiversRefusingHDRMaster`.
-    var airPlayReceiversRefusingTranscode: [String: AirPlayTranscodeDecision.ReceiverRefusals] = [:]
+    var airPlayReceiversRefusingTranscode: [String: AirPlayTranscodeDecision.RefusalBook] = [:]
     var airPlayTranscodeWatchdog: Task<Void, Never>?
     /// A custom source whose receiver refused the transcode: the route is decided again at the host's
     /// next load, which `airPlayRouteAwaitsLoad` asks for. Cleared in stopInternal.
@@ -6935,7 +6935,8 @@ public final class AetherEngine: ObservableObject {
                 softwareCannotRepresent: cannotRepresent)
             let decision = AirPlayTranscodeDecision.decide(
                 enabled: true, source: source,
-                refusals: receiverUID.flatMap { airPlayReceiversRefusingTranscode[$0] } ?? .init(),
+                refusals: receiverUID.flatMap { airPlayReceiversRefusingTranscode[$0] }?
+                    .refusals(at: Self.monotonicSeconds()) ?? .init(),
                 hardwareEncoder: {
                     VideoTranscoder.hardwareEncoderAvailable(
                         codec: $0, width: source.width, height: source.height,
@@ -7119,6 +7120,10 @@ public final class AetherEngine: ObservableObject {
                     // paused session, which mounts paused) never decoded the frame at the playhead.
                     softwareHost?.pause()
                 }
+                // The receiver answer can change while a load runs (the host learns that this output
+                // is audio-only), and the recheck only acts on a settled session: ask again now, so a
+                // route decided for the old answer does not stand until the next route change.
+                recheckInterlaceRouteForAirPlayReceiver()
                 startMemoryProbe()
                 startLiveTelemetrySampler()
                 armDisplayModeDiagnostic(gen: gen, backend: "software",
@@ -7283,6 +7288,10 @@ public final class AetherEngine: ObservableObject {
                     armAirPlayProgressWatchdog(gen: gen, position: startPosition ?? 0)
                     armAirPlayTranscodeWatchdog(gen: gen)
                 }
+                // The receiver answer can change while a load runs (the host learns that this output
+                // is audio-only), and the recheck only acts on a settled session: ask again now, so a
+                // route decided for the old answer does not stand until the next route change.
+                recheckInterlaceRouteForAirPlayReceiver()
                 startMemoryProbe()
                 startLiveTelemetrySampler()
                 armDisplayModeDiagnostic(gen: gen, backend: "native",
