@@ -1110,14 +1110,21 @@ struct HLSLiveIngestStartupOptimizationTests {
         v1.m4s
         """.utf8)
         let audioSeg = Self.makeTSSegment(tag: 31)
+        // The map is fMP4 but the segment under it is MPEG-TS, a carriage the ingest refuses
+        // (`unsupportedSegmentFormat`); fMP4 itself plays since the live ingest reads EXT-X-MAP.
+        let initSection = FragmentedMP4LiveFixture.initSection(.video)
+        let tsUnderMap = Self.makeTSSegment(tag: 32)
 
-        // 1. Direct HLSLiveIngestReader: main variant goes terminal on EXT-X-MAP after eagerly starting
-        // its companion audio reader; companion must close without waiting for caller reader.close().
+        // 1. Direct HLSLiveIngestReader: main variant goes terminal on an EXT-X-MAP segment that is not
+        // fMP4 after eagerly starting its companion audio reader; companion must close without waiting
+        // for caller reader.close().
         do {
             let origin = try #require(GatedHLSOrigin(
                 routes: [
                     "/master.m3u8": .init(status: 200, body: Self.demuxedMasterPlaylist),
                     "/video.m3u8": .init(status: 200, body: fmp4VideoPlaylist),
+                    "/init.mp4": .init(status: 200, body: initSection),
+                    "/v1.m4s": .init(status: 200, body: tsUnderMap),
                     "/audio.m3u8": .init(status: 200, body: Self.liveTwoSegmentAudioPlaylist),
                     "/a1.ts": .init(status: 200, body: audioSeg),
                     "/a2.ts": .init(status: 200, body: audioSeg),
@@ -1144,6 +1151,8 @@ struct HLSLiveIngestStartupOptimizationTests {
                 routes: [
                     "/master.m3u8": .init(status: 200, body: Self.demuxedMasterPlaylist),
                     "/video.m3u8": .init(status: 200, body: fmp4VideoPlaylist),
+                    "/init.mp4": .init(status: 200, body: initSection),
+                    "/v1.m4s": .init(status: 200, body: tsUnderMap),
                     "/audio.m3u8": .init(status: 200, body: Self.liveTwoSegmentAudioPlaylist),
                     "/a1.ts": .init(status: 200, body: audioSeg),
                     "/a2.ts": .init(status: 200, body: audioSeg),
