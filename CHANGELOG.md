@@ -465,7 +465,8 @@ the public-API contract.
   480p title that needs 400 KB. Each request is now one subsegment as the sidx declares it, the next one
   is requested whenever the current one is read, and the open asks for the first subsegment of every file
   at once. A body cut off part-way is fetched again from where it stopped and never kept short. First
-  frame against a 150 ms, 8 Mb/s origin: 4.9 s to 1.3-1.7 s.
+  frame against a 150 ms, 8 Mb/s origin: 4.9 s to 1.3-1.7 s. An origin with a request ceiling
+  (`maxConcurrentSourceRequests`) gets no fetches ahead and is read one request at a time as before.
 - **The FEL curve fold holds far less memory between fits (AE#1209, reported by @dlev02).** Its two
   VideoToolbox sessions (the 4K base layer and the 1080p enhancement layer) stayed open for the whole film
   next to the player's own decoder, and every enhancement-layer frame was copied into a pool of its own just

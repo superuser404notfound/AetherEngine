@@ -285,6 +285,63 @@ struct DASHVirtualMP4Tests {
         #expect(served == Self.readAll(try Self.reader(), chunk: 32 * 1024))
     }
 
+    /// A source that fetches ranges itself, slowly enough for fetches to overlap, and records how many
+    /// ran at once and where each one started.
+    final class CountingFetcher: IOReader, ByteRangeFetching, @unchecked Sendable {
+        let data: Data
+        let budgetURL: URL?
+        private let inner: DataIOReader
+        private let lock = NSLock()
+        private var running = 0
+        private(set) var peak = 0
+        private(set) var offsets: [Int64] = []
+        init(_ data: Data, budgetURL: URL?) { self.data = data; self.budgetURL = budgetURL; inner = DataIOReader(data: data) }
+        func read(_ buffer: UnsafeMutablePointer<UInt8>?, size: Int32) -> Int32 { inner.read(buffer, size: size) }
+        func seek(offset: Int64, whence: Int32) -> Int64 { inner.seek(offset: offset, whence: whence) }
+        func close() {}
+        func fetchRange(offset: Int64, length: Int) -> [UInt8]? {
+            lock.withLock { running += 1; peak = max(peak, running); offsets.append(offset) }
+            defer { lock.withLock { running -= 1 } }
+            usleep(5_000)
+            let end = min(Int(offset) + length, data.count)
+            guard Int(offset) < end else { return nil }
+            return [UInt8](data[Int(offset)..<end])
+        }
+    }
+
+    /// Quint's review of PR #1214: the fetches ahead are speculative and must not push an origin the
+    /// host limited to one request past it. With a ceiling set, each file is read one request at a time.
+    @Test("an origin limited to one request gets no fetches ahead")
+    func hostLimitKeepsReadsSerial() throws {
+        let url = URL(string: "http://dash-limit-\(UUID().uuidString.lowercased()).invalid/")!
+        OriginRequestBudget.shared.setHostLimit(1, for: url)
+        defer { OriginRequestBudget.shared.setHostLimit(nil, for: url) }
+        let sources = [DASHFixture.video, DASHFixture.audio1, DASHFixture.audio2].map { CountingFetcher($0, budgetURL: url) }
+        let reader = try DASHVirtualMP4Reader(layout: Self.layout(), sources: sources)
+        defer { reader.close() }
+        reader.prefetchOpeningSubsegments()
+        let served = Self.readAll(reader, chunk: 32 * 1024)
+        #expect(served == Self.readAll(try Self.reader(), chunk: 32 * 1024))
+        #expect(sources.allSatisfy { $0.peak == 1 })
+    }
+
+    /// Quint's review of PR #1214: past the last subsegment the next block lies outside everything the
+    /// layout serves, so nothing is fetched there.
+    @Test("nothing is fetched outside the subsegments")
+    func noFetchOutsideSubsegments() throws {
+        let layout = try Self.layout()
+        let sources = [DASHFixture.video, DASHFixture.audio1, DASHFixture.audio2].map { CountingFetcher($0, budgetURL: nil) }
+        let reader = DASHVirtualMP4Reader(layout: layout, sources: sources)
+        reader.prefetchOpeningSubsegments()
+        let served = Self.readAll(reader, chunk: 32 * 1024)
+        reader.close()
+        #expect(served == Self.readAll(try Self.reader(), chunk: 32 * 1024))
+        for (s, source) in sources.enumerated() {
+            let starts = Set(layout.pieces.filter { $0.source == s }.map(\.sourceOffset))
+            #expect(source.offsets.allSatisfy { starts.contains($0) }, "source \(s): \(source.offsets.sorted())")
+        }
+    }
+
     @Test("every subsegment of every file is placed once, interleaved by start time")
     func layoutShape() throws {
         let layout = try Self.layout()

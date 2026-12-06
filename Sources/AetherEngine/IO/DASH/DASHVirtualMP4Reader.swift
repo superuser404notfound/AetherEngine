@@ -277,14 +277,19 @@ final class DASHVirtualMP4Reader: IOReader, SourceTransferCounting, @unchecked S
         /// start; outside every subsegment (never served by the layout), a `maxBlock` slice of the file.
         func range(containing offset: Int64) -> (start: Int64, end: Int64)? {
             guard offset >= 0, fileSize <= 0 || offset < fileSize else { return nil }
-            var lo = 0, hi = spans.count - 1, hit: (start: Int64, end: Int64)?
-            while lo <= hi {
-                let mid = (lo + hi) / 2
-                if spans[mid].end <= offset { lo = mid + 1 } else if spans[mid].start > offset { hi = mid - 1 } else { hit = spans[mid]; break }
-            }
+            let hit = span(containing: offset)
             let (base, limit) = hit.map { ($0.start, $0.end) } ?? (0, fileSize > 0 ? fileSize : Int64.max)
             let start = base + (offset - base) / Self.maxBlock * Self.maxBlock
             return (start, min(limit, start + Self.maxBlock))
+        }
+
+        private func span(containing offset: Int64) -> (start: Int64, end: Int64)? {
+            var lo = 0, hi = spans.count - 1
+            while lo <= hi {
+                let mid = (lo + hi) / 2
+                if spans[mid].end <= offset { lo = mid + 1 } else if spans[mid].start > offset { hi = mid - 1 } else { return spans[mid] }
+            }
+            return nil
         }
 
         private func block(containing offset: Int64) -> (Int64, [UInt8])? {
@@ -322,11 +327,27 @@ final class DASHVirtualMP4Reader: IOReader, SourceTransferCounting, @unchecked S
 
         /// Requests the block holding `offset` in the background, once, when the source can fetch a
         /// range without its read cursor.
+        ///
+        /// Only inside a subsegment: past the last one, or in a gap between two, there is nothing the
+        /// layout will serve, and a fetch there would be up to `maxBlock` of bytes nobody reads.
+        ///
+        /// A fetch ahead is speculative, so it never pushes an origin past its ceiling. Where one is
+        /// set (`LoadOptions.maxConcurrentSourceRequests`, or one learned from 429/503 refusals) the
+        /// reads stay serial, one request at a time as before; otherwise each fetch ahead takes a free
+        /// slot without waiting (`tryAcquire`), so a pacer's quiet period holds them back too.
         func prefetch(at offset: Int64) {
-            guard fetcher != nil, let next = self.range(containing: offset) else { return }
+            guard let fetcher, span(containing: offset) != nil,
+                  let next = self.range(containing: offset) else { return }
+            var ticket: OriginRequestBudget.Ticket?
+            if let url = fetcher.budgetURL {
+                guard OriginRequestBudget.shared.limit(for: url) == nil,
+                      let granted = OriginRequestBudget.shared.tryAcquire(for: url, label: "dash-ahead") else { return }
+                ticket = granted
+            }
             lock.lock()
             guard !shutDownCalled, blocks[next.start] == nil, inFlight[next.start] == nil else {
                 lock.unlock()
+                OriginRequestBudget.shared.release(ticket)
                 return
             }
             let pending = Pending()
@@ -334,6 +355,7 @@ final class DASHVirtualMP4Reader: IOReader, SourceTransferCounting, @unchecked S
             lock.unlock()
             DispatchQueue.global(qos: .userInitiated).async { [self] in
                 let bytes = fetch(next, prefetch: true)
+                OriginRequestBudget.shared.release(ticket)
                 lock.lock()
                 inFlight[next.start] = nil
                 if let bytes { store(next.start, bytes) }
@@ -403,4 +425,10 @@ final class DASHVirtualMP4Reader: IOReader, SourceTransferCounting, @unchecked S
 protocol ByteRangeFetching: AnyObject {
     /// The bytes `offset..<offset + length`, or nil when they could not be fetched.
     func fetchRange(offset: Int64, length: Int) -> [UInt8]?
+    /// The origin whose request budget a fetch ahead is charged to; nil for a source with none.
+    var budgetURL: URL? { get }
+}
+
+extension ByteRangeFetching {
+    var budgetURL: URL? { nil }
 }

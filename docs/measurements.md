@@ -413,6 +413,20 @@ Samples were taken at the start position and, for the comparison below, at the m
 - With an MPEG-2 decode in the same process, the totals move by up to 0.6 ms from run to run, because the decoder's threads are counted too. The raw-input runs above repeat within 0.1 ms after the first.
 - Not measured on an Apple TV yet.
 
+### DASH subsegment fetches (AE#1212)
+
+Measured with `aetherctl play` on a Mac (M3, macOS 27) against a synthetic DASH title (300 s, 852x480 H.264 at about 540 kb/s with 5 s subsegments, plus AAC, one sidx per file) behind a range origin with a per-request first-byte delay and a per-connection rate limit, 3 runs each. It decided the subsegment cache and the fetch ahead in [formats.md](formats.md#mpeg-dash-on-demand).
+
+| Origin | Before: open / first frame | After: open / first frame |
+|---|---|---|
+| 150 ms first byte, 8 Mb/s | 4744 to 4767 ms / 4.94 to 4.99 s | 638 to 649 ms / 1.33 to 1.66 s |
+| 400 ms first byte, 3 Mb/s | 12580 to 12620 ms / 12.9 to 13.4 s | 1650 to 1658 ms / 3.17 to 3.20 s |
+
+- Before, the cache held eight 1 MiB blocks per file counted from byte 0, filled through the ranged reader's window that starts at 256 KiB. The open fetched each file's head again and then 256 KiB, 512 KiB and 1 MiB in series: about 3.5 MB in six requests before the first frame, where the first subsegment of each file is about 400 KB together.
+- After, the open asks for both heads and then the first subsegment of each file in parallel.
+- Over 60 s of the 480p title: 50 requests and 10.0 MB after, 12 requests and 21.5 MB before (the old path fetched far ahead in long ranges).
+- Without any block cache, one video file took 1,042 requests for 45 s; the 1 MiB block cache brought that to 65.
+
 ## Engine architecture
 
 Measurements behind [architecture.md](architecture.md), [architecture-native.md](architecture-native.md) and [architecture-software.md](architecture-software.md).

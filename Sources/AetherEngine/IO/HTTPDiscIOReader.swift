@@ -634,6 +634,8 @@ private final class RangeFetchDelegate: NSObject, URLSessionDataDelegate, @unche
 /// read. `fetchWithRetry` touches only the cancel flag and the transfer tally, each under its own lock,
 /// so it is safe beside a `read` on another thread and leaves the read cursor where it was.
 extension HTTPDiscIOReader: ByteRangeFetching {
+    var budgetURL: URL? { url }
+
     /// All of `offset..<offset + length` or nil, never less. A connection that drops part-way (Wi-Fi
     /// roaming, a CDN reset) still ends in a 206 that starts where asked, so `fetchWithRetry` hands back
     /// the shorter body as a success; `read` copes because its caller asks again for the rest, but a
