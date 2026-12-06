@@ -201,6 +201,14 @@ the public-API contract.
   The full-pace test checks the log for charged reconnects instead of a two-second clock, which once read
   18 s in the full suite.
 
+- **A live session on the loopback route publishes its buffer (AE#1205).** A live channel played through
+  AVPlayer had no segment plan, so the disk cache's read-ahead was always 0 and `bufferedPosition` stayed equal
+  to `currentTime` for the whole session, however much AVPlayer held. A host that reads the buffer saw an empty
+  one on every live channel, and a watchdog that waits for `bufferedPosition` to stop moving never fired, since
+  it followed the clock. It now counts AVPlayer's loaded range contiguous with the playhead, or the disk band
+  when that reaches further, as the documented contract says, and refreshes it on every change of AVPlayer's
+  loaded ranges, so a paused live session follows them too. VOD reads as before.
+
 - **A resumed title ends on time when it reaches its end (AE#1177).** A session that started mid-title can
   run with AVPlayer's clock a second or two behind the title's own time. At the real end the engine read that
   as an early end and seeked into nothing, so the state sat on buffering or paused and `.ended` came 20 s

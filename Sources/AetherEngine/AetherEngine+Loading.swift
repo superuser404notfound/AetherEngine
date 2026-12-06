@@ -1891,9 +1891,11 @@ extension AetherEngine {
                     && Self.nativeWaitIsRebuffer(status: host.timeControlStatus, reason: reason)
             }
             .store(in: &nativeCancellables)
-        // AE#1168: AVPlayer's own buffer is what a stall waits on, so its growth moves the reading.
         host.$loadedVideoRanges
-            .sink { [weak self] ranges in self?.refreshRebufferProgress(nativeRanges: ranges) }
+            .sink { [weak self, weak host] ranges in
+                guard let self, let host else { return }
+                self.loopbackPlayerRangesChanged(ranges, rendered: host.renderedTime)
+            }
             .store(in: &nativeCancellables)
 
         // #93 residual: every stall opens the spurious-pause recovery window (a fresh stall resets
@@ -3561,7 +3563,9 @@ extension AetherEngine {
 // Shared by picture ticks and the independent cache sampler. A paused picture
 // keeps its source-axis position while the real contiguous cache can advance.
 extension AetherEngine {
-    func refreshNativeBufferedPosition(playlistSeconds rendered: Double) {
+    /// `playerRanges`: AVPlayer's loaded ranges when the caller holds a fresher copy than the host's mirror:
+    /// the loopback route's `$loadedVideoRanges` sink, which runs before the host's property is set. nil reads the mirror.
+    func refreshNativeBufferedPosition(playlistSeconds rendered: Double, playerRanges: [(Double, Double)]? = nil) {
         // A native seek publishes its target as `currentTime` up front and holds it there until the
         // picture lands, while AVPlayer still renders the frame it left. Measuring from that frame put
         // the buffer on another axis than the playhead: thousands of seconds "ahead" after a backward
@@ -3573,9 +3577,31 @@ extension AetherEngine {
             ? value + liveSessionShiftSeconds + liveItemAxisOffsetSeconds
             : PresentationAxis.display(
                 sourcePTS: value + shift, origin: displayOrigin(forShift: shift))
-        let readAhead = nativeVideoSession?
+        let diskReadAhead = nativeVideoSession?
             .contiguousForwardReadAheadSeconds(playlistSeconds: value) ?? 0
-        clock.bufferedPosition = max(clock.currentTime, anchorDisplay + max(0, readAhead))
+        let readAhead = Self.nativeReadAheadSeconds(
+            diskReadAhead: diskReadAhead, playerRanges: playerRanges ?? nativeHost?.loadedVideoRanges ?? [], playhead: value)
+        clock.bufferedPosition = max(clock.currentTime, anchorDisplay + readAhead)
+    }
+
+    /// The loopback route's `$loadedVideoRanges` sink. AE#1168: AVPlayer's own buffer is what a stall waits
+    /// on, so its growth moves the rebuffer reading. AE#1205: it is also part of `bufferedPosition`, refreshed
+    /// on every change of those ranges as on the bypass (AE#935), so a paused live session follows AVPlayer's
+    /// growth without a picture tick.
+    func loopbackPlayerRangesChanged(_ ranges: [(Double, Double)], rendered: Double) {
+        refreshRebufferProgress(nativeRanges: ranges)
+        guard nativeVideoSession != nil else { return }
+        refreshNativeBufferedPosition(playlistSeconds: rendered, playerRanges: ranges)
+    }
+
+    /// Seconds contiguously available ahead of the playhead on the loopback route: what AVPlayer already
+    /// holds (`playerRanges`, item axis, the same axis as `playhead`) or the disk cache band above it,
+    /// whichever reaches further. A live session has no segment plan, so its disk read-ahead is always 0
+    /// and AVPlayer's loaded range is the whole answer.
+    nonisolated static func nativeReadAheadSeconds(diskReadAhead: Double, playerRanges: [(Double, Double)],
+                                                   playhead: Double) -> Double {
+        let playerAhead = NativeAVPlayerHost.contiguousBufferedEnd(ranges: playerRanges, now: playhead) - playhead
+        return max(0, diskReadAhead, playerAhead)
     }
 }
 
