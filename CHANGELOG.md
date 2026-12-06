@@ -12,6 +12,8 @@ the public-API contract.
 
 ### Added
 
+- **`LoadOptions.transcodesVideoForAirPlayReceiver` puts the picture of a software-decoded title on an AirPlay receiver (AE#1216).** VP9, AV1, MPEG-2, VC-1 and the rest of what the software host draws reached a receiver as sound alone, because that host's layer stays on the device. With the option on and a video receiver on the route, such a source is decoded here, encoded by the hardware encoder (HEVC, Main10 for HDR, H.264 for an SDR source a receiver refused as HEVC) with a keyframe on every segment boundary, and served on the native path. Interlaced content is deinterlaced on the device first. An audio-only output never takes the route. `$videoTranscode` says what is in use.
+
 - **`LoadOptions.readsContainerAttachmentsAtFirstFrame` starts the font side read right after the first
   frame (AE#1202, patch by @samimt55).** By default the second reader waits until playback holds 15 s
   ahead, and gives up after 10 s. A host that draws ASS with the embedded fonts on a slow link can skip that wait and accept that the read shares the
@@ -86,6 +88,11 @@ the public-API contract.
   nowhere to put it. A local `.mpd` opened as a media file and failed, since FFmpeg has no DASH demuxer. A
   `file://` URL ending in `.mpd` now takes the AE#859 path, on both routes and in `probe`. Its MPD-level
   `BaseURL` names the origin that gets credential headers; every other header reaches every representation host.
+
+- **`$airPlayRouteAwaitsLoad` tells a host when only its load moves the picture to the AirPlay receiver.**
+  Interlaced H.264 follows a video receiver by itself on a URL source (AE#1070), but a custom source keeps
+  the route it loaded with, and nothing told the host that the receiver answer had changed under it. The flag
+  is true while that is the case, so a host can load the source again at the playhead.
 
 - **Clear-key CENC decryption for MP4 and fragmented MP4 (AE#1180).** `LoadOptions.decryption` takes a
   `ClearKeyDecryption` with a default key, keys by key ID, or both, 16 bytes each. The demuxer decrypts every

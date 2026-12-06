@@ -81,6 +81,27 @@ struct Issue1070AirPlayInterlaceTests {
             receiverAtLoad: false, receiverNow: true, sessionSettled: true, reopensAtPosition: false))
     }
 
+    @Test("a custom source the interlace rule routed waits for the host's load when the receiver answer changes")
+    func customSourceAwaitsHostLoad() {
+        // Viewer picks the Apple TV on a software-deinterlaced file, then lets go of it on the native route.
+        #expect(AetherEngine.airPlayRouteAwaitsLoad(
+            receiverAtLoad: false, receiverNow: true, reopensAtPosition: false, customSourceIsSeekable: true))
+        #expect(AetherEngine.airPlayRouteAwaitsLoad(
+            receiverAtLoad: true, receiverNow: false, reopensAtPosition: false, customSourceIsSeekable: true))
+        // The answer the route was decided with still holds.
+        #expect(!AetherEngine.airPlayRouteAwaitsLoad(
+            receiverAtLoad: true, receiverNow: true, reopensAtPosition: false, customSourceIsSeekable: true))
+        // Interlace had no say in the route.
+        #expect(!AetherEngine.airPlayRouteAwaitsLoad(
+            receiverAtLoad: nil, receiverNow: true, reopensAtPosition: false, customSourceIsSeekable: true))
+        // A URL source reloads by itself (`interlaceRouteNeedsReload`); the host has nothing to do.
+        #expect(!AetherEngine.airPlayRouteAwaitsLoad(
+            receiverAtLoad: false, receiverNow: true, reopensAtPosition: true, customSourceIsSeekable: false))
+        // A forward-only custom source has no playhead to load again at.
+        #expect(!AetherEngine.airPlayRouteAwaitsLoad(
+            receiverAtLoad: false, receiverNow: true, reopensAtPosition: false, customSourceIsSeekable: false))
+    }
+
     /// Audit LOAD-207: the catch restored the old answer whenever the field still read the new one.
     /// A host load that superseded the reload and routed with no receiver writes that same value, and
     /// the restore then told the new session it was loaded under a receiver, so picking an Apple TV

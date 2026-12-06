@@ -44,6 +44,10 @@ final class HLSSegmentProducer: @unchecked Sendable {
         /// Sodalite#236: the session's "this is 2:3 film" verdict, shared by every producer so one that
         /// starts after a seek retimes from its first frame. Only read when `frameGrid` is 24p.
         let pulldownLatch: PulldownCadenceLatch?
+        /// The transcode route (`LoadOptions.transcodesVideoForAirPlayReceiver`): the session's encoder.
+        /// Non-nil makes `codecpar` the encoder's output and puts a `VideoTranscodeStage` between the
+        /// demuxer and the pump, so the source's own video packets never reach the muxer.
+        let transcoder: VideoTranscoder?
 
         init(
             codecpar: UnsafePointer<AVCodecParameters>,
@@ -58,8 +62,10 @@ final class HLSSegmentProducer: @unchecked Sendable {
             nalFramingLatch: NALFramingLatch? = nil,
             stereo: StereoVideoSignal? = nil,
             frameGrid: CFRFrameGrid? = nil,
-            pulldownLatch: PulldownCadenceLatch? = nil
+            pulldownLatch: PulldownCadenceLatch? = nil,
+            transcoder: VideoTranscoder? = nil
         ) {
+            self.transcoder = transcoder
             self.stereo = stereo
             self.frameGrid = frameGrid
             self.pulldownLatch = pulldownLatch
@@ -606,6 +612,8 @@ final class HLSSegmentProducer: @unchecked Sendable {
     /// H.264 stream whose SPS allows field pictures.
     var fieldJoiner: H264FieldPairJoiner?
     private var fieldJoinerDecided = false
+    /// The transcode route's stage, created on the first read when `videoConfig.transcoder` is set.
+    private var transcodeStage: VideoTranscodeStage?
     private var loggedFirstDtsDrop = false
     private var loggedFirstAudioDtsBump = false
 
@@ -1332,6 +1340,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
         discardPregateScanState()
         fieldJoiner?.reset()
         rpuGapFiller?.reset()
+        transcodeStage?.reset()
         #if DolbyVisionFelCurves
         felLookahead?.reset()
         #endif
@@ -3488,6 +3497,27 @@ final class HLSSegmentProducer: @unchecked Sendable {
 
     /// AE#1070: the main demuxer's packets with PAFF field pairs joined, see `H264FieldPairJoiner`.
     private func readMainSourcePacket() throws -> UnsafeMutablePointer<AVPacket>? {
+        if let transcoder = videoConfig.transcoder {
+            if transcodeStage == nil {
+                guard let stream = demuxer.stream(at: videoStreamIndex) else {
+                    throw VideoTranscoderError.sourceStreamMissing
+                }
+                let demuxer = self.demuxer
+                transcodeStage = try VideoTranscodeStage(
+                    transcoder: transcoder,
+                    stream: stream,
+                    videoStreamIndex: videoStreamIndex,
+                    timeBase: sourceVideoTimeBase,
+                    cutter: vodCutter,
+                    desiredFirstTfdtPts: desiredFirstVideoTfdtPts,
+                    planAnchorPts: planAnchorVideoPts,
+                    restartTargetPts: restartTargetVideoPts,
+                    fallbackDurationTicks: videoFallbackDurationPts,
+                    timeBaseForStream: { demuxer.stream(at: $0)?.pointee.time_base },
+                    isCancelled: { [weak self] in self?.checkShouldStop() ?? true })
+            }
+            return try transcodeStage?.next { try demuxer.readPacket() }
+        }
         if !fieldJoinerDecided {
             fieldJoinerDecided = true
             if let stream = demuxer.stream(at: videoStreamIndex), let codecpar = stream.pointee.codecpar {
@@ -5085,6 +5115,8 @@ final class HLSSegmentProducer: @unchecked Sendable {
 
         freeReplayPackets()
         freeMergeLookaheads()
+        transcodeStage?.close()
+        transcodeStage = nil
         if let joiner = fieldJoiner {
             if joiner.pairsJoined > 0 || joiner.unpairedFields > 0 {
                 EngineLog.emit("[HLSSegmentProducer] AE#1070 field pairs joined=\(joiner.pairsJoined) "

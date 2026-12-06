@@ -1050,6 +1050,7 @@ extension AetherEngine {
         dvrWindowSeconds: Double? = nil,
         liveRejoin: Bool = false,
         preopenedDemuxer: Demuxer? = nil,
+        videoTranscode: VideoTranscodeCodec? = nil,
         keepsMediaPlaylistRoute: Bool = false,
         autostarts: Bool,
         generation: UInt64,
@@ -1171,7 +1172,8 @@ extension AetherEngine {
             forwardBufferSegments: forwardBufferSegmentsForSession(loadedOptions.forwardBufferSegments),
             sessionCacheByteBudget: loadedOptions.sessionCacheByteBudget,
             sessionCacheHardLimitBytes: loadedOptions.sessionCacheHardLimitBytes,
-            sessionCacheFreeReserveBytes: loadedOptions.sessionCacheFreeReserveBytes
+            sessionCacheFreeReserveBytes: loadedOptions.sessionCacheFreeReserveBytes,
+            videoTranscode: videoTranscode
         )
         sessionCacheStatusToken &+= 1
         let cacheStatusToken = sessionCacheStatusToken
@@ -1631,6 +1633,7 @@ extension AetherEngine {
             throw Self.hostFacingLoadError(failure)
         }
         self.nativeVideoSession = session
+        self.videoTranscode = session.videoTranscodeStatus
         outputRouteHandedOver = true
         if let event = session.pendingVODVideoConfigurationMismatch {
             await handleVODVideoConfigurationChange(session: session, epoch: event.epoch,
@@ -2962,6 +2965,10 @@ extension AetherEngine {
         let previousAudioIndex = activeAudioTrackIndex
         // Snapshot before stopInternal wipes state. Must reload on the same backend: loadNative on a SW-routed AV1 source throws unsupportedCodec (HLSVideoEngine only accepts HEVC / H.264 / VP9 / probed-AV1).
         let wasOnSoftwarePath = (playbackBackend == .software)
+        // The transcode route is part of that backend: a native rebuild of a source it took has to
+        // keep encoding it, and the receiver answer the route was decided with still stands.
+        let preservedVideoTranscode = sessionVideoTranscodeCodec
+        let preservedTranscodeReceiverAtLoad = transcodeRouteReceiverAtLoad
         // AE#461 follow-up: which host this rebuild hands the source to. This used to be
         // `wasOnSoftwarePath` alone, which made a `preferredDecodePath` correction on a custom source
         // accepted, logged as applied and then silently ignored: the option is read only inside
@@ -3073,6 +3080,8 @@ extension AetherEngine {
         lastDetectedVideoCodec = preservedVideoCodec
         lastRequiresDeinterlaceWarmup = preservedRequiresDeinterlaceWarmup
         lastInverseTelecine = preservedInverseTelecine
+        sessionVideoTranscodeCodec = preservedVideoTranscode
+        transcodeRouteReceiverAtLoad = preservedTranscodeReceiverAtLoad
 
         // Custom sources: no URL to reopen; rebuild on the retained reader. Demuxer opens at byte 0; loadSoftware/loadNative seek to startPosition.
         // Preserve the caller's probe budget (#68) across the reopen so an audio/title switch doesn't re-incur the full find_stream_info cost the caller paid to avoid.
@@ -3344,6 +3353,7 @@ extension AetherEngine {
                     // Live reload = live REJOIN: skip initial seek so AVPlayer joins at edge-minus-holdback, not the stale rebuilt start. See LiveReloadPolicy.
                     liveRejoin: loadedOptions.isLive,
                     preopenedDemuxer: customPreopened,
+                    videoTranscode: preservedVideoTranscode,
                     keepsMediaPlaylistRoute: keepsMediaRoute,
                     autostarts: transportIntentUnderReconstruction ?? resumesPlaying,
                     generation: gen,
