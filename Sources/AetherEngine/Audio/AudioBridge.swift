@@ -271,15 +271,46 @@ final class AudioBridge: @unchecked Sendable {
     /// ahead of the picture until the next seek. With this on, `feed` fills a gap of
     /// `HLSSegmentProducer.audioHoleThresholdSeconds` or more with silence in the bridge's own codec.
     /// A PTS jump alone would not do: the fMP4 muxer would give the frame before it the whole gap as
-    /// its duration, the failure `fillAudioHole` exists for. Off for live and sequential sessions,
-    /// whose producer corrects through `noteTimelineJump`.
+    /// its duration, the failure `fillAudioHole` exists for. Off for live, like the stream-copy fill.
     private var fillsSourceGaps = false
 
-    /// Source position the bridge has consumed up to: the packet time of the last rebase or fill, plus
-    /// the samples pushed since, counted at the rate they were decoded at.
-    private var gapAnchorPts: Int64 = avNoPTS
-    private var gapAnchorSamples: Int64 = 0
-    private var gapAnchorRate: Int32 = 0
+    /// Where the consumed source stands: a packet time plus the samples pushed since, counted at the
+    /// rate they were decoded at. It follows the packets, never the encoder counter, so a
+    /// `noteTimelineJump` offset on a sequential session does not read as a gap.
+    struct SourcePosition {
+        var pts: Int64
+        var samples: Int64 = 0
+        var rate: Int32
+
+        func expected(in timeBase: AVRational) -> Int64 {
+            guard samples > 0, rate > 0 else { return pts }
+            return pts &+ av_rescale_q(samples, AVRational(num: 1, den: rate), timeBase)
+        }
+
+        mutating func advance(samples count: Int32, rate newRate: Int32, timeBase: AVRational) {
+            guard count > 0, newRate > 0 else { return }
+            if newRate != rate {
+                // Fold what was counted at the old rate in, so a rate change keeps the position.
+                pts = expected(in: timeBase)
+                samples = 0
+                rate = newRate
+            }
+            samples += Int64(count)
+        }
+    }
+
+    /// Since the last rebase or fill: the consumed audio against the packets' times.
+    private var consumedSource: SourcePosition?
+    /// Since the last packet that decoded: tells a jump between two packets from timestamps that drift
+    /// slowly against the sample count, which must not turn into a quarter second of silence every
+    /// twenty minutes.
+    private var lastPacketSource: SourcePosition?
+
+    /// The longest gap the bridge fills. The whole fill passes through the FIFO and comes back from one
+    /// `feed`, so it stays far below the stream-copy cap (`AudioTailPadding.maxFillSeconds`, ten
+    /// minutes): 30 s of 8-channel 24-bit PCM is 35 MB. The longest damaged stretch measured was 7.3 s.
+    /// A longer one is left unfilled, as a jump past the stream-copy cap is.
+    static let maxGapFillSeconds = 30.0
 
     /// A stretch the bridge filled with silence, in seconds of the timeline the packets carry.
     struct FilledGap: Equatable, Sendable {
@@ -856,11 +887,12 @@ final class AudioBridge: @unchecked Sendable {
         }
         shapingStage?.reset()
         rebaseFromNextSourcePTS = true
-        gapAnchorPts = Self.avNoPTS
+        consumedSource = nil
+        lastPacketSource = nil
         filledGaps.removeAll()
     }
 
-    /// AE#1208: whether `feed` fills gaps in the source with silence. The producer turns it on for VOD.
+    /// AE#1208: whether `feed` fills gaps in the source with silence. The producer turns it on outside live.
     func setFillsSourceGaps(_ on: Bool) {
         opLock.lock()
         defer { opLock.unlock() }
@@ -876,44 +908,44 @@ final class AudioBridge: @unchecked Sendable {
         return gaps
     }
 
-    /// Where the consumed source stands, in `srcTimeBase`.
-    private var gapAnchorExpectedPts: Int64? {
-        guard gapAnchorPts != Self.avNoPTS else { return nil }
-        guard gapAnchorSamples > 0, gapAnchorRate > 0 else { return gapAnchorPts }
-        return gapAnchorPts &+ av_rescale_q(gapAnchorSamples, AVRational(num: 1, den: gapAnchorRate), srcTimeBase)
-    }
-
-    private func advanceGapAnchor(samples: Int32, rate: Int32) {
-        guard gapAnchorPts != Self.avNoPTS, samples > 0, rate > 0 else { return }
-        if rate != gapAnchorRate {
-            // Fold what was counted at the old rate into the anchor, so a rate change keeps the position.
-            if let expected = gapAnchorExpectedPts { gapAnchorPts = expected }
-            gapAnchorSamples = 0
-            gapAnchorRate = rate
-        }
-        gapAnchorSamples += Int64(samples)
-    }
-
     /// AE#1208: fills the stretch between the consumed source and `packetPts` with silence when it is a
-    /// hole rather than container jitter, then anchors on the packet. Capped like the tail fill, so a
-    /// corrupt timestamp cannot ask for hours of silence. An overlap (packet behind the position) is
-    /// left alone: the counter runs on and the source catches up with it.
+    /// hole (`HLSSegmentProducer.audioHoleSpan`, at most `maxGapFillSeconds`) and the packets themselves
+    /// jumped, then anchors on the packet. A gap past the cap is left unfilled and anchored over, so the
+    /// gaps after it are measured again. An overlap (packet behind the position) is left alone: the
+    /// counter runs on and the source catches up with it.
     private func fillSourceGapIfNeeded(before packetPts: Int64, enc: UnsafeMutablePointer<AVCodecContext>,
-                                       fifo: OpaquePointer) {
-        guard fillsSourceGaps, packetPts != Self.avNoPTS, let expected = gapAnchorExpectedPts,
-              packetPts > expected, srcTimeBase.den > 0, srcTimeBase.num > 0 else { return }
-        let seconds = Double(packetPts - expected) * av_q2d(srcTimeBase)
-        guard seconds >= HLSSegmentProducer.audioHoleThresholdSeconds,
-              seconds <= AudioTailPadding.maxFillSeconds else { return }
+                                       fifo: OpaquePointer, results: inout [UnsafeMutablePointer<AVPacket>]) {
+        guard fillsSourceGaps, packetPts != Self.avNoPTS, let consumed = consumedSource,
+              srcTimeBase.den > 0, srcTimeBase.num > 0 else { return }
+        let expected = consumed.expected(in: srcTimeBase)
+        let tb = av_q2d(srcTimeBase)
+        if let last = lastPacketSource,
+           Double(packetPts &- last.expected(in: srcTimeBase)) * tb < HLSSegmentProducer.audioHoleThresholdSeconds {
+            return
+        }
+        guard let span = HLSSegmentProducer.audioHoleSpan(writtenEnd: expected, nextDts: packetPts,
+                                                          timeBase: srcTimeBase) else {
+            if Double(packetPts &- expected) * tb > AudioTailPadding.maxFillSeconds {
+                consumedSource = SourcePosition(pts: packetPts, rate: consumed.rate)
+            }
+            return
+        }
+        let from = Double(span.start) * tb
+        let to = Double(span.end) * tb
+        consumedSource = SourcePosition(pts: packetPts, rate: consumed.rate)
+        guard to - from <= Self.maxGapFillSeconds else {
+            EngineLog.emit(
+                "[AudioBridge] AE#1208 source gap \(String(format: "%.3f", from))-\(String(format: "%.3f", to))s "
+                + "not filled: longer than \(Int(Self.maxGapFillSeconds)) s",
+                category: .session
+            )
+            return
+        }
         let rate = enc.pointee.sample_rate
         guard rate > 0 else { return }
-        let samples = Int((seconds * Double(rate)).rounded())
-        pushSilence(samples: samples, enc: enc, fifo: fifo)
-        let from = Double(expected) * av_q2d(srcTimeBase)
-        let to = Double(packetPts) * av_q2d(srcTimeBase)
+        let samples = Int(((to - from) * Double(rate)).rounded())
+        pushSilence(samples: samples, enc: enc, fifo: fifo, results: &results)
         filledGaps.append(FilledGap(from: from, to: to))
-        gapAnchorPts = packetPts
-        gapAnchorSamples = 0
         EngineLog.emit(
             "[AudioBridge] AE#1208 source gap \(String(format: "%.3f", from))-\(String(format: "%.3f", to))s "
             + "filled with \(samples) silent samples",
@@ -923,7 +955,9 @@ final class AudioBridge: @unchecked Sendable {
 
     /// Silence into the FIFO in the encoder's format. Through the shaping graph when one runs, so the
     /// samples it holds back come out before the silence, not after it.
-    private func pushSilence(samples: Int, enc: UnsafeMutablePointer<AVCodecContext>, fifo: OpaquePointer) {
+    /// Each chunk is encoded as it lands, so the FIFO never holds more than one.
+    private func pushSilence(samples: Int, enc: UnsafeMutablePointer<AVCodecContext>, fifo: OpaquePointer,
+                             results: inout [UnsafeMutablePointer<AVPacket>]) {
         let chunk = 4096
         var left = samples
         if let stage = shapingStage, stage.hasGraph {
@@ -938,6 +972,7 @@ final class AudioBridge: @unchecked Sendable {
                     writeShaped(planes, count: count, fifo: fifo)
                 }
                 left -= n
+                try? drainFIFOIntoEncoder(enc: enc, fifo: fifo, requireFull: true, results: &results)
             }
             return
         }
@@ -959,6 +994,7 @@ final class AudioBridge: @unchecked Sendable {
             guard written > 0 else { return }
             stats.samplesEnqueued += Int64(written)
             left -= n
+            try? drainFIFOIntoEncoder(enc: enc, fifo: fifo, requireFull: true, results: &results)
         }
     }
 
@@ -1173,11 +1209,13 @@ final class AudioBridge: @unchecked Sendable {
                     nextEncoderPTS = av_rescale_q(packetPts, srcTimeBase, encoderTimeBase)
                         &+ Int64(enc.pointee.initial_padding)
                     rebaseFromNextSourcePTS = false
-                    gapAnchorPts = packetPts
-                    gapAnchorSamples = 0
-                    gapAnchorRate = sf.pointee.sample_rate
+                    consumedSource = SourcePosition(pts: packetPts, rate: sf.pointee.sample_rate)
+                    lastPacketSource = nil
                 } else if firstFrameOfPacket {
-                    fillSourceGapIfNeeded(before: packetPts, enc: enc, fifo: fifoPtr)
+                    fillSourceGapIfNeeded(before: packetPts, enc: enc, fifo: fifoPtr, results: &results)
+                }
+                if firstFrameOfPacket, packetPts != Self.avNoPTS {
+                    lastPacketSource = SourcePosition(pts: packetPts, rate: sf.pointee.sample_rate)
                 }
                 firstFrameOfPacket = false
                 let droppedBefore = stats.framesDroppedBeforeFIFO
@@ -1186,7 +1224,8 @@ final class AudioBridge: @unchecked Sendable {
                 try resampleAndPushIntoFIFO(srcFrame: sf, enc: enc, swr: swr, fifo: fifoPtr)
                 // Only what reached the FIFO counts as consumed, so a dropped frame shows up as a gap.
                 if stats.framesDroppedBeforeFIFO == droppedBefore {
-                    advanceGapAnchor(samples: frameSamples, rate: frameRate)
+                    consumedSource?.advance(samples: frameSamples, rate: frameRate, timeBase: srcTimeBase)
+                    lastPacketSource?.advance(samples: frameSamples, rate: frameRate, timeBase: srcTimeBase)
                 }
             }
         }

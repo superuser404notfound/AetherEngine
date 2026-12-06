@@ -39,24 +39,26 @@ struct Issue1208BridgeSourceGapTests {
 
         /// Every packet from `gapAfter` seconds on moves `gapSeconds` later, as if the stretch between
         /// had been lost.
-        init(seconds: Double, gapAfter: Double, gapSeconds: Double) throws {
+        convenience init(seconds: Double, gapAfter: Double, gapSeconds: Double) throws {
+            try self.init(seconds: seconds) { $0 >= gapAfter ? gapSeconds : 0 }
+        }
+
+        /// Each packet moves by `shift(its original time)` seconds.
+        init(seconds: Double, shift: (Double) -> Double) throws {
             try demuxer.open(reader: DataIOReader(data: makeWAV(sampleRate: 48_000, channels: 2, seconds: seconds)))
             let idx = demuxer.audioStreamIndex
             guard idx >= 0, let stream = demuxer.stream(at: idx) else { throw NSError(domain: "test", code: 1) }
             codecpar = stream.pointee.codecpar
             timeBase = stream.pointee.time_base
-            let shift = Int64((gapSeconds / av_q2d(timeBase)).rounded())
-            let cut = Int64((gapAfter / av_q2d(timeBase)).rounded())
             while let packet = try demuxer.readPacket() {
                 guard packet.pointee.stream_index == idx else {
                     var p: UnsafeMutablePointer<AVPacket>? = packet
                     trackedPacketFree(&p)
                     continue
                 }
-                if packet.pointee.pts >= cut {
-                    packet.pointee.pts += shift
-                    packet.pointee.dts += shift
-                }
+                let ticks = Int64((shift(Double(packet.pointee.pts) * av_q2d(timeBase)) / av_q2d(timeBase)).rounded())
+                packet.pointee.pts += ticks
+                packet.pointee.dts += ticks
                 packets.append(packet)
             }
         }
@@ -76,7 +78,8 @@ struct Issue1208BridgeSourceGapTests {
     }
 
     /// Feeds every packet plus the EOF flush and returns where the output ends, in seconds.
-    private func outputEnd(_ fixture: Fixture, fillsGaps: Bool) throws -> (end: Double, filled: [AudioBridge.FilledGap]) {
+    private func outputEnd(_ fixture: Fixture, fillsGaps: Bool,
+                           beforeFeed: (Int, AudioBridge) -> Void = { _, _ in }) throws -> (end: Double, filled: [AudioBridge.FilledGap]) {
         let bridge = try AudioBridge(srcCodecpar: fixture.codecpar, srcTimeBase: fixture.timeBase, mode: .surroundCompat)
         defer { bridge.close() }
         bridge.setFillsSourceGaps(fillsGaps)
@@ -88,7 +91,8 @@ struct Issue1208BridgeSourceGapTests {
             }
         }
         var filled: [AudioBridge.FilledGap] = []
-        for p in fixture.packets {
+        for (i, p) in fixture.packets.enumerated() {
+            beforeFeed(i, bridge)
             out.append(contentsOf: try bridge.feed(packet: p))
             filled.append(contentsOf: bridge.takeFilledGaps())
         }
@@ -123,5 +127,37 @@ struct Issue1208BridgeSourceGapTests {
         let fixture = try Fixture(seconds: 3, gapAfter: 1, gapSeconds: 0.1)
         let result = try outputEnd(fixture, fillsGaps: true)
         #expect(result.filled.isEmpty)
+    }
+
+    @Test("Timestamps that drift slowly against the samples are not a gap")
+    func driftIsNoGap() throws {
+        // 10 % slower timestamps: 0.3 s behind after 3 s, but no single step near a quarter second.
+        let fixture = try Fixture(seconds: 3) { $0 * 0.1 }
+        let result = try outputEnd(fixture, fillsGaps: true)
+        #expect(result.filled.isEmpty)
+    }
+
+    @Test("A gap past the bridge's cap is left unfilled, and the next gap is still measured from there")
+    func overCapThenGap() throws {
+        let cap = AudioBridge.maxGapFillSeconds
+        let fixture = try Fixture(seconds: 3) { t in
+            (t >= 1 ? cap + 5 : 0) + (t >= 2 ? 1 : 0)
+        }
+        let result = try outputEnd(fixture, fillsGaps: true)
+        #expect(result.filled.count == 1)
+        let gap = try #require(result.filled.first)
+        #expect(abs((gap.to - gap.from) - 1) < 0.03, "filled \(gap.from)-\(gap.to)s")
+    }
+
+    @Test("A noteTimelineJump offset (sequential seam) does not read as a gap")
+    func timelineJumpIsNoGap() throws {
+        let fixture = try Fixture(seconds: 3, gapAfter: 1, gapSeconds: 1)
+        let half = fixture.packets.count / 2
+        let result = try outputEnd(fixture, fillsGaps: true) { i, bridge in
+            if i == half { bridge.noteTimelineJump(deltaSeconds: 0.5) }
+        }
+        #expect(result.filled.count == 1)
+        // The source's 1 s gap plus the 0.5 s jump, and nothing filled for the jump.
+        #expect(abs(result.end - (fixture.lastSourceEnd + 0.5)) < 0.05)
     }
 }

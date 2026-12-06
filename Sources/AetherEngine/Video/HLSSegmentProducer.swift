@@ -1769,8 +1769,9 @@ final class HLSSegmentProducer: @unchecked Sendable {
         )
         self.isLive = isLive
         self.foldsSequentialTimeline = foldsSequentialTimeline
-        // AE#1208: VOD never calls noteTimelineJump, so the bridge fills source gaps itself.
-        audio?.bridge?.setFillsSourceGaps(!(isLive || foldsSequentialTimeline))
+        // AE#1208: off for live, like the stream-copy fill. A sequential session's `noteTimelineJump`
+        // only covers jumps past `discontinuityThresholdSeconds`, so it fills too.
+        audio?.bridge?.setFillsSourceGaps(!isLive)
         self.liveCurrentSegmentIndex = baseIndex
         self.videoFallbackDurationPts = videoFallbackDurationPts
         self.audioFallbackDurationPts = audioFallbackDurationPts
@@ -4987,7 +4988,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                             exitReason = .muxerFailed
                             break readLoop
                         }
-                        if !rebasesTimelineOnDiscontinuity { noteBridgeFilledGaps(bridge) }
+                        if !isLive { noteBridgeFilledGaps(bridge) }
                         continue
                     }
                     if audio.stripAacAdts { Self.stripADTSHeader(packet) }
@@ -5291,8 +5292,9 @@ final class HLSSegmentProducer: @unchecked Sendable {
     /// own codec; here a gap the video did not play through waits, like a stream-copy hole, for the
     /// video to confirm it as damage, which arms the same skip.
     private func noteBridgeFilledGaps(_ bridge: any AudioTranscodingBridge) {
-        let gaps = bridge.takeFilledGaps()
+        // Gaps stay with the bridge until a muxer can judge them.
         guard let muxer = currentMuxer else { return }
+        let gaps = bridge.takeFilledGaps()
         if !gaps.isEmpty {
             let video = Self.videoEvidence(muxer)
             for gap in gaps where Self.audioHoleVerdict(from: gap.from, to: gap.to, videoGaps: video.gaps,
