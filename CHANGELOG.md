@@ -154,6 +154,9 @@ the public-API contract.
   placement built on the wrong value. The muxer now records how late each segment's audio starts, and the check
   takes that off first. A real shift (the AE#418 cases, seconds) still reads as before.
 
+  A host audio delay (`LoadOptions` audio delay, AE#464) hit the same check harder: with +300 ms the clock ran
+  about 0.36 s behind the picture after a resume. The delay is now part of what the check takes off.
+
 - **Damaged stretches shorter than 10 s are found again, and a gap in the audio alone no longer moves the
   sound (follow-up to PR #1175).** The check for whether the video lost the same stretch as the audio looked at
   where the written video ended. The frame before a gap is written as lasting the whole gap, so every video gap

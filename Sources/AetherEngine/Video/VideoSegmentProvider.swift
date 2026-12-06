@@ -1784,6 +1784,11 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         return cache.videoReach(index)
     }
 
+    /// AE#1211: how late the stored segment at `index` starts its audio against its picture.
+    func audioLeadIn(at index: Int) -> Double? {
+        return cache.audioLeadIn(index)
+    }
+
     /// AE#421: whether the segment for `index` is already on disk, answered without reading it.
     ///
     /// This is what separates the two repairs for a wedge. A producer re-anchor is the fix for a

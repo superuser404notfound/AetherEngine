@@ -16,10 +16,10 @@ import AetherLibavutil
 /// Every stored segment has one, not only an epoch's first: audio is routed to a segment by its own
 /// timestamp, so a run AVPlayer rebuilds at a segment cut inside an epoch (the #481 landing) opens
 /// up to one audio packet past its boundary too.
-@Suite("AE#1211: an epoch's late audio start is not an axis shift", .timeLimit(.minutes(3)))
-struct Issue1211AudioLeadInTests {
+@Suite("Segment audio lead-in: a run's late audio start is not an axis shift", .timeLimit(.minutes(3)))
+struct SegmentAudioLeadInTests {
 
-    @Test("the muxer measures each segment's lead-in from its first audio to its first frame")
+    @Test("AE#1211: the muxer measures each segment's lead-in from its first audio to its first frame")
     func leadInFromSegmentTimestamps() {
         let ms = AVRational(num: 1, den: 1000)
         #expect(abs(MP4SegmentMuxer.audioLeadInSeconds(
@@ -40,7 +40,7 @@ struct Issue1211AudioLeadInTests {
             videoStartPts: Int64.min, videoTimeBase: ms, audioStartPts: 30557, audioTimeBase: ms) == 0)
     }
 
-    @Test("a placement held from its audio start reads as confirmed, not as a shift")
+    @Test("AE#1211: a placement held from its audio start reads as confirmed, not as a shift")
     func placementReadingTakesTheLeadInOff() {
         // The case line: `seg7 placed on base -0.057s ... AVPlayer holds it from item 30.557s`.
         let before = HLSVideoEngine.placementReading(
@@ -54,7 +54,7 @@ struct Issue1211AudioLeadInTests {
         #expect(abs((after?.seam ?? 0) - 30.5) < 1e-9)
     }
 
-    @Test("a real displacement survives the lead-in")
+    @Test("AE#1211: a real displacement survives the lead-in")
     func realDisplacementStillReads() {
         // AE#418's geometry: a gate 9 s below its boundary, held 9 s late, plus a FLAC lead-in.
         let reading = HLSVideoEngine.placementReading(
@@ -63,7 +63,7 @@ struct Issue1211AudioLeadInTests {
         #expect(abs((reading?.base ?? 0) + 9.0) < 1e-9)
     }
 
-    @Test("a landing reading takes the opening segment's lead-in off the held start")
+    @Test("AE#1211: a landing reading takes the opening segment's lead-in off the held start")
     func landingReadingTakesTheLeadInOff() {
         // A run rebuilt at seg13's own playlist position 75.125, held from 75.182 because its audio
         // starts 57 ms late. Without the lead-in the reading publishes -0.057 against a standing 0.
@@ -76,5 +76,67 @@ struct Issue1211AudioLeadInTests {
             worth: 0, assumedBase: -9.0, standingAxis: -9.0, openingAudioLeadIn: 0.057)
         #expect(abs(with?.axis ?? 1) < 1e-9)
         #expect(abs((with?.runStart ?? 0) - 75.125) < 1e-9)
+    }
+
+    // MARK: - The cache keeps the lead-in with the bytes it describes
+
+    private let axis = SegmentLineage.Axis(videoShiftPts: 0, audioShiftPts: 0, audioDelaySeconds: 0)
+
+    private func scratchDirectory() throws -> URL {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("audio-lead-in-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    private func adopt(_ cache: SegmentCache, _ index: Int, in dir: URL,
+                       lineage: SegmentLineage?) throws {
+        let staging = dir.appendingPathComponent("staging-\(index)-\(UUID().uuidString)")
+        try Data(repeating: UInt8(index & 0xff), count: 64).write(to: staging)
+        #expect(cache.adopt(index: index, stagingPath: staging, byteCount: 64, lineage: lineage))
+    }
+
+    @Test("AE#1211: a stored segment answers its lead-in, a re-adoption replaces it")
+    func cacheAnswersTheStoredBytes() throws {
+        let base = try scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let cache = SegmentCache(retentionBudgetBytes: 1 << 30, baseDirectory: base)
+        defer { cache.close() }
+        cache.setInit(Data("init".utf8))
+        #expect(cache.audioLeadIn(7) == nil)
+        try adopt(cache, 7, in: base,
+                  lineage: SegmentLineage(axis: axis, opensEpoch: true, audioLeadInSeconds: 0.057))
+        #expect(cache.audioLeadIn(7) == 0.057)
+        // Another producer's bytes at the same index carry their own value, or none at all.
+        try adopt(cache, 7, in: base,
+                  lineage: SegmentLineage(axis: axis, opensEpoch: false, audioLeadInSeconds: 0.011))
+        #expect(cache.audioLeadIn(7) == 0.011)
+        try adopt(cache, 7, in: base, lineage: nil)
+        #expect(cache.audioLeadIn(7) == nil)
+    }
+
+    @Test("AE#1211: parked segments keep their lead-in across a stop, so a Resume reads it")
+    func parkedSegmentsKeepTheirLeadIn() throws {
+        let base = try scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let old = SegmentCache(retentionBudgetBytes: 1 << 30, baseDirectory: base)
+        old.setInit(Data("init".utf8))
+        try adopt(old, 10, in: base,
+                  lineage: SegmentLineage(axis: axis, opensEpoch: true, audioLeadInSeconds: 0.078))
+        for index in 11...20 {
+            try adopt(old, index, in: base, lineage: SegmentLineage(
+                axis: axis, opensEpoch: false, audioLeadInSeconds: Double(index) / 1000))
+        }
+        let parkedDir = base.appendingPathComponent("parked", isDirectory: true)
+        try FileManager.default.createDirectory(at: parkedDir, withIntermediateDirectories: true)
+        let parked = try #require(old.detachForParking(into: parkedDir))
+        old.close()
+        let new = SegmentCache(retentionBudgetBytes: 1 << 30, baseDirectory: base)
+        defer { new.close() }
+        new.adoptParked(parked, below: 21)
+        #expect(new.audioLeadIn(10) == 0.078)
+        #expect(new.audioLeadIn(15) == 0.015)
+        // The lead-in is a fact about the bytes, not about the run: differing values stay one run.
+        #expect(new.keepableResidentRun(from: 11, axis: axis) == .init(frontier: 20, breaker: nil))
     }
 }
