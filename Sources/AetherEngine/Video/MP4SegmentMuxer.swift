@@ -337,15 +337,14 @@ final class MP4SegmentMuxer {
     private var lastVideoHoldDeclared = false
     /// Set by the producer before writing a video sample whose container duration (Matroska
     /// BlockDuration, an MP4 sample table) already covers the step to the next sample: a frame held on
-    /// purpose, as in a still scene of a variable frame rate file, not a gap. Consumed by the write.
+    /// purpose, as in a still scene of a variable frame rate file, not a gap. Consumed by the next
+    /// video write, written or not.
     var nextVideoSampleDeclaresHold = false
     /// The latest presentation time a written video sample STARTS at, Int64.min before the first. What
     /// the damage check reads ("did the video reach into the hole").
     private(set) var writtenVideoLatestStartPts: Int64 = Int64.min
 
-    private func noteVideoGap(pts: Int64, dts: Int64) {
-        let declared = nextVideoSampleDeclaresHold
-        nextVideoSampleDeclaresHold = false
+    private func noteVideoGap(pts: Int64, dts: Int64, declared: Bool) {
         defer {
             lastVideoDts = dts
             lastVideoHoldDeclared = declared
@@ -815,6 +814,12 @@ final class MP4SegmentMuxer {
     /// Write one packet via av_interleaved_write_frame (caller must rescale pts/dts to muxerVideoTimeBase / muxerAudioTimeBase).
     @discardableResult
     func writePacket(_ packet: UnsafeMutablePointer<AVPacket>) -> (rc: Int32, written: WrittenTimestamps) {
+        // Taken before any early return, so a sample that is not written cannot pass its hold on.
+        var declaresHold = false
+        if packet.pointee.stream_index == videoOutputStreamIndex {
+            declaresHold = nextVideoSampleDeclaresHold
+            nextVideoSampleDeclaresHold = false
+        }
         guard let ctx = formatContext else { return (-1, .none) }
 
         // AE#464: the host's lip-sync offset, applied to the audio track only and BEFORE the
@@ -976,7 +981,7 @@ final class MP4SegmentMuxer {
         // must keep the exact stock code path, no extra early fragment flush, so nothing perturbs its audio.
         if rc >= 0, clean.pts != Int64.min {
             if streamIndex == videoOutputStreamIndex {
-                noteVideoGap(pts: clean.pts, dts: clean.dts)
+                noteVideoGap(pts: clean.pts, dts: clean.dts, declared: declaresHold)
                 writtenVideoLatestStartPts = max(writtenVideoLatestStartPts, clean.pts)
                 writtenVideoEndPts = max(writtenVideoEndPts, clean.pts &+ writtenDuration)
                 segmentVideoStartPts = segmentVideoStartPts == Int64.min
