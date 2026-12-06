@@ -14,6 +14,17 @@ the public-API contract.
 
 Changes this fork carries on top of upstream.
 
+- **Faster cold-start playback over HTTP.** `VTCapabilityProbe` caches a hardware-decode verdict
+  that VideoToolbox accepted, keyed by codec, dimensions and config record, so a repeat load skips
+  the throwaway decompression session; a refusal is never cached and is asked again on every load.
+  The session's playback demuxer parses Matroska `SeekHead` entries from the opening bytes and
+  prefetches the trailing `Cues` span (up to 4 MiB) in parallel, so cue prewarm does not cancel the
+  initial `bytes=0-` stream on large MKV remuxes; metadata probes and side readers do not fetch it.
+  `HLSVideoEngine` opens its index-pass bracket before the composition-offset probe, so the head
+  the open kept stays resident until cue prewarm finishes. The subtitle forward prefetcher waits up
+  to 8 s for the initial session to be ready instead of competing with it for bandwidth.
+  `aetherctl play` also accepts `--probesize` and `--max-analyze-duration` to exercise bounded
+  demux probes.
 - **A relayed remote HLS load now reports what its media took to arrive, without the origin's wait.**
   A host that judged the link from `networkThroughputMbps` on this route read AVPlayer's access log
   on the loopback hop, which times a segment request from when it was sent. A transcode server

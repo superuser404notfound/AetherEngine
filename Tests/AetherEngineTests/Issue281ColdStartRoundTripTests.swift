@@ -458,4 +458,149 @@ struct Issue281ColdStartRoundTripTests {
         #expect(AVIOReader.tailPrefetchWaitBudget(firstDataMs: 50) == 0.25)
         #expect(AVIOReader.tailPrefetchWaitBudget(firstDataMs: 10_000) == 5.0)
     }
+
+    /// An 8 MiB Matroska file whose SeekHead declares Cues 512 KiB before EOF, with a marker at the
+    /// Cues start and at cluster 0 (293_136) so reads prove exact bytes.
+    private static let remuxTotal = 8 * 1024 * 1024
+    private static let remuxCuesOffset = remuxTotal - 512 * 1024
+    private static let remuxClusterOffset = 293_136
+    private static let remuxCuesMarker = Data(repeating: 0xAB, count: 4096)
+    private static let remuxClusterMarker = Data(repeating: 0xCD, count: 4096)
+
+    private static func remuxWithTrailingCues() -> Data {
+        func idBytes(_ id: UInt64) -> Data {
+            var out: [UInt8] = []
+            var started = false
+            for shift in stride(from: 56, through: 0, by: -8) {
+                let byte = UInt8((id >> UInt64(shift)) & 0xFF)
+                if byte != 0 { started = true }
+                if started { out.append(byte) }
+            }
+            return Data(out)
+        }
+        func vint4(_ value: Int) -> Data {
+            Data([UInt8(0x10 | ((value >> 24) & 0x0F)), UInt8((value >> 16) & 0xFF),
+                  UInt8((value >> 8) & 0xFF), UInt8(value & 0xFF)])
+        }
+        func element(_ id: UInt64, _ payload: Data) -> Data {
+            var d = idBytes(id)
+            d.append(vint4(payload.count))
+            d.append(payload)
+            return d
+        }
+        var bePos = Data()
+        let ebml = element(0x1A45_DFA3, Data([0x42, 0x86, 0x81, 0x01]))
+        let segHeader = idBytes(0x1853_8067) + Data([0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF])
+        let dataStart = ebml.count + segHeader.count
+        let relCues = Int64(remuxCuesOffset - dataStart)
+        withUnsafeBytes(of: relCues.bigEndian) { bePos.append(contentsOf: $0) }
+        let seekEntry = element(0x4DBB, element(0x53AB, idBytes(0x1C53_BB6B)) + element(0x53AC, bePos))
+        let seekHead = element(0x114D_9B74, seekEntry)
+
+        var file = Data(count: remuxTotal)
+        let header = ebml + segHeader + seekHead
+        file.replaceSubrange(0..<header.count, with: header)
+        file.replaceSubrange(remuxCuesOffset..<(remuxCuesOffset + remuxCuesMarker.count), with: remuxCuesMarker)
+        file.replaceSubrange(remuxClusterOffset..<(remuxClusterOffset + remuxClusterMarker.count),
+                             with: remuxClusterMarker)
+        return file
+    }
+
+    /// Feature-length Matroska remuxes place their Cues hundreds of kilobytes to a couple of
+    /// megabytes before EOF, past the fixed 64 KB suffix prefetch. Parsing the SeekHead out of
+    /// the first bytes of the open lets AVIOReader prefetch that exact trailing span in parallel
+    /// so cue prewarm hits RAM without cancelling the initial `bytes=0-` stream.
+    @Test("Matroska SeekHead triggers trailing Cues prefetch and avoids extra round trips")
+    func openPrefetchesMatroskaTrailingCuesFromSeekHead() async throws {
+        let total = Self.remuxTotal
+        let cuesOffset = Self.remuxCuesOffset
+        let clusterOffset = Self.remuxClusterOffset
+        let cuesMarker = Self.remuxCuesMarker
+        let clusterMarker = Self.remuxClusterMarker
+        let file = Self.remuxWithTrailingCues()
+
+        let origin = try #require(RangeFilesOrigin())
+        defer { origin.stop() }
+        origin.serve("/remux.mkv", file, contentType: "video/x-matroska")
+
+        let reader = AVIOReader(url: URL(string: "\(origin.baseURL)/remux.mkv")!, detourFetchBudget: 90,
+                                prefetchesTrailingIndex: true)
+        reader.tailPrefetchWaitBudgetForTesting = 90
+        defer { reader.markClosed(); reader.close() }
+        try reader.open()
+        _ = read(reader, 64 * 1024)
+
+        let wantRange = "bytes=\(cuesOffset)-\(total - 1)"
+        try await waitFor {
+            origin.requests(to: "/remux.mkv").contains(where: { $0.range == wantRange })
+        }
+        reader.markOpenPhaseFinished()
+        reader.beginIndexPass()
+        let requestsBeforeCues = origin.requests(to: "/remux.mkv").count
+
+        // Reading Cues at cuesOffset (512 KB before EOF, outside the 64 KB suffix) must hit RAM.
+        #expect(reader.seek(offset: Int64(cuesOffset), whence: SEEK_SET) == Int64(cuesOffset))
+        var cuesBuf = [UInt8](repeating: 0, count: 4096)
+        let cuesRead = cuesBuf.withUnsafeMutableBufferPointer { reader.read(into: $0.baseAddress!, size: 4096) }
+        #expect(cuesRead == 4096)
+        #expect(Data(cuesBuf) == cuesMarker)
+
+        // Returning to cluster 0 after cue prewarm must also hit memory without a new connection.
+        #expect(reader.seek(offset: Int64(clusterOffset), whence: SEEK_SET) == Int64(clusterOffset))
+        reader.endIndexPass()
+        var clusterBuf = [UInt8](repeating: 0, count: 4096)
+        let clusterRead = clusterBuf.withUnsafeMutableBufferPointer { reader.read(into: $0.baseAddress!, size: 4096) }
+        #expect(clusterRead == 4096)
+        #expect(Data(clusterBuf) == clusterMarker)
+
+        #expect(origin.requests(to: "/remux.mkv").count == requestsBeforeCues,
+                "Cues read or return to cluster 0 opened a new request: \(origin.requests(to: "/remux.mkv").map(\.range))")
+    }
+
+    /// On an origin capped at two requests, the data connection and the suffix prefetch hold both
+    /// slots when the SeekHead names the Cues. The trailing-index request has to take the suffix's
+    /// slot over; asking the budget for a third one first always found it full, and the Cues were
+    /// then read over a reconnect, the round trip this prefetch exists to remove.
+    @Test("the Matroska trailing prefetch takes the suffix prefetch's slot on an origin capped at two")
+    func trailingPrefetchTakesTheSuffixSlot() async throws {
+        let origin = try #require(RangeFilesOrigin())
+        defer { origin.stop() }
+        origin.serve("/remux.mkv", Self.remuxWithTrailingCues(), contentType: "video/x-matroska")
+        origin.stallsSuffixRanges = true
+        let url = URL(string: "\(origin.baseURL)/remux.mkv")!
+        OriginRequestBudget.shared.setHostLimit(2, for: url)
+        defer { OriginRequestBudget.shared.setHostLimit(nil, for: url) }
+
+        let reader = AVIOReader(url: url, detourFetchBudget: 90, prefetchesTrailingIndex: true)
+        defer { reader.markClosed(); reader.close() }
+        try reader.open()
+        _ = read(reader, 64 * 1024)
+
+        let trailingRange = "bytes=\(Self.remuxCuesOffset)-\(Self.remuxTotal - 1)"
+        try await waitFor {
+            origin.requests(to: "/remux.mkv").contains(where: { $0.range == trailingRange })
+        }
+    }
+
+    /// Only the session's playback demuxer reads the trailing index during its open. Any other
+    /// reader (a metadata probe, a side demuxer, an audit) would fetch up to 4 MiB beside its open
+    /// for nothing, so it leaves the trailing range alone.
+    @Test("a reader that does not run cue prewarm does not prefetch the Matroska trailing index")
+    func readerWithoutCuePrewarmSkipsTrailingPrefetch() async throws {
+        let origin = try #require(RangeFilesOrigin())
+        defer { origin.stop() }
+        origin.serve("/remux.mkv", Self.remuxWithTrailingCues(), contentType: "video/x-matroska")
+
+        let reader = AVIOReader(url: URL(string: "\(origin.baseURL)/remux.mkv")!)
+        defer { reader.markClosed(); reader.close() }
+        try reader.open()
+        // Well past the SeekHead inspection window, so the decision has been taken.
+        _ = read(reader, 1024 * 1024)
+
+        let trailingRange = "bytes=\(Self.remuxCuesOffset)-\(Self.remuxTotal - 1)"
+        let issued = try await waitFor(upTo: .seconds(1)) {
+            origin.requests(to: "/remux.mkv").contains(where: { $0.range == trailingRange })
+        }
+        #expect(!issued, "trailing range requested: \(origin.requests(to: "/remux.mkv").map(\.range))")
+    }
 }

@@ -301,6 +301,8 @@ live-only session took a rebuild that rejoins at the edge.
 
 `--skip-attachments` sets `LoadOptions.skipsContainerAttachments` (AE#956): a Matroska source opens without reading its attached files, the fonts of its ASS subtitles. The observable is the open itself: against a throttled origin and an MKV that carries fonts, the time to the first `[AetherEngine]` load line drops by the fonts' transfer time, and the `[AVIOReader]` byte counts by their size.
 
+`--probesize N` sets `LoadOptions.probesize` (bytes) and `--max-analyze-duration US` sets `LoadOptions.maxAnalyzeDuration` (microseconds), overriding the main playback demux probe budget (#68). Use them to measure startup time when bounding `avformat_find_stream_info` on files with sparse subtitle streams.
+
 `--held-connection` declares `LoadOptions.heldSourceConnection` (#377): the reader asks the origin
 once and pulls the whole file over that connection, instead of ending at the window high water and
 asking again every drain cycle. The observable is the range count, in the origin's own log or in the

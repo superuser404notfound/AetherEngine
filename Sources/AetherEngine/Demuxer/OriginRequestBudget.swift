@@ -160,6 +160,17 @@ final class OriginRequestBudget: @unchecked Sendable {
             }
             budget.release(held)
         }
+
+        /// Hands the held slot to a request that replaces this one, so the slot moves instead of
+        /// going back to the budget where another caller could take it first. Nil once released or
+        /// taken; a later `release` then returns nothing.
+        func take() -> Ticket? {
+            lock.withLock {
+                let held = ticket
+                ticket = nil
+                return held
+            }
+        }
     }
 
     struct Snapshot {

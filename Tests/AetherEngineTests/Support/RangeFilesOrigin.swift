@@ -26,6 +26,7 @@ final class RangeFilesOrigin: @unchecked Sendable {
     private var _stopped = false
     private var _ignoresRange = false
     private var _stalled: Set<String> = []
+    private var _stallsSuffixRanges = false
 
     init?() {
         guard let listener = LoopbackListener(backlog: 32) else { return nil }
@@ -48,6 +49,13 @@ final class RangeFilesOrigin: @unchecked Sendable {
     /// Requests to these paths are read and never answered, until `stop()`.
     func stall(_ path: String) {
         lock.withLock { _ = _stalled.insert(path) }
+    }
+
+    /// Suffix-range requests (`bytes=-n`) are read and never answered, until `stop()` or the client
+    /// hangs up. Every other request is served.
+    var stallsSuffixRanges: Bool {
+        get { lock.withLock { _stallsSuffixRanges } }
+        set { lock.withLock { _stallsSuffixRanges = newValue } }
     }
 
     var requests: [Request] { lock.withLock { _requests } }
@@ -104,7 +112,8 @@ final class RangeFilesOrigin: @unchecked Sendable {
         }
         let (file, ignoresRange, stalled) = lock.withLock { () -> (File?, Bool, Bool) in
             _requests.append(Request(path: path, range: headers["range"], headers: headers))
-            return (_files[path], _ignoresRange, _stalled.contains(path))
+            let suffix = headers["range"]?.hasPrefix("bytes=-") ?? false
+            return (_files[path], _ignoresRange, _stalled.contains(path) || (suffix && _stallsSuffixRanges))
         }
         if stalled {
             while recv(fd, &chunk, chunk.count, 0) > 0 {}

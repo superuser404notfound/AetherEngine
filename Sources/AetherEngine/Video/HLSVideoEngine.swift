@@ -1196,6 +1196,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             .withSequentialOrigin(sequentialOrigin, declaredDuration: declaredDurationSeconds)
             .withHeldSourceConnection(heldSourceConnection)
             .skippingAttachments()
+            .prefetchingTrailingIndex()
             .withSourceOpenPolicy(sourceOpenPolicy)
             .withDiagnosticContext(diagnosticContext)
         self.dvModeAvailable = dvModeAvailable
@@ -1525,13 +1526,11 @@ public final class HLSVideoEngine: @unchecked Sendable {
             // would sample wherever the prewarm left the source, and hand the producer a head that is
             // six seconds into the file. The segment plan below needs the verdict either way, because
             // a repaired stream and the container's own index have to describe one ladder.
-            dem.decideCompositionOffsetRepair()
-
             // AE#585: everything from here to the cursor reset in step 6 is index work, and it ends
-            // where it began. Without this bracket the prewarm's seek to the middle reads as
-            // playback moving away, the retained head is released, and playback's first read at
-            // offset zero re-fetches the bytes the open (or the warm) already paid for.
+            // where it began. Bracket before `decideCompositionOffsetRepair` too so any head packet
+            // read during startup cannot drop `headSpan` before cue prewarm finishes.
             dem.beginIndexPass()
+            dem.decideCompositionOffsetRepair()
 
             // 2. Prewarm MKV Cues so libavformat's keyframe index is populated (1-2 byte-range reads).
             //    Bounded: a missing/out-of-bounds Cues index degrades into a multi-GB linear scan;

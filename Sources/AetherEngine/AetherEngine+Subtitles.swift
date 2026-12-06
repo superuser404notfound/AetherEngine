@@ -997,12 +997,20 @@ extension AetherEngine {
         // It stays bounded by the same deadline: a source that never leaves the seek state must end
         // up with a reader that opened late, not with no reader at all.
         let restartDeadline = DispatchTime.now() + 30.0
+        // Defer opening the second WAN demuxer while initial startup is still fetching Segment 0:
+        // the video producer already harvests all embedded subtitle packets from the primary stream
+        // at zero extra bandwidth, whereas an immediate side-demuxer open splits WAN bandwidth with
+        // first-frame delivery. Bounded so a paused mount or slow link still opens cleanly.
+        let startupDeferDeadline = DispatchTime.now() + 8.0
         while !Task.isCancelled, DispatchTime.now() < restartDeadline {
-            let busy = await MainActor.run { [weak self] in
-                self?.nativeVideoSession?.restartInFlight == true
+            let busy = await MainActor.run { [weak self] () -> Bool in
+                guard let self else { return false }
+                if self.nativeVideoSession?.restartInFlight == true { return true }
+                if !self.isSessionReady && DispatchTime.now() < startupDeferDeadline { return true }
+                return false
             }
             if !busy, link?.shouldDeferOpen() != true { break }
-            try? await Task.sleep(nanoseconds: 250_000_000)
+            try? await Task.sleep(nanoseconds: 150_000_000)
         }
         guard !Task.isCancelled else {
             reader?.close()

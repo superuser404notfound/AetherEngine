@@ -75,6 +75,11 @@ struct DemuxerOpenProfile: Sendable {
     /// so it follows `LoadOptions.skipsContainerAttachments`; side readers and reopens always skip.
     var skipsAttachments: Bool = false
 
+    /// The session's playback demuxer, the one whose cue prewarm reads the Matroska trailing index:
+    /// its reader fetches that index while the open is still parsing (`AVIOReader.prefetchesTrailingIndex`).
+    /// Off for every other open, which would fetch it for nothing.
+    var avioPrefetchesTrailingIndex: Bool = false
+
     /// `LoadOptions.declaredDurationSeconds`: caller-trusted duration override consumed by
     /// `Demuxer.duration`. Rides in the profile next to `avioSequentialOnly` because the two are a
     /// pair: without the ranged tail read the container resolves no duration of its own.
@@ -195,6 +200,14 @@ struct DemuxerOpenProfile: Sendable {
     func skippingAttachments(_ skip: Bool = true) -> DemuxerOpenProfile {
         var copy = self
         copy.skipsAttachments = skip
+        return copy
+    }
+
+    /// A copy of `self` for the session's playback demuxer, whose reader prefetches the Matroska
+    /// trailing index, chainable like `skippingAttachments`.
+    func prefetchingTrailingIndex() -> DemuxerOpenProfile {
+        var copy = self
+        copy.avioPrefetchesTrailingIndex = true
         return copy
     }
 
@@ -918,7 +931,8 @@ public final class Demuxer: @unchecked Sendable {
             sourceOpenPolicy: openProfile.sourceOpenPolicy,
             requestHeaderStore: openProfile.requestHeaders,
             diagnosticContext: openProfile.diagnosticContext,
-            routesDiscMediaType: routesDiscMediaType
+            routesDiscMediaType: routesDiscMediaType,
+            prefetchesTrailingIndex: openProfile.avioPrefetchesTrailingIndex
         )
         reader.onNetworkPhaseChanged = onNetworkPhaseChanged
         reader.playIntentProvider = playIntentProvider
