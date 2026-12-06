@@ -1778,9 +1778,9 @@ extension AetherEngine {
                 // the item axis). Every other source keeps true source PTS for cue alignment.
                 self.clock.sourceTime = self.displayAxisIsItemAxis ? value : value + shift
                 // bufferedPosition = the end of the contiguous safe range (origin -> disk), expressed on
-                // the display axis as the playhead plus contiguously available seconds ahead of it: the
-                // segments AVPlayer already fetched, plus the disk SegmentCache band above them, which is
-                // what the Network Buffer setting controls. Replaces AVPlayer's shallow ~4 s
+                // the display axis as the playhead plus contiguously available seconds ahead of it. That is
+                // the further of the segments AVPlayer already holds and the disk SegmentCache band from the
+                // playhead (`nativeReadAheadSeconds`); the band is what the Network Buffer setting controls. Replaces AVPlayer's shallow ~4 s
                 // loadedTimeRanges end (pinned by preferredForwardBufferDuration), which did not move with
                 // the setting. readAhead >= 0 keeps the #54 contract that bufferedPosition never trails the
                 // rendered frame. Drawn against the 0-based duration, so map onto the display axis to keep
@@ -1893,8 +1893,7 @@ extension AetherEngine {
             .store(in: &nativeCancellables)
         host.$loadedVideoRanges
             .sink { [weak self, weak host] ranges in
-                guard let self, let host else { return }
-                self.loopbackPlayerRangesChanged(ranges, rendered: host.renderedTime)
+                self?.loopbackPlayerRangesChanged(ranges, rendered: host?.renderedTime)
             }
             .store(in: &nativeCancellables)
 
@@ -3563,8 +3562,9 @@ extension AetherEngine {
 // Shared by picture ticks and the independent cache sampler. A paused picture
 // keeps its source-axis position while the real contiguous cache can advance.
 extension AetherEngine {
-    /// `playerRanges`: AVPlayer's loaded ranges when the caller holds a fresher copy than the host's mirror:
-    /// the loopback route's `$loadedVideoRanges` sink, which runs before the host's property is set. nil reads the mirror.
+    /// `playerRanges` is a fresher copy of AVPlayer's loaded ranges than the host's mirror. The loopback
+    /// route's `$loadedVideoRanges` sink passes it, since it runs before the host's property is set. nil
+    /// reads the mirror.
     func refreshNativeBufferedPosition(playlistSeconds rendered: Double, playerRanges: [(Double, Double)]? = nil) {
         // A native seek publishes its target as `currentTime` up front and holds it there until the
         // picture lands, while AVPlayer still renders the frame it left. Measuring from that frame put
@@ -3585,18 +3585,20 @@ extension AetherEngine {
     }
 
     /// The loopback route's `$loadedVideoRanges` sink. AE#1168: AVPlayer's own buffer is what a stall waits
-    /// on, so its growth moves the rebuffer reading. AE#1205: it is also part of `bufferedPosition`, refreshed
-    /// on every change of those ranges as on the bypass (AE#935), so a paused live session follows AVPlayer's
-    /// growth without a picture tick.
-    func loopbackPlayerRangesChanged(_ ranges: [(Double, Double)], rendered: Double) {
+    /// on, so its growth moves the rebuffer reading. AE#1205: on a live session it is also the whole of
+    /// `bufferedPosition`, refreshed on every change of those ranges as on the bypass (AE#935), so a paused
+    /// live session follows AVPlayer's growth without a picture tick. VOD keeps its picture tick and cache
+    /// sampler cadence. The route check matters during a reroute, which keeps these sinks until its first await.
+    func loopbackPlayerRangesChanged(_ ranges: [(Double, Double)], rendered: Double?) {
         refreshRebufferProgress(nativeRanges: ranges)
-        guard nativeVideoSession != nil else { return }
+        guard let rendered, isLive, videoRoute == .loopback, nativeVideoSession != nil else { return }
         refreshNativeBufferedPosition(playlistSeconds: rendered, playerRanges: ranges)
     }
 
     /// Seconds contiguously available ahead of the playhead on the loopback route: what AVPlayer already
-    /// holds (`playerRanges`, item axis, the same axis as `playhead`) or the disk cache band above it,
-    /// whichever reaches further. A live session has no segment plan, so its disk read-ahead is always 0
+    /// holds (`playerRanges`, item axis, the same axis as `playhead`) or the disk cache band from the
+    /// playhead, whichever reaches further. AVPlayer reads its segments out of that band, so the two
+    /// overlap and are never added. A live session has no segment plan, so its disk read-ahead is always 0
     /// and AVPlayer's loaded range is the whole answer.
     nonisolated static func nativeReadAheadSeconds(diskReadAhead: Double, playerRanges: [(Double, Double)],
                                                    playhead: Double) -> Double {
