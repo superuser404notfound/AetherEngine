@@ -112,14 +112,23 @@ enum AirPlayPlaylistDecision {
     /// the source for nothing (2.3 s on a cloud MKV before the receiver saw the LAN address). The way
     /// back to the device still rebuilds, because that picks the playlist and display criteria for the
     /// local panel again, and so does a live URL session, so it rejoins at the edge.
+    ///
+    /// AE#1213: the way back swaps too when the session went onto the receiver by a swap. Its playlist
+    /// and display criteria are still the ones it chose for the local panel, so the local item it played
+    /// before is the right one to return to, and a rebuild only reopened the source again: 6 to 16 s on a
+    /// DASH title read from a CDN, past the host's start deadline, while the receiver, left with nothing
+    /// to play, dropped the route and set off the next edge. A session that was built for the receiver
+    /// (loaded while AirPlay was already on) has no local item and still rebuilds.
     static func routeChangeHop(sequentialOrigin: Bool,
                                isLive: Bool,
                                isCustomSource: Bool,
                                customSourceIsSeekable: Bool,
-                               toWirelessReceiver: Bool) -> RouteChangeHop {
+                               toWirelessReceiver: Bool,
+                               hasLocalItem: Bool = false) -> RouteChangeHop {
         if sequentialOrigin && !isLive { return .swapItem }
         if isCustomSource && !customSourceIsSeekable { return .swapItem }
         if toWirelessReceiver && !isLive { return .swapItem }
+        if !toWirelessReceiver && hasLocalItem && !isLive { return .swapItem }
         return .rebuild
     }
 

@@ -5181,6 +5181,7 @@ public final class AetherEngine: ObservableObject {
         } else {
             try Self.validateTimelineOrigin(options, isCustomSource: false)
         }
+        settleHeldExternalPlaybackEdgeBeforeFreshLoad()
         let attempt = LoadAttempt()
         defer { if let gen = attempt.generation { waitingLoadGenerations.remove(gen) } }
         do {
@@ -8596,6 +8597,11 @@ public final class AetherEngine: ObservableObject {
     private var airPlayItemSwapSettling = false
     private var airPlayItemSwapSettle: Task<Void, Never>?
 
+    /// AE#1213: the item this session played on the device before it swapped onto a wireless receiver,
+    /// and whether that was the master. The way back swaps to it instead of rebuilding, which reopened
+    /// the source. Nil for a session built while a receiver already held the route; cleared with the session.
+    private var airPlayLocalItem: (url: URL, servedMaster: Bool)?
+
     /// Master attempts on a wireless AirPlay hop before the media fallback (#227). Two, matching the #35
     /// gate: the first attempt is what makes a Match-Dynamic-Range receiver switch its output to HDR, and
     /// the second is the one that can be accepted once it has.
@@ -8954,12 +8960,14 @@ public final class AetherEngine: ObservableObject {
     ///   own live playlist the way a live reload does (`LiveReloadPolicy`): the player picks the join point.
     @MainActor
     private func swapsItemForAirPlayEdge() -> Bool {
+        let localItem = airPlayLocalItem
         let hop = AirPlayPlaylistDecision.routeChangeHop(
             sequentialOrigin: loadedOptions.sequentialOrigin,
             isLive: loadedOptions.isLive,
             isCustomSource: isCustomSource,
             customSourceIsSeekable: customSourceIsSeekable,
-            toWirelessReceiver: airPlayActive)
+            toWirelessReceiver: airPlayActive,
+            hasLocalItem: localItem != nil)
         guard hop == .swapItem, !loadedOptions.nativeRemoteHLS,
               let host = nativeHost, let session = nativeVideoSession,
               let loopback = session.servingMasterPlaylist
@@ -8967,13 +8975,30 @@ public final class AetherEngine: ObservableObject {
         // Live: no position, as for any live rejoin (a playhead taken here would be on the outgoing
         // item's axis). On demand: the playhead, as the sequential hop always did.
         let position: Double? = loadedOptions.isLive ? nil : currentTime
-        let served = airPlayAdjustedPlayback(url: loopback, session: session)
+        let served: (url: URL, subtitleRenditionsServed: Bool)
+        if airPlayActive {
+            // AE#1213: remembered on the way out, so the way back returns to the item the device played
+            // and not to whatever the receiver's watchdog left the session serving.
+            if !loadedOptions.isLive, airPlayLocalItem == nil {
+                airPlayLocalItem = (loopback, session.servingMasterPlaylist)
+            }
+            served = airPlayAdjustedPlayback(url: loopback, session: session)
+        } else if let localItem, !loadedOptions.isLive {
+            airPlayServedMasterToReceiver = false
+            if localItem.servedMaster { session.resumeServingMasterAfterReceiver() }
+            served = (localItem.url, localItem.servedMaster)
+            airPlayLocalItem = nil
+        } else {
+            served = airPlayAdjustedPlayback(url: loopback, session: session)
+        }
         nativeSubtitleRenditionsServed = served.subtitleRenditionsServed
         let reason = loadedOptions.sequentialOrigin && !loadedOptions.isLive
             ? "the source cannot be reopened past byte 0"
             : loadedOptions.isLive
                 ? "a forward-only custom source cannot be rebuilt, #526"
-                : "only the address changes on the way to a receiver, AE#1150"
+                : airPlayActive
+                    ? "only the address changes on the way to a receiver, AE#1150"
+                    : "back to the item this device played before the receiver, AE#1213"
         EngineLog.emit(
             "[AirPlay] external playback \(airPlayActive ? "active (wireless)" : "ended") -> item swap to "
             + "\(served.url.absoluteString) "
@@ -8996,14 +9021,51 @@ public final class AetherEngine: ObservableObject {
     /// The player flag alone is not trustworthy at this instant: the rebuilt item may not have re-engaged the
     /// receiver yet, which would read as "AirPlay ended" and start the next reload of the same loop. The audio
     /// route survives the item teardown, so a receiver still holding the route keeps the session on its LAN URL.
+    ///
+    /// AE#1213: only once the rebuild is back on the native path. A rebuild that was superseded or failed
+    /// leaves the backend at `.none`, where `externalPlaybackHoldsThePicture` is false by definition, and
+    /// reading that as "AirPlay ended" moved the session onto the loopback while the route was still on
+    /// the receiver (device log: `active=false (player=false route=true)`), so the next session's edge
+    /// paid for another full rebuild. The edge stays held for the next rebuild, swap or host load to
+    /// settle (`settleHeldExternalPlaybackEdgeBeforeFreshLoad`).
     func reconcileExternalPlaybackAfterReload() {
         guard externalPlaybackEdgeHeld else { return }
+        guard playbackBackend == .native else {
+            EngineLog.emit("[AirPlay] the reload did not come back on the native path (backend "
+                           + "\(playbackBackend)); keeping the held edge for the next session to settle "
+                           + "(route=\(Self.isWirelessAirPlayRoute()))", category: .engine)
+            return
+        }
         externalPlaybackEdgeHeld = false
         let active = externalPlaybackHoldsThePicture
         EngineLog.emit("[AirPlay] reconciling the held edge after the reload: active=\(active) "
                        + "(player=\(isExternalPlaybackActiveNow) "
                        + "route=\(Self.isWirelessAirPlayRoute()))", category: .engine)
         handleExternalPlaybackChange(active: active)
+    }
+
+    /// AE#1213: a host load that is not one of the engine's own rebuilds settles an edge still held
+    /// from a rebuild that never came back on the native path (`reconcileExternalPlaybackAfterReload`),
+    /// before anything of the load reads `airPlayActive`. Only a later rebuild or swap read the held edge
+    /// again, so a cast that really ended while its rebuild was superseded left `airPlayActive` true, and
+    /// the next title was served on the LAN address with the media playlist (SDR for an HDR title).
+    /// No player exists for the new item yet, so the route alone decides, as it does after a rebuild.
+    private func settleHeldExternalPlaybackEdgeBeforeFreshLoad() {
+        guard !sessionPreservingReloadInFlight, externalPlaybackEdgeHeld else { return }
+        externalPlaybackEdgeHeld = false
+        let route = Self.isWirelessAirPlayRoute()
+        let next = Self.airPlayActiveForFreshLoad(edgeHeld: true, airPlayActive: airPlayActive, wirelessRoute: route)
+        EngineLog.emit("[AirPlay] a new load settles the edge held since a superseded reload: "
+                       + "route=\(route), airPlayActive \(airPlayActive) -> \(next)", category: .engine)
+        guard next != airPlayActive else { return }
+        airPlayActive = next
+        applyAirPlayImpliedNativeRendering(wirelessActive: next)
+    }
+
+    /// AE#1213: whether a fresh load starts as if a wireless receiver held the picture. With an edge
+    /// held, the receiver route decides; without one, the last edge acted on still stands.
+    nonisolated static func airPlayActiveForFreshLoad(edgeHeld: Bool, airPlayActive: Bool, wirelessRoute: Bool) -> Bool {
+        edgeHeld ? wirelessRoute : airPlayActive
     }
 
     /// True when a wireless AirPlay receiver holds the current audio route. Unlike
@@ -10011,6 +10073,7 @@ public final class AetherEngine: ObservableObject {
         airPlayProgressWatchdog?.cancel()
         airPlayProgressWatchdog = nil
         endAirPlayItemSwapHold()
+        airPlayLocalItem = nil
         displayModeDiagnostic?.cancel()
         displayModeDiagnostic = nil
         playbackPanelProbe?.cancel()
