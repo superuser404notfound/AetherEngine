@@ -23,6 +23,8 @@ final class DASHSourceOpener: @unchecked Sendable {
     /// Set again in `open()` once a file manifest's BaseURL is known, before any representation is read.
     private var scope: CredentialScope
     private let requestTimeout: TimeInterval
+    /// Off for an open that seeks at random (scrub stills, `avioPrefetch` false), see `DASHVirtualMP4Reader`.
+    private let fetchesAhead: Bool
     private let session: URLSession
 
     private let lock = NSLock()
@@ -47,7 +49,8 @@ final class DASHSourceOpener: @unchecked Sendable {
         }
     }
 
-    init(manifestURL: URL, headers: [String: String], requestTimeout: TimeInterval = 30) {
+    init(manifestURL: URL, headers: [String: String], requestTimeout: TimeInterval = 30, fetchesAhead: Bool = true) {
+        self.fetchesAhead = fetchesAhead
         self.manifestURL = manifestURL
         self.headers = headers
         self.requestTimeout = requestTimeout
@@ -135,8 +138,9 @@ final class DASHSourceOpener: @unchecked Sendable {
             + "\(layout.randomAccessStartsSeconds.count) declared video SAPs; " + tracks.joined(separator: "; "),
             category: .demux)
         Self.noteManifest(manifestURL)
-        let reader = DASHVirtualMP4Reader(layout: layout, sources: readers)
-        reader.prefetchOpeningSubsegments()
+        let reader = DASHVirtualMP4Reader(layout: layout, sources: readers, fetchesAhead: fetchesAhead,
+                                          budgetParents: manifestURL.isFileURL ? [] : [manifestURL])
+        if fetchesAhead { reader.prefetchOpeningSubsegments() }
         return reader
     }
 

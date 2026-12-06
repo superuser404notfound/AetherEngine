@@ -311,13 +311,17 @@ struct DASHVirtualMP4Tests {
 
     /// Quint's review of PR #1214: the fetches ahead are speculative and must not push an origin the
     /// host limited to one request past it. With a ceiling set, each file is read one request at a time.
-    @Test("an origin limited to one request gets no fetches ahead")
-    func hostLimitKeepsReadsSerial() throws {
-        let url = URL(string: "http://dash-limit-\(UUID().uuidString.lowercased()).invalid/")!
-        OriginRequestBudget.shared.setHostLimit(1, for: url)
-        defer { OriginRequestBudget.shared.setHostLimit(nil, for: url) }
-        let sources = [DASHFixture.video, DASHFixture.audio1, DASHFixture.audio2].map { CountingFetcher($0, budgetURL: url) }
-        let reader = try DASHVirtualMP4Reader(layout: Self.layout(), sources: sources)
+    /// The host registers its ceiling under the manifest's URL, while a `BaseURL` may put the media
+    /// on a CDN; the ceiling binds either way.
+    @Test("an origin limited to one request gets no fetches ahead", arguments: [false, true])
+    func hostLimitKeepsReadsSerial(limitOnManifest: Bool) throws {
+        let media = URL(string: "http://dash-media-\(UUID().uuidString.lowercased()).invalid/")!
+        let manifest = URL(string: "http://dash-manifest-\(UUID().uuidString.lowercased()).invalid/play.mpd")!
+        let limited = limitOnManifest ? manifest : media
+        OriginRequestBudget.shared.setHostLimit(1, for: limited)
+        defer { OriginRequestBudget.shared.setHostLimit(nil, for: limited) }
+        let sources = [DASHFixture.video, DASHFixture.audio1, DASHFixture.audio2].map { CountingFetcher($0, budgetURL: media) }
+        let reader = try DASHVirtualMP4Reader(layout: Self.layout(), sources: sources, budgetParents: [manifest])
         defer { reader.close() }
         reader.prefetchOpeningSubsegments()
         let served = Self.readAll(reader, chunk: 32 * 1024)
@@ -327,6 +331,18 @@ struct DASHVirtualMP4Tests {
 
     /// Quint's review of PR #1214: past the last subsegment the next block lies outside everything the
     /// layout serves, so nothing is fetched there.
+    /// Review of PR #1214: a scrub still seeks at random, so its reader fetches nothing ahead.
+    @Test("a reader without fetches ahead asks only for what is read")
+    func noFetchesAheadWhenOff() throws {
+        let sources = [DASHFixture.video, DASHFixture.audio1, DASHFixture.audio2].map { CountingFetcher($0, budgetURL: nil) }
+        let reader = try DASHVirtualMP4Reader(layout: Self.layout(), sources: sources, fetchesAhead: false)
+        defer { reader.close() }
+        reader.prefetchOpeningSubsegments()
+        #expect(sources.allSatisfy { $0.offsets.isEmpty })
+        #expect(Self.readAll(reader, chunk: 32 * 1024) == Self.readAll(try Self.reader(), chunk: 32 * 1024))
+        #expect(sources.allSatisfy { $0.peak == 1 })
+    }
+
     @Test("nothing is fetched outside the subsegments")
     func noFetchOutsideSubsegments() throws {
         let layout = try Self.layout()

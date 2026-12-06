@@ -244,6 +244,19 @@ final class DocumentedConstantsTests: XCTestCase {
         return text
     }
 
+    /// docs/formats.md quotes the DASH subsegment cache's sizes and the fetch log (AE#1212).
+    func testDASHSubsegmentCacheMatchesDocumentation() throws {
+        let docs = try documentation()
+        XCTAssertEqual(DASHVirtualMP4Reader.SubsegmentCache.maxBlock, 4 * 1024 * 1024)
+        XCTAssertEqual(DASHVirtualMP4Reader.SubsegmentCache.byteBudget, 2 * DASHVirtualMP4Reader.SubsegmentCache.maxBlock)
+        XCTAssertEqual(DASHVirtualMP4Reader.SubsegmentCache.tracedFetches, 12)
+        XCTAssertEqual(HTTPDiscIOReader.fetchRangeContinuations, 8)
+        assertDocumented("(a subsegment over 4 MiB is cut into 4 MiB slices)", docs)
+        assertDocumented("at most two 4 MiB blocks plus the one in flight, so 12 MiB per file", docs)
+        assertDocumented("The first 12 fetches of each reader are logged", docs)
+        assertDocumented("up to 8 times per fetch", docs)
+    }
+
     /// docs/formats.md quotes the lead a software-path live join keeps behind the newest media.
     func testSoftwareLiveJoinLeadMatchesDocumentation() throws {
         XCTAssertEqual(SoftwareLiveJoinPolicy.leadSeconds, 4)

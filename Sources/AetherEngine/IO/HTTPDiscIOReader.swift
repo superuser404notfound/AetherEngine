@@ -428,8 +428,15 @@ final class HTTPDiscIOReader: IOReader, SourceTransferCounting, @unchecked Senda
                Self.parseContentRangeStart(contentRange) == offset {
                 return r.body.count > length ? r.body.prefix(length) : r.body
             }
+            // AE#1212 review: the DASH cache asks ahead only while the origin has no ceiling, so a
+            // refusal here has to teach the budget one, or the fetches ahead keep running into it.
+            if let status = response?.status, [429, 503, 509].contains(status) {
+                OriginRequestBudget.shared.noteRefusal(for: url, status: status)
+            }
             attempt += 1
             if attempt > maxRetries { return nil }
+            cancelLock.lock(); let stopped = cancelled; cancelLock.unlock()
+            if stopped { return nil }
             Thread.sleep(forTimeInterval: min(0.25 * Double(attempt), 1.0))
         }
     }
@@ -634,6 +641,9 @@ private final class RangeFetchDelegate: NSObject, URLSessionDataDelegate, @unche
 /// read. `fetchWithRetry` touches only the cancel flag and the transfer tally, each under its own lock,
 /// so it is safe beside a `read` on another thread and leaves the read cursor where it was.
 extension HTTPDiscIOReader: ByteRangeFetching {
+    /// How often `fetchRange` asks again for the rest of a body cut off part-way before it fails.
+    static let fetchRangeContinuations = 8
+
     var budgetURL: URL? { url }
 
     /// All of `offset..<offset + length` or nil, never less. A connection that drops part-way (Wi-Fi
@@ -646,7 +656,14 @@ extension HTTPDiscIOReader: ByteRangeFetching {
         guard length > 0, offset >= 0 else { return nil }
         var bytes: [UInt8] = []
         bytes.reserveCapacity(length)
+        var continuations = 0
         while bytes.count < length {
+            // A body cut off once is a dropped connection; one cut off every few KiB is a throttle,
+            // and asking again without end would be a burst of requests nobody counts.
+            if !bytes.isEmpty {
+                continuations += 1
+                if continuations > Self.fetchRangeContinuations { return nil }
+            }
             guard let data = fetchWithRetry(offset: offset + Int64(bytes.count), length: length - bytes.count) else {
                 return nil
             }

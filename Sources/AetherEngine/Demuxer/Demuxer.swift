@@ -1141,7 +1141,8 @@ public final class Demuxer: @unchecked Sendable {
     /// is adopted here and closed with the demuxer.
     private func openDASH(manifestURL url: URL, extraHeaders: [String: String]) throws {
         let opener = DASHSourceOpener(manifestURL: url, headers: extraHeaders,
-                                      requestTimeout: max(openProfile.avioRequestTimeout, 10))
+                                      requestTimeout: max(openProfile.avioRequestTimeout, 10),
+                                      fetchesAhead: openProfile.avioPrefetch)
         providerLock.lock()
         pendingDASHOpener = opener
         providerLock.unlock()

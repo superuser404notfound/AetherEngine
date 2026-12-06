@@ -30,14 +30,18 @@ final class DASHVirtualMP4Reader: IOReader, SourceTransferCounting, @unchecked S
     /// A moof larger than this is not one, the scan stops trusting the piece.
     private static let moofCeiling: Int64 = 32 * 1024 * 1024
 
-    init(layout: DASHVirtualLayout, sources: [IOReader]) {
+    /// `fetchesAhead` is off for a reader that seeks at random (scrub stills), where a fetch ahead is
+    /// a whole subsegment nobody reads. `budgetParents` are origins whose request ceiling also binds
+    /// the representation files: the manifest's, where the host's `maxConcurrentSourceRequests` is
+    /// registered while a `BaseURL` may point the media at a CDN.
+    init(layout: DASHVirtualLayout, sources: [IOReader], fetchesAhead: Bool = true, budgetParents: [URL] = []) {
         precondition(sources.count == layout.trackIDMaps.count)
         self.layout = layout
         self.sources = sources
         caches = sources.indices.map { s in
             SubsegmentCache(reader: sources[s],
                             spans: layout.pieces.filter { $0.source == s }.map { ($0.sourceOffset, $0.sourceOffset + $0.size) },
-                            label: "source \(s)")
+                            label: "source \(s)", fetchesAhead: fetchesAhead, budgetParents: budgetParents)
         }
     }
 
@@ -123,8 +127,13 @@ final class DASHVirtualMP4Reader: IOReader, SourceTransferCounting, @unchecked S
     func close() {
         let running = caches.flatMap { $0.shutDown() }
         if !running.isEmpty {
+            // `cancel()` cancels the tasks a session has at that moment, so a fetch that was between
+            // two attempts would start its next one untouched and close would wait out a whole block.
+            // Cancelling again until each has ended closes that gap.
             sources.forEach { $0.cancel() }
-            running.forEach { $0.wait() }
+            for pending in running {
+                while !pending.wait(timeout: 0.05) { sources.forEach { $0.cancel() } }
+            }
         }
         sources.forEach { $0.close() }
     }
@@ -219,6 +228,8 @@ final class DASHVirtualMP4Reader: IOReader, SourceTransferCounting, @unchecked S
 
         private let reader: IOReader
         private let fetcher: ByteRangeFetching?
+        private let fetchesAhead: Bool
+        private let budgetParents: [URL]
         private let label: String
         /// Start and end (exclusive) of every subsegment of this file, in file order.
         private let spans: [(start: Int64, end: Int64)]
@@ -239,6 +250,12 @@ final class DASHVirtualMP4Reader: IOReader, SourceTransferCounting, @unchecked S
                 done.wait()
                 done.signal()
             }
+            /// True once the fetch has ended, false when `timeout` ran out first.
+            func wait(timeout: TimeInterval) -> Bool {
+                guard done.wait(timeout: .now() + timeout) == .success else { return false }
+                done.signal()
+                return true
+            }
         }
 
         /// Starts no more fetches ahead and returns the ones still running.
@@ -249,9 +266,12 @@ final class DASHVirtualMP4Reader: IOReader, SourceTransferCounting, @unchecked S
             }
         }
 
-        init(reader: IOReader, spans: [(start: Int64, end: Int64)], label: String) {
+        init(reader: IOReader, spans: [(start: Int64, end: Int64)], label: String,
+             fetchesAhead: Bool = true, budgetParents: [URL] = []) {
             self.reader = reader
             fetcher = reader as? ByteRangeFetching
+            self.fetchesAhead = fetchesAhead
+            self.budgetParents = budgetParents
             self.spans = spans.sorted { $0.start < $1.start }
             self.label = label
             fileSize = reader.seek(offset: 0, whence: 65536)
@@ -278,7 +298,10 @@ final class DASHVirtualMP4Reader: IOReader, SourceTransferCounting, @unchecked S
         func range(containing offset: Int64) -> (start: Int64, end: Int64)? {
             guard offset >= 0, fileSize <= 0 || offset < fileSize else { return nil }
             let hit = span(containing: offset)
-            let (base, limit) = hit.map { ($0.start, $0.end) } ?? (0, fileSize > 0 ? fileSize : Int64.max)
+            let fileEnd = fileSize > 0 ? fileSize : Int64.max
+            // A sidx that claims more than the file holds would otherwise ask past its end and fail
+            // the whole block; the bytes that exist are served, as the 1 MiB cache did.
+            let (base, limit) = hit.map { ($0.start, min($0.end, fileEnd)) } ?? (0, fileEnd)
             let start = base + (offset - base) / Self.maxBlock * Self.maxBlock
             return (start, min(limit, start + Self.maxBlock))
         }
@@ -336,12 +359,17 @@ final class DASHVirtualMP4Reader: IOReader, SourceTransferCounting, @unchecked S
         /// reads stay serial, one request at a time as before; otherwise each fetch ahead takes a free
         /// slot without waiting (`tryAcquire`), so a pacer's quiet period holds them back too.
         func prefetch(at offset: Int64) {
-            guard let fetcher, span(containing: offset) != nil,
+            guard fetchesAhead, let fetcher, span(containing: offset) != nil,
                   let next = self.range(containing: offset) else { return }
+            // Every read passes here, cache hits included, so the cheap local answer comes first and
+            // the shared budget is asked only for a fetch that would really start.
+            let needed = lock.withLock { !shutDownCalled && blocks[next.start] == nil && inFlight[next.start] == nil }
+            guard needed else { return }
             var ticket: OriginRequestBudget.Ticket?
             if let url = fetcher.budgetURL {
-                guard OriginRequestBudget.shared.limit(for: url) == nil,
-                      let granted = OriginRequestBudget.shared.tryAcquire(for: url, label: "dash-ahead") else { return }
+                let budget = OriginRequestBudget.shared
+                guard budget.limit(for: url) == nil, budgetParents.allSatisfy({ budget.limit(for: $0) == nil }),
+                      let granted = budget.tryAcquire(for: url, label: "dash-ahead") else { return }
                 ticket = granted
             }
             lock.lock()
