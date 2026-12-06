@@ -133,6 +133,9 @@ the public-API contract.
 
 ### Fixed
 
+- **Apple TV device builds compile with the tvOS 27.3 SDK.** The SDK marks the MetalFX spatial scaler
+  available from tvOS 27.2. Earlier systems keep the existing upscaling fallback.
+
 - **The software path reports its real buffer, and Matroska fonts no longer wait 10 s for it (AE#1202).**
   Matroska stores millisecond timestamps, and an AAC frame there can start a tick or two later than the
   sample clock says. The strict audio coverage splits at such a jump, which is right for a cached seek, but
