@@ -1769,6 +1769,8 @@ final class HLSSegmentProducer: @unchecked Sendable {
         )
         self.isLive = isLive
         self.foldsSequentialTimeline = foldsSequentialTimeline
+        // AE#1208: VOD never calls noteTimelineJump, so the bridge fills source gaps itself.
+        audio?.bridge?.setFillsSourceGaps(!(isLive || foldsSequentialTimeline))
         self.liveCurrentSegmentIndex = baseIndex
         self.videoFallbackDurationPts = videoFallbackDurationPts
         self.audioFallbackDurationPts = audioFallbackDurationPts
@@ -4985,6 +4987,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                             exitReason = .muxerFailed
                             break readLoop
                         }
+                        if !rebasesTimelineOnDiscontinuity { noteBridgeFilledGaps(bridge) }
                         continue
                     }
                     if audio.stripAacAdts { Self.stripADTSHeader(packet) }
@@ -5282,6 +5285,22 @@ final class HLSSegmentProducer: @unchecked Sendable {
             EngineLog.emit("[HLSSegmentProducer] audio hole \(String(format: "%.3f", from))-\(String(format: "%.3f", to))s "
                            + "filled with \(written) silent \(encoder) frame(s)", category: .session)
         }
+    }
+
+    /// AE#1208: the bridged counterpart of `fillAudioHole`. The bridge already filled each gap in its
+    /// own codec; here a gap the video did not play through waits, like a stream-copy hole, for the
+    /// video to confirm it as damage, which arms the same skip.
+    private func noteBridgeFilledGaps(_ bridge: any AudioTranscodingBridge) {
+        let gaps = bridge.takeFilledGaps()
+        guard let muxer = currentMuxer else { return }
+        if !gaps.isEmpty {
+            let video = Self.videoEvidence(muxer)
+            for gap in gaps where Self.audioHoleVerdict(from: gap.from, to: gap.to, videoGaps: video.gaps,
+                                                        writtenVideoEnd: video.end, settled: false) != .intact {
+                unconfirmedAudioHoles.append((gap.from, gap.to))
+            }
+        }
+        settleAudioHoles(muxer: muxer)
     }
 
     /// Audio holes waiting for the video to say whether it lost the same stretch (pump thread).

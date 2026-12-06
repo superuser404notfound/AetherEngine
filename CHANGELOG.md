@@ -145,6 +145,13 @@ the public-API contract.
 
 ### Fixed
 
+- **Re-encoded audio stays with the picture after a gap in the source (AE#1208, reported with a repro by
+  @dlev02).** A TrueHD or DTS-HD MA track goes through the audio bridge, which stamps its output from its own
+  sample count. A gap in the source audio (a damaged stretch, packets the decoder rejected) put the sound ahead
+  of the picture by the gap's length until the next seek: 1.98 s after a 2 s hole in a TrueHD test file. On
+  VOD the bridge now fills such a gap with silence in its own codec, as PR #1175 did for stream-copied audio,
+  and a gap the video lost too counts toward the damaged-stretch skip.
+
 - **The engine builds for an Apple TV device with Xcode 27.3 again (reported on AE#1151 by @hp561, same fix
   in PR #1207 by @brandomoore).** The
   27.3 SDK marks MetalFX's spatial scaler as tvOS 27.2, and the upscale stage checked for 27.1, so every

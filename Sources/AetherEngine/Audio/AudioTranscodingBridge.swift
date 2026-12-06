@@ -39,6 +39,10 @@ protocol AudioTranscodingBridge: AnyObject, Sendable {
     func startSegment()
     /// Live splice gap correction, in seconds.
     func noteTimelineJump(deltaSeconds: Double)
+    /// AE#1208: fill gaps in the source with silence (VOD). The producer reads what was filled
+    /// through `takeFilledGaps`, so a stretch the video lost too still arms the damaged-stretch skip.
+    func setFillsSourceGaps(_ on: Bool)
+    func takeFilledGaps() -> [AudioBridge.FilledGap]
     func close()
 
     var feedStats: AudioBridge.FeedStats { get }
@@ -74,4 +78,7 @@ extension AudioBridge: AudioTranscodingBridge {
 
 extension AudioTranscodingBridge {
     var objectAudioActivity: ObjectAudioActivity? { nil }
+    // SpatialAudioBridge keeps its encoder on the source itself (`place(at:)`).
+    func setFillsSourceGaps(_ on: Bool) {}
+    func takeFilledGaps() -> [AudioBridge.FilledGap] { [] }
 }

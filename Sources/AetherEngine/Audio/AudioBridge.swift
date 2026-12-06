@@ -266,6 +266,29 @@ final class AudioBridge: @unchecked Sendable {
     /// resume offset apart, and AVPlayer silently discarded everything (loadedTimeRanges never populated).
     private var rebaseFromNextSourcePTS: Bool = true
 
+    /// AE#1208: on VOD the counter above follows the source only at a rebase, so a gap in the source
+    /// audio (a damaged Matroska stretch, packets the decoder rejected) put every later frame that much
+    /// ahead of the picture until the next seek. With this on, `feed` fills a gap of
+    /// `HLSSegmentProducer.audioHoleThresholdSeconds` or more with silence in the bridge's own codec.
+    /// A PTS jump alone would not do: the fMP4 muxer would give the frame before it the whole gap as
+    /// its duration, the failure `fillAudioHole` exists for. Off for live and sequential sessions,
+    /// whose producer corrects through `noteTimelineJump`.
+    private var fillsSourceGaps = false
+
+    /// Source position the bridge has consumed up to: the packet time of the last rebase or fill, plus
+    /// the samples pushed since, counted at the rate they were decoded at.
+    private var gapAnchorPts: Int64 = avNoPTS
+    private var gapAnchorSamples: Int64 = 0
+    private var gapAnchorRate: Int32 = 0
+
+    /// A stretch the bridge filled with silence, in seconds of the timeline the packets carry.
+    struct FilledGap: Equatable, Sendable {
+        let from: Double
+        let to: Double
+    }
+
+    private var filledGaps: [FilledGap] = []
+
     /// Latched by flush(): avcodec_send_frame(enc, nil) leaves the encoder in a terminal draining state that
     /// avcodec_flush_buffers cannot clear (ac3/flac lack AV_CODEC_CAP_ENCODER_FLUSH). startSegment() rebuilds
     /// the encoder context when this is set, so a producer restart into a finished session (seek after EOF)
@@ -833,6 +856,110 @@ final class AudioBridge: @unchecked Sendable {
         }
         shapingStage?.reset()
         rebaseFromNextSourcePTS = true
+        gapAnchorPts = Self.avNoPTS
+        filledGaps.removeAll()
+    }
+
+    /// AE#1208: whether `feed` fills gaps in the source with silence. The producer turns it on for VOD.
+    func setFillsSourceGaps(_ on: Bool) {
+        opLock.lock()
+        defer { opLock.unlock() }
+        fillsSourceGaps = on
+    }
+
+    /// The gaps filled since the last call, oldest first.
+    func takeFilledGaps() -> [FilledGap] {
+        opLock.lock()
+        defer { opLock.unlock() }
+        let gaps = filledGaps
+        filledGaps.removeAll()
+        return gaps
+    }
+
+    /// Where the consumed source stands, in `srcTimeBase`.
+    private var gapAnchorExpectedPts: Int64? {
+        guard gapAnchorPts != Self.avNoPTS else { return nil }
+        guard gapAnchorSamples > 0, gapAnchorRate > 0 else { return gapAnchorPts }
+        return gapAnchorPts &+ av_rescale_q(gapAnchorSamples, AVRational(num: 1, den: gapAnchorRate), srcTimeBase)
+    }
+
+    private func advanceGapAnchor(samples: Int32, rate: Int32) {
+        guard gapAnchorPts != Self.avNoPTS, samples > 0, rate > 0 else { return }
+        if rate != gapAnchorRate {
+            // Fold what was counted at the old rate into the anchor, so a rate change keeps the position.
+            if let expected = gapAnchorExpectedPts { gapAnchorPts = expected }
+            gapAnchorSamples = 0
+            gapAnchorRate = rate
+        }
+        gapAnchorSamples += Int64(samples)
+    }
+
+    /// AE#1208: fills the stretch between the consumed source and `packetPts` with silence when it is a
+    /// hole rather than container jitter, then anchors on the packet. Capped like the tail fill, so a
+    /// corrupt timestamp cannot ask for hours of silence. An overlap (packet behind the position) is
+    /// left alone: the counter runs on and the source catches up with it.
+    private func fillSourceGapIfNeeded(before packetPts: Int64, enc: UnsafeMutablePointer<AVCodecContext>,
+                                       fifo: OpaquePointer) {
+        guard fillsSourceGaps, packetPts != Self.avNoPTS, let expected = gapAnchorExpectedPts,
+              packetPts > expected, srcTimeBase.den > 0, srcTimeBase.num > 0 else { return }
+        let seconds = Double(packetPts - expected) * av_q2d(srcTimeBase)
+        guard seconds >= HLSSegmentProducer.audioHoleThresholdSeconds,
+              seconds <= AudioTailPadding.maxFillSeconds else { return }
+        let rate = enc.pointee.sample_rate
+        guard rate > 0 else { return }
+        let samples = Int((seconds * Double(rate)).rounded())
+        pushSilence(samples: samples, enc: enc, fifo: fifo)
+        let from = Double(expected) * av_q2d(srcTimeBase)
+        let to = Double(packetPts) * av_q2d(srcTimeBase)
+        filledGaps.append(FilledGap(from: from, to: to))
+        gapAnchorPts = packetPts
+        gapAnchorSamples = 0
+        EngineLog.emit(
+            "[AudioBridge] AE#1208 source gap \(String(format: "%.3f", from))-\(String(format: "%.3f", to))s "
+            + "filled with \(samples) silent samples",
+            category: .session
+        )
+    }
+
+    /// Silence into the FIFO in the encoder's format. Through the shaping graph when one runs, so the
+    /// samples it holds back come out before the silence, not after it.
+    private func pushSilence(samples: Int, enc: UnsafeMutablePointer<AVCodecContext>, fifo: OpaquePointer) {
+        let chunk = 4096
+        var left = samples
+        if let stage = shapingStage, stage.hasGraph {
+            let channels = Int(swrOutChannels > 0 ? swrOutChannels : enc.pointee.ch_layout.nb_channels)
+            guard channels > 0 else { return }
+            let floats = UnsafeMutablePointer<Float>.allocate(capacity: chunk * channels)
+            defer { floats.deallocate() }
+            floats.initialize(repeating: 0, count: chunk * channels)
+            while left > 0 {
+                let n = min(chunk, left)
+                stage.process(floats, frames: n, channels: channels, pts: nil) { planes, count, _ in
+                    writeShaped(planes, count: count, fifo: fifo)
+                }
+                left -= n
+            }
+            return
+        }
+        let channels = Int(enc.pointee.ch_layout.nb_channels)
+        guard channels > 0 else { return }
+        let isPlanar = av_sample_fmt_is_planar(pcmSampleFmt) != 0
+        let bufferCount = isPlanar ? channels : 1
+        let bytesPerBuffer = chunk * Int(pcmBytesPerSample) * (isPlanar ? 1 : channels)
+        // Every format the encoders take (S16, S32, FLT, FLTP) is silent at zero.
+        var buffers: [UnsafeMutableRawPointer?] = (0..<bufferCount).map { _ in
+            let b = UnsafeMutableRawPointer.allocate(byteCount: bytesPerBuffer, alignment: 16)
+            b.initializeMemory(as: UInt8.self, repeating: 0, count: bytesPerBuffer)
+            return b
+        }
+        defer { for b in buffers { b?.deallocate() } }
+        while left > 0 {
+            let n = min(chunk, left)
+            let written = buffers.withUnsafeMutableBufferPointer { av_audio_fifo_write(fifo, $0.baseAddress, Int32(n)) }
+            guard written > 0 else { return }
+            stats.samplesEnqueued += Int64(written)
+            left -= n
+        }
     }
 
     /// Drain everything buffered at source EOF: remaining decoder frames, FIFO leftover (< one encoder frame),
@@ -1008,6 +1135,9 @@ final class AudioBridge: @unchecked Sendable {
         defer { av_frame_free(&srcFrame) }
         guard let sf = srcFrame else { return results }
 
+        // AE#1208: only the first frame a packet decodes to can be compared with the packet's time.
+        var firstFrameOfPacket = true
+
         // Drain every decodable frame into the FIFO. The PTS rebase fires on the first frame after a segment
         // boundary so FLAC timestamps track the source rather than drifting on FIFO leftover (uses packetPts, not sf.pts).
         func receiveDecodedFrames() throws {
@@ -1043,8 +1173,21 @@ final class AudioBridge: @unchecked Sendable {
                     nextEncoderPTS = av_rescale_q(packetPts, srcTimeBase, encoderTimeBase)
                         &+ Int64(enc.pointee.initial_padding)
                     rebaseFromNextSourcePTS = false
+                    gapAnchorPts = packetPts
+                    gapAnchorSamples = 0
+                    gapAnchorRate = sf.pointee.sample_rate
+                } else if firstFrameOfPacket {
+                    fillSourceGapIfNeeded(before: packetPts, enc: enc, fifo: fifoPtr)
                 }
+                firstFrameOfPacket = false
+                let droppedBefore = stats.framesDroppedBeforeFIFO
+                let frameSamples = sf.pointee.nb_samples
+                let frameRate = sf.pointee.sample_rate
                 try resampleAndPushIntoFIFO(srcFrame: sf, enc: enc, swr: swr, fifo: fifoPtr)
+                // Only what reached the FIFO counts as consumed, so a dropped frame shows up as a gap.
+                if stats.framesDroppedBeforeFIFO == droppedBefore {
+                    advanceGapAnchor(samples: frameSamples, rate: frameRate)
+                }
             }
         }
 
@@ -1053,7 +1196,10 @@ final class AudioBridge: @unchecked Sendable {
             var sendRet = avcodec_send_packet(dec, pkt)
             if sendRet == FFmpegErr.eagain {
                 // EAGAIN = decoder output queue full (multi-frame packets, e.g. TrueHD bursts): drain, then retry.
+                // Those frames belong to earlier packets, so none of them is compared with this one's time.
+                firstFrameOfPacket = false
                 try receiveDecodedFrames()
+                firstFrameOfPacket = true
                 sendRet = avcodec_send_packet(dec, pkt)
             }
             if sendRet == FFmpegErr.invalidData || sendRet == FFmpegErr.einval {
