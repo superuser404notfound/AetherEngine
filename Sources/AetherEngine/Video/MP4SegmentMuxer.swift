@@ -329,6 +329,31 @@ final class MP4SegmentMuxer {
     static let recentVideoGapLimit = 32
     /// AE#847: the earliest video pts of the segment being written, Int64.min before its first.
     private(set) var segmentVideoStartPts: Int64 = Int64.min
+    /// AE#1211: the earliest audio pts of the segment being written, in `muxerAudioTimeBase`, with the
+    /// AE#464 offset in (that is where AVPlayer has the sound). Reset at every cut, unlike the live
+    /// sound span, which only the live finalizer consumes.
+    private var segmentAudioStartPts: Int64 = Int64.min
+    /// AE#1211: how far after its first video frame the segment cut last began its audio, in seconds,
+    /// never negative; 0 for a segment without audio or video. AVPlayer reports a run as held from
+    /// where both tracks have samples, so a run opening on that segment reads this much late.
+    private(set) var lastCutAudioLeadInSeconds: Double = 0
+
+    static func audioLeadInSeconds(
+        videoStartPts: Int64, videoTimeBase: AVRational, audioStartPts: Int64, audioTimeBase: AVRational
+    ) -> Double {
+        guard videoStartPts != Int64.min, audioStartPts != Int64.min,
+              videoTimeBase.den > 0, audioTimeBase.den > 0 else { return 0 }
+        let leadIn = Double(audioStartPts) * av_q2d(audioTimeBase)
+            - Double(videoStartPts) * av_q2d(videoTimeBase)
+        return leadIn.isFinite ? max(0, leadIn) : 0
+    }
+
+    private func noteSegmentAudioLeadInAndReset() {
+        lastCutAudioLeadInSeconds = Self.audioLeadInSeconds(
+            videoStartPts: segmentVideoStartPts, videoTimeBase: muxerVideoTimeBase,
+            audioStartPts: segmentAudioStartPts, audioTimeBase: muxerAudioTimeBase)
+        segmentAudioStartPts = Int64.min
+    }
 
     /// Decode time of the last video sample written, Int64.min before the first or after a sample
     /// without one, so a gap is never measured across a stretch of unknown time.
@@ -995,6 +1020,8 @@ final class MP4SegmentMuxer {
             audioPacketWritten = true
             if rc >= 0, clean.pts != Int64.min {
                 if segmentSoundFirstPts == Int64.min { segmentSoundFirstPts = clean.pts }
+                segmentAudioStartPts = segmentAudioStartPts == Int64.min
+                    ? clean.pts : min(segmentAudioStartPts, clean.pts)
                 segmentSoundLastPts = clean.pts
             }
             if audioNeedsParsedPacketForMoov, !moovFlushed, fragmentWindowFirstVideoDts != Int64.min {
@@ -1150,6 +1177,7 @@ final class MP4SegmentMuxer {
         }
         // New segment starts a fresh buffered-fragment window (#64).
         fragmentWindowFirstVideoDts = Int64.min
+        noteSegmentAudioLeadInAndReset()
         segmentVideoStartPts = Int64.min
 
         // 2. Snapshot the completed segment + reset counters.
@@ -1214,6 +1242,7 @@ final class MP4SegmentMuxer {
         _ = av_interleaved_write_frame(ctx, nil)
         _ = av_write_frame(ctx, nil)
         _ = av_write_trailer(ctx)
+        noteSegmentAudioLeadInAndReset()
 
         let finalPath = currentStagingPath
         let finalBytes = byteCounter.bytesWrittenCurrentSegment

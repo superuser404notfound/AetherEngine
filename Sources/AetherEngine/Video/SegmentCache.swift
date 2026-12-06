@@ -1209,6 +1209,15 @@ final class SegmentCache: @unchecked Sendable {
         return foldCounts[index] ?? 0
     }
 
+    /// AE#1211: the audio lead-in of the segment stored at `index`, nil when none is stored or its
+    /// producer stated no lineage (live, or an unresolved time base).
+    func audioLeadIn(_ index: Int) -> Double? {
+        condition.lock()
+        defer { condition.unlock() }
+        guard entries[index] != nil else { return nil }
+        return lineages[index]?.audioLeadInSeconds
+    }
+
     /// AE#412: what the stored segment at `index` offers a cold arrival, or nil when nothing was
     /// recorded for it (live, or a producer that could not resolve its time base). A caller must not
     /// read nil as "unreachable": an unrecorded segment is exactly today's behaviour, not a defect.
@@ -1793,4 +1802,10 @@ struct SegmentLineage: Equatable, Sendable {
     /// The producer's first segment. Its gate may have opened below the boundary, and its leading
     /// pictures before the keyframe were dropped, so it is not what continuous production writes.
     let opensEpoch: Bool
+    /// AE#1211: how far after its first video frame this segment's first audio sample presents, never
+    /// negative, the host's audio delay included. AVPlayer reports a run as held from where both
+    /// tracks have samples, so a run that opens on this segment reads that much late in
+    /// `loadedTimeRanges`. Kept here so it travels with the bytes it describes: re-adopted, parked
+    /// and restored, and evicted with them. Not part of what makes two segments one run.
+    var audioLeadInSeconds: Double = 0
 }

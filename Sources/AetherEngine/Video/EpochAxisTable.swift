@@ -27,16 +27,6 @@ struct EpochAxis: Equatable, Sendable {
     /// `play --picture-probe`, `axisErr` 0.000 at offsets of 1, 5 and 9 s), so it moves the axis by
     /// nothing and its bytes are read on the axis they were written with.
     let isRecut: Bool
-    /// AE#1211: how far after the first video frame the epoch's first audio packet presents. AVPlayer
-    /// reports the opening segment as held from where both tracks have samples, so a reading of its
-    /// loaded range has to take this back out before it says anything about the base. Arrives after
-    /// the gate opens (`noteOpeningAudioLeadIn`), and stays zero on an epoch without audio.
-    var openingAudioLeadIn: Double = 0
-
-    /// Whether `other` describes the same bytes, whatever either knows about its audio yet.
-    func sameOpening(as other: EpochAxis) -> Bool {
-        presented == other.presented && carried == other.carried && isRecut == other.isRecut
-    }
 
     /// How far below its advertised boundary the gate opened. The backoff itself, on any source: the
     /// pin makes `carried` the plan anchor, so the difference drops the source origin out again.
@@ -100,23 +90,6 @@ struct EpochAxisTable: Equatable, Sendable {
     mutating func record(_ axis: EpochAxis, at index: Int) {
         epochs = epochs.filter { $0.key < index }
         epochs[index] = axis
-    }
-
-    /// AE#1211: the audio of the epoch opening at `index` starts this far after its picture. Only an
-    /// epoch already recorded there takes it; a later epoch at the same index records afresh.
-    mutating func noteOpeningAudioLeadIn(_ seconds: Double, at index: Int) {
-        guard seconds.isFinite, seconds >= 0 else { return }
-        epochs[index]?.openingAudioLeadIn = seconds
-    }
-
-    /// AE#1211: the audio lead-in of the bytes `placed` describes, if the epoch at `index` is still
-    /// the one that wrote them. A placement captures its epoch before the audio gate can have opened,
-    /// so the lead-in is read here, at measurement time.
-    func openingAudioLeadIn(at index: Int, for placed: EpochAxis) -> Double {
-        guard let current = epochs[index], current.sameOpening(as: placed) else {
-            return placed.openingAudioLeadIn
-        }
-        return current.openingAudioLeadIn
     }
 
     /// AE#448: the table answers "is this an epoch's FIRST segment", asked of one index. Every other

@@ -754,7 +754,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// nothing to conclude from an empty buffer. The serial is what keeps an OLD answer for the same
     /// index (a segment served once, seeked back to, and requested again) from answering for a
     /// request still in flight.
-    private var segmentDeliveryByIndex: [Int: (serial: Int, delivered: Bool)] = [:]
+    private var segmentDeliveryByIndex: [Int: (serial: Int, delivered: Bool, audioLeadIn: Double?)] = [:]
     private var segmentDeliverySerial = 0
     /// AE#418 round 3: the placement this session last published an axis for, so the prediction can be
     /// checked against where AVPlayer actually put those bytes.
@@ -2824,7 +2824,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         let manifestCodecs = audioHLSCodecs.map { "\(primaryCodecs),\($0)" } ?? primaryCodecs
         // AE#418: a segment AVPlayer places is what moves the axis it reads.
         var segmentPlacedHandler: (@Sendable (Int) -> Void)?
-        var segmentServedHandler: (@Sendable (Int, Bool) -> Void)?
+        var segmentServedHandler: (@Sendable (Int, Bool, Double?) -> Void)?
         if !isLiveSession {
             segmentPlacedHandler = { [weak self] idx in
                 guard let self else { return }
@@ -2832,8 +2832,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
             }
             // AE#418 round 7: a placement is a request that was ANSWERED, and an empty buffer says
             // nothing while the answer is outstanding.
-            segmentServedHandler = { [weak self] idx, delivered in
-                self?.recordSegmentDelivery(index: idx, delivered: delivered)
+            segmentServedHandler = { [weak self] idx, delivered, audioLeadIn in
+                self?.recordSegmentDelivery(index: idx, delivered: delivered, audioLeadIn: audioLeadIn)
             }
         }
         let prov = VideoSegmentProvider(
@@ -4421,10 +4421,6 @@ public final class HLSVideoEngine: @unchecked Sendable {
                 shiftPts, firstItemTfdtPts: firstItemTfdtPts,
                 normalizationShiftPts: normalizationShiftPts, producerEpoch: producerEpoch)
         }
-        prod.onAudioGateOpen = { [weak self] leadIn, firstItemTfdtPts in
-            self?.handleAudioGateOpen(
-                leadInSeconds: leadIn, firstItemTfdtPts: firstItemTfdtPts, producerEpoch: producerEpoch)
-        }
         prod.onLiveTimelineRebase = { [weak self] shiftPts, seamOutputSeconds in
             self?.handleLiveTimelineRebase(shiftPts, seamOutputSeconds: seamOutputSeconds,
                                            producerEpoch: producerEpoch)
@@ -4590,16 +4586,17 @@ public final class HLSVideoEngine: @unchecked Sendable {
         }
     }
 
-    /// AE#1211: the epoch this producer opened starts its audio `leadInSeconds` after its picture, so
-    /// AVPlayer will report its opening segment as held from that much later. Recorded on the epoch,
-    /// where the placement reading looks for it.
-    private func handleAudioGateOpen(leadInSeconds: Double, firstItemTfdtPts: Int64, producerEpoch: UInt64) {
-        guard !isLiveSession, leadInSeconds > 0 else { return }
-        let index = segmentIndexForPlaylistTime(Double(firstItemTfdtPts) * sourceVideoTbSeconds)
+    /// AE#1211: how late the segment last served at `index` starts its audio against its picture, 0
+    /// when none was served there. Kept for every segment, not only an epoch's first: a run AVPlayer
+    /// rebuilds at a segment cut inside a running epoch opens on audio routed by its own timestamp,
+    /// up to one packet past the boundary. Taken when the bytes were served, so it describes what
+    /// AVPlayer holds even if the cache re-adopts or evicts that index before the reading.
+    private func audioLeadIn(atSegment index: Int) -> Double {
         anchorShiftLock.lock()
-        defer { anchorShiftLock.unlock() }
-        guard installedProducerEpoch == producerEpoch else { return }
-        epochAxisByIndex.noteOpeningAudioLeadIn(leadInSeconds, at: index)
+        let leadIn = segmentDeliveryByIndex[index]?.audioLeadIn
+        anchorShiftLock.unlock()
+        guard let leadIn, leadIn.isFinite else { return 0 }
+        return max(0, leadIn)
     }
 
     /// AE#418 round 2: AVPlayer put the segment at `index` into its timeline, so whatever that
@@ -4933,7 +4930,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             openingSegmentStart: advertisedStart, worth: openingSourceShift,
             assumedBase: Self.placementBase(offset: standingOffset, displacement: displacement),
             standingAxis: standing,
-            openingAudioLeadIn: epochs.opening(at: opening)?.openingAudioLeadIn ?? 0)
+            openingAudioLeadIn: audioLeadIn(atSegment: opening))
         else { return false }
         EngineLog.emit(
             "[HLSVideoEngine] #481 the run holding the landing at item "
@@ -5118,11 +5115,9 @@ public final class HLSVideoEngine: @unchecked Sendable {
         // One placement is measured once. Publishing below re-enters this through the shift hook, and
         // the run this reading came from is by then part of the next baseline anyway.
         lastPublishedPlacement = nil
-        let audioLeadIn = placement.map {
-            epochAxisByIndex.openingAudioLeadIn(at: $0.index, for: $0.epoch)
-        } ?? 0
         anchorShiftLock.unlock()
         guard let placement else { return }
+        let audioLeadIn = audioLeadIn(atSegment: placement.index)
         // PR #533 round 2: one worth, whichever timeline this was read off. A placement's bytes map
         // item time onto the source with the normalization they carry plus what their gate backed
         // off, and that is true of the run AVPlayer opened for them and of one it rebuilt; what the
@@ -5294,7 +5289,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// AE#418 round 7: what the local server made of the request this placement was counted from. A
     /// placement is a request that was ANSWERED, and a buffer that holds nothing says nothing while
     /// the answer is still outstanding.
-    func recordSegmentDelivery(index: Int, delivered: Bool) {
+    func recordSegmentDelivery(index: Int, delivered: Bool, audioLeadIn: Double? = nil) {
         guard !isLiveSession else { return }
         anchorShiftLock.lock()
         segmentDeliverySerial += 1
@@ -5303,7 +5298,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             // checked within seconds of its own request.
             segmentDeliveryByIndex = segmentDeliveryByIndex.filter { abs($0.key - index) <= 64 }
         }
-        segmentDeliveryByIndex[index] = (segmentDeliverySerial, delivered)
+        segmentDeliveryByIndex[index] = (segmentDeliverySerial, delivered, audioLeadIn)
         if delivered, firstDeliveredIndexSinceSeek == nil { firstDeliveredIndexSinceSeek = index }
         anchorShiftLock.unlock()
     }
@@ -5327,10 +5322,11 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// assumed, and through no base at all for a timeline AVPlayer rebuilt.
     var pendingPlacement: (seam: Double, rawSeam: Double)? {
         anchorShiftLock.lock()
-        defer { anchorShiftLock.unlock() }
-        guard let placement = lastPublishedPlacement else { return nil }
+        let placement = lastPublishedPlacement
+        anchorShiftLock.unlock()
+        guard let placement else { return nil }
         // AE#1211: the run opens where both tracks have samples, which is this much past the seam.
-        let leadIn = epochAxisByIndex.openingAudioLeadIn(at: placement.index, for: placement.epoch)
+        let leadIn = audioLeadIn(atSegment: placement.index)
         return (placement.advertisedStart - placement.assumedBase + leadIn,
                 placement.advertisedStart + leadIn)
     }
