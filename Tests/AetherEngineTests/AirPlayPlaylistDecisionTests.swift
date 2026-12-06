@@ -143,6 +143,16 @@ struct AirPlayPlaylistDecisionTests {
             toWirelessReceiver: false, hasLocalItem: true) == .rebuild)
     }
 
+    @Test("AE#1213 review: the remembered item is the way back only while the session serves the same playlist")
+    func localItemOnlyWhileTheSamePlaylistIsServed() {
+        #expect(AirPlayPlaylistDecision.localItemStillServed(rememberedMaster: true, servingMasterNow: true))
+        #expect(AirPlayPlaylistDecision.localItemStillServed(rememberedMaster: false, servingMasterNow: false))
+        // The receiver refused the master and the session fell back to media: rebuild.
+        #expect(!AirPlayPlaylistDecision.localItemStillServed(rememberedMaster: true, servingMasterNow: false))
+        #expect(!AirPlayPlaylistDecision.localItemStillServed(rememberedMaster: nil, servingMasterNow: true))
+        #expect(!AirPlayPlaylistDecision.localItemStillServed(rememberedMaster: true, servingMasterNow: nil))
+    }
+
     @Test("AE#1150: the way back of a session built for the receiver and a live URL session onto a receiver still rebuild")
     func backToDeviceAndLiveStillRebuild() {
         #expect(AirPlayPlaylistDecision.routeChangeHop(

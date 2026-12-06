@@ -3255,12 +3255,6 @@ public final class HLSVideoEngine: @unchecked Sendable {
         tearDownIFrameRendition()
     }
 
-    /// AE#1213: the device takes its own item back after a receiver whose watchdog fell back to the media
-    /// playlist. The master was never stopped on the server, only no longer named as served.
-    func resumeServingMasterAfterReceiver() {
-        servingMasterPlaylist = true
-    }
-
     // MARK: - Diagnostics
 
     /// Point-in-time pipeline counters for the memory probe. Fields are uncoordinated snapshots

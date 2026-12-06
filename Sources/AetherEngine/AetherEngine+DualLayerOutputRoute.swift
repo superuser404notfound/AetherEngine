@@ -105,13 +105,18 @@ extension AetherEngine {
     /// An external screen (AirPlay or a wired display) took the picture while the route was running: stop
     /// the route, so AVPlayer's own picture, the 8.1 base layer the engine serves, is what the receiver
     /// gets. The route is decided again at the next load or rebuild of the session.
-    func handDualLayerOutputRouteToPlayer() {
+    /// True when a route was running and is now handed back.
+    @discardableResult
+    func handDualLayerOutputRouteToPlayer() -> Bool {
         #if DualLayerDolbyVision
-        guard dualLayerOutputRoute != nil else { return }
+        guard dualLayerOutputRoute != nil else { return false }
         stopDualLayerOutputRoute()
         EngineLog.emit("[DualLayerOutputRoute] another screen took the picture (AirPlay or an external display); "
                        + "the route stopped and AVPlayer shows the 8.1 base layer, without the enhancement layer, "
                        + "until the session is rebuilt", category: .engine)
+        return true
+        #else
+        return false
         #endif
     }
 }

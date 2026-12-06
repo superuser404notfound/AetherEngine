@@ -132,6 +132,15 @@ enum AirPlayPlaylistDecision {
         return .rebuild
     }
 
+    /// AE#1213 review: the item remembered on the way out is the way back only while the session still
+    /// serves the playlist it served then. A receiver that refused the master moved the session to the
+    /// media playlist, tore the I-frame rendition down and latched the refusal as the local panel's, and
+    /// only a rebuild resets that. No remembered item, or no session, is never a match.
+    static func localItemStillServed(rememberedMaster: Bool?, servingMasterNow: Bool?) -> Bool {
+        guard let rememberedMaster, let servingMasterNow else { return false }
+        return rememberedMaster == servingMasterNow
+    }
+
     /// What the progress watchdog makes of a receiver that was handed a master (AE#1150).
     enum ReceiverStart: Equatable {
         /// The receiver fetched a segment or the clock moved: it took the playlist.

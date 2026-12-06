@@ -157,10 +157,12 @@ the public-API contract.
   A host audio delay (`LoadOptions` audio delay, AE#464) hit the same check harder: with +300 ms the clock ran
   about 0.36 s behind the picture after a resume. The delay is now part of what the check takes off.
 
-- **Leaving an AirPlay receiver no longer reopens the source (AE#1213).** A session that went onto the
-  receiver by an item swap swaps back to the item the device played. A rebuild that does not come back on
-  the native path no longer settles a held external-playback edge as "AirPlay ended". The edge it holds
-  is settled by the next host load, against the receiver route, before that load serves anything.
+- **Leaving an AirPlay receiver no longer reopens the source (AE#1213, PR #1215 by @bulai0408).** A session
+  that went onto the receiver by an item swap swaps back to the item the device played. It still rebuilds
+  when the receiver refused the master (the session then serves the media playlist) or when a dual-layer
+  Dolby Vision route was handed to the 8.1 base layer on the way out. A rebuild that ends with no backend no
+  longer settles a held external-playback edge as "AirPlay ended". The next host load settles it against the
+  receiver route before serving anything, also when that load is the one that superseded the rebuild.
 - **Damaged stretches shorter than 10 s are found again, and a gap in the audio alone no longer moves the
   sound (follow-up to PR #1175).** The check for whether the video lost the same stretch as the audio looked at
   where the written video ended. The frame before a gap is written as lasting the whole gap, so every video gap
