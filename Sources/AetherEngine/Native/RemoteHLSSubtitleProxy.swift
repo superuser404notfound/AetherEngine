@@ -62,7 +62,8 @@ enum RemoteHLSSubtitleProxy {
                         timelineOrigin: Double? = nil,
                         resumeAt startPosition: Double? = nil,
                         budgetSeconds: TimeInterval = budgetSeconds,
-                        resumeWarmWaitSeconds: TimeInterval = RemoteHLSResumeWarm.waitSeconds) async -> Prepared? {
+                        resumeWarmWaitSeconds: TimeInterval = RemoteHLSResumeWarm.waitSeconds,
+                        proxied: Bool = false) async -> Prepared? {
         guard !tracks.isEmpty || needsRelay else { return nil }
         if !tracks.isEmpty {
             do {
@@ -85,13 +86,15 @@ enum RemoteHLSSubtitleProxy {
             }
         }
         guard needsRelay else { return nil }
-        return relayOnly(originURL: originURL, httpHeaders: httpHeaders, timelineOrigin: timelineOrigin)
+        return relayOnly(originURL: originURL, httpHeaders: httpHeaders, timelineOrigin: timelineOrigin,
+                         proxied: proxied)
     }
 
     /// The AE#495 half with nothing to inject: no provider, no playlist reads, and the player is
     /// pointed at the relay's own address for the origin.
+    /// `proxied` is the caller's one read of the list, so the log says what the load does.
     private static func relayOnly(originURL: URL, httpHeaders: [String: String],
-                                  timelineOrigin: Double?) -> Prepared? {
+                                  timelineOrigin: Double?, proxied: Bool) -> Prepared? {
         let relay = HLSOriginRelay(timelineOrigin: timelineOrigin)
         relay.grantCredentials(to: originURL, httpHeaders: httpHeaders)
         let server = HLSLocalServer(relay: relay)
@@ -99,7 +102,7 @@ enum RemoteHLSSubtitleProxy {
             try server.start()
         } catch {
             EngineLog.emit(
-                EngineNetwork.proxies(originURL)
+                proxied
                     ? "[AetherEngine] AE#1196: relay did not start (\(error)). The load fails rather "
                         + "than hand AVPlayer an origin the host wants behind its proxy"
                     : "[AetherEngine] AE#495: relay did not start (\(error)). AVPlayer goes to the origin, "
@@ -113,7 +116,7 @@ enum RemoteHLSSubtitleProxy {
             return nil
         }
         EngineLog.emit(
-            EngineNetwork.proxies(originURL)
+            proxied
                 ? "[AetherEngine] AE#1196: routing \(originURL.host ?? "the origin") through the relay so "
                     + "the requests carry the host's proxy configurations"
                 : "[AetherEngine] AE#495: routing \(originURL.host ?? "the origin") through the relay so the "

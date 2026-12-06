@@ -893,9 +893,10 @@ extension AetherEngine {
     /// The evaluator's own answer is still put at the handshake the relay makes, so an origin it
     /// declines fails there rather than being laundered.
     ///
-    /// AE#1196: a third reason for the relay. AVPlayer takes no proxy configuration, so an origin
-    /// that `EngineNetwork.proxyConfigurations` covers is fetched by the relay's session, which
-    /// carries them, and the player only ever talks to loopback. Where that relay cannot be stood
+    /// AE#1196: a third reason for the relay. AVPlayer takes no proxy configuration, so while
+    /// `EngineNetwork.proxyConfigurations` holds anything a remote origin is fetched by the relay's
+    /// session, which carries them, and the player only ever talks to loopback. Not only a covered
+    /// origin: its playlists or a redirect can name a covered host. Where that relay cannot be stood
     /// up the load throws: the origin URL in AVPlayer's hands would be a request past the proxy.
     @MainActor
     func prepareRemoteHLSStandIn(originURL: URL,
@@ -913,7 +914,7 @@ extension AetherEngine {
         // A timeline origin lives in the playlists the relay serves, so it always mounts one.
         let timelineOrigin = options.effectiveTimelineOrigin
         // AE#1196: read once, so the relay decision and the refusal below are about the same list.
-        let proxied = EngineNetwork.proxies(originURL)
+        let proxied = EngineNetwork.keepsFromAVPlayer(originURL)
         // Nothing to stand in for, so the origin is never asked.
         guard !tracks.isEmpty || mayNeedRelay || timelineOrigin != nil || proxied else { return nil }
         let needsRelay: Bool
@@ -932,7 +933,7 @@ extension AetherEngine {
             originURL: originURL, tracks: tracks, httpHeaders: options.httpHeaders,
             needsRelay: needsRelay, timelineOrigin: timelineOrigin,
             resumeAt: options.isLive ? nil : startPosition,
-            budgetSeconds: remoteHLSStandInBudgetSeconds)
+            budgetSeconds: remoteHLSStandInBudgetSeconds, proxied: proxied)
         // The playlist fetches suspend; a load()/stop() can have superseded this session meanwhile, and a
         // proxy nobody owns would keep its socket and decode task for the rest of the process.
         if loadGeneration != expectedGeneration { prepared?.tearDown() }

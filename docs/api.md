@@ -2453,8 +2453,9 @@ EngineNetwork.proxyConfigurations = [home]     // before load()
 
 **When a change applies.** The list is read when a network session is built, so a change applies from the next `load`.
 
-- A source that is already open keeps the process-wide sessions it was opened with, and requests in flight finish where they started.
-- Two transports build a new session each time they connect: the forward-only download of a source that cannot seek, and [`heldSourceConnection`](#heldsourceconnection). A reconnect of either, after a stall or a seek, reads the list as it stands at that moment.
+- A reader that is already open keeps the process-wide sessions it was opened with, and requests in flight finish where they started.
+- Some fetches take a session each time they run, and read the list as it stands at that moment: a reconnect of the forward-only download (a source that cannot seek) or of [`heldSourceConnection`](#heldsourceconnection), a live subtitle rendition poll, a sidecar download and a carriage probe.
+- Every set of the list rebuilds the engine's process-wide sessions, and their open connections go with them. Set it when it changes, not before every load.
 - Anything that opens the source again reads the list again: `reloadAtCurrentPosition`, an audio track switch that rebuilds the session, a live reopen. So set the list before the load it is meant for and leave it alone while that item plays.
 - It can be set from any thread.
 - Build a new `ProxyConfiguration` for every change and set the list again. A copy of a `ProxyConfiguration` shares its state with the original (measured), so editing one that was handed over would change the engine's sessions with no new session being built.
@@ -2463,9 +2464,10 @@ EngineNetwork.proxyConfigurations = [home]     // before load()
 
 **AVPlayer.** AVPlayer takes no proxy configuration, so the engine never hands it a URL the list covers:
 
-- On native remote HLS the engine puts its loopback relay in front of the origin, the one [certificate trust](#certificate-trust) uses, and fetches playlists, keys and segments on a session that carries the list. This happens only for an origin a `matchDomains` covers; `excludedDomains` is not consulted for this, so an excluded origin is relayed too and the relay's session then fetches it directly.
+- On native remote HLS the engine puts its loopback relay in front of the origin, the one [certificate trust](#certificate-trust) uses, and fetches playlists, keys and segments on a session that carries the list.
+- That happens for every remote origin while the list holds anything, not only for a covered one. A playlist or a redirect can lead from an uncovered host to a covered one, and AVPlayer would fetch that one past the proxy. The relay's session still fetches an uncovered host directly. Only a source on this machine (`localhost`, `127.0.0.1`) goes to AVPlayer as before.
 - If that relay cannot start, the load throws `AetherEngineError.proxiedOriginRelayUnavailable`. It does not fall back to the origin URL.
-- An audio-only source on a covered host is decoded by libavcodec, not by AVPlayer, so its bytes come through the engine's sessions.
+- A remote audio-only source is decoded by libavcodec while the list holds anything, not by AVPlayer, so its bytes come through the engine's sessions. A redirect to a covered host is the reason here too.
 
 **What it covers.** Every HTTP session the engine owns, [`heldSourceConnection`](#heldsourceconnection) and the other stream-task transports included. It does not cover a custom `IOReader`, which does its own I/O, or the SMB reader.
 

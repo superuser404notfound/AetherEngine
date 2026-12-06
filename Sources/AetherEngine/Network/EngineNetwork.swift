@@ -20,9 +20,12 @@ public enum EngineNetwork {
     /// so with `ProxyConfiguration.matchDomains` and `excludedDomains`: a host name outside
     /// `matchDomains` is fetched directly, and that includes one a redirect or a playlist names.
     ///
-    /// **Read when a session is built.** A change applies from the next `load`: a source that is
-    /// already open keeps the sessions it was opened with, the process-wide ones included, and
-    /// tasks in flight finish where they started. Whatever opens the source again (a reload at the
+    /// **Read when a session is built.** A change applies from the next `load`: a reader that is
+    /// already open keeps the process-wide sessions it was opened with, and tasks in flight finish
+    /// where they started. Fetches that take a session per call (live subtitle renditions, sidecars,
+    /// a carriage probe, a reconnect of the forward-only download or the held connection) read the
+    /// list as it stands then. Every set rebuilds the process-wide sessions, so set it on a change,
+    /// not before every load. Whatever opens the source again (a reload at the
     /// current position, a live reopen) reads the list again, so set it before the load it is
     /// meant for and leave it alone while that item plays.
     ///
@@ -34,12 +37,12 @@ public enum EngineNetwork {
     /// set (false, the system's default, fails a request whose proxy is unreachable instead of
     /// sending it directly), and credentials are the host's `applyCredential`.
     ///
-    /// **AVPlayer takes no proxy configuration.** While the list covers a source's host, the native
-    /// remote HLS route fetches it through the engine's local relay instead of handing AVPlayer the
-    /// remote URL, and a load whose relay cannot start throws
-    /// `AetherEngineError.proxiedOriginRelayUnavailable` rather than reach the origin past the
-    /// proxy. An audio-only source on such a host is decoded by libavcodec, whose bytes come
-    /// through the engine's own sessions.
+    /// **AVPlayer takes no proxy configuration.** While the list holds anything, the native remote
+    /// HLS route fetches a remote source through the engine's local relay instead of handing
+    /// AVPlayer the remote URL (a playlist or redirect can lead to a covered host), and a load whose
+    /// relay cannot start throws `AetherEngineError.proxiedOriginRelayUnavailable` rather than reach
+    /// the origin past the proxy. A remote audio-only source is decoded by libavcodec, whose bytes
+    /// come through the engine's own sessions.
     ///
     /// Lock-guarded like `EngineTLS.serverTrustEvaluator`, so it can be set from any thread.
     public static var proxyConfigurations: [ProxyConfiguration] {
@@ -72,6 +75,24 @@ public enum EngineNetwork {
         let configurations = proxyConfigurations
         if !configurations.isEmpty { configuration.proxyConfigurations = configurations }
         return configuration
+    }
+
+    // MARK: - What AVPlayer may be given
+
+    /// Whether `url` has to be kept from AVPlayer, which takes no proxy configuration.
+    ///
+    /// Any remote http(s) URL while the list holds something, not only one whose own host the list
+    /// covers: a playlist or a redirect can lead from an uncovered host to a covered one, and
+    /// AVPlayer would then fetch that one past the proxy. Fetched by the engine instead, an
+    /// uncovered host still goes out directly, because the session applies the list per request.
+    /// A URL on this machine never reaches a proxy and stays with AVPlayer.
+    static func keepsFromAVPlayer(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              let host = url.host
+        else { return false }
+        guard !proxyConfigurations.isEmpty else { return false }
+        let name = normalized(host)
+        return !name.isEmpty && !isLoopback(name)
     }
 
     // MARK: - Which hosts the list covers
@@ -151,12 +172,13 @@ public enum EngineNetwork {
             self.make = make
         }
 
-        /// The session for the list as it stands. Read before the session is built, so a change
-        /// that lands in between leaves a lease that is one behind and is replaced on the next call.
+        /// The session for the list as it stands. The generation is read under this session's lock,
+        /// so a slower caller never replaces a newer lease with one tagged older. A change that lands
+        /// while the session is built leaves a lease one behind, replaced on the next call.
         func lease() -> Lease {
-            let generation = EngineNetwork.generation
             lock.lock(); defer { lock.unlock() }
-            if let current, current.generation == generation { return current }
+            let generation = EngineNetwork.generation
+            if let current, current.generation >= generation { return current }
             let lease = Lease(session: make(), generation: generation)
             current = lease
             return lease

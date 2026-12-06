@@ -6066,8 +6066,9 @@ public final class AetherEngine: ObservableObject {
                     AACAudioSpecificConfig.coreMediaRejects(UnsafePointer($0.pointee.codecpar))
                 } ?? false)
             let containerUnreadable = !Self.avPlayerReadsAudioContainer(probeOpened ? probe.containerFormatName : nil)
-            // AE#1196: AVPlayer would fetch this URL itself, without the host's proxy configurations.
-            let proxied = !isCustomSource && EngineNetwork.proxies(url)
+            // AE#1196: AVPlayer would fetch this URL itself, and follow a redirect, without the
+            // host's proxy configurations.
+            let proxied = !isCustomSource && EngineNetwork.keepsFromAVPlayer(url)
             // AE#946: AVPlayer times every fixed-blocksize FLAC frame by STREAMINFO's max_blocksize, so a
             // stream whose frames are smaller runs its clock past the real length or fails. Peeked only
             // when AVPlayer would otherwise get the stream.

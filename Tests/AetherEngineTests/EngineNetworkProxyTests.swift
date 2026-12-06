@@ -263,7 +263,7 @@ struct EngineNetworkProxyTests {
         Self.expectOnlyProxiedConnects(proxy, to: origin.port)
     }
 
-    @Test("The native remote HLS route hands AVPlayer the relay, never the origin, once the list covers it")
+    @Test("The native remote HLS route hands AVPlayer the relay, never the origin, once the list holds something")
     @MainActor
     func nativeRouteMountsTheRelayForACoveredOrigin() async throws {
         let origin = try #require(Self.hlsOrigin())
@@ -298,9 +298,35 @@ struct EngineNetworkProxyTests {
                 engine.remoteHLSSubtitleProxy?.tearDown()
                 engine.remoteHLSSubtitleProxy = nil
             }
+
+            // An origin the list does not cover is relayed too: its playlist could name a covered
+            // host, and AVPlayer would fetch that one without the proxy.
+            let elsewhere = try #require(URL(string: "http://portal.elsewhere.test:\(origin.port)/master.m3u8"))
+            #expect(!EngineNetwork.proxies(elsewhere))
+            let relayed = try await engine.prepareRemoteHLSStandIn(
+                originURL: elsewhere, options: LoadOptions(nativeRemoteHLS: true), startPosition: nil,
+                expectedGeneration: engine.loadGeneration)
+            #expect(try #require(relayed).host == "127.0.0.1")
+            engine.remoteHLSSubtitleProxy?.tearDown()
+            engine.remoteHLSSubtitleProxy = nil
         }
         // Mounting the relay asks the origin nothing; the player's own reads would go through it.
         #expect(origin.requests.isEmpty)
+    }
+
+    @Test("Any remote URL is kept from AVPlayer while the list holds something, a local one never")
+    func whatAVPlayerMayTake() async throws {
+        let remote = try #require(URL(string: "https://cdn.elsewhere.test/a.m3u8"))
+        let local = try #require(URL(string: "http://127.0.0.1:8080/a.m3u8"))
+        let file = URL(fileURLWithPath: "/tmp/a.m3u8")
+        let localhost = try #require(URL(string: "http://localhost/a"))
+        #expect(!EngineNetwork.keepsFromAVPlayer(remote))
+        try await Self.withProxies([Self.socks(port: 9)]) {
+            #expect(EngineNetwork.keepsFromAVPlayer(remote))
+            #expect(!EngineNetwork.keepsFromAVPlayer(local))
+            #expect(!EngineNetwork.keepsFromAVPlayer(localhost))
+            #expect(!EngineNetwork.keepsFromAVPlayer(file))
+        }
     }
 
     @Test("A relay that cannot come up fails the load for a covered origin")

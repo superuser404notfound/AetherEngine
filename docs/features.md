@@ -154,7 +154,7 @@ How to use all of this: [guide.md › Live TV and DVR](guide.md#live-tv-and-dvr)
   - The relay is mounted only for an origin the system actually refuses, and media is relayed as it arrives rather than read whole.
 - **Proxy configurations:** a host that routes a source through a SOCKS5 or HTTP CONNECT endpoint (a tunnel inside the app, say) hands the engine the same list it sets on its own sessions.
   - `EngineNetwork.proxyConfigurations` is put on every session the engine builds. `matchDomains` scopes it to one source; a change applies from the next load.
-  - AVPlayer takes no proxy configuration, so native remote HLS on a covered host goes through the loopback relay and never falls back to the origin URL. See [api.md › Proxy configurations](api.md#proxy-configurations).
+  - AVPlayer takes no proxy configuration, so while the list holds anything, native remote HLS goes through the loopback relay (a playlist can lead to a covered host) and never falls back to the origin URL. See [api.md › Proxy configurations](api.md#proxy-configurations).
 
 ## Seeking, streaming and prewarm
 
