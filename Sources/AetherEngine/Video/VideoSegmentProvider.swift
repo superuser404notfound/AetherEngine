@@ -866,7 +866,8 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
     /// carries below its advertised start is what moves the axis every consumer folds with.
     private let segmentPlacedHandler: (@Sendable (Int) -> Void)?
     /// AE#418 round 7: what the server made of that request. Set alongside the placed handler.
-    private let segmentServedHandler: (@Sendable (Int, Bool) -> Void)?
+    /// AE#1211: with the audio lead-in of the bytes it served, nil when it served none.
+    private let segmentServedHandler: (@Sendable (Int, Bool, Double?) -> Void)?
     /// Sodalite#32 Phase 2: tap-fed stores can carry raw ASS event lines (the overlay renders the
     /// styling); the WebVTT rendition must serve plain text, so strip at build time.
     private let stripASSMarkupInVTT: Bool
@@ -1177,7 +1178,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         nativeSubtitleWholeProgram: Bool = false,
         currentShiftSeconds: @escaping @Sendable () -> Double = { 0 },
         segmentPlacedHandler: (@Sendable (Int) -> Void)? = nil,
-        segmentServedHandler: (@Sendable (Int, Bool) -> Void)? = nil
+        segmentServedHandler: (@Sendable (Int, Bool, Double?) -> Void)? = nil
     ) {
         self.cache = cache
         self.segments = segments
@@ -1784,11 +1785,6 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         return cache.videoReach(index)
     }
 
-    /// AE#1211: how late the stored segment at `index` starts its audio against its picture.
-    func audioLeadIn(at index: Int) -> Double? {
-        return cache.audioLeadIn(index)
-    }
-
     /// AE#421: whether the segment for `index` is already on disk, answered without reading it.
     ///
     /// This is what separates the two repairs for a wedge. A producer re-anchor is the fix for a
@@ -1814,8 +1810,12 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
 
     /// AE#418 round 7: the server's account of a media-segment response, forwarded to the session so
     /// a placement can tell a request still being answered from one that never will be.
+    ///
+    /// AE#1211: the lead-in is read here because these are the bytes AVPlayer now holds; the cache
+    /// can re-adopt or evict the index before the placement is measured.
     func didServeMediaSegment(index: Int, delivered: Bool) {
-        segmentServedHandler?(index, delivered)
+        guard let segmentServedHandler else { return }
+        segmentServedHandler(index, delivered, delivered ? cache.audioLeadIn(index) : nil)
     }
 
     /// AE#418 round 2: whether this request puts a segment into AVPlayer's timeline anew.

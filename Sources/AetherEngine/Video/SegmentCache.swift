@@ -1209,17 +1209,18 @@ final class SegmentCache: @unchecked Sendable {
         return foldCounts[index] ?? 0
     }
 
-    /// AE#412: what the stored segment at `index` offers a cold arrival, or nil when nothing was
-    /// recorded for it (live, or a producer that could not resolve its time base). A caller must not
-    /// read nil as "unreachable": an unrecorded segment is exactly today's behaviour, not a defect.
     /// AE#1211: the audio lead-in of the segment stored at `index`, nil when none is stored or its
     /// producer stated no lineage (live, or an unresolved time base).
     func audioLeadIn(_ index: Int) -> Double? {
         condition.lock()
         defer { condition.unlock() }
+        guard entries[index] != nil else { return nil }
         return lineages[index]?.audioLeadInSeconds
     }
 
+    /// AE#412: what the stored segment at `index` offers a cold arrival, or nil when nothing was
+    /// recorded for it (live, or a producer that could not resolve its time base). A caller must not
+    /// read nil as "unreachable": an unrecorded segment is exactly today's behaviour, not a defect.
     func videoReach(_ index: Int) -> VideoReach? {
         condition.lock()
         defer { condition.unlock() }

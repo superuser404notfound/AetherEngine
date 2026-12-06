@@ -754,7 +754,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// nothing to conclude from an empty buffer. The serial is what keeps an OLD answer for the same
     /// index (a segment served once, seeked back to, and requested again) from answering for a
     /// request still in flight.
-    private var segmentDeliveryByIndex: [Int: (serial: Int, delivered: Bool)] = [:]
+    private var segmentDeliveryByIndex: [Int: (serial: Int, delivered: Bool, audioLeadIn: Double?)] = [:]
     private var segmentDeliverySerial = 0
     /// AE#418 round 3: the placement this session last published an axis for, so the prediction can be
     /// checked against where AVPlayer actually put those bytes.
@@ -2824,7 +2824,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         let manifestCodecs = audioHLSCodecs.map { "\(primaryCodecs),\($0)" } ?? primaryCodecs
         // AE#418: a segment AVPlayer places is what moves the axis it reads.
         var segmentPlacedHandler: (@Sendable (Int) -> Void)?
-        var segmentServedHandler: (@Sendable (Int, Bool) -> Void)?
+        var segmentServedHandler: (@Sendable (Int, Bool, Double?) -> Void)?
         if !isLiveSession {
             segmentPlacedHandler = { [weak self] idx in
                 guard let self else { return }
@@ -2832,8 +2832,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
             }
             // AE#418 round 7: a placement is a request that was ANSWERED, and an empty buffer says
             // nothing while the answer is outstanding.
-            segmentServedHandler = { [weak self] idx, delivered in
-                self?.recordSegmentDelivery(index: idx, delivered: delivered)
+            segmentServedHandler = { [weak self] idx, delivered, audioLeadIn in
+                self?.recordSegmentDelivery(index: idx, delivered: delivered, audioLeadIn: audioLeadIn)
             }
         }
         let prov = VideoSegmentProvider(
@@ -4586,13 +4586,16 @@ public final class HLSVideoEngine: @unchecked Sendable {
         }
     }
 
-    /// AE#1211: how late the stored segment at `index` starts its audio against its picture, 0 when
-    /// nothing is stored there. Kept for every segment, not only an epoch's first: a run AVPlayer
+    /// AE#1211: how late the segment last served at `index` starts its audio against its picture, 0
+    /// when none was served there. Kept for every segment, not only an epoch's first: a run AVPlayer
     /// rebuilds at a segment cut inside a running epoch opens on audio routed by its own timestamp,
-    /// up to one packet past the boundary. Read from the cache, so it describes the bytes stored
-    /// there now, a resumed session's parked ones included. Never under `anchorShiftLock`.
+    /// up to one packet past the boundary. Taken when the bytes were served, so it describes what
+    /// AVPlayer holds even if the cache re-adopts or evicts that index before the reading.
     private func audioLeadIn(atSegment index: Int) -> Double {
-        guard !isLiveSession, let leadIn = provider?.audioLeadIn(at: index), leadIn.isFinite else { return 0 }
+        anchorShiftLock.lock()
+        let leadIn = segmentDeliveryByIndex[index]?.audioLeadIn
+        anchorShiftLock.unlock()
+        guard let leadIn, leadIn.isFinite else { return 0 }
         return max(0, leadIn)
     }
 
@@ -5286,7 +5289,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// AE#418 round 7: what the local server made of the request this placement was counted from. A
     /// placement is a request that was ANSWERED, and a buffer that holds nothing says nothing while
     /// the answer is still outstanding.
-    func recordSegmentDelivery(index: Int, delivered: Bool) {
+    func recordSegmentDelivery(index: Int, delivered: Bool, audioLeadIn: Double? = nil) {
         guard !isLiveSession else { return }
         anchorShiftLock.lock()
         segmentDeliverySerial += 1
@@ -5295,7 +5298,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             // checked within seconds of its own request.
             segmentDeliveryByIndex = segmentDeliveryByIndex.filter { abs($0.key - index) <= 64 }
         }
-        segmentDeliveryByIndex[index] = (segmentDeliverySerial, delivered)
+        segmentDeliveryByIndex[index] = (segmentDeliverySerial, delivered, audioLeadIn)
         if delivered, firstDeliveredIndexSinceSeek == nil { firstDeliveredIndexSinceSeek = index }
         anchorShiftLock.unlock()
     }
