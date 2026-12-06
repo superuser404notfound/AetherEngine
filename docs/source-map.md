@@ -695,6 +695,17 @@ Notes:
 - **`H264CompositionOffsetRepair.swift`.** libavcodec's H.264 or HEVC parser supplies each access unit's picture order count without decoding. A fail-closed head sample settles the ladder and the shift, and packets are rewritten onto the timeline a correct muxer would have written, so the native path and hardware decode are kept. A writer that forced the decode ladder to be monotonic is rebuilt at the stream's frame rate, measured on its anchors.
 - **`AudioLanguageMap.swift`.** ICU handles the twenty ISO 639-2/B bibliographic codes Matroska writes. Then canonicalization handles the ISO 639-3 members CLDR aliases, and passes through the ones it does not. It fails closed on anything ICU can neither resolve nor name.
 
+## `Transcode/`
+
+The transcode route (`LoadOptions.transcodesVideoForAirPlayReceiver`): a source an AirPlay video receiver cannot be handed as it is, decoded here, encoded by the hardware encoder and served on the native path.
+
+| File | What it does |
+| --- | --- |
+| `AirPlayTranscodeDecision.swift` | Pure decision: whether a load takes the route and to which codec (HEVC first, H.264 for an SDR source a receiver refused as HEVC), the reasons it does not, and whether a receiver started on what it was handed. |
+| `VideoTranscoder.swift` | One `VTCompressionSession` for a native session, hardware only, no frame reordering, keyframes where asked. Primes itself to learn its parameter sets, so `init.mp4` is written before a source frame is decoded. Bounds the frames in flight. |
+| `VideoTranscodeStage.swift` | The route's place in `HLSSegmentProducer`, between the Demuxer and the pump: decodes video with `SoftwareVideoDecoder` (deinterlacing to one frame a field), places a keyframe on every plan boundary with a copy of the producer's cutter, and holds the other packets back so the pump still reads in timestamp order. |
+| `AetherEngine+AirPlayTranscode.swift` | The receiver ladder: watches whether a receiver started the transcode, remembers a refused codec for that receiver, and has the route decided again. |
+
 ## `View/`
 
 | File | What it does |

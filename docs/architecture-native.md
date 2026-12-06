@@ -62,6 +62,21 @@ This path handles the codecs AVPlayer's HLS-fMP4 pipeline reliably accepts:
 
 Interlaced H.264 goes to the software path, which can deinterlace it (#107). The exception is an AirPlay receiver that shows video: then it stays here, and field-coded frames are joined into one sample each (`H264FieldPairJoiner`, AE#1070). Atmos passthrough, the Dolby Vision (DV) HDMI handshake, and HDR10 / HDR10+ tone-mapping by the system all live on this path.
 
+### The transcode route
+
+With `LoadOptions.transcodesVideoForAirPlayReceiver` on and a video receiver on the wireless AirPlay route, this path also serves what it otherwise refuses: everything the routing sends to the software host for its codec or its interlace, and AV1 wherever it was routed. The software host draws into a local layer, so without this the receiver plays the sound of a picture it never gets.
+
+- **Where it sits.** `VideoTranscodeStage` stands between the Demuxer and the pump of `HLSSegmentProducer`, where `H264FieldPairJoiner` stands for field-coded H.264. Video packets go in as the source's codec and come out as the encoder's; everything downstream (the muxer, the cache, the playlists, the AirPlay hand-off) is the path's own.
+- **Decode.** `SoftwareVideoDecoder`, the decoder of the software host, with its deinterlacer at one frame a field.
+- **Encode.** `VideoTranscoder`, one hardware `VTCompressionSession` for the session, shared by every producer so they all emit samples for one `init.mp4`. HEVC Main, Main10 for a 10-bit or HDR source with its colour tags and HDR10 static metadata, H.264 High as the rung below for SDR. No frame reordering, so `dts == pts`.
+- **Segments.** Any frame can be a keyframe, so the plan is the uniform 4 s grid and the stage forces a keyframe on the first frame that reaches each boundary. It decides that with a copy of the producer's own `VODSegmentCutter`, fed the timestamps the producer will see.
+- **Seeks.** A restart seeks to the keyframe before its target, decodes up to it, and encodes from the target on; the first frame out is a keyframe.
+- **Bounds.** The stage is pulled by the pump, which parks at the forward window like any producer, so the encoder runs as far ahead of the playhead as a remux does and then idles. At most `VideoTranscoder.maxFramesInFlight` decoded frames wait on the encoder.
+- **What is absent.** The I-frame rendition and the scrub stills read the source's own keyframes, so a transcoded session has neither.
+- **Which codec.** Nothing reports what a receiver decodes. `AirPlayTranscodeDecision` offers HEVC, a watchdog remembers a receiver that never started it, and the next decision offers that receiver H.264 (SDR only), then nothing.
+
+Not taken for a live or forward-only source, `preferredDecodePath = .software`, the dual-layer, stereo, upscale and picture-processing routes, a Dolby Vision source without a base layer, or a device without a hardware encoder for the format. Interlaced H.264 then keeps the AE#1070 route above.
+
 ```
 Source URL ──► Demuxer ──► [FelCurveLookahead] ──► HLSSegmentProducer ──► SegmentCache
                             (opt-in FEL fold)        (+ AudioBridge for          │

@@ -19,8 +19,8 @@ extension AetherEngine {
         return receiverAtLoad != receiverNow
     }
 
-    /// Only a session the interlace rule put on the software host because no video receiver was
-    /// reported moves; a FEL source or a codec with no native route stays where it is.
+    /// Only a session the interlace rule or the transcode route left on the software host because no
+    /// video receiver was reported moves; a FEL source stays where it is.
     nonisolated static func airPlayPictureCanMoveToReceiver(
         staysLocal: Bool, interlaceReceiverAtLoad: Bool?, reopensAtPosition: Bool
     ) -> Bool {
@@ -45,6 +45,12 @@ extension AetherEngine {
         !isCustomSource && loadedURL != nil && (loadedOptions.isLive || isSourceSeekable == true)
     }
 
+    /// The receiver answer this session's route was decided with, by the interlace rule or by the
+    /// transcode route; nil when the receiver had no say in it. The two agree whenever both are set.
+    var airPlayRouteReceiverAtLoad: Bool? {
+        interlaceRouteReceiverAtLoad ?? transcodeRouteReceiverAtLoad
+    }
+
     func recheckInterlaceRouteForAirPlayReceiver() {
         #if os(iOS)
         let receiverNow = Self.airPlayVideoReceiverHoldsRoute(
@@ -55,13 +61,18 @@ extension AetherEngine {
         default: false
         }
         guard Self.interlaceRouteNeedsReload(
-            receiverAtLoad: interlaceRouteReceiverAtLoad, receiverNow: receiverNow,
+            receiverAtLoad: airPlayRouteReceiverAtLoad, receiverNow: receiverNow,
             sessionSettled: settled, reopensAtPosition: interlaceRouteReopensAtPosition) else { return }
         // Written now so a burst of route notifications reloads once.
-        let receiverBefore = interlaceRouteReceiverAtLoad
-        interlaceRouteReceiverAtLoad = receiverNow
+        let interlaceBefore = interlaceRouteReceiverAtLoad
+        let transcodeBefore = transcodeRouteReceiverAtLoad
+        if interlaceBefore != nil { interlaceRouteReceiverAtLoad = receiverNow }
+        if transcodeBefore != nil { transcodeRouteReceiverAtLoad = receiverNow }
         EngineLog.emit(
-            "[AirPlay] AE#1070 interlaced H.264: a video receiver \(receiverNow ? "now holds" : "let go of") "
+            transcodeBefore != nil
+            ? "[AirPlay] a video receiver \(receiverNow ? "now holds" : "let go of") the route; reloading "
+              + (receiverNow ? "onto the transcode route so it gets the picture" : "off the transcode route")
+            : "[AirPlay] AE#1070 interlaced H.264: a video receiver \(receiverNow ? "now holds" : "let go of") "
             + "the route; reloading onto the \(receiverNow ? "native route so it gets the picture" : "software deinterlacer")",
             category: .engine)
         let generation = loadGeneration
@@ -75,8 +86,9 @@ extension AetherEngine {
                 // was, so the next route change has to see the old answer and try again.
                 if Self.interlaceReloadFailureRestoresReceiver(
                     generationAtDecision: generation, generationNow: loadGeneration,
-                    receiverAtLoadNow: interlaceRouteReceiverAtLoad, receiverNow: receiverNow) {
-                    interlaceRouteReceiverAtLoad = receiverBefore
+                    receiverAtLoadNow: airPlayRouteReceiverAtLoad, receiverNow: receiverNow) {
+                    interlaceRouteReceiverAtLoad = interlaceBefore
+                    transcodeRouteReceiverAtLoad = transcodeBefore
                 }
                 EngineLog.emit("[AirPlay] AE#1070 interlace route reload failed: \(error)", category: .engine)
             }

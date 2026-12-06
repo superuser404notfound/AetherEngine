@@ -1,0 +1,521 @@
+// The transcode route (`LoadOptions.transcodesVideoForAirPlayReceiver`) end to end on a native
+// session: a source no AirPlay receiver is handed as it is comes out of the loopback server as HEVC or
+// H.264 fMP4 whose every segment opens on a keyframe, carries every frame once, and decodes.
+import AVFoundation
+import VideoToolbox
+import Foundation
+import Synchronization
+import Testing
+@testable import AetherEngine
+import AetherLibavcodec
+import AetherLibavutil
+
+private func fixtureURL(_ name: String) -> URL {
+    URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .appendingPathComponent("Fixtures")
+        .appendingPathComponent(name)
+}
+
+private func fixtureExists(_ name: String) -> Bool {
+    FileManager.default.fileExists(atPath: fixtureURL(name).path)
+}
+
+private func hardwareEncodes(_ codec: VideoTranscodeCodec, tenBit: Bool = false) -> Bool {
+    VideoTranscoder.hardwareEncoderAvailable(codec: codec, width: 1280, height: 720, isTenBit: tenBit)
+}
+
+/// One video fragment of a segment: its `tfdt`, and for each sample whether it is a sync sample.
+private struct VideoRun {
+    var decodeTime: UInt64
+    var sync: [Bool]
+}
+
+private struct BoxReader {
+    let data: Data
+
+    func u32(_ off: Int) -> UInt32 {
+        data.withUnsafeBytes { UInt32(bigEndian: $0.loadUnaligned(fromByteOffset: off, as: UInt32.self)) }
+    }
+
+    func boxes(_ range: Range<Int>) -> [(String, Range<Int>)] {
+        var out: [(String, Range<Int>)] = []
+        var off = range.lowerBound
+        while off + 8 <= range.upperBound {
+            let size = Int(u32(off))
+            guard size >= 8, off + size <= range.upperBound else { break }
+            let type = String(bytes: data[data.startIndex + off + 4..<data.startIndex + off + 8],
+                              encoding: .isoLatin1) ?? "????"
+            out.append((type, (off + 8)..<(off + size)))
+            off += size
+        }
+        return out
+    }
+
+    /// Track 1 is the video track.
+    func videoRuns() -> [VideoRun] {
+        var runs: [VideoRun] = []
+        for (type, moof) in boxes(0..<data.count) where type == "moof" {
+            for (t2, traf) in boxes(moof) where t2 == "traf" {
+                var track: UInt32 = 0
+                var defaultFlags: UInt32 = 0
+                var run = VideoRun(decodeTime: 0, sync: [])
+                for (t3, body) in boxes(traf) {
+                    let base = body.lowerBound
+                    let flags = u32(base) & 0x00FF_FFFF
+                    switch t3 {
+                    case "tfhd":
+                        track = u32(base + 4)
+                        var off = base + 8
+                        if flags & 0x1 != 0 { off += 8 }
+                        if flags & 0x2 != 0 { off += 4 }
+                        if flags & 0x8 != 0 { off += 4 }
+                        if flags & 0x10 != 0 { off += 4 }
+                        if flags & 0x20 != 0 { defaultFlags = u32(off) }
+                    case "tfdt":
+                        run.decodeTime = data[data.startIndex + base] == 1
+                            ? UInt64(u32(base + 4)) << 32 | UInt64(u32(base + 8))
+                            : UInt64(u32(base + 4))
+                    case "trun":
+                        let count = Int(u32(base + 4))
+                        var off = base + 8
+                        if flags & 0x1 != 0 { off += 4 }
+                        var firstFlags: UInt32?
+                        if flags & 0x4 != 0 { firstFlags = u32(off); off += 4 }
+                        for index in 0..<count {
+                            if flags & 0x100 != 0 { off += 4 }
+                            if flags & 0x200 != 0 { off += 4 }
+                            var sampleFlags = index == 0 ? (firstFlags ?? defaultFlags) : defaultFlags
+                            if flags & 0x400 != 0 { sampleFlags = u32(off); off += 4 }
+                            if flags & 0x800 != 0 { off += 4 }
+                            run.sync.append(sampleFlags & 0x0001_0000 == 0)
+                        }
+                    default:
+                        break
+                    }
+                }
+                if track == 1, !run.sync.isEmpty { runs.append(run) }
+            }
+        }
+        return runs
+    }
+}
+
+private struct ServedSession {
+    var playlist: String
+    var initSegment: Data
+    var segments: [Data]
+    var durations: [Double]
+}
+
+private func serve(_ fixture: String, codec: VideoTranscodeCodec, only index: Int? = nil) throws -> ServedSession {
+    let engine = HLSVideoEngine(url: fixtureURL(fixture), dvModeAvailable: false, videoTranscode: codec)
+    _ = try engine.start()
+    defer { engine.stop() }
+    let mediaURL = try #require(engine.mediaPlaylistURL)
+    let playlist = try String(contentsOf: mediaURL, encoding: .utf8)
+    let lines = playlist.split(whereSeparator: \.isNewline).map(String.init)
+    let uris = lines.filter { $0.hasSuffix(".mp4") && !$0.hasPrefix("#") }
+    let durations = lines.filter { $0.hasPrefix("#EXTINF:") }
+        .compactMap { Double($0.dropFirst("#EXTINF:".count).split(separator: ",").first ?? "") }
+    let mapLine = try #require(lines.first { $0.hasPrefix("#EXT-X-MAP:") }, "no init in:\n\(playlist)")
+    let initName = try #require(mapLine.split(separator: "\"").dropFirst().first.map(String.init))
+    let base = mediaURL.deletingLastPathComponent()
+    let wanted = index.map { [uris[$0]] } ?? uris
+    return ServedSession(
+        playlist: playlist,
+        initSegment: try Data(contentsOf: base.appendingPathComponent(initName)),
+        segments: try wanted.map { try Data(contentsOf: base.appendingPathComponent($0)) },
+        durations: durations)
+}
+
+/// Decodes `initSegment + segments` with AVFoundation and returns the video track's codec and how
+/// many frames came out.
+private func decode(_ session: ServedSession) async throws -> (codec: FourCharCode, frames: Int, transfer: String?) {
+    let directory = FileManager.default.temporaryDirectory
+        .appendingPathComponent("transcode-test-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let file = directory.appendingPathComponent("served.mp4")
+    var bytes = session.initSegment
+    session.segments.forEach { bytes.append($0) }
+    try bytes.write(to: file)
+
+    let asset = AVURLAsset(url: file)
+    let track = try #require(try await asset.loadTracks(withMediaType: .video).first)
+    let description = try #require(try await track.load(.formatDescriptions).first)
+    let reader = try AVAssetReader(asset: asset)
+    let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
+        kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+    ])
+    reader.add(output)
+    #expect(reader.startReading(), "the served stream does not decode: \(String(describing: reader.error))")
+    var frames = 0
+    while output.copyNextSampleBuffer() != nil { frames += 1 }
+    #expect(reader.status == .completed, "decode stopped: \(String(describing: reader.error))")
+    let extensions = CMFormatDescriptionGetExtensions(description) as? [String: Any]
+    return (CMFormatDescriptionGetMediaSubType(description), frames,
+            extensions?[kCVImageBufferTransferFunctionKey as String] as? String)
+}
+
+private func fourCC(_ text: String) -> FourCharCode {
+    text.utf8.reduce(0) { $0 << 8 | FourCharCode($1) }
+}
+
+@Suite("AirPlay transcode route: a native session serves the hardware encode", .serialized)
+struct AirPlayTranscodeSessionTests {
+
+    @Test("VP9 comes out as HEVC, every segment opening on a keyframe, every frame once",
+          .enabled(if: fixtureExists("transcode-vp9.webm") && hardwareEncodes(.hevc),
+                   "run Scripts/fetch-fixtures.sh; needs a hardware HEVC encoder"),
+          .timeLimit(.minutes(3)))
+    func vp9ToHEVC() async throws {
+        let session = try serve("transcode-vp9.webm", codec: .hevc)
+        // The plan folds the 2 s tail into the segment before it.
+        #expect(session.segments.count == 3, "a 14 s title on the 4 s grid:\n\(session.playlist)")
+        #expect(abs(session.durations.reduce(0, +) - 14) < 0.2)
+        var frames = 0
+        for (index, segment) in session.segments.enumerated() {
+            let runs = BoxReader(data: segment).videoRuns()
+            let sync = runs.flatMap(\.sync)
+            #expect(sync.first == true, "segment \(index) does not open on a keyframe")
+            #expect(sync.dropFirst().allSatisfy { !$0 }, "segment \(index) holds a keyframe it was not asked for")
+            frames += sync.count
+        }
+        #expect(frames == 336)
+        let decoded = try await decode(session)
+        #expect(decoded.codec == fourCC("hvc1"))
+        #expect(decoded.frames == 336)
+    }
+
+    @Test("H.264 is the rung below for an SDR source",
+          .enabled(if: fixtureExists("transcode-vp9.webm") && hardwareEncodes(.h264),
+                   "run Scripts/fetch-fixtures.sh; needs a hardware H.264 encoder"),
+          .timeLimit(.minutes(3)))
+    func vp9ToH264() async throws {
+        let session = try serve("transcode-vp9.webm", codec: .h264)
+        let decoded = try await decode(session)
+        #expect(decoded.codec == fourCC("avc1"))
+        #expect(decoded.frames == 336)
+    }
+
+    @Test("a segment asked for cold is the one a session read in order produced",
+          .enabled(if: fixtureExists("transcode-vp9.webm") && hardwareEncodes(.hevc),
+                   "run Scripts/fetch-fixtures.sh; needs a hardware HEVC encoder"),
+          .timeLimit(.minutes(3)))
+    func seekLandsOnTheSameSegment() async throws {
+        let inOrder = try serve("transcode-vp9.webm", codec: .hevc)
+        let cold = try serve("transcode-vp9.webm", codec: .hevc, only: 2)
+        let expected = BoxReader(data: try #require(inOrder.segments.last)).videoRuns()
+        let actual = BoxReader(data: try #require(cold.segments.first)).videoRuns()
+        #expect(actual.first?.decodeTime == expected.first?.decodeTime)
+        #expect(actual.flatMap(\.sync).count == expected.flatMap(\.sync).count)
+        #expect(actual.first?.sync.first == true)
+        // The cold segment decodes on its own: nothing in it refers to a frame before its keyframe.
+        #expect(try await decode(cold).frames == expected.flatMap(\.sync).count)
+    }
+
+    @Test("interlaced MPEG-2 is deinterlaced to one frame a field",
+          .enabled(if: fixtureExists("transcode-mpeg2i.ts")
+                   && VideoTranscoder.hardwareEncoderAvailable(codec: .hevc, width: 720, height: 576, isTenBit: false),
+                   "run Scripts/fetch-fixtures.sh; needs a hardware HEVC encoder"),
+          .timeLimit(.minutes(3)))
+    func interlacedMPEG2() async throws {
+        let session = try serve("transcode-mpeg2i.ts", codec: .hevc)
+        for (index, segment) in session.segments.enumerated() {
+            #expect(BoxReader(data: segment).videoRuns().first?.sync.first == true,
+                    "segment \(index) does not open on a keyframe")
+        }
+        let decoded = try await decode(session)
+        #expect(decoded.codec == fourCC("hvc1"))
+        // 350 frames of two fields each; the deinterlacer holds a field at either end.
+        #expect((690...700).contains(decoded.frames), "\(decoded.frames) frames from 700 fields")
+    }
+
+    @Test("10-bit PQ AV1 comes out as HEVC Main10 that still says PQ",
+          .enabled(if: fixtureExists("transcode-av1-hdr.mkv") && hardwareEncodes(.hevc, tenBit: true),
+                   "run Scripts/fetch-fixtures.sh; needs a hardware 10-bit HEVC encoder"),
+          .timeLimit(.minutes(3)))
+    func hdrAV1() async throws {
+        let session = try serve("transcode-av1-hdr.mkv", codec: .hevc)
+        let decoded = try await decode(session)
+        #expect(decoded.codec == fourCC("hvc1"))
+        #expect(decoded.frames == 336)
+        #expect(decoded.transfer == (kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ as String))
+    }
+}
+
+@Suite("AirPlay transcode route: the encoder", .serialized)
+struct VideoTranscoderTests {
+
+    private func frame(_ width: Int, _ height: Int) throws -> CVPixelBuffer {
+        var buffer: CVPixelBuffer?
+        CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                            [kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary] as CFDictionary, &buffer)
+        return try #require(buffer)
+    }
+
+    @Test("an encoder the system invalidated is rebuilt and goes on from a keyframe",
+          .enabled(if: hardwareEncodes(.hevc), "needs a hardware HEVC encoder"))
+    func survivesInvalidation() throws {
+        let transcoder = try VideoTranscoder(configuration: .init(
+            codec: .hevc, width: 1280, height: 720, isTenBit: false, frameRate: 24,
+            colorPrimaries: AVCOL_PRI_BT709, colorTransfer: AVCOL_TRC_BT709, colorMatrix: AVCOL_SPC_BT709,
+            fullRange: false, masteringDisplay: nil, contentLightLevel: nil))
+        defer { transcoder.invalidate() }
+        let picture = try frame(1280, 720)
+        let run = transcoder.beginRun()
+        let timeBase = AVRational(num: 1, den: 24)
+        for tick in 0..<4 {
+            try transcoder.encode(picture, ptsTicks: Int64(tick), durationTicks: 1, timeBase: timeBase,
+                                  forceKeyframe: false, run: run, isCancelled: { false })
+        }
+        transcoder.completeFrames()
+        #expect(try transcoder.takeOutput(run: run).map(\.isKeyframe) == [true, false, false, false])
+
+        transcoder.invalidateSessionForTesting()
+        for tick in 4..<8 {
+            try transcoder.encode(picture, ptsTicks: Int64(tick), durationTicks: 1, timeBase: timeBase,
+                                  forceKeyframe: false, run: run, isCancelled: { false })
+        }
+        transcoder.completeFrames()
+        let after = try transcoder.takeOutput(run: run)
+        #expect(after.map(\.ptsTicks) == [4, 5, 6, 7])
+        #expect(after.map(\.isKeyframe) == [true, false, false, false])
+    }
+}
+
+@Suite("AirPlay transcode route: the decision")
+struct AirPlayTranscodeDecisionTests {
+    private func source(_ codec: AVCodecID, software: Bool, hdr: Bool = false) -> AirPlayTranscodeDecision.Source {
+        .init(codecID: codec, width: 1920, height: 1080, isTenBit: hdr, isHDR: hdr, routedSoftware: software)
+    }
+
+    private func decide(_ source: AirPlayTranscodeDecision.Source, enabled: Bool = true,
+                        refusals: AirPlayTranscodeDecision.ReceiverRefusals = .init(),
+                        encoders: Set<VideoTranscodeCodec> = [.hevc, .h264]) -> AirPlayTranscodeDecision {
+        AirPlayTranscodeDecision.decide(enabled: enabled, source: source, refusals: refusals) { encoders.contains($0) }
+    }
+
+    @Test("what the software host would draw, and AV1 wherever it was routed, goes to HEVC")
+    func takesWhatTheReceiverCannotBeHanded() {
+        for codec in [AV_CODEC_ID_VP9, AV_CODEC_ID_MPEG2VIDEO, AV_CODEC_ID_VC1, AV_CODEC_ID_MPEG4, AV_CODEC_ID_H264] {
+            #expect(decide(source(codec, software: true)) == .taken(.hevc))
+        }
+        #expect(decide(source(AV_CODEC_ID_AV1, software: false)) == .taken(.hevc))
+        #expect(decide(source(AV_CODEC_ID_AV1, software: true)) == .taken(.hevc))
+    }
+
+    @Test("what the native route already hands the receiver is left alone")
+    func leavesNativeSourcesAlone() {
+        #expect(decide(source(AV_CODEC_ID_HEVC, software: false)) == .notTaken(.receiverPlaysSource))
+        #expect(decide(source(AV_CODEC_ID_H264, software: false)) == .notTaken(.receiverPlaysSource))
+        #expect(decide(source(AV_CODEC_ID_VP9, software: true), enabled: false) == .notTaken(.preferenceOff))
+    }
+
+    @Test("the reasons a source stays where the routing left it")
+    func reasons() {
+        var live = source(AV_CODEC_ID_MPEG2VIDEO, software: true)
+        live.isLive = true
+        #expect(decide(live) == .notTaken(.live))
+        var forwardOnly = source(AV_CODEC_ID_VP9, software: true)
+        forwardOnly.isSeekable = false
+        #expect(decide(forwardOnly) == .notTaken(.forwardOnlySource))
+        var asked = source(AV_CODEC_ID_VP9, software: true)
+        asked.hostAskedForSoftware = true
+        #expect(decide(asked) == .notTaken(.hostAskedForSoftware))
+        var stage = source(AV_CODEC_ID_HEVC, software: true)
+        stage.softwareOnlyStage = true
+        #expect(decide(stage) == .notTaken(.softwareOnlyStage))
+        var ipt = source(AV_CODEC_ID_AV1, software: false, hdr: true)
+        ipt.softwareCannotRepresent = true
+        #expect(decide(ipt) == .notTaken(.noDecodablePicture))
+        #expect(decide(source(AV_CODEC_ID_VP9, software: true), encoders: []) == .notTaken(.noHardwareEncoder))
+    }
+
+    @Test("a receiver that refused HEVC gets H.264 for SDR, and nothing below it")
+    func ladder() {
+        let sdr = source(AV_CODEC_ID_VP9, software: true)
+        let afterHEVC = AirPlayTranscodeDecision.refusals(.init(), afterRefusing: .hevc)
+        #expect(decide(sdr, refusals: afterHEVC) == .taken(.h264))
+        let afterBoth = AirPlayTranscodeDecision.refusals(afterHEVC, afterRefusing: .h264)
+        #expect(decide(sdr, refusals: afterBoth) == .notTaken(.receiverRefusedEveryCodec))
+        // H.264 carries no HDR a receiver honours, so an HDR source has one rung.
+        let hdr = source(AV_CODEC_ID_AV1, software: true, hdr: true)
+        #expect(decide(hdr) == .taken(.hevc))
+        #expect(decide(hdr, refusals: afterHEVC) == .notTaken(.receiverRefusedEveryCodec))
+        #expect(decide(hdr, encoders: [.h264]) == .notTaken(.noHardwareEncoder))
+        #expect(decide(sdr, encoders: [.h264]) == .taken(.h264))
+    }
+
+    @Test("the picture follows a receiver only where one was missing at load and the source can come back")
+    func followsReceiver() {
+        func follows(_ staysLocal: Bool, _ atLoad: Bool?, url: Bool, custom: Bool) -> Bool {
+            AetherEngine.airPlayPictureFollowsReceiver(
+                staysLocal: staysLocal, receiverAtLoad: atLoad, reopensAtPosition: url, customSourceIsSeekable: custom)
+        }
+        #expect(follows(true, false, url: true, custom: false))
+        #expect(follows(true, false, url: false, custom: true))
+        // The receiver had no say, the picture is already there, or nothing can reopen the source.
+        #expect(!follows(true, nil, url: true, custom: false))
+        #expect(!follows(false, false, url: true, custom: false))
+        #expect(!follows(true, true, url: true, custom: false))
+        #expect(!follows(true, false, url: false, custom: false))
+    }
+
+    @Test("only the clock says a receiver took the codec")
+    func receiverStart() {
+        #expect(AirPlayTranscodeDecision.receiverStart(elapsed: 3, clockAdvanced: 0.6, deadline: 20) == .started)
+        #expect(AirPlayTranscodeDecision.receiverStart(elapsed: 3, clockAdvanced: 0.1, deadline: 20) == .keepWatching)
+        #expect(AirPlayTranscodeDecision.receiverStart(elapsed: 20, clockAdvanced: 0.1, deadline: 20) == .refused)
+    }
+}
+
+/// The engine's own load, with the receiver stood in for: a Mac never has a wireless AirPlay route.
+@Suite("AirPlay transcode route: the engine's load", .serialized, .timeLimit(.minutes(3)))
+@MainActor
+struct AirPlayTranscodeLoadTests {
+
+    private func waitUntil(timeout: Duration, _ condition: () -> Bool) async throws -> Bool {
+        let deadline = ContinuousClock.now + timeout
+        while ContinuousClock.now < deadline {
+            if condition() { return true }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        return condition()
+    }
+
+    @Test("VP9 plays on the native route while a video receiver holds the route, seeks and pauses",
+          .enabled(if: fixtureExists("transcode-vp9.webm") && hardwareEncodes(.hevc),
+                   "run Scripts/fetch-fixtures.sh; needs a hardware HEVC encoder"))
+    func playsSeeksAndPauses() async throws {
+        AetherEngine.forceAirPlayTranscodeRouteForTesting = true
+        defer { AetherEngine.forceAirPlayTranscodeRouteForTesting = false }
+        let engine = try AetherEngine()
+        defer { engine.stop() }
+        engine.volume = 0
+        var options = LoadOptions()
+        options.transcodesVideoForAirPlayReceiver = true
+        _ = try await engine.load(url: fixtureURL("transcode-vp9.webm"), options: options)
+        #expect(engine.playbackBackend == .native)
+        #expect(engine.videoTranscode?.codec == .hevc)
+        #expect(engine.videoTranscode?.width == 1280)
+        engine.play()
+        #expect(try await waitUntil(timeout: .seconds(15)) { engine.currentTime > 1 },
+                "the transcoded session never played: \(engine.state) at \(engine.currentTime)")
+
+        // Into the last segment: the encoder restarts on the keyframe before the target.
+        await engine.seek(to: 9)
+        #expect(try await waitUntil(timeout: .seconds(15)) { engine.currentTime > 9.5 && engine.currentTime < 13 },
+                "the seek did not land and play on: \(engine.state) at \(engine.currentTime)")
+        engine.pause()
+        let pausedAt = engine.currentTime
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(abs(engine.currentTime - pausedAt) < 0.2)
+
+        // Back before the start of the forward window.
+        await engine.seek(to: 2)
+        engine.play()
+        #expect(try await waitUntil(timeout: .seconds(15)) { engine.currentTime > 2.5 && engine.currentTime < 6 },
+                "the backward seek did not land: \(engine.state) at \(engine.currentTime)")
+    }
+
+    @Test("without a video receiver the source keeps the route the routing chose, and says it could move",
+          .enabled(if: fixtureExists("transcode-vp9.webm") && hardwareEncodes(.hevc),
+                   "run Scripts/fetch-fixtures.sh; needs a hardware HEVC encoder"))
+    func staysOnTheSoftwareHostWithoutAReceiver() async throws {
+        let engine = try AetherEngine()
+        defer { engine.stop() }
+        engine.volume = 0
+        var options = LoadOptions()
+        options.transcodesVideoForAirPlayReceiver = true
+        options.autoplay = false
+        _ = try await engine.load(url: fixtureURL("transcode-vp9.webm"), options: options)
+        #expect(engine.playbackBackend == .software)
+        #expect(engine.videoTranscode == nil)
+        // The route would take this source for a receiver, so a route change reloads the session.
+        #expect(engine.transcodeRouteReceiverAtLoad == false)
+
+        var off = LoadOptions()
+        off.autoplay = false
+        _ = try await engine.load(url: fixtureURL("transcode-vp9.webm"), options: off)
+        #expect(engine.transcodeRouteReceiverAtLoad == nil)
+    }
+}
+
+/// A measurement, not a pass/fail: `AETHER_TRANSCODE_MEASURE=<file>[:<file>...] swift test --filter
+/// AirPlayTranscodeMeasure` serves each file whole through the route and prints how fast the route ran
+/// against the title's length, what it wrote, and the process's peak footprint over its own baseline.
+@Suite("AirPlay transcode route: measurement", .serialized, .timeLimit(.minutes(20)))
+struct AirPlayTranscodeMeasure {
+
+    nonisolated private static var files: [URL] {
+        (ProcessInfo.processInfo.environment["AETHER_TRANSCODE_MEASURE"] ?? "")
+            .split(separator: ":").map { URL(fileURLWithPath: String($0)) }
+    }
+
+    private static func footprint() -> UInt64 {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+        let result = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        return result == KERN_SUCCESS ? info.phys_footprint : 0
+    }
+
+    @Test("throughput, bit rate and peak footprint", .enabled(if: !files.isEmpty, "set AETHER_TRANSCODE_MEASURE"))
+    func measure() throws {
+        for file in Self.files {
+            let baseline = Self.footprint()
+            let peak = Mutex<UInt64>(baseline)
+            let sampling = Mutex(true)
+            let sampler = Thread {
+                while sampling.withLock({ $0 }) {
+                    let now = Self.footprint()
+                    peak.withLock { $0 = max($0, now) }
+                    Thread.sleep(forTimeInterval: 0.02)
+                }
+            }
+            sampler.start()
+            let engine = HLSVideoEngine(url: file, dvModeAvailable: false, videoTranscode: .hevc)
+            let started = DispatchTime.now().uptimeNanoseconds
+            _ = try engine.start()
+            let mediaURL = try #require(engine.mediaPlaylistURL)
+            let lines = try String(contentsOf: mediaURL, encoding: .utf8)
+                .split(whereSeparator: \.isNewline).map(String.init)
+            let uris = lines.filter { $0.hasSuffix(".mp4") && !$0.hasPrefix("#") }
+            let duration = lines.filter { $0.hasPrefix("#EXTINF:") }
+                .compactMap { Double($0.dropFirst("#EXTINF:".count).split(separator: ",").first ?? "") }
+                .reduce(0, +)
+            var bytes = 0
+            var frames = 0
+            var firstSegmentSeconds = 0.0
+            for (index, uri) in uris.enumerated() {
+                let data = try Data(contentsOf: mediaURL.deletingLastPathComponent().appendingPathComponent(uri))
+                if index == 0 {
+                    firstSegmentSeconds = Double(DispatchTime.now().uptimeNanoseconds - started) / 1e9
+                }
+                bytes += data.count
+                frames += BoxReader(data: data).videoRuns().flatMap(\.sync).count
+            }
+            let wall = Double(DispatchTime.now().uptimeNanoseconds - started) / 1e9
+            let status = engine.videoTranscodeStatus
+            engine.stop()
+            sampling.withLock { $0 = false }
+            let peakBytes = peak.withLock { $0 }
+            print(String(
+                format: "MEASURE %@: %dx%d %@ target %d kb/s | %.1f s of video in %.1f s (%.1fx realtime, "
+                    + "%.1f ms a frame, %d frames) | first segment after %.2f s | served %.0f kb/s with audio | "
+                    + "peak footprint +%.0f MiB over a %.0f MiB baseline",
+                file.lastPathComponent, status?.width ?? 0, status?.height ?? 0,
+                status?.isTenBit == true ? "10-bit" : "8-bit", (status?.bitRate ?? 0) / 1000,
+                duration, wall, duration / wall, wall * 1000 / Double(max(frames, 1)), frames, firstSegmentSeconds,
+                Double(bytes) * 8 / 1000 / max(duration, 0.001),
+                Double(peakBytes - min(baseline, peakBytes)) / 1_048_576, Double(baseline) / 1_048_576))
+        }
+    }
+}

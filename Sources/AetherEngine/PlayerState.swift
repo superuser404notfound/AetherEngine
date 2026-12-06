@@ -1471,6 +1471,31 @@ public struct LoadOptions: Sendable, Equatable {
     /// (`AudioPlaybackHost`) instead of `AudioAVPlayerHost`.
     public var preferredDecodePath: DecodePath = .automatic
 
+    /// iOS: let a source an AirPlay video receiver cannot be handed as it is reach the receiver as a
+    /// transcode. Default `false`.
+    ///
+    /// The software host draws on this device, so a wireless receiver gets its sound alone
+    /// (`airPlayPictureStaysLocal`). With this on, while a wireless AirPlay output holds the route and
+    /// the host reports that it shows video (`setAirPlayReceiverShowsVideo(_:)`), such a source loads
+    /// on the native route instead: its video is decoded here, encoded by the hardware encoder (HEVC,
+    /// Main10 for a 10-bit or HDR source, H.264 for an SDR source the receiver refused as HEVC) and
+    /// served to AVPlayer like any native session, so the receiver shows it. That covers what the
+    /// routing sends to the software host for its codec (VP9, AV1 without a hardware decoder, MPEG-2,
+    /// VC-1, MPEG-4 Part 2 and the rest), interlaced H.264, which is deinterlaced here instead of
+    /// handed over combed (it replaces the AE#1070 route for a load with this on), and AV1 this device
+    /// decodes in hardware, because an Apple TV does not (AE#1144) and nothing reports what another
+    /// receiver decodes. Audio, subtitles, seeks and track switches are the native route's.
+    ///
+    /// Not taken for a live source, a forward-only source, a `preferredDecodePath = .software` load,
+    /// the dual-layer, upscale and picture-processing routes, a Dolby Vision source without a base
+    /// layer, or a device without a hardware encoder for the format; those keep today's behaviour and
+    /// the log names the reason. `videoTranscode` says when the route is in use.
+    ///
+    /// The session follows the receiver the way AE#1070's does: a URL source reloads at its position
+    /// when a video receiver takes or leaves the route, a custom source raises `airPlayRouteAwaitsLoad`
+    /// for the host to load it again. A tuning field: `reloadAtCurrentPosition(applying:)` carries it.
+    public var transcodesVideoForAirPlayReceiver: Bool = false
+
     /// Whether a native session AVPlayer refuses on its merits may be rebuilt on the software path
     /// (AE#561). Default `true`.
     ///
@@ -1592,6 +1617,7 @@ public struct LoadOptions: Sendable, Equatable {
         deinterlaceFieldRate: DeinterlaceFieldRate = .field,
         inverseTelecine: InverseTelecineMode = .auto,
         preferredDecodePath: DecodePath = .automatic,
+        transcodesVideoForAirPlayReceiver: Bool = false,
         escalatesToSoftwarePath: Bool = true,
         sharedOutputRole: SharedOutputRole = .primary,
         nativeVideoFrameDiagnostics: Bool = false,
@@ -1680,6 +1706,7 @@ public struct LoadOptions: Sendable, Equatable {
         self.deinterlaceFieldRate = deinterlaceFieldRate
         self.inverseTelecine = inverseTelecine
         self.preferredDecodePath = preferredDecodePath
+        self.transcodesVideoForAirPlayReceiver = transcodesVideoForAirPlayReceiver
         self.escalatesToSoftwarePath = escalatesToSoftwarePath
         self.sharedOutputRole = sharedOutputRole
         self.nativeVideoFrameRecovery = nativeVideoFrameRecovery

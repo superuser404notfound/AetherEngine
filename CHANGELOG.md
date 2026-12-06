@@ -12,6 +12,8 @@ the public-API contract.
 
 ### Added
 
+- **`LoadOptions.transcodesVideoForAirPlayReceiver` puts the picture of a software-decoded title on an AirPlay receiver (AE#1216).** VP9, AV1, MPEG-2, VC-1 and the rest of what the software host draws reached a receiver as sound alone, because that host's layer stays on the device. With the option on and a video receiver on the route, such a source is decoded here, encoded by the hardware encoder (HEVC, Main10 for HDR, H.264 for an SDR source a receiver refused as HEVC) with a keyframe on every segment boundary, and served on the native path. Interlaced content is deinterlaced on the device first. An audio-only output never takes the route. `$videoTranscode` says what is in use.
+
 - **`LoadOptions.readsContainerAttachmentsAtFirstFrame` starts the font side read right after the first
   frame (AE#1202, patch by @samimt55).** By default the second reader waits until playback holds 15 s
   ahead, and gives up after 10 s. A host that draws ASS with the embedded fonts on a slow link can skip that wait and accept that the read shares the

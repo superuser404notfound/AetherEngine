@@ -943,6 +943,21 @@ public final class AetherEngine: ObservableObject {
     /// "show it on the TV" action exactly while this is true, without knowing the routing rules.
     @Published public internal(set) var airPlayPictureCanMoveToReceiver = false
 
+    /// iOS: true while `airPlayPictureStaysLocal` is true only because no video receiver was reported at
+    /// this load: the interlace rule (AE#1070) or the transcode route
+    /// (`LoadOptions.transcodesVideoForAirPlayReceiver`) would put the picture on one. Reporting one
+    /// (`setAirPlayReceiverShowsVideo(true)`) moves it, by the engine's own reload on a URL source, at
+    /// the host's next load on a seekable custom source (`airPlayRouteAwaitsLoad`). A host uses it to
+    /// tell "this title's picture cannot leave the device" from "the picture is about to follow", so it
+    /// does not show the first for the second or two the move takes.
+    @Published public internal(set) var airPlayPictureFollowsReceiver = false
+
+    nonisolated static func airPlayPictureFollowsReceiver(
+        staysLocal: Bool, receiverAtLoad: Bool?, reopensAtPosition: Bool, customSourceIsSeekable: Bool
+    ) -> Bool {
+        staysLocal && receiverAtLoad == false && (reopensAtPosition || customSourceIsSeekable)
+    }
+
     /// iOS: true while this session's route was decided for an AirPlay receiver answer that no longer holds,
     /// and the engine will not move the session itself. Today that is interlaced H.264 on a seekable custom
     /// source: the interlace rule (AE#1070) picked the software deinterlacer or the native route for the
@@ -951,6 +966,11 @@ public final class AetherEngine: ObservableObject {
     /// that wants the picture to follow the receiver loads the source again at the playhead while this is
     /// true; the next load decides the route again and the flag drops.
     @Published public internal(set) var airPlayRouteAwaitsLoad = false
+
+    /// What the transcode route (`LoadOptions.transcodesVideoForAirPlayReceiver`) encodes this session's
+    /// video to, nil while the session hands the source's own video on. For a host's diagnostics; the
+    /// route needs nothing from the host while it runs.
+    @Published public internal(set) var videoTranscode: VideoTranscodeStatus?
 
     nonisolated static func airPlayPictureStaysLocal(backend: PlaybackBackend,
                                                      wirelessAirPlayRoute: Bool,
@@ -1021,17 +1041,18 @@ public final class AetherEngine: ObservableObject {
     }
 
     func recomputeAirPlayRouteAwaitsLoad() {
-        let awaits = playbackBackend != .none && isCustomSource && Self.airPlayRouteAwaitsLoad(
-            receiverAtLoad: interlaceRouteReceiverAtLoad,
+        let awaits = playbackBackend != .none && isCustomSource && (Self.airPlayRouteAwaitsLoad(
+            receiverAtLoad: airPlayRouteReceiverAtLoad,
             receiverNow: Self.airPlayVideoReceiverHoldsRoute(
                 wirelessAirPlayRoute: Self.isWirelessAirPlayRoute(),
                 receiverShowsVideo: airPlayReceiverShowsVideo),
             reopensAtPosition: interlaceRouteReopensAtPosition,
             customSourceIsSeekable: customSourceIsSeekable)
+            || (airPlayTranscodeRefusalAwaitsLoad && customSourceIsSeekable))
         guard airPlayRouteAwaitsLoad != awaits else { return }
         airPlayRouteAwaitsLoad = awaits
         if awaits {
-            EngineLog.emit("[AirPlay] interlaced H.264 on a custom source: the receiver answer its route was "
+            EngineLog.emit("[AirPlay] a custom source: the receiver answer its route was "
                            + "decided with changed; the route follows at the host's next load", category: .engine)
         }
     }
@@ -1043,9 +1064,14 @@ public final class AetherEngine: ObservableObject {
                                                  wirelessAirPlayRoute: Self.isWirelessAirPlayRoute(),
                                                  screenMirrored: screenMirrored)
         let canMove = Self.airPlayPictureCanMoveToReceiver(
-            staysLocal: next, interlaceReceiverAtLoad: interlaceRouteReceiverAtLoad,
+            staysLocal: next, interlaceReceiverAtLoad: airPlayRouteReceiverAtLoad,
             reopensAtPosition: interlaceRouteReopensAtPosition)
         if airPlayPictureCanMoveToReceiver != canMove { airPlayPictureCanMoveToReceiver = canMove }
+        let follows = Self.airPlayPictureFollowsReceiver(
+            staysLocal: next, receiverAtLoad: airPlayRouteReceiverAtLoad,
+            reopensAtPosition: interlaceRouteReopensAtPosition,
+            customSourceIsSeekable: isCustomSource && customSourceIsSeekable)
+        if airPlayPictureFollowsReceiver != follows { airPlayPictureFollowsReceiver = follows }
         guard airPlayPictureStaysLocal != next else { return }
         airPlayPictureStaysLocal = next
         EngineLog.emit(
@@ -3208,6 +3234,24 @@ public final class AetherEngine: ObservableObject {
     /// receiver held the AirPlay route at that load (true: native, so the receiver gets a picture; false:
     /// the software deinterlacer). nil when interlace had no say. Cleared in stopInternal.
     var interlaceRouteReceiverAtLoad: Bool?
+    /// The transcode route (`LoadOptions.transcodesVideoForAirPlayReceiver`): set when this session's
+    /// source is one the route takes while a video receiver holds the AirPlay route, to whether one
+    /// did at that load (true: transcoded on the native route; false: wherever the routing left it).
+    /// nil when the route has no say. Cleared in stopInternal.
+    var transcodeRouteReceiverAtLoad: Bool?
+    /// The codec this session's video is encoded to, nil off the transcode route. A rebuild of the
+    /// native session keeps it.
+    var sessionVideoTranscodeCodec: VideoTranscodeCodec?
+    /// What a receiver refused of the transcode route this process, by route UID. Nothing reports what
+    /// a receiver decodes, so each rung is offered once and remembered, like `airPlayReceiversRefusingHDRMaster`.
+    var airPlayReceiversRefusingTranscode: [String: AirPlayTranscodeDecision.ReceiverRefusals] = [:]
+    var airPlayTranscodeWatchdog: Task<Void, Never>?
+    /// A custom source whose receiver refused the transcode: the route is decided again at the host's
+    /// next load, which `airPlayRouteAwaitsLoad` asks for. Cleared in stopInternal.
+    var airPlayTranscodeRefusalAwaitsLoad = false
+    /// TEST-ONLY: take the transcode route as if a video receiver held the wireless route, which a Mac
+    /// never has. Unset in shipping builds.
+    nonisolated(unsafe) static var forceAirPlayTranscodeRouteForTesting = false
 
     /// In-flight probe demuxer. Registered before the detached open so stopInternal can markClosed() it:
     /// without this, player dismissal/channel zapping left the probe reconnecting through subsequent sessions.
@@ -6623,7 +6667,10 @@ public final class AetherEngine: ObservableObject {
                 fieldOrder: detectedFieldOrder,
                 spsIndicatesInterlaced: spsIndicatesInterlaced)
         interlaceRouteReceiverAtLoad = declaredInterlaceRoutesSoftware ? airPlayVideoReceiver : nil
-        if VideoRoutingPolicy.declaredInterlaceYieldsToAirPlayReceiver(
+        // With the transcode route on, the receiver gets this source deinterlaced instead; the route is
+        // decided below, after the frame sample, and falls back to this rule where it is not taken.
+        if !options.transcodesVideoForAirPlayReceiver,
+           VideoRoutingPolicy.declaredInterlaceYieldsToAirPlayReceiver(
             declaredInterlaceRoutesSoftware: declaredInterlaceRoutesSoftware,
             airPlayVideoReceiver: airPlayVideoReceiver) {
             useSoftwarePath = false
@@ -6864,12 +6911,68 @@ public final class AetherEngine: ObservableObject {
         sourceVideoProcessingPlan = processingDecision.plan
         sourceSoftwareOnlyForVideoProcessing = sourceVideoProcessingPlan != nil && !useSoftwarePath
         if sourceVideoProcessingPlan != nil { useSoftwarePath = true }
+        // The transcode route, after every decision that can put the source on the software host: it
+        // takes what the receiver would otherwise get no picture of.
+        var videoTranscodeCodec: VideoTranscodeCodec?
+        transcodeRouteReceiverAtLoad = nil
+        if options.transcodesVideoForAirPlayReceiver, probeOpened,
+           let vStream = probe.stream(at: probe.videoStreamIndex), let cp = vStream.pointee.codecpar {
+            let receiverHoldsRoute = airPlayVideoReceiver || Self.forceAirPlayTranscodeRouteForTesting
+            let receiverUID = Self.currentAirPlayReceiverUID()
+            let cannotRepresent = Self.dvConfig(stream: vStream).map {
+                VideoRoutingPolicy.softwarePathCannotRepresent(
+                    codecID: detectedCodecID, dvProfile: correctedDVProfile ?? $0.profile,
+                    dvBlCompatID: $0.blCompatID, presentsDolbyVisionBaseLayer: presentsDolbyVisionBaseLayer)
+            } ?? false
+            let source = AirPlayTranscodeDecision.Source(
+                codecpar: cp,
+                routedSoftware: useSoftwarePath,
+                isLive: options.isLive,
+                isSeekable: probe.isSourceSeekable,
+                hostAskedForSoftware: options.preferredDecodePath == .software,
+                softwareOnlyStage: dualLayerDecision.isTaken || multiviewCarriage || containerStereoType != nil
+                    || sourceUpscalePlan != nil || sourceVideoProcessingPlan != nil,
+                softwareCannotRepresent: cannotRepresent)
+            let decision = AirPlayTranscodeDecision.decide(
+                enabled: true, source: source,
+                refusals: receiverUID.flatMap { airPlayReceiversRefusingTranscode[$0] } ?? .init(),
+                hardwareEncoder: {
+                    VideoTranscoder.hardwareEncoderAvailable(
+                        codec: $0, width: source.width, height: source.height,
+                        isTenBit: $0 == .hevc && (source.isTenBit || source.isHDR))
+                })
+            if decision.codec != nil { transcodeRouteReceiverAtLoad = receiverHoldsRoute }
+            if receiverHoldsRoute {
+                if let line = decision.logLine { EngineLog.emit(line, category: .engine) }
+                if let codec = decision.codec {
+                    videoTranscodeCodec = codec
+                    useSoftwarePath = false
+                    requiresDeinterlaceWarmup = false
+                }
+            }
+        }
+        // AE#1070, for a load with the transcode route on that did not take it: the receiver gets the
+        // interlaced stream as it is rather than no picture.
+        if options.transcodesVideoForAirPlayReceiver, videoTranscodeCodec == nil, useSoftwarePath,
+           options.preferredDecodePath != .software,
+           sourceUpscalePlan == nil, sourceVideoProcessingPlan == nil,
+           VideoRoutingPolicy.declaredInterlaceYieldsToAirPlayReceiver(
+               declaredInterlaceRoutesSoftware: declaredInterlaceRoutesSoftware && !frameSampleRefutesInterlace,
+               airPlayVideoReceiver: airPlayVideoReceiver) {
+            useSoftwarePath = false
+            requiresDeinterlaceWarmup = false
+            EngineLog.emit(
+                "[AirPlay] AE#1070 interlaced H.264 with a video receiver on the wireless route: taking the "
+                + "native route so the receiver gets the picture, without this device's deinterlacer",
+                category: .engine)
+        }
+        sessionVideoTranscodeCodec = videoTranscodeCodec
         // TEST-ONLY: forces SW path for aetherctl live --sw; unset in shipping builds.
         if Self.forceSoftwarePathForTesting {
             useSoftwarePath = true
             EngineLog.emit("[AetherEngine] TEST override: forcing software path", category: .engine)
         }
-        EngineLog.emit("[AetherEngine] dispatch: codec=\(detectedCodecID.rawValue) → \(useSoftwarePath ? "software" : "native")", category: .engine)
+        EngineLog.emit("[AetherEngine] dispatch: codec=\(detectedCodecID.rawValue) → \(useSoftwarePath ? "software" : "native")\(videoTranscodeCodec.map { " (transcoded to \($0.rawValue))" } ?? "")", category: .engine)
         // #361: routing is settled here and not at the first `useSoftwarePath` assignment; the
         // interlace refute probe and the VideoToolbox capability probe above can both overturn it,
         // and the refute probe decodes a real sample, which is work worth showing.
@@ -7095,6 +7198,7 @@ public final class AetherEngine: ObservableObject {
                     // this; fresh joins keep the verified seek-to-0.
                     liveRejoin: options.isLiveRejoin,
                     preopenedDemuxer: probeOpened ? probe : nil,
+                    videoTranscode: videoTranscodeCodec,
                     autostarts: Self.loadPerformsAutostart(options),
                     generation: gen,
                     resolvePanelRouting: panelRoutingSettled ? nil : {
@@ -7177,6 +7281,7 @@ public final class AetherEngine: ObservableObject {
                     // #227: a receiver that refuses the playlist it was handed neither fails the item nor
                     // reports a rejection, so the gate above cannot see it. Watch the clock instead.
                     armAirPlayProgressWatchdog(gen: gen, position: startPosition ?? 0)
+                    armAirPlayTranscodeWatchdog(gen: gen)
                 }
                 startMemoryProbe()
                 startLiveTelemetrySampler()
@@ -10171,6 +10276,12 @@ public final class AetherEngine: ObservableObject {
         lastRequiresDeinterlaceWarmup = false
         lastInverseTelecine = false
         interlaceRouteReceiverAtLoad = nil
+        transcodeRouteReceiverAtLoad = nil
+        sessionVideoTranscodeCodec = nil
+        airPlayTranscodeRefusalAwaitsLoad = false
+        airPlayTranscodeWatchdog?.cancel()
+        airPlayTranscodeWatchdog = nil
+        if videoTranscode != nil { videoTranscode = nil }
         playlistShiftSeconds = 0
         liveDisplayShiftSeconds = nil
         // AE#105 / AE#270: the display origin belongs to the session that published it. Clearing it here
