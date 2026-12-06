@@ -441,6 +441,13 @@ the public-API contract.
 
 ### Performance
 
+- **A DASH title starts in about a second instead of five to twenty (AE#1212).** The open read each
+  representation file in 1 MiB blocks counted from byte 0 through the ranged reader's growing window: the
+  heads again, then 256 KiB, 512 KiB and 1 MiB requests in series, 3.5 MB before the first frame of a
+  480p title that needs 400 KB. Each request is now one subsegment as the sidx declares it, the next one
+  is requested whenever the current one is read, and the open asks for the first subsegment of every file
+  at once. A body cut off part-way is fetched again from where it stopped and never kept short. First
+  frame against a 150 ms, 8 Mb/s origin: 4.9 s to 1.3-1.7 s.
 - **The FEL curve fold holds far less memory between fits (AE#1209, reported by @dlev02).** Its two
   VideoToolbox sessions (the 4K base layer and the 1080p enhancement layer) stayed open for the whole film
   next to the player's own decoder, and every enhancement-layer frame was copied into a pool of its own just

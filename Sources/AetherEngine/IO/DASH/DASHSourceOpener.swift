@@ -135,7 +135,9 @@ final class DASHSourceOpener: @unchecked Sendable {
             + "\(layout.randomAccessStartsSeconds.count) declared video SAPs; " + tracks.joined(separator: "; "),
             category: .demux)
         Self.noteManifest(manifestURL)
-        return DASHVirtualMP4Reader(layout: layout, sources: readers)
+        let reader = DASHVirtualMP4Reader(layout: layout, sources: readers)
+        reader.prefetchOpeningSubsegments()
+        return reader
     }
 
     // MARK: - Private
