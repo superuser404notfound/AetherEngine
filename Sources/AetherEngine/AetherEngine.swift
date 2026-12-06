@@ -7420,6 +7420,8 @@ public final class AetherEngine: ObservableObject {
         let reopenURL = urlForLiveReopen(of: url, site: "reload at current position")
         // AE#1213: synchronous up to `load(source:)`'s entry, which reads and clears it (same actor).
         rebuildEnteringLoad = true
+        // Belt for a future `load(url:)` that could leave before the entry reads it.
+        defer { rebuildEnteringLoad = false }
         try await load(url: reopenURL,
                        startPosition: resume, options: options,
                        audioSourceStreamIndex: audioToRestore.map { Int32($0) }, discTitleID: titleID)
