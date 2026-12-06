@@ -1278,25 +1278,6 @@ final class HLSSegmentProducer: @unchecked Sendable {
         return actualFirstPts &- desiredTfdtPts
     }
 
-    /// AE#1211: how far after the epoch's first video frame its first audio packet presents, in
-    /// seconds, never negative. Both are source timestamps and the run shifts both by the same amount,
-    /// so the source distance is the item distance. Zero when either is unknown.
-    ///
-    /// Measured on a 44.1 kHz clip resumed at 33 s (gate at 30.500): FLAC in 4096-sample frames opens
-    /// its audio at 30.557 and AAC at 30.511, and AVPlayer's loaded range for the segment began at
-    /// exactly those two positions while the picture stayed on 30.500.
-    static func audioLeadInSeconds(
-        firstAudioPts: Int64, audioTimeBase: AVRational,
-        firstVideoPts: Int64, videoTimeBase: AVRational
-    ) -> Double {
-        guard firstAudioPts != Int64.min, firstVideoPts != Int64.min,
-              audioTimeBase.den > 0, videoTimeBase.den > 0 else { return 0 }
-        let audio = Double(firstAudioPts) * Double(audioTimeBase.num) / Double(audioTimeBase.den)
-        let video = Double(firstVideoPts) * Double(videoTimeBase.num) / Double(videoTimeBase.den)
-        let leadIn = audio - video
-        return leadIn.isFinite ? max(0, leadIn) : 0
-    }
-
     /// AE#418 round 5: how far after its own decode time the gating sample is PRESENTED, named on the
     /// gate-open line so a log says what reorder depth the gate opened at.
     ///
@@ -1441,12 +1422,11 @@ final class HLSSegmentProducer: @unchecked Sendable {
     /// its shift applies. Everything below it on the item axis was muxed by an earlier producer under an earlier
     /// shift and may still be in AVPlayer's buffer, so a consumer needs the pair, not the shift alone (#260).
     var onVideoShiftKnown: (@Sendable (_ shiftPts: Int64, _ firstItemTfdtPts: Int64, _ normalizationShiftPts: Int64) -> Void)?
-    /// AE#1211: fires once per producer when its audio gate opens, with how far the first audio
-    /// packet presents after the first video frame (never negative) and the same planned first tfdt
-    /// `onVideoShiftKnown` carried. AVPlayer reports a segment as held from where BOTH tracks have
-    /// samples, so an epoch's opening segment reads that much late in `loadedTimeRanges` while the
-    /// picture sits exactly where the playlist put it.
-    var onAudioGateOpen: (@Sendable (_ audioLeadInSeconds: Double, _ firstItemTfdtPts: Int64) -> Void)?
+    /// AE#1211: fires on the pump thread for every VOD segment stored, with how far its first audio
+    /// packet presents after its first video frame (never negative). AVPlayer reports a run as held
+    /// from where BOTH tracks have samples, so a run that opens on this segment reads that much late
+    /// in `loadedTimeRanges` while the picture sits exactly where the playlist put it.
+    var onSegmentAudioLeadIn: (@Sendable (_ segmentIndex: Int, _ audioLeadInSeconds: Double) -> Void)?
     /// A hole in a file's audio, on the item axis in seconds, found while muxing (`fillAudioHole`).
     var onAudioHole: (@Sendable (_ fromItemSeconds: Double, _ toItemSeconds: Double) -> Void)?
 
@@ -2654,6 +2634,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                         byteCount: bytesWritten,
                         videoReach: takeVideoReach(forSegmentIndex: currentMuxerSegmentIndex),
                         lineage: takeLineage())
+            if !isLive { onSegmentAudioLeadIn?(currentMuxerSegmentIndex, muxer.lastCutAudioLeadInSeconds) }
             // AE#286: per-epoch head. cache.highestStoredIndex is monotonic across restarts and would
             // credit this pump with the previous epoch's production.
             pumpEpochHighestStored = max(pumpEpochHighestStored, currentMuxerSegmentIndex)
@@ -3008,6 +2989,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                         byteCount: result.bytesWritten,
                         videoReach: takeVideoReach(forSegmentIndex: idx),
                         lineage: takeLineage())
+            if !isLive { onSegmentAudioLeadIn?(idx, muxer.lastCutAudioLeadInSeconds) }
             if isLive {
                 reportLiveSegmentFinalized(index: idx, nextIndex: nil)
             } else if onSequentialSegmentFinalized != nil {
@@ -4726,16 +4708,6 @@ final class HLSSegmentProducer: @unchecked Sendable {
                             + "gapMs=\(String(format: "%.1f", gapMs))",
                             category: .session
                         )
-                        if firstActualVideoPts != Int64.min {
-                            let audioPts = packet.pointee.pts != Int64.min
-                                ? packet.pointee.pts : firstActualAudioDts
-                            onAudioGateOpen?(
-                                Self.audioLeadInSeconds(
-                                    firstAudioPts: audioPts, audioTimeBase: audioTb,
-                                    firstVideoPts: firstActualVideoPts,
-                                    videoTimeBase: sourceVideoTimeBase),
-                                desiredFirstVideoTfdtPts)
-                        }
                         if abs(gapMs) > 50 {
                             EngineLog.emit(
                                 "[HLSSegmentProducer] WARNING: audio gate "

@@ -151,7 +151,7 @@ the public-API contract.
   the opening keyframe usually starts a little after the picture. The check took that gap for a shift of the
   whole segment, so `presentationAxisMap` and `sourceTime` ran that far behind the picture until the next run:
   57 ms on a FLAC clip resumed at 33 s, 11 ms with AAC, and up to 136 ms after a few seeks, because the next
-  placement built on the wrong value. The producer now reports how late each run's audio starts, and the check
+  placement built on the wrong value. The muxer now records how late each segment's audio starts, and the check
   takes that off first. A real shift (the AE#418 cases, seconds) still reads as before.
 
 - **Damaged stretches shorter than 10 s are found again, and a gap in the audio alone no longer moves the
