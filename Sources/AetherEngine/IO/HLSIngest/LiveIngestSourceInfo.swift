@@ -71,6 +71,9 @@ protocol LiveIngestSourceInfo: AnyObject, Sendable {
     /// FFmpeg demuxer name for THIS reader ("mpegts", "aac" or "mp4"). `Demuxer.open(reader:)` asks it and prefers it to the caller's hint. Blocks, bounded, until the first segment is classified. Classification happens before any FIFO byte; resolving consumes no stream data. Returns nil when the ingest went terminal or timed out.
     func resolveSegmentFormatHint() -> String?
 
+    /// `resolveSegmentFormatHint()` that gives up, returning nil, once `shouldAbort` returns true.
+    func resolveSegmentFormatHint(abortingWhen shouldAbort: () -> Bool) -> String?
+
     /// Apple ID3v2 PRIV "com.apple.streaming.transportStreamTimestamp" of the first segment: 33-bit 90 kHz program-clock anchor for synthesized side-audio timestamps. nil for TS streams. Guaranteed non-nil when `resolveSegmentFormatHint()` returned "aac" (packed audio without a parsable PRIV goes terminal with `demuxedAudioNotSupported`).
     var packedAudioTimestampOffset90k: Int64? { get }
 }

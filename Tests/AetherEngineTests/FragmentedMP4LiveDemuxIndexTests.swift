@@ -34,6 +34,52 @@ struct FragmentedMP4LiveDemuxIndexTests {
         let dts: Int64
         let size: Int32
         let isKey: Bool
+        var stream: Int32 = 0
+    }
+
+    /// Every packet of every stream, and the largest index any stream held after a packet read.
+    private func demuxAll(_ reader: SegmentedReader) throws -> (packets: [Packet], maxIndex: Int, trims: Int,
+                                                                video: Int32, audio: Int32) {
+        let demuxer = Demuxer()
+        defer { demuxer.close() }
+        try demuxer.open(reader: reader, formatHint: "mp4", isLive: true)
+        var packets: [Packet] = []
+        var maxIndex = 0
+        let indices = [demuxer.videoStreamIndex, demuxer.audioStreamIndex]
+        while let packet = try demuxer.readPacket() {
+            var owned: UnsafeMutablePointer<AVPacket>? = packet
+            packets.append(Packet(pts: packet.pointee.pts, dts: packet.pointee.dts, size: packet.pointee.size,
+                                  isKey: packet.pointee.flags & AV_PKT_FLAG_KEY != 0, stream: packet.pointee.stream_index))
+            trackedPacketFree(&owned)
+            for index in indices where index >= 0 {
+                let count = demuxer.withStream(at: index) { Int(avformat_index_get_entries_count($0)) } ?? 0
+                maxIndex = max(maxIndex, count)
+            }
+        }
+        return (packets, maxIndex, demuxer.fragmentIndexTrimCount, demuxer.videoStreamIndex, demuxer.audioStreamIndex)
+    }
+
+    @Test("FFmpeg-packaged CMAF (styp, sidx, video and audio in one moof, B-frames): same packets, bounded index",
+          arguments: [1, 10])
+    func packagedCMAF(cycles: Int) throws {
+        // Ten cycles step back to the first segment's tfdt every six segments, the shape a looping
+        // channel or a repeated discontinuity gives the demuxer.
+        let segments = Array(repeating: MuxedCMAFLiveFixture.segments, count: cycles).flatMap { $0 }
+        let untrimmed = try demuxAll(SegmentedReader(initSection: MuxedCMAFLiveFixture.initSection,
+                                                     segments: segments, reportsBoundaries: false))
+        let trimmed = try demuxAll(SegmentedReader(initSection: MuxedCMAFLiveFixture.initSection,
+                                                   segments: segments, reportsBoundaries: true))
+        #expect(trimmed.video >= 0 && trimmed.audio >= 0)
+        #expect(trimmed.packets == untrimmed.packets)
+        let video = trimmed.packets.filter { $0.stream == trimmed.video }
+        let audio = trimmed.packets.filter { $0.stream == trimmed.audio }
+        #expect(video.count == 150 * cycles, "6 s at 25 fps per cycle")
+        #expect(audio.count > 40 * cycles)
+        #expect(video.contains { $0.pts != $0.dts }, "B-frames: presentation differs from decode order")
+        #expect(untrimmed.trims == 0)
+        #expect(trimmed.trims >= 6 * cycles - 2)
+        #expect(untrimmed.maxIndex >= 150 * cycles - 1)
+        #expect(trimmed.maxIndex <= 3 * 25 + 1, "about a segment of index, never the stream")
     }
 
     /// Reads every video packet, sampling the index size of the video stream after each one.

@@ -105,6 +105,51 @@ struct HLSLiveFragmentedMP4IngestTests {
                 "the init goes out once; the same bytes again would be a second moov the demuxer skips")
     }
 
+    @Test("a refresh that leaves the carried map for one with its bytes and comes back delivers every segment")
+    func mapLeftAndRejoinedInOneBatch() async throws {
+        let origin = try #require(RangeFilesOrigin())
+        defer { origin.stop() }
+        serveVideo(origin, segments: 0..<3)
+        origin.serve("/live/init-v2.mp4", FragmentedMP4LiveFixture.initSection(.video), contentType: "video/mp4")
+        origin.serve("/live/media.m3u8", Self.playlist(["#EXT-X-MAP:URI=\"init.mp4\""] + Self.segmentLines(0..<1), ended: false))
+
+        let reader = HLSLiveIngestReader(playlistURL: try #require(URL(string: origin.baseURL + "/live/media.m3u8")))
+        defer { reader.close() }
+        let drained = Task { try await drain(reader) }
+        // The first batch makes init.mp4 the carried map; the next one leaves it and comes back to it.
+        try await waitFor { origin.requests(to: "/live/seg0.m4s").count == 1 || reader.terminalError != nil }
+        origin.serve("/live/media.m3u8", Self.playlist(
+            ["#EXT-X-MAP:URI=\"init.mp4\""] + Self.segmentLines(0..<1)
+            + ["#EXT-X-MAP:URI=\"init-v2.mp4\""] + Self.segmentLines(1..<2)
+            + ["#EXT-X-MAP:URI=\"init.mp4\""] + Self.segmentLines(2..<3)))
+        let got = try await drained.value
+
+        #expect(reader.terminalError == nil)
+        #expect(got.lastRead == 0)
+        #expect(got.data == FragmentedMP4LiveFixture.initSection(.video) + (0..<3).map(Self.videoSegment).reduce(Data(), +))
+    }
+
+    @Test("a close while the demuxer open waits for the first segment ends the open at once")
+    func closeDuringOpen() async throws {
+        let origin = try #require(RangeFilesOrigin())
+        defer { origin.stop() }
+        origin.stall("/live/media.m3u8")
+        let reader = HLSLiveIngestReader(playlistURL: try #require(URL(string: origin.baseURL + "/live/media.m3u8")))
+        defer { reader.close() }
+        let demuxer = Demuxer()
+        let box = Box()
+        Thread.detachNewThread {
+            _ = try? demuxer.open(reader: reader, formatHint: "mpegts", isLive: true)
+            box.lock.withLock { box.done = true }
+        }
+        try await waitFor { !origin.requests(to: "/live/media.m3u8").isEmpty }
+        demuxer.markClosed()
+        // A stop() aborts a live reopen this way; the stalled playlist fetch alone would hold it 10 s.
+        #expect(try await waitFor(upTo: .seconds(1)) { box.lock.withLock { box.done } })
+        try await waitFor { box.lock.withLock { box.done } }
+        demuxer.close()
+    }
+
     @Test("an init section that changes ends the stream at that segment, and a fresh reader starts there")
     func changedInitEndsTheStreamAtTheSeam() async throws {
         let origin = try #require(RangeFilesOrigin())
@@ -291,6 +336,66 @@ struct HLSLiveFragmentedMP4IngestTests {
         // Decode times follow the segments' tfdt across playlist refreshes: 2 s per fragment, no gap.
         let firstOfEachFragment = stride(from: 0, to: dts.count, by: FragmentedMP4LiveFixture.videoSamplesPerFragment).map { dts[$0] }
         #expect(firstOfEachFragment == (0..<10).map { Int64($0) * Self.ticks })
+    }
+
+    @Test("FFmpeg-packaged muxed CMAF (styp, sidx, B-frames, epoch tfdt) demuxes as H.264 and AAC under an \"mpegts\" hint")
+    func packagedMuxedCMAF() async throws {
+        let origin = try #require(RangeFilesOrigin())
+        defer { origin.stop() }
+        origin.serve("/live/init.mp4", MuxedCMAFLiveFixture.initSection)
+        for (k, segment) in MuxedCMAFLiveFixture.segments.enumerated() { origin.serve("/live/seg\(k).m4s", segment) }
+        origin.serve("/live/media.m3u8", Data((["#EXTM3U", "#EXT-X-VERSION:7", "#EXT-X-TARGETDURATION:1",
+                                                "#EXT-X-MEDIA-SEQUENCE:0", "#EXT-X-INDEPENDENT-SEGMENTS",
+                                                "#EXT-X-MAP:URI=\"init.mp4\""]
+                                               + (0..<3).flatMap { ["#EXTINF:1.0,", "seg\($0).m4s"] }
+                                               + ["#EXT-X-ENDLIST"]).joined(separator: "\n").utf8))
+        let reader = HLSLiveIngestReader(playlistURL: try #require(URL(string: origin.baseURL + "/live/media.m3u8")))
+        defer { reader.close() }
+
+        final class Result: @unchecked Sendable {
+            let lock = NSLock()
+            var video = AV_CODEC_ID_NONE
+            var audio = AV_CODEC_ID_NONE
+            var counts: [Int32: Int] = [:]
+            var firstVideoDTS: Int64?
+            var timeBase = AVRational(num: 0, den: 1)
+            var done = false
+        }
+        let result = Result()
+        Thread.detachNewThread {
+            let demuxer = Demuxer()
+            defer { demuxer.close() }
+            if (try? demuxer.open(reader: reader, formatHint: "mpegts", isLive: true)) != nil {
+                let v = demuxer.videoStreamIndex, a = demuxer.audioStreamIndex
+                let video = demuxer.withStream(at: v) { $0.pointee.codecpar.pointee.codec_id } ?? AV_CODEC_ID_NONE
+                let audio = demuxer.withStream(at: a) { $0.pointee.codecpar.pointee.codec_id } ?? AV_CODEC_ID_NONE
+                let timeBase = demuxer.withStream(at: v) { $0.pointee.time_base } ?? AVRational(num: 0, den: 1)
+                var counts: [Int32: Int] = [:]
+                var firstVideoDTS: Int64?
+                while let packet = try? demuxer.readPacket() {
+                    var owned: UnsafeMutablePointer<AVPacket>? = packet
+                    let stream = packet.pointee.stream_index == v ? 0 : (packet.pointee.stream_index == a ? 1 : 2)
+                    counts[Int32(stream), default: 0] += 1
+                    if stream == 0, firstVideoDTS == nil { firstVideoDTS = packet.pointee.dts }
+                    trackedPacketFree(&owned)
+                }
+                result.lock.withLock {
+                    result.video = video; result.audio = audio; result.counts = counts
+                    result.firstVideoDTS = firstVideoDTS; result.timeBase = timeBase
+                }
+            }
+            result.lock.withLock { result.done = true }
+        }
+        try await waitFor { result.lock.withLock { result.done } }
+        result.lock.withLock {
+            #expect(result.video == AV_CODEC_ID_H264)
+            #expect(result.audio == AV_CODEC_ID_AAC)
+            #expect(result.counts[0] == 75, "three 1 s segments at 25 fps")
+            #expect((result.counts[1] ?? 0) > 20)
+            let seconds = result.firstVideoDTS.map { Double($0) * Double(result.timeBase.num) / Double(result.timeBase.den) }
+            #expect(seconds.map { abs($0 - 1_765_000_000) < 1 } == true, "the epoch timeline comes through as it is")
+        }
+        #expect(reader.terminalError == nil)
     }
 
     @Test("a demuxed fMP4 audio rendition gets an fMP4 companion that demuxes as AAC")

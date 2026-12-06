@@ -984,7 +984,8 @@ public final class Demuxer: @unchecked Sendable {
         // hint, which the engine's own reroutes and existing hosts pass as "mpegts".
         let source = (reader as? ProbeIOReader)?.wrappedReader ?? reader
         var hint = formatHint
-        if let ingest = source as? LiveIngestSourceInfo, let resolved = ingest.resolveSegmentFormatHint() {
+        if let ingest = source as? LiveIngestSourceInfo,
+           let resolved = ingest.resolveSegmentFormatHint(abortingWhen: { self.isCloseRequested }) {
             if resolved != formatHint {
                 EngineLog.emit("[Demuxer] live ingest names its own demuxer: \(resolved) (hint was \(formatHint ?? "nil"))",
                                category: .demux)
@@ -997,6 +998,9 @@ public final class Demuxer: @unchecked Sendable {
         let bridge = CustomIOReaderBridge(reader: reader, preservesSourcePosition: isLive,
                                           declaresForwardOnly: declaresForwardOnly)
         let inputFormat: UnsafePointer<AVInputFormat>? = hint.flatMap { av_find_input_format($0) }
+        // A close during that wait had no provider to cancel; it ends the open here, as it would have
+        // ended a read.
+        if isCloseRequested { throw DemuxerError.openFailed(code: -1) }
         try openWithProvider(bridge, inputFormat: inputFormat, isLive: isLive)
         if let fragmented = source as? FragmentedSegmentBoundarySource, isFragmentedMP4Container {
             fragmentedSegmentSource = fragmented
@@ -3531,6 +3535,10 @@ public final class Demuxer: @unchecked Sendable {
         if let source = fragmentedSegmentSource, let pb = ctx.pointee.pb,
            FragmentedLiveIndexTrim.trimIfAtSegmentBoundary(pb, source: source) {
             fragmentIndexTrimCount += 1
+            if fragmentIndexTrimCount == 1 {
+                EngineLog.emit("[Demuxer] fMP4 live: dropping the mp4 demuxer's index at each segment end",
+                               category: .demux)
+            }
         }
         let ret = av_read_frame(ctx, packet)
         if Int(ctx.pointee.nb_streams) != streamTableSize {
