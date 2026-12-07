@@ -380,7 +380,11 @@ struct DASHVirtualMP4Tests {
             if held.contains(offset) {
                 let gate = DispatchSemaphore(value: 0)
                 lock.withLock { gates.append(gate) }
-                guard stop?.attach({ gate.signal() }) ?? false else { return nil }
+                // A stop that lands before the attach is a stop too, or the test would wait for it forever.
+                guard stop?.attach({ gate.signal() }) ?? false else {
+                    if stop?.isStopped == true { lock.withLock { stoppedOffsets.append(offset) } }
+                    return nil
+                }
                 gate.wait()
                 stop?.detach()
                 if stop?.isStopped == true { lock.withLock { stoppedOffsets.append(offset) } }

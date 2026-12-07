@@ -197,6 +197,46 @@ struct HTTPDiscIOReaderTests {
         #expect(parked.n == -1)
     }
 
+    /// AE#1219: stopping a range fetch cancels the request in flight, so its connection comes back at
+    /// once, and no retry goes out after it. A fetch stopped before it starts sends nothing.
+    @Test("AE#1219: a stopped range fetch ends its request and sends no retry")
+    func stoppedRangeFetchSendsNothingMore() throws {
+        let src = (0..<(1 << 20)).map { UInt8(truncatingIfNeeded: $0) }
+        let r = try #require(makeReader(src))
+        let offset = 256 * 1024
+        MockRangeURLProtocol.stallFromOffset = offset
+        MockRangeURLProtocol.stallAfterBytes = 4096
+        let stop = RangeFetchStop()
+        let done = DispatchSemaphore(value: 0)
+        let box = FetchBox()
+        Thread.detachNewThread {
+            box.set(r.fetchRange(offset: Int64(offset), length: 64 * 1024, stop: stop))
+            done.signal()
+        }
+        let deadline = Date().addingTimeInterval(3)
+        while Self.requestCount(from: offset) == 0, Date() < deadline { Thread.sleep(forTimeInterval: 0.01) }
+        #expect(Self.requestCount(from: offset) == 1)
+        Thread.sleep(forTimeInterval: 0.2)
+        stop.stop()
+        #expect(done.wait(timeout: .now() + 3) == .success, "the stop did not end the request")
+        #expect(box.get() == nil)
+        Thread.sleep(forTimeInterval: 0.5)
+        #expect(Self.requestCount(from: offset) == 1)
+
+        let before = Self.requestCount(from: 0)
+        #expect(r.fetchRange(offset: 0, length: 1024, stop: stop) == nil)
+        #expect(Self.requestCount(from: 0) == before)
+    }
+
+    /// Requests whose range starts at or past `offset`.
+    private static func requestCount(from offset: Int) -> Int {
+        MockRangeURLProtocol.ranges().filter { header in
+            guard header.hasPrefix("bytes="),
+                  let start = Int(header.dropFirst(6).split(separator: "-").first ?? "") else { return false }
+            return start >= offset
+        }.count
+    }
+
     @Test("AVSEEK_SIZE returns the total size from the range probe")
     func sizeProbe() {
         let r = makeReader([UInt8](0..<200))
@@ -364,6 +404,8 @@ final class MockRangeURLProtocol: URLProtocol, @unchecked Sendable {
     nonisolated(unsafe) static var requestedRanges: [String] = []
     private static let recordLock = NSLock()
 
+    static func ranges() -> [String] { recordLock.withLock { requestedRanges } }
+
     static func reset() {
         bytesByURL = [:]; disableRangeFor = []; failFirstForURL = [:]
         misrangedFor = []; plain200AfterProbeFor = []
@@ -440,4 +482,11 @@ private final class ReadBox: @unchecked Sendable {
     private var value: (Int32, [UInt8]) = (0, [])
     func set(_ n: Int32, _ bytes: [UInt8]) { lock.lock(); value = (n, bytes); lock.unlock() }
     func get() -> (n: Int32, bytes: [UInt8]) { lock.lock(); defer { lock.unlock() }; return value }
+}
+
+private final class FetchBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: [UInt8]?
+    func set(_ bytes: [UInt8]?) { lock.withLock { value = bytes } }
+    func get() -> [UInt8]? { lock.withLock { value } }
 }

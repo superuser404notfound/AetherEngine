@@ -397,7 +397,7 @@ final class DASHVirtualMP4Reader: IOReader, SourceTransferCounting, @unchecked S
             let pending = Pending()
             inFlight[next.start] = pending
             lock.unlock()
-            DispatchQueue.global(qos: .userInitiated).async { [self] in
+            DispatchQueue.global(qos: .userInitiated).async { [self, ticket] in
                 let bytes = fetch(next, prefetch: true, stop: pending.stop)
                 OriginRequestBudget.shared.release(ticket)
                 lock.lock()

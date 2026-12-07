@@ -528,7 +528,11 @@ final class HTTPDiscIOReader: IOReader, SourceTransferCounting, @unchecked Senda
             delegate.onCompletion = { sem.signal() }
             let task = session.dataTask(with: req)
             task.delegate = delegate
-            guard stop?.attach({ task.cancel() }) ?? true else { return nil }
+            // A task that is never resumed still stays known to the session with its delegate.
+            guard stop?.attach({ task.cancel() }) ?? true else {
+                task.cancel()
+                return nil
+            }
             defer { stop?.detach() }
             task.resume()
             if sem.wait(timeout: .now() + timeout + 5) == .timedOut {
