@@ -1392,6 +1392,10 @@ extension AetherEngine {
         displayAxisIsItemAxis = session.sequentialOriginPinsProducerToZero
         nativeSubtitleRenditionsServed = served.subtitleRenditionsServed
         dolbyVisionConversion = session.servedDolbyVisionConversion
+        routeVideoFormat = Self.loopbackRouteVideoFormat(
+            clampedFormat: sessionClampedVideoFormat,
+            servedRange: session.servedVideoRange,
+            sourceCarriesHDR10Plus: sourceCarriesHDR10PlusMetadata)
         extractorYieldState.activate(session: session)
 
         // #15: the stores were created before start() (above) so the VideoSegmentProvider got the references at
@@ -2276,6 +2280,9 @@ extension AetherEngine {
         // A rebuild (audio switch, reload) ran stopInternal, which cleared the capability; without it
         // `canSeek` reads false on a seekable source and the forward-only rules stop applying.
         isSourceSeekable = host.openedSourceIsSeekable
+        // A rebuild keeps the session's HDR10+ evidence; a fresh load has none yet and takes it later.
+        routeVideoFormat = sourceCarriesHDR10PlusMetadata
+            ? Self.hdr10PlusUpgradedFormat(host.presentedVideoFormat) : host.presentedVideoFormat
         #if DEBUG
         softwareHostLoadedForTesting?(host)
         #endif
@@ -3026,6 +3033,9 @@ extension AetherEngine {
         if sourceVideoFormat == .hdr10 {
             sourceVideoFormat = .hdr10Plus
         }
+        // The route's own format moves whatever the panel clamp says, so an HDR10 master still waiting on
+        // a tvOS panel's answer reads `.unconfirmedSent(.hdr10Plus)`.
+        routeVideoFormat = Self.hdr10PlusUpgradedFormat(routeVideoFormat)
         guard videoFormat == .hdr10 else { return }
         EngineLog.emit("[AetherEngine] HDR10+ T.35 detected, upgrading videoFormat .hdr10 → .hdr10Plus", category: .engine)
         videoFormat = .hdr10Plus
@@ -3037,6 +3047,13 @@ extension AetherEngine {
     /// and better than a sample entry can.
     @MainActor
     private func applyDolbyVisionLabelUpgrade(itemFormat: VideoFormat) {
+        if let routeUpgrade = Self.dolbyVisionLabelUpgrade(
+            publishedFormat: routeVideoFormat,
+            sourceFormat: sourceVideoFormat,
+            itemFormat: itemFormat,
+            perModeCapabilitiesObservable: Self.perModeDisplayCapabilitiesObservable) {
+            routeVideoFormat = routeUpgrade
+        }
         guard let upgraded = Self.dolbyVisionLabelUpgrade(
             publishedFormat: videoFormat,
             sourceFormat: sourceVideoFormat,

@@ -14,6 +14,17 @@ the public-API contract.
 
 Changes this fork carries on top of upstream.
 
+- **New `dynamicRangeState` publishes the dynamic range the mounted route puts on the display.**
+  A host matching subtitle brightness to the picture had to re-derive the engine's route from
+  `videoFormat`, which on tvOS stays `.sdr` while an unproven Match Dynamic Range panel plays an
+  HDR master, and which is the format clamp rather than the route: a Dolby Vision Profile 8.2 read
+  `.dolbyVision` or `.hdr10` while the route stripped it to its SDR base. The new
+  `VideoDynamicRangeState` reads `.confirmed(format)` for what the display presents and
+  `.unconfirmedSent(format)` for an HDR master a tvOS panel has not confirmed yet. It follows the
+  served route (8.2 is `.sdr`, `.baseLayerOnly` Profile 7 / 8.1 / 8.4 is the base layer, a genuine
+  Profile 5 stays `.dolbyVision`), takes the HDR10+ and macOS Dolby Vision upgrades, turns
+  `.confirmed(.sdr)` when a tvOS display refuses the HDR master, and resets on stop and load.
+
 - **Faster cold-start playback over HTTP.** `VTCapabilityProbe` caches a hardware-decode verdict
   that VideoToolbox accepted, keyed by codec, dimensions and config record, so a repeat load skips
   the throwaway decompression session; a refusal is never cached and is asked again on every load.

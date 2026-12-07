@@ -1268,6 +1268,27 @@ public enum VideoFormat: Sendable, Equatable {
     case hlg
 }
 
+/// The dynamic range the mounted video route puts on the display (`AetherEngine.dynamicRangeState`), and
+/// whether the display has confirmed it. Meant for host overlays that have to match the picture, such as
+/// subtitle brightness.
+///
+/// `.confirmed` is what the display presents. `.unconfirmedSent` is an HDR or Dolby Vision signal the
+/// engine has sent to a panel that has not yet proven it presents it (tvOS with a Match Dynamic Range
+/// panel whose readout is still pending); the panel either confirms it later, which moves the state to
+/// `.confirmed`, or refuses the master, which moves it to `.confirmed(.sdr)`.
+public enum VideoDynamicRangeState: Equatable, Sendable {
+    case confirmed(VideoFormat)
+    case unconfirmedSent(VideoFormat)
+
+    /// The format either case carries.
+    public var videoFormat: VideoFormat {
+        switch self {
+        case .confirmed(let format), .unconfirmedSent(let format):
+            return format
+        }
+    }
+}
+
 /// A Dolby Vision profile rewrite the engine applies to the served stream (`AetherEngine.dolbyVisionConversion`).
 public enum DolbyVisionConversion: Sendable, Equatable {
     /// Dual-layer Profile 7 rewritten per packet to single-layer Profile 8.1, on every display (a display
