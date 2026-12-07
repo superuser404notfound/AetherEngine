@@ -14,6 +14,16 @@ the public-API contract.
 
 - **`LoadOptions.transcodesVideoForAirPlayReceiver` puts the picture of a software-decoded title on an AirPlay receiver (AE#1216).** VP9, AV1, MPEG-2, VC-1 and the rest of what the software host draws reached a receiver as sound alone, because that host's layer stays on the device. With the option on and a video receiver on the route, such a source is decoded here, encoded by the hardware encoder (HEVC, Main10 for HDR, H.264 for an SDR source a receiver refused as HEVC) with a keyframe on every segment boundary, and served on the native path. Interlaced content is deinterlaced on the device first. An audio-only output never takes the route. `$videoTranscode` says what is in use.
 
+- **Live HLS with fMP4 segments (`EXT-X-MAP`, CMAF) plays through the live ingest.** `HLSLiveIngestReader`
+  refused every such playlist with `unsupportedSegmentFormat` before asking for a segment, so a live
+  channel packaged as fMP4 failed at once and the host fell back to another player. Now the stream is the
+  init section followed by the segments, read by FFmpeg's `mp4` demuxer. The reader names that demuxer
+  itself, so the `"mpegts"` hint hosts pass needs no change. Map `BYTERANGE`, an AES-128 key with an IV over
+  the map, a repeated map and fMP4 audio renditions are handled. A map whose bytes change ends the stream
+  there for the live reopen; where the session cannot continue in place (a changed video configuration, a
+  demuxed audio rendition, the software route) it asks the host to retune, never `.ended`. The demuxer's
+  sample index is dropped at each segment end, so it does not grow with the session.
+
 - **`LoadOptions.readsContainerAttachmentsAtFirstFrame` starts the font side read right after the first
   frame (AE#1202, patch by @samimt55).** By default the second reader waits until playback holds 15 s
   ahead, and gives up after 10 s. A host that draws ASS with the embedded fonts on a slow link can skip that wait and accept that the read shares the

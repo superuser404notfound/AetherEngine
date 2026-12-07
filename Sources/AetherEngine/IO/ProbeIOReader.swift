@@ -18,6 +18,8 @@ final class ProbeIOReader: IOReader, @unchecked Sendable {
 
     /// The wrapped source when it is a disc folder, which the demuxer recognizes by conformance (AE#1028).
     var discDirectory: DiscDirectoryReader? { reader as? DiscDirectoryReader }
+    /// The reader this one counts for; the demuxer asks it what it knows about its own stream.
+    var wrappedReader: IOReader { reader }
 
     /// `other` counted against the same control; its cancel replaces the wrapped reader's as the interrupt.
     func counting(_ other: IOReader) -> IOReader { ProbeIOReader(reader: other, control: control) }

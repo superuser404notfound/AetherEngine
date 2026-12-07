@@ -193,7 +193,8 @@ struct HLSPlaylistTracker {
                 result[0] = HLSMediaSegment(
                     uri: first.uri, duration: first.duration,
                     discontinuityBefore: true, crypt: first.crypt,
-                    programDateTime: first.programDateTime, byteRange: first.byteRange
+                    programDateTime: first.programDateTime, byteRange: first.byteRange,
+                    initSection: first.initSection
                 )
             }
             return result

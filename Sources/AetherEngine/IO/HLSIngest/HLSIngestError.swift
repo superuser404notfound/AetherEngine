@@ -54,11 +54,11 @@ public enum HLSIngestError: Error, Equatable, CustomStringConvertible, Localized
     /// The historical case name and NSError code are retained for source compatibility.
     case playlistUnreachable(status: Int)
     case playlistInvalid(reason: String)
-    /// SAMPLE-AES / SAMPLE-AES-CTR, or AES-128 tag with no URI. Plain AES-128 clear-key is handled by `HLSSegmentDecryptor`.
+    /// SAMPLE-AES / SAMPLE-AES-CTR, AES-128 tag with no URI, or an encrypted EXT-X-MAP init section whose key has no IV. Plain AES-128 clear-key is handled by `HLSSegmentDecryptor`.
     case encryptedNotSupported
     /// AES-128 key fetch failed or CommonCrypto rejected key/IV/ciphertext. Falls back rather than feeding ciphertext to the demuxer.
     case segmentDecryptFailed(reason: String)
-    /// EXT-X-MAP present, or first segment is not TS (main) or TS/packed-audio (companion). fMP4-segment HLS is a later phase.
+    /// The first segment is not TS (main), TS or packed audio (companion), or, under an EXT-X-MAP, not fMP4; or the EXT-X-MAP init section is not fMP4.
     case unsupportedSegmentFormat
     case ingestStalled
     /// Demuxed-audio rendition in a shape the ingest cannot handle: unresolvable URI, packed audio without a parsable PRIV timestamp (ARD-style, device repro: Das Erste HD), or no program-clock anchor to align audio without risking silent A/V desync.
@@ -114,7 +114,7 @@ public enum HLSIngestError: Error, Equatable, CustomStringConvertible, Localized
             case "selected variant is not a media playlist", "expected media playlist on refresh":
                 return .expectedMediaPlaylist
             case "finite VOD requires EXT-X-ENDLIST": return .missingEndList
-            case "unresolvable segment URI": return .invalidSegmentURI
+            case "unresolvable segment URI", "EXT-X-MAP without URI": return .invalidSegmentURI
             case "media sequence out of range": return .invalidMediaSequence
             case "TARGETDURATION out of range": return .invalidTargetDuration
             case "EXTINF out of range", "segment duration must be positive": return .invalidSegmentDuration

@@ -2060,11 +2060,27 @@ A live HLS upstream can be ingested directly via `HLSLiveIngestReader` (a public
 - **Prefetch (#177).** Segments are fetched through a bounded prefetch pipeline: up to 4 in flight, committed to the byte stream strictly in playlist order. Requests count against both the destination and a capped playlist origin, including when companion audio uses a different host. So the connection and TTFB (time to first byte) latency of each segment overlaps with the others, and high-bitrate channels buffer ahead of real time.
 - **Supported:**
   - MPEG-TS segments, whole or as `EXT-X-BYTERANGE` sub-ranges of one resource (fetched with a `Range` request; an origin that answers 200 has the sub-range cut from the whole body),
+  - fMP4 / CMAF segments (`EXT-X-MAP`), below,
   - demuxed-audio variants (`EXT-X-MEDIA` audio groups, fetched by a companion reader and merged by DTS), on the native path only. The rendition is the session's audio even when the variant's segments carry audio of their own, as RFC 8216 asks and AVPlayer does. The software path has no side-audio merge and keeps the variant's muxed audio,
   - packed-audio renditions (raw ADTS framed by ID3 timestamps),
   - AES-128 clear-key segments (below).
 - **AES-128.** Clear-key segments (`EXT-X-KEY:METHOD=AES-128`, the standard FAST-channel scheme) are decrypted in-line by `HLSSegmentDecryptor`. The key is fetched once per clip and memoised, and each segment is decrypted (AES-128-CBC / PKCS7) before demux. When the segment or key origin has a request cap, each segment fetch finishes before its key request starts. This is standard HLS clear-key, not FairPlay / Widevine.
-- **Refused** with a typed `HLSIngestError`, so the host can fall back to a server-mediated URL: SAMPLE-AES, keyless AES-128 (no `URI`), fMP4 playlists (`EXT-X-MAP`), and a key-fetch / decrypt failure.
+- **Refused** with a typed `HLSIngestError`, so the host can fall back to a server-mediated URL: SAMPLE-AES, keyless AES-128 (no `URI`), and a key-fetch / decrypt failure.
+
+#### fMP4 segments (`EXT-X-MAP`)
+
+A playlist with `EXT-X-MAP` carries fMP4 (CMAF) segments. The ingest hands the demuxer one byte stream: the init section (`ftyp` + `moov`), then every segment (`moof` + `mdat`). FFmpeg's `mp4` demuxer reads it.
+
+- **The reader picks the demuxer.** It classifies the first segment and answers `"mp4"`. `Demuxer` asks the reader before it opens, so the `"mpegts"` hint that hosts and the engine's own reroutes pass needs no change. The log line is `live ingest names its own demuxer: mp4`.
+- **The init section** is fetched alongside the first segments, with the same headers and request budget, and written once in front of the first segment. A `BYTERANGE` on the map is honoured (an origin that ignores `Range` has it cut from the whole body). Under an AES-128 key the map needs the key's `IV`, as RFC 8216 asks; an init section that arrives as fMP4 anyway is used as it is.
+- **A map that repeats** (after a discontinuity, or under a new URI) with the same bytes continues the stream.
+- **A map whose bytes change** ends the stream in front of that segment. FFmpeg's `mp4` demuxer reads one `moov` and skips any later one, so the new init cannot simply follow. The log line is `init section changed at segment`. What happens next depends on the route:
+  - **Native, muxed audio:** the live reopen (#199) opens a fresh demuxer on that segment. With the same video configuration (codec, size, time base and `avcC` / `hvcC` record) playback continues. Otherwise the session asks the host to retune (`liveSourceReset`), as for any other layout change.
+  - **Native, demuxed fMP4 audio rendition:** such a session has no in-session reopen, so every init change asks the host to retune (`liveSourceReset`), even with the same configuration.
+  - **Software route** (all AV1 on tvOS, VP9, `preferredDecodePath = .software`): it has no reopen either, so it asks the host to retune (`liveSourceReset`). The session does not end; `.ended` is kept for a source that really ended.
+- **Demuxed audio** in fMP4 works the same way: the companion reader delivers its own init and segments, and the side demuxer reads them as `mp4`.
+- **The demuxer's index stays bounded.** The `mp4` demuxer keeps an index entry for every sample it reads and frees none on a forward-only source (about 21 MB an hour on a 50 fps channel with AAC). The reader stops each read at a segment end, and at that point the demuxer drops its index (`FragmentedLiveIndexTrim`). Measured in [measurements.md](measurements.md#live-fmp4-demux-index-growth).
+- **Still refused:** an init section that is not fMP4, segments under a map that are not fMP4 (`unsupportedSegmentFormat`), a missing init section (its HTTP status), and SAMPLE-AES (`encryptedNotSupported`).
 
 ### Server-side ad insertion (SSAI)
 

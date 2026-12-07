@@ -1918,7 +1918,7 @@ It prints the entry URL: `/media.m3u8`, `/master.m3u8` with `--master`, or `/ent
 | `--slow-refresh` | Holds every `/media.m3u8` response for 8 s (stall exercise). | off |
 | `--drop-segment N` | Answers 404 for segment N. | off |
 | `--encrypted` | Adds `EXT-X-KEY:METHOD=AES-128` to the media playlist. | off |
-| `--fmp4` | Adds `EXT-X-MAP:URI="init.mp4"` to the media playlist. | off |
+| `--fmp4` | Adds `EXT-X-MAP:URI="init.mp4"` to the media playlist. The fixture serves no `init.mp4` and its segments stay MPEG-TS, so the ingest fails on the init's 404. | off |
 | `--self-test` | Runs `HLSLiveIngestReader` against the fixture end to end. | off |
 | **Header-enforcing origin** | See [below](#the-header-enforcing-origin-ae363). | |
 | `--require-header "Name: Value"` | Refuses requests without this header. | off |

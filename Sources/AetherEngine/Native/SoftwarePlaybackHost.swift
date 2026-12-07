@@ -667,6 +667,12 @@ final class SoftwarePlaybackHost {
     /// AE#813: the unit a live source delivers in, read on demand because a live ingest learns it
     /// as segments arrive. Set by the engine before `load()`; nil for a continuous source.
     nonisolated(unsafe) var liveDeliveryUnit: (@Sendable () -> Double?)?
+    /// A live ingest that ended its stream at a changed fMP4 init section (`HLSLiveIngestReader`)
+    /// says so here. The source did not end, so the session does not either: it asks the host to
+    /// retune through `onLiveSourceSeam` instead of finishing. Set by the engine before `load()`.
+    nonisolated(unsafe) var liveSourceEndedAtSeam: (@Sendable () -> Bool)?
+    /// Called on the main actor in place of the end of media when `liveSourceEndedAtSeam` is true.
+    var onLiveSourceSeam: (() -> Void)?
     /// `LoadOptions.liveEdgeCushionSeconds`. Set by the engine before `load()`.
     nonisolated(unsafe) var liveEdgeCushionSeconds: Double?
 
@@ -2232,6 +2238,13 @@ final class SoftwarePlaybackHost {
         }
     }
 
+    /// Whether a live reader's end is a seam the host retunes across (a live ingest that stopped in
+    /// front of a changed fMP4 init section) rather than the end of the source. `.ended` is terminal,
+    /// so a seam must never reach it.
+    nonisolated static func liveEndIsSeam(isLive: Bool, sourceEndedAtSeam: Bool) -> Bool {
+        isLive && sourceEndedAtSeam
+    }
+
     private func finishAtEndOfMedia() {
         endOfMediaOwedOnPlay = nil
         parkClockAtEndOfMedia()
@@ -3341,6 +3354,12 @@ final class SoftwarePlaybackHost {
                 guard let self, self.admitsRead(generation: generation) else { return }
                 // Only current EOF may mark the diagnostic source exhausted or stop playback.
                 // A queued pre-seek EOF task must not end a freshly positioned generation.
+                if Self.liveEndIsSeam(isLive: liveSession, sourceEndedAtSeam: self.liveSourceEndedAtSeam?() ?? false) {
+                    EngineLog.emit("[SWHost] live source ended at a changed fMP4 init section: asking the host to retune, "
+                                   + "not ending the session", category: .swPlayback)
+                    self.onLiveSourceSeam?()
+                    return
+                }
                 self.demuxDiag.markSourceExhausted()
                 if PausedFirstFrame.endOfMediaWaitsForPlay(transportPlaying: self.isPlaying,
                                                            pausedByHost: self.pausedByHost) {

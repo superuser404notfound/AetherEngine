@@ -87,9 +87,14 @@ final class CustomIOReaderBridge: AVIOProvider, @unchecked Sendable {
         autoreleasepool { body() }
     }
 
-    init(reader: IOReader, preservesSourcePosition: Bool = false) {
+    /// Tell FFmpeg the source cannot seek once the reader has refused to. Off by default: other
+    /// forward-only readers keep the seekable flag `avio_alloc_context` sets, as they always have.
+    private let declaresForwardOnly: Bool
+
+    init(reader: IOReader, preservesSourcePosition: Bool = false, declaresForwardOnly: Bool = false) {
         self.reader = reader
         self.preservesSourcePosition = preservesSourcePosition
+        self.declaresForwardOnly = declaresForwardOnly
     }
 
     func open() throws {
@@ -138,6 +143,7 @@ final class CustomIOReaderBridge: AVIOProvider, @unchecked Sendable {
             : -1
         let landed = callingHost { reader.seek(offset: max(0, here), whence: 0) }
         isSeekable = landed >= 0
+        if declaresForwardOnly, !isSeekable { ctx.pointee.seekable = 0 }
         // AE#460 round 3: the probe hands the reported position straight back as a `SEEK_SET`, so a
         // reader that reports on one axis and takes `SEEK_SET` on another is MOVED by a probe whose
         // whole point is that it moves nothing, and the live alignment that follows repeats the

@@ -3,12 +3,13 @@ import CommonCrypto
 
 /// Live HLS ingest as a forward-only `IOReader`. Resolves master -> highest-BANDWIDTH variant, polls the media playlist, fetches MPEG-TS segments through a bounded prefetch pipeline (#177: up to `maxConcurrentSegmentFetches` in flight, committed in playlist order), and exposes a single TS byte stream for `AetherEngine.load(source: .custom(reader, formatHint: "mpegts"), options: <isLive>)`.
 ///
-/// MPEG-TS segments on the main variant, clear or AES-128 clear-key (decrypted by `HLSSegmentDecryptor`). SAMPLE-AES, fMP4 (EXT-X-MAP), unreachable and stalled streams go terminal with `HLSIngestError`, and the host falls back to another route.
+/// MPEG-TS or fMP4 (`EXT-X-MAP`) segments on the main variant, clear or AES-128 clear-key (decrypted by `HLSSegmentDecryptor`). An fMP4 stream is its init section followed by its segments, read by FFmpeg's `mp4` demuxer; the reader names that demuxer itself (`resolveSegmentFormatHint`), so a host's `"mpegts"` hint does not have to change. SAMPLE-AES, unreachable and stalled streams go terminal with `HLSIngestError`, and the host falls back to another route.
 ///
-/// Demuxed-audio (ARD-style video-only variants + separate EXT-X-MEDIA:TYPE=AUDIO,URI=...): the resolver spins up a companion `HLSLiveIngestReader` on the rendition playlist and exposes it as `companionAudioReader`. The companion accepts TS and Apple packed audio (ADTS AAC with ID3v2 PRIV program-clock timestamp; ARD masteraudio1 style). `resolveSegmentFormatHint` blocks until the first segment is classified so the engine picks the right FFmpeg demuxer. `packedAudioTimestampOffset90k` anchors the synthesized side-audio clock.
+/// Demuxed-audio (ARD-style video-only variants + separate EXT-X-MEDIA:TYPE=AUDIO,URI=...): the resolver spins up a companion `HLSLiveIngestReader` on the rendition playlist and exposes it as `companionAudioReader`. The companion accepts TS, fMP4 and Apple packed audio (ADTS AAC with ID3v2 PRIV program-clock timestamp; ARD masteraudio1 style). `resolveSegmentFormatHint` blocks until the first segment is classified so the engine picks the right FFmpeg demuxer. `packedAudioTimestampOffset90k` anchors the synthesized side-audio clock.
 ///
 /// FIFO caps at 16 MB plus at most one segment of overshoot.
-public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, @unchecked Sendable {
+public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, FragmentedSegmentBoundarySource,
+    @unchecked Sendable {
 
     /// Governs first-segment acceptance: `.mainVideo` requires TS; `.companionAudio` also accepts Apple packed audio.
     enum Role {
@@ -133,7 +134,7 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, @uncheck
     /// AE#359: EXT-X-PROGRAM-DATE-TIME of the first segment this reader joined at, i.e. the wall time
     /// the engine's own timeline starts at. The anchor a sibling rendition is placed against.
     private var _joinWallClock: Date?
-    /// "mpegts" or "aac", classified from the first segment's leading bytes, written before that segment's first FIFO byte.
+    /// "mpegts", "aac" or "mp4", classified from the first segment's leading bytes (and its init section), written before that segment's first FIFO byte.
     private var _segmentFormatHint: String?
     private var _packedAudioTimestampOffset90k: Int64?
     /// `LoadOptions.liveEdgeCushionSeconds`, validated, set by the engine before the first read: the
@@ -278,6 +279,17 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, @uncheck
     /// First-segment classification latch; touched only from the ingest task's ordered commit path.
     private var sniffedFirstSegment = false
 
+    /// The init section (EXT-X-MAP) the byte stream carries and its bytes, nil for MPEG-TS. Touched
+    /// only from the ingest task's ordered commit path.
+    private var streamInitSection: (section: HLSInitSection, bytes: Data)?
+
+    /// Set when the ingest ended at a segment whose init section changed (or whose carriage did): the
+    /// media sequence of that segment, where a fresh reader picks up. Guarded by `startLock`.
+    private var _carriageSeamSequence: Int?
+    /// The join point a reader built for a seam hands on to the readers after it: the session's own,
+    /// not the one-off `.sequence` it started at. Nil uses `_joinPoint`. Guarded by `startLock`.
+    private var _reopenJoinPoint: HLSPlaylistTracker.JoinPoint?
+
     public var terminalError: HLSIngestError? {
         // Keep the public terminal-state contract; the engine consumes the original cause below.
         terminalFailure.map { ($0 as? HLSIngestError) ?? .playlistUnreachable(status: -1) }
@@ -372,15 +384,24 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, @uncheck
 
     /// Blocks (bounded by `formatResolveTimeout`) until the first segment is classified. Classification happens before any FIFO byte, so the demuxer that opens immediately after reads from byte 0. Returns nil when the ingest went terminal or timed out.
     public func resolveSegmentFormatHint() -> String? {
+        resolveSegmentFormatHint(abortingWhen: { false })
+    }
+
+    /// The same wait, given up (returning nil) as soon as `shouldAbort` says so: it is checked at least
+    /// every `formatResolveAbortPoll`. A demuxer open waits here before it has a provider a close
+    /// could cancel, so this is how a close reaches it.
+    func resolveSegmentFormatHint(abortingWhen shouldAbort: () -> Bool) -> String? {
         startIfNeeded(attachingConsumer: true)
         let deadline = Date().addingTimeInterval(Self.formatResolveTimeout)
         formatCondition.lock()
-        while !formatResolved, Date() < deadline {
-            if !formatCondition.wait(until: deadline) { break }
+        while !formatResolved, Date() < deadline, !shouldAbort() {
+            _ = formatCondition.wait(until: min(deadline, Date().addingTimeInterval(Self.formatResolveAbortPoll)))
         }
         formatCondition.unlock()
         return startLock.withLock { _segmentFormatHint }
     }
+
+    static let formatResolveAbortPoll: TimeInterval = 0.05
 
     /// 30s: ingest's per-fetch timeouts (10s request / 30s resource, 3 attempts) keep healthy streams inside this; anything slower is dead and should fail fast to the server-muxed route.
     private static let formatResolveTimeout: TimeInterval = 30
@@ -484,8 +505,16 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, @uncheck
         // AE#1090: a session behind the edge picks up where this reader stopped delivering. The bytes
         // still in the dead FIFO are lost either way, which is a few seconds at 1x pacing, against the
         // whole delay a live-edge rejoin would throw away.
-        let (point, resume) = startLock.withLock { (_joinPoint, _nextUndeliveredSequence) }
-        if point != .liveEdge {
+        let (point, resume, seam) = startLock.withLock {
+            (_reopenJoinPoint ?? _joinPoint, _nextUndeliveredSequence, _carriageSeamSequence)
+        }
+        if let seam {
+            // The old stream ended at an init section change; the fresh one starts with the new init
+            // at that segment, so nothing between the two is lost. Later reopens keep the session's
+            // own join point (a live-edge session still rejoins at the edge).
+            fresh.setJoinPoint(.sequence(seam))
+            fresh.startLock.withLock { fresh._reopenJoinPoint = point }
+        } else if point != .liveEdge {
             fresh.setJoinPoint(resume.map { .sequence($0) } ?? point)
         }
         return fresh
@@ -664,6 +693,11 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, @uncheck
         -1 // forward-only, unknown length; reject including AVSEEK_SIZE
     }
 
+    var endedAtCarriageSeam: Bool { startLock.withLock { _carriageSeamSequence != nil } }
+
+    /// fMP4: the bytes read so far end where a segment does (`FragmentedSegmentBoundarySource`).
+    var deliveredUpToSegmentBoundary: Bool { fifo.lastReadEndedOnSegmentBoundary }
+
     public func close() {
         startLock.lock()
         closed = true
@@ -770,7 +804,6 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, @uncheck
                         category: .engine
                     )
                 }
-                if media.hasMap { throw HLSIngestError.unsupportedSegmentFormat }
                 // AE#447: sample at half the SERVED segment duration, not half the advertised target.
                 // A padded advert (`segment + 1`, which the RFC allows and packagers habitually serve)
                 // makes the poll coarser than the source's real cadence, and arrivals then quantize
@@ -856,7 +889,7 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, @uncheck
                     let firstSequence = tracker.lastBatchFirstSequence
                     let pacedArrivalsFrom = joinBurst ?? 0
                     let durations = fresh.map(\.duration)
-                    guard try await ingestSegmentBatch(fresh, mediaURL: mediaURL, dueTimes: dueTimes,
+                    let outcome = try await ingestSegmentBatch(fresh, mediaURL: mediaURL, dueTimes: dueTimes,
                                                        onDelivered: { [self] index in
                         let now = Self.monotonicNow()
                         startLock.withLock {
@@ -872,8 +905,21 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, @uncheck
                             // is its burst.
                             if isJoin, let joinBurst, index + 1 == joinBurst { _joinBatchCommitted = true }
                         }
-                    }) else {
-                        return // FIFO closed underneath us
+                    })
+                    switch outcome {
+                    case .committed: break
+                    case .closed: return // FIFO closed underneath us
+                    case .carriageSeam(let index):
+                        let seam = firstSequence.map { $0 + index }
+                        startLock.withLock { _carriageSeamSequence = seam }
+                        EngineLog.emit(
+                            "[HLSIngest] init section changed at segment \(fresh[index].uri) "
+                            + "(sequence \(seam.map(String.init) ?? "unknown")); ending this stream there so a fresh "
+                            + "demuxer opens on the new init" + (role == .companionAudio ? " (demuxed audio rendition)" : ""),
+                            category: .engine
+                        )
+                        fifo.finish()
+                        return
                     }
                     if isJoin { startLock.withLock { _joinBatchCommitted = true } }
                 }
@@ -927,9 +973,22 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, @uncheck
         }
     }
 
+    /// How a batch ended: committed in full, the FIFO closed underneath it, or the segment at the
+    /// index needs an init section other than the one the stream carries.
+    enum BatchOutcome: Equatable {
+        case committed
+        case closed
+        case carriageSeam(index: Int)
+    }
+
+    /// fMP4: the init section of a segment (`EXT-X-MAP`) is fetched alongside the batch's first
+    /// segments, outside the window, and written once, in front of the first segment. A later MAP
+    /// whose bytes are the same continues the stream. One whose bytes differ, or a change between
+    /// MPEG-TS and fMP4, cannot: FFmpeg's `mp4` demuxer reads one `moov` per stream and skips any
+    /// later one. The batch then stops in front of that segment (`carriageSeam`).
     private func ingestSegmentBatch(_ segments: [HLSMediaSegment], mediaURL: URL,
                                     dueTimes: [Double]? = nil,
-                                    onDelivered: (Int) -> Void = { _ in }) async throws -> Bool {
+                                    onDelivered: (Int) -> Void = { _ in }) async throws -> BatchOutcome {
         // Resolve request origins before choosing the window. A bad segment URI fails the batch;
         // a bad key URI still matters only if its segment is present.
         let resolved: [(segment: HLSMediaSegment, url: URL, keyURL: URL?)] = try segments.map { segment in
@@ -962,10 +1021,22 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, @uncheck
             }
             return window
         }
-        return try await withThrowingTaskGroup(of: (Int, Data).self) { group -> Bool in
+        // The init sections this batch needs whose bytes are not in hand, in playlist order. Only the
+        // one the stream carries is; a batch can leave it and come back to it (X, Y with X's bytes, X).
+        var pendingInits: [HLSInitSection] = []
+        for item in resolved {
+            guard let section = item.segment.initSection, section != streamInitSection?.section,
+                  !pendingInits.contains(section) else { continue }
+            pendingInits.append(section)
+        }
+        let carried = streamInitSection
+        return try await withThrowingTaskGroup(of: (Int, Data).self) { group -> BatchOutcome in
             var nextToSpawn = 0
             var nextToCommit = 0
             var ready: [Int: Data] = [:]
+            // Init sections land under negative keys, -1 - their index in `pendingInits`.
+            var initBytes: [HLSInitSection: Data] = [:]
+            if let carried { initBytes[carried.section] = carried.bytes }
 
             func isDue(_ index: Int) -> Bool {
                 guard let dueTimes else { return true }
@@ -984,6 +1055,12 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, @uncheck
                 }
             }
 
+            for (offset, section) in pendingInits.enumerated() {
+                group.addTask {
+                    let bytes = try await self.fetchInitSection(section, mediaURL: mediaURL)
+                    return (-1 - offset, bytes)
+                }
+            }
             spawnDue()
             while nextToCommit < resolved.count {
                 if nextToSpawn == nextToCommit, let dueTimes {
@@ -994,9 +1071,17 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, @uncheck
                     continue
                 }
                 guard let (index, bytes) = try await group.next() else { break }
-                ready[index] = bytes
-                while let head = ready.removeValue(forKey: nextToCommit) {
+                if index < 0 {
+                    initBytes[pendingInits[-1 - index]] = bytes
+                } else {
+                    ready[index] = bytes
+                }
+                while let head = ready[nextToCommit] {
                     let segment = resolved[nextToCommit].segment
+                    if !head.isEmpty, let section = segment.initSection, initBytes[section] == nil {
+                        break // its init section is still in flight
+                    }
+                    ready[nextToCommit] = nil
                     nextToCommit += 1
                     if segment.discontinuityBefore {
                         // Phase 1 decision (design spec): the seam is logged, the actual
@@ -1008,19 +1093,52 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, @uncheck
                         onDelivered(nextToCommit - 1)
                         continue
                     }
+                    let initToWrite: Data?
                     if !sniffedFirstSegment {
                         sniffedFirstSegment = true
-                        try classifyFirstSegment(head)
+                        let section = segment.initSection
+                        let sectionBytes = section.flatMap { initBytes[$0] }
+                        try classifyFirstSegment(head, initSection: sectionBytes)
+                        if let section, let sectionBytes {
+                            streamInitSection = (section, sectionBytes)
+                            initToWrite = sectionBytes
+                        } else {
+                            initToWrite = nil
+                        }
+                    } else if segment.initSection != streamInitSection?.section {
+                        guard let section = segment.initSection, let current = streamInitSection,
+                              initBytes[section] == current.bytes else {
+                            group.cancelAll()
+                            return .carriageSeam(index: nextToCommit - 1)
+                        }
+                        // The same init under another URI or range (a packager that versions the URI
+                        // per discontinuity): the stream already carries it.
+                        streamInitSection = (section, current.bytes)
+                        initToWrite = nil
+                    } else {
+                        initToWrite = nil
                     }
-                    guard fifo.write(head) else { // closed underneath us
+                    if let initToWrite, !fifo.write(initToWrite) {
                         group.cancelAll()
-                        return false
+                        return .closed
+                    }
+                    // An fMP4 segment ends a read, so a demuxer can tell where the next one starts.
+                    guard fifo.write(head, endsSegment: streamInitSection != nil) else { // closed underneath us
+                        group.cancelAll()
+                        return .closed
                     }
                     onDelivered(nextToCommit - 1)
                 }
                 spawnDue()
             }
-            return true
+            // Every segment and init section was spawned, so a drained group with segments left would
+            // be a bookkeeping fault; fail loudly rather than report the batch as delivered.
+            guard nextToCommit == resolved.count else {
+                EngineLog.emit("[HLSIngest] batch ended with \(resolved.count - nextToCommit) segment(s) not delivered",
+                               category: .engine)
+                throw HLSIngestError.ingestStalled
+            }
+            return .committed
         }
     }
 
@@ -1108,8 +1226,49 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, @uncheck
         }
     }
 
-    /// Classify the first segment and publish format + PRIV timestamp before any byte is written to the FIFO (ordering contract). Companion packed audio without a parsable PRIV timestamp goes terminal: no way to align side audio without risking silent A/V desync.
-    private func classifyFirstSegment(_ bytes: Data) throws {
+    /// An `EXT-X-MAP` init section: fetched with the segments' headers and budget, its sub-range cut
+    /// like a segment's, decrypted when a key covers it. Unlike a segment it cannot be skipped, so a
+    /// 404 is terminal. An init section that arrives as ISO BMFF is used as it is, even under a key: a
+    /// packager that writes the key before the map does not always encrypt the init. One that does
+    /// not, and has no IV to decrypt it with, fails rather than reach the demuxer as ciphertext.
+    private func fetchInitSection(_ section: HLSInitSection, mediaURL: URL) async throws -> Data {
+        guard let url = HLSPlaylistParser.resolve(uri: section.uri, against: mediaURL) else {
+            throw HLSIngestError.playlistInvalid(reason: "unresolvable segment URI")
+        }
+        let fetched = try await fetchSegment(url, duration: 0, byteRange: section.byteRange)
+        guard !fetched.isEmpty else { throw HLSIngestError.playlistUnreachable(status: 404) }
+        if LiveSegmentFormat.isFragmentedMP4(fetched) { return fetched }
+        if let crypt = section.crypt {
+            guard crypt.iv.count == kCCBlockSizeAES128 else {
+                EngineLog.emit("[HLSIngest] EXT-X-MAP init section is encrypted and its key has no IV; failing fast for host fallback",
+                               category: .engine)
+                throw HLSIngestError.encryptedNotSupported
+            }
+            guard let keyURL = HLSPlaylistParser.resolve(uri: crypt.keyURI, against: mediaURL) else {
+                throw HLSIngestError.segmentDecryptFailed(reason: "unresolvable key URI")
+            }
+            let key = try await fetchKeyForSegment(keyURL)
+            let clear = try decryptSegment(fetched, key: key, crypt: crypt)
+            if LiveSegmentFormat.isFragmentedMP4(clear) { return clear }
+        }
+        EngineLog.emit("[HLSIngest] EXT-X-MAP init section is not fMP4 (\(fetched.count) B); failing fast for host fallback",
+                       category: .engine)
+        throw HLSIngestError.unsupportedSegmentFormat
+    }
+
+    /// Classify the first segment and publish format + PRIV timestamp before any byte is written to the FIFO (ordering contract). Companion packed audio without a parsable PRIV timestamp goes terminal: no way to align side audio without risking silent A/V desync. A segment under an init section is fMP4 for both roles, read by the `mp4` demuxer.
+    private func classifyFirstSegment(_ bytes: Data, initSection: Data?) throws {
+        if initSection != nil {
+            guard LiveSegmentFormat.isFragmentedMP4(bytes) else {
+                EngineLog.emit("[HLSIngest] EXT-X-MAP playlist whose first segment is not fMP4; failing fast for host fallback",
+                               category: .engine)
+                throw HLSIngestError.unsupportedSegmentFormat
+            }
+            EngineLog.emit("[HLSIngest] fMP4 segments (EXT-X-MAP): init section + fragments to the mp4 demuxer",
+                           category: .engine)
+            publishSegmentFormat(hint: "mp4", packedOffset90k: nil)
+            return
+        }
         let format = LiveSegmentFormat.classify(bytes)
         switch role {
         case .mainVideo:

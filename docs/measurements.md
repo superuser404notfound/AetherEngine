@@ -799,6 +799,21 @@ Current rule: [architecture-native.md › MP4 without composition offsets](archi
 
 Reported by @orut34iop; the HEVC case (#699) by @ijuniorfu.
 
+### Live fMP4 demux index growth
+
+FFmpeg's `mp4` demuxer keeps an index entry for every sample it reads, and on a forward-only source it frees none of them. MPEG-TS keeps no such index, so a live TS channel never showed it.
+
+Measured 2026-12-06:
+
+| Run | What grew |
+| --- | --- |
+| `ffprobe` 9.0.2 on a piped fMP4, 1,000 vs 30,000 fragments of 8 samples | RSS 16.3 MB to 30.9 MB: about 61 bytes per packet |
+| `FragmentedMP4LiveDemuxIndexTests`, 400 two-second segments through `Demuxer` (FFmpeg n8.1.3) | index of the video stream: 3,200 entries without the trim, at most 24 with it, the same 3,200 packets either way |
+
+At 61 bytes a packet, a 50 fps channel with 48 kHz AAC (about 97 packets a second) grows by about 21 MB an hour. The demuxer drops its whole index when its byte position reads 0 at a packet read, and the live ingest gives it a point to do that at every segment end ([formats.md › fMP4 segments](formats.md#fmp4-segments-ext-x-map)).
+
+The forward-only declaration is part of it: with the AVIO context left seekable, the demuxer skips each `mdat` to look for the next `moof` and read the 400-segment test stream to its end (95,256 bytes) before the first packet. On a live stream that end never comes.
+
 ### Writers that push timestamps
 
 Measured on three reporting files: writers that push decode-order timestamps to keep them monotonic leave B pictures out of order in every player. These readings set the repair's limits: how late a keyframe may be pushed, how far the cutter reaches back, how many pictures a head is sampled for, and the shift clamp.
