@@ -63,6 +63,7 @@ struct Issue1059ScrubDecoderBudgetTests {
         let reader = StillGateReader(data: try LongGOPTransportStreamFixture.data())
         let extractor = FrameExtractor(residentReader: reader, formatHint: "mpegts",
                                        identity: "release-in-flight", residentBudget: stillBudgetBeyondTimeLimit)
+        await extractor.setReadDeadlineForTesting(stillReadDeadlineBeyondTimeLimit)
         await extractor.setIdleIntervalForTesting(.seconds(600))
         reader.arm()
         let pending = Task {

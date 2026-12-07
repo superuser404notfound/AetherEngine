@@ -471,6 +471,13 @@ public actor FrameExtractor: StillSource {
         idleInterval = interval
     }
 
+    /// Tests that park a read on an I/O gate widen the still read deadline: a runner that stalls
+    /// past 8 s between parking and releasing it otherwise fails the read, not the logic under test.
+    func setReadDeadlineForTesting(_ seconds: TimeInterval) async {
+        let context = self.context
+        await runOnQueue { context.readDeadlineSeconds = seconds }
+    }
+
     /// Restart the idle countdown (called after every request). After `idleInterval`
     /// idle the context closes and cache clears; the next request reopens lazily.
     private func scheduleIdleClose() {
