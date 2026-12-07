@@ -8720,7 +8720,9 @@ public final class AetherEngine: ObservableObject {
         didSet {
             #if os(macOS)
             // The player the receiver was taken for: on macOS the route belongs to it (see
-            // `wirelessAirPlayRouteHolds`).
+            // `wirelessAirPlayRouteHolds`). Only on a real change, so a repeated write never re-latches
+            // onto a player no picker routed.
+            guard airPlayActive != oldValue else { return }
             airPlayRoutedPlayer = airPlayActive ? (currentAVPlayer ?? nativeHost?.avPlayer) : nil
             #endif
         }
