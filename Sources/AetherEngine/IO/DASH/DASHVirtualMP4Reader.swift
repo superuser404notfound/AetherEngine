@@ -244,6 +244,8 @@ final class DASHVirtualMP4Reader: IOReader, SourceTransferCounting, @unchecked S
 
         final class Pending: @unchecked Sendable {
             let done = DispatchSemaphore(value: 0)
+            /// Stops the fetch once the read has jumped away from it (AE#1219).
+            let stop = RangeFetchStop()
             var bytes: [UInt8]?
             /// Returns once the fetch has ended, for any number of callers.
             func wait() {
@@ -326,6 +328,7 @@ final class DASHVirtualMP4Reader: IOReader, SourceTransferCounting, @unchecked S
             }
             let pending = inFlight[range.start]
             lock.unlock()
+            if pending == nil { stopFetchesAhead(besides: range) }
             var bytes: [UInt8]?
             if let pending {
                 pending.wait()
@@ -339,6 +342,19 @@ final class DASHVirtualMP4Reader: IOReader, SourceTransferCounting, @unchecked S
             lock.unlock()
             prefetch(after: range)
             return (range.start, bytes)
+        }
+
+        /// AE#1219: a read that misses the cache with nothing in flight for its block has jumped (a seek,
+        /// a start position, a run of scrubs), so the fetches ahead of where it was are bytes nobody will
+        /// read next. Running on, each kept a connection and a slot of the origin's budget beside the
+        /// request the jump waits for, and a 4 MiB block landing late could push one the read still uses
+        /// out of `byteBudget`. Every one is stopped except a fetch of the block right after `range`,
+        /// which the read is about to want. A return into a cached block is a hit and stops nothing:
+        /// libavformat moves back and forth between a moof and its mdat all the time.
+        private func stopFetchesAhead(besides range: (start: Int64, end: Int64)) {
+            let next = fileSize <= 0 || range.end < fileSize ? self.range(containing: range.end)?.start : nil
+            let stale = lock.withLock { inFlight.filter { $0.key != next }.map(\.value) }
+            stale.forEach { $0.stop.stop() }
         }
 
         /// Requests the block after `range` in the background, once, when the source can fetch a
@@ -382,7 +398,7 @@ final class DASHVirtualMP4Reader: IOReader, SourceTransferCounting, @unchecked S
             inFlight[next.start] = pending
             lock.unlock()
             DispatchQueue.global(qos: .userInitiated).async { [self] in
-                let bytes = fetch(next, prefetch: true)
+                let bytes = fetch(next, prefetch: true, stop: pending.stop)
                 OriginRequestBudget.shared.release(ticket)
                 lock.lock()
                 inFlight[next.start] = nil
@@ -393,12 +409,12 @@ final class DASHVirtualMP4Reader: IOReader, SourceTransferCounting, @unchecked S
             }
         }
 
-        private func fetch(_ range: (start: Int64, end: Int64), prefetch: Bool) -> [UInt8]? {
+        private func fetch(_ range: (start: Int64, end: Int64), prefetch: Bool, stop: RangeFetchStop? = nil) -> [UInt8]? {
             let length = Int(range.end - range.start)
             let began = DispatchTime.now().uptimeNanoseconds
             var bytes: [UInt8]?
             if let fetcher {
-                bytes = fetcher.fetchRange(offset: range.start, length: length)
+                bytes = fetcher.fetchRange(offset: range.start, length: length, stop: stop)
             } else if reader.seek(offset: range.start, whence: SEEK_SET) == range.start {
                 var buffer = [UInt8](repeating: 0, count: length)
                 var got = 0
@@ -421,7 +437,7 @@ final class DASHVirtualMP4Reader: IOReader, SourceTransferCounting, @unchecked S
                 let ms = Double(DispatchTime.now().uptimeNanoseconds - began) / 1e6
                 EngineLog.emit("[DASH] fetch #\(ordinal) \(label) bytes \(range.start)-\(range.end - 1) "
                                + "(\(length / 1024) KiB\(prefetch ? ", ahead" : "")): "
-                               + (bytes.map { "\($0.count) B" } ?? "failed")
+                               + (bytes.map { "\($0.count) B" } ?? (stop?.isStopped == true ? "stopped" : "failed"))
                                + " in \(String(format: "%.0f", ms)) ms", category: .demux)
             }
             return bytes
@@ -451,12 +467,45 @@ final class DASHVirtualMP4Reader: IOReader, SourceTransferCounting, @unchecked S
 /// to from another thread while it is being read (AE#1212). The DASH cache uses it to request each
 /// subsegment exactly, in one request, and the next one ahead of the read.
 protocol ByteRangeFetching: AnyObject {
-    /// The bytes `offset..<offset + length`, or nil when they could not be fetched.
-    func fetchRange(offset: Int64, length: Int) -> [UInt8]?
+    /// The bytes `offset..<offset + length`, or nil when they could not be fetched or `stop` was
+    /// stopped first. A stop ends the request in flight (AE#1219).
+    func fetchRange(offset: Int64, length: Int, stop: RangeFetchStop?) -> [UInt8]?
     /// The origin whose request budget a fetch ahead is charged to; nil for a source with none.
     var budgetURL: URL? { get }
 }
 
 extension ByteRangeFetching {
     var budgetURL: URL? { nil }
+}
+
+/// Stops one range fetch from another thread (AE#1219). The fetch attaches what ends its request in
+/// flight; stopping runs it, and a fetch that finds the stop already set sends nothing more.
+final class RangeFetchStop: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stopped = false
+    private var cancelInFlight: (@Sendable () -> Void)?
+
+    var isStopped: Bool { lock.withLock { stopped } }
+
+    func stop() {
+        let cancel = lock.withLock {
+            stopped = true
+            defer { cancelInFlight = nil }
+            return cancelInFlight
+        }
+        cancel?()
+    }
+
+    /// Holds `cancel` until `detach`. False when already stopped: the caller sends nothing.
+    func attach(_ cancel: @escaping @Sendable () -> Void) -> Bool {
+        lock.withLock {
+            guard !stopped else { return false }
+            cancelInFlight = cancel
+            return true
+        }
+    }
+
+    func detach() {
+        lock.withLock { cancelInFlight = nil }
+    }
 }

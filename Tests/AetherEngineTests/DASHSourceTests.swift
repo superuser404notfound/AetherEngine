@@ -261,7 +261,7 @@ struct DASHVirtualMP4Tests {
         func read(_ buffer: UnsafeMutablePointer<UInt8>?, size: Int32) -> Int32 { inner.read(buffer, size: size) }
         func seek(offset: Int64, whence: Int32) -> Int64 { inner.seek(offset: offset, whence: whence) }
         func close() {}
-        func fetchRange(offset: Int64, length: Int) -> [UInt8]? {
+        func fetchRange(offset: Int64, length: Int, stop: RangeFetchStop?) -> [UInt8]? {
             let first = lock.withLock { answered.insert(offset).inserted }
             let end = min(Int(offset) + length, data.count)
             guard Int(offset) < end else { return nil }
@@ -299,7 +299,7 @@ struct DASHVirtualMP4Tests {
         func read(_ buffer: UnsafeMutablePointer<UInt8>?, size: Int32) -> Int32 { inner.read(buffer, size: size) }
         func seek(offset: Int64, whence: Int32) -> Int64 { inner.seek(offset: offset, whence: whence) }
         func close() {}
-        func fetchRange(offset: Int64, length: Int) -> [UInt8]? {
+        func fetchRange(offset: Int64, length: Int, stop: RangeFetchStop?) -> [UInt8]? {
             lock.withLock { running += 1; peak = max(peak, running); offsets.append(offset) }
             defer { lock.withLock { running -= 1 } }
             usleep(5_000)
@@ -356,6 +356,70 @@ struct DASHVirtualMP4Tests {
             let starts = Set(layout.pieces.filter { $0.source == s }.map(\.sourceOffset))
             #expect(source.offsets.allSatisfy { starts.contains($0) }, "source \(s): \(source.offsets.sorted())")
         }
+    }
+
+    /// A source whose fetches of `held` offsets do not answer until they are stopped, and that records
+    /// which ones started and which were stopped.
+    final class HeldFetcher: IOReader, ByteRangeFetching, @unchecked Sendable {
+        let data: Data
+        let held: Set<Int64>
+        private let inner: DataIOReader
+        private let lock = NSLock()
+        private var gates: [DispatchSemaphore] = []
+        private var startedOffsets: [Int64] = []
+        private var stoppedOffsets: [Int64] = []
+        var started: [Int64] { lock.withLock { startedOffsets } }
+        var stopped: [Int64] { lock.withLock { stoppedOffsets } }
+        init(_ data: Data, held: Set<Int64>) { self.data = data; self.held = held; inner = DataIOReader(data: data) }
+        func read(_ buffer: UnsafeMutablePointer<UInt8>?, size: Int32) -> Int32 { inner.read(buffer, size: size) }
+        func seek(offset: Int64, whence: Int32) -> Int64 { inner.seek(offset: offset, whence: whence) }
+        func close() {}
+        func cancel() { lock.withLock { gates.forEach { $0.signal() } } }
+        func fetchRange(offset: Int64, length: Int, stop: RangeFetchStop?) -> [UInt8]? {
+            lock.withLock { startedOffsets.append(offset) }
+            if held.contains(offset) {
+                let gate = DispatchSemaphore(value: 0)
+                lock.withLock { gates.append(gate) }
+                guard stop?.attach({ gate.signal() }) ?? false else { return nil }
+                gate.wait()
+                stop?.detach()
+                if stop?.isStopped == true { lock.withLock { stoppedOffsets.append(offset) } }
+                return nil
+            }
+            let end = min(Int(offset) + length, data.count)
+            guard Int(offset) < end else { return nil }
+            return [UInt8](data[Int(offset)..<end])
+        }
+    }
+
+    /// AE#1219: a fetch ahead in flight when the read jumps elsewhere is stopped, so it does not hold a
+    /// connection and a budget slot beside the request the jump waits for. A return into a cached block
+    /// stops nothing.
+    @Test("a jump stops the fetches ahead of where the read was", .timeLimit(.minutes(3)))
+    func jumpStopsStaleFetchAhead() async throws {
+        let layout = try Self.layout()
+        let video = layout.pieces.filter { $0.source == 0 }
+        #expect(video.count >= 5)
+        let fetcher = HeldFetcher(DASHFixture.video, held: [video[1].sourceOffset])
+        let reader = DASHVirtualMP4Reader(layout: layout, sources: [
+            fetcher, ForkableData(DASHFixture.audio1), ForkableData(DASHFixture.audio2),
+        ])
+        defer { reader.close() }
+        let reference = try Self.reader()
+        func read(at offset: Int64, from reader: IOReader) -> [UInt8] {
+            _ = reader.seek(offset: offset, whence: SEEK_SET)
+            var buffer = [UInt8](repeating: 0, count: 256)
+            let n = buffer.withUnsafeMutableBufferPointer { reader.read($0.baseAddress, size: 256) }
+            return n > 0 ? Array(buffer[0..<Int(n)]) : []
+        }
+
+        #expect(read(at: video[0].virtualOffset, from: reader) == read(at: video[0].virtualOffset, from: reference))
+        try await waitFor { fetcher.started.contains(video[1].sourceOffset) }
+        #expect(read(at: video[0].virtualOffset + 8, from: reader) == read(at: video[0].virtualOffset + 8, from: reference))
+        #expect(fetcher.stopped.isEmpty)
+
+        #expect(read(at: video[4].virtualOffset, from: reader) == read(at: video[4].virtualOffset, from: reference))
+        try await waitFor { fetcher.stopped == [video[1].sourceOffset] }
     }
 
     @Test("every subsegment of every file is placed once, interleaved by start time")

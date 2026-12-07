@@ -469,6 +469,11 @@ the public-API contract.
   (`maxConcurrentSourceRequests` on the manifest's or the media's origin, or one learned from a refusal)
   gets no fetches ahead and is read one request at a time as before; a scrub still's reader fetches none
   either.
+- **A DASH seek no longer waits beside fetches ahead of where the read was (AE#1219).** A fetch ahead in
+  flight when the reader jumped (a seek, a start position, fast scrubs) ran to its end: on a 4K title a whole
+  4 MiB block per file on the same link as the request the seek waits for, and landing late it could push a
+  block still in use out of the cache. A jump now stops every fetch ahead of that file except one for the
+  block right after the read, and the stop cancels its request at once.
 - **The FEL curve fold holds far less memory between fits (AE#1209, reported by @dlev02).** Its two
   VideoToolbox sessions (the 4K base layer and the 1080p enhancement layer) stayed open for the whole film
   next to the player's own decoder, and every enhancement-layer frame was copied into a pool of its own just
