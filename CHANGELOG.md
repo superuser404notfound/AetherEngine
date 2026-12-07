@@ -162,6 +162,11 @@ the public-API contract.
 
 ### Fixed
 
+- **The engine builds for visionOS again.** The AirPlay transcode route (AE#1216) used three VideoToolbox
+  hardware encoder keys that exist only from visionOS 1.1, while the package allows 1.0, so the visionOS build
+  failed. On visionOS 1.0 the route now reports no hardware encoder and is not taken.
+- **The engine builds with Xcode 26 again.** Xcode 26.3 could not type-check the edit list box of the AAC
+  priming fix (Sodalite#267) in reasonable time and stopped the build. It is now put together part by part.
 - **A playing live channel with a demuxed audio rendition is no longer rerouted into a failure (AE#1221).**
   On a Pluto TV channel the #168 carriage watchdog read `item.tracks` with no video track after its grace and
   moved a session that was playing onto the live ingest. The watchdog now also asks AVPlayer whether it
