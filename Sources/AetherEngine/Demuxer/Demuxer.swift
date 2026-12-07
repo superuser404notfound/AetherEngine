@@ -3635,6 +3635,27 @@ public final class Demuxer: @unchecked Sendable {
         return ret >= 0
     }
 
+    /// How far below its target the transcode route aims a seek. A keyframe index stamped on the
+    /// decode axis names a keyframe that is presented a few frames later than its entry says; aiming
+    /// this far below keeps the keyframe the seek lands on at or before the frame the route starts at.
+    static let keyframeBeforeMarginSeconds = 0.5
+
+    /// Seek one stream to the last keyframe before `timestamp`, for a reader that decodes its way up
+    /// to the target (the transcode route). False where only a forward landing exists: a segmented
+    /// reader and a disc reposition by their own maps, so the caller falls back to those.
+    func seek(toKeyframeBefore timestamp: Int64, streamIndex: Int32, timeBase: AVRational) -> Bool {
+        accessLock.lock()
+        defer { accessLock.unlock() }
+        guard let ctx = formatContext, timeSeekableReader == nil, !isDiscSource,
+              streamIndex >= 0, streamIndex < Int32(ctx.pointee.nb_streams),
+              timeBase.num > 0, timeBase.den > 0 else { return false }
+        let margin = Int64(Self.keyframeBeforeMarginSeconds * Double(timeBase.den) / Double(timeBase.num))
+        let aim = timestamp &- margin
+        noteCompositionRepairSeekLocked()
+        guard beginByteSpaceRepositionLocked(ctx) else { return false }
+        return avformat_seek_file(ctx, streamIndex, Int64.min, aim, aim, 0) >= 0
+    }
+
     /// Seek on one stream's native timestamp axis, never before `timestamp`.
     @discardableResult
     func seek(to timestamp: Int64, streamIndex: Int32) -> Bool {

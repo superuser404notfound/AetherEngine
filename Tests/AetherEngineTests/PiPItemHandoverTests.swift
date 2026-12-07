@@ -23,6 +23,12 @@ struct PiPItemHandoverTests {
         #expect(AetherEngine.shouldHandOverItemInPlace(pipActive: false, hostRequested: false, priorBackendWasNative: true) == false)
     }
 
+    @Test("AE#1217: a load while the app plays in the background hands over in place")
+    func handsOverWhilePlayingInBackground() {
+        #expect(AetherEngine.shouldHandOverItemInPlace(pipActive: false, playingInBackground: true, priorBackendWasNative: true) == true)
+        #expect(AetherEngine.shouldHandOverItemInPlace(pipActive: false, playingInBackground: true, priorBackendWasNative: false) == false)
+    }
+
     @Test("the host request is consumed by exactly one load decision")
     @MainActor
     func hostRequestIsOneShot() throws {

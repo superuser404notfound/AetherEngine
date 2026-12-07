@@ -213,4 +213,23 @@ struct AirPlayPlaylistDecisionTests {
     func ownAddressesIncludeLoopback() {
         #expect(HLSLocalServer.ownIPAddresses().contains("127.0.0.1"))
     }
+
+    @Test("AE#1217: a start lost on this side gives no verdict on the receiver")
+    func failedItemIsNotARefusal() {
+        // A reclaimed loopback server answers -1004: nothing fetched, the clock stands still, and that
+        // read as a refusal of the playlist and of the transcode codec.
+        #expect(!AirPlayPlaylistDecision.receiverStartIsJudgeable(itemFailed: true, sessionErrored: false))
+        #expect(!AirPlayPlaylistDecision.receiverStartIsJudgeable(itemFailed: false, sessionErrored: true))
+        #expect(AirPlayPlaylistDecision.receiverStartIsJudgeable(itemFailed: false, sessionErrored: false))
+    }
+
+    @Test("AE#1217: a torn-down player's false edge does not end AirPlay while the route holds")
+    func teardownEdgeKeepsAirPlay() {
+        #expect(AetherEngine.externalPlaybackEdgeIsTeardown(active: false, sessionMounted: false, wirelessRouteHolds: true))
+        // A mounted session still takes the edge, so a receiver that really left reloads onto loopback.
+        #expect(!AetherEngine.externalPlaybackEdgeIsTeardown(active: false, sessionMounted: true, wirelessRouteHolds: true))
+        // The route left the receiver: the edge is the end of AirPlay.
+        #expect(!AetherEngine.externalPlaybackEdgeIsTeardown(active: false, sessionMounted: false, wirelessRouteHolds: false))
+        #expect(!AetherEngine.externalPlaybackEdgeIsTeardown(active: true, sessionMounted: false, wirelessRouteHolds: true))
+    }
 }

@@ -103,6 +103,40 @@ else
     echo "→ av1.mp4 SKIPPED (no libaom-av1 and no libsvtav1 in this ffmpeg)"
 fi
 
+# The transcode route's witnesses: sources no AirPlay receiver is handed as they are, long enough
+# for three segments of the 4 s grid, each with a quiet audio track the transcoded video has to
+# stay interleaved with. testsrc2 prints its own frame counter, so a wrong frame is visible.
+TRANSCODE_AUDIO=(-f lavfi -i "sine=frequency=110:sample_rate=48000" -af "volume=-36dB")
+echo "→ transcode-vp9.webm (VP9 720p @ 24fps + Opus, 14 s)"
+ffmpeg -hide_banner -loglevel error -y \
+    -f lavfi -i "testsrc2=size=1280x720:rate=24" "${TRANSCODE_AUDIO[@]}" \
+    -t 14 -c:v libvpx-vp9 -crf 32 -b:v 0 -cpu-used 8 -g 240 -c:a libopus -b:a 64k \
+    "$FIXTURES_DIR/transcode-vp9.webm"
+echo "→ transcode-mpeg2i.ts (MPEG-2 576i25 top field first + MP2, 14 s)"
+ffmpeg -hide_banner -loglevel error -y \
+    -f lavfi -i "testsrc2=size=720x576:rate=50" "${TRANSCODE_AUDIO[@]}" \
+    -t 14 -vf "interlace=scan=tff,setsar=16/15" -c:v mpeg2video -b:v 4M -g 12 -bf 2 \
+    -flags +ilme+ildct -c:a mp2 -b:a 128k \
+    "$FIXTURES_DIR/transcode-mpeg2i.ts"
+if [ ${#AV1_ENC[@]} -gt 0 ]; then
+    echo "→ transcode-av1-hdr.mkv (AV1 10-bit BT.2020 / PQ 720p @ 24fps + Opus, 14 s)"
+    ffmpeg -hide_banner -loglevel error -y \
+        -f lavfi -i "testsrc2=size=1280x720:rate=24" "${TRANSCODE_AUDIO[@]}" \
+        -t 14 -vf "format=yuv420p10le,setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc" \
+        "${AV1_ENC[@]}" -g 240 \
+        -c:a libopus -b:a 64k \
+        "$FIXTURES_DIR/transcode-av1-hdr.mkv"
+    echo "→ transcode-av1-hlg.mkv (AV1 10-bit BT.2020 / HLG 720p @ 24fps + Opus, 14 s)"
+    ffmpeg -hide_banner -loglevel error -y \
+        -f lavfi -i "testsrc2=size=1280x720:rate=24" "${TRANSCODE_AUDIO[@]}" \
+        -t 14 -vf "format=yuv420p10le,setparams=color_primaries=bt2020:color_trc=arib-std-b67:colorspace=bt2020nc" \
+        "${AV1_ENC[@]}" -g 240 \
+        -c:a libopus -b:a 64k \
+        "$FIXTURES_DIR/transcode-av1-hlg.mkv"
+else
+    echo "→ transcode-av1-hdr.mkv, transcode-av1-hlg.mkv SKIPPED (no AV1 encoder in this ffmpeg)"
+fi
+
 # VP9 SDR 1080p
 echo "→ vp9.webm (VP9 1080p @ 24fps)"
 ffmpeg -hide_banner -loglevel error -y \

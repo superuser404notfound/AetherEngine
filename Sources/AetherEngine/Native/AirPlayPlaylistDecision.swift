@@ -160,6 +160,15 @@ enum AirPlayPlaylistDecision {
     /// Clock movement that counts as the receiver playing, matching the watchdog's earlier check.
     static let startedClockAdvance: Double = 0.5
 
+    /// Whether a start the receiver did not make says anything about the receiver. It does not when the
+    /// item failed on this side or the session is in `.error`: a loopback server iOS reclaimed while the
+    /// app was suspended answers -1004, the clock stands still and nothing is fetched, which reads exactly
+    /// like a refusal. Judged as one, it booked an Apple TV that had just played HEVC as refusing both HEVC
+    /// and HDR masters (AE#1217 device run, 2026-12-07). The item failure has its own recovery path.
+    static func receiverStartIsJudgeable(itemFailed: Bool, sessionErrored: Bool) -> Bool {
+        !itemFailed && !sessionErrored
+    }
+
     static func receiverStart(elapsed: Double,
                               clockAdvanced: Double,
                               receiverFetchedSegment: Bool,

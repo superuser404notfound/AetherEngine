@@ -12,6 +12,8 @@ the public-API contract.
 
 ### Added
 
+- **`LoadOptions.transcodesVideoForAirPlayReceiver` puts the picture of a software-decoded title on an AirPlay receiver (AE#1216).** VP9, AV1, MPEG-2, VC-1 and the rest of what the software host draws reached a receiver as sound alone, because that host's layer stays on the device. With the option on and a video receiver on the route, such a source is decoded here, encoded by the hardware encoder (HEVC, Main10 for HDR, H.264 for an SDR source a receiver refused as HEVC) with a keyframe on every segment boundary, and served on the native path. Interlaced content is deinterlaced on the device first. An audio-only output never takes the route. `$videoTranscode` says what is in use.
+
 - **`LoadOptions.readsContainerAttachmentsAtFirstFrame` starts the font side read right after the first
   frame (AE#1202, patch by @samimt55).** By default the second reader waits until playback holds 15 s
   ahead, and gives up after 10 s. A host that draws ASS with the embedded fonts on a slow link can skip that wait and accept that the read shares the
@@ -87,6 +89,11 @@ the public-API contract.
   `file://` URL ending in `.mpd` now takes the AE#859 path, on both routes and in `probe`. Its MPD-level
   `BaseURL` names the origin that gets credential headers; every other header reaches every representation host.
 
+- **`$airPlayRouteAwaitsLoad` tells a host when only its load moves the picture to the AirPlay receiver.**
+  Interlaced H.264 follows a video receiver by itself on a URL source (AE#1070), but a custom source keeps
+  the route it loaded with, and nothing told the host that the receiver answer had changed under it. The flag
+  is true while that is the case, so a host can load the source again at the playhead.
+
 - **Clear-key CENC decryption for MP4 and fragmented MP4 (AE#1180).** `LoadOptions.decryption` takes a
   `ClearKeyDecryption` with a default key, keys by key ID, or both, 16 bytes each. The demuxer decrypts every
   sample, so the native route serves clear fMP4 and the software path decodes clear samples. Before, an
@@ -144,6 +151,34 @@ the public-API contract.
   a stale frame (`docs/formats.md`).
 
 ### Fixed
+
+- **A load while a video plays in the background starts (AE#1217).** The load paused and emptied the player,
+  after which iOS refused every start of the new title (`SetRateFailed`), on AirPlay and off it. The playing
+  item now stays attached until the new one replaces it, as under PiP. On AirPlay the emptied player's
+  external-playback edge also cleared the engine's AirPlay flag, and the next title was served on
+  127.0.0.1, which the receiver cannot reach. The flag now holds while the wireless route does.
+
+- **The loopback server survives a suspension (AE#1217).** iOS reclaims the sockets of a suspended app. The
+  accept loop left without a word, the URLs kept naming the dead port, and the AirPlay swap on return failed
+  with -1004. The server now binds the same port again on `willEnterForeground` and before an AirPlay item
+  swap, and reloads the session when the port is taken.
+
+- **A failed item is no receiver refusal (AE#1217).** The #227 playlist watchdog and the transcode route's
+  start watch booked an Apple TV as refusing HDR masters and HEVC after the -1004 above, and the next HDR
+  title reached it as raw AV1 with no picture. Neither gives a verdict on a failed item or an errored session.
+
+- **A producer near a retained scrub band no longer restarts itself every nine segments (AE#1217).** The
+  check for whether the running producer would deliver a requested segment counted from where it started,
+  not from where it was writing. Every ninth segment then restarted it, an 8 s `nativeScrub` with
+  `isSeeking` and a stalled seek each time.
+
+- **The transcode route rebuilds an encoder whose loss shows only in the frame handler (AE#1217).** On macOS
+  27.2.1 an invalidated compression session took every frame with noErr and failed it in the handler, so
+  every frame after the invalidation was lost.
+
+- **No Metal deinterlace graph in the background (AE#1217).** iOS refuses GPU work there; each producer
+  restart paid about 300 ms for a graph that failed on its first frame. The software graph is built
+  instead, and the GPU comes back in the foreground.
 
 - **After a resume or a seek out of the buffer, the clock no longer runs a frame or two behind the picture
   (AE#1211, reported by @samimt55).** The engine checks where AVPlayer put each new run by reading where

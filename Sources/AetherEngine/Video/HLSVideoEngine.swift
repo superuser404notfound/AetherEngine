@@ -48,6 +48,16 @@ public final class HLSVideoEngine: @unchecked Sendable {
     var requestHeaders: RequestHeaderStore
     var sourceHTTPHeaders: [String: String] { requestHeaders.current }
     private let dvModeAvailable: Bool
+    /// The transcode route (`LoadOptions.transcodesVideoForAirPlayReceiver`): the codec this session
+    /// encodes the source's video to, nil for a session that hands the source's own video on.
+    private let videoTranscodeCodec: VideoTranscodeCodec?
+    /// The session's encoder, shared by every producer so they all emit samples for one `init.mp4`.
+    private var videoTranscoder: VideoTranscoder?
+    /// What the transcode route encodes to, nil when the session is not on it.
+    var videoTranscodeStatus: VideoTranscodeStatus? {
+        restartLock.lock(); defer { restartLock.unlock() }
+        return videoTranscoder?.status
+    }
 
     /// From `LoadOptions.keepDvh1TagWithoutDV`; default OFF, set only for misreporting DV panels.
     private let keepDvh1TagWithoutDV: Bool
@@ -1453,8 +1463,10 @@ public final class HLSVideoEngine: @unchecked Sendable {
         forwardBufferSegments: Int? = nil,
         sessionCacheByteBudget: Int? = nil,
         sessionCacheHardLimitBytes: Int? = nil,
-        sessionCacheFreeReserveBytes: Int = 0
+        sessionCacheFreeReserveBytes: Int = 0,
+        videoTranscode: VideoTranscodeCodec? = nil
     ) {
+        self.videoTranscodeCodec = videoTranscode
         self.sourceURL = url
         self.refusalBooksURL = refusalBooksURL ?? url
         self.requestHeaders = RequestHeaderStore(sourceHTTPHeaders)
@@ -1878,7 +1890,36 @@ public final class HLSVideoEngine: @unchecked Sendable {
         guard videoIndex >= 0, let videoStream = dem.stream(at: videoIndex) else {
             throw HLSVideoEngineError.noVideoStream
         }
-        let codecpar = videoStream.pointee.codecpar!
+        let sourceCodecpar = videoStream.pointee.codecpar!
+        // The transcode route: from here on `codecpar` is the stream the encoder produces, which is
+        // what the codec route, the playlists and the muxer describe. The source's own parameters
+        // stay in `sourceCodecpar` for the few things that are about the picture, not the bitstream.
+        let transcoder: VideoTranscoder?
+        if let videoTranscodeCodec {
+            let configuration = VideoTranscoder.Configuration(
+                codec: videoTranscodeCodec, source: sourceCodecpar,
+                frameRate: measuredFrameRate.map { Double($0.num) / Double($0.den) }
+                    ?? AetherEngine.detectFrameRate(stream: videoStream))
+            do {
+                transcoder = try VideoTranscoder(configuration: configuration)
+            } catch {
+                throw HLSVideoEngineError.openFailed(reason: "transcode route: \(error)")
+            }
+            restartLock.lock()
+            videoTranscoder = transcoder
+            restartLock.unlock()
+            EngineLog.emit(
+                "[HLSVideoEngine] transcode route: source codec=\(sourceCodecpar.pointee.codec_id.rawValue) "
+                + "\(sourceCodecpar.pointee.width)x\(sourceCodecpar.pointee.height) "
+                + "fieldOrder=\(sourceCodecpar.pointee.field_order.rawValue) → \(videoTranscodeCodec.rawValue) "
+                + "\(configuration.isTenBit ? "10-bit" : "8-bit")\(configuration.isHDR ? " HDR" : "") "
+                + "\(String(format: "%.2f", configuration.frameRate)) fps "
+                + "\(configuration.bitRate / 1000) kb/s on the hardware encoder",
+                category: .session)
+        } else {
+            transcoder = nil
+        }
+        let codecpar = transcoder?.outputParameters ?? sourceCodecpar
         let isHEVC = codecpar.pointee.codec_id == AV_CODEC_ID_HEVC
         let isH264 = codecpar.pointee.codec_id == AV_CODEC_ID_H264
         servedVideoIsH264 = isH264
@@ -2066,7 +2107,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
                 sourceDurationSeconds: durationSeconds,
                 startPts0: segmentedAnchorPts
             )
-            if !segmentedPlan.isEmpty {
+            if !segmentedPlan.isEmpty, transcoder == nil {
                 plan = segmentedPlan
                 self.firstKeyframePts = segmentedAnchorPts
                 self.firstKeyframeSeconds = Double(segmentedAnchorPts)
@@ -2079,7 +2120,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
                     + "shortestSegment=\(String(format: "%.3f", plan.map { $0.durationSeconds }.min() ?? 0))s]",
                     category: .session
                 )
-            } else if keyframes.count >= 2, indexTrustworthy {
+            } else if keyframes.count >= 2, indexTrustworthy, transcoder == nil {
                 plan = Self.buildKeyframeSegmentPlan(
                     keyframes: keyframes,
                     videoTimeBase: videoTimeBase,
@@ -2119,7 +2160,12 @@ public final class HLSVideoEngine: @unchecked Sendable {
                 let anchorSeconds = Double(anchorPts) * Double(videoTimeBase.num) / Double(videoTimeBase.den)
                 let spacing: KeyframeSpacing
                 let stride: Double
-                if sequentialOriginPinsProducerToZero {
+                if transcoder != nil {
+                    // The transcode route places its own keyframes, one on every boundary of the
+                    // target grid, so the source's spacing says nothing about the plan.
+                    spacing = .unknown
+                    stride = Self.targetSegmentDuration
+                } else if sequentialOriginPinsProducerToZero {
                     // #370: the spacing scan starts with a seek (a silent no-op on the non-seekable
                     // sequential pb) and then consumes up to 30 s of the single byte-0-only
                     // connection; those packets never reach the pump, so the session starts late and
@@ -2164,11 +2210,13 @@ public final class HLSVideoEngine: @unchecked Sendable {
                 }
                 let coverageSeconds = (tb > 0 && sorted.count >= 2)
                     ? Double(sorted[sorted.count - 1] - sorted[0]) * tb : 0
-                let reason = keyframes.count < 2
+                let reason = transcoder != nil ? "transcode route" : keyframes.count < 2
                     ? "\(keyframes.count) IRAPs in index, need >=2"
                     : "index unusable (\(keyframes.count) IRAPs, coverage=\(String(format: "%.1f", coverageSeconds))s, largestGap=\(String(format: "%.1f", largestGapSeconds))s)"
                 let spacingText: String
-                if sequentialOriginPinsProducerToZero {
+                if transcoder != nil {
+                    spacingText = "transcode route: the encoder puts a keyframe on every boundary"
+                } else if sequentialOriginPinsProducerToZero {
                     spacingText = "spacing scan skipped (sequential origin: the scan would consume the non-replayable prefix)"
                 } else {
                     switch spacing {
@@ -2186,6 +2234,10 @@ public final class HLSVideoEngine: @unchecked Sendable {
             }
         }
 
+        if let transcoder {
+            // What the playlists advertise is what the encoder is asked for, plus room for the audio.
+            sourceBitrate = Int64(transcoder.configuration.bitRate) + 640_000
+        }
         // Resolved before the route (a Dolby Vision Profile 20 source is packaged by it) and before the
         // config record is rebuilt: an MV-HEVC session keeps one SEI the AE#187 canonicalization would
         // drop (`canonicalizeHEVCConfigRecord`).
@@ -2213,7 +2265,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
         // leaves avg_frame_rate unset while the parser still fills r_frame_rate; the master's
         // FRAME-RATE attribute is load-bearing for PQ/HLG variants (AVPlayer filters a
         // VIDEO-RANGE=PQ/HLG EXT-X-STREAM-INF without FRAME-RATE and fails -1002).
-        let frameRate: Double? = measuredFrameRate.map { Double($0.num) / Double($0.den) }
+        let frameRate: Double? = transcoder.map { $0.configuration.frameRate }
+            ?? measuredFrameRate.map { Double($0.num) / Double($0.den) }
             ?? AetherEngine.detectFrameRate(stream: videoStream)
         // HDCP-LEVEL omitted: local loopback has no DRM scope, and emitting TYPE-1 caused
         // AVFoundationErrorDomain -11868 / tracks count=0 when the HDMI link's HDCP 2.2
@@ -2231,17 +2284,23 @@ public final class HLSVideoEngine: @unchecked Sendable {
         //       muxer reads that as "the bitstream is Annex B too" and rewrites every sample; when the
         //       packets are in fact length-prefixed it empties them. Measured on packets, then the
         //       record is converted so the muxer's own test comes out right.
-        let framingNormalization = normalizeVideoFraming(
-            demuxer: dem,
-            videoStreamIndex: videoIndex,
-            codecpar: codecpar,
-            isLive: isLiveSession
-        )
+        // The transcode route's record and samples come from the encoder: a length-prefixed record
+        // and 4-byte length-prefixed samples, nothing to measure on the source's packets or repair.
+        let framingNormalization = transcoder != nil
+            ? VideoFramingNormalization(extradataOverride: nil, measuredFraming: .lengthPrefixed(size: 4))
+            : normalizeVideoFraming(
+                demuxer: dem,
+                videoStreamIndex: videoIndex,
+                codecpar: codecpar,
+                isLive: isLiveSession
+            )
         let measuredVideoNALFraming = framingNormalization.measuredFraming
 
         let videoExtradataOverride: [UInt8]?
         if let normalized = framingNormalization.extradataOverride {
             videoExtradataOverride = normalized
+        } else if transcoder != nil {
+            videoExtradataOverride = nil
         } else if let rebuilt = rebuildHEVCExtradataWithInBandParameterSets(
             demuxer: dem,
             videoStreamIndex: videoIndex,
@@ -2398,7 +2457,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         // Resolved through the same policy the two decoders run, so a ratio the software path
         // disbelieves (#290) is not one the native path stretches to.
         let declaredSAR = PixelAspectPolicy.declaredPixelAspect(
-            bitstream: codecpar.pointee.sample_aspect_ratio,
+            bitstream: sourceCodecpar.pointee.sample_aspect_ratio,
             container: videoStream.pointee.sample_aspect_ratio,
             width: codecpar.pointee.width,
             height: codecpar.pointee.height
@@ -2431,7 +2490,11 @@ public final class HLSVideoEngine: @unchecked Sendable {
         // writes) agrees on the time base. A Matroska track with DefaultDuration probes its rate exactly.
         let frameGrid: CFRFrameGrid? = isLiveSession ? nil : CFRFrameGrid.make(
             sourceTimeBase: videoTimeBase,
-            frameRate: measuredFrameRate ?? (videoStream.pointee.avg_frame_rate.num > 0
+            // Deinterlaced fields come out at twice the stream's rate, on timestamps the stream's
+            // rate has no grid for; a 90 kHz transport stream, where interlace lives, needs none.
+            frameRate: transcoder != nil && VideoTranscoder.Configuration.declaresInterlace(sourceCodecpar)
+                ? AVRational(num: 0, den: 1)
+                : measuredFrameRate ?? (videoStream.pointee.avg_frame_rate.num > 0
                 ? videoStream.pointee.avg_frame_rate : videoStream.pointee.r_frame_rate),
             startPts: videoStream.pointee.start_time
         )
@@ -2456,7 +2519,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
             nalFramingLatch: NALFramingLatch(confirmed: framingMeasuredLengthPrefixed),
             stereo: stereo.signal,
             frameGrid: frameGrid,
-            pulldownLatch: pulldownLatch
+            pulldownLatch: transcoder != nil ? nil : pulldownLatch,
+            transcoder: transcoder
         )
         self.videoStreamIndex = videoIndex
         self.savedVideoConfig = videoConfig
@@ -3234,6 +3298,13 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// The loopback server's master playlist URL, for the #35 cold-DV-master readiness gate that
     /// reloads the same master with a fresh asset while the DV/HDCP link warms. Nil before start.
     public var masterPlaylistURL: URL? { server?.playlistURL }
+
+    /// AE#1217: see `HLSLocalServer.ensureListening()`. True for a session without a server of its own
+    /// (the remote-HLS bypass), which has no port to lose.
+    func ensureServerListening() -> Bool {
+        guard let server else { return true }
+        return server.ensureListening()
+    }
 
     /// HDR-preserving reduced master URL (#98), subtitle-preserving fallback for the #35 cold-DV gate.
     public var reducedHDRMasterPlaylistURL: URL? { server?.reducedHDRMasterPlaylistURL }
@@ -4076,6 +4147,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
         closeUnusedCustomIFrameReader()
         savedVideoConfig = nil
         savedAudioConfig = nil
+        let transcoder = videoTranscoder
+        videoTranscoder = nil
         let ownedParams = ownedCodecParams
         ownedCodecParams = []
         let reopening = reopenDemuxer
@@ -4139,6 +4212,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             d?.close()
             sd?.close()
             preopened?.close()
+            transcoder?.invalidate()
             _ = ownedParams
         }
     }
@@ -5944,7 +6018,10 @@ public final class HLSVideoEngine: @unchecked Sendable {
         // seek fails fast instead of racing teardown.
         let seekStart = DispatchTime.now()
         // Disc plans use folded multi-clip timestamps that are not valid raw seek targets.
-        if activeDem.isDiscSource || !activeDem.seek(to: targetStartPts, streamIndex: videoStreamIndex) {
+        if savedVideoConfig?.transcoder != nil,
+           activeDem.seek(toKeyframeBefore: targetStartPts, streamIndex: videoStreamIndex, timeBase: videoTb) {
+            // The transcode route decodes up to the target, so it starts on the keyframe before it.
+        } else if activeDem.isDiscSource || !activeDem.seek(to: targetStartPts, streamIndex: videoStreamIndex) {
             let absoluteTargetSeconds = Double(targetStartPts) * Double(videoTb.num) / Double(videoTb.den)
             activeDem.seek(to: absoluteTargetSeconds)
         }
@@ -6048,7 +6125,9 @@ extension HLSVideoEngine {
         let targetPts = plan[initialProducerBaseIndex].startPts
         let streamIndex = videoStreamIndex
         let tb = savedVideoConfig?.timeBase ?? AVRational(num: 1, den: 1000)
+        let transcodes = savedVideoConfig?.transcoder != nil
         return { dem in
+            if transcodes, dem.seek(toKeyframeBefore: targetPts, streamIndex: streamIndex, timeBase: tb) { return }
             // Disc plans use folded multi-clip timestamps that are not valid raw seek targets.
             if dem.isDiscSource || !dem.seek(to: targetPts, streamIndex: streamIndex) {
                 dem.seek(to: Double(targetPts) * Double(tb.num) / Double(tb.den))

@@ -943,6 +943,35 @@ public final class AetherEngine: ObservableObject {
     /// "show it on the TV" action exactly while this is true, without knowing the routing rules.
     @Published public internal(set) var airPlayPictureCanMoveToReceiver = false
 
+    /// iOS: true while `airPlayPictureStaysLocal` is true only because no video receiver was reported at
+    /// this load: the interlace rule (AE#1070) or the transcode route
+    /// (`LoadOptions.transcodesVideoForAirPlayReceiver`) would put the picture on one. Reporting one
+    /// (`setAirPlayReceiverShowsVideo(true)`) moves it, by the engine's own reload on a URL source, at
+    /// the host's next load on a seekable custom source (`airPlayRouteAwaitsLoad`). A host uses it to
+    /// tell "this title's picture cannot leave the device" from "the picture is about to follow", so it
+    /// does not show the first for the second or two the move takes.
+    @Published public internal(set) var airPlayPictureFollowsReceiver = false
+
+    nonisolated static func airPlayPictureFollowsReceiver(
+        staysLocal: Bool, receiverAtLoad: Bool?, reopensAtPosition: Bool, customSourceIsSeekable: Bool
+    ) -> Bool {
+        staysLocal && receiverAtLoad == false && (reopensAtPosition || customSourceIsSeekable)
+    }
+
+    /// iOS: true while this session's route was decided for an AirPlay receiver answer that no longer holds,
+    /// and the engine will not move the session itself. Today that is interlaced H.264 on a seekable custom
+    /// source: the interlace rule (AE#1070) picked the software deinterlacer or the native route for the
+    /// receiver at load, the receiver answer changed since (`setAirPlayReceiverShowsVideo(_:)` or the
+    /// wireless route), and a custom source keeps the route it loaded with until the next `load()`. A host
+    /// that wants the picture to follow the receiver loads the source again at the playhead while this is
+    /// true; the next load decides the route again and the flag drops.
+    @Published public internal(set) var airPlayRouteAwaitsLoad = false
+
+    /// What the transcode route (`LoadOptions.transcodesVideoForAirPlayReceiver`) encodes this session's
+    /// video to, nil while the session hands the source's own video on. For a host's diagnostics; the
+    /// route needs nothing from the host while it runs.
+    @Published public internal(set) var videoTranscode: VideoTranscodeStatus?
+
     nonisolated static func airPlayPictureStaysLocal(backend: PlaybackBackend,
                                                      wirelessAirPlayRoute: Bool,
                                                      screenMirrored: Bool = false) -> Bool {
@@ -992,6 +1021,7 @@ public final class AetherEngine: ObservableObject {
         EngineLog.emit("[AirPlay] host reports the receiver \(shows ? "shows" : "does not show") video: \(effect)",
             category: .engine)
         recheckInterlaceRouteForAirPlayReceiver()
+        recomputeAirPlayRouteAwaitsLoad()
     }
 
     /// Whether the dual-layer decision should yield to a receiver: a wireless AirPlay output holds the
@@ -1001,15 +1031,47 @@ public final class AetherEngine: ObservableObject {
         wirelessAirPlayRoute && receiverShowsVideo
     }
 
+    /// Whether a session whose route the receiver answer decided waits for the host to load it again:
+    /// the answer changed and the engine cannot reopen the source at its position by itself. nil
+    /// `receiverAtLoad` means the receiver had no say in the route.
+    nonisolated static func airPlayRouteAwaitsLoad(receiverAtLoad: Bool?, receiverNow: Bool,
+                                                   reopensAtPosition: Bool, customSourceIsSeekable: Bool) -> Bool {
+        guard let receiverAtLoad, !reopensAtPosition, customSourceIsSeekable else { return false }
+        return receiverAtLoad != receiverNow
+    }
+
+    func recomputeAirPlayRouteAwaitsLoad() {
+        let awaits = playbackBackend != .none && isCustomSource && (Self.airPlayRouteAwaitsLoad(
+            receiverAtLoad: airPlayRouteReceiverAtLoad,
+            receiverNow: Self.airPlayVideoReceiverHoldsRoute(
+                wirelessAirPlayRoute: Self.isWirelessAirPlayRoute(),
+                receiverShowsVideo: airPlayReceiverShowsVideo),
+            reopensAtPosition: interlaceRouteReopensAtPosition,
+            customSourceIsSeekable: customSourceIsSeekable)
+            || (airPlayTranscodeRefusalAwaitsLoad && customSourceIsSeekable))
+        guard airPlayRouteAwaitsLoad != awaits else { return }
+        airPlayRouteAwaitsLoad = awaits
+        if awaits {
+            EngineLog.emit("[AirPlay] a custom source: the receiver answer its route was "
+                           + "decided with changed; the route follows at the host's next load", category: .engine)
+        }
+    }
+
     /// Idempotent, and logged on each change, so a report shows when the receiver lost the picture.
     func recomputeAirPlayPictureStaysLocal() {
+        recomputeAirPlayRouteAwaitsLoad()
         let next = Self.airPlayPictureStaysLocal(backend: playbackBackend,
                                                  wirelessAirPlayRoute: Self.isWirelessAirPlayRoute(),
                                                  screenMirrored: screenMirrored)
         let canMove = Self.airPlayPictureCanMoveToReceiver(
-            staysLocal: next, interlaceReceiverAtLoad: interlaceRouteReceiverAtLoad,
+            staysLocal: next, interlaceReceiverAtLoad: airPlayRouteReceiverAtLoad,
             reopensAtPosition: interlaceRouteReopensAtPosition)
         if airPlayPictureCanMoveToReceiver != canMove { airPlayPictureCanMoveToReceiver = canMove }
+        let follows = Self.airPlayPictureFollowsReceiver(
+            staysLocal: next, receiverAtLoad: airPlayRouteReceiverAtLoad,
+            reopensAtPosition: interlaceRouteReopensAtPosition,
+            customSourceIsSeekable: isCustomSource && customSourceIsSeekable)
+        if airPlayPictureFollowsReceiver != follows { airPlayPictureFollowsReceiver = follows }
         guard airPlayPictureStaysLocal != next else { return }
         airPlayPictureStaysLocal = next
         EngineLog.emit(
@@ -1485,12 +1547,19 @@ public final class AetherEngine: ObservableObject {
     /// same gap on a foreground episode change, so it may request the handover explicitly
     /// (`hostRequested`). Neither applies unless the outgoing backend is native: there is no item to
     /// keep on the software path, and a native successor to a software session builds a fresh host.
+    ///
+    /// `playingInBackground` (AE#1217 device run): a load while the app plays in the background. The
+    /// teardown's pause and nil item end the app's playback there, and iOS refuses a start from the
+    /// background, so every play() of the new item answered SetRateFailed, on AirPlay and off it. The
+    /// item kept attached keeps the app playing through the gap. The torn-down item's
+    /// external-playback edge, which also cleared the AirPlay flag, does not happen either.
     nonisolated static func shouldHandOverItemInPlace(
         pipActive: Bool,
         hostRequested: Bool = false,
+        playingInBackground: Bool = false,
         priorBackendWasNative: Bool
     ) -> Bool {
-        priorBackendWasNative && (pipActive || hostRequested)
+        priorBackendWasNative && (pipActive || hostRequested || playingInBackground)
     }
 
     /// Whether `load()` hands its teardown a `NativeAVPlayerHost` to keep (issue #15).
@@ -1586,6 +1655,7 @@ public final class AetherEngine: ObservableObject {
         return Self.shouldHandOverItemInPlace(
             pipActive: pictureInPictureActive,
             hostRequested: hostRequested,
+            playingInBackground: isBackgrounded && backgroundPlaybackEnabled && state == .playing,
             priorBackendWasNative: priorBackendWasNative
         )
     }
@@ -3175,6 +3245,24 @@ public final class AetherEngine: ObservableObject {
     /// receiver held the AirPlay route at that load (true: native, so the receiver gets a picture; false:
     /// the software deinterlacer). nil when interlace had no say. Cleared in stopInternal.
     var interlaceRouteReceiverAtLoad: Bool?
+    /// The transcode route (`LoadOptions.transcodesVideoForAirPlayReceiver`): set when this session's
+    /// source is one the route takes while a video receiver holds the AirPlay route, to whether one
+    /// did at that load (true: transcoded on the native route; false: wherever the routing left it).
+    /// nil when the route has no say. Cleared in stopInternal.
+    var transcodeRouteReceiverAtLoad: Bool?
+    /// The codec this session's video is encoded to, nil off the transcode route. A rebuild of the
+    /// native session keeps it.
+    var sessionVideoTranscodeCodec: VideoTranscodeCodec?
+    /// What a receiver refused of the transcode route this process, by route UID. Nothing reports what
+    /// a receiver decodes, so each rung is offered once and remembered, like `airPlayReceiversRefusingHDRMaster`.
+    var airPlayReceiversRefusingTranscode: [String: AirPlayTranscodeDecision.RefusalBook] = [:]
+    var airPlayTranscodeWatchdog: Task<Void, Never>?
+    /// A custom source whose receiver refused the transcode: the route is decided again at the host's
+    /// next load, which `airPlayRouteAwaitsLoad` asks for. Cleared in stopInternal.
+    var airPlayTranscodeRefusalAwaitsLoad = false
+    /// TEST-ONLY: take the transcode route as if a video receiver held the wireless route, which a Mac
+    /// never has. Unset in shipping builds.
+    nonisolated(unsafe) static var forceAirPlayTranscodeRouteForTesting = false
 
     /// In-flight probe demuxer. Registered before the detached open so stopInternal can markClosed() it:
     /// without this, player dismissal/channel zapping left the probe reconnecting through subsequent sessions.
@@ -6598,7 +6686,10 @@ public final class AetherEngine: ObservableObject {
                 fieldOrder: detectedFieldOrder,
                 spsIndicatesInterlaced: spsIndicatesInterlaced)
         interlaceRouteReceiverAtLoad = declaredInterlaceRoutesSoftware ? airPlayVideoReceiver : nil
-        if VideoRoutingPolicy.declaredInterlaceYieldsToAirPlayReceiver(
+        // With the transcode route on, the receiver gets this source deinterlaced instead; the route is
+        // decided below, after the frame sample, and falls back to this rule where it is not taken.
+        if !options.transcodesVideoForAirPlayReceiver,
+           VideoRoutingPolicy.declaredInterlaceYieldsToAirPlayReceiver(
             declaredInterlaceRoutesSoftware: declaredInterlaceRoutesSoftware,
             airPlayVideoReceiver: airPlayVideoReceiver) {
             useSoftwarePath = false
@@ -6839,12 +6930,69 @@ public final class AetherEngine: ObservableObject {
         sourceVideoProcessingPlan = processingDecision.plan
         sourceSoftwareOnlyForVideoProcessing = sourceVideoProcessingPlan != nil && !useSoftwarePath
         if sourceVideoProcessingPlan != nil { useSoftwarePath = true }
+        // The transcode route, after every decision that can put the source on the software host: it
+        // takes what the receiver would otherwise get no picture of.
+        var videoTranscodeCodec: VideoTranscodeCodec?
+        transcodeRouteReceiverAtLoad = nil
+        if options.transcodesVideoForAirPlayReceiver, probeOpened,
+           let vStream = probe.stream(at: probe.videoStreamIndex), let cp = vStream.pointee.codecpar {
+            let receiverHoldsRoute = airPlayVideoReceiver || Self.forceAirPlayTranscodeRouteForTesting
+            let receiverUID = Self.currentAirPlayReceiverUID()
+            let cannotRepresent = Self.dvConfig(stream: vStream).map {
+                VideoRoutingPolicy.softwarePathCannotRepresent(
+                    codecID: detectedCodecID, dvProfile: correctedDVProfile ?? $0.profile,
+                    dvBlCompatID: $0.blCompatID, presentsDolbyVisionBaseLayer: presentsDolbyVisionBaseLayer)
+            } ?? false
+            let source = AirPlayTranscodeDecision.Source(
+                codecpar: cp,
+                routedSoftware: useSoftwarePath,
+                isLive: options.isLive,
+                isSeekable: probe.isSourceSeekable,
+                hostAskedForSoftware: options.preferredDecodePath == .software,
+                softwareOnlyStage: dualLayerDecision.isTaken || multiviewCarriage || containerStereoType != nil
+                    || sourceUpscalePlan != nil || sourceVideoProcessingPlan != nil,
+                softwareCannotRepresent: cannotRepresent)
+            let decision = AirPlayTranscodeDecision.decide(
+                enabled: true, source: source,
+                refusals: receiverUID.flatMap { airPlayReceiversRefusingTranscode[$0] }?
+                    .refusals(at: Self.monotonicSeconds()) ?? .init(),
+                hardwareEncoder: {
+                    VideoTranscoder.hardwareEncoderAvailable(
+                        codec: $0, width: source.width, height: source.height,
+                        isTenBit: $0 == .hevc && (source.isTenBit || source.isHDR))
+                })
+            if decision.codec != nil { transcodeRouteReceiverAtLoad = receiverHoldsRoute }
+            if receiverHoldsRoute {
+                if let line = decision.logLine { EngineLog.emit(line, category: .engine) }
+                if let codec = decision.codec {
+                    videoTranscodeCodec = codec
+                    useSoftwarePath = false
+                    requiresDeinterlaceWarmup = false
+                }
+            }
+        }
+        // AE#1070, for a load with the transcode route on that did not take it: the receiver gets the
+        // interlaced stream as it is rather than no picture.
+        if options.transcodesVideoForAirPlayReceiver, videoTranscodeCodec == nil, useSoftwarePath,
+           options.preferredDecodePath != .software,
+           sourceUpscalePlan == nil, sourceVideoProcessingPlan == nil,
+           VideoRoutingPolicy.declaredInterlaceYieldsToAirPlayReceiver(
+               declaredInterlaceRoutesSoftware: declaredInterlaceRoutesSoftware && !frameSampleRefutesInterlace,
+               airPlayVideoReceiver: airPlayVideoReceiver) {
+            useSoftwarePath = false
+            requiresDeinterlaceWarmup = false
+            EngineLog.emit(
+                "[AirPlay] AE#1070 interlaced H.264 with a video receiver on the wireless route: taking the "
+                + "native route so the receiver gets the picture, without this device's deinterlacer",
+                category: .engine)
+        }
+        sessionVideoTranscodeCodec = videoTranscodeCodec
         // TEST-ONLY: forces SW path for aetherctl live --sw; unset in shipping builds.
         if Self.forceSoftwarePathForTesting {
             useSoftwarePath = true
             EngineLog.emit("[AetherEngine] TEST override: forcing software path", category: .engine)
         }
-        EngineLog.emit("[AetherEngine] dispatch: codec=\(detectedCodecID.rawValue) → \(useSoftwarePath ? "software" : "native")", category: .engine)
+        EngineLog.emit("[AetherEngine] dispatch: codec=\(detectedCodecID.rawValue) → \(useSoftwarePath ? "software" : "native")\(videoTranscodeCodec.map { " (transcoded to \($0.rawValue))" } ?? "")", category: .engine)
         // #361: routing is settled here and not at the first `useSoftwarePath` assignment; the
         // interlace refute probe and the VideoToolbox capability probe above can both overturn it,
         // and the refute probe decodes a real sample, which is work worth showing.
@@ -6991,6 +7139,10 @@ public final class AetherEngine: ObservableObject {
                     // paused session, which mounts paused) never decoded the frame at the playhead.
                     softwareHost?.pause()
                 }
+                // The receiver answer can change while a load runs (the host learns that this output
+                // is audio-only), and the recheck only acts on a settled session: ask again now, so a
+                // route decided for the old answer does not stand until the next route change.
+                recheckInterlaceRouteForAirPlayReceiver()
                 startMemoryProbe()
                 startLiveTelemetrySampler()
                 armDisplayModeDiagnostic(gen: gen, backend: "software",
@@ -7070,6 +7222,7 @@ public final class AetherEngine: ObservableObject {
                     // this; fresh joins keep the verified seek-to-0.
                     liveRejoin: options.isLiveRejoin,
                     preopenedDemuxer: probeOpened ? probe : nil,
+                    videoTranscode: videoTranscodeCodec,
                     autostarts: Self.loadPerformsAutostart(options),
                     generation: gen,
                     resolvePanelRouting: panelRoutingSettled ? nil : {
@@ -7152,7 +7305,12 @@ public final class AetherEngine: ObservableObject {
                     // #227: a receiver that refuses the playlist it was handed neither fails the item nor
                     // reports a rejection, so the gate above cannot see it. Watch the clock instead.
                     armAirPlayProgressWatchdog(gen: gen, position: startPosition ?? 0)
+                    armAirPlayTranscodeWatchdog(gen: gen)
                 }
+                // The receiver answer can change while a load runs (the host learns that this output
+                // is audio-only), and the recheck only acts on a settled session: ask again now, so a
+                // route decided for the old answer does not stand until the next route change.
+                recheckInterlaceRouteForAirPlayReceiver()
                 startMemoryProbe()
                 startLiveTelemetrySampler()
                 armDisplayModeDiagnostic(gen: gen, backend: "native",
@@ -8778,6 +8936,11 @@ public final class AetherEngine: ObservableObject {
                 // still exactly like a refusal, and the fallback would resume it against the viewer's
                 // pause. The rebuild armed this only for an autostart load for the same reason.
                 guard host.transportIntentIsPlaying else { return }
+                guard self.airPlayReceiverStartIsJudgeable(host: host) else {
+                    EngineLog.emit("[AirPlay] the item failed on this side; no verdict on the playlist the receiver was handed",
+                                   category: .engine)
+                    return
+                }
                 let now = DispatchTime.now().uptimeNanoseconds
                 let pausedAgainstIntent = host.timeControlStatus == .paused
                 if pausedAgainstIntent { pausedSince = pausedSince ?? now } else { pausedSince = nil }
@@ -8800,6 +8963,16 @@ public final class AetherEngine: ObservableObject {
                 }
             }
         }
+    }
+
+    /// See `AirPlayPlaylistDecision.receiverStartIsJudgeable`. Shared by the playlist watchdog and the
+    /// transcode route's start watch.
+    @MainActor
+    func airPlayReceiverStartIsJudgeable(host: NativeAVPlayerHost) -> Bool {
+        let sessionErrored: Bool
+        if case .error = state { sessionErrored = true } else { sessionErrored = false }
+        return AirPlayPlaylistDecision.receiverStartIsJudgeable(
+            itemFailed: host.avPlayer.currentItem?.status == .failed, sessionErrored: sessionErrored)
     }
 
     /// The receiver never started on the playlist it was handed (#227): reload the LAN media playlist, which
@@ -8874,7 +9047,8 @@ public final class AetherEngine: ObservableObject {
         airPlayItemSwapSettling = false
     }
 
-    private func handleExternalPlaybackChange(active: Bool) {
+    /// Internal for the tests, which stand in for the player's external-playback edge.
+    func handleExternalPlaybackChange(active: Bool) {
         // The AVPlayer-output FEL route draws the picture in a layer of this device; a screen that takes
         // the picture does not show it. Hand the picture back to AVPlayer (the 8.1 base layer) first, so
         // the reload or item swap below starts from a player that renders its own frames again.
@@ -8912,6 +9086,13 @@ public final class AetherEngine: ObservableObject {
         }
         let wantAirPlay = active && !wired
         guard wantAirPlay != airPlayActive else { return }
+        if Self.externalPlaybackEdgeIsTeardown(active: active, sessionMounted: playbackBackend != .none,
+                                               wirelessRouteHolds: Self.isWirelessAirPlayRoute()) {
+            EngineLog.emit("[AirPlay] external playback false from a player being torn down while the "
+                           + "wireless route holds; the next session is served to the receiver", category: .engine)
+            return
+        }
+        EngineLog.emit("[AirPlay] airPlayActive \(airPlayActive) -> \(wantAirPlay)", category: .engine)
         airPlayActive = wantAirPlay
         applyAirPlayImpliedNativeRendering(wirelessActive: wantAirPlay)
         // Reload so the load path rebuilds the playback URL on the LAN IP (active) or back on 127.0.0.1
@@ -8927,6 +9108,17 @@ public final class AetherEngine: ObservableObject {
                        + (loadedOptions.nativeRemoteHLS ? " (remote-HLS bypass on its #316 subtitle origin)" : ""),
                        category: .engine)
         Task { try? await reloadAtCurrentPosition() }
+    }
+
+    /// AE#1217 device run: the `false` edge of a player that a new load is tearing down reaches the main
+    /// actor after its session is gone. It cleared `airPlayActive`, the next session was served on
+    /// 127.0.0.1, and a receiver that still held the route got nothing it could fetch until a later edge.
+    /// The audio route outlives the player, so while it is still a wireless receiver the edge is not an
+    /// end of AirPlay. A route that really moved off the receiver is caught at the next load
+    /// (`airPlayAdjustedPlayback`), and a mounted session still takes the edge as before.
+    nonisolated static func externalPlaybackEdgeIsTeardown(active: Bool, sessionMounted: Bool,
+                                                          wirelessRouteHolds: Bool) -> Bool {
+        !active && !sessionMounted && wirelessRouteHolds
     }
 
     /// AE#955: a wireless receiver is a display the host's overlay cannot reach, so the rendition is the
@@ -9004,6 +9196,13 @@ public final class AetherEngine: ObservableObject {
               let host = nativeHost, let session = nativeVideoSession,
               let loopback = session.servingMasterPlaylist
                 ? session.masterPlaylistURL : session.mediaPlaylistURL else { return false }
+        // AE#1217: the edge often lands right after a suspension that took the listener. A swap onto a
+        // dead port fails with -1004; the reload below builds a new server instead.
+        guard session.ensureServerListening() else {
+            EngineLog.emit("[AirPlay] the session's server lost its port; reloading instead of an item swap",
+                           category: .engine)
+            return false
+        }
         // Live: no position, as for any live rejoin (a playhead taken here would be on the outgoing
         // item's axis). On demand: the playhead, as the sequential hop always did.
         let position: Double? = loadedOptions.isLive ? nil : currentTime
@@ -9045,6 +9244,9 @@ public final class AetherEngine: ObservableObject {
             applyNativeSubtitleSelection(track: ordinal)
         }
         armAirPlayProgressWatchdog(gen: loadGeneration, position: position ?? 0)
+        // A session that started on the device meets its receiver here, not at the load: this is
+        // where the codec is first judged.
+        armAirPlayTranscodeWatchdog(gen: loadGeneration)
         return true
     }
 
@@ -9133,6 +9335,14 @@ public final class AetherEngine: ObservableObject {
         airPlayServedMasterToReceiver = false
         #if os(iOS)
         guard airPlayActive else { return (url, session.servingMasterPlaylist) }
+        // A flag kept through a teardown (`externalPlaybackEdgeIsTeardown`) whose route has since left the
+        // receiver: serve the loopback, as for any session without AirPlay.
+        guard Self.isWirelessAirPlayRoute() else {
+            EngineLog.emit("[AirPlay] airPlayActive true -> false at load: the route left the receiver", category: .engine)
+            airPlayActive = false
+            applyAirPlayImpliedNativeRendering(wirelessActive: false)
+            return (url, session.servingMasterPlaylist)
+        }
         let receiverUID = Self.currentAirPlayReceiverUID()
         let refusedBefore = receiverUID.map { airPlayReceiversRefusingHDRMaster.contains($0) } ?? false
         let playlist = AirPlayPlaylistDecision.playlistForReceiver(
@@ -10229,6 +10439,12 @@ public final class AetherEngine: ObservableObject {
         lastRequiresDeinterlaceWarmup = false
         lastInverseTelecine = false
         interlaceRouteReceiverAtLoad = nil
+        transcodeRouteReceiverAtLoad = nil
+        sessionVideoTranscodeCodec = nil
+        airPlayTranscodeRefusalAwaitsLoad = false
+        airPlayTranscodeWatchdog?.cancel()
+        airPlayTranscodeWatchdog = nil
+        if videoTranscode != nil { videoTranscode = nil }
         playlistShiftSeconds = 0
         liveDisplayShiftSeconds = nil
         // AE#105 / AE#270: the display origin belongs to the session that published it. Clearing it here

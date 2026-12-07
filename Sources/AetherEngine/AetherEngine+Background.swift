@@ -27,6 +27,7 @@ extension AetherEngine {
             forName: UIApplication.didEnterBackgroundNotification,
             object: nil, queue: .main
         ) { [weak self] _ in
+            DeinterlaceFilter.appInBackground = true
             Task { @MainActor in
                 guard let self = self else { return }
                 self.noteDidEnterBackground()
@@ -38,6 +39,7 @@ extension AetherEngine {
             forName: UIApplication.didBecomeActiveNotification,
             object: nil, queue: .main
         ) { [weak self] _ in
+            DeinterlaceFilter.appInBackground = false
             Task { @MainActor in
                 guard let self else { return }
                 #if os(iOS)
@@ -55,6 +57,20 @@ extension AetherEngine {
             }
         }
         retainLifecycleObserver(fgObserver)
+
+        #if os(iOS)
+        // AE#1217: iOS reclaims the sockets of an app it suspends. The loopback server's listener then
+        // dies without a stop, and AVPlayer or an AirPlay receiver would be pointed at a dead port the
+        // moment the app is back. willEnterForeground comes before the external-playback edge.
+        let resumeObserver = nc.addObserver(
+            forName: UIApplication.willEnterForegroundNotification,
+            object: nil, queue: .main
+        ) { [weak self] _ in
+            DeinterlaceFilter.appInBackground = false
+            Task { @MainActor in self?.restoreServerAfterSuspension() }
+        }
+        retainLifecycleObserver(resumeObserver)
+        #endif
 
         // AE#597: mediaserverd can reset or be lost underneath a running process, and the platform
         // contract is that every audio and video object the process holds is invalid afterwards and
@@ -628,4 +644,15 @@ extension AetherEngine {
     }
     #endif
     #endif
+
+    /// AE#1217: bind the native session's port again if the suspension took it, or rebuild the session
+    /// when the port is gone for good. A live listener costs one getsockname.
+    @MainActor
+    func restoreServerAfterSuspension() {
+        guard playbackBackend == .native, let session = nativeVideoSession, loadedURL != nil else { return }
+        guard !session.ensureServerListening() else { return }
+        EngineLog.emit("[AetherEngine] the session's server lost its port in the suspension; reloading",
+                       category: .engine)
+        Task { try? await reloadAtCurrentPosition() }
+    }
 }
