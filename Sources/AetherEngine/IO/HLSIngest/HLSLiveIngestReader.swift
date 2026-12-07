@@ -825,8 +825,9 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
                 let servedSegment = media.segments.last?.duration ?? media.targetDuration
                 refreshInterval = min(6, max(1, min(servedSegment, media.targetDuration) / 2))
 
-                // A batch whose segments a companion stepped over (AE#1221) was still the join.
-                let isJoin = !sniffedFirstSegment && skippedSilentLeadingSegments == 0
+                // A batch a companion stepped over whole (AE#1221) delivered nothing, so the next one
+                // is the join: its first segment is where the stream really starts.
+                let isJoin = !sniffedFirstSegment
                 let fresh = tracker.newSegments(in: media)
                 if tracker.stallCount > transport.deadlines.stalledRefreshes { throw HLSIngestError.ingestStalled }
                 if pacer != nil, !fresh.isEmpty, tracker.lastBatchRejoinedAtEdge {

@@ -566,7 +566,7 @@ How to answer it:
 
 The engine remembers one expensive finding per URL: a master playlist that advertises HEVC while delivering MPEG-TS (the #168 carriage verdict). It is remembered per exact absolute URL for six hours, 32 entries. So the retune goes straight onto the live ingest and skips the doomed native attempt and its watchdog wait.
 
-The verdict is kept only once the ingest actually opened. When the reroute fails to open (AE#1221), the engine goes back to the native mount itself and remembers the opposite for 30 minutes: loads of that URL stay native and the watchdog stays off. Before, a failed reroute was remembered as a verdict, and every retune of the channel failed the same way within half a second.
+The verdict is kept only once the ingest actually opened (AE#1221). When the reroute opens a stream the ingest cannot play, the load ends in `.error` as before, and the engine remembers the opposite for 30 minutes: your next load of that URL stays native and the watchdog stays off. A network failure on the reroute is not remembered either way. Before, a failed reroute was remembered as a verdict, and every retune of the channel failed the same way within half a second.
 
 A URL with a token that rotates per session misses that memory and pays the one-time discovery again on every retune. Keep that in mind if you measure a first-frame budget against the retune.
 

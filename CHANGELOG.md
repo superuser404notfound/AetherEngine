@@ -168,8 +168,8 @@ the public-API contract.
   decodes a picture (`presentationSize`), and either witness keeps the native session. The ingest then failed
   because the audio rendition opened on a bumper segment without audio: the companion reader now steps over
   up to four such leading segments. And the failed reroute was remembered as a verdict, so every host retry
-  failed again in half a second. The verdict is now kept only once the ingest opened; a reroute that fails
-  goes back to the native mount, with the watchdog off for that master for 30 minutes.
+  failed again in half a second. The verdict is now kept only once the ingest opened. When the ingest could
+  not play the stream, the host's next load of that master stays native with the watchdog off for 30 minutes.
 
 - **A load while a video plays in the background starts (AE#1217).** The load paused and emptied the player,
   after which iOS refused every start of the new title (`SetRateFailed`), on AirPlay and off it. The playing

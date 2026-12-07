@@ -61,6 +61,21 @@ struct Issue1221SilentCompanionTests {
         #expect(TransportStreamAudioPresence.classify(Self.segment(streamTypes: [0x1B, 0x0F], marker: 1)) == .mayCarryAudio)
     }
 
+    @Test("a second PMT that names audio keeps the segment, whatever the first one said")
+    func everyPMTCounts() {
+        let silent = Self.segment(streamTypes: [0x1B], marker: 1)
+        let audible = Self.segment(streamTypes: [0x0F], marker: 2)
+        #expect(TransportStreamAudioPresence.classify(silent + audible) == .mayCarryAudio)
+    }
+
+    @Test("only the head of a segment is read")
+    func scanStopsAtTheLimit() {
+        let filler = Data([UInt8](repeating: 0, count: 188).enumerated().map { $0.offset == 0 ? 0x47 : 0xFF })
+        let packets = TransportStreamAudioPresence.scanLimit / 188 + 1
+        let late = Data((0..<packets).flatMap { _ in filler }) + Self.segment(streamTypes: [0x1B], marker: 1)
+        #expect(TransportStreamAudioPresence.classify(late) == .inconclusive)
+    }
+
     @Test("bytes without a PMT, or not TS at all, prove nothing")
     func inconclusive() {
         #expect(TransportStreamAudioPresence.classify(Data(Self.pat)) == .inconclusive)
@@ -82,14 +97,25 @@ struct Issue1221SilentCompanionTests {
         #expect(second == .fire, "no track and no picture is still the #168 shape")
     }
 
-    @Test("a forgotten verdict is no longer remembered")
-    func forget() throws {
-        var memory = RerouteVerdictMemory()
-        let url = try #require(URL(string: "http://origin/live/master.m3u8"))
-        memory.record(url, now: Date())
-        memory.forget(url)
-        let remembered = memory.remembers(url, now: Date())
-        #expect(!remembered)
+    @Test("the probe's HEVC-in-TS verdict outranks a presentation size")
+    func probeEvidenceBeforePresentationSize() {
+        var dog = RemoteHLSIngestFallback.Watchdog(graceTicks: 8)
+        let verdict = dog.tick(videoTrackCount: 0, presentsVideo: true, variantsAdvertiseVideo: true,
+                               carriageEvidence: .transportStreamHEVC)
+        #expect(verdict == .fire)
+    }
+
+    @Test("only a stream the ingest opened and could not play is remembered, never a network failure")
+    func streamShapedFailures() {
+        typealias E = HLSVideoEngine.HLSVideoEngineError
+        #expect(RemoteHLSIngestFallback.ingestFailureIsStreamShaped(
+            E.openFailed(reason: HLSVideoEngine.companionWithoutAudioReason)))
+        #expect(RemoteHLSIngestFallback.ingestFailureIsStreamShaped(E.noVideoStream))
+        #expect(!RemoteHLSIngestFallback.ingestFailureIsStreamShaped(
+            E.openFailed(reason: "demuxed-audio companion produced no classifiable first segment")),
+            "a companion whose ingest died is the origin's moment")
+        #expect(!RemoteHLSIngestFallback.ingestFailureIsStreamShaped(URLError(.timedOut)))
+        #expect(!RemoteHLSIngestFallback.ingestFailureIsStreamShaped(HLSIngestError.ingestStalled))
     }
 
     // MARK: - Companion reader

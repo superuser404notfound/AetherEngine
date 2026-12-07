@@ -1015,7 +1015,6 @@ extension AetherEngine {
             "[AetherEngine] \(reason); rerouting onto the live-ingest loopback path (TS -> fMP4 remux)",
             category: .engine
         )
-        let nativeOptions = loadedOptions
         var options = loadedOptions
         options.nativeRemoteHLS = false
         let reader = HLSLiveIngestReader.engineIngest(playlistURL: url, httpHeaders: options.httpHeaders,
@@ -1029,19 +1028,16 @@ extension AetherEngine {
             if rememberVerdict { rerouteVerdictMemory.record(url, now: Date()) }
         } catch is CancellationError {
         } catch {
+            // load() has already surfaced .error state on its failure paths; the host retries from there.
             EngineLog.emit("[AetherEngine] #168: ingest reroute load failed: \(error)", category: .engine)
-            guard rememberVerdict else { return }
             // AE#1221: the watchdog's verdict is a guess, and the session it replaced may have been
-            // playing. Go back to it, with the watchdog off for this master, instead of leaving the
-            // viewer on an error the engine caused. An origin refusal (AE#363) has nothing to go back to.
-            rerouteVerdictMemory.forget(url)
-            ingestRerouteFailures.record(url, now: Date())
-            EngineLog.emit("[AetherEngine] AE#1221: returning to the native mount", category: .engine)
-            do {
-                _ = try await load(url: url, options: nativeOptions)
-            } catch is CancellationError {
-            } catch {
-                EngineLog.emit("[AetherEngine] AE#1221: native remount failed: \(error)", category: .engine)
+            // playing. When the stream itself cannot play on the ingest, the host's next load of this
+            // master keeps the native mount with the watchdog off. An origin refusal (AE#363) never
+            // records this: the native mount was refused, so there is nothing to keep.
+            if rememberVerdict, RemoteHLSIngestFallback.ingestFailureIsStreamShaped(error) {
+                ingestRerouteFailures.record(url, now: Date())
+                EngineLog.emit("[AetherEngine] AE#1221: the next load of this master stays native, watchdog off",
+                               category: .engine)
             }
         }
     }

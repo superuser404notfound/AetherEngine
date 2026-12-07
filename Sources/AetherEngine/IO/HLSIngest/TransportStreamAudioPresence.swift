@@ -7,19 +7,24 @@ import Foundation
 /// open ends inside that one segment and finds no audio, even when the next segment carries it. The
 /// companion reader uses this to step over such leading segments.
 ///
-/// Only a positive "no audio here" verdict skips anything: a PMT that names a stream type this check
-/// does not know (private data, a new codec) counts as possibly audio, so the reader keeps it.
+/// Only a positive "no audio here" verdict skips anything. Every PMT section in the head is read, a
+/// stream type this check does not know (private data, a new codec) counts as possibly audio, and a
+/// section cut short by its packet proves nothing.
 enum TransportStreamAudioPresence {
     enum Verdict: Equatable {
-        /// The PMT names an audio stream, or a stream that could be one.
+        /// A PMT names an audio stream, or a stream that could be one.
         case mayCarryAudio
-        /// The PMT names only stream types that are never audio.
+        /// Every PMT read names only stream types that are never audio.
         case noAudio
-        /// No complete PMT in the bytes, or not MPEG-TS at all.
+        /// No complete PMT in the bytes read, or not MPEG-TS at all.
         case inconclusive
     }
 
     private static let packetSize = 188
+
+    /// A muxer repeats PAT and PMT at the start of every segment, so the head is enough and a 4 MB
+    /// segment is not walked to its end.
+    static let scanLimit = 64 * 1024
 
     /// Video, metadata and ID3 stream types. Anything outside this list keeps the segment.
     static let nonAudioStreamTypes: Set<UInt8> = [
@@ -35,25 +40,29 @@ enum TransportStreamAudioPresence {
     ]
 
     static func classify(_ data: Data) -> Verdict {
-        let bytes = [UInt8](data)
-        guard bytes.count >= packetSize, bytes[0] == 0x47 else { return .inconclusive }
-        var packetStart = 0
-        while packetStart + packetSize <= bytes.count {
-            guard bytes[packetStart] == 0x47 else { return .inconclusive }
-            if let streamTypes = programMapStreamTypes(bytes, packetStart: packetStart) {
-                return streamTypes.allSatisfy(nonAudioStreamTypes.contains) && !streamTypes.isEmpty
-                    ? .noAudio : .mayCarryAudio
+        data.withUnsafeBytes { raw -> Verdict in
+            let bytes = raw.bindMemory(to: UInt8.self)
+            let end = min(bytes.count, scanLimit) / packetSize * packetSize
+            guard end > 0, bytes[0] == 0x47 else { return .inconclusive }
+            var sawSilentPMT = false
+            var packetStart = 0
+            while packetStart < end {
+                guard bytes[packetStart] == 0x47 else { return .inconclusive }
+                if let streamTypes = programMapStreamTypes(bytes, packetStart: packetStart) {
+                    if streamTypes.isEmpty || !streamTypes.allSatisfy(nonAudioStreamTypes.contains) {
+                        return .mayCarryAudio
+                    }
+                    sawSilentPMT = true
+                }
+                packetStart += packetSize
             }
-            packetStart += packetSize
+            return sawSilentPMT ? .noAudio : .inconclusive
         }
-        return .inconclusive
     }
 
-    /// The elementary stream types of the PMT section this packet opens, nil when it opens none.
-    /// A section split across packets is read as far as its first packet goes, so a list cut short
-    /// can only miss a stream; a missing stream that is audio would turn `noAudio` into a wrong skip,
-    /// which is why a cut list reads as nil (inconclusive) instead.
-    private static func programMapStreamTypes(_ bytes: [UInt8], packetStart: Int) -> [UInt8]? {
+    /// The elementary stream types of the PMT section this packet opens, nil when it opens none or the
+    /// section runs past the packet (a list cut short could hide the audio stream).
+    private static func programMapStreamTypes(_ bytes: UnsafeBufferPointer<UInt8>, packetStart: Int) -> [UInt8]? {
         guard bytes[packetStart + 1] & 0x40 != 0 else { return nil } // payload_unit_start
         let adaptationControl = (bytes[packetStart + 3] >> 4) & 0x03
         guard adaptationControl == 1 || adaptationControl == 3 else { return nil }
@@ -67,7 +76,7 @@ enum TransportStreamAudioPresence {
         guard payload + 12 <= packetEnd, bytes[payload] == 0x02 else { return nil }
         let sectionLength = (Int(bytes[payload + 1] & 0x0F) << 8) | Int(bytes[payload + 2])
         let sectionEnd = payload + 3 + sectionLength - 4 // before the CRC
-        guard sectionEnd <= packetEnd else { return nil }
+        guard sectionLength >= 13, sectionEnd <= packetEnd else { return nil }
         let programInfoLength = (Int(bytes[payload + 10] & 0x0F) << 8) | Int(bytes[payload + 11])
         var stream = payload + 12 + programInfoLength
         var types: [UInt8] = []

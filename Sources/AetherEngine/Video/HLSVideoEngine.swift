@@ -1653,6 +1653,9 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// this reader (owned by the host's main reader). nil for muxed-audio sessions.
     private let companionAudioReader: IOReader?
 
+    /// AE#1221: the reroute reads this reason as a property of the stream, not of the moment.
+    static let companionWithoutAudioReason = "demuxed-audio companion has no audio stream"
+
     /// Open the side demuxer over a demuxed-audio rendition and make it the session's audio source.
     private func openCompanionAudio(_ companion: IOReader) throws -> Demuxer {
         let formatHint: String
@@ -1677,7 +1680,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         guard side.audioStreamIndex >= 0,
               let sideAudioStream = side.stream(at: side.audioStreamIndex) else {
             side.close()
-            throw HLSVideoEngineError.openFailed(reason: "demuxed-audio companion has no audio stream")
+            throw HLSVideoEngineError.openFailed(reason: Self.companionWithoutAudioReason)
         }
         // Packed audio: anchor synthesized side-audio clock on the ID3 PRIV program-clock timestamp
         // rescaled into the side stream's own time base (raw "aac" demuxer: 1/28224000).

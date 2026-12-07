@@ -30,10 +30,6 @@ struct RerouteVerdictMemory {
         }
     }
 
-    mutating func forget(_ url: URL) {
-        recordedAt.removeValue(forKey: url.absoluteString)
-    }
-
     /// True while a non-expired verdict exists for this exact URL. Prunes lazily.
     mutating func remembers(_ url: URL, now: Date) -> Bool {
         guard let stamp = recordedAt[url.absoluteString] else { return false }
