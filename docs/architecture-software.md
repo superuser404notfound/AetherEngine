@@ -99,6 +99,8 @@ Every 240 input frames the decoder logs what the deinterlace graph cost its thre
 
 Numbers from a Mac: [measurements.md › Deinterlace graph cost](measurements.md#deinterlace-graph-cost-ae1112).
 
+**In the background the graph is built in software (AE#1217).** iOS refuses GPU command buffers from an app in the background (`kIOGPUCommandBufferCallbackErrorBackgroundExecutionNotPermitted`). The Metal graph built there cost about 300 ms on the decode thread and failed on its first frame, at every producer restart. `DeinterlaceFilter.appInBackground`, set by the engine's lifecycle observers, makes `.auto` build the software graph straight away. A GPU graph that the background stops anyway is dropped without counting toward `maxGraphErrors`, and the next graph built in the foreground tries the GPU again.
+
 ### VP9 hardware decode
 
 The software host first tries a hardware-only VideoToolbox session for VP9 profile 0 (8-bit 4:2:0) and profile 2 (10-bit 4:2:0).

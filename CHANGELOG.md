@@ -152,6 +152,34 @@ the public-API contract.
 
 ### Fixed
 
+- **A load while a video plays in the background starts (AE#1217).** The load paused and emptied the player,
+  after which iOS refused every start of the new title (`SetRateFailed`), on AirPlay and off it. The playing
+  item now stays attached until the new one replaces it, as under PiP. On AirPlay the emptied player's
+  external-playback edge also cleared the engine's AirPlay flag, and the next title was served on
+  127.0.0.1, which the receiver cannot reach. The flag now holds while the wireless route does.
+
+- **The loopback server survives a suspension (AE#1217).** iOS reclaims the sockets of a suspended app. The
+  accept loop left without a word, the URLs kept naming the dead port, and the AirPlay swap on return failed
+  with -1004. The server now binds the same port again on `willEnterForeground` and before an AirPlay item
+  swap, and reloads the session when the port is taken.
+
+- **A failed item is no receiver refusal (AE#1217).** The #227 playlist watchdog and the transcode route's
+  start watch booked an Apple TV as refusing HDR masters and HEVC after the -1004 above, and the next HDR
+  title reached it as raw AV1 with no picture. Neither gives a verdict on a failed item or an errored session.
+
+- **A producer near a retained scrub band no longer restarts itself every nine segments (AE#1217).** The
+  check for whether the running producer would deliver a requested segment counted from where it started,
+  not from where it was writing. Every ninth segment then restarted it, an 8 s `nativeScrub` with
+  `isSeeking` and a stalled seek each time.
+
+- **The transcode route rebuilds an encoder whose loss shows only in the frame handler (AE#1217).** On macOS
+  27.2.1 an invalidated compression session took every frame with noErr and failed it in the handler, so
+  every frame after the invalidation was lost.
+
+- **No Metal deinterlace graph in the background (AE#1217).** iOS refuses GPU work there; each producer
+  restart paid about 300 ms for a graph that failed on its first frame. The software graph is built
+  instead, and the GPU comes back in the foreground.
+
 - **Damaged stretches shorter than 10 s are found again, and a gap in the audio alone no longer moves the
   sound (follow-up to PR #1175).** The check for whether the video lost the same stretch as the audio looked at
   where the written video ended. The frame before a gap is written as lasting the whole gap, so every video gap
