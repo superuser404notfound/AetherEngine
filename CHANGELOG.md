@@ -10,7 +10,9 @@ the public-API contract.
 
 ## [Unreleased]
 
-_Nothing yet._
+### Fixed
+
+- **macOS: a native session cast to an AirPlay receiver is served over the LAN address (AE#1223).** The LAN swap (#86) was compiled for iOS only, so a Mac whose route picker sent the player to a receiver handed it `127.0.0.1`, which it cannot reach. macOS has no audio session to read the route from, so the route there is the player's own: it holds while AirPlay is active and the host still plays through the player that went external. See [Formats › Wireless AirPlay](docs/formats.md#wireless-airplay-86-227).
 
 ## [7.79.0] - 2026-12-07
 
