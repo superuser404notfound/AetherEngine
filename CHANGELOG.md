@@ -16,6 +16,8 @@ the public-API contract.
 
 ### Performance
 
+- **The GPU deinterlacer (`bwdif_videotoolbox`) takes about 40% less time per field, with the same output (AE#1193, FFmpegBuild 4.0.1).** Its Metal kernel read the planes through unorm texture views, so every sample went to a float and back, and luma ran the two-lane kernel of the CbCr plane. It now reads integer views and luma gets a one-lane kernel. On an M1, 1080i NV12 went from about 6.1 to 3.7 ms per input frame; the frames equal CPU `bwdif` as before. A device that cannot make the integer views falls back to CPU `bwdif` at runtime, like any GPU deinterlace failure. Not yet timed on an Apple TV.
+
 - **Lanczos upscaling (`upscalesFullHDVideo`) takes about 40% less GPU time, with the same picture (AE#1225).** Each plane ran two kernels, a row pass into a float32 texture of the target width and a column pass from it, with four lanes of arithmetic on planes that have one (luma) or two (CbCr). Now one kernel per plane runs both passes for a 32 x 64 output tile, the rows it needs held in threadgroup memory, with one lane for luma and two for CbCr. A8 and A10X GPUs (16 KB of threadgroup memory) take a 32 x 32 tile. The output is the same bit for bit, which `LanczosFusedKernelTests` now pins against the old kernels. For 1920x1080 to 3840x2160 the GPU time per frame went from 0.43 to 0.24 ms on an M1 Max and from 1.90 to 1.05 ms on an M1. The stage also no longer holds the two temp textures (about 25 MB at 3840 wide). Not yet timed on an Apple TV.
 
 ## [7.79.0] - 2026-12-07

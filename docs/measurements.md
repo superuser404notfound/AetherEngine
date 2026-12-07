@@ -447,6 +447,7 @@ Current rule: [architecture-software.md › Deinterlace timing log](architecture
 - The copy out of FFmpeg's pool costs about a third of the graph at 1080i (3.9 ms for two output frames).
 - `decode` is this thread's wait in libavcodec, not the decode itself: MPEG-2 decodes on frame threads.
 - None of this is an Apple TV figure. The decoder thread's share of a 16.7 ms field interval is what an Apple TV log should be read against.
+- The table predates FFmpegBuild 4.0.1 (AE#1193), whose `bwdif_videotoolbox` reads integer texture views and runs one lane for luma. Run through the FFmpeg CLI on an M1, that took 1080i NV12 at field rate from about 6.1 to 3.7 ms per input frame, with the same frames. The `pull` column above has not been measured again.
 
 ### Segment cutting by decode time
 
