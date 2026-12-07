@@ -232,4 +232,14 @@ struct AirPlayPlaylistDecisionTests {
         #expect(!AetherEngine.externalPlaybackEdgeIsTeardown(active: false, sessionMounted: false, wirelessRouteHolds: false))
         #expect(!AetherEngine.externalPlaybackEdgeIsTeardown(active: true, sessionMounted: false, wirelessRouteHolds: true))
     }
+
+    @Test("AE#1217: in the background an HDR source goes to the receiver as the media playlist")
+    func backgroundHDRGoesStraightToMedia() {
+        // A refused master parks the player, and iOS refuses a start from the background.
+        #expect(AirPlayPlaylistDecision.playlistForReceiver(
+            servingMasterPlaylist: true, sourceIsHDR: true, appInBackground: true) == .media)
+        // SDR keeps its master and its subtitle renditions there.
+        #expect(AirPlayPlaylistDecision.playlistForReceiver(
+            servingMasterPlaylist: true, sourceIsHDR: false, appInBackground: true) == .master)
+    }
 }

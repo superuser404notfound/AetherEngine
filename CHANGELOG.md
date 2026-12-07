@@ -167,6 +167,14 @@ the public-API contract.
   start watch booked an Apple TV as refusing HDR masters and HEVC after the -1004 above, and the next HDR
   title reached it as raw AV1 with no picture. Neither gives a verdict on a failed item or an errored session.
 
+- **An HDR title loaded in the background reaches an AirPlay receiver (AE#1217).** It was handed the HDR
+  master first. A receiver that refused it parked the player, iOS refused every start from the background
+  after that, and the TV stayed black. In the background the receiver gets the media playlist straight away.
+
+- **A player reading ahead is no scrub (AE#1217).** A producer restart far ahead of AVPlayer's own position
+  was reported as a `nativeScrub`, stalled after 8 s, with `isSeeking` the whole time. It is now logged as
+  read-ahead and publishes nothing.
+
 - **A producer near a retained scrub band no longer restarts itself every nine segments (AE#1217).** The
   check for whether the running producer would deliver a requested segment counted from where it started,
   not from where it was writing. Every ninth segment then restarted it, an 8 s `nativeScrub` with

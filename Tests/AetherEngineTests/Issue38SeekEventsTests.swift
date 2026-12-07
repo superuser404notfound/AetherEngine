@@ -257,4 +257,15 @@ struct Issue38SeekEventsTests {
 
         #expect(events.count == 1)
     }
+
+    @Test("AE#1217: a restart far ahead of the playhead is the player reading ahead, not a scrub")
+    func readAheadRestartIsNotAScrub() {
+        // Device run: a restart at 132 s while playing 61 s, and one at 548 s while playing 140 s.
+        #expect(AetherEngine.restartIsReadAhead(restartTarget: 132, playhead: 61))
+        #expect(AetherEngine.restartIsReadAhead(restartTarget: 548, playhead: 140))
+        // A scrub moves AVPlayer to its target first; its restart sits at or just below it.
+        #expect(!AetherEngine.restartIsReadAhead(restartTarget: 84, playhead: 90))
+        #expect(!AetherEngine.restartIsReadAhead(restartTarget: 96, playhead: 90))
+        #expect(!AetherEngine.restartIsReadAhead(restartTarget: .nan, playhead: 0))
+    }
 }

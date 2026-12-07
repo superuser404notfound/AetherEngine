@@ -55,14 +55,19 @@ enum AirPlayPlaylistDecision {
     ///     device takes the HDR branch and the renditions are dropped for no reason.
     ///   - receiverRefusedHDRMaster: this receiver already failed to start on an HDR master this process.
     ///     Skips the offer and the watchdog wait it would cost again.
+    ///   - appInBackground: the app is not in the foreground (AE#1217 device run). A receiver that
+    ///     refuses an HDR master parks the player at paused, and iOS refuses every later start from the
+    ///     background, so the fallback to the media playlist could never play: the TV stayed black.
+    ///     The media playlist goes first there.
     static func playlistForReceiver(
         servingMasterPlaylist: Bool,
         sourceIsHDR: Bool,
-        receiverRefusedHDRMaster: Bool = false
+        receiverRefusedHDRMaster: Bool = false,
+        appInBackground: Bool = false
     ) -> ReceiverPlaylist {
         guard servingMasterPlaylist else { return .media }
         guard sourceIsHDR else { return .master }
-        return receiverRefusedHDRMaster ? .media : .master
+        return receiverRefusedHDRMaster || appInBackground ? .media : .master
     }
 
     /// Whether the playlist handed to the receiver carries the `EXT-X-MEDIA:TYPE=SUBTITLES` renditions.
