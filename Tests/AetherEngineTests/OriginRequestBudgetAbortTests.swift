@@ -6,7 +6,7 @@ import Foundation
 /// down session stayed in the origin's FIFO and in the race for the next pacer token, and could take
 /// the very slot the new session was waiting for. `shouldAbort` is polled once per slice in both
 /// waits, and an aborted caller consumes nothing.
-@Suite("Origin request budget abort", .serialized)
+@Suite("Origin request budget abort", .serialized, .timeLimit(.minutes(3)))
 struct OriginRequestBudgetAbortTests {
 
     @Test("a strict metadata caller never overcommits a full origin on timeout")
@@ -556,8 +556,11 @@ struct OriginRequestBudgetAbortTests {
 
         let parkedTicket = FlagBox<OriginRequestBudget.Ticket?>(nil)
         let parkedDone = FlagBox(false)
+        // The waiter has to still be parked when the test looks for it. With 0.4 s it gave up while a
+        // loaded CI runner left this task unscheduled, `waiting == 1` never came true, and the run hung.
+        // The redirect wakes it at once; the suite's time limit catches a waiter that stays stranded.
         Thread.detachNewThread {
-            parkedTicket.value = budget.acquire(for: cdn, label: "w1", timeout: 0.4, overcommit: .pacerOnly)
+            parkedTicket.value = budget.acquire(for: cdn, label: "w1", timeout: 600, overcommit: .pacerOnly)
             parkedDone.value = true
         }
         try await waitFor { budget.snapshot(for: cdn)?.waiting == 1 }

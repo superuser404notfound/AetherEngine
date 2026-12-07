@@ -1,5 +1,6 @@
 import CommonCrypto
 import Foundation
+import os
 import Testing
 @testable import AetherEngine
 
@@ -1024,6 +1025,26 @@ struct HLSLiveIngestStartupOptimizationTests {
         }.value
         let companion = try #require(reader.companionAudioReader as? HLSLiveIngestReader)
 
+        // `joinIsSpent` latches only when someone reads it, and the producer's no-cut watchdog ends
+        // this load 35 s after its last segment (the fixture cuts two). Read only after `start()`, a
+        // one-thread CI runner that left this task unscheduled that long found the reader closed, and
+        // the fact never came true. A thread reads it from the start, the way manifest renders do.
+        // It also notes whether the companion was closed by then, so the order still counts.
+        let joinSpentSeen = OSAllocatedUnfairLock<(seen: Bool, companionClosed: Bool)>(
+            initialState: (false, false))
+        let stopWatching = OSAllocatedUnfairLock(initialState: false)
+        defer { stopWatching.withLock { $0 = true } }
+        Thread.detachNewThread { [weak reader, weak companion] in
+            while !stopWatching.withLock({ $0 }), let reader {
+                if reader.joinIsSpent {
+                    let closed = companion?.isIngestClosed ?? true
+                    joinSpentSeen.withLock { $0 = (true, closed) }
+                    return
+                }
+                Thread.sleep(forTimeInterval: 0.01)
+            }
+        }
+
         let session = HLSVideoEngine(
             url: URL(string: "aether-custom://source")!,
             isLiveSession: true,
@@ -1043,7 +1064,9 @@ struct HLSLiveIngestStartupOptimizationTests {
 
         #expect(companion.isIngestClosed)
         #expect(companion.bufferedByteCount == 0)
-        try await waitFor { reader.joinIsSpent }
+        try await waitFor { joinSpentSeen.withLock { $0.seen } }
+        #expect(joinSpentSeen.withLock { $0.companionClosed },
+                "joinIsSpent latched while the unusable companion was still open")
     }
 
     @Test("AES-128 key fetch falls back to serial after segment download when origin is single-slot")
