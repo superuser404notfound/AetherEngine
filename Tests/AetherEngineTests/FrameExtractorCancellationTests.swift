@@ -12,6 +12,7 @@ struct FrameExtractorCancellationTests {
         let extractor = resident
             ? FrameExtractor(residentReader: reader, formatHint: "mpegts", identity: "resident-idle")
             : FrameExtractor(reader: reader, formatHint: "mpegts")
+        await extractor.setReadDeadlineForTesting(stillReadDeadlineBeyondTimeLimit)
         await extractor.setIdleIntervalForTesting(.milliseconds(200))
         reader.arm()
         let pending = Task { () -> Bool in
@@ -41,6 +42,7 @@ struct FrameExtractorCancellationTests {
         let reader = StillGateReader(data: try LongGOPTransportStreamFixture.data())
         let extractor = FrameExtractor(reader: reader, formatHint: "mpegts",
                                        yieldWhile: { starved.withLock { $0 } })
+        await extractor.setReadDeadlineForTesting(stillReadDeadlineBeyondTimeLimit)
         await extractor.setIdleIntervalForTesting(.milliseconds(200))
         reader.arm()
         let older = Task { await extractor.preview(at: 2, maxWidth: 16) }
@@ -62,6 +64,7 @@ struct FrameExtractorCancellationTests {
         let reader = StillGateReader(data: try LongGOPTransportStreamFixture.data(), maxReadSize: 1_024)
         let extractor = FrameExtractor(residentReader: reader, formatHint: "mpegts", identity: "resident-cancellation",
                                        residentBudget: stillBudgetBeyondTimeLimit)
+        await extractor.setReadDeadlineForTesting(stillReadDeadlineBeyondTimeLimit)
         let cached = try #require(await extractor.residentPreview(
             rawTarget: 2, refined: false, maxWidth: 16, isCancelled: { false }))
         reader.arm()
@@ -82,6 +85,7 @@ struct FrameExtractorCancellationTests {
         let reader = StillGateReader(data: try LongGOPTransportStreamFixture.data(), maxReadSize: 1_024)
         let extractor = FrameExtractor(residentReader: reader, formatHint: "mpegts", identity: "resident-guards",
                                        residentBudget: stillBudgetBeyondTimeLimit)
+        await extractor.setReadDeadlineForTesting(stillReadDeadlineBeyondTimeLimit)
         _ = try #require(await extractor.residentPreview(
             rawTarget: 2, refined: false, maxWidth: 16, isCancelled: { false }))
         reader.arm()
@@ -110,6 +114,7 @@ struct FrameExtractorCancellationTests {
     func cacheHitSupersedesDecode(mode: FrameMode) async throws {
         let reader = StillGateReader(data: try LongGOPTransportStreamFixture.data())
         let extractor = FrameExtractor(reader: reader, formatHint: "mpegts")
+        await extractor.setReadDeadlineForTesting(stillReadDeadlineBeyondTimeLimit)
         let cached = try #require(await request(extractor, mode: mode, seconds: 2))
         reader.arm()
         let older = Task { await request(extractor, mode: mode, seconds: 22) }
@@ -126,6 +131,7 @@ struct FrameExtractorCancellationTests {
     func callerCancellation() async throws {
         let reader = StillGateReader(data: try LongGOPTransportStreamFixture.data())
         let extractor = FrameExtractor(reader: reader, formatHint: "mpegts")
+        await extractor.setReadDeadlineForTesting(stillReadDeadlineBeyondTimeLimit)
         reader.arm()
         let pending = Task { await extractor.preview(at: 2, maxWidth: 16) }
         defer { reader.release(); pending.cancel() }
@@ -158,6 +164,7 @@ struct FrameExtractorCancellationTests {
         let reader = StillGateReader(data: try LongGOPTransportStreamFixture.data())
         let extractor = FrameExtractor(reader: reader, formatHint: "mpegts",
                                        yieldWhile: { starved.withLock { $0 } })
+        await extractor.setReadDeadlineForTesting(stillReadDeadlineBeyondTimeLimit)
         _ = try #require(await extractor.preview(at: 2, maxWidth: 16))
         reader.arm()
         let older = Task { await extractor.preview(at: 22, maxWidth: 16) }
@@ -174,6 +181,7 @@ struct FrameExtractorCancellationTests {
     func cancelledRequestDoesNotSupersedeDecode() async throws {
         let reader = StillGateReader(data: try LongGOPTransportStreamFixture.data())
         let extractor = FrameExtractor(reader: reader, formatHint: "mpegts")
+        await extractor.setReadDeadlineForTesting(stillReadDeadlineBeyondTimeLimit)
         _ = try #require(await extractor.preview(at: 2, maxWidth: 16))
         reader.arm()
         let older = Task { await extractor.preview(at: 22, maxWidth: 16) }

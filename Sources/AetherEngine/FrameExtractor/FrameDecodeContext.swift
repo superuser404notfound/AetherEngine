@@ -128,6 +128,8 @@ final class FrameDecodeContext: @unchecked Sendable {
     /// chunk returns far sooner; this only bounds a genuinely stalled remote source so
     /// a frozen read cannot pin the FrameExtractor's serial decode queue (issue #27).
     static let stillReadDeadlineSeconds: TimeInterval = 8
+    /// The deadline this context arms. Decode-queue only, like every other field the decode reads.
+    var readDeadlineSeconds = stillReadDeadlineSeconds
 
     /// A still requested more than this many seconds past the demuxer's known duration is treated as
     /// out of range and clamped (see `clampSeekSeconds`). The grace absorbs rounding on a last-frame scrub.
@@ -514,10 +516,10 @@ final class FrameDecodeContext: @unchecked Sendable {
             ctx.pointee.flags2 |= codecFastFlag
         }
 
-        // Bound this decode's HTTP reads so a stalled remote source can't park the
-        // serial decode queue and freeze the scrub preview (issue #27). No-op for
-        // file:// / custom sources. Disarmed on every exit path.
-        demuxer.beginReadDeadline(secondsFromNow: Self.stillReadDeadlineSeconds)
+        // Bound this decode's reads so a stalled source can't park the serial decode queue and
+        // freeze the scrub preview (issue #27). Covers HTTP sources and custom readers
+        // (`CustomIOReaderBridge`), not file:// inputs. Disarmed on every exit path.
+        demuxer.beginReadDeadline(secondsFromNow: readDeadlineSeconds)
         defer { demuxer.endReadDeadline() }
 
         avcodec_flush_buffers(ctx)
