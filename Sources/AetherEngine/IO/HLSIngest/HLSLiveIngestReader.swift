@@ -1,5 +1,6 @@
 import Foundation
 import CommonCrypto
+import os
 
 /// Live HLS ingest as a forward-only `IOReader`. Resolves master -> highest-BANDWIDTH variant, polls the media playlist, fetches MPEG-TS segments through a bounded prefetch pipeline (#177: up to `maxConcurrentSegmentFetches` in flight, committed in playlist order), and exposes a single TS byte stream for `AetherEngine.load(source: .custom(reader, formatHint: "mpegts"), options: <isLive>)`.
 ///
@@ -505,8 +506,8 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
         // AE#1090: a session behind the edge picks up where this reader stopped delivering. The bytes
         // still in the dead FIFO are lost either way, which is a few seconds at 1x pacing, against the
         // whole delay a live-edge rejoin would throw away.
-        let (point, resume, seam) = startLock.withLock {
-            (_reopenJoinPoint ?? _joinPoint, _nextUndeliveredSequence, _carriageSeamSequence)
+        let (point, resume, seam, ownPoint) = startLock.withLock {
+            (_reopenJoinPoint ?? _joinPoint, _nextUndeliveredSequence, _carriageSeamSequence, _joinPoint)
         }
         if let seam {
             // The old stream ended at an init section change; the fresh one starts with the new init
@@ -515,7 +516,9 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
             fresh.setJoinPoint(.sequence(seam))
             fresh.startLock.withLock { fresh._reopenJoinPoint = point }
         } else if point != .liveEdge {
-            fresh.setJoinPoint(resume.map { .sequence($0) } ?? point)
+            // A seam reader that died before its first segment still starts at the seam, never back
+            // at the session's own join point, which would replay what played before the seam.
+            fresh.setJoinPoint(resume.map { .sequence($0) } ?? ownPoint)
         }
         return fresh
     }
@@ -797,6 +800,7 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
                     }
                 }
                 if media.hasUnsupportedEncryption { throw HLSIngestError.encryptedNotSupported }
+                if let invalidMap = media.invalidMap { throw invalidMap }
                 if media.isEncrypted, !loggedEncryptedDirectPlay {
                     loggedEncryptedDirectPlay = true
                     EngineLog.emit(
@@ -1055,10 +1059,20 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
                 }
             }
 
+            // An init that fails lands as empty bytes (a fetched init is never empty). Only the init the
+            // stream starts with fails the ingest. A later one ends the stream at its segment like a
+            // changed init, so a packager that lists the playlist before the ad's init reached the CDN
+            // costs a reopen, not the session.
+            let initFailures = OSAllocatedUnfairLock<[HLSInitSection: Error]>(initialState: [:])
             for (offset, section) in pendingInits.enumerated() {
                 group.addTask {
-                    let bytes = try await self.fetchInitSection(section, mediaURL: mediaURL)
-                    return (-1 - offset, bytes)
+                    do {
+                        return (-1 - offset, try await self.fetchInitSection(section, mediaURL: mediaURL))
+                    } catch {
+                        if Task.isCancelled || error is CancellationError { throw error }
+                        initFailures.withLock { $0[section] = error }
+                        return (-1 - offset, Data())
+                    }
                 }
             }
             spawnDue()
@@ -1098,6 +1112,7 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
                         sniffedFirstSegment = true
                         let section = segment.initSection
                         let sectionBytes = section.flatMap { initBytes[$0] }
+                        if let section, let failure = initFailures.withLock({ $0[section] }) { throw failure }
                         try classifyFirstSegment(head, initSection: sectionBytes)
                         if let section, let sectionBytes {
                             streamInitSection = (section, sectionBytes)
@@ -1108,6 +1123,11 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
                     } else if segment.initSection != streamInitSection?.section {
                         guard let section = segment.initSection, let current = streamInitSection,
                               initBytes[section] == current.bytes else {
+                            if let section = segment.initSection, let failure = initFailures.withLock({ $0[section] }) {
+                                EngineLog.emit("[HLSIngest] init section \(section.uri) failed (\(failure)); "
+                                               + "ending the stream at its segment for a fresh reader to retry",
+                                               category: .engine)
+                            }
                             group.cancelAll()
                             return .carriageSeam(index: nextToCommit - 1)
                         }

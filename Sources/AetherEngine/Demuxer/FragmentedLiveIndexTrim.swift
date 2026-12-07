@@ -25,8 +25,11 @@ enum FragmentedLiveIndexTrim {
     /// Whether the read position is at a segment boundary the index can be dropped at. Every byte
     /// handed to the AVIO buffer must be consumed (`bufferedBytes == 0`), the last one must end a
     /// segment, and the position must not already be 0 (a reset that the demuxer has not read past).
-    static func isAtTrimPoint(bufferedBytes: Int, position: Int64, deliveredUpToSegmentBoundary: Bool) -> Bool {
-        bufferedBytes == 0 && position > 0 && deliveredUpToSegmentBoundary
+    /// The source is asked last and only then: it takes the FIFO's lock, and this runs before every
+    /// packet read while bytes are almost always still buffered.
+    static func isAtTrimPoint(bufferedBytes: Int, position: Int64,
+                              deliveredUpToSegmentBoundary: @autoclosure () -> Bool) -> Bool {
+        bufferedBytes == 0 && position > 0 && deliveredUpToSegmentBoundary()
     }
 
     /// Applies the trim to the AVIO context when it is at a trim point. Returns whether it did.

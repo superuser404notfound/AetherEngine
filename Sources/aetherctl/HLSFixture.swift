@@ -43,7 +43,9 @@
 // --drop-segment N       Serve HTTP 404 for /segN.ts.
 // --encrypted            Add EXT-X-KEY:METHOD=AES-128,URI="key.bin" to the
 //                        media playlist.
-// --fmp4                 Add EXT-X-MAP:URI="init.mp4" to the media playlist.
+// --fmp4                 Add EXT-X-MAP:URI="init.mp4" to the media playlist. No
+//                        init.mp4 is served and the segments stay MPEG-TS, so
+//                        the ingest fails on the init's 404.
 // --require-header "N: V" Answer 403 to every request that does not carry
 //                        exactly this header (AE#363: tokenized IPTV origins
 //                        enforce a User-Agent / STB profile per request). The

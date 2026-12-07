@@ -179,6 +179,69 @@ struct HLSLiveFragmentedMP4IngestTests {
         #expect(next.joinPoint == .liveEdge)
     }
 
+    @Test("an init section after the first that fails ends the stream at its segment, not the session")
+    func laterInitFailureEndsAtTheSeam() async throws {
+        let origin = try #require(RangeFilesOrigin())
+        defer { origin.stop() }
+        serveVideo(origin, segments: 0..<2)
+        // A packager can list the ad's map before its init reached the CDN: ad-init.mp4 answers 404.
+        origin.serve("/live/media.m3u8", Self.playlist(
+            ["#EXT-X-MAP:URI=\"init.mp4\""] + Self.segmentLines(0..<1)
+            + ["#EXT-X-DISCONTINUITY", "#EXT-X-MAP:URI=\"ad-init.mp4\""] + Self.segmentLines(1..<2), sequence: 40))
+
+        let reader = HLSLiveIngestReader(playlistURL: try #require(URL(string: origin.baseURL + "/live/media.m3u8")))
+        defer { reader.close() }
+        let got = try await drain(reader)
+
+        #expect(reader.terminalError == nil, "the fresh reader retries the init; the session goes on")
+        #expect(got.data == FragmentedMP4LiveFixture.initSection(.video) + Self.videoSegment(0))
+        #expect(reader.endedAtCarriageSeam)
+        let fresh = try #require(reader.makeFreshMainReader())
+        defer { fresh.close() }
+        #expect(fresh.joinPoint == .sequence(41))
+    }
+
+    @Test("a seam reader that dies before its first segment hands its successor the seam, not the session's start")
+    func seamReaderWithoutDeliveryKeepsTheSeam() async throws {
+        let origin = try #require(RangeFilesOrigin())
+        defer { origin.stop() }
+        serveVideo(origin, segments: 0..<2)
+        origin.serve("/live/ad-init.mp4", FragmentedMP4LiveFixture.initSection(.audio), contentType: "video/mp4")
+        origin.serve("/live/media.m3u8", Self.playlist(
+            ["#EXT-X-MAP:URI=\"init.mp4\""] + Self.segmentLines(0..<1)
+            + ["#EXT-X-DISCONTINUITY", "#EXT-X-MAP:URI=\"ad-init.mp4\""] + Self.segmentLines(1..<2), sequence: 40))
+
+        // A session joined at a sequence (AE#1090 resume), not at the live edge.
+        let reader = HLSLiveIngestReader(playlistURL: try #require(URL(string: origin.baseURL + "/live/media.m3u8")))
+        reader.setJoinPoint(.sequence(40))
+        defer { reader.close() }
+        _ = try await drain(reader)
+        #expect(reader.endedAtCarriageSeam)
+
+        let fresh = try #require(reader.makeFreshMainReader())
+        defer { fresh.close() }
+        #expect(fresh.joinPoint == .sequence(41))
+        // `fresh` never delivered: its successor still starts at the seam, never back at 40.
+        let next = try #require(fresh.makeFreshMainReader())
+        defer { next.close() }
+        #expect(next.joinPoint == .sequence(41))
+    }
+
+    @Test("a malformed EXT-X-MAP fails the live ingest as an invalid playlist, before any byte")
+    func malformedMapFailsTheIngest() async throws {
+        let origin = try #require(RangeFilesOrigin())
+        defer { origin.stop() }
+        serveVideo(origin, segments: 0..<2)
+        origin.serve("/live/media.m3u8", Self.playlist(["#EXT-X-MAP:BYTERANGE=\"10@0\""] + Self.segmentLines(0..<2)))
+
+        let reader = HLSLiveIngestReader(playlistURL: try #require(URL(string: origin.baseURL + "/live/media.m3u8")))
+        defer { reader.close() }
+        let got = try await drain(reader)
+
+        #expect(got.data.isEmpty)
+        #expect(reader.terminalError == .playlistInvalid(reason: "EXT-X-MAP without URI"))
+    }
+
     @Test("a single-file stream: the map and every segment are sub-ranges of one resource",
           arguments: [false, true])
     func singleFileByteRanges(originIgnoresRange: Bool) async throws {

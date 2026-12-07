@@ -128,6 +128,7 @@ final class ByteFIFO: @unchecked Sendable {
         condition.lock()
         cancelled = true
         queue.removeAll()
+        chunkEndsSegment.removeAll()
         headOffset = 0
         pendingCount = 0
         condition.broadcast()

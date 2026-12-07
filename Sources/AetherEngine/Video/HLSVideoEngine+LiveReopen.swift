@@ -1397,8 +1397,8 @@ extension HLSVideoEngine {
         // the saved ones. A live ingest reopen onto a changed init (the ingest ends its stream there)
         // is a new layout unless the video configuration record is the same.
         if customSourceReopenFactory != nil, previous.isFragmentedMP4Container || dem.isFragmentedMP4Container {
-            let priorRecord = previous.withStream(at: videoStreamIndex) { Self.videoConfigurationRecord($0) }
-            let nextRecord = dem.withStream(at: videoStreamIndex) { Self.videoConfigurationRecord($0) }
+            let priorRecord = previous.withStream(at: videoStreamIndex) { Self.codecConfigurationRecord($0) }
+            let nextRecord = dem.withStream(at: videoStreamIndex) { Self.codecConfigurationRecord($0) }
             guard priorRecord == nextRecord else {
                 EngineLog.emit("[HLSVideoEngine] live reopen: fMP4 video configuration record changed", category: .session)
                 return false
@@ -1419,12 +1419,23 @@ extension HLSVideoEngine {
             }
         }
         guard let priorAudio = audioSignature(previous),
-              let nextAudio = audioSignature(dem) else { return false }
-        return priorAudio == nextAudio
+              let nextAudio = audioSignature(dem), priorAudio == nextAudio else { return false }
+        // The AAC AudioSpecificConfig of fMP4 also lives only in the init section: AAC-LC to HE-AAC at
+        // the same rate and channel count would otherwise be stream-copied under the saved config.
+        if customSourceReopenFactory != nil, previous.isFragmentedMP4Container || dem.isFragmentedMP4Container {
+            let priorRecord = previous.withStream(at: audio.sourceStreamIndex) { Self.codecConfigurationRecord($0) }
+            let nextRecord = dem.withStream(at: audio.sourceStreamIndex) { Self.codecConfigurationRecord($0) }
+            guard priorRecord == nextRecord else {
+                EngineLog.emit("[HLSVideoEngine] live reopen: fMP4 audio configuration changed", category: .session)
+                return false
+            }
+        }
+        return true
     }
 
-    /// The stream's codec extradata (avcC / hvcC record) as bytes, empty when it has none.
-    nonisolated static func videoConfigurationRecord(_ stream: UnsafeMutablePointer<AVStream>) -> Data {
+    /// The stream's codec extradata (avcC / hvcC record, or an audio codec's config) as bytes, empty
+    /// when it has none.
+    nonisolated static func codecConfigurationRecord(_ stream: UnsafeMutablePointer<AVStream>) -> Data {
         guard let codec = stream.pointee.codecpar, let extradata = codec.pointee.extradata,
               codec.pointee.extradata_size > 0 else { return Data() }
         return Data(bytes: extradata, count: Int(codec.pointee.extradata_size))

@@ -39,16 +39,19 @@ struct HLSInitSectionParsingTests {
         #expect(media.segments[0].initSection?.byteRange == HLSByteRange(offset: 0, length: 856))
     }
 
-    @Test("a map without a URI or with a malformed BYTERANGE fails the playlist")
-    func malformedMap() {
-        let noURI = #expect(throws: HLSIngestError.self) {
-            try mediaPlaylist(["#EXT-X-MAP:BYTERANGE=\"10@0\"", "#EXTINF:4,", "a.m4s"])
-        }
-        #expect(noURI == .playlistInvalid(reason: "EXT-X-MAP without URI"))
-        let badRange = #expect(throws: HLSIngestError.self) {
-            try mediaPlaylist(["#EXT-X-MAP:URI=\"i.mp4\",BYTERANGE=\"0@0\"", "#EXTINF:4,", "a.m4s"])
-        }
-        #expect(badRange?.diagnosticReason == .invalidByteRange)
+    @Test("a map without a URI or with a malformed BYTERANGE is noted, not a parse failure")
+    func malformedMap() throws {
+        // The carriage probe reads `hasMap` from the same parse and hands such a stream to AVPlayer, as
+        // before maps were parsed; only the live ingest, which needs the init section, fails on it.
+        let noURI = try mediaPlaylist(["#EXT-X-MAP:BYTERANGE=\"10@0\"", "#EXTINF:4,", "a.m4s"])
+        #expect(noURI.hasMap)
+        #expect(noURI.invalidMap == .playlistInvalid(reason: "EXT-X-MAP without URI"))
+        #expect(noURI.segments.first?.initSection == nil)
+        let badRange = try mediaPlaylist(["#EXT-X-MAP:URI=\"i.mp4\",BYTERANGE=\"0@0\"", "#EXTINF:4,", "a.m4s"])
+        #expect(badRange.hasMap)
+        #expect(badRange.invalidMap?.diagnosticReason == .invalidByteRange)
+        let fine = try mediaPlaylist(["#EXT-X-MAP:URI=\"i.mp4\"", "#EXTINF:4,", "a.m4s"])
+        #expect(fine.invalidMap == nil)
     }
 
     @Test("the AES-128 key in effect at the map covers it with the key's own IV, or with none")

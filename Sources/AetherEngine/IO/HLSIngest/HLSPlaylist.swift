@@ -126,6 +126,10 @@ struct HLSMediaPlaylist: Equatable {
     /// True for SAMPLE-AES / SAMPLE-AES-CTR or AES-128 with no URI; AES-128 with a URI is supported and decrypted inline.
     let hasUnsupportedEncryption: Bool
     let hasMap: Bool
+    /// Why an EXT-X-MAP could not be read, nil when every map parsed. Only the live ingest needs the
+    /// init section and fails on this; the carriage probe and the VOD checks read `hasMap` alone, as
+    /// they did before maps were parsed.
+    var invalidMap: HLSIngestError? = nil
 }
 
 enum HLSPlaylist: Equatable {
@@ -246,6 +250,7 @@ enum HLSPlaylistParser {
         var previousRangeEnd: (uri: String, end: Int)?
         // EXT-X-MAP is sticky like EXT-X-KEY: it applies to every segment after it until the next one.
         var currentInitSection: HLSInitSection?
+        var invalidMap: HLSIngestError?
 
         for line in lines {
             if line.hasPrefix("#EXT-X-TARGETDURATION:") {
@@ -294,7 +299,12 @@ enum HLSPlaylistParser {
                 pendingByteRange = try parseByteRange(line.dropFirst("#EXT-X-BYTERANGE:".count))
             } else if line.hasPrefix("#EXT-X-MAP:") {
                 hasMap = true
-                currentInitSection = try parseInitSection(line, keyURI: currentKeyURI, explicitIV: currentExplicitIV)
+                do {
+                    currentInitSection = try parseInitSection(line, keyURI: currentKeyURI, explicitIV: currentExplicitIV)
+                } catch let error as HLSIngestError {
+                    currentInitSection = nil
+                    if invalidMap == nil { invalidMap = error }
+                }
             } else if line.hasPrefix("#EXT-X-ENDLIST") {
                 hasEndList = true
             } else if !line.hasPrefix("#") {
@@ -355,7 +365,8 @@ enum HLSPlaylistParser {
             hasEndList: hasEndList,
             isEncrypted: isEncrypted,
             hasUnsupportedEncryption: hasUnsupportedEncryption,
-            hasMap: hasMap
+            hasMap: hasMap,
+            invalidMap: invalidMap
         )
     }
 
