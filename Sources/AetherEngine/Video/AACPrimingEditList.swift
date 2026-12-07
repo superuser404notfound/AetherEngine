@@ -28,13 +28,18 @@ enum AACPrimingEditList {
     /// `edts` holding a version 0 `elst` with one entry: segment_duration 0 (the whole track, the
     /// fragmented-file form ffmpeg writes too), media_time 0, media_rate 1.0.
     static let editBox: [UInt8] = {
-        let elst: [UInt8] = bigEndian(28) + Array("elst".utf8)
-            + [0, 0, 0, 0]          // version 0, flags 0
-            + bigEndian(1)          // entry_count
-            + bigEndian(0)          // segment_duration
-            + bigEndian(0)          // media_time
-            + [0, 1, 0, 0]          // media_rate_integer 1, media_rate_fraction 0
-        return bigEndian(UInt32(8 + elst.count)) + Array("edts".utf8) + elst
+        // Appended part by part: Xcode 26 gives up type-checking the same thing as one `+` chain.
+        var elst: [UInt8] = bigEndian(28)
+        elst += Array("elst".utf8)
+        elst += [0, 0, 0, 0]        // version 0, flags 0
+        elst += bigEndian(1)        // entry_count
+        elst += bigEndian(0)        // segment_duration
+        elst += bigEndian(0)        // media_time
+        elst += [0, 1, 0, 0]        // media_rate_integer 1, media_rate_fraction 0
+        var box: [UInt8] = bigEndian(UInt32(8 + elst.count))
+        box += Array("edts".utf8)
+        box += elst
+        return box
     }()
 
     /// `initBytes` with `editBox` placed right after the sound track's `tkhd`. Nil when the init has no
