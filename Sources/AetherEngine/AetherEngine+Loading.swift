@@ -1015,19 +1015,30 @@ extension AetherEngine {
             "[AetherEngine] \(reason); rerouting onto the live-ingest loopback path (TS -> fMP4 remux)",
             category: .engine
         )
-        // #199: remember the verdict so the next load of this master (host retune after an ingest
-        // death, zap-back) skips the doomed native mount and its watchdog grace entirely.
-        if rememberVerdict { rerouteVerdictMemory.record(url, now: Date()) }
         var options = loadedOptions
         options.nativeRemoteHLS = false
         let reader = HLSLiveIngestReader.engineIngest(playlistURL: url, httpHeaders: options.httpHeaders,
                                                       diagnosticContext: options.sourceDiagnosticsContext)
         do {
             _ = try await load(source: .custom(reader, formatHint: "mpegts"), options: options)
+            // #199: remember the verdict so the next load of this master (host retune after an ingest
+            // death, zap-back) skips the doomed native mount and its watchdog grace entirely. Only once
+            // the ingest opened (AE#1221): remembered before, a failed open sent every later load of the
+            // master straight back into the same failure.
+            if rememberVerdict { rerouteVerdictMemory.record(url, now: Date()) }
         } catch is CancellationError {
         } catch {
-            // load() has already surfaced .error state on its failure paths; nothing to add here.
+            // load() has already surfaced .error state on its failure paths; the host retries from there.
             EngineLog.emit("[AetherEngine] #168: ingest reroute load failed: \(error)", category: .engine)
+            // AE#1221: the watchdog's verdict is a guess, and the session it replaced may have been
+            // playing. When the stream itself cannot play on the ingest, the host's next load of this
+            // master keeps the native mount with the watchdog off. An origin refusal (AE#363) never
+            // records this: the native mount was refused, so there is nothing to keep.
+            if rememberVerdict, RemoteHLSIngestFallback.ingestFailureIsStreamShaped(error) {
+                ingestRerouteFailures.record(url, now: Date())
+                EngineLog.emit("[AetherEngine] AE#1221: the next load of this master stays native, watchdog off",
+                               category: .engine)
+            }
         }
     }
 

@@ -193,8 +193,9 @@ Routes the host app did not ask for:
 
 | Transition | Trigger |
 | --- | --- |
-| `.remoteBypass` -> `.loopback` | The carriage watchdog (#168): readyToPlay, but no video track for a master that advertises one (HEVC in MPEG-TS). Mid-session. |
-| `.remoteBypass` -> `.loopback` | #199: the same master's verdict is remembered, so the next load skips the doomed mount entirely. At load time. |
+| `.remoteBypass` -> `.loopback` | The carriage watchdog (#168): readyToPlay, but no video track and no decoded picture for a master that advertises video (HEVC in MPEG-TS). Mid-session. |
+| `.remoteBypass` -> `.loopback` | #199: the same master's verdict is remembered once the ingest opened, so the next load skips the doomed mount entirely. At load time. |
+| (stays `.remoteBypass`) | AE#1221: the watchdog's last reroute opened a stream the ingest could not play (a demuxed audio rendition without audio). For 30 minutes, loads of that master stay native with the watchdog off. At load time. |
 | `.remoteBypass` -> `.loopback` | AE#268: the playlist plus the first segment's PMT identify a finite HEVC-in-MPEG-TS VOD. At load time. |
 | `.remoteBypass` -> `.software` | AE#990: a finite MPEG-TS playlist with `preferredDecodePath = .software`, at load time, or one AVPlayer refused on its media, through the AE#561 rebuild. |
 | `.loopback` -> `.remoteBypass` | AE#154 / AE#246: an HLS playlist reached the loopback path, which cannot demux it. At load time. |

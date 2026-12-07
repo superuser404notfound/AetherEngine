@@ -55,8 +55,13 @@ enum RemoteHLSIngestFallback {
             Double(max(0, graceTicks - ticksObserved)) * tickInterval
         }
 
+        /// `presentsVideo` is AVPlayer's own word that it is decoding a picture (a non-zero
+        /// `presentationSize`). AE#1221: on a Pluto TV stitcher with a demuxed audio rendition the item
+        /// played its picture while `item.tracks` still listed no video track after the grace, and the
+        /// watchdog rerouted a working session. Either witness is enough to keep the native session.
         mutating func tick(
             videoTrackCount: Int,
+            presentsVideo: Bool = false,
             variantsAdvertiseVideo: Bool?,
             carriageEvidence: CarriageEvidence = .pending
         ) -> Verdict {
@@ -65,7 +70,9 @@ enum RemoteHLSIngestFallback {
             // #293: the probe read the same verdict off the source itself, so the remaining grace would
             // only buy black. Master evidence is no longer required: a PMT that declares video outranks
             // an absent variant parse, which is what leaves a direct media playlist unjudgeable today.
+            // It also outranks a presentation size, which is not a decoded frame.
             if carriageEvidence == .transportStreamHEVC { return .fire }
+            if presentsVideo { return .disarm }
             ticksObserved += 1
             guard ticksObserved >= graceTicks else { return .keepWaiting }
             return variantsAdvertiseVideo == true ? .fire : .disarm
@@ -170,6 +177,19 @@ enum RemoteHLSIngestFallback {
     /// straight onto the live-ingest loopback, skipping the deterministically doomed native mount and
     /// its watchdog grace. Gated exactly like the watchdog itself: the memory may only short-circuit
     /// a reroute the watchdog would have performed anyway.
+    /// AE#1221: whether a failed ingest reroute says something about the stream itself, so loads of the
+    /// master should keep the native mount and leave the watchdog off. Only a demux of the opened stream
+    /// that cannot play qualifies. A network failure or a timeout is the origin's moment: remembering it
+    /// would leave a real #168 channel black for the memory's lifetime.
+    static func ingestFailureIsStreamShaped(_ error: Error) -> Bool {
+        guard let engineError = error as? HLSVideoEngine.HLSVideoEngineError else { return false }
+        switch engineError {
+        case .openFailed(let reason): return reason == HLSVideoEngine.companionWithoutAudioReason
+        case .noVideoStream, .unsupportedCodec, .unsupportedDVProfile: return true
+        default: return false
+        }
+    }
+
     static func shouldRouteDirectlyToIngest(
         isLive: Bool, fallbackEnabled: Bool, verdictRemembered: Bool
     ) -> Bool {

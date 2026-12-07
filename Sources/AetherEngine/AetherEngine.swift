@@ -3565,6 +3565,14 @@ public final class AetherEngine: ObservableObject {
     /// route known cases straight onto the live-ingest loopback. Engine-lifetime by design: it must
     /// survive stop()/load() seams (zap away and back) or the discovery tax returns per retune.
     var rerouteVerdictMemory = RerouteVerdictMemory()
+
+    /// AE#1221: masters whose #168 reroute opened a stream the ingest could not play (for instance a
+    /// demuxed audio rendition without audio). The native session it replaced may well have been
+    /// playing, so loads of such a master keep the native mount and do not arm the watchdog again;
+    /// without this every retry rerouted and failed the same way. A network failure is never recorded
+    /// (`RemoteHLSIngestFallback.ingestFailureIsStreamShaped`), and the entry is shorter lived than a
+    /// verdict, because a stitcher's stream changes with what it splices in.
+    var ingestRerouteFailures = RerouteVerdictMemory(ttl: 30 * 60)
     nonisolated static let itemDeathConfirmSeconds: TimeInterval = 3.0
 
     /// Single-shot latch for the reactive master->media fallback (#98): fall back at most once per
@@ -5418,6 +5426,16 @@ public final class AetherEngine: ObservableObject {
         // reopen the same source and keep it; a different item starts at 1.0, so a host whose speed
         // control resets per item cannot end up showing 1.0 over a session still running at 1.5.
         if !Self.rateSurvivesLoad(of: source, loadedURL: loadedURL) { desiredRate = nil }
+        // AE#1221: a master whose ingest reroute could not play the stream keeps the native mount.
+        if case .url(let candidate) = source, options.nativeRemoteHLS, options.isLive,
+           options.nativeRemoteHLSIngestFallback, ingestRerouteFailures.remembers(candidate, now: Date()) {
+            EngineLog.emit(
+                "[AetherEngine] AE#1221: the ingest reroute of this master could not play it earlier; "
+                + "keeping the native mount without the #168 watchdog",
+                category: .engine
+            )
+            options.nativeRemoteHLSIngestFallback = false
+        }
         // #199: a live master whose #168 carriage verdict already fired routes straight onto the
         // live-ingest loopback. Remounting the native bypass would burn readyToPlay plus the watchdog
         // grace on a deterministic no-video-track outcome; after an ingest death that discovery tax
