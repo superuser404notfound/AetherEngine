@@ -700,7 +700,28 @@ public final class AetherEngine: ObservableObject {
     /// Active audio stream index (matches TrackInfo.id), or nil when no audio is wired. Updated synchronously
     /// on `selectAudioTrack` reload so the picker reflects the actual muxed track.
     @Published public internal(set) var activeAudioTrackIndex: Int?
-    @Published public internal(set) var videoFormat: VideoFormat = .sdr
+    @Published public internal(set) var videoFormat: VideoFormat = .sdr {
+        didSet { recomputeDynamicRangeState() }
+    }
+
+    /// The dynamic range the mounted video route puts on the display, and whether the display confirmed
+    /// it. Derived from the route rather than the source: a Dolby Vision Profile 8.2 the route strips
+    /// reads `.confirmed(.sdr)`, a `.baseLayerOnly` Profile 7 / 8.1 / 8.4 reads its base layer, and a
+    /// genuine Profile 5 stays `.dolbyVision`. On tvOS an HDR master sent to a panel that has not proven
+    /// HDR reads `.unconfirmedSent`, turns `.confirmed` once the panel answers, and `.confirmed(.sdr)` if
+    /// the display refuses the master. `.confirmed(.sdr)` while idle. See `VideoDynamicRangeState`.
+    @Published public internal(set) var dynamicRangeState: VideoDynamicRangeState = .confirmed(.sdr)
+
+    /// What the mounted loopback or software route emits, before any panel answer: the input
+    /// `dynamicRangeState` composes with `videoFormat`. Carries the late HDR10+ and macOS Dolby Vision
+    /// label upgrades. Reset on load and stop, kept across a session-preserving rebuild.
+    var routeVideoFormat: VideoFormat = .sdr {
+        didSet { if routeVideoFormat != oldValue { recomputeDynamicRangeState() } }
+    }
+
+    /// This load's format clamp (`effectiveVideoFormat` against the session's display table), kept for
+    /// the rebuilds that remount the loopback route without probing again.
+    var sessionClampedVideoFormat: VideoFormat = .sdr
 
     /// Source video format before panel clamping. Differs from `videoFormat` when the panel can't present the
     /// source (e.g. DV on SDR panel): `videoFormat` reads `.sdr` (what's on screen), this stays `.dolbyVision`.
@@ -1095,6 +1116,7 @@ public final class AetherEngine: ObservableObject {
                                      nativeRemoteHLS: loadedOptions.nativeRemoteHLS)
         guard videoRoute != next else { return }
         videoRoute = next
+        recomputeDynamicRangeState()
         if next != .none {
             EngineLog.emit("[AetherEngine] #321: effective video route = \(next.rawValue)", category: .engine)
         }
@@ -3824,6 +3846,9 @@ public final class AetherEngine: ObservableObject {
         masterRefusalCode = masterRefusedByDisplay ? rejection.code : 0
         latchPanelRefusalIfDue(code: rejection.code, session: session)
         session.markServingMediaAfterFallback()
+        // A display refusal is the panel's answer: no HDR reaches it from here on, whatever `videoRoute`
+        // still says. `masterRefusedByDisplay` is set above; the media route is now the mounted one.
+        recomputeDynamicRangeState()
         nativeSubtitleRenditionsServed = false
         // #227: while AirPlaying, the item under the rejection is the LAN-IP URL; `mediaPlaylistURL` is the
         // 127.0.0.1 loopback the receiver cannot reach, so the fallback has to be rewritten too or the
@@ -4124,6 +4149,7 @@ public final class AetherEngine: ObservableObject {
                                            eligibleAtRefusal: refusal.eligible, switchingAtRefusal: refusal.switching)
                 }
                 session.markServingMediaAfterFallback()
+                recomputeDynamicRangeState()
                 nativeSubtitleRenditionsServed = false
                 EngineLog.emit(
                     "[AetherEngine] #35 readiness gate: \(masterVerdict) after \(attempt) "
@@ -6089,6 +6115,7 @@ public final class AetherEngine: ObservableObject {
         // Before `sourceDVProfile`: its sinks may read `sessionDolbyVisionHandling`, which needs both.
         sourceDolbyVisionRPUProfile = detectedDVRPUProfile
         sourceVideoFormat = detectedFormat
+        sessionClampedVideoFormat = effectiveFormat
         sourceDVProfile = detectedDVProfileNum
         sourceMeasuredFrameRate = measuredFrameRate
         sourceVideoFrameRate = detectedRate
@@ -8624,6 +8651,7 @@ public final class AetherEngine: ObservableObject {
         mediaChapters = []
         // Format and dimension state, so a path that skips the probe (nativeRemoteHLS) or finds no video
         // does not keep publishing the predecessor's (Live TV after an HDR10 film kept reporting .hdr10).
+        resetDynamicRangeState()
         videoFormat = .sdr
         sourceDVBLCompatID = nil
         sourceDolbyVisionBaseLayerPresentable = false

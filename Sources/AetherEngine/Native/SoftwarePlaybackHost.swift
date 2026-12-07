@@ -343,6 +343,10 @@ final class SoftwarePlaybackHost {
     private(set) var audioShapingApplied = false
     private var audioOutput: AudioOutput?
     private var demuxer: Demuxer?
+
+    /// The dynamic range this host puts on its display layer, set with the layer's HDR output when the
+    /// session opens. Read by the engine after `load` for `AetherEngine.dynamicRangeState`.
+    private(set) var presentedVideoFormat: VideoFormat = .sdr
     private var vodPacketReadAhead: SoftwarePacketReadAhead?
     /// Forward-only ordinary Live source; held until both source and parked-video cleanup finish.
     private var directLiveReadAhead: DirectLiveAudioReadAhead?
@@ -1676,6 +1680,13 @@ final class SoftwarePlaybackHost {
         if let codecpar = vStream.pointee.codecpar {
             let trc = codecpar.pointee.color_trc
             let sourceIsHDR = trc == AVCOL_TRC_SMPTE2084 || trc == AVCOL_TRC_ARIB_STD_B67
+            // An RPU on the frame is what makes the system present Dolby Vision rather than the PQ base:
+            // the dual-layer route attaches the composed frame's, and the hardware AV1 decoder a 10.1's.
+            let attachesAV1RPU = videoDecoder is HardwareVideoDecoder
+                && HardwareVideoDecoder.decodesAV1DolbyVision(stream: vStream)
+                && AV1DolbyVisionRPU.attachEnabled
+            presentedVideoFormat = AetherEngine.softwareRouteVideoFormat(
+                transfer: trc, attachesDolbyVisionRPU: decodesDualLayer || attachesAV1RPU)
             if sourceIsHDR {
                 renderer.setHDROutput(true)
                 EngineLog.emit(

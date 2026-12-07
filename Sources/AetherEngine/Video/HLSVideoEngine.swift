@@ -3188,6 +3188,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             }
         }
         self.servedSourceIsHDR = videoRange != .sdr
+        self.servedVideoRange = videoRange
         self.servedDolbyVisionConversion = convertP7ToProfile81 ? .profile7ToProfile81 : nil
         EngineLog.emit("[HLSVideoEngine] serving on \(url.absoluteString) (dvModeAvailable=\(dvModeAvailable) effectiveDvMode=\(effectiveDvMode) panelIsHDR=\(panelIsInHDRMode) displaySupportsHDR=\(displaySupportsHDR) matchContent=\(matchContentEnabled) sourceIsHDR=\(videoRange != .sdr || effectiveDvMode) useMaster=\(useMasterPlaylist) videoRange=\(videoRange) dvVariant=\(dvVariant) audioLang=\(servedAudioLanguage ?? "none"))")
         return url
@@ -3297,6 +3298,11 @@ public final class HLSVideoEngine: @unchecked Sendable {
 
     /// The served video stream is H.264, read off this session's own codecpar after `start()`.
     private(set) var servedVideoIsH264: Bool = false
+
+    /// The range the mounted route serves (`CodecRoute.videoRange`), which is what reaches the display:
+    /// SDR for a Dolby Vision Profile 8.2 whose record the route strips, whatever the source's record
+    /// claims. Read after `start()`; feeds `AetherEngine.dynamicRangeState`.
+    private(set) var servedVideoRange: HLSVideoRange = .sdr
 
     /// The Dolby Vision rewrite the producer applies to every served video packet, nil when it serves the
     /// source's own profile. Read after `start()`; published as `AetherEngine.dolbyVisionConversion`.
