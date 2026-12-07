@@ -55,12 +55,17 @@ enum RemoteHLSIngestFallback {
             Double(max(0, graceTicks - ticksObserved)) * tickInterval
         }
 
+        /// `presentsVideo` is AVPlayer's own word that it is decoding a picture (a non-zero
+        /// `presentationSize`). AE#1221: on a Pluto TV stitcher with a demuxed audio rendition the item
+        /// played its picture while `item.tracks` still listed no video track after the grace, and the
+        /// watchdog rerouted a working session. Either witness is enough to keep the native session.
         mutating func tick(
             videoTrackCount: Int,
+            presentsVideo: Bool = false,
             variantsAdvertiseVideo: Bool?,
             carriageEvidence: CarriageEvidence = .pending
         ) -> Verdict {
-            if videoTrackCount > 0 { return .disarm }
+            if videoTrackCount > 0 || presentsVideo { return .disarm }
             if variantsAdvertiseVideo == false { return .disarm }
             // #293: the probe read the same verdict off the source itself, so the remaining grace would
             // only buy black. Master evidence is no longer required: a PMT that declares video outranks

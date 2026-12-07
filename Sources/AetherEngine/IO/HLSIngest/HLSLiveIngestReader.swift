@@ -280,6 +280,14 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
     /// First-segment classification latch; touched only from the ingest task's ordered commit path.
     private var sniffedFirstSegment = false
 
+    /// AE#1221: leading segments a companion stepped over because their PMT names no audio. Touched
+    /// only from the ingest task's ordered commit path.
+    private var skippedSilentLeadingSegments = 0
+
+    /// AE#1221: at most this many leading segments without audio are stepped over. A bumper is a few
+    /// seconds; a rendition that stays silent longer than this fails the open as before.
+    static let maxSilentLeadingSegments = 4
+
     /// The init section (EXT-X-MAP) the byte stream carries and its bytes, nil for MPEG-TS. Touched
     /// only from the ingest task's ordered commit path.
     private var streamInitSection: (section: HLSInitSection, bytes: Data)?
@@ -817,7 +825,8 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
                 let servedSegment = media.segments.last?.duration ?? media.targetDuration
                 refreshInterval = min(6, max(1, min(servedSegment, media.targetDuration) / 2))
 
-                let isJoin = !sniffedFirstSegment
+                // A batch whose segments a companion stepped over (AE#1221) was still the join.
+                let isJoin = !sniffedFirstSegment && skippedSilentLeadingSegments == 0
                 let fresh = tracker.newSegments(in: media)
                 if tracker.stallCount > transport.deadlines.stalledRefreshes { throw HLSIngestError.ingestStalled }
                 if pacer != nil, !fresh.isEmpty, tracker.lastBatchRejoinedAtEdge {
@@ -1108,6 +1117,18 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
                         continue
                     }
                     let initToWrite: Data?
+                    if !sniffedFirstSegment, role == .companionAudio, segment.initSection == nil,
+                       skippedSilentLeadingSegments < Self.maxSilentLeadingSegments,
+                       TransportStreamAudioPresence.classify(head) == .noAudio {
+                        // AE#1221: the side demuxer would open on this segment alone and find no audio.
+                        skippedSilentLeadingSegments += 1
+                        EngineLog.emit("[HLSIngest] demuxed audio rendition: leading segment \(segment.uri) "
+                                       + "declares no audio stream (a bumper?); skipping it "
+                                       + "(\(skippedSilentLeadingSegments)/\(Self.maxSilentLeadingSegments))",
+                                       category: .engine)
+                        onDelivered(nextToCommit - 1)
+                        continue
+                    }
                     if !sniffedFirstSegment {
                         sniffedFirstSegment = true
                         let section = segment.initSection

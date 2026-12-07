@@ -162,6 +162,15 @@ the public-API contract.
 
 ### Fixed
 
+- **A playing live channel with a demuxed audio rendition is no longer rerouted into a failure (AE#1221).**
+  On a Pluto TV channel the #168 carriage watchdog read `item.tracks` with no video track after its grace and
+  moved a session that was playing onto the live ingest. The watchdog now also asks AVPlayer whether it
+  decodes a picture (`presentationSize`), and either witness keeps the native session. The ingest then failed
+  because the audio rendition opened on a bumper segment without audio: the companion reader now steps over
+  up to four such leading segments. And the failed reroute was remembered as a verdict, so every host retry
+  failed again in half a second. The verdict is now kept only once the ingest opened; a reroute that fails
+  goes back to the native mount, with the watchdog off for that master for 30 minutes.
+
 - **A load while a video plays in the background starts (AE#1217).** The load paused and emptied the player,
   after which iOS refused every start of the new title (`SetRateFailed`), on AirPlay and off it. The playing
   item now stays attached until the new one replaces it, as under PiP. On AirPlay the emptied player's

@@ -3334,9 +3334,12 @@ final class NativeAVPlayerHost {
             while !Task.isCancelled {
                 guard let self, self.playerItem === item else { return }
                 let videoTrackCount = self.currentVideoTrackCount()
+                let presentationSize = item.presentationSize
+                let presentsVideo = presentationSize.width > 0 && presentationSize.height > 0
                 let evidence = self.carriageProbeEvidence
                 switch watchdog.tick(
                     videoTrackCount: videoTrackCount,
+                    presentsVideo: presentsVideo,
                     variantsAdvertiseVideo: advertises,
                     carriageEvidence: evidence
                 ) {
@@ -3346,7 +3349,9 @@ final class NativeAVPlayerHost {
                     self.carriageProbeTask?.cancel()
                     EngineLog.emit(
                         "[NativeAVPlayerHost] #\(sid) carriage watchdog disarmed "
-                        + "(videoTracks=\(videoTrackCount) advertised=\(advertises.map { "\($0)" } ?? "unknown"))",
+                        + "(videoTracks=\(videoTrackCount) "
+                        + "presentationSize=\(Int(presentationSize.width))x\(Int(presentationSize.height)) "
+                        + "advertised=\(advertises.map { "\($0)" } ?? "unknown"))",
                         category: .engine
                     )
                     return
@@ -3363,7 +3368,8 @@ final class NativeAVPlayerHost {
                     } else {
                         EngineLog.emit(
                             "[NativeAVPlayerHost] #\(sid) master advertises video "
-                            + "(\(variants.count) variant(s)) but AVPlayer built no video track after grace; "
+                            + "(\(variants.count) variant(s)) but AVPlayer built no video track and presents "
+                            + "no picture after grace; "
                             + "HEVC-in-MPEG-TS carriage suspected (#168)",
                             category: .engine
                         )

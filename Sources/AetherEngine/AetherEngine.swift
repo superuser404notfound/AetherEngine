@@ -3565,6 +3565,12 @@ public final class AetherEngine: ObservableObject {
     /// route known cases straight onto the live-ingest loopback. Engine-lifetime by design: it must
     /// survive stop()/load() seams (zap away and back) or the discovery tax returns per retune.
     var rerouteVerdictMemory = RerouteVerdictMemory()
+
+    /// AE#1221: masters whose #168 reroute onto the ingest failed to load. The native session it
+    /// replaced may well have been playing, so loads of such a master keep the native mount and do not
+    /// arm the watchdog again; without this the next load rerouted and failed the same way. Shorter
+    /// lived than the verdict memory, because an ingest failure can be the origin's moment, not its shape.
+    var ingestRerouteFailures = RerouteVerdictMemory(ttl: 30 * 60)
     nonisolated static let itemDeathConfirmSeconds: TimeInterval = 3.0
 
     /// Single-shot latch for the reactive master->media fallback (#98): fall back at most once per
@@ -5422,6 +5428,16 @@ public final class AetherEngine: ObservableObject {
         // live-ingest loopback. Remounting the native bypass would burn readyToPlay plus the watchdog
         // grace on a deterministic no-video-track outcome; after an ingest death that discovery tax
         // used to run once per host retune (the reporter's ~13s reroute cycle).
+        if case .url(let candidate) = source,
+           options.nativeRemoteHLS, options.isLive, options.nativeRemoteHLSIngestFallback,
+           ingestRerouteFailures.remembers(candidate, now: Date()) {
+            EngineLog.emit(
+                "[AetherEngine] AE#1221: the ingest reroute of this master failed earlier; "
+                + "keeping the native mount without the #168 watchdog",
+                category: .engine
+            )
+            options.nativeRemoteHLSIngestFallback = false
+        }
         if case .url(let candidate) = source,
            options.nativeRemoteHLS,
            RemoteHLSIngestFallback.shouldRouteDirectlyToIngest(

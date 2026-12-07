@@ -1015,19 +1015,34 @@ extension AetherEngine {
             "[AetherEngine] \(reason); rerouting onto the live-ingest loopback path (TS -> fMP4 remux)",
             category: .engine
         )
-        // #199: remember the verdict so the next load of this master (host retune after an ingest
-        // death, zap-back) skips the doomed native mount and its watchdog grace entirely.
-        if rememberVerdict { rerouteVerdictMemory.record(url, now: Date()) }
+        let nativeOptions = loadedOptions
         var options = loadedOptions
         options.nativeRemoteHLS = false
         let reader = HLSLiveIngestReader.engineIngest(playlistURL: url, httpHeaders: options.httpHeaders,
                                                       diagnosticContext: options.sourceDiagnosticsContext)
         do {
             _ = try await load(source: .custom(reader, formatHint: "mpegts"), options: options)
+            // #199: remember the verdict so the next load of this master (host retune after an ingest
+            // death, zap-back) skips the doomed native mount and its watchdog grace entirely. Only once
+            // the ingest opened (AE#1221): remembered before, a failed open sent every later load of the
+            // master straight back into the same failure.
+            if rememberVerdict { rerouteVerdictMemory.record(url, now: Date()) }
         } catch is CancellationError {
         } catch {
-            // load() has already surfaced .error state on its failure paths; nothing to add here.
             EngineLog.emit("[AetherEngine] #168: ingest reroute load failed: \(error)", category: .engine)
+            guard rememberVerdict else { return }
+            // AE#1221: the watchdog's verdict is a guess, and the session it replaced may have been
+            // playing. Go back to it, with the watchdog off for this master, instead of leaving the
+            // viewer on an error the engine caused. An origin refusal (AE#363) has nothing to go back to.
+            rerouteVerdictMemory.forget(url)
+            ingestRerouteFailures.record(url, now: Date())
+            EngineLog.emit("[AetherEngine] AE#1221: returning to the native mount", category: .engine)
+            do {
+                _ = try await load(url: url, options: nativeOptions)
+            } catch is CancellationError {
+            } catch {
+                EngineLog.emit("[AetherEngine] AE#1221: native remount failed: \(error)", category: .engine)
+            }
         }
     }
 
