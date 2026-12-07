@@ -1029,13 +1029,16 @@ struct HLSLiveIngestStartupOptimizationTests {
         // this load 35 s after its last segment (the fixture cuts two). Read only after `start()`, a
         // one-thread CI runner that left this task unscheduled that long found the reader closed, and
         // the fact never came true. A thread reads it from the start, the way manifest renders do.
-        let joinSpentSeen = OSAllocatedUnfairLock(initialState: false)
+        // It also notes whether the companion was closed by then, so the order still counts.
+        let joinSpentSeen = OSAllocatedUnfairLock<(seen: Bool, companionClosed: Bool)>(
+            initialState: (false, false))
         let stopWatching = OSAllocatedUnfairLock(initialState: false)
         defer { stopWatching.withLock { $0 = true } }
-        Thread.detachNewThread { [weak reader] in
+        Thread.detachNewThread { [weak reader, weak companion] in
             while !stopWatching.withLock({ $0 }), let reader {
                 if reader.joinIsSpent {
-                    joinSpentSeen.withLock { $0 = true }
+                    let closed = companion?.isIngestClosed ?? true
+                    joinSpentSeen.withLock { $0 = (true, closed) }
                     return
                 }
                 Thread.sleep(forTimeInterval: 0.01)
@@ -1061,7 +1064,9 @@ struct HLSLiveIngestStartupOptimizationTests {
 
         #expect(companion.isIngestClosed)
         #expect(companion.bufferedByteCount == 0)
-        try await waitFor { joinSpentSeen.withLock { $0 } }
+        try await waitFor { joinSpentSeen.withLock { $0.seen } }
+        #expect(joinSpentSeen.withLock { $0.companionClosed },
+                "joinIsSpent latched while the unusable companion was still open")
     }
 
     @Test("AES-128 key fetch falls back to serial after segment download when origin is single-slot")

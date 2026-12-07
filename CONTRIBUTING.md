@@ -61,7 +61,7 @@ Where the code under test has a short timer of its own for something the test dr
 
 The same goes for a helper the test parks itself. A waiter on a background thread with a 0.4 s timeout gave up before the test task got round to looking for it, the test then waited for a waiter that was gone, and the whole CI job hung. Give such a waiter a timeout past the time limit, and let whatever the test does next wake it.
 
-Some facts latch only when they are read, such as `HLSLiveIngestReader.joinIsSpent`. In the app the engine reads it on every manifest render. A test with no client has to read it itself from the moment the session starts, on a thread of its own: the producer's no-cut watchdog ends a load 35 s after its last segment, and a fact read after that never comes true.
+Some facts latch only when they are read, such as `HLSLiveIngestReader.joinIsSpent`. In the app the engine reads it while it serves the live playlist. A test with no client has to read it itself from the moment the session starts, on a thread of its own. The producer's no-cut watchdog (`HLSSegmentProducer.liveSourceStarvationTimeoutSeconds`, 35 s) ends a load that long after its last segment, and a fact read after that never comes true.
 
 Every suite needs a `.timeLimit`, on the suite or on each test. Without one, a hang is not reported as a failing test: the job runs into the 10 minute watchdog of `Scripts/ci-hang-watchdog.sh`, and only its stack sample names the test.
 
