@@ -538,28 +538,6 @@ public final class AetherEngine: ObservableObject {
     /// the picture actually reaches the target, bounded by `nativeScrubLandingBudgetSeconds` so a source
     /// that never serves it degrades to `.stalled` rather than latching the signal (AE#38 follow-up).
     func setNativeScrubSeek(inFlight: Bool, target: Double?) {
-        // AE#1217 device run: the player reading ahead past the cache also restarts the producer, far
-        // ahead of what it plays. That is no scrub: the picture is not going there, so the landing watch
-        // reported every one as stalled after 8 s and the host saw `isSeeking` the whole time. A scrub
-        // moves AVPlayer's own time to its target first, so a restart well ahead of it is read-ahead.
-        if inFlight, let target, !isLive, !programmaticSeekInFlight,
-           nativeScrubSeekTicket == nil, !nativeScrubSeekInFlight, let host = nativeHost {
-            let playhead = displaySeconds(forPlaylistSeconds: host.avPlayer.currentTime().seconds)
-            if Self.restartIsReadAhead(restartTarget: target, playhead: playhead) {
-                if !readAheadRestartInFlight {
-                    EngineLog.emit(String(format: "[AetherEngine] producer restart at %.2f s is the player reading "
-                                          + "ahead (playhead %.2f s), not a scrub", target, playhead),
-                                   category: .engine)
-                }
-                readAheadRestartInFlight = true
-                return
-            }
-        }
-        if !inFlight, readAheadRestartInFlight, nativeScrubSeekTicket == nil, !nativeScrubSeekInFlight {
-            readAheadRestartInFlight = false
-            return
-        }
-        readAheadRestartInFlight = false
         if inFlight {
             // A restart that a programmatic seek caused is that seek's business: it owns the landing, its
             // own target is where the picture will end up, and the restart segment can sit a segment below
@@ -669,19 +647,6 @@ public final class AetherEngine: ObservableObject {
     /// Budget for the scrub landing watch. Same order as the programmatic seek's reconcile budget: past
     /// it, "not landed" is the honest report.
     static let nativeScrubLandingBudgetSeconds: Double = 8.0
-
-    /// How far ahead of the playhead a producer restart has to sit to count as the player reading ahead
-    /// rather than a scrub. Three 4 s segments: a scrub's restart sits at or just below its target.
-    nonisolated static let readAheadRestartMarginSeconds: Double = 12
-
-    /// See `setNativeScrubSeek`. Non-finite inputs are never read-ahead.
-    nonisolated static func restartIsReadAhead(restartTarget: Double, playhead: Double) -> Bool {
-        guard restartTarget.isFinite, playhead.isFinite else { return false }
-        return restartTarget - playhead > readAheadRestartMarginSeconds
-    }
-
-    /// A restart run `setNativeScrubSeek` took for read-ahead; its falling edge closes nothing.
-    var readAheadRestartInFlight = false
 
     /// High-frequency playback clock (currentTime, sourceTime, live-edge). Separate ObservableObject:
     /// its ~10 Hz ticks must not fire objectWillChange on the engine or every SwiftUI view re-renders per
@@ -8946,6 +8911,9 @@ public final class AetherEngine: ObservableObject {
     /// the offer has to be made once and remembered. Per process on purpose: a user who switches the
     /// receiver's output format to HDR gets the offer again on the next launch.
     private var airPlayReceiversRefusingHDRMaster: Set<String> = []
+    /// AE#1217 review: receivers that started on an HDR master this process. They keep getting it
+    /// in the background, where a refusal could not be repaired, so they keep their subtitle renditions.
+    private var airPlayReceiversAcceptingHDRMaster: Set<String> = []
 
     /// Route UID of the wireless AirPlay receiver currently holding the audio route, or nil.
     nonisolated static func currentAirPlayReceiverUID() -> String? {
@@ -8999,6 +8967,10 @@ public final class AetherEngine: ObservableObject {
                 case .keepWatching:
                     continue
                 case .started:
+                    if self.nativeVideoSession?.servedSourceIsHDR == true,
+                       let receiverUID = Self.currentAirPlayReceiverUID() {
+                        self.airPlayReceiversAcceptingHDRMaster.insert(receiverUID)
+                    }
                     return
                 case .refused:
                     self.handleRefusedAirPlayMaster(baseline: baseline, position: position,
@@ -9042,6 +9014,7 @@ public final class AetherEngine: ObservableObject {
         let receiverUID = Self.currentAirPlayReceiverUID()
         if let receiverUID, session.servedSourceIsHDR {
             airPlayReceiversRefusingHDRMaster.insert(receiverUID)
+            airPlayReceiversAcceptingHDRMaster.remove(receiverUID)
         }
         EngineLog.emit(
             "[AirPlay] receiver did not start in "
@@ -9393,7 +9366,8 @@ public final class AetherEngine: ObservableObject {
             servingMasterPlaylist: session.servingMasterPlaylist,
             sourceIsHDR: session.servedSourceIsHDR,
             receiverRefusedHDRMaster: refusedBefore,
-            appInBackground: isBackgrounded)
+            appInBackground: isBackgrounded,
+            receiverAcceptedHDRMaster: receiverUID.map { airPlayReceiversAcceptingHDRMaster.contains($0) } ?? false)
         let carriesRenditions = AirPlayPlaylistDecision.carriesSubtitleRenditions(playlist)
         guard let lanURL = airPlayPlaybackURL(base: url, playlist: playlist) else {
             EngineLog.emit("[AirPlay] no LAN IP; keeping \(url.absoluteString)", category: .engine)

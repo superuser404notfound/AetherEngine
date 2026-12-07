@@ -241,5 +241,13 @@ struct AirPlayPlaylistDecisionTests {
         // SDR keeps its master and its subtitle renditions there.
         #expect(AirPlayPlaylistDecision.playlistForReceiver(
             servingMasterPlaylist: true, sourceIsHDR: false, appInBackground: true) == .master)
+        // A receiver that already started on an HDR master keeps it, renditions included.
+        #expect(AirPlayPlaylistDecision.playlistForReceiver(
+            servingMasterPlaylist: true, sourceIsHDR: true, appInBackground: true,
+            receiverAcceptedHDRMaster: true) == .master)
+        // A refusal outranks an earlier start.
+        #expect(AirPlayPlaylistDecision.playlistForReceiver(
+            servingMasterPlaylist: true, sourceIsHDR: true, receiverRefusedHDRMaster: true,
+            appInBackground: true, receiverAcceptedHDRMaster: true) == .media)
     }
 }

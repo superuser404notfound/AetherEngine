@@ -144,6 +144,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
     }
     private var server: HLSLocalServer?
     var provider: VideoSegmentProvider?
+    /// AE#1217: restart targets the provider traced to the player's read-ahead. Guarded by restartLock.
+    private var readAheadRestartTargets = Set<Int>()
     let nativeLiveDVRPolicy = LiveDVRRetentionPolicy() // shared native retention contract; internal for integration witnesses
     private let liveRetentionQueue = DispatchQueue(label: "com.aetherengine.live-retention", qos: .utility)
     private var liveRetentionScheduled = false // restartLock; at most one pending I/O job
@@ -5800,7 +5802,10 @@ public final class HLSVideoEngine: @unchecked Sendable {
             surfaceVODSourceFailure(FFmpegErr.eio, "Source cannot be repositioned")
             return
         }
+        // AE#1217: a restart the player's own read-ahead caused is not published as a seek.
+        let readAhead = provider?.takeReadAheadRestart(idx) ?? false
         restartLock.lock()
+        if readAhead { readAheadRestartTargets.insert(idx) }
         let shouldRun = restartCoalescer.begin(idx, authoritative: authoritative)
         let seekTime = segmentStartSecondsLocked(idx) // under lock; segmentPlan guarded by restartLock (#38)
         restartLock.unlock()
@@ -5811,7 +5816,20 @@ public final class HLSVideoEngine: @unchecked Sendable {
             )
             return
         }
-        onSeekStateChanged?(true, seekTime) // publish seek in-flight until coalesced run drains (#38)
+        var published = false
+        func publish(_ target: Int, _ time: Double?) {
+            restartLock.lock()
+            let isReadAhead = readAheadRestartTargets.remove(target) != nil
+            restartLock.unlock()
+            if isReadAhead, !published {
+                EngineLog.emit("[HLSVideoEngine] restart at idx=\(target) continues the player's read-ahead; "
+                               + "not published as a seek", category: .session)
+                return
+            }
+            published = true
+            onSeekStateChanged?(true, time) // publish seek in-flight until coalesced run drains (#38)
+        }
+        publish(idx, seekTime)
         var target = idx
         while true {
             performRestart(at: target)
@@ -5824,10 +5842,12 @@ public final class HLSVideoEngine: @unchecked Sendable {
                 "[HLSVideoEngine] coalesced restart advancing to settled target idx=\(nextTarget)",
                 category: .session
             )
-            onSeekStateChanged?(true, nextSeekTime)
+            publish(nextTarget, nextSeekTime)
             target = nextTarget
         }
-        onSeekStateChanged?(false, nil) // run settled; hand the falling edge to the landing watch (#38)
+        if published {
+            onSeekStateChanged?(false, nil) // run settled; hand the falling edge to the landing watch (#38)
+        }
     }
 
     /// `segmentPlan[idx].startSeconds` on the AVPlayer/playlist axis, or nil

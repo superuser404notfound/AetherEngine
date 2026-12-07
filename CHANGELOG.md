@@ -171,9 +171,9 @@ the public-API contract.
   master first. A receiver that refused it parked the player, iOS refused every start from the background
   after that, and the TV stayed black. In the background the receiver gets the media playlist straight away.
 
-- **A player reading ahead is no scrub (AE#1217).** A producer restart far ahead of AVPlayer's own position
-  was reported as a `nativeScrub`, stalled after 8 s, with `isSeeking` the whole time. It is now logged as
-  read-ahead and publishes nothing.
+- **A player reading ahead is no scrub (AE#1217).** A producer restart for the segment after the player's
+  previous request was reported as a `nativeScrub`, stalled after 8 s, with `isSeeking` the whole time. It
+  is now logged as read-ahead and publishes nothing.
 
 - **A producer near a retained scrub band no longer restarts itself every nine segments (AE#1217).** The
   check for whether the running producer would deliver a requested segment counted from where it started,

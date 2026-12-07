@@ -96,4 +96,39 @@ struct ProducerMarchCoverageTests {
         // Before its first write the front reads below the base; the base's own window still counts.
         #expect(VideoSegmentProvider.producerMarchCovers(index: 23, base: 15, front: -1))
     }
+
+    @Test("AE#1217: a restart for the segment after the previous request is traced to read-ahead")
+    func restartAfterTheBandIsReadAhead() async {
+        let cache = deviceShapedCache()
+        defer { cache.close() }
+        let recorder = Recorder()
+        let provider = makeProvider(cache: cache, recorder: recorder, producerBase: 15)
+        // The player reads the band to its end, then asks for the next segment: device run, seg137.
+        #expect(await Self.onOwnThread { provider.mediaSegment(at: 135) != nil })
+        #expect(await Self.onOwnThread { provider.mediaSegment(at: 136) != nil })
+        #expect(recorder.all == [136])
+        #expect(provider.takeReadAheadRestart(136))
+        #expect(!provider.takeReadAheadRestart(136), "answers once")
+    }
+
+    @Test("AE#1217: a restart for a jump is a scrub")
+    func restartForAJumpIsAScrub() async {
+        let cache = deviceShapedCache()
+        defer { cache.close() }
+        let recorder = Recorder()
+        let provider = makeProvider(cache: cache, recorder: recorder, producerBase: 15)
+        #expect(await Self.onOwnThread { provider.mediaSegment(at: 23) != nil })
+        #expect(await Self.onOwnThread { provider.mediaSegment(at: 60) != nil })
+        #expect(recorder.all == [60])
+        #expect(!provider.takeReadAheadRestart(60))
+    }
+
+    @Test("AE#1217: one or two past the previous request continue the run, nothing else does")
+    func whatContinuesARun() {
+        #expect(VideoSegmentProvider.requestContinuesRun(index: 33, previous: 32))
+        #expect(VideoSegmentProvider.requestContinuesRun(index: 34, previous: 32))
+        #expect(!VideoSegmentProvider.requestContinuesRun(index: 35, previous: 32))
+        #expect(!VideoSegmentProvider.requestContinuesRun(index: 32, previous: 32))
+        #expect(!VideoSegmentProvider.requestContinuesRun(index: 15, previous: 136))
+    }
 }

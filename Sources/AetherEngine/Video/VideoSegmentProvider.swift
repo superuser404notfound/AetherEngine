@@ -1991,10 +1991,58 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
     /// The loopback server's entry: a segment being written comes back as a reader over its staging
     /// file when progressive delivery is on (`SegmentCache.fetchSource`).
     func mediaSegmentSource(at index: Int, onSlow: (@Sendable () -> Void)?) -> SegmentSource? {
+        noteRequest(index)
         guard let onSlow, !isLive else { return serveSource(at: index) }
         let signal = SlowServeSignal(thresholdSeconds: slowServeThresholdSeconds, onSlow: onSlow)
         defer { signal.complete() }
         return serveSource(at: index)
+    }
+
+    // MARK: - Read-ahead restarts (AE#1217)
+
+    /// The player reading on past the cache asks for the segment after the one it just asked for, and
+    /// when that one is not resident the producer restarts there. That is no scrub: the picture is not
+    /// going there. Published as one, it ran an 8 s landing watch that ended `.stalled`, with
+    /// `isSeeking` up the whole time (device run, both restarts after a seek back). A scrub asks for a
+    /// segment away from the last request. Two ahead still continues the run, since AVPlayer can have
+    /// two requests out.
+    static func requestContinuesRun(index: Int, previous: Int) -> Bool {
+        index > previous && index - previous <= 2
+    }
+
+    private let requestRunLock = NSLock()
+    private var lastRequestIndex: Int?
+    private var continuingRequests = Set<Int>()
+    private var readAheadRestarts = Set<Int>()
+
+    private func noteRequest(_ index: Int) {
+        requestRunLock.lock()
+        defer { requestRunLock.unlock() }
+        if let last = lastRequestIndex, Self.requestContinuesRun(index: index, previous: last) {
+            // Bounded: only the requests still waiting on a restart decision matter.
+            if continuingRequests.count > 32 { continuingRequests.removeAll() }
+            continuingRequests.insert(index)
+        } else {
+            continuingRequests.remove(index)
+        }
+        lastRequestIndex = index
+    }
+
+    /// Recorded right before a restart fires, read by the session when it publishes the restart.
+    private func noteRestartReason(_ index: Int) {
+        requestRunLock.lock()
+        if continuingRequests.contains(index) {
+            if readAheadRestarts.count > 32 { readAheadRestarts.removeAll() }
+            readAheadRestarts.insert(index)
+        }
+        requestRunLock.unlock()
+    }
+
+    /// Whether the restart at `index` came from a request that continued the player's run. Answers once.
+    func takeReadAheadRestart(_ index: Int) -> Bool {
+        requestRunLock.lock()
+        defer { requestRunLock.unlock() }
+        return readAheadRestarts.remove(index) != nil
     }
 
     /// For a caller that needs the whole segment: a progressive source is read to its seal.
@@ -2247,6 +2295,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
                         lastRestartIndex = index
                         clearForwardWaitMiss()
                         firedAt = DispatchTime.now()
+                        noteRestartReason(index)
                         restart(index)
                         // Reset highWater AFTER restart() returns (synchronous: old producer has exited).
                         // Pre-restart reset would be clobbered by the old producer's final write re-bumping
