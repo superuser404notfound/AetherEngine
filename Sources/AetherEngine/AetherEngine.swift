@@ -8734,7 +8734,7 @@ public final class AetherEngine: ObservableObject {
         #if os(iOS)
         return Self.isWirelessAirPlayRoute()
         #elseif os(macOS)
-        return Self.macPlayerExternalOverrideForTesting ?? (nativeHost?.avPlayer.isExternalPlaybackActive ?? false)
+        return playerExternalOverrideForTesting ?? (nativeHost?.avPlayer.isExternalPlaybackActive ?? false)
         #else
         return false
         #endif
@@ -8742,7 +8742,8 @@ public final class AetherEngine: ObservableObject {
 
     #if os(macOS)
     /// Tests stand in for the routed player's flag: a player can only be routed by a picker and a receiver.
-    nonisolated(unsafe) static var macPlayerExternalOverrideForTesting: Bool?
+    /// Per engine, so a suite holding it does not reroute the engines of suites running beside it.
+    var playerExternalOverrideForTesting: Bool?
     #endif
 
     /// True when the picture is on something other than this device's own layer: a wireless receiver or

@@ -19,20 +19,19 @@ private func fixtureExists(_ name: String) -> Bool {
 
 /// AE#1223: on macOS the route is the routed player's own flag (`wirelessAirPlayRouteHolds`). A player is
 /// routed only by a picker and a receiver, so the tests stand in for its flag
-/// (`macPlayerExternalOverrideForTesting`) and drive the edges the KVO would deliver.
+/// (`playerExternalOverrideForTesting`) and drive the edges the KVO would deliver.
 @MainActor
-@Suite(.serialized)
+@Suite(.serialized, .timeLimit(.minutes(3)))
 struct MacAirPlayRouteTests {
 
     @Test("a cast that ends while its edge is held is caught when the hold settles",
           .enabled(if: fixtureExists("sdr-h264.mp4"), "run Scripts/fetch-fixtures.sh"))
     func anEndedCastIsCaughtAfterTheHold() async throws {
-        defer { AetherEngine.macPlayerExternalOverrideForTesting = nil }
         let engine = try await playingEngine()
         defer { engine.stop() }
         let loopback = try #require(itemURL(engine))
 
-        AetherEngine.macPlayerExternalOverrideForTesting = true
+        engine.playerExternalOverrideForTesting = true
         engine.handleExternalPlaybackChange(active: true)
         #expect(engine.airPlayActive)
         if HLSLocalServer.localActiveIPAddress() != nil {
@@ -40,7 +39,7 @@ struct MacAirPlayRouteTests {
         }
 
         // The user picks "This Mac" inside the swap hold: the edge is held, the flag already reads false.
-        AetherEngine.macPlayerExternalOverrideForTesting = false
+        engine.playerExternalOverrideForTesting = false
         engine.handleExternalPlaybackChange(active: false)
         #expect(engine.airPlayActive, "the edge inside the hold is held")
         try await waitFor { !engine.airPlayActive }
@@ -50,22 +49,21 @@ struct MacAirPlayRouteTests {
     @Test("a passing false edge inside the hold does not end a cast the player still holds",
           .enabled(if: fixtureExists("sdr-h264.mp4"), "run Scripts/fetch-fixtures.sh"))
     func aPassingEdgeKeepsTheCast() async throws {
-        defer { AetherEngine.macPlayerExternalOverrideForTesting = nil }
         let engine = try await playingEngine()
         defer { engine.stop() }
 
-        AetherEngine.macPlayerExternalOverrideForTesting = true
+        engine.playerExternalOverrideForTesting = true
         engine.handleExternalPlaybackChange(active: true)
         let lan = itemURL(engine)
         engine.handleExternalPlaybackChange(active: false)
-        try await Task.sleep(nanoseconds: UInt64((AetherEngine.airPlayItemSwapSettleSeconds + 1) * 1_000_000_000))
-        #expect(engine.airPlayActive)
-        #expect(itemURL(engine) == lan)
+        let ended = try await waitFor(upTo: .seconds(AetherEngine.airPlayItemSwapSettleSeconds + 1)) {
+            !engine.airPlayActive || itemURL(engine) != lan
+        }
+        #expect(!ended, "a passing false edge ended a cast the player still holds")
     }
 
     @Test("without a routed player a load serves the loopback")
     func noRouteNoLAN() throws {
-        AetherEngine.macPlayerExternalOverrideForTesting = nil
         let engine = try AetherEngine()
         #expect(!engine.wirelessAirPlayRouteHolds)
     }
@@ -82,17 +80,6 @@ struct MacAirPlayRouteTests {
 
     private func itemURL(_ engine: AetherEngine) -> URL? {
         (engine.currentAVPlayer?.currentItem?.asset as? AVURLAsset)?.url
-    }
-
-    private func waitFor(_ condition: () -> Bool) async throws {
-        let deadline = Date().addingTimeInterval(20)
-        while !condition() {
-            guard Date() < deadline else {
-                Issue.record("condition not met within 20 s")
-                return
-            }
-            try await Task.sleep(nanoseconds: 10_000_000)
-        }
     }
 }
 #endif

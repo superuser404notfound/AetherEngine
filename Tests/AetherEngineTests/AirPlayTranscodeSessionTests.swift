@@ -539,6 +539,10 @@ struct AirPlayTranscodeLoadTests {
         engine.play()
         try await waitFor { engine.currentTime > 0.5 }
 
+        #if os(macOS)
+        // On the Mac the route is the player's own flag (AE#1223), which only a picker sets.
+        engine.playerExternalOverrideForTesting = true
+        #endif
         engine.handleExternalPlaybackChange(active: true)
         #expect(engine.airPlayActive)
         #expect(engine.airPlayTranscodeWatchdog != nil,
