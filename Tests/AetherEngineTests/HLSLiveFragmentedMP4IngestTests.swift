@@ -106,7 +106,8 @@ struct HLSLiveFragmentedMP4IngestTests {
                 "the init goes out once; the same bytes again would be a second moov the demuxer skips")
     }
 
-    @Test("a refresh that leaves the carried map for one with its bytes and comes back delivers every segment")
+    @Test("a refresh that leaves the carried map for one with its bytes and comes back delivers every segment",
+          .patientPlaylistStall)
     func mapLeftAndRejoinedInOneBatch() async throws {
         let origin = try #require(RangeFilesOrigin())
         defer { origin.stop() }
@@ -382,7 +383,8 @@ struct HLSLiveFragmentedMP4IngestTests {
         return result.lock.withLock { (result.codec, result.dts) }
     }
 
-    @Test("a live playlist without ENDLIST demuxes as H.264 under an \"mpegts\" hint, and keeps going as it grows")
+    @Test("a live playlist without ENDLIST demuxes as H.264 under an \"mpegts\" hint, and keeps going as it grows",
+          .patientPlaylistStall)
     func demuxesAsTheHostLoadsIt() async throws {
         let origin = try #require(RangeFilesOrigin())
         defer { origin.stop() }
