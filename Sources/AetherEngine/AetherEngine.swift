@@ -6956,10 +6956,18 @@ public final class AetherEngine: ObservableObject {
                 enabled: true, source: source,
                 refusals: receiverUID.flatMap { airPlayReceiversRefusingTranscode[$0] }?
                     .refusals(at: Self.monotonicSeconds()) ?? .init(),
-                hardwareEncoder: {
-                    VideoTranscoder.hardwareEncoderAvailable(
-                        codec: $0, width: source.width, height: source.height,
-                        isTenBit: $0 == .hevc && (source.isTenBit || source.isHDR))
+                hardwareEncoder: { codec in
+                    // AE#1217 review: without a receiver the answer only marks that the route would
+                    // apply, and the reload a receiver brings asks again; no encoder is opened for it.
+                    guard receiverHoldsRoute else { return true }
+                    // The configuration HLSVideoEngine will open, frame rate included, so a yes here
+                    // is a yes there.
+                    return VideoTranscoder.hardwareEncoderAccepts(VideoTranscoder.Configuration(
+                        codec: codec, source: cp,
+                        frameRate: measuredFrameRate.map { Double($0.num) / Double($0.den) }
+                            ?? Self.detectFrameRate(stream: vStream),
+                        deinterlace: DeinterlaceConfig(mode: options.deinterlaceMode,
+                                                       fieldRate: options.deinterlaceFieldRate)))
                 })
             if decision.codec != nil { transcodeRouteReceiverAtLoad = receiverHoldsRoute }
             if receiverHoldsRoute {
@@ -7305,8 +7313,9 @@ public final class AetherEngine: ObservableObject {
                     // #227: a receiver that refuses the playlist it was handed neither fails the item nor
                     // reports a rejection, so the gate above cannot see it. Watch the clock instead.
                     armAirPlayProgressWatchdog(gen: gen, position: startPosition ?? 0)
-                    armAirPlayTranscodeWatchdog(gen: gen)
                 }
+                // Also for a paused mount: the watch waits for play (AE#1217 review).
+                armAirPlayTranscodeWatchdog(gen: gen)
                 // The receiver answer can change while a load runs (the host learns that this output
                 // is audio-only), and the recheck only acts on a settled session: ask again now, so a
                 // route decided for the old answer does not stand until the next route change.

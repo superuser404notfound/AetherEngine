@@ -1175,6 +1175,8 @@ extension AetherEngine {
             sessionCacheFreeReserveBytes: loadedOptions.sessionCacheFreeReserveBytes,
             videoTranscode: videoTranscode
         )
+        session.transcodeDeinterlace = DeinterlaceConfig(
+            mode: loadedOptions.deinterlaceMode, fieldRate: loadedOptions.deinterlaceFieldRate)
         sessionCacheStatusToken &+= 1
         let cacheStatusToken = sessionCacheStatusToken
         session.onSessionCacheStatusChanged = { [weak self] status in
@@ -2967,8 +2969,8 @@ extension AetherEngine {
         let wasOnSoftwarePath = (playbackBackend == .software)
         // The transcode route is part of that backend: a native rebuild of a source it took has to
         // keep encoding it, and the receiver answer the route was decided with still stands.
-        let preservedVideoTranscode = sessionVideoTranscodeCodec
-        let preservedTranscodeReceiverAtLoad = transcodeRouteReceiverAtLoad
+        let sessionTranscode = sessionVideoTranscodeCodec
+        let preservedTranscodeRefusalAwaitsLoad = airPlayTranscodeRefusalAwaitsLoad
         // AE#461 follow-up: which host this rebuild hands the source to. This used to be
         // `wasOnSoftwarePath` alone, which made a `preferredDecodePath` correction on a custom source
         // accepted, logged as applied and then silently ignored: the option is read only inside
@@ -2981,8 +2983,26 @@ extension AetherEngine {
         // construction. What the software path cannot REPRESENT is refused before any teardown, in
         // `reloadAtCurrentPosition(applying:)`, because the guards that catch it in `load` run after
         // the routing decision and would fail a session this rebuild had already stopped.
-        let targetSoftwarePath = VideoRoutingPolicy.usesSoftwarePath(
+        let preferenceRoutesSoftware = VideoRoutingPolicy.usesSoftwarePath(
             routedSoftware: wasOnSoftwarePath, preferred: loadedOptions.preferredDecodePath)
+        // AE#1217 review: the transcode route goes on only while it still applies. A correction that
+        // turned it off or asked for software, or a receiver that has refused the codec since, leaves
+        // the source with no native route of its own, so the rebuild goes to the software host. A
+        // custom source keeps asking the host for the load that offers the next rung.
+        let preservedVideoTranscode = Self.transcodeCarriedByRebuild(
+            sessionCodec: sessionTranscode,
+            optionOn: loadedOptions.transcodesVideoForAirPlayReceiver,
+            preferenceRoutesSoftware: preferenceRoutesSoftware,
+            receiverRefusesCodec: sessionTranscode.map { codec in
+                Self.currentAirPlayReceiverUID().flatMap { airPlayReceiversRefusingTranscode[$0] }?
+                    .refuses(codec, at: Self.monotonicSeconds()) ?? false
+            } ?? false)
+        let preservedTranscodeReceiverAtLoad = preservedVideoTranscode != nil ? transcodeRouteReceiverAtLoad : nil
+        let targetSoftwarePath = preferenceRoutesSoftware || (sessionTranscode != nil && preservedVideoTranscode == nil)
+        if sessionTranscode != nil, preservedVideoTranscode == nil {
+            EngineLog.emit("[AirPlay] reload: the transcode route no longer applies to this session; "
+                           + "rebuilding on the software host", category: .engine)
+        }
         if targetSoftwarePath != wasOnSoftwarePath {
             EngineLog.emit(
                 "[AetherEngine] #461: reload re-routing this session native -> software on the host's "
@@ -3082,6 +3102,7 @@ extension AetherEngine {
         lastInverseTelecine = preservedInverseTelecine
         sessionVideoTranscodeCodec = preservedVideoTranscode
         transcodeRouteReceiverAtLoad = preservedTranscodeReceiverAtLoad
+        airPlayTranscodeRefusalAwaitsLoad = preservedTranscodeRefusalAwaitsLoad
 
         // Custom sources: no URL to reopen; rebuild on the retained reader. Demuxer opens at byte 0; loadSoftware/loadNative seek to startPosition.
         // Preserve the caller's probe budget (#68) across the reopen so an audio/title switch doesn't re-incur the full find_stream_info cost the caller paid to avoid.
@@ -3412,6 +3433,9 @@ extension AetherEngine {
             if loadedOptions.isLive, !targetSoftwarePath {
                 armLiveReloadWatchdog(generation: gen)
             }
+            // The rebuilt session meets the receiver again; its first play is judged like a load's.
+            if !targetSoftwarePath { armAirPlayTranscodeWatchdog(gen: gen) }
+            recomputeAirPlayRouteAwaitsLoad()
             EngineLog.emit("[AetherEngine] reload: state=\(state == .playing ? ".playing" : ".paused") total=\(elapsedMs(since: reloadStart))ms", category: .engine)
         } catch is CancellationError where loadGeneration != gen {
             // Superseded by a newer load/stop: it owns the engine state.

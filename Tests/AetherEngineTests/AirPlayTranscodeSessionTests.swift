@@ -458,6 +458,32 @@ struct AirPlayTranscodeDecisionTests {
 }
 
 /// The engine's own load, with the receiver stood in for: a Mac never has a wireless AirPlay route.
+@Suite("AirPlay transcode route: what a rebuild and the host's options carry")
+struct AirPlayTranscodeCarryTests {
+    @Test("AE#1217 review: a rebuild keeps encoding only while the route still applies")
+    func rebuildCarriesOnlyALiveRoute() {
+        #expect(AetherEngine.transcodeCarriedByRebuild(
+            sessionCodec: .hevc, optionOn: true, preferenceRoutesSoftware: false, receiverRefusesCodec: false) == .hevc)
+        // The receiver refused it since: carrying it on would bring the black picture straight back.
+        #expect(AetherEngine.transcodeCarriedByRebuild(
+            sessionCodec: .hevc, optionOn: true, preferenceRoutesSoftware: false, receiverRefusesCodec: true) == nil)
+        // A correction turned the route off or asked for software.
+        #expect(AetherEngine.transcodeCarriedByRebuild(
+            sessionCodec: .hevc, optionOn: false, preferenceRoutesSoftware: false, receiverRefusesCodec: false) == nil)
+        #expect(AetherEngine.transcodeCarriedByRebuild(
+            sessionCodec: .h264, optionOn: true, preferenceRoutesSoftware: true, receiverRefusesCodec: false) == nil)
+        #expect(AetherEngine.transcodeCarriedByRebuild(
+            sessionCodec: nil, optionOn: true, preferenceRoutesSoftware: false, receiverRefusesCodec: false) == nil)
+    }
+
+    @Test("AE#1217 review: only the GPU deinterlacer at field rate doubles the encoder's rate")
+    func onlyFieldRateOnTheGPUDoubles() {
+        #expect(VideoTranscoder.Configuration.deinterlaceMayDoubleRate(DeinterlaceConfig(mode: .auto, fieldRate: .field)))
+        #expect(!VideoTranscoder.Configuration.deinterlaceMayDoubleRate(DeinterlaceConfig(mode: .auto, fieldRate: .frame)))
+        #expect(!VideoTranscoder.Configuration.deinterlaceMayDoubleRate(DeinterlaceConfig(mode: .software, fieldRate: .field)))
+    }
+}
+
 @Suite("AirPlay transcode route: the engine's load", .serialized, .timeLimit(.minutes(3)))
 @MainActor
 struct AirPlayTranscodeLoadTests {

@@ -8,35 +8,36 @@ import Foundation
 @Suite(.timeLimit(.minutes(3)))
 struct HLSLocalServerReclaimedListenerTests {
 
-    @Test("a reclaimed listener is bound again on the same port and serves")
-    func reclaimedListenerRebindsOnTheSamePort() throws {
+    @Test("AE#1217: a reclaimed listener is bound again on the same port and serves")
+    func reclaimedListenerRebindsOnTheSamePort() async throws {
         let server = HLSLocalServer(provider: StubProvider())
         try server.start()
         defer { server.stop() }
         let port = server.port
         let path = "/\(server.pathToken)/media.m3u8"
-        #expect(Self.status(port: port, path: path) == 200)
+        try await waitFor { await Self.answer(port: port, path: path) == 200 }
 
         server.reclaimListenerForTesting()
-        #expect(Self.singleStatus(port: port, path: path, extraHeaders: []) == 0, "nothing listens now")
+        #expect(await Self.answer(port: port, path: path) == 0, "nothing listens now")
 
         #expect(server.ensureListening())
         #expect(server.port == port, "the URLs AVPlayer and the receiver hold stay valid")
-        #expect(Self.status(port: port, path: path) == 200)
+        try await waitFor { await Self.answer(port: port, path: path) == 200 }
     }
 
-    @Test("a live listener is left alone")
-    func liveListenerIsLeftAlone() throws {
+    @Test("AE#1217: a live listener is left alone")
+    func liveListenerIsLeftAlone() async throws {
         let server = HLSLocalServer(provider: StubProvider())
         try server.start()
         defer { server.stop() }
         let port = server.port
         #expect(server.ensureListening())
         #expect(server.port == port)
-        #expect(Self.status(port: port, path: "/\(server.pathToken)/media.m3u8") == 200)
+        let path = "/\(server.pathToken)/media.m3u8"
+        try await waitFor { await Self.answer(port: port, path: path) == 200 }
     }
 
-    @Test("a stopped server is not brought back")
+    @Test("AE#1217: a stopped server is not brought back")
     func stoppedServerStaysStopped() throws {
         let server = HLSLocalServer(provider: StubProvider())
         try server.start()
@@ -45,16 +46,13 @@ struct HLSLocalServerReclaimedListenerTests {
         #expect(server.port == 0)
     }
 
-    /// Status line of a plain GET, or 0 when the request could not be completed. A 0 is never the
-    /// answer under test, and a loaded CI runner has dropped one exchange mid-suite while the
-    /// requests around it on the same server were answered, so it is retried before it counts.
-    static func status(port: UInt16, path: String, extraHeaders: [String] = []) -> Int {
-        for attempt in 0..<3 {
-            if attempt > 0 { usleep(100_000) }
-            let code = singleStatus(port: port, path: path, extraHeaders: extraHeaders)
-            if code != 0 { return code }
+    /// Status of one plain GET on a thread of its own, 0 when nothing answered.
+    static func answer(port: UInt16, path: String) async -> Int {
+        await withCheckedContinuation { continuation in
+            Thread.detachNewThread {
+                continuation.resume(returning: singleStatus(port: port, path: path, extraHeaders: []))
+            }
         }
-        return 0
     }
 
     static func singleStatus(port: UInt16, path: String, extraHeaders: [String]) -> Int {

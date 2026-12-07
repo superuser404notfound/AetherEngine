@@ -128,6 +128,9 @@ final class VideoTranscoder: @unchecked Sendable {
     /// invalidated takes every frame with noErr and fails each one in the handler, so a rebuild keyed on
     /// the submit's status alone never ran and every later frame was lost without an error.
     private var sessionReportedInvalid = false
+    /// The host's deinterlace choice, which every stage of the session decodes with. Set before the
+    /// first producer runs.
+    var deinterlace = DeinterlaceConfig()
     private var encodedFrameCount = 0
     private var encodedByteCount = 0
 
@@ -218,7 +221,12 @@ final class VideoTranscoder: @unchecked Sendable {
                 frameProperties: keyframe
                     ? [kVTEncodeFrameOptionKey_ForceKeyFrame: kCFBooleanTrue] as CFDictionary : nil,
                 infoFlagsOut: nil
-            ) { [weak self] status, _, sampleBuffer in
+            ) { [weak self] status, infoFlags, sampleBuffer in
+                if infoFlags.contains(.frameDropped) {
+                    // Not expected outside real time; if it happens, the next frame opens a GOP so
+                    // no segment waits on a keyframe that never came.
+                    self?.noteDroppedFrame(ptsTicks: ptsTicks)
+                }
                 if status == kVTInvalidSessionErr, refusedInline.noteIfInline() {
                     // Not counted as this frame's result; the submit below retries it.
                     return
@@ -330,6 +338,14 @@ final class VideoTranscoder: @unchecked Sendable {
         VTCompressionSessionInvalidate(currentSession)
     }
 
+    private func noteDroppedFrame(ptsTicks: Int64) {
+        lock.lock()
+        forceNextKeyframe = true
+        lock.unlock()
+        EngineLog.emit("[Transcode] the encoder dropped the frame at tick \(ptsTicks); the next one is a keyframe",
+                       category: .session)
+    }
+
     private func receive(status: OSStatus, sampleBuffer: CMSampleBuffer?, ptsTicks: Int64,
                          durationTicks: Int64, run frameRun: UInt64) {
         let frame = status == noErr ? sampleBuffer.flatMap {
@@ -417,9 +433,12 @@ final class VideoTranscoder: @unchecked Sendable {
                                category: .session, level: .verbose)
             }
         }
-        // Real time without the low-latency rate control: that mode has no keyframes of its own
-        // placing and one unbounded GOP, and HLS needs a keyframe at each segment start.
-        set(kVTCompressionPropertyKey_RealTime, kCFBooleanTrue)
+        // Not real time (AE#1217 review): a real-time encoder may drop frames under load, and a dropped
+        // frame can be the one forced as a segment's keyframe, which opens that segment on a non-sync
+        // sample. The producer runs ahead of the playhead, so it needs throughput, not low latency.
+        // The low-latency rate control stays off as well: it has no keyframes of its own placing and
+        // one unbounded GOP, and HLS needs a keyframe at each segment start.
+        set(kVTCompressionPropertyKey_RealTime, kCFBooleanFalse)
         set(kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse)
         set(kVTCompressionPropertyKey_MaximizePowerEfficiency, kCFBooleanTrue)
         let profile: CFString
@@ -632,6 +651,27 @@ final class VideoTranscoder: @unchecked Sendable {
 
     /// Whether this device opens a hardware encoder for the format. Opens one to find out, once per
     /// format in the process, because nothing short of that answers for a given size and bit depth.
+    /// Whether the hardware encoder opens and primes this exact configuration, which is what
+    /// `init(configuration:)` asks of it. The size-only probe below said yes to configurations the
+    /// session then refused at priming (an HLG or PQ source with its metadata, a doubled field rate),
+    /// and the load failed outright instead of keeping the source on its own route (AE#1217 review).
+    /// Cached per configuration; the first ask of one costs a session and one primed frame.
+    static func hardwareEncoderAccepts(_ configuration: Configuration) -> Bool {
+        let key = String(describing: configuration)
+        capabilityLock.lock()
+        if let cached = capabilityCache[key] { capabilityLock.unlock(); return cached }
+        capabilityLock.unlock()
+        var accepted = false
+        if let session = try? makeSession(configuration) {
+            accepted = (try? primedConfigurationRecord(session: session, configuration: configuration)) != nil
+            VTCompressionSessionInvalidate(session)
+        }
+        capabilityLock.lock()
+        capabilityCache[key] = accepted
+        capabilityLock.unlock()
+        return accepted
+    }
+
     static func hardwareEncoderAvailable(codec: VideoTranscodeCodec, width: Int32, height: Int32,
                                          isTenBit: Bool) -> Bool {
         let key = "\(codec.rawValue)-\(width)x\(height)-\(isTenBit)"
@@ -659,7 +699,11 @@ extension VideoTranscoder.Configuration {
     /// would assume filled in where the source left them unspecified, and its HDR10 static
     /// metadata. `frameRate` is the stream's; a source that declares interlace is deinterlaced
     /// to one frame a field, twice that.
-    init(codec: VideoTranscodeCodec, source: UnsafePointer<AVCodecParameters>, frameRate: Double?) {
+    ///
+    /// `deinterlace` is the host's (`LoadOptions.deinterlaceMode` / `deinterlaceFieldRate`): only the
+    /// GPU deinterlacer at field rate doubles the rate, the software one runs at frame rate.
+    init(codec: VideoTranscodeCodec, source: UnsafePointer<AVCodecParameters>, frameRate: Double?,
+         deinterlace: DeinterlaceConfig = DeinterlaceConfig()) {
         let par = source.pointee
         let depth = av_pix_fmt_desc_get(AVPixelFormat(rawValue: par.format)).map { Int($0.pointee.comp.0.depth) } ?? 8
         let hd = par.height >= 720 || par.width >= 1280
@@ -678,10 +722,16 @@ extension VideoTranscoder.Configuration {
             codec: codec, width: par.width, height: par.height,
             // H.264 is the SDR rung, and its hardware encoder is 8-bit.
             isTenBit: codec == .hevc && (depth > 8 || hdr),
-            frameRate: Self.declaresInterlace(source) ? rate * 2 : rate,
+            frameRate: Self.declaresInterlace(source) && Self.deinterlaceMayDoubleRate(deinterlace) ? rate * 2 : rate,
             colorPrimaries: primaries, colorTransfer: transfer, colorMatrix: matrix,
             fullRange: par.color_range == AVCOL_RANGE_JPEG,
             masteringDisplay: hdr10.masteringDisplay, contentLightLevel: hdr10.contentLightLevel)
+    }
+
+    /// Whether the deinterlacer can put out one frame a field: the GPU one at field rate. The software
+    /// fallback always runs at frame rate.
+    static func deinterlaceMayDoubleRate(_ deinterlace: DeinterlaceConfig) -> Bool {
+        deinterlace.mode == .auto && deinterlace.fieldRate == .field
     }
 
     static func declaresInterlace(_ source: UnsafePointer<AVCodecParameters>) -> Bool {

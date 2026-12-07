@@ -17,6 +17,14 @@ extension AetherEngine {
         Double(DispatchTime.now().uptimeNanoseconds) / 1e9
     }
 
+    /// The codec a rebuild keeps encoding to, nil when the transcode route no longer applies.
+    nonisolated static func transcodeCarriedByRebuild(sessionCodec: VideoTranscodeCodec?, optionOn: Bool,
+                                                      preferenceRoutesSoftware: Bool,
+                                                      receiverRefusesCodec: Bool) -> VideoTranscodeCodec? {
+        guard let sessionCodec, optionOn, !preferenceRoutesSoftware, !receiverRefusesCodec else { return nil }
+        return sessionCodec
+    }
+
     @MainActor
     func armAirPlayTranscodeWatchdog(gen: UInt64) {
         airPlayTranscodeWatchdog?.cancel()
@@ -29,8 +37,13 @@ extension AetherEngine {
                 try? await Task.sleep(nanoseconds: UInt64(AetherEngine.airPlayProgressPollSeconds * 1_000_000_000))
                 guard let self, !Task.isCancelled, self.loadGeneration == gen, self.airPlayActive,
                       self.sessionVideoTranscodeCodec == codec, let host = self.nativeHost else { return }
-                // A paused session gives no verdict, for the reason the playlist watchdog gives.
-                guard host.transportIntentIsPlaying else { return }
+                // A paused session gives no verdict, for the reason the playlist watchdog gives, but the
+                // watch waits for play instead of ending: a session that mounted paused (autoplay off, a
+                // rebuild that resumes paused) is judged from its first play (AE#1217 review).
+                guard host.transportIntentIsPlaying else {
+                    watch = AirPlayTranscodeDecision.StartWatch(position: self.currentTime, at: Self.monotonicSeconds())
+                    continue
+                }
                 guard self.airPlayReceiverStartIsJudgeable(host: host) else {
                     EngineLog.emit("[AirPlay] the item failed on this side; no verdict on the \(codec.rawValue) transcode",
                                    category: .engine)

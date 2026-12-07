@@ -39,7 +39,6 @@ extension AetherEngine {
             forName: UIApplication.didBecomeActiveNotification,
             object: nil, queue: .main
         ) { [weak self] _ in
-            DeinterlaceFilter.appInBackground = false
             Task { @MainActor in
                 guard let self else { return }
                 #if os(iOS)
@@ -54,6 +53,8 @@ extension AetherEngine {
                 if returnedFromBackground { Self.clearPanelRefusalOnForegroundReturn() }
                 self.backgroundActionOwed = false
                 self.noteVideoPresentationToHost()
+                // tvOS has no willEnterForeground observer here; this clears it there (AE#1217).
+                DeinterlaceFilter.appInBackground = false
             }
         }
         retainLifecycleObserver(fgObserver)

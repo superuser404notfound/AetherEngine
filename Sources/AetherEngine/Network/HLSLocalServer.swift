@@ -1,5 +1,8 @@
 import Darwin
 import Foundation
+#if os(iOS)
+import UIKit
+#endif
 
 // MARK: - Segment Provider Protocol
 
@@ -500,6 +503,9 @@ final class HLSLocalServer: @unchecked Sendable {
     /// reclaims the sockets of an app it suspends, and the loop then exits on EBADF while `port` and
     /// every URL still describe a live server. `ensureListening()` binds the same port again.
     private var listenerLost = false
+    /// Every running server checks its own listener when the app comes back, the subtitle proxy and the
+    /// origin relay included, which no engine hook reaches (AE#1217 review).
+    private var foregroundObserver: NSObjectProtocol?
     private var clientFds = Set<Int32>()
 
     /// Audit SUB-107: whether `pathToken` is registered with the log redactor. The token is the
@@ -739,12 +745,29 @@ final class HLSLocalServer: @unchecked Sendable {
     // MARK: - Lifecycle
 
     func start() throws {
-        try bindAndListen(port: 0)
+        try bindAndListen(port: 0, rebindGeneration: nil)
+        #if os(iOS)
+        let observer = NotificationCenter.default.addObserver(
+            forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.ensureListening()
+        }
+        stateLock.lock()
+        let previous = foregroundObserver
+        foregroundObserver = observer
+        stateLock.unlock()
+        if let previous { NotificationCenter.default.removeObserver(previous) }
+        #endif
     }
 
     /// `port` 0 lets the kernel pick one; a rebind after a reclaimed listener asks for the old one, so
     /// the URLs AVPlayer and a receiver already hold stay valid.
-    private func bindAndListen(port requestedPort: UInt16) throws {
+    ///
+    /// `rebindGeneration` is the generation `ensureListening()` retired the lost listener at. The new
+    /// listener is committed only while it is still current: a `stop()` that landed while the socket
+    /// was being bound moved it, and that stop wins (AE#1217 review). Otherwise the rebind undid the
+    /// stop and left a listener on 0.0.0.0 that nobody would ever close.
+    private func bindAndListen(port requestedPort: UInt16, rebindGeneration: UInt64?) throws {
         // SOCK_STREAM = TCP, IPPROTO_TCP = 6.
         let fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
         guard fd >= 0 else {
@@ -809,6 +832,11 @@ final class HLSLocalServer: @unchecked Sendable {
         let assignedPort = UInt16(bigEndian: actual.sin_port)
 
         stateLock.lock()
+        if let rebindGeneration, shouldStop || listenGeneration != rebindGeneration {
+            stateLock.unlock()
+            close(fd)
+            throw HLSLocalServerError.stoppedDuringRebind
+        }
         listenFd = fd
         port = assignedPort
         shouldStop = false
@@ -849,16 +877,19 @@ final class HLSLocalServer: @unchecked Sendable {
             listenGeneration &+= 1
             listenFd = -1
         }
+        let rebindGeneration = listenGeneration
         stateLock.unlock()
         guard lost else { return true }
         do {
-            try bindAndListen(port: oldPort)
+            try bindAndListen(port: oldPort, rebindGeneration: rebindGeneration)
             EngineLog.emit("[HLSLocalServer] listener was reclaimed; listening on port \(oldPort) again",
                            category: .hlsServer)
             return true
+        } catch HLSLocalServerError.stoppedDuringRebind {
+            return false
         } catch {
             stateLock.lock()
-            port = 0
+            if listenGeneration == rebindGeneration { port = 0 }
             stateLock.unlock()
             EngineLog.emit("[HLSLocalServer] listener was reclaimed and port \(oldPort) could not be bound "
                            + "again (\(error)); the session needs a new server", category: .hlsServer)
@@ -913,6 +944,8 @@ final class HLSLocalServer: @unchecked Sendable {
 
     func stop() {
         stateLock.lock()
+        let observer = foregroundObserver
+        foregroundObserver = nil
         shouldStop = true
         listenFd = -1
         listenGeneration &+= 1
@@ -932,6 +965,7 @@ final class HLSLocalServer: @unchecked Sendable {
         let unregisterToken = tokenRegistered
         tokenRegistered = false
         stateLock.unlock()
+        if let observer { NotificationCenter.default.removeObserver(observer) }
         // Last, so a line still in flight from a connection being shut down is redacted too; the
         // token opens nothing once the listener is gone.
         defer { if unregisterToken { LogRedaction.unregister(pathToken) } }
@@ -2475,6 +2509,8 @@ enum HLSLocalServerError: Error, CustomStringConvertible, LocalizedError {
     case bind(errno: Int32)
     case listen(errno: Int32)
     case getsockname(errno: Int32)
+    /// A `stop()` landed while `ensureListening()` bound the port again; the stop stands.
+    case stoppedDuringRebind
 
     var description: String {
         switch self {
@@ -2482,6 +2518,7 @@ enum HLSLocalServerError: Error, CustomStringConvertible, LocalizedError {
         case .bind(let e):         return "HLSLocalServer: bind() failed (errno=\(e))"
         case .listen(let e):       return "HLSLocalServer: listen() failed (errno=\(e))"
         case .getsockname(let e):  return "HLSLocalServer: getsockname() failed (errno=\(e))"
+        case .stoppedDuringRebind: return "HLSLocalServer: stopped while its port was bound again"
         }
     }
 

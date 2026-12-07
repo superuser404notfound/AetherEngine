@@ -53,6 +53,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
     private let videoTranscodeCodec: VideoTranscodeCodec?
     /// The session's encoder, shared by every producer so they all emit samples for one `init.mp4`.
     private var videoTranscoder: VideoTranscoder?
+    /// The host's deinterlace choice for the transcode route, set by the engine before `prepare()`.
+    var transcodeDeinterlace = DeinterlaceConfig()
     /// What the transcode route encodes to, nil when the session is not on it.
     var videoTranscodeStatus: VideoTranscodeStatus? {
         restartLock.lock(); defer { restartLock.unlock() }
@@ -1899,9 +1901,11 @@ public final class HLSVideoEngine: @unchecked Sendable {
             let configuration = VideoTranscoder.Configuration(
                 codec: videoTranscodeCodec, source: sourceCodecpar,
                 frameRate: measuredFrameRate.map { Double($0.num) / Double($0.den) }
-                    ?? AetherEngine.detectFrameRate(stream: videoStream))
+                    ?? AetherEngine.detectFrameRate(stream: videoStream),
+                deinterlace: transcodeDeinterlace)
             do {
                 transcoder = try VideoTranscoder(configuration: configuration)
+                transcoder?.deinterlace = transcodeDeinterlace
             } catch {
                 throw HLSVideoEngineError.openFailed(reason: "transcode route: \(error)")
             }
@@ -2492,7 +2496,9 @@ public final class HLSVideoEngine: @unchecked Sendable {
             sourceTimeBase: videoTimeBase,
             // Deinterlaced fields come out at twice the stream's rate, on timestamps the stream's
             // rate has no grid for; a 90 kHz transport stream, where interlace lives, needs none.
-            frameRate: transcoder != nil && VideoTranscoder.Configuration.declaresInterlace(sourceCodecpar)
+            // Whenever the deinterlacer can double the rate, not only where the stream declares
+            // interlace: frames flagged interlaced in a stream that says progressive double too.
+            frameRate: transcoder != nil && VideoTranscoder.Configuration.deinterlaceMayDoubleRate(transcodeDeinterlace)
                 ? AVRational(num: 0, den: 1)
                 : measuredFrameRate ?? (videoStream.pointee.avg_frame_rate.num > 0
                 ? videoStream.pointee.avg_frame_rate : videoStream.pointee.r_frame_rate),
@@ -3302,6 +3308,9 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// AE#1217: see `HLSLocalServer.ensureListening()`. True for a session without a server of its own
     /// (the remote-HLS bypass), which has no port to lose.
     func ensureServerListening() -> Bool {
+        restartLock.lock()
+        let server = self.server
+        restartLock.unlock()
         guard let server else { return true }
         return server.ensureListening()
     }

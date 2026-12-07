@@ -79,8 +79,11 @@ final class VideoTranscodeStage: @unchecked Sendable {
         self.timeBaseForStream = timeBaseForStream
         self.isCancelled = isCancelled
         self.run = transcoder.beginRun()
+        // The host's mode and field rate (AE#1217 review); inverse telecine stays off, since the
+        // encoder's rate and the segment grid are not built for a decimated cadence.
         decoder.deinterlaceConfig = DeinterlaceConfig(
-            mode: .auto, fieldRate: .field, sourceFrameRate: .init(stream: stream))
+            mode: transcoder.deinterlace.mode, fieldRate: transcoder.deinterlace.fieldRate,
+            sourceFrameRate: .init(stream: stream))
         // The frame handler runs inside `decode`, on this thread; `unowned` because the decoder is ours.
         try decoder.open(stream: stream) { [unowned self] pixelBuffer, pts, _ in
             self.receive(pixelBuffer, pts: pts)
