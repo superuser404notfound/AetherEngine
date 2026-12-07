@@ -402,6 +402,9 @@ final class VideoTranscoder: @unchecked Sendable {
     }
 
     private static func makeSession(_ configuration: Configuration) throws -> VTCompressionSession {
+        // The hardware encoder keys arrived in visionOS 1.1 and the package still allows 1.0. A 1.0 device
+        // gets no transcode route rather than a session nobody can prove is a hardware one.
+        guard #available(visionOS 1.1, *) else { throw VideoTranscoderError.notHardwareAccelerated }
         // The route exists to move work onto the media engine: a software encoder would cost more than
         // the decode it sits behind, so the session is only ever a hardware one.
         let specification: [CFString: Any] = [
