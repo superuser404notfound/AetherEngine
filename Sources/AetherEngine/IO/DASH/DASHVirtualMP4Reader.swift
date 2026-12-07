@@ -349,7 +349,7 @@ final class DASHVirtualMP4Reader: IOReader, SourceTransferCounting, @unchecked S
         /// read next. Running on, each kept a connection and a slot of the origin's budget beside the
         /// request the jump waits for, and a 4 MiB block landing late could push one the read still uses
         /// out of `byteBudget`. Every one is stopped except a fetch of the block right after `range`,
-        /// which the read is about to want. A return into a cached block is a hit and stops nothing:
+        /// which the read is about to want. A return into a cached block is a hit and stops nothing, since
         /// libavformat moves back and forth between a moof and its mdat all the time.
         private func stopFetchesAhead(besides range: (start: Int64, end: Int64)) {
             let next = fileSize <= 0 || range.end < fileSize ? self.range(containing: range.end)?.start : nil
@@ -402,7 +402,9 @@ final class DASHVirtualMP4Reader: IOReader, SourceTransferCounting, @unchecked S
                 OriginRequestBudget.shared.release(ticket)
                 lock.lock()
                 inFlight[next.start] = nil
-                if let bytes { store(next.start, bytes) }
+                // A stopped fetch that finished anyway is not stored, or a late block could still push
+                // out one the read uses. A read waiting on it takes the bytes from `pending`.
+                if let bytes, !pending.stop.isStopped { store(next.start, bytes) }
                 lock.unlock()
                 pending.bytes = bytes
                 pending.done.signal()
@@ -481,7 +483,7 @@ extension ByteRangeFetching {
 /// Stops one range fetch from another thread (AE#1219). The fetch attaches what ends its request in
 /// flight; stopping runs it, and a fetch that finds the stop already set sends nothing more.
 final class RangeFetchStop: @unchecked Sendable {
-    private let lock = NSLock()
+    private let lock = NSCondition()
     private var stopped = false
     private var cancelInFlight: (@Sendable () -> Void)?
 
@@ -490,10 +492,20 @@ final class RangeFetchStop: @unchecked Sendable {
     func stop() {
         let cancel = lock.withLock {
             stopped = true
+            lock.broadcast()
             defer { cancelInFlight = nil }
             return cancelInFlight
         }
         cancel?()
+    }
+
+    /// Waits `seconds`, or less when the stop comes first, so a retry's backoff does not hold the
+    /// origin's budget slot after the read has jumped away.
+    func sleep(for seconds: TimeInterval) {
+        let deadline = Date(timeIntervalSinceNow: seconds)
+        lock.withLock {
+            while !stopped, lock.wait(until: deadline) {}
+        }
     }
 
     /// Holds `cancel` until `detach`. False when already stopped: the caller sends nothing.

@@ -423,6 +423,8 @@ final class HTTPDiscIOReader: IOReader, SourceTransferCounting, @unchecked Senda
             if let response, !response.body.isEmpty {
                 transferLock.lock(); transferredBytes &+= Int64(response.body.count); transferLock.unlock()
             }
+            // A stop that cancelled the body part-way leaves a short 206; it is not an answer.
+            if stop?.isStopped == true { return nil }
             if let r = response, r.status == 206, !r.body.isEmpty,
                let contentRange = r.contentRange,
                Self.parseContentRangeStart(contentRange) == offset {
@@ -437,7 +439,8 @@ final class HTTPDiscIOReader: IOReader, SourceTransferCounting, @unchecked Senda
             if attempt > maxRetries { return nil }
             cancelLock.lock(); let stopped = cancelled; cancelLock.unlock()
             if stopped || stop?.isStopped == true { return nil }
-            Thread.sleep(forTimeInterval: min(0.25 * Double(attempt), 1.0))
+            let backoff = min(0.25 * Double(attempt), 1.0)
+            if let stop { stop.sleep(for: backoff) } else { Thread.sleep(forTimeInterval: backoff) }
         }
     }
 
@@ -517,7 +520,8 @@ final class HTTPDiscIOReader: IOReader, SourceTransferCounting, @unchecked Senda
     static func rangeGet(url: URL, extraHeaders: [String: String], session: URLSession,
                          timeout: TimeInterval, offset: Int64, length: Int,
                          stop: RangeFetchStop? = nil) -> RangeResponse? {
-        autoreleasepool {
+        if stop?.isStopped == true { return nil }
+        return autoreleasepool {
             var req = URLRequest(engineURL: url, timeoutInterval: timeout)
             req.httpMethod = "GET"
             req.setValue(rangeHeader(offset: offset, length: length), forHTTPHeaderField: "Range")
@@ -528,7 +532,7 @@ final class HTTPDiscIOReader: IOReader, SourceTransferCounting, @unchecked Senda
             delegate.onCompletion = { sem.signal() }
             let task = session.dataTask(with: req)
             task.delegate = delegate
-            // A task that is never resumed still stays known to the session with its delegate.
+            // A stop between the check above and here; the task is never resumed, so cancel it.
             guard stop?.attach({ task.cancel() }) ?? true else {
                 task.cancel()
                 return nil
