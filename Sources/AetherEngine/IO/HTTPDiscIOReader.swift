@@ -413,13 +413,13 @@ final class HTTPDiscIOReader: IOReader, SourceTransferCounting, @unchecked Senda
     /// 206 that starts somewhere else places its body at `position` regardless, corrupting the disc
     /// structure or media stream read through it (audit NET-9). The body is also trimmed to `length`
     /// in case the server sent more than asked.
-    private func fetchWithRetry(offset: Int64, length: Int) -> Data? {
+    private func fetchWithRetry(offset: Int64, length: Int, stop: RangeFetchStop? = nil) -> Data? {
         var attempt = 0
         while true {
-            cancelLock.lock(); let stop = cancelled; cancelLock.unlock()
-            if stop { return nil }
+            cancelLock.lock(); let halt = cancelled; cancelLock.unlock()
+            if halt || stop?.isStopped == true { return nil }
             let response = Self.rangeGet(url: url, extraHeaders: extraHeaders, session: session,
-                                         timeout: requestTimeout, offset: offset, length: length)
+                                         timeout: requestTimeout, offset: offset, length: length, stop: stop)
             if let response, !response.body.isEmpty {
                 transferLock.lock(); transferredBytes &+= Int64(response.body.count); transferLock.unlock()
             }
@@ -436,7 +436,7 @@ final class HTTPDiscIOReader: IOReader, SourceTransferCounting, @unchecked Senda
             attempt += 1
             if attempt > maxRetries { return nil }
             cancelLock.lock(); let stopped = cancelled; cancelLock.unlock()
-            if stopped { return nil }
+            if stopped || stop?.isStopped == true { return nil }
             Thread.sleep(forTimeInterval: min(0.25 * Double(attempt), 1.0))
         }
     }
@@ -513,8 +513,10 @@ final class HTTPDiscIOReader: IOReader, SourceTransferCounting, @unchecked Senda
     /// "URLSession retains completed completion-handler bodies until invalidation" reading of the
     /// AVIOReader leak (see `AVIOReader.persistentSession`): the owner was always the caller
     /// thread's pool, and delegate-based delivery fixed that path by keeping the body off it.
+    /// `stop` (AE#1219) cancels the request when it is stopped, and a stopped one is never sent.
     static func rangeGet(url: URL, extraHeaders: [String: String], session: URLSession,
-                                 timeout: TimeInterval, offset: Int64, length: Int) -> RangeResponse? {
+                         timeout: TimeInterval, offset: Int64, length: Int,
+                         stop: RangeFetchStop? = nil) -> RangeResponse? {
         autoreleasepool {
             var req = URLRequest(engineURL: url, timeoutInterval: timeout)
             req.httpMethod = "GET"
@@ -526,6 +528,8 @@ final class HTTPDiscIOReader: IOReader, SourceTransferCounting, @unchecked Senda
             delegate.onCompletion = { sem.signal() }
             let task = session.dataTask(with: req)
             task.delegate = delegate
+            guard stop?.attach({ task.cancel() }) ?? true else { return nil }
+            defer { stop?.detach() }
             task.resume()
             if sem.wait(timeout: .now() + timeout + 5) == .timedOut {
                 task.cancel()
@@ -652,7 +656,7 @@ extension HTTPDiscIOReader: ByteRangeFetching {
     /// caller that keeps the answer as the whole range would serve the missing tail as the end of it.
     /// The rest is asked for from where the body stopped. Every request either brings bytes or uses up
     /// `fetchWithRetry`'s own retries, so a link that keeps failing ends in nil.
-    func fetchRange(offset: Int64, length: Int) -> [UInt8]? {
+    func fetchRange(offset: Int64, length: Int, stop: RangeFetchStop?) -> [UInt8]? {
         guard length > 0, offset >= 0 else { return nil }
         var bytes: [UInt8] = []
         bytes.reserveCapacity(length)
@@ -664,7 +668,8 @@ extension HTTPDiscIOReader: ByteRangeFetching {
                 continuations += 1
                 if continuations > Self.fetchRangeContinuations { return nil }
             }
-            guard let data = fetchWithRetry(offset: offset + Int64(bytes.count), length: length - bytes.count) else {
+            guard let data = fetchWithRetry(offset: offset + Int64(bytes.count), length: length - bytes.count,
+                                            stop: stop) else {
                 return nil
             }
             bytes.append(contentsOf: data)
