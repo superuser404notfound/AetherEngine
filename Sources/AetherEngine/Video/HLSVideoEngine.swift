@@ -5845,6 +5845,11 @@ public final class HLSVideoEngine: @unchecked Sendable {
             publish(nextTarget, nextSeekTime)
             target = nextTarget
         }
+        // A read-ahead target the coalescer folded into another one never ran; forget it, or a later
+        // scrub to that segment would go unpublished.
+        restartLock.lock()
+        readAheadRestartTargets.removeAll()
+        restartLock.unlock()
         if published {
             onSeekStateChanged?(false, nil) // run settled; hand the falling edge to the landing watch (#38)
         }
