@@ -17,9 +17,10 @@ private func fixtureExists(_ name: String) -> Bool {
     FileManager.default.fileExists(atPath: fixtureURL(name).path)
 }
 
-/// AE#1223: on macOS the route is the routed player's own flag (`wirelessAirPlayRouteHolds`). A player is
-/// routed only by a picker and a receiver, so the tests stand in for its flag
-/// (`playerExternalOverrideForTesting`) and drive the edges the KVO would deliver.
+/// AE#1223: on macOS the route is the player the picker routed. Inside the teardown window it holds while
+/// that player is kept (`wirelessAirPlayRouteHolds`); after the hold it is the player's own flag
+/// (`wirelessAirPlayRouteSettled`). A player is routed only by a picker and a receiver, so the tests stand
+/// in for its flag (`playerExternalOverrideForTesting`) and drive the edges the KVO would deliver.
 @MainActor
 @Suite(.serialized, .timeLimit(.minutes(3)))
 struct MacAirPlayRouteTests {
@@ -62,10 +63,45 @@ struct MacAirPlayRouteTests {
         #expect(!ended, "a passing false edge ended a cast the player still holds")
     }
 
-    @Test("without a routed player a load serves the loopback")
-    func noRouteNoLAN() throws {
+    @Test("a rebuild keeps the receiver's LAN address while the routed player's flag is down",
+          .enabled(if: fixtureExists("sdr-h264.mp4"), "run Scripts/fetch-fixtures.sh"))
+    func aRebuildKeepsTheLANAddress() async throws {
+        let engine = try await playingEngine()
+        defer { engine.stop() }
+        let loopback = try #require(itemURL(engine))
+
+        engine.playerExternalOverrideForTesting = true
+        engine.handleExternalPlaybackChange(active: true)
+        let lan = itemURL(engine)
+        // The flag drops while the rebuild tears the item down (#227); the load must not read that as
+        // the end of the cast, or the receiver is handed the loopback and the next edge rebuilds again.
+        engine.playerExternalOverrideForTesting = false
+        try await engine.reloadAtCurrentPosition()
+        #expect(engine.airPlayActive, "the rebuild's load ended a cast the routed player still holds")
+        if HLSLocalServer.localActiveIPAddress() != nil {
+            #expect(itemURL(engine)?.host != loopback.host, "the rebuild handed the receiver the loopback")
+            #expect(itemURL(engine)?.host == lan?.host)
+        }
+    }
+
+    @Test("the route holds only while AirPlay is active on the player that was routed")
+    func theLatchNeedsTheRoutedPlayer() {
+        // Both players stay alive, or the second can reuse the first one's address.
+        let routedPlayer = AVPlayer(), otherPlayer = AVPlayer()
+        let routed = ObjectIdentifier(routedPlayer), other = ObjectIdentifier(otherPlayer)
+        #expect(AetherEngine.playerRouteHolds(airPlayActive: true, routedPlayer: routed, hostPlayer: routed))
+        #expect(!AetherEngine.playerRouteHolds(airPlayActive: true, routedPlayer: routed, hostPlayer: other))
+        #expect(!AetherEngine.playerRouteHolds(airPlayActive: true, routedPlayer: routed, hostPlayer: nil))
+        #expect(!AetherEngine.playerRouteHolds(airPlayActive: false, routedPlayer: routed, hostPlayer: routed))
+        #expect(!AetherEngine.playerRouteHolds(airPlayActive: true, routedPlayer: nil, hostPlayer: routed))
+        withExtendedLifetime((routedPlayer, otherPlayer)) {}
+    }
+
+    @Test("a fresh engine reads no route")
+    func noRouteOnAFreshEngine() throws {
         let engine = try AetherEngine()
         #expect(!engine.wirelessAirPlayRouteHolds)
+        #expect(!engine.wirelessAirPlayRouteSettled)
     }
 
     private func playingEngine() async throws -> AetherEngine {
