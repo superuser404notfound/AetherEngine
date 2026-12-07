@@ -5,10 +5,15 @@ import Metal
 
 /// `UpscaleScaler.lanczos`: Lanczos-3 on the luma and chroma planes of a 4:2:0 frame (8 or 10-bit, video
 /// or full range), with no RGB round trip and no colour arithmetic, so the matrix and the range do not
-/// matter. Each plane goes through two passes, along the rows into a float texture of the target width,
-/// then along the columns into the output plane, where the samples are rounded to the plane's codes.
-/// Six taps per pass and sample (`LanczosTaps`), so 1080p to 2160p reads 12 source samples per output
-/// sample instead of the 36 of a 2D kernel.
+/// matter. Each plane is separable, along the rows and then along the columns, where the samples are
+/// rounded to the plane's codes. Six taps per pass and sample (`LanczosTaps`), so 1080p to 2160p reads 12
+/// source samples per output sample instead of the 36 of a 2D kernel.
+///
+/// Both passes run in one kernel per plane. A threadgroup owns a 32 x 64 tile of the output: it runs the
+/// row pass for the source rows the tile needs into threadgroup memory (float32, so a 10-bit plane loses
+/// nothing between the passes), then the column pass from there. Luma accumulates one lane, CbCr two.
+/// No texture holds the rows between the passes: that traffic was most of the cost
+/// (`docs/measurements.md`, Lanczos for 1080p).
 ///
 /// Measured against an Apple TV's own scaling, which is bilinear on both playback paths (A15, tvOS 27.2),
 /// over 13 Netflix and SVT scenes brought from 4K to 1080p and back: VMAF NEG 94.0 against 85.5, with
@@ -37,10 +42,6 @@ final class LanczosPlaneScaler {
     private let lumaRows: MTLBuffer
     /// The chroma taps per siting (`ChromaSiting`), built the first time a frame carries it.
     private var chromaTaps: [ChromaSiting: (rows: MTLBuffer, columns: MTLBuffer)] = [:]
-    /// The row pass's output per plane: target width, source height, 32-bit float so a 10-bit plane loses
-    /// nothing between the passes.
-    private let lumaTemp: MTLTexture
-    private let chromaTemp: MTLTexture
     private var outputPools: [OSType: CVPixelBufferPool] = [:]
 
     static let supportedFormats = FrameChain.supportedFormats
@@ -48,7 +49,6 @@ final class LanczosPlaneScaler {
     init(device: MTLDevice, queue: MTLCommandQueue, sourceWidth: Int, sourceHeight: Int,
          targetWidth: Int, targetHeight: Int, io: MetalFrameIO? = nil) throws {
         guard targetWidth % 2 == 0, targetHeight % 2 == 0 else { throw Failure("odd target size") }
-        let chromaH = (sourceHeight + 1) / 2
         guard let lumaX = LanczosTaps(inputCount: sourceWidth, outputCount: targetWidth),
               let lumaY = LanczosTaps(inputCount: sourceHeight, outputCount: targetHeight)
         else { throw Failure("Lanczos \(sourceWidth)x\(sourceHeight) -> \(targetWidth)x\(targetHeight) is not an upscale") }
@@ -58,17 +58,8 @@ final class LanczosPlaneScaler {
             throw Failure("Lanczos kernels not built", underlying: error)
         }
         guard let io = io ?? MetalFrameIO(device: device) else { throw Failure("no Metal texture cache") }
-        func texture(_ format: MTLPixelFormat, _ w: Int, _ h: Int) throws -> MTLTexture {
-            let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: w, height: h, mipmapped: false)
-            d.usage = [.shaderRead, .shaderWrite]
-            d.storageMode = .private
-            guard let t = device.makeTexture(descriptor: d) else { throw Failure("texture \(w)x\(h) not allocated") }
-            return t
-        }
         lumaRows = try Self.buffer(device, lumaX)
         lumaColumns = try Self.buffer(device, lumaY)
-        lumaTemp = try texture(.r32Float, targetWidth, sourceHeight)
-        chromaTemp = try texture(.rg32Float, targetWidth / 2, chromaH)
         self.device = device
         self.queue = queue
         self.io = io
@@ -128,26 +119,39 @@ final class LanczosPlaneScaler {
         let maxCode: Float = tenBit ? 1023 : 255
         let chromaW = min((picture.width + 1) / 2, ic.width - picture.x / 2)
         let chromaH = min((picture.height + 1) / 2, ic.height - picture.y / 2)
+        // rowsHeight: the rows the column taps index (the source's, for chroma rounded up), which a clipped
+        // chroma plane fills by repeating its last row.
         var luma = LanczosRegion(originX: UInt32(picture.x), originY: UInt32(picture.y), width: UInt32(picture.width),
-                                 height: UInt32(picture.height), codeScale: codeScale, maxCode: maxCode)
+                                 height: UInt32(picture.height), codeScale: codeScale, maxCode: maxCode,
+                                 rowsHeight: UInt32(sourceHeight), outWidth: UInt32(targetWidth),
+                                 outHeight: UInt32(targetHeight))
         var chroma = LanczosRegion(originX: UInt32(picture.x / 2), originY: UInt32(picture.y / 2), width: UInt32(chromaW),
-                                   height: UInt32(chromaH), codeScale: codeScale, maxCode: maxCode)
-        pass(enc, kernels.rows, taps: lumaRows, region: &luma, from: iy, to: lumaTemp)
-        pass(enc, kernels.columns, taps: lumaColumns, region: &luma, from: lumaTemp, to: oy)
-        pass(enc, kernels.rows, taps: chromaTaps.rows, region: &chroma, from: ic, to: chromaTemp)
-        pass(enc, kernels.columns, taps: chromaTaps.columns, region: &chroma, from: chromaTemp, to: oc)
+                                   height: UInt32(chromaH), codeScale: codeScale, maxCode: maxCode,
+                                   rowsHeight: UInt32((sourceHeight + 1) / 2), outWidth: UInt32(targetWidth / 2),
+                                   outHeight: UInt32(targetHeight / 2))
+        plane(enc, kernels.luma, rows: lumaRows, columns: lumaColumns, region: &luma, from: iy, to: oy)
+        plane(enc, kernels.chroma, rows: chromaTaps.rows, columns: chromaTaps.columns, region: &chroma, from: ic, to: oc)
         enc.endEncoding()
         return (output, EncodedGPUWork(commandBuffer: cb, textures: lease) { status, error in
             Failure("command buffer \(status.rawValue): \(error.map { "\($0)" } ?? "no error")", underlying: error)
         })
     }
 
-    private func pass(_ encoder: MTLComputeCommandEncoder, _ pipeline: MTLComputePipelineState, taps: MTLBuffer,
-                      region: inout LanczosRegion, from source: MTLTexture, to destination: MTLTexture) {
-        encoder.setBuffer(taps, offset: 0, index: 0)
-        encoder.setBytes(&region, length: MemoryLayout<LanczosRegion>.size, index: 1)
-        FrameChain.dispatch(encoder, pipeline, textures: [source, destination],
-                            grid: (destination.width, destination.height), io: io)
+    /// One plane, both passes: one threadgroup of `LanczosKernels.threads` per output tile. Whole groups, so
+    /// no non-uniform threadgroup support is needed; the kernel skips what lies outside the output.
+    private func plane(_ encoder: MTLComputeCommandEncoder, _ pipeline: MTLComputePipelineState, rows: MTLBuffer,
+                       columns: MTLBuffer, region: inout LanczosRegion, from source: MTLTexture, to destination: MTLTexture) {
+        encoder.setComputePipelineState(pipeline)
+        encoder.setTexture(source, index: 0)
+        encoder.setTexture(destination, index: 1)
+        encoder.setBuffer(rows, offset: 0, index: 0)
+        encoder.setBuffer(columns, offset: 0, index: 1)
+        encoder.setBytes(&region, length: MemoryLayout<LanczosRegion>.size, index: 2)
+        let tile = LanczosKernels.tile
+        encoder.dispatchThreadgroups(
+            MTLSize(width: (Int(region.outWidth) + tile.width - 1) / tile.width,
+                    height: (Int(region.outHeight) + tile.height - 1) / tile.height, depth: 1),
+            threadsPerThreadgroup: LanczosKernels.threads)
     }
 
     private func planeTexture(_ buffer: CVPixelBuffer, plane: Int, format: MTLPixelFormat,
@@ -165,8 +169,8 @@ final class LanczosPlaneScaler {
     }
 }
 
-/// Layout matches `LanczosRegion` in `LanczosShaderSource`: the picture's region in the source plane, and
-/// the plane's code scale for the final rounding.
+/// Layout matches `LanczosRegion` in `LanczosShaderSource`: the picture's region in the source plane, the
+/// plane's code scale for the final rounding, the height of the row pass and the output plane's size.
 struct LanczosRegion {
     var originX: UInt32
     var originY: UInt32
@@ -174,29 +178,40 @@ struct LanczosRegion {
     var height: UInt32
     var codeScale: Float
     var maxCode: Float
+    var rowsHeight: UInt32
+    var outWidth: UInt32
+    var outHeight: UInt32
 }
 
-/// The two passes, compiled once per process and device.
+/// The two kernels (luma, CbCr), compiled once per process and device.
 @available(tvOS 26, iOS 26, macOS 26, visionOS 26, *)
 final class LanczosKernels: @unchecked Sendable {
-    let rows: MTLComputePipelineState
-    let columns: MTLComputePipelineState
+    let luma: MTLComputePipelineState
+    let chroma: MTLComputePipelineState
+
+    /// The output tile of one threadgroup, and its threads: `TW` x `TH` and `TW` x `TY` in the shader.
+    static let tile = (width: 32, height: 64)
+    static let threads = MTLSize(width: 32, height: 8, depth: 1)
 
     private static let cache = MetalPipelineCache<LanczosKernels>()
 
-    private init(rows: MTLComputePipelineState, columns: MTLComputePipelineState) {
-        self.rows = rows
-        self.columns = columns
+    private init(luma: MTLComputePipelineState, chroma: MTLComputePipelineState) {
+        self.luma = luma
+        self.chroma = chroma
     }
 
     static func shared(for device: MTLDevice) throws -> LanczosKernels {
         try cache.resolve(device: device) {
             let library = try device.makeLibrary(source: LanczosShaderSource.source, options: nil)
-            guard let rows = library.makeFunction(name: "lanczosRows"),
-                  let columns = library.makeFunction(name: "lanczosColumns")
+            guard let luma = library.makeFunction(name: "lanczosLuma"),
+                  let chroma = library.makeFunction(name: "lanczosChroma")
             else { throw LanczosPlaneScaler.Failure("Lanczos kernels missing") }
-            return LanczosKernels(rows: try device.makeComputePipelineState(function: rows),
-                                  columns: try device.makeComputePipelineState(function: columns))
+            let pipelines = (try device.makeComputePipelineState(function: luma),
+                             try device.makeComputePipelineState(function: chroma))
+            let needed = threads.width * threads.height
+            guard pipelines.0.maxTotalThreadsPerThreadgroup >= needed, pipelines.1.maxTotalThreadsPerThreadgroup >= needed
+            else { throw LanczosPlaneScaler.Failure("Lanczos kernels take fewer than \(needed) threads per group") }
+            return LanczosKernels(luma: pipelines.0, chroma: pipelines.1)
         }
     }
 }
@@ -208,43 +223,79 @@ enum LanczosShaderSource {
 
     // LanczosTaps: the first source index as a float, six weights, one pad.
     struct LanczosTap { float first; float w[6]; float pad; };
-    struct LanczosRegion { uint originX; uint originY; uint width; uint height; float codeScale; float maxCode; };
+    struct LanczosRegion { uint originX; uint originY; uint width; uint height; float codeScale; float maxCode;
+                           uint rowsHeight; uint outWidth; uint outHeight; };
 
-    // Along the rows of the picture region: one output sample per thread, source rows kept, edges replicated.
-    kernel void lanczosRows(constant LanczosTap *taps [[buffer(0)]],
-                            constant LanczosRegion &r [[buffer(1)]],
-                            texture2d<float, access::read> src [[texture(0)]],
-                            texture2d<float, access::write> dst [[texture(1)]],
-                            uint2 gid [[thread_position_in_grid]]) {
-        if (gid.x >= dst.get_width() || gid.y >= dst.get_height()) { return; }
-        constant LanczosTap &t = taps[gid.x];
-        int first = int(t.first);
-        int last = int(r.width) - 1;
-        // A clipped chroma plane's row texture is taller than the picture there: repeat its last row.
-        uint y = r.originY + min(gid.y, r.height - 1);
-        float4 acc = float4(0.0);
-        for (int k = 0; k < 6; k++) {
-            acc += t.w[k] * src.read(uint2(r.originX + uint(clamp(first + k, 0, last)), y));
+    // The output tile of one threadgroup (TW x TH) and its threads (TW x TY): LanczosKernels.tile, .threads.
+    constant int TW = 32;
+    constant int TH = 64;
+    constant int TY = 8;
+
+    // One lane per channel the plane has: float for luma, float2 for CbCr.
+    template <typename T> inline T channels(float4 v);
+    template <> inline float channels<float>(float4 v) { return v.x; }
+    template <> inline float2 channels<float2>(float4 v) { return v.xy; }
+    inline float4 widen(float v) { return float4(v, 0, 0, 0); }
+    inline float4 widen(float2 v) { return float4(v, 0, 0); }
+
+    // Both passes of one plane for a TW x TH output tile. The row pass runs along the picture region's rows
+    // (edges replicated) for the rows the tile's column taps reach, into threadgroup memory; the column pass
+    // reads them from there and rounds to the plane's codes. Row r of the row pass is source row
+    // min(r, height - 1), r clamped to [0, rowsHeight - 1]: a clipped chroma plane repeats its last row. The
+    // ringing is clamped to the code range only, so video-range footroom and headroom pass as they came.
+    // For an upscale the column taps of TH outputs reach at most TH + 6 rows.
+    template <typename T>
+    inline void lanczosPlane(constant LanczosTap *rowTaps, constant LanczosTap *colTaps, constant LanczosRegion &r,
+                             texture2d<float, access::read> src, texture2d<float, access::write> dst,
+                             threadgroup T *tile, uint2 tid, uint2 tg) {
+        int y0 = int(tg.y) * TH;
+        if (y0 >= int(r.outHeight)) { return; }
+        int yEnd = min(y0 + TH, int(r.outHeight)) - 1;
+        int tFirst = int(colTaps[y0].first);
+        int nRows = int(colTaps[yEnd].first) + 6 - tFirst;
+        int x = int(tg.x) * TW + int(tid.x);
+        int lastX = int(r.width) - 1;
+        int lastRow = int(r.rowsHeight) - 1;
+        if (x < int(r.outWidth)) {
+            constant LanczosTap &t = rowTaps[x];
+            int first = int(t.first);
+            for (int j = int(tid.y); j < nRows; j += TY) {
+                uint row = uint(clamp(tFirst + j, 0, lastRow));
+                uint y = r.originY + min(row, r.height - 1);
+                T acc = T(0.0);
+                for (int k = 0; k < 6; k++) {
+                    acc += t.w[k] * channels<T>(src.read(uint2(r.originX + uint(clamp(first + k, 0, lastX)), y)));
+                }
+                tile[j * TW + int(tid.x)] = acc;
+            }
         }
-        dst.write(acc, gid);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (x >= int(r.outWidth)) { return; }
+        for (int oy = y0 + int(tid.y); oy <= yEnd; oy += TY) {
+            constant LanczosTap &t = colTaps[oy];
+            int base = int(t.first) - tFirst;
+            T acc = T(0.0);
+            for (int k = 0; k < 6; k++) { acc += t.w[k] * tile[(base + k) * TW + int(tid.x)]; }
+            dst.write(widen(clamp(rint(acc * r.codeScale), 0.0, r.maxCode) / r.codeScale), uint2(x, oy));
+        }
     }
 
-    // Along the columns of the row pass's output, rounded to the plane's codes. The ringing is clamped to the
-    // code range only, so video-range footroom and headroom pass as they came.
-    kernel void lanczosColumns(constant LanczosTap *taps [[buffer(0)]],
-                               constant LanczosRegion &r [[buffer(1)]],
-                               texture2d<float, access::read> src [[texture(0)]],
-                               texture2d<float, access::write> dst [[texture(1)]],
-                               uint2 gid [[thread_position_in_grid]]) {
-        if (gid.x >= dst.get_width() || gid.y >= dst.get_height()) { return; }
-        constant LanczosTap &t = taps[gid.y];
-        int first = int(t.first);
-        int last = int(src.get_height()) - 1;
-        float4 acc = float4(0.0);
-        for (int k = 0; k < 6; k++) {
-            acc += t.w[k] * src.read(uint2(gid.x, uint(clamp(first + k, 0, last))));
-        }
-        dst.write(clamp(rint(acc * r.codeScale), 0.0, r.maxCode) / r.codeScale, gid);
+    kernel void lanczosLuma(constant LanczosTap *rowTaps [[buffer(0)]], constant LanczosTap *colTaps [[buffer(1)]],
+                            constant LanczosRegion &r [[buffer(2)]],
+                            texture2d<float, access::read> src [[texture(0)]],
+                            texture2d<float, access::write> dst [[texture(1)]],
+                            uint2 tid [[thread_position_in_threadgroup]], uint2 tg [[threadgroup_position_in_grid]]) {
+        threadgroup float tile[(TH + 6) * TW];
+        lanczosPlane<float>(rowTaps, colTaps, r, src, dst, tile, tid, tg);
+    }
+
+    kernel void lanczosChroma(constant LanczosTap *rowTaps [[buffer(0)]], constant LanczosTap *colTaps [[buffer(1)]],
+                              constant LanczosRegion &r [[buffer(2)]],
+                              texture2d<float, access::read> src [[texture(0)]],
+                              texture2d<float, access::write> dst [[texture(1)]],
+                              uint2 tid [[thread_position_in_threadgroup]], uint2 tg [[threadgroup_position_in_grid]]) {
+        threadgroup float2 tile[(TH + 6) * TW];
+        lanczosPlane<float2>(rowTaps, colTaps, r, src, dst, tile, tid, tg);
     }
     """
 }

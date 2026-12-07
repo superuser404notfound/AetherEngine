@@ -14,6 +14,17 @@ the public-API contract.
 
 - **macOS: a native session cast to an AirPlay receiver is served over the LAN address (AE#1223).** The LAN swap (#86) was compiled for iOS only, so a Mac whose route picker sent the player to a receiver handed it `127.0.0.1`, which it cannot reach. macOS has no audio session to read the route from, so the route there is the player the picker routed: held while that player is kept through a swap or rebuild, and read from its own flag once the new item is attached. See [Formats › Wireless AirPlay](docs/formats.md#wireless-airplay-86-227).
 
+### Performance
+
+- **Lanczos upscaling (`upscalesFullHDVideo`) takes 43% less GPU time, with the same picture (AE#1225).** Each plane
+  ran two kernels, a row pass into a float32 texture of the target width and a column pass from it, with
+  four lanes of arithmetic on planes that have one (luma) or two (CbCr). Now one kernel per plane runs both
+  passes for a 32 x 64 output tile, the rows it needs held in threadgroup memory, with one lane for luma and
+  two for CbCr. The output is the same bit for bit (checked against the old kernels at 1080p, cropped rips,
+  1440p and odd sizes, 8 and 10-bit). 1920x1080 to 3840x2160 on an M1 Max: 0.43 to 0.24 ms of GPU per frame
+  back to back, 0.88 to 0.55 ms paced at 24 fps. The stage also no longer holds the two temp textures (about
+  25 MB at 3840 wide). Not yet timed on an Apple TV.
+
 ## [7.79.0] - 2026-12-07
 
 ### Added
