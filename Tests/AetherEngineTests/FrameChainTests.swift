@@ -480,7 +480,9 @@ struct LanczosUpscalerTests {
         return pb
     }
 
-    @Test(arguments: [false, true], [(64, 36, 128, 72), (48, 36, 128, 72), (62, 40, 100, 66)])
+    /// The last size spans several 32 x 64 output tiles with partial ones at the right and bottom edge, and an
+    /// odd source height (the chroma plane's last row is repeated).
+    @Test(arguments: [false, true], [(64, 36, 128, 72), (48, 36, 128, 72), (62, 40, 100, 66), (300, 171, 642, 362)])
     @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
     func planesMatchTheReference(tenBit: Bool, size: (Int, Int, Int, Int)) throws {
         let device = try #require(MTLCreateSystemDefaultDevice())
