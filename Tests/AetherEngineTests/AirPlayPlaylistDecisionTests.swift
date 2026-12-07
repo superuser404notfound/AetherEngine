@@ -233,22 +233,6 @@ struct AirPlayPlaylistDecisionTests {
         #expect(!AetherEngine.externalPlaybackEdgeIsTeardown(active: true, sessionMounted: false, wirelessRouteHolds: true))
     }
 
-    @Test("macOS: the route holds while AirPlay is active on the player the picker routed")
-    func macPlayerRouteHolds() {
-        // Both kept alive, so the two identities cannot share an address.
-        let players = (NSObject(), NSObject())
-        let routed = ObjectIdentifier(players.0)
-        let other = ObjectIdentifier(players.1)
-        defer { withExtendedLifetime(players) {} }
-        #expect(AetherEngine.playerRouteHolds(airPlayActive: true, routedPlayer: routed, hostPlayer: routed))
-        // A host built anew plays through a player no picker has routed.
-        #expect(!AetherEngine.playerRouteHolds(airPlayActive: true, routedPlayer: routed, hostPlayer: other))
-        #expect(!AetherEngine.playerRouteHolds(airPlayActive: true, routedPlayer: routed, hostPlayer: nil))
-        // The routed player is gone, or AirPlay ended on an edge the engine acted on.
-        #expect(!AetherEngine.playerRouteHolds(airPlayActive: true, routedPlayer: nil, hostPlayer: routed))
-        #expect(!AetherEngine.playerRouteHolds(airPlayActive: false, routedPlayer: routed, hostPlayer: routed))
-    }
-
     @Test("AE#1217: in the background an HDR source goes to the receiver as the media playlist")
     func backgroundHDRGoesStraightToMedia() {
         // A refused master parks the player, and iOS refuses a start from the background.
