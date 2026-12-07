@@ -1,0 +1,92 @@
+import Testing
+import Foundation
+@testable import AetherEngine
+
+/// AE#1217 device run: after a seek to 480 s and back to 60 s a retained band (seg120-135) stayed above
+/// the active march. Every request inside the cache's min...max range took the interior-hole branch,
+/// which waited only while `index - base <= forwardWaitWindow`. Nine segments into the march that was
+/// false, so the request restarted the producer at the segment it was about to write: a `nativeScrub`
+/// every ~8 s, `isSeeking` for each, and a stalled seek reported to the host.
+@Suite(.timeLimit(.minutes(3)))
+struct Issue1217ProducerCoverageTests {
+
+    private final class Recorder: @unchecked Sendable {
+        private let lock = NSLock()
+        private var fired: [Int] = []
+        func record(_ idx: Int) { lock.lock(); fired.append(idx); lock.unlock() }
+        var all: [Int] { lock.lock(); defer { lock.unlock() }; return fired }
+    }
+
+    private func segments(_ n: Int) -> [HLSVideoEngine.Segment] {
+        (0..<n).map { i in
+            HLSVideoEngine.Segment(startPts: Int64(i) * 4000, endPts: Int64(i + 1) * 4000,
+                                   startSeconds: Double(i) * 4.0, durationSeconds: 4.0)
+        }
+    }
+
+    private func makeProvider(cache: SegmentCache, recorder: Recorder, producerBase: Int) -> VideoSegmentProvider {
+        VideoSegmentProvider(
+            cache: cache, segments: segments(200), codecsString: "hvc1", supplementalCodecs: nil,
+            resolution: (1920, 1080), videoRange: .sdr, frameRate: 24.0, hdcpLevel: nil,
+            sourceBitrate: 6_000_000,
+            restartHandler: { [weak cache] idx in
+                recorder.record(idx)
+                cache?.store(index: idx, data: Data(repeating: 0x41, count: 8))
+            },
+            restartActivity: { false },
+            activeProducerBase: { producerBase },
+            initialRestartIndex: producerBase,
+            repositionWaitSlice: 0.05,
+            repositionRideCapSeconds: 5.0,
+            forwardBackpressureWaitSeconds: 0.3
+        )
+    }
+
+    /// The band from the earlier seek, then a provider-fired restart at 15 that has written 15-23.
+    private func deviceShapedCache() -> SegmentCache {
+        let cache = SegmentCache(forwardWindow: 60, backwardWindow: 60,
+                                 retentionBudgetBytes: 512 * 1024 * 1024)
+        for i in 120...135 { cache.store(index: i, data: Data(repeating: 0xA1, count: 8)) }
+        cache.resetHighWaterForRestart()
+        for i in 15...23 { cache.store(index: i, data: Data(repeating: 0xA2, count: 8)) }
+        return cache
+    }
+
+    @Test("the next segment of a march nine deep is waited for, not restarted")
+    func nextSegmentOfALongMarchIsWaitedFor() {
+        let cache = deviceShapedCache()
+        defer { cache.close() }
+        let recorder = Recorder()
+        // Kernel-scheduled thread, not a GCD timer: CI runners starve global-queue timers.
+        Thread.detachNewThread {
+            Thread.sleep(forTimeInterval: 0.03)
+            cache.store(index: 24, data: Data(repeating: 0xA3, count: 8))
+        }
+        let provider = makeProvider(cache: cache, recorder: recorder, producerBase: 15)
+
+        #expect(provider.mediaSegment(at: 24) != nil)
+        #expect(recorder.all.isEmpty)
+    }
+
+    @Test("an index past the front's forward window inside the band's range still restarts")
+    func farIndexInsideTheBandRangeRestarts() {
+        let cache = deviceShapedCache()
+        defer { cache.close() }
+        let recorder = Recorder()
+        let provider = makeProvider(cache: cache, recorder: recorder, producerBase: 15)
+
+        // Front 23 + window 8 = 31; 40 is a scrub the march would take minutes to reach.
+        #expect(provider.mediaSegment(at: 40) != nil)
+        #expect(recorder.all == [40])
+    }
+
+    @Test("coverage runs from the base to the write front plus the forward window")
+    func coverageFollowsTheFront() {
+        #expect(VideoSegmentProvider.producerMarchCovers(index: 24, base: 15, front: 23))
+        #expect(VideoSegmentProvider.producerMarchCovers(index: 31, base: 15, front: 23))
+        #expect(!VideoSegmentProvider.producerMarchCovers(index: 32, base: 15, front: 23))
+        #expect(!VideoSegmentProvider.producerMarchCovers(index: 14, base: 15, front: 23))
+        // Before its first write the front reads below the base; the base's own window still counts.
+        #expect(VideoSegmentProvider.producerMarchCovers(index: 23, base: 15, front: -1))
+    }
+}

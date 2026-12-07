@@ -72,6 +72,31 @@ struct DeinterlaceGraphRecoveryTests {
         #expect(!filter.isActive)
     }
 
+    @Test("AE#1217: in the background the software graph goes in, and the GPU stays for the foreground")
+    func backgroundBuildsSoftwareWithoutGivingUpTheGPU() {
+        var f: UnsafeMutablePointer<AVFrame>? = makeFrame(pts: 0)
+        defer { av_frame_free(&f) }
+        // What this machine builds in the foreground with nothing given up.
+        let control = DeinterlaceFilter()
+        control.config = DeinterlaceConfig(mode: .auto)
+        defer { control.teardown() }
+        #expect(control.ensureGraph(frame: f!, timeBase: timeBase))
+
+        let filter = DeinterlaceFilter()
+        filter.config = DeinterlaceConfig(mode: .auto)
+        defer { filter.teardown() }
+        var background = true
+        filter.isAppInBackground = { background }
+        #expect(filter.ensureGraph(frame: f!, timeBase: timeBase))
+        #expect(filter.engine == .software)
+
+        background = false
+        filter.teardown()
+        #expect(filter.ensureGraph(frame: f!, timeBase: timeBase))
+        #expect(filter.engine == control.engine)
+        #expect(filter.graphErrorCount == 0)
+    }
+
     @Test("a push leaves the frame intact, so a failed push can still render it as it is")
     func pushKeepsTheCallersFrame() {
         let filter = softwareFilter()

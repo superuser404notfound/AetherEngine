@@ -3299,6 +3299,13 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// reloads the same master with a fresh asset while the DV/HDCP link warms. Nil before start.
     public var masterPlaylistURL: URL? { server?.playlistURL }
 
+    /// AE#1217: see `HLSLocalServer.ensureListening()`. True for a session without a server of its own
+    /// (the remote-HLS bypass), which has no port to lose.
+    func ensureServerListening() -> Bool {
+        guard let server else { return true }
+        return server.ensureListening()
+    }
+
     /// HDR-preserving reduced master URL (#98), subtitle-preserving fallback for the #35 cold-DV gate.
     public var reducedHDRMasterPlaylistURL: URL? { server?.reducedHDRMasterPlaylistURL }
     var masterCarriesSupplementalCodecs: Bool { server?.masterCarriesSupplementalCodecs ?? false }

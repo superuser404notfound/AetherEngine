@@ -123,6 +123,11 @@ final class VideoTranscoder: @unchecked Sendable {
     private var failure: OSStatus?
     private var invalidated = false
     private var forceNextKeyframe = true
+    /// A frame's handler reported `kVTInvalidSessionErr` after its submit had answered noErr: the next
+    /// `encode` rebuilds before it submits. Measured on macOS 27.2.1 (M1): a session the system
+    /// invalidated takes every frame with noErr and fails each one in the handler, so a rebuild keyed on
+    /// the submit's status alone never ran and every later frame was lost without an error.
+    private var sessionReportedInvalid = false
     private var encodedFrameCount = 0
     private var encodedByteCount = 0
 
@@ -180,25 +185,48 @@ final class VideoTranscoder: @unchecked Sendable {
         }
         if let failure { lock.unlock(); throw VideoTranscoderError.encodeFailed(status: failure) }
         guard !invalidated, frameRun == run else { lock.unlock(); return }
-        let keyframe = forceKeyframe || forceNextKeyframe
+        var keyframe = forceKeyframe || forceNextKeyframe
         forceNextKeyframe = false
         framesInFlight += 1
-        let session = self.session
+        var session = self.session
+        let reportedInvalid = sessionReportedInvalid
+        sessionReportedInvalid = false
         lock.unlock()
+        if reportedInvalid {
+            guard let rebuilt = rebuildSession(replacing: session) else {
+                lock.lock()
+                framesInFlight -= 1
+                failure = kVTInvalidSessionErr
+                lock.broadcast()
+                lock.unlock()
+                throw VideoTranscoderError.encodeFailed(status: kVTInvalidSessionErr)
+            }
+            session = rebuilt
+            keyframe = true
+        }
 
         let pts = CMTime(value: ptsTicks &* Int64(timeBase.num), timescale: timeBase.den)
         let duration = durationTicks > 0
             ? CMTime(value: durationTicks &* Int64(timeBase.num), timescale: timeBase.den) : CMTime.invalid
+        // The handler can run inside the submit call. A dead session's refusal that arrives there is
+        // this frame's, so the frame goes to the rebuilt session instead of being lost.
+        let refusedInline = InlineRefusal()
         func submit(to session: VTCompressionSession, keyframe: Bool) -> OSStatus {
-            VTCompressionSessionEncodeFrame(
+            refusedInline.begin()
+            let status = VTCompressionSessionEncodeFrame(
                 session, imageBuffer: pixelBuffer, presentationTimeStamp: pts, duration: duration,
                 frameProperties: keyframe
                     ? [kVTEncodeFrameOptionKey_ForceKeyFrame: kCFBooleanTrue] as CFDictionary : nil,
                 infoFlagsOut: nil
             ) { [weak self] status, _, sampleBuffer in
+                if status == kVTInvalidSessionErr, refusedInline.noteIfInline() {
+                    // Not counted as this frame's result; the submit below retries it.
+                    return
+                }
                 self?.receive(status: status, sampleBuffer: sampleBuffer, ptsTicks: ptsTicks,
                               durationTicks: durationTicks, run: frameRun)
             }
+            return refusedInline.end() ? kVTInvalidSessionErr : status
         }
         var status = submit(to: session, keyframe: keyframe)
         if status == kVTInvalidSessionErr, let rebuilt = rebuildSession(replacing: session) {
@@ -310,7 +338,8 @@ final class VideoTranscoder: @unchecked Sendable {
         lock.lock()
         framesInFlight -= 1
         if status == kVTInvalidSessionErr {
-            // A frame the dead session held; `encode` rebuilds on the next one.
+            // A frame the dead session held; the next `encode` rebuilds before it submits.
+            sessionReportedInvalid = true
         } else if status != noErr {
             if failure == nil { failure = status }
         } else if let frame, frameRun == run, !invalidated {
@@ -660,5 +689,28 @@ extension VideoTranscoder.Configuration {
         case AV_FIELD_TT, AV_FIELD_BB, AV_FIELD_TB, AV_FIELD_BT: return true
         default: return false
         }
+    }
+}
+
+/// Whether a frame's handler reported `kVTInvalidSessionErr` while its submit call was still running.
+/// The handler may also run later on an encoder thread, so the window is guarded.
+private final class InlineRefusal: @unchecked Sendable {
+    private let lock = NSLock()
+    private var open = false
+    private var refused = false
+
+    func begin() { lock.lock(); open = true; refused = false; lock.unlock() }
+
+    /// True when the submit is still running, so the refusal is taken by `end()`.
+    func noteIfInline() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        if open { refused = true }
+        return open
+    }
+
+    func end() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        open = false
+        return refused
     }
 }

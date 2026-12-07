@@ -1547,12 +1547,19 @@ public final class AetherEngine: ObservableObject {
     /// same gap on a foreground episode change, so it may request the handover explicitly
     /// (`hostRequested`). Neither applies unless the outgoing backend is native: there is no item to
     /// keep on the software path, and a native successor to a software session builds a fresh host.
+    ///
+    /// `playingInBackground` (AE#1217 device run): a load while the app plays in the background. The
+    /// teardown's pause and nil item end the app's playback there, and iOS refuses a start from the
+    /// background, so every play() of the new item answered SetRateFailed, on AirPlay and off it. The
+    /// item kept attached keeps the app playing through the gap. The torn-down item's
+    /// external-playback edge, which also cleared the AirPlay flag, does not happen either.
     nonisolated static func shouldHandOverItemInPlace(
         pipActive: Bool,
         hostRequested: Bool = false,
+        playingInBackground: Bool = false,
         priorBackendWasNative: Bool
     ) -> Bool {
-        priorBackendWasNative && (pipActive || hostRequested)
+        priorBackendWasNative && (pipActive || hostRequested || playingInBackground)
     }
 
     /// Whether `load()` hands its teardown a `NativeAVPlayerHost` to keep (issue #15).
@@ -1648,6 +1655,7 @@ public final class AetherEngine: ObservableObject {
         return Self.shouldHandOverItemInPlace(
             pipActive: pictureInPictureActive,
             hostRequested: hostRequested,
+            playingInBackground: isBackgrounded && backgroundPlaybackEnabled && state == .playing,
             priorBackendWasNative: priorBackendWasNative
         )
     }
@@ -8897,6 +8905,11 @@ public final class AetherEngine: ObservableObject {
                 // still exactly like a refusal, and the fallback would resume it against the viewer's
                 // pause. The rebuild armed this only for an autostart load for the same reason.
                 guard host.transportIntentIsPlaying else { return }
+                guard self.airPlayReceiverStartIsJudgeable(host: host) else {
+                    EngineLog.emit("[AirPlay] the item failed on this side; no verdict on the playlist the receiver was handed",
+                                   category: .engine)
+                    return
+                }
                 let now = DispatchTime.now().uptimeNanoseconds
                 let pausedAgainstIntent = host.timeControlStatus == .paused
                 if pausedAgainstIntent { pausedSince = pausedSince ?? now } else { pausedSince = nil }
@@ -8919,6 +8932,16 @@ public final class AetherEngine: ObservableObject {
                 }
             }
         }
+    }
+
+    /// See `AirPlayPlaylistDecision.receiverStartIsJudgeable`. Shared by the playlist watchdog and the
+    /// transcode route's start watch.
+    @MainActor
+    func airPlayReceiverStartIsJudgeable(host: NativeAVPlayerHost) -> Bool {
+        let sessionErrored: Bool
+        if case .error = state { sessionErrored = true } else { sessionErrored = false }
+        return AirPlayPlaylistDecision.receiverStartIsJudgeable(
+            itemFailed: host.avPlayer.currentItem?.status == .failed, sessionErrored: sessionErrored)
     }
 
     /// The receiver never started on the playlist it was handed (#227): reload the LAN media playlist, which
@@ -9032,6 +9055,13 @@ public final class AetherEngine: ObservableObject {
         }
         let wantAirPlay = active && !wired
         guard wantAirPlay != airPlayActive else { return }
+        if Self.externalPlaybackEdgeIsTeardown(active: active, sessionMounted: playbackBackend != .none,
+                                               wirelessRouteHolds: Self.isWirelessAirPlayRoute()) {
+            EngineLog.emit("[AirPlay] external playback false from a player being torn down while the "
+                           + "wireless route holds; the next session is served to the receiver", category: .engine)
+            return
+        }
+        EngineLog.emit("[AirPlay] airPlayActive \(airPlayActive) -> \(wantAirPlay)", category: .engine)
         airPlayActive = wantAirPlay
         applyAirPlayImpliedNativeRendering(wirelessActive: wantAirPlay)
         // Reload so the load path rebuilds the playback URL on the LAN IP (active) or back on 127.0.0.1
@@ -9047,6 +9077,17 @@ public final class AetherEngine: ObservableObject {
                        + (loadedOptions.nativeRemoteHLS ? " (remote-HLS bypass on its #316 subtitle origin)" : ""),
                        category: .engine)
         Task { try? await reloadAtCurrentPosition() }
+    }
+
+    /// AE#1217 device run: the `false` edge of a player that a new load is tearing down reaches the main
+    /// actor after its session is gone. It cleared `airPlayActive`, the next session was served on
+    /// 127.0.0.1, and a receiver that still held the route got nothing it could fetch until a later edge.
+    /// The audio route outlives the player, so while it is still a wireless receiver the edge is not an
+    /// end of AirPlay. A route that really moved off the receiver is caught at the next load
+    /// (`airPlayAdjustedPlayback`), and a mounted session still takes the edge as before.
+    nonisolated static func externalPlaybackEdgeIsTeardown(active: Bool, sessionMounted: Bool,
+                                                          wirelessRouteHolds: Bool) -> Bool {
+        !active && !sessionMounted && wirelessRouteHolds
     }
 
     /// AE#955: a wireless receiver is a display the host's overlay cannot reach, so the rendition is the
@@ -9115,6 +9156,13 @@ public final class AetherEngine: ObservableObject {
               let host = nativeHost, let session = nativeVideoSession,
               let loopback = session.servingMasterPlaylist
                 ? session.masterPlaylistURL : session.mediaPlaylistURL else { return false }
+        // AE#1217: the edge often lands right after a suspension that took the listener. A swap onto a
+        // dead port fails with -1004; the reload below builds a new server instead.
+        guard session.ensureServerListening() else {
+            EngineLog.emit("[AirPlay] the session's server lost its port; reloading instead of an item swap",
+                           category: .engine)
+            return false
+        }
         // Live: no position, as for any live rejoin (a playhead taken here would be on the outgoing
         // item's axis). On demand: the playhead, as the sequential hop always did.
         let position: Double? = loadedOptions.isLive ? nil : currentTime
@@ -9195,6 +9243,14 @@ public final class AetherEngine: ObservableObject {
         airPlayServedMasterToReceiver = false
         #if os(iOS)
         guard airPlayActive else { return (url, session.servingMasterPlaylist) }
+        // A flag kept through a teardown (`externalPlaybackEdgeIsTeardown`) whose route has since left the
+        // receiver: serve the loopback, as for any session without AirPlay.
+        guard Self.isWirelessAirPlayRoute() else {
+            EngineLog.emit("[AirPlay] airPlayActive true -> false at load: the route left the receiver", category: .engine)
+            airPlayActive = false
+            applyAirPlayImpliedNativeRendering(wirelessActive: false)
+            return (url, session.servingMasterPlaylist)
+        }
         let receiverUID = Self.currentAirPlayReceiverUID()
         let refusedBefore = receiverUID.map { airPlayReceiversRefusingHDRMaster.contains($0) } ?? false
         let playlist = AirPlayPlaylistDecision.playlistForReceiver(

@@ -265,7 +265,9 @@ final class DeinterlaceFilter {
         teardown()
         if passthroughLatched { return false }
 
-        if config.mode == .auto, !hwDisabled {
+        // In the background the software graph goes straight in, without giving up the GPU for the
+        // session: the next graph built in the foreground tries it again.
+        if config.mode == .auto, !hwDisabled, !isAppInBackground() {
             let candidates = Self.linkedHardwareFilters.filter { !failedHardwareFilters.contains($0) }
             if candidates.isEmpty, !loggedUnavailable, failedHardwareFilters.isEmpty {
                 loggedUnavailable = true
@@ -600,6 +602,20 @@ final class DeinterlaceFilter {
         return av_buffersrc_add_frame_flags(src, nil, 0)
     }
 
+    /// AE#1217: iOS refuses GPU command buffers from an app in the background
+    /// (`kIOGPUCommandBufferCallbackErrorBackgroundExecutionNotPermitted`). Every graph a producer
+    /// restart built there tried Metal first, spent ~300 ms building it on the decode thread, failed on
+    /// the first frame and fell to software. Process-wide, written from the app lifecycle observers, read
+    /// on the decode threads.
+    static var appInBackground: Bool {
+        get { backgroundLock.lock(); defer { backgroundLock.unlock() }; return _appInBackground }
+        set { backgroundLock.lock(); _appInBackground = newValue; backgroundLock.unlock() }
+    }
+    private static let backgroundLock = NSLock()
+    nonisolated(unsafe) private static var _appInBackground = false
+    /// Reads `appInBackground`; a test swaps it so it never flips the process-wide flag under others.
+    var isAppInBackground: () -> Bool = { DeinterlaceFilter.appInBackground }
+
     /// Graph errors survived in this session. A hardware graph that errors falls back to software for
     /// the rebuild, and a software graph that keeps erroring stops being rebuilt (frames render as-is).
     private(set) var graphErrorCount = 0
@@ -613,6 +629,14 @@ final class DeinterlaceFilter {
     @discardableResult
     func noteGraphError(afterPull code: Int32) -> Bool {
         guard code < 0, code != FFmpegErr.eagain, code != FFmpegErr.eof else { return false }
+        // A GPU graph the system stopped because the app went to the background is no fault of the
+        // graph or the device: no strike, and the GPU stays available for the foreground.
+        if engine == .hardware, isAppInBackground() {
+            teardown()
+            EngineLog.emit("[Deinterlace] GPU graph stopped by the background (\(FFmpegErr.text(for: code))); "
+                           + "software until the app is in the foreground", category: .swPlayback)
+            return true
+        }
         graphErrorCount += 1
         let wasHardware = engine == .hardware
         let wasGPUCadence = builtInverseTelecineHardware

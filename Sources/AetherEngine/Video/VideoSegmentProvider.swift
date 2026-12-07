@@ -2215,7 +2215,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
                     // back-to-back restarts at the same index, one dropped frame each). The #50
                     // same-index orphan (producer settled elsewhere) is covered by one backstop
                     // re-fire on the final attempt. An index the ACTIVE producer demonstrably
-                    // covers (base <= index <= base + forward window) never fires OR backstops:
+                    // covers (base <= index <= march front + forward window) never fires OR backstops:
                     // the march will deliver it, and the backstop killed a 75%-complete capture
                     // on device while a forward-march neighbor got its healthy producer restarted.
                     // AE#169 round 2: a march proven dead (finished pump / frozen front across a
@@ -2562,9 +2562,20 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         return residentFrontier - index >= prefetchDepth
     }
 
+    /// Whether the active producer's march reaches `index`: at or past its base, and no further than
+    /// the forward-wait window ahead of its write front. Measured from the base, as it was, a producer
+    /// that had marched more than eight segments disowned every next index, so a request inside a
+    /// retained scrub band's range restarted it at the segment it was about to write: every nine
+    /// segments, each one an 8 s `nativeScrub` the host saw as `isSeeking` and a stalled seek
+    /// (AE#1217 device run, VP9 transcode after a seek back from 480 s; any route with a band above
+    /// the march and requests that meet the front).
     private func activeProducerCovers(_ index: Int) -> Bool {
         guard let base = activeProducerBase?() else { return false }
-        return base <= index && index - base <= Self.forwardWaitWindow
+        return Self.producerMarchCovers(index: index, base: base, front: activeMarchFront)
+    }
+
+    static func producerMarchCovers(index: Int, base: Int, front: Int) -> Bool {
+        base <= index && index <= max(base, front) + forwardWaitWindow
     }
 
     /// The active producer's write front: the highest index written since its restart (highWater

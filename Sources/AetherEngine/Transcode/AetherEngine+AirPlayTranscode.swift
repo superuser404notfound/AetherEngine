@@ -31,6 +31,11 @@ extension AetherEngine {
                       self.sessionVideoTranscodeCodec == codec, let host = self.nativeHost else { return }
                 // A paused session gives no verdict, for the reason the playlist watchdog gives.
                 guard host.transportIntentIsPlaying else { return }
+                guard self.airPlayReceiverStartIsJudgeable(host: host) else {
+                    EngineLog.emit("[AirPlay] the item failed on this side; no verdict on the \(codec.rawValue) transcode",
+                                   category: .engine)
+                    return
+                }
                 let now = Self.monotonicSeconds()
                 switch watch.observe(position: self.currentTime, at: now,
                                      deadline: AetherEngine.airPlayTranscodeStartSeconds) {

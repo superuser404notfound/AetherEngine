@@ -496,6 +496,10 @@ final class HLSLocalServer: @unchecked Sendable {
     /// Bumped by every start and stop, so an accept loop from an earlier start exits even when a
     /// later start has cleared `shouldStop` again.
     private var listenGeneration: UInt64 = 0
+    /// AE#1217: the accept loop of the current generation lost its listener without a stop. iOS
+    /// reclaims the sockets of an app it suspends, and the loop then exits on EBADF while `port` and
+    /// every URL still describe a live server. `ensureListening()` binds the same port again.
+    private var listenerLost = false
     private var clientFds = Set<Int32>()
 
     /// Audit SUB-107: whether `pathToken` is registered with the log redactor. The token is the
@@ -735,6 +739,12 @@ final class HLSLocalServer: @unchecked Sendable {
     // MARK: - Lifecycle
 
     func start() throws {
+        try bindAndListen(port: 0)
+    }
+
+    /// `port` 0 lets the kernel pick one; a rebind after a reclaimed listener asks for the old one, so
+    /// the URLs AVPlayer and a receiver already hold stay valid.
+    private func bindAndListen(port requestedPort: UInt16) throws {
         // SOCK_STREAM = TCP, IPPROTO_TCP = 6.
         let fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
         guard fd >= 0 else {
@@ -755,7 +765,7 @@ final class HLSLocalServer: @unchecked Sendable {
         var addr = sockaddr_in()
         addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         addr.sin_family = sa_family_t(AF_INET)
-        addr.sin_port = 0 // kernel picks ephemeral
+        addr.sin_port = requestedPort.bigEndian // 0: kernel picks ephemeral
         // Bind all interfaces (not just loopback) so an AirPlay receiver can reach the stream over the LAN
         // via the device's WiFi IP (#86, DrHurt). Local playback still uses 127.0.0.1; the URL host is only
         // swapped to the LAN IP while external playback is active. Ephemeral port, serves the current stream only.
@@ -802,6 +812,7 @@ final class HLSLocalServer: @unchecked Sendable {
         listenFd = fd
         port = assignedPort
         shouldStop = false
+        listenerLost = false
         listenGeneration &+= 1
         let generation = listenGeneration
         if !tokenRegistered {
@@ -820,6 +831,85 @@ final class HLSLocalServer: @unchecked Sendable {
         accepter.qualityOfService = .userInitiated
         accepter.start()
     }
+
+    /// AE#1217: true when the server listens, after binding its port again if iOS reclaimed the
+    /// listener while the app was suspended. False when it was stopped, never started, or the old port
+    /// could not be bound again; the caller then needs a new session. Cheap when nothing was lost.
+    @discardableResult
+    func ensureListening() -> Bool {
+        stateLock.lock()
+        if shouldStop || port == 0 { stateLock.unlock(); return false }
+        // Probed under the lock: the accept loop marks the loss under it before it closes the fd, so the
+        // number cannot belong to another socket while it is read here.
+        let lost = listenerLost || !Self.stillBound(listenFd, port: port)
+        let oldPort = port
+        if lost {
+            listenerLost = true
+            // The old loop leaves at its next generation check and closes its own fd.
+            listenGeneration &+= 1
+            listenFd = -1
+        }
+        stateLock.unlock()
+        guard lost else { return true }
+        do {
+            try bindAndListen(port: oldPort)
+            EngineLog.emit("[HLSLocalServer] listener was reclaimed; listening on port \(oldPort) again",
+                           category: .hlsServer)
+            return true
+        } catch {
+            stateLock.lock()
+            port = 0
+            stateLock.unlock()
+            EngineLog.emit("[HLSLocalServer] listener was reclaimed and port \(oldPort) could not be bound "
+                           + "again (\(error)); the session needs a new server", category: .hlsServer)
+            return false
+        }
+    }
+
+    /// Whether `fd` is still the socket bound to `port`. A reclaimed socket fails every socket call with
+    /// EBADF (TN2277). `SO_ACCEPTCONN` would be the direct question, but Darwin answers it with
+    /// ENOPROTOOPT for every socket, live ones included.
+    static func stillBound(_ fd: Int32, port: UInt16) -> Bool {
+        guard fd >= 0 else { return false }
+        var address = sockaddr_in()
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let result = withUnsafeMutablePointer(to: &address) { ptr -> Int32 in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { getsockname(fd, $0, &length) }
+        }
+        return result == 0 && address.sin_family == sa_family_t(AF_INET)
+            && UInt16(bigEndian: address.sin_port) == port
+    }
+
+    private func currentPort() -> UInt16 {
+        stateLock.lock(); defer { stateLock.unlock() }
+        return port
+    }
+
+    /// The accept loop's exit without a stop: noted so `ensureListening()` rebinds.
+    private func noteListenerLost(generation: UInt64, errno err: Int32) {
+        stateLock.lock()
+        let current = !shouldStop && listenGeneration == generation
+        if current { listenerLost = true }
+        let lostPort = port
+        stateLock.unlock()
+        guard current else { return }
+        EngineLog.emit("[HLSLocalServer] listener on port \(lostPort) lost (errno=\(err)); rebinding at the next "
+                       + "request for the server", category: .hlsServer)
+    }
+
+    #if DEBUG
+    /// TEST-ONLY: close the listener behind the accept loop, as iOS does to a suspended app.
+    func reclaimListenerForTesting() {
+        stateLock.lock()
+        let fd = listenFd
+        stateLock.unlock()
+        // The number stays allocated but no longer names the listening socket, which closes and frees
+        // the port: what a reclaimed listener looks like from here.
+        guard fd >= 0 else { return }
+        let null = open("/dev/null", O_RDONLY)
+        if null >= 0 { _ = dup2(null, fd); close(null) }
+    }
+    #endif
 
     func stop() {
         stateLock.lock()
@@ -870,7 +960,9 @@ final class HLSLocalServer: @unchecked Sendable {
             let ready = poll(&pfd, 1, Self.acceptPollMilliseconds)
             if ready == 0 { continue }
             if ready < 0 {
-                if errno == EINTR { continue }
+                let err = errno
+                if err == EINTR { continue }
+                noteListenerLost(generation: generation, errno: err)
                 return
             }
 
@@ -884,6 +976,12 @@ final class HLSLocalServer: @unchecked Sendable {
             if clientFd < 0 {
                 let err = errno
                 if err == EBADF || err == EINVAL {
+                    noteListenerLost(generation: generation, errno: err)
+                    return
+                }
+                // A reclaimed listener can keep polling ready and answer ECONNABORTED forever.
+                if err == ECONNABORTED, !Self.stillBound(fd, port: currentPort()) {
+                    noteListenerLost(generation: generation, errno: err)
                     return
                 }
                 // EINTR / EAGAIN: spurious wakeup, retry. ECONNABORTED:
