@@ -59,6 +59,12 @@ A live playlist that never grows is a clock too. Seven refreshes without a new s
 
 Where the code under test has a short timer of its own for something the test drives step by step (the 0.3 s settle of a scrub into the timeline gap, the 10 s cushion wait before the font read), give the test a seam to lengthen it, or read the decision the code made instead of timing it.
 
+The same goes for a helper the test parks itself. A waiter on a background thread with a 0.4 s timeout gave up before the test task got round to looking for it, the test then waited for a waiter that was gone, and the whole CI job hung. Give such a waiter a timeout past the time limit, and let whatever the test does next wake it.
+
+Some facts latch only when they are read, such as `HLSLiveIngestReader.joinIsSpent`. In the app the engine reads it on every manifest render. A test with no client has to read it itself from the moment the session starts, on a thread of its own: the producer's no-cut watchdog ends a load 35 s after its last segment, and a fact read after that never comes true.
+
+Every suite needs a `.timeLimit`, on the suite or on each test. Without one, a hang is not reported as a failing test: the job runs into the 10 minute watchdog of `Scripts/ci-hang-watchdog.sh`, and only its stack sample names the test.
+
 ## Where playback bugs get fixed
 
 A bug that reproduces in a host app but traces back to decoding, demuxing, the audio bridge, or display routing gets fixed **in the engine**, not worked around in the host. If a change starts adding host-side compensation for engine behavior, that is a signal the fix belongs here instead. PRs that move logic in the right direction are very welcome.
