@@ -8716,15 +8716,82 @@ public final class AetherEngine: ObservableObject {
     /// source also to force the MEDIA playlist (AVPlayer rejects a DV/HDR MASTER playlist on an SDR receiver
     /// and won't auto-switch, DrHurt). An SDR master is kept so its subtitle renditions travel (#227).
     /// Loopback native path only; a remote-HLS source is already receiver-reachable, so it's left untouched.
-    private(set) var airPlayActive = false
+    private(set) var airPlayActive = false {
+        didSet {
+            #if os(macOS)
+            // The player the receiver was taken for: on macOS the route belongs to it (see
+            // `wirelessAirPlayRouteHolds`). Only on a real change, so a repeated write never re-latches
+            // onto a player no picker routed.
+            guard airPlayActive != oldValue else { return }
+            airPlayRoutedPlayer = airPlayActive ? (currentAVPlayer ?? nativeHost?.avPlayer) : nil
+            #endif
+        }
+    }
     private var externalPlaybackObservation: NSKeyValueObservation?
+
+    #if os(macOS)
+    /// The native player that was in external playback when `airPlayActive` went true.
+    private weak var airPlayRoutedPlayer: AVPlayer?
+
+    /// Tests stand in for the routed player's flag: a player can only be routed by a picker and a receiver.
+    /// Per engine, so a suite holding it does not reroute the engines of suites running beside it.
+    var playerExternalOverrideForTesting: Bool?
+    #endif
+
+    /// True while a wireless AirPlay receiver holds this session's route, read inside the window where a
+    /// player flag that drops during an item teardown (#227) must not end AirPlay: the teardown edge and
+    /// the load that serves the next item.
+    ///
+    /// iOS reads the audio route, which outlives the item (`isWirelessAirPlayRoute`). macOS has no audio
+    /// session, and AirPlay there is not a system route: the picker routes one player
+    /// (`AVRoutePickerView.player`, macOS only). A Mac `AVPlayer` has no external-screen mode either
+    /// (`usesExternalPlaybackWhileExternalScreenIsActive` is not on macOS), so external playback there is
+    /// a wireless receiver. Its flag drops while the item is torn down, so inside that window the route
+    /// holds while AirPlay is counted active and the host still plays through the player that was routed
+    /// (kept across swaps and the rebuilds that keep the host, #15). A host built anew is a player no
+    /// picker has routed, so it reads false. Once the item is attached, `wirelessAirPlayRouteSettled`
+    /// reads the player itself.
+    var wirelessAirPlayRouteHolds: Bool {
+        #if os(iOS)
+        return Self.isWirelessAirPlayRoute()
+        #elseif os(macOS)
+        return Self.playerRouteHolds(airPlayActive: airPlayActive,
+                                     routedPlayer: airPlayRoutedPlayer.map(ObjectIdentifier.init),
+                                     hostPlayer: nativeHost.map { ObjectIdentifier($0.avPlayer) })
+        #else
+        return false
+        #endif
+    }
+
+    /// macOS: see `wirelessAirPlayRouteHolds`.
+    nonisolated static func playerRouteHolds(airPlayActive: Bool, routedPlayer: ObjectIdentifier?,
+                                             hostPlayer: ObjectIdentifier?) -> Bool {
+        guard airPlayActive, let routedPlayer else { return false }
+        return routedPlayer == hostPlayer
+    }
+
+    /// The route as read once the edge hold is over, where a cast that really ended must read as ended:
+    /// the reconcile after a swap or rebuild and the settle before a fresh load (AE#1213). iOS reads the
+    /// audio route, as `wirelessAirPlayRouteHolds` does. macOS reads the kept host's own
+    /// `isExternalPlaybackActive`: the route belongs to the player, not the item, so it is the real route
+    /// again once the new item is attached, while the latch above can only repeat `airPlayActive`.
+    var wirelessAirPlayRouteSettled: Bool {
+        #if os(iOS)
+        return Self.isWirelessAirPlayRoute()
+        #elseif os(macOS)
+        return playerExternalOverrideForTesting ?? (nativeHost?.avPlayer.isExternalPlaybackActive ?? false)
+        #else
+        return false
+        #endif
+    }
 
     /// True when the picture is on something other than this device's own layer: a wireless receiver or
     /// a wired external screen. The player flag alone is not trustworthy right after an item rebuild
-    /// (#227), so the audio route, which survives the teardown, carries the wireless half.
+    /// (#227), so `wirelessAirPlayRouteHolds` carries the wireless half (the audio route on iOS, the
+    /// player the picker routed on macOS).
     var externalPlaybackHoldsThePicture: Bool {
         guard Self.externalPlaybackCanCarryThePicture(backend: playbackBackend) else { return false }
-        return isExternalPlaybackActiveNow || Self.isWirelessAirPlayRoute()
+        return isExternalPlaybackActiveNow || wirelessAirPlayRouteHolds
     }
 
     /// AE#550: whether the picture can leave this device on the backend that is playing.
@@ -9122,7 +9189,7 @@ public final class AetherEngine: ObservableObject {
         let wantAirPlay = active && !wired
         guard wantAirPlay != airPlayActive else { return }
         if Self.externalPlaybackEdgeIsTeardown(active: active, sessionMounted: playbackBackend != .none,
-                                               wirelessRouteHolds: Self.isWirelessAirPlayRoute()) {
+                                               wirelessRouteHolds: wirelessAirPlayRouteHolds) {
             EngineLog.emit("[AirPlay] external playback false from a player being torn down while the "
                            + "wireless route holds; the next session is served to the receiver", category: .engine)
             return
@@ -9302,14 +9369,16 @@ public final class AetherEngine: ObservableObject {
         guard playbackBackend != .none else {
             EngineLog.emit("[AirPlay] the reload has no backend (superseded or failed); keeping the held "
                            + "edge for the next session to settle "
-                           + "(route=\(Self.isWirelessAirPlayRoute()))", category: .engine)
+                           + "(route=\(wirelessAirPlayRouteSettled))", category: .engine)
             return
         }
         externalPlaybackEdgeHeld = false
-        let active = externalPlaybackHoldsThePicture
+        let route = wirelessAirPlayRouteSettled
+        let active = Self.externalPlaybackCanCarryThePicture(backend: playbackBackend)
+            && (isExternalPlaybackActiveNow || route)
         EngineLog.emit("[AirPlay] reconciling the held edge after the reload: active=\(active) "
                        + "(player=\(isExternalPlaybackActiveNow) "
-                       + "route=\(Self.isWirelessAirPlayRoute()))", category: .engine)
+                       + "route=\(route))", category: .engine)
         handleExternalPlaybackChange(active: active)
     }
 
@@ -9327,7 +9396,7 @@ public final class AetherEngine: ObservableObject {
     private func settleHeldExternalPlaybackEdgeBeforeFreshLoad(enteredAsRebuild: Bool) {
         guard !enteredAsRebuild, externalPlaybackEdgeHeld else { return }
         externalPlaybackEdgeHeld = false
-        let route = Self.isWirelessAirPlayRoute()
+        let route = wirelessAirPlayRouteSettled
         EngineLog.emit("[AirPlay] a new load settles the held edge: "
                        + "route=\(route), airPlayActive \(airPlayActive) -> \(route)", category: .engine)
         guard route != airPlayActive else { return }
@@ -9362,17 +9431,18 @@ public final class AetherEngine: ObservableObject {
     }
 
     /// Playback URL and subtitle-rendition reality for a freshly started loopback session, after the AirPlay
-    /// rewrite (#86, #227). Identity outside iOS and whenever external playback is off; when the LAN IP scan
+    /// rewrite (#86, #227). Identity outside iOS and macOS and whenever external playback is off; when the LAN IP scan
     /// comes up empty the loopback URL stays as resolved (the receiver then simply cannot reach it, unchanged
     /// from #86). `subtitleRenditionsServed` is what the served playlist actually carries, which is what
     /// `nativeSubtitleRenditionsServed` promises hosts.
     func airPlayAdjustedPlayback(url: URL, session: HLSVideoEngine) -> (url: URL, subtitleRenditionsServed: Bool) {
         airPlayServedMasterToReceiver = false
-        #if os(iOS)
+        #if os(iOS) || os(macOS)
         guard airPlayActive else { return (url, session.servingMasterPlaylist) }
         // A flag kept through a teardown (`externalPlaybackEdgeIsTeardown`) whose route has since left the
-        // receiver: serve the loopback, as for any session without AirPlay.
-        guard Self.isWirelessAirPlayRoute() else {
+        // receiver: serve the loopback, as for any session without AirPlay. On macOS also a host built anew,
+        // whose player no picker has routed.
+        guard wirelessAirPlayRouteHolds else {
             EngineLog.emit("[AirPlay] airPlayActive true -> false at load: the route left the receiver", category: .engine)
             airPlayActive = false
             applyAirPlayImpliedNativeRendering(wirelessActive: false)

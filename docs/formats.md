@@ -1672,7 +1672,19 @@ Bitmap subtitles (PGS / DVB / DVD) join as OCR-fed renditions.
 
 #### Wireless AirPlay (#86, #227)
 
-While an iOS session plays to a wireless AirPlay receiver, the engine reloads its loopback over the device's LAN IP: the receiver fetches the stream for itself and cannot reach `127.0.0.1`. It keeps the master there, so the `SUBTITLES` renditions travel and `setNativeSubtitleSelected(track:)` has a legible group to select against. The `EXT-X-MEDIA` URIs are relative, so they resolve against the LAN base with no further work.
+While an iOS or macOS session plays to a wireless AirPlay receiver, the engine reloads its loopback over the device's LAN IP: the receiver fetches the stream for itself and cannot reach `127.0.0.1`. It keeps the master there, so the `SUBTITLES` renditions travel and `setNativeSubtitleSelected(track:)` has a legible group to select against. The `EXT-X-MEDIA` URIs are relative, so they resolve against the LAN base with no further work.
+
+On macOS:
+
+- The route is not read from an audio session, which the Mac does not have. AirPlay there belongs to one player: the host's route picker routes the player it is given ([`AVRoutePickerView.player`](https://developer.apple.com/documentation/avkit/avroutepickerview/player), macOS only).
+- A Mac `AVPlayer` has no external-screen mode ([`usesExternalPlaybackWhileExternalScreenIsActive`](https://developer.apple.com/documentation/avfoundation/avplayer/usesexternalplaybackwhileexternalscreenisactive) is not on macOS), so external playback there is a wireless receiver.
+- The player's `isExternalPlaybackActive` drops while its item is torn down, as on iOS. So while a swap or rebuild is under way (the teardown edge and the load that serves the next item), the route counts as held for as long as AirPlay is active and the host still plays through the player that was routed. That player is kept across swaps and the rebuilds that keep the host. A host built anew is a player no picker has routed, so it serves the loopback.
+- Once the hold is over (the reconcile after a swap or rebuild, the settle before a fresh load), the Mac reads the player's own flag. The route belongs to the player, not the item, so a cast that ended inside the hold is caught there.
+- A receiver that takes longer than the 2 s hold to take the new item back reads as ended at that point. The session then goes back to the loopback and returns to the LAN address on the player's next true edge.
+- The receiver memory (which receivers refused or took an HDR master) is iOS-only: the Mac has no receiver identity to key it on. An HDR master offered to an SDR receiver is refused and falls back by the progress watchdog on each load.
+- The load-time route choices that read the receiver (the transcode route, the interlace and FEL routes, `airPlayPictureStaysLocal`) stay iOS-only: a software session has no player for a picker to route.
+- A sandboxed host needs the incoming-connections entitlement ([`com.apple.security.network.server`](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.network.server)) for the receiver to connect to the loopback server.
+- Not yet measured on a Mac with a receiver.
 
 How the session moves onto the LAN address depends on whether it can be reopened where it is:
 
