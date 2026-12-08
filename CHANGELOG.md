@@ -10,7 +10,9 @@ the public-API contract.
 
 ## [Unreleased]
 
-_Nothing yet._
+### Performance
+
+- **HDR scrub stills and I-frame JPEGs keep their tone-map graph instead of building one per still.** Every HDR still built and freed a full libavfilter graph (zscale, tonemap, zscale), which was about 3.6 of the 4.1 ms a 1080p still took on an M3 Max. Each decode context now keeps its graph while the source, size and colour tags stay the same, and the I-frame JPEG builder shares one across its fragments. A kept graph gives the same pixels. The JPEG builder also skips its redraw when the picture is already 8-bit sRGB at the JPEG's size, and a native scrub still names its init by a generation number instead of base64-encoding the whole init on every request. See [Architecture (native) › Trick play and scrub stills](docs/architecture-native.md#trick-play-and-scrub-stills).
 
 ## [7.79.1] - 2026-12-07
 

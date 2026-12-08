@@ -36,6 +36,10 @@ final class FrameDecodeContext: @unchecked Sendable {
     /// `LoadOptions.decryption` of the session this extractor reads for (AE#1180). Nil for a host's
     /// own extractor, which then refuses an encrypted source rather than decode ciphertext.
     private let decryption: ClearKeyDecryption?
+    /// Keeps the HDR tone-map graph between stills. A context makes its own and frees the graph in
+    /// `close()`; one handed in at init is shared with other contexts and outlives this one.
+    private let toneMapper: HDRToneMapper
+    private let ownsToneMapper: Bool
     /// Owned only during a controlled one-shot extraction. The ordinary URL and
     /// custom-reader paths retain their existing ownership rules.
     private var boundedReader: IOReader?
@@ -172,11 +176,13 @@ final class FrameDecodeContext: @unchecked Sendable {
         self.allowsHardwareDecode = allowsHardwareDecode
         self.residentBudget = .milliseconds(750)
         self.decryption = decryption
+        self.toneMapper = HDRToneMapper()
+        self.ownsToneMapper = true
     }
 
     init(reader: IOReader, formatHint: String?, selectTitleID: Int? = nil,
          allowsHardwareDecode: Bool = false, residentBudget: Duration = .milliseconds(750),
-         decryption: ClearKeyDecryption? = nil) {
+         decryption: ClearKeyDecryption? = nil, toneMapper: HDRToneMapper? = nil) {
         // Placeholder; unused when reader != nil (openInternal opens the reader).
         self.url = URL(string: "aether-custom://frame-extractor")!
         self.openedHTTPHeaders = [:]
@@ -191,6 +197,8 @@ final class FrameDecodeContext: @unchecked Sendable {
         self.allowsHardwareDecode = allowsHardwareDecode || reader is DataIOReader
         self.residentBudget = residentBudget
         self.decryption = decryption
+        self.toneMapper = toneMapper ?? HDRToneMapper()
+        self.ownsToneMapper = toneMapper == nil
     }
 
     deinit {
@@ -265,6 +273,7 @@ final class FrameDecodeContext: @unchecked Sendable {
             sws_freeContext(swsContext)
             swsContext = nil
         }
+        if ownsToneMapper { toneMapper.reset() }
         demuxer?.close()
         demuxer = nil
         boundedReader?.close()
@@ -624,8 +633,8 @@ final class FrameDecodeContext: @unchecked Sendable {
             }
             #endif
             if isHDR {
-                var toned = HDRToneMapper.toneMap(frame: f, targetWidth: width, timeBase: timeBase,
-                                                 sar: sar, highQuality: mode.isFrameAccurate)
+                var toned = toneMapper.toneMap(frame: f, targetWidth: width, timeBase: timeBase,
+                                               sar: sar, highQuality: mode.isFrameAccurate)
                 if toned != nil {
                     defer { av_frame_free(&toned) }
                     if let img = Self.cgImageFromRGBAFrame(toned!) { return img }

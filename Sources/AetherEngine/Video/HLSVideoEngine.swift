@@ -3663,7 +3663,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
         restartLock.unlock()
         guard let prov else { return nil }
         guard let seg = prov.thumbnailSegment(atSeconds: seconds),
-              let initData = prov.peekInitSegment() else { return nil }
+              let initSegment = prov.peekInitSegmentWithGeneration() else { return nil }
+        let initData = initSegment.data
         anchorShiftLock.lock()
         let carried = isLiveSession ? 0 : epochAxisByIndex.carried(at: seg.index)
         anchorShiftLock.unlock()
@@ -3674,7 +3675,9 @@ public final class HLSVideoEngine: @unchecked Sendable {
               let inode = attributes[.systemFileNumber] as? NSNumber,
               let size = attributes[.size] as? NSNumber,
               let modified = attributes[.modificationDate] as? Date else { return nil }
-        let identity = "\(volume.uint64Value):\(inode.uint64Value):\(size.uint64Value):\(modified.timeIntervalSince1970):" + initData.base64EncodedString()
+        // The init is named by its generation: base64 of the whole init, twice per scrub still, was
+        // the old way to tell two inits apart.
+        let identity = "\(volume.uint64Value):\(inode.uint64Value):\(size.uint64Value):\(modified.timeIntervalSince1970):init\(initSegment.generation)"
         return ScrubThumbnailSource(segmentIndex: seg.index, startSeconds: seg.startSeconds, durationSeconds: seg.durationSeconds,
                                     carriedOffset: carried, identity: identity,
                                     initData: initData, segmentURL: seg.fileURL)
