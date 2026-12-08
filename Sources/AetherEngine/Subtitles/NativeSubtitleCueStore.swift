@@ -21,7 +21,7 @@ final class NativeSubtitleCueStore: @unchecked Sendable {
     private var shiftSeconds: Double = 0
     private var finished = false
     /// Sodalite#32: the pump tap and a side reader can feed the same store concurrently (and a producer
-    /// restart re-reads a region), so appends dedup on (start, end, text) instead of trusting the source.
+    /// restart re-reads a region), so appends dedup on (start, end, text, placement) instead of trusting the source.
     private var seenKeys: Set<String> = []
     /// Highest cue end appended (source axis). `cues.last` stopped being the read head once two feeders
     /// with different positions share the store.
@@ -154,7 +154,9 @@ final class NativeSubtitleCueStore: @unchecked Sendable {
     private func appendLocked(_ extra: [SubtitleCue]) {
         for c in extra {
             guard let t = c.text else { continue }
-            guard seenKeys.insert(Self.key(start: c.startTime, end: c.endTime, text: t)).inserted else { continue }
+            // Two `\pos` anchors are two lines: stereo 3D ASS draws each line once per eye.
+            let key = Self.key(start: c.startTime, end: c.endTime, text: t) + "|\(String(describing: c.placement))"
+            guard seenKeys.insert(key).inserted else { continue }
             cues.append(c)
             if c.endTime > maxCueEndSeconds { maxCueEndSeconds = c.endTime }
         }
@@ -198,11 +200,15 @@ final class NativeSubtitleCueStore: @unchecked Sendable {
         let shift = shiftSeconds
         lock.unlock()
         var out: [(start: Double, end: Double, text: String)] = []
+        var served: Set<String> = []
         for c in snapshot {
             guard let t = c.text else { continue }
             let s = c.startTime - shift
             let e = c.endTime - shift
-            if e > start && s < end { out.append((max(0, s), max(0, e), t)) }
+            // WebVTT carries no placement, so a line the store keeps once per anchor is served once.
+            if e > start && s < end, served.insert(Self.key(start: c.startTime, end: c.endTime, text: t)).inserted {
+                out.append((max(0, s), max(0, e), t))
+            }
         }
         return out.sortedByStart { $0.start }
     }

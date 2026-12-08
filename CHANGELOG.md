@@ -12,7 +12,7 @@ the public-API contract.
 
 ### Fixed
 
-- **Stereo 3D ASS keeps both copies of each line.** A stereo 3D ASS track draws every line twice, once per eye: same timing, same text, two `\pos` anchors. Both subtitle dedupes (the embedded decoder's and the retained cue store's) keyed on time and content only, so the second copy was dropped as a duplicate and the host got the line for one eye only. Placement is now part of both keys. The two copies arrive as two cues, and a re-decode after a seek still dedupes, since it carries the same placement. The same holds for any line a script places twice at once. See [Formats › How the cue list stays correct across seeks](docs/formats.md#how-the-cue-list-stays-correct-across-seeks).
+- **A stereo 3D ASS track keeps both copies of each line.** Such a track draws every line twice, once per eye: same timing and text, two `\pos` anchors. The subtitle dedupe compared only time and text, so it dropped the second copy and the host got the line for one eye only. That hit embedded tracks, and external tracks whose overlay is backfilled from the native rendition store. Placement now counts too. A re-decode after a seek is still dropped, and the WebVTT rendition still serves the line once, since it carries no placement. See [Formats › How the cue list stays correct across seeks](docs/formats.md#how-the-cue-list-stays-correct-across-seeks) and [Formats › Native subtitle renditions](docs/formats.md#native-subtitle-renditions-webvtt-for-pip-airplay-and-external-display).
 
 ## [7.79.1] - 2026-12-07
 

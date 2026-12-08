@@ -42,4 +42,17 @@ final class NativeSubtitleCueStoreTests: XCTestCase {
         ])
         XCTAssertEqual(store.cueCount, 1)
     }
+
+    /// Stereo 3D ASS draws every line once per eye, same text at two `\pos` anchors. The store keeps both
+    /// for the overlay backfill; the WebVTT rendition, which carries no placement, serves the line once.
+    func test_sameLineAtTwoAnchorsIsKeptTwiceAndServedOnce() {
+        let store = NativeSubtitleCueStore()
+        let left = SubtitleTextPlacement(alignment: 2, position: CGPoint(x: 0.25, y: 0.96))
+        let right = SubtitleTextPlacement(alignment: 2, position: CGPoint(x: 0.75, y: 0.96))
+        let line = { SubtitleCue(id: 0, startTime: 1, endTime: 2, body: .text("line"), placement: $0) }
+        store.appendCues([line(left), line(right)])
+        store.appendCues([line(left)])  // the other feeder re-reading the region
+        XCTAssertEqual(store.snapshotCues().map(\.placement), [left, right])
+        XCTAssertEqual(store.allCues().map(\.text), ["line"])
+    }
 }
