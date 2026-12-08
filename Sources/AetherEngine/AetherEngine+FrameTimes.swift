@@ -26,7 +26,8 @@ extension AetherEngine {
     /// (`VideoPacketMetadata`), for an info panel or an analysis tool.
     ///
     /// Native (loopback HLS) path only. The producer reports every packet it muxes, in decode order, on its pump
-    /// thread, before HDR10+ stripping or Profile 7 conversion. A producer restarted by a seek reports the range
+    /// thread, with what the packet carried as read: before the Profile 7 conversion, the RPU gap fill and HDR10+
+    /// stripping, also under the FEL curve fold. A producer restarted by a seek reports the range
     /// it reads again under a newer `epoch`, so key a table by `sourceSeconds` and keep the newest epoch. The
     /// observer must not block. It survives producer restarts and outlives a `load()`: install it once, pass nil
     /// to remove it.

@@ -3,15 +3,17 @@ import AetherLibavcodec
 import AetherLibavutil
 
 /// What a video packet carries besides the picture, as the source holds it: the Dolby Vision RPU and the
-/// HDR10+ (SMPTE ST 2094-40) payload. Reported by the native path's segment producer before any change to the
-/// packet (`LoadOptions.hdr10PlusHandling`, Profile 7 conversion), so a host sees the file's metadata whatever
-/// is presented.
+/// HDR10+ (SMPTE ST 2094-40) payload. The native path's segment producer reads them as the packet arrives in its
+/// pump, before the Profile 7 to 8.1 conversion, the RPU gap fill and `LoadOptions.hdr10PlusHandling`, so a host
+/// sees the file's metadata whatever is presented: a Profile 7 RPU as Profile 7, and a frame the file gives no
+/// RPU as nil. Under the FEL curve fold, which converts packets before they reach the pump, the RPU is
+/// kept on the packet as read and reported from there.
 public struct VideoPacketMetadata: Sendable, Equatable {
     /// Presentation time on the source axis, in seconds (the axis `seek(to:)` and subtitle cues use).
     public let sourceSeconds: Double
     public let isKeyframe: Bool
     /// The Dolby Vision RPU NAL unit (HEVC type 62), including its two-byte NAL header, still escaped.
-    /// nil when the packet has none.
+    /// nil when the packet has none in the source, even where the engine carries the previous RPU onto the frame.
     public let doviRPU: Data?
     /// The HDR10+ ITU-T T.35 payload, starting at the country code (0xB5). nil when the packet has none.
     public let hdr10Plus: Data?
@@ -32,6 +34,34 @@ public struct VideoPacketMetadata: Sendable, Equatable {
 public typealias VideoPacketMetadataObserver = @Sendable (VideoPacketMetadata) -> Void
 
 enum VideoPacketMetadataExtract {
+    /// Marks a packet's `opaque` as carrying `tagSourceRPU`'s buffer, so no other use of `opaque_ref` is read.
+    nonisolated(unsafe) private static let sourceRPUTag = UnsafeMutableRawPointer.allocate(byteCount: 1, alignment: 1)
+
+    /// Keep the packet's RPU as read on the packet itself (`opaque_ref`), for a path that converts it before the
+    /// producer's pump sees it (the FEL fold). The conversion swaps only the packet's data buffer, so the tag
+    /// survives; `takeSourceRPU` reads and drops it.
+    static func tagSourceRPU(_ packet: UnsafeMutablePointer<AVPacket>, codecID: AVCodecID, framing: VideoNALFraming) {
+        let rpu = doviRPU(packet, codecID: codecID, framing: framing)
+        let count = 1 + (rpu?.count ?? 0)
+        guard let buffer = av_buffer_alloc(count), let bytes = buffer.pointee.data else { return }
+        bytes[0] = rpu == nil ? 0 : 1
+        rpu?.copyBytes(to: bytes + 1, count: count - 1)
+        av_buffer_unref(&packet.pointee.opaque_ref)
+        packet.pointee.opaque_ref = buffer
+        packet.pointee.opaque = sourceRPUTag
+    }
+
+    /// The RPU `tagSourceRPU` kept, removed from the packet: `.some(nil)` when the packet had none as read, nil
+    /// when it was never tagged.
+    static func takeSourceRPU(_ packet: UnsafeMutablePointer<AVPacket>) -> Data?? {
+        guard packet.pointee.opaque == sourceRPUTag, let buffer = packet.pointee.opaque_ref,
+              let bytes = buffer.pointee.data, buffer.pointee.size >= 1 else { return nil }
+        let rpu: Data? = bytes[0] == 1 ? Data(bytes: bytes + 1, count: Int(buffer.pointee.size) - 1) : nil
+        av_buffer_unref(&packet.pointee.opaque_ref)
+        packet.pointee.opaque = nil
+        return .some(rpu)
+    }
+
     /// The first HEVC UNSPEC62 (Dolby Vision RPU) NAL unit in the packet, with its NAL header.
     static func doviRPU(_ packet: UnsafePointer<AVPacket>, codecID: AVCodecID, framing: VideoNALFraming) -> Data? {
         guard codecID == AV_CODEC_ID_HEVC, let data = packet.pointee.data, packet.pointee.size > 2 else { return nil }

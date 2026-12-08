@@ -69,4 +69,54 @@ struct VideoPacketMetadataTests {
         #expect(VideoPacketMetadataExtract.doviRPU(none, codecID: AV_CODEC_ID_HEVC, framing: .lengthPrefixed(size: 4)) == nil)
     }
 
+
+    // MARK: - Why the producer reads the packet before the pump changes it
+
+    private static func free(_ p: UnsafeMutablePointer<AVPacket>) { var q: UnsafeMutablePointer<AVPacket>? = p; av_packet_free(&q) }
+    private static let trail: [UInt8] = [0x02, 0x01, 0xAA, 0xBB, 0xCC]                     // TRAIL_R, no RPU
+
+    @Test("A frame without an RPU reads nil before the gap fill, which would give it the previous one")
+    func gapReadsNil() throws {
+        var filler = DoviRpuGapFiller(framing: .lengthPrefixed(size: 4))
+        let first = Self.packet(Self.lp([Self.slice, Self.rpu])); defer { Self.free(first) }
+        #expect(filler.process(first, isKeyframe: true) == .hasRPU)
+
+        let gap = Self.packet(Self.lp([Self.trail])); defer { Self.free(gap) }
+        let asRead = VideoPacketMetadataExtract.doviRPU(gap, codecID: AV_CODEC_ID_HEVC, framing: .lengthPrefixed(size: 4))
+        #expect(asRead == nil)
+        #expect(filler.process(gap, isKeyframe: false) == .filled)
+        let afterFill = VideoPacketMetadataExtract.doviRPU(gap, codecID: AV_CODEC_ID_HEVC, framing: .lengthPrefixed(size: 4))
+        #expect(afterFill == Data(Self.rpu))
+    }
+
+    @Test("A Profile 7 RPU reads as the file carries it before the 8.1 conversion rewrites it")
+    func profile7ReadsUnconverted() throws {
+        let p7 = DoviRpuGuardTests.craft(pieces: [[.polynomial], [.mmr], [.mmr]], residual: .fel)
+        let el: [UInt8] = [0x7E, 0x01, 0xCC]                                                    // UNSPEC63, the EL
+        let pkt = Self.packet(Self.lp([Self.trail, p7, el])); defer { Self.free(pkt) }
+        let asRead = VideoPacketMetadataExtract.doviRPU(pkt, codecID: AV_CODEC_ID_HEVC, framing: .lengthPrefixed(size: 4))
+        #expect(asRead == Data(p7))
+        #expect(DoviRpuConverter.convertPacketToProfile81(pkt, framing: .lengthPrefixed(size: 4)))
+        let converted = try #require(VideoPacketMetadataExtract.doviRPU(pkt, codecID: AV_CODEC_ID_HEVC, framing: .lengthPrefixed(size: 4)))
+        #expect(converted != Data(p7))
+    }
+
+    @Test("Under the FEL fold the RPU kept at read time survives the conversion, and a frame without one reads nil")
+    func keptRPUSurvivesFold() throws {
+        let fel = DoviRpuGuardTests.craft(pieces: [[.polynomial], [.mmr], [.mmr]], residual: .fel)
+        let el: [UInt8] = [0x7E, 0x01, 0xCC]
+        let framing = VideoNALFraming.lengthPrefixed(size: 4)
+        let pkt = Self.packet(Self.lp([Self.trail, fel, el])); defer { Self.free(pkt) }
+        #expect(VideoPacketMetadataExtract.takeSourceRPU(pkt) == nil)                          // never tagged
+        VideoPacketMetadataExtract.tagSourceRPU(pkt, codecID: AV_CODEC_ID_HEVC, framing: framing)
+        #expect(DoviRpuConverter.convertPacketToProfile81KeepingMapping(pkt, framing: framing, rewrite: nil))
+        #expect(VideoPacketMetadataExtract.doviRPU(pkt, codecID: AV_CODEC_ID_HEVC, framing: framing) != Data(fel))
+        #expect(VideoPacketMetadataExtract.takeSourceRPU(pkt) == .some(Data(fel)))
+        #expect(VideoPacketMetadataExtract.takeSourceRPU(pkt) == nil)                          // taken once
+        #expect(pkt.pointee.opaque_ref == nil)
+
+        let gap = Self.packet(Self.lp([Self.trail])); defer { Self.free(gap) }
+        VideoPacketMetadataExtract.tagSourceRPU(gap, codecID: AV_CODEC_ID_HEVC, framing: framing)
+        #expect(VideoPacketMetadataExtract.takeSourceRPU(gap) == .some(nil))
+    }
 }

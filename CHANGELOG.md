@@ -24,8 +24,9 @@ the public-API contract.
 - **`setVideoPacketMetadataObserver(_:)` hands a host each video packet's Dolby Vision RPU and HDR10+ payload.**
   A host that wanted to show the per-frame metadata (L1 levels, trims, the HDR10+ curve) had to open the file a
   second time and demux it itself. Now the native path's producer reports every packet it muxes as a
-  `VideoPacketMetadata`: source time, keyframe flag, the RPU NAL unit and the T.35 payload, read before stripping
-  or Profile 7 conversion, with the producer epoch. Off until a host installs an observer.
+  `VideoPacketMetadata`: source time, keyframe flag, the RPU NAL unit and the T.35 payload, read as the packet
+  arrives, before the Profile 7 conversion, the RPU gap fill and stripping, with the producer epoch. A frame the
+  file gives no RPU reads nil. Off until a host installs an observer.
 
 ## [7.79.1] - 2026-12-07
 
