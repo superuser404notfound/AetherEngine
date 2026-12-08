@@ -14,6 +14,8 @@ the public-API contract.
 
 - **HDR scrub stills and I-frame JPEGs keep their tone-map graph instead of building one per still.** Every HDR still built and freed a full libavfilter graph (zscale, tonemap, zscale), which was about 3.6 of the 4.1 ms a 1080p still took on an M3 Max. Each decode context now keeps its graph while the source, size and colour tags stay the same, and the I-frame JPEG builder shares one across its fragments. A kept graph gives the same pixels. The JPEG builder also skips its redraw when the picture is already 8-bit sRGB at the JPEG's size, and a native scrub still names its init by a generation number instead of base64-encoding the whole init on every request. See [Architecture (native) › Trick play and scrub stills](docs/architecture-native.md#trick-play-and-scrub-stills).
 
+- **Software playback copies each packet's payload twice on the way to the decoder, down from five.** On the memory packet store (tvOS, and the live audio read-ahead everywhere) a packet was copied out of the demuxer, into a record, into the store, out of it and into the decoder's packet, with four allocations. The intake now holds a reference to the demuxer's buffer, the store writes the record straight into its chunk, and the consumer reads it in place into a padded buffer the decoder's packet shares. The disk store goes from three copies to two. The record layout is unchanged. See [Architecture (software) › Software VOD compressed packet cache](docs/architecture-software.md#software-vod-compressed-packet-cache).
+
 ## [7.79.1] - 2026-12-07
 
 ### Fixed

@@ -126,10 +126,26 @@ final class SoftwarePacketMemoryFIFO: @unchecked Sendable {
 
     @discardableResult
     func append(_ data: Data) throws -> SoftwarePacketDiskFIFO.Cursor {
+        try appendRecord(byteCount: data.count) { target in
+            data.withUnsafeBytes { raw in
+                if let src = raw.baseAddress { target.copyMemory(from: src, byteCount: data.count) }
+            }
+        }
+    }
+
+    /// Writes the record in place. Before this, a packet went through an encoded `Data` of its own on
+    /// the way into the chunk: one more payload-sized allocation and copy per packet.
+    @discardableResult
+    func append(encoding packet: SoftwareStoredPacket) throws -> SoftwarePacketDiskFIFO.Cursor {
+        try appendRecord(byteCount: packet.encodedByteCount) { packet.encode(into: $0) }
+    }
+
+    private func appendRecord(byteCount: Int,
+                              write: (UnsafeMutableRawPointer) -> Void) throws -> SoftwarePacketDiskFIFO.Cursor {
         lock.lock()
         defer { lock.unlock() }
         try requireUsable()
-        let recordBytes = data.count + 8
+        let recordBytes = byteCount + 8
         do {
             if chunks.isEmpty || chunks[chunks.count - 1].capacity - chunks[chunks.count - 1].used < recordBytes {
                 let page = Int(getpagesize())
@@ -146,20 +162,24 @@ final class SoftwarePacketMemoryFIFO: @unchecked Sendable {
         let cursor = SoftwarePacketDiskFIFO.Cursor(
             chunkID: tail.id, generation: generation, offset: UInt64(tail.used),
             recordIndex: writtenRecordCount, payloadPrefix: writtenPayloadBytes)
-        var length = UInt64(data.count).littleEndian
+        var length = UInt64(byteCount).littleEndian
         withUnsafeBytes(of: &length) { tail.base.advanced(by: tail.used).copyMemory(from: $0.baseAddress!, byteCount: 8) }
-        data.withUnsafeBytes { raw in
-            if let src = raw.baseAddress { tail.base.advanced(by: tail.used + 8).copyMemory(from: src, byteCount: data.count) }
-        }
+        write(tail.base.advanced(by: tail.used + 8))
         tail.used += recordBytes
         recordCount += 1
-        payloadBytes += data.count
+        payloadBytes += byteCount
         writtenRecordCount += 1
-        writtenPayloadBytes += data.count
+        writtenPayloadBytes += byteCount
         return cursor
     }
 
     func pop() throws -> Data? {
+        try popRecord { Data($0) }
+    }
+
+    /// The record is read where it lies, so the consumer copies a packet once, into the buffer it
+    /// decodes from, instead of into a `Data` first.
+    func popRecord<T>(_ body: (UnsafeRawBufferPointer) throws -> T) throws -> T? {
         lock.lock()
         defer { lock.unlock() }
         try requireUsable()
@@ -178,7 +198,11 @@ final class SoftwarePacketMemoryFIFO: @unchecked Sendable {
         guard length <= UInt64(payloadBytes), Int(length) <= head.used - headOffset - 8 else {
             throw fail(.corruptRecord)
         }
-        let data = Data(bytes: head.base.advanced(by: headOffset + 8), count: Int(length))
+        // The record is consumed whether or not `body` throws, as it was when the envelope was
+        // decoded after `pop` returned.
+        let result = Result {
+            try body(UnsafeRawBufferPointer(start: head.base.advanced(by: headOffset + 8), count: Int(length)))
+        }
         headOffset += 8 + Int(length)
         recordCount -= 1
         payloadBytes -= Int(length)
@@ -187,7 +211,7 @@ final class SoftwarePacketMemoryFIFO: @unchecked Sendable {
             headID += 1
             headOffset = 0
         }
-        return data
+        return try result.get()
     }
 
     /// Moves only the consumer cursor. History between the cursor and the old head becomes unread
