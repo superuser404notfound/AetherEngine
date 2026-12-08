@@ -5620,7 +5620,7 @@ public final class AetherEngine: ObservableObject {
         residentRanges = []
         readerStall = .flowing
         nativeClockSeconds = 0
-        resetItemScopedState()   // audit LIF-R202
+        resetItemScopedState(keepsPublishedDynamicRange: sessionPreservingReloadInFlight)   // audit LIF-R202
         // AE#1226: written here and not in the reset, so a reload goes straight from its last state to
         // this one. The remote-HLS bypass demuxes nothing, so it has nothing to read. Every exit from
         // here on is settled by the defer: a load that leaves it pending with no side read running
@@ -7445,9 +7445,6 @@ public final class AetherEngine: ObservableObject {
                 return nil
             }
             closeFailedLoadLiveIngest()
-            // A backend that failed after mounting (the startup gate giving up) keeps its route until the host
-            // stops, but nothing plays.
-            publishNoDynamicRange()
             publishLoadFailure(error)
             throw error
         }
@@ -8618,7 +8615,9 @@ public final class AetherEngine: ObservableObject {
     /// `load()`'s prologue and a load its caller cancelled (Sodalite#173). Each site adds only its own
     /// extras, so a new per-item field is added once. Without this the cancelled-load path had drifted:
     /// an engine idled by a cancelled load kept publishing that item's tracks, duration and format.
-    func resetItemScopedState() {
+    /// `keepsPublishedDynamicRange` is the load prologue's for a session-preserving reload, which keeps
+    /// `dynamicRangeState` until its route remounts.
+    func resetItemScopedState(keepsPublishedDynamicRange: Bool = false) {
         clock.currentTime = 0
         clock.bufferedPosition = 0
         clock.progress = 0
@@ -8666,7 +8665,7 @@ public final class AetherEngine: ObservableObject {
         mediaChapters = []
         // Format and dimension state, so a path that skips the probe (nativeRemoteHLS) or finds no video
         // does not keep publishing the predecessor's (Live TV after an HDR10 film kept reporting .hdr10).
-        resetDynamicRangeState()
+        resetDynamicRangeState(publishing: !keepsPublishedDynamicRange)
         videoFormat = .sdr
         sourceDVBLCompatID = nil
         sourceDolbyVisionBaseLayerPresentable = false
