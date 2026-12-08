@@ -644,7 +644,7 @@ With `LoadOptions.forceDolbyVisionOnNonDVDisplay` (experimental, default off, AE
 - **Why it works.** The bitstream never changes, only the container's claim about it. A Profile 8.1 RPU already carries the mapping out of its own HDR10 base layer, so the composer does not need the container to describe that layer.
 - **Why it is experimental.** This is not what the profile field means. A decoder that read the base layer's colorimetry from the profile rather than from the RPU would decode IPT out of YCbCr: the green / violet cast of #4 and #176.
 - **Scope.** Profile 8.1, and Profile 7 once converted to it. Profile 8.4's base layer is HLG, and a profile-5 `dvcC` over an HLG `colr` is a container that contradicts itself.
-- **HDR10+ in the same file.** The forced route gives up the HDR10+ a Profile 8.1 base layer may carry, because the panel then receives composed HDR10. With `LoadOptions.preferHDR10PlusOverForcedDolbyVision`, the load checks the head of the video stream first, and a source with HDR10+ keeps the default route, so an HDR10+ panel gets it (Sodalite#245).
+- **HDR10+ in the same file.** The forced route gives up the HDR10+ a Profile 8.1 base layer may carry, because the panel then receives composed HDR10. With `LoadOptions.preferHDR10PlusOverForcedDolbyVision`, the load checks the head of the video stream first, and a source with HDR10+ keeps the default route, so an HDR10+ panel gets it (Sodalite#245). With `hdr10PlusHandling = .strip` there is no HDR10+ to keep, so the scan is skipped and the forced route stands.
 
 #### Base layer only: `dolbyVisionHandling = .baseLayerOnly`
 
@@ -771,10 +771,11 @@ HDR10+ metadata (ST 2094-40) stays in the HEVC bitstream as user-data-registered
 
 **Removing HDR10+.** `LoadOptions.hdr10PlusHandling = .strip` presents an HDR10+ source as plain HDR10.
 
-- The producer drops each SEI NAL unit that carries a valid ST 2094-40 payload, and `AV_PKT_DATA_DYNAMIC_HDR10_PLUS` side data, before the packet is muxed. Units are judged with the same validator the detection uses.
+- **Native path.** Before the packet is muxed, the producer removes each SEI message that carries a valid ST 2094-40 payload (judged with the same validator the detection uses), and `AV_PKT_DATA_DYNAMIC_HDR10_PLUS` side data. Only those messages go: mastering display, content light level, A53 captions and any other message in the same SEI unit stay, and a unit left with no message is dropped. H.264 and HEVC; other codecs pass unchanged. A malformed packet passes unchanged.
+- **Software host.** No frame carries `kCMSampleAttachmentKey_HDR10PlusPerFrameData`, and the tone mapper treats every frame as plain HDR10.
 - The strip runs before the detection, so `videoFormat` stays `.hdr10`.
-- Dolby Vision RPUs, the static HDR10 SEI and every other unit stay.
-- H.264 and HEVC on the native path. Other codecs pass unchanged.
+- Dolby Vision RPUs, the static HDR10 metadata and every other NAL unit stay.
+- **With the forced Dolby Vision route.** A stripped session has no HDR10+ to keep, so `preferHDR10PlusOverForcedDolbyVision` never makes `forceDolbyVisionOnNonDVDisplay` yield: the load skips the head scan and takes the forced route as if the source carried none.
 - A host uses it to show the same title with and without the dynamic metadata, or for a panel that handles HDR10+ badly. The default is `.keep`.
 
 **The metadata probe.** The opt-in metadata probe uses the same structural validator.

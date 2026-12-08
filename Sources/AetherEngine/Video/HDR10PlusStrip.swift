@@ -2,18 +2,20 @@ import Foundation
 import AetherLibavcodec
 import AetherLibavutil
 
-/// What the native path does with HDR10+ dynamic metadata in the video stream.
+/// What playback does with HDR10+ dynamic metadata in the video stream.
 public enum HDR10PlusHandling: String, Sendable, Equatable, CaseIterable {
-    /// Pass it through to AVPlayer untouched. The default.
+    /// Pass it through untouched. The default.
     case keep
-    /// Remove it before muxing, so the stream presents (and `videoFormat` reads) as plain HDR10.
+    /// Remove it, so the stream presents (and `videoFormat` reads) as plain HDR10: the native path drops the
+    /// ST 2094-40 SEI messages before muxing, and the software host attaches no HDR10+ to its frames.
     case strip
 }
 
 extension HDR10PlusMetadataScan {
-    /// Remove HDR10+ from an H.264 / HEVC packet in place: every SEI NAL unit that carries a valid
-    /// ST 2094-40 payload, and `AV_PKT_DATA_DYNAMIC_HDR10_PLUS` side data. Dolby Vision RPUs, the static
-    /// HDR10 SEI and every other unit stay. Returns the number of bitstream bytes removed.
+    /// Remove HDR10+ from an H.264 / HEVC packet in place: the SEI messages that carry a valid ST 2094-40 payload,
+    /// and `AV_PKT_DATA_DYNAMIC_HDR10_PLUS` side data. Other messages in the same SEI unit (mastering display,
+    /// content light level, A53 captions) stay; a unit left without messages is dropped. Every other unit stays.
+    /// Returns how many bytes the packet shrank by (0 when nothing was removed).
     @discardableResult
     static func stripHDR10Plus(_ packet: UnsafeMutablePointer<AVPacket>, codecID: AVCodecID,
                                framing: VideoNALFraming) -> Int {
@@ -22,36 +24,105 @@ extension HDR10PlusMetadataScan {
               let data = packet.pointee.data, packet.pointee.size > 0,
               mayContainT35Header(data, size: Int(packet.pointee.size)) else { return 0 }
         let size = Int(packet.pointee.size)
-        var drop: [Range<Int>] = []
-        VideoNALUnits.forEach(UnsafeBufferPointer(start: data, count: size), framing: framing) { unit, payload in
-            // Each unit is judged on its own, with the validator the detection uses.
-            if unitCarriesHDR10Plus(data + payload.lowerBound, count: payload.count, codecID: codecID) { drop.append(unit) }
+        let bytes = UnsafeBufferPointer(start: data, count: size)
+        var out: [UInt8] = []
+        out.reserveCapacity(size)
+        var covered: Int?
+        var changed = false, contiguous = true
+        VideoNALUnits.forEach(bytes, framing: framing) { unit, payload in
+            if covered == nil { out.append(contentsOf: bytes[0..<unit.lowerBound]) }   // any padding before the first unit
+            if let covered, unit.lowerBound != covered { contiguous = false; return false }
+            covered = unit.upperBound
+            let nal = UnsafeBufferPointer(rebasing: bytes[payload])
+            switch withoutHDR10Plus(nal, codecID: codecID) {
+            case .unchanged:
+                out.append(contentsOf: bytes[unit])
+            case .drop:
+                changed = true
+            case .replace(let rewritten):
+                changed = true
+                if case .lengthPrefixed(let width) = framing {
+                    out.append(contentsOf: (0..<width).reversed().map { UInt8(truncatingIfNeeded: rewritten.count >> ($0 * 8)) })
+                } else {
+                    out.append(contentsOf: bytes[unit.lowerBound..<payload.lowerBound])   // the original start code
+                }
+                out.append(contentsOf: rewritten)
+            }
             return true
         }
-        guard !drop.isEmpty, av_packet_make_writable(packet) >= 0, let out = packet.pointee.data else { return 0 }
-        var write = 0, read = 0
-        for range in drop {
-            let keep = range.lowerBound - read
-            if keep > 0, write != read { memmove(out + write, out + read, keep) }
-            write += keep
-            read = range.upperBound
-        }
-        let tail = size - read
-        if tail > 0, write != read { memmove(out + write, out + read, tail) }
-        write += tail
-        av_shrink_packet(packet, Int32(write))
-        return size - write
+        // Only rewrite a packet the walk covered end to end; a malformed one passes unchanged.
+        guard changed, contiguous, covered == size, av_packet_make_writable(packet) >= 0 else { return 0 }
+        if out.count > size, av_grow_packet(packet, Int32(out.count - size)) < 0 { return 0 }
+        guard let target = packet.pointee.data else { return 0 }
+        out.withUnsafeBytes { _ = memcpy(target, $0.baseAddress, out.count) }
+        if out.count < size { av_shrink_packet(packet, Int32(out.count)) }
+        return size - out.count
     }
 
-    /// Whether one NAL unit (no prefix) is an SEI that carries a valid HDR10+ payload.
-    private static func unitCarriesHDR10Plus(_ nal: UnsafePointer<UInt8>, count: Int, codecID: AVCodecID) -> Bool {
-        // Give the unit a 4-byte length prefix so the existing validator can read it.
-        var framed = [UInt8](repeating: 0, count: count + 4)
-        framed[0] = UInt8((count >> 24) & 0xFF); framed[1] = UInt8((count >> 16) & 0xFF)
-        framed[2] = UInt8((count >> 8) & 0xFF); framed[3] = UInt8(count & 0xFF)
-        for i in 0..<count { framed[i + 4] = nal[i] }
-        return framed.withUnsafeBufferPointer {
-            bytesCarryHDR10Plus($0.baseAddress, size: $0.count, codecID: codecID, framing: .lengthPrefixed(size: 4))
+    enum SEIRewrite: Equatable {
+        case unchanged
+        case drop
+        case replace([UInt8])
+    }
+
+    /// One NAL unit (no prefix): an SEI without its ST 2094-40 messages, or `.unchanged` when it has none.
+    /// Only the NAL header is read for a unit that is not an SEI.
+    static func withoutHDR10Plus(_ nal: UnsafeBufferPointer<UInt8>, codecID: AVCodecID) -> SEIRewrite {
+        let hevc = codecID == AV_CODEC_ID_HEVC
+        let headerSize = hevc ? 2 : 1
+        guard nal.count > headerSize, let base = nal.baseAddress else { return .unchanged }
+        let isSEI = hevc ? [39, 40].contains((nal[0] >> 1) & 0x3F) : nal[0] & 0x1F == 6
+        guard isSEI, mayContainT35Header(base, size: nal.count) else { return .unchanged }
+        let rbsp = unescapeRBSP(nal[headerSize...])
+        var kept: [UInt8] = []
+        var removed = false
+        var offset = 0
+        func extendedValue() -> Int? {
+            var value = 0
+            while offset < rbsp.count {
+                let byte = rbsp[offset]
+                offset += 1
+                value += Int(byte)
+                if byte != 255 { return value }
+            }
+            return nil
         }
+        while offset < rbsp.count {
+            if offset == rbsp.count - 1, rbsp[offset] == 0x80 { break }   // rbsp_trailing_bits
+            let start = offset
+            guard let type = extendedValue(), let size = extendedValue(), size <= rbsp.count - offset else {
+                return .unchanged                                          // malformed: leave the unit alone
+            }
+            let isHDR10Plus = type == 4 && rbsp.withUnsafeBufferPointer { validT35($0.baseAddress! + offset, size) }
+            if isHDR10Plus { removed = true } else { kept.append(contentsOf: rbsp[start..<(offset + size)]) }
+            offset += size
+        }
+        guard removed else { return .unchanged }
+        guard !kept.isEmpty else { return .drop }
+        return .replace(Array(nal[0..<headerSize]) + escapeRBSP(kept + [0x80]))
+    }
+
+    static func unescapeRBSP(_ bytes: Slice<UnsafeBufferPointer<UInt8>>) -> [UInt8] {
+        var out: [UInt8] = []
+        out.reserveCapacity(bytes.count)
+        var zeros = 0
+        for byte in bytes {
+            if zeros >= 2, byte == 3 { zeros = 0; continue }
+            out.append(byte)
+            zeros = byte == 0 ? zeros + 1 : 0
+        }
+        return out
+    }
+
+    static func escapeRBSP(_ rbsp: [UInt8]) -> [UInt8] {
+        var out: [UInt8] = []
+        out.reserveCapacity(rbsp.count + rbsp.count / 64)
+        var zeros = 0
+        for byte in rbsp {
+            if zeros >= 2, byte <= 3 { out.append(3); zeros = 0 }
+            out.append(byte)
+            zeros = byte == 0 ? zeros + 1 : 0
+        }
+        return out
     }
 }

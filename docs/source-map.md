@@ -632,7 +632,7 @@ Notes:
 | `RefusingSourceReviveBudget.swift` | #377: how long a session keeps trying a source that refuses it, as one number. |
 | `StereoVideoSignal.swift` | `StereoPresentation` (`LoadOptions.stereoPresentation`), `VideoStereoLayout` (what the source declares, `sourceVideoStereoLayout`) and how the native path signals frame-packed 3D in the served HLS. |
 | `HDR10PlusDetectionProbe.swift` | `probe(url:detecting:)`: the opt-in HDR10+ / HDR Vivid pre-playback scan, its bounds and `ProbeDetail`. |
-| `HDR10PlusStrip.swift` | `HDR10PlusHandling` and the in-place removal of HDR10+ SEI units and side data behind `LoadOptions.hdr10PlusHandling = .strip`. |
+| `HDR10PlusStrip.swift` | `HDR10PlusHandling` and the in-place removal of the ST 2094-40 SEI messages (re-escaping the units that keep other messages) and side data behind `LoadOptions.hdr10PlusHandling = .strip`. |
 | `HDR10PlusMetadataScan.swift` | Decoder-free HDR10+ confirmation from T.35 SEI / OBU or Matroska side data, for playback and the probe. |
 | `ForcedDolbyVisionHDR10Plus.swift` | Sodalite#245: when the load reads the head of the stream for HDR10+, and when the forced Dolby Vision route (AE#455) steps aside for it. |
 | `HDR10PassThroughProbe.swift` | AE#957: with `AETHER_HDR10_PROBE`, runs software-path frames through the frame chain and/or sets HDR10 metadata of its own, to check on a television whether that metadata arrives (`Probes/HDR10PassThrough`). |

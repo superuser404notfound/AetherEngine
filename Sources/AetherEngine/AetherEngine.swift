@@ -7192,7 +7192,8 @@ public final class AetherEngine: ObservableObject {
                        dvProfile: detectedDVProfileNum,
                        dvBLCompatID: detectedDVBLCompatIDNum,
                        isLive: options.isLive,
-                       isSourceSeekable: probe.isSourceSeekable) {
+                       isSourceSeekable: probe.isSourceSeekable,
+                       hdr10PlusHandling: options.hdr10PlusHandling) {
                     let videoIdx = probe.videoStreamIndex
                     let found = await BlockingWork.detached(priority: .userInitiated) { [probe] in
                         let found = ForcedDolbyVisionHDR10Plus.headCarriesHDR10Plus(
@@ -7218,7 +7219,8 @@ public final class AetherEngine: ObservableObject {
                     if found { sourceCarriesHDR10PlusMetadata = true }
                     forcedDVYieldsToHDR10Plus = ForcedDolbyVisionHDR10Plus.yieldsToHDR10Plus(
                         preferHDR10Plus: options.preferHDR10PlusOverForcedDolbyVision,
-                        sourceCarriesHDR10Plus: found)
+                        sourceCarriesHDR10Plus: found,
+                        hdr10PlusHandling: options.hdr10PlusHandling)
                 }
                 // Native path: pass the probe Demuxer to loadNative so HLSVideoEngine.start() skips
                 // avformat_open_input + find_stream_info (~1-3 s saved on slow CDN). The cue prewarm

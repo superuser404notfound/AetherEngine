@@ -4,7 +4,7 @@ import AetherLibavcodec
 import AetherLibavutil
 @testable import AetherEngine
 
-@Suite("HDR10+ strip: only the ST 2094-40 units go", .timeLimit(.minutes(3)))
+@Suite("HDR10+ strip: only the ST 2094-40 messages go", .timeLimit(.minutes(3)))
 struct HDR10PlusStripTests {
     private static let header: [UInt8] = [0xB5, 0x00, 0x3C, 0x00, 0x01, 0x04]
 
@@ -109,8 +109,90 @@ struct HDR10PlusStripTests {
         #expect(av_packet_get_side_data(p, AV_PKT_DATA_DYNAMIC_HDR10_PLUS, &size) == nil)
     }
 
+    // MARK: - Several messages in one SEI unit
+
+    /// One SEI unit holding `messages` in order, with 0xFF-extended type and size bytes where needed.
+    private static func seiUnit(_ messages: [(type: Int, payload: [UInt8])], hevc: Bool = true) -> [UInt8] {
+        func extended(_ value: Int) -> [UInt8] { Array(repeating: 0xFF, count: value / 255) + [UInt8(value % 255)] }
+        let body: [UInt8] = messages.flatMap { extended($0.type) + extended($0.payload.count) + $0.payload }
+        let header: [UInt8] = hevc ? [0x4E, 0x01] : [0x06]
+        return header + escaped(body + [0x80])
+    }
+
+    /// Mastering display colour volume: zero runs force emulation prevention bytes.
+    private static let masteringDisplay = (type: 137, payload: [UInt8](
+        [0x00, 0x00, 0x01, 0x33, 0xC3, 0x50, 0x00, 0x00, 0x02, 0x9A, 0x3D, 0x13,
+         0x00, 0x00, 0x03, 0x84, 0x3D, 0x13, 0x40, 0x42, 0x00, 0x98, 0x96, 0x80]))
+    private static let contentLightLevel = (type: 144, payload: [UInt8]([0x03, 0xE8, 0x01, 0x90]))
+    /// A53 closed captions: a registered T.35 payload too (provider 0x0031, "GA94"), which is not HDR10+.
+    private static let captions = (type: 4, payload: [UInt8]([0xB5, 0x00, 0x31, 0x47, 0x41, 0x39, 0x34, 0x03, 0xC1, 0xFF, 0xFC, 0x94, 0x2C, 0xFF]))
+    /// Over 255 bytes, so its size takes an 0xFF extension byte.
+    private static let longUnregistered = (type: 5, payload: [UInt8](repeating: 0x22, count: 300))
+
+    @Test("Strip keeps the other messages of a mixed SEI unit, length-prefixed", arguments: [1, 2, 4])
+    func stripMixedUnit(width: Int) {
+        let plus = (type: 4, payload: Self.t35())
+        let mixed = Self.seiUnit([Self.masteringDisplay, plus, Self.captions, Self.contentLightLevel, Self.longUnregistered])
+        let kept = Self.seiUnit([Self.masteringDisplay, Self.captions, Self.contentLightLevel, Self.longUnregistered])
+        guard width > 1 || mixed.count < 256 else { return }
+        let withPlus = Self.lp([Self.aud, mixed, Self.rpu, Self.slice], width: width)
+        let expected = Self.lp([Self.aud, kept, Self.rpu, Self.slice], width: width)
+        #expect(Self.carries(withPlus, framing: .lengthPrefixed(size: width)))
+        let p = Self.packet(withPlus); defer { var q: UnsafeMutablePointer<AVPacket>? = p; av_packet_free(&q) }
+        let removed = HDR10PlusMetadataScan.stripHDR10Plus(p, codecID: AV_CODEC_ID_HEVC, framing: .lengthPrefixed(size: width))
+        #expect(Self.contents(p) == expected)
+        #expect(removed == withPlus.count - expected.count)
+        #expect(!Self.carries(Self.contents(p), framing: .lengthPrefixed(size: width)))
+    }
+
+    @Test("Strip keeps the other messages of a mixed SEI unit, H.264 Annex B")
+    func stripMixedUnitH264() {
+        let plus = (type: 4, payload: Self.t35())
+        let plusOnly = Self.seiUnit([plus], hevc: false)
+        let mixed = Self.seiUnit([Self.captions, plus, Self.contentLightLevel], hevc: false)
+        let kept = Self.seiUnit([Self.captions, Self.contentLightLevel], hevc: false)
+        let idr: [UInt8] = [0x65, 0x88, 0x84, 0x21]
+        for four in [false, true] {
+            let withPlus = Self.annexB([plusOnly, mixed, idr], fourBytes: four)
+            let p = Self.packet(withPlus); defer { var q: UnsafeMutablePointer<AVPacket>? = p; av_packet_free(&q) }
+            HDR10PlusMetadataScan.stripHDR10Plus(p, codecID: AV_CODEC_ID_H264, framing: .annexB)
+            #expect(Self.contents(p) == Self.annexB([kept, idr], fourBytes: four))
+            #expect(!Self.carries(Self.contents(p), framing: .annexB, codec: AV_CODEC_ID_H264))
+        }
+    }
+
+    @Test("A unit with only non-HDR10+ T.35 messages is left byte-for-byte")
+    func stripLeavesCaptions() {
+        let bytes = Self.lp([Self.aud, Self.seiUnit([Self.masteringDisplay, Self.captions]), Self.slice])
+        let p = Self.packet(bytes); defer { var q: UnsafeMutablePointer<AVPacket>? = p; av_packet_free(&q) }
+        #expect(HDR10PlusMetadataScan.stripHDR10Plus(p, codecID: AV_CODEC_ID_HEVC, framing: .lengthPrefixed(size: 4)) == 0)
+        #expect(Self.contents(p) == bytes)
+    }
+
+    @Test("A malformed packet passes unchanged")
+    func stripLeavesMalformed() {
+        // A message whose declared size runs past the unit.
+        let overrun: [UInt8] = [0x4E, 0x01] + Self.escaped([4, 200] + Self.t35() + [0x80])
+        // A valid HDR10+ unit followed by a length prefix that runs past the packet.
+        let truncated = Self.lp([Self.sei(Self.t35()), Self.slice]) + [0x00, 0x00, 0x00, 0x40, 0x26]
+        for bytes in [Self.lp([overrun, Self.slice]), truncated] {
+            let p = Self.packet(bytes); defer { var q: UnsafeMutablePointer<AVPacket>? = p; av_packet_free(&q) }
+            #expect(HDR10PlusMetadataScan.stripHDR10Plus(p, codecID: AV_CODEC_ID_HEVC, framing: .lengthPrefixed(size: 4)) == 0)
+            #expect(Self.contents(p) == bytes)
+        }
+    }
+
+    @Test("Escaping round-trips through the rewrite")
+    func escapeRoundTrip() {
+        let rbsp: [UInt8] = [0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x02, 0x00, 0x00, 0x03, 0x00, 0x00, 0x04, 0x80]
+        let escaped = HDR10PlusMetadataScan.escapeRBSP(rbsp)
+        #expect(escaped == Self.escaped(rbsp))
+        #expect(escaped.withUnsafeBufferPointer { HDR10PlusMetadataScan.unescapeRBSP($0[...]) } == rbsp)
+    }
+
     @Test("LoadOptions defaults to keeping HDR10+")
     func optionDefault() {
         #expect(LoadOptions().hdr10PlusHandling == .keep)
+        #expect(LoadOptions(hdr10PlusHandling: .strip).hdr10PlusHandling == .strip)
     }
 }

@@ -613,7 +613,7 @@ public struct LoadOptions: Sendable, Equatable {
     public var dolbyVisionHandling: DolbyVisionHandling
     /// What the native path does with HDR10+ in the video stream: `.keep` (the default) or `.strip`, which
     /// presents the stream as plain HDR10. See `HDR10PlusHandling`.
-    public var hdr10PlusHandling: HDR10PlusHandling = .keep
+    public var hdr10PlusHandling: HDR10PlusHandling
 
     /// What to show a video stream as when it carries no colour description at all (AE#1103). Some
     /// IPTV and re-encoded files are HDR10 with every tag stripped (no VUI colour, no HDR SEI, no
@@ -1548,6 +1548,7 @@ public struct LoadOptions: Sendable, Equatable {
         forceDolbyVisionOnNonDVDisplay: Bool = false,
         preferHDR10PlusOverForcedDolbyVision: Bool = false,
         dolbyVisionHandling: DolbyVisionHandling = .automatic,
+        hdr10PlusHandling: HDR10PlusHandling = .keep,
         untaggedVideoColor: UntaggedVideoColor = .standard,
         preferDualLayerDolbyVision: Bool = false,
         dualLayerRoute: DualLayerRoute = .softwareHost,
@@ -1636,6 +1637,7 @@ public struct LoadOptions: Sendable, Equatable {
         self.forceDolbyVisionOnNonDVDisplay = forceDolbyVisionOnNonDVDisplay
         self.preferHDR10PlusOverForcedDolbyVision = preferHDR10PlusOverForcedDolbyVision
         self.dolbyVisionHandling = dolbyVisionHandling
+        self.hdr10PlusHandling = hdr10PlusHandling
         self.untaggedVideoColor = untaggedVideoColor
         self.preferDualLayerDolbyVision = preferDualLayerDolbyVision
         self.dualLayerRoute = dualLayerRoute
