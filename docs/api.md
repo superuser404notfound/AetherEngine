@@ -3154,7 +3154,7 @@ Off by default. The session's own open then passes over a Matroska source's atta
 
   | State | Meaning |
   | --- | --- |
-  | `.notApplicable` | Nothing to read: no load, `skipsContainerAttachments`, or a container other than Matroska. |
+  | `.notApplicable` | Nothing to read: no load, a load that failed, `skipsContainerAttachments`, a container other than Matroska (set as soon as the probe knows it), or the `nativeRemoteHLS` bypass. |
   | `.pending` | The load is running or the side read has not finished. `fontAttachments` may still change. |
   | `.finished(fonts:bytes:)` | The read is over. `fonts` is 0 for a file without fonts. Set after `fontAttachments`, so a sink on this finds the list filled. |
   | `.failed` | The side read did not finish: its open or read failed, the custom reader gave no independent cursor, or the origin dropped to one request at a time. `fontAttachments` stays empty. |

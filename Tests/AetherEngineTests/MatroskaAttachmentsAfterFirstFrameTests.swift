@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import Testing
 @testable import AetherEngine
@@ -77,6 +78,13 @@ struct AttachmentReadPlanTests {
         let fonts = [FontAttachment(filename: "a.ttf", mimeType: "font/ttf", data: Data(count: 3)),
                      FontAttachment(filename: "b.otf", mimeType: "font/otf", data: Data(count: 5))]
         #expect(AetherEngine.finishedAttachmentRead(fonts) == .finished(fonts: 2, bytes: 8))
+    }
+
+    @Test("AE#1226: one container test for the read and the state")
+    func matroskaTest() {
+        #expect(AetherEngine.isMatroska(containerFormat: "matroska,webm"))
+        #expect(!AetherEngine.isMatroska(containerFormat: "mov,mp4,m4a,3gp,3g2,mj2"))
+        #expect(!AetherEngine.isMatroska(containerFormat: nil))
     }
 
     @Test("AE#1129: the side reader reads the attachments and skips the stream analysis")
@@ -174,6 +182,40 @@ struct MatroskaAttachmentsAfterFirstFrameTests {
         #expect(engine.deferredAttachmentTask == nil)
         #expect(engine.fontAttachments.isEmpty)
         #expect(engine.attachmentReadState == .notApplicable)
+    }
+
+    /// Review of AE#1226: a load that fails on one of the exits that never reach the side read must not
+    /// leave the state pending, or a host holding its lines would hold them for good.
+    @Test("AE#1226: a failed load leaves nothing pending")
+    func failedLoadLeavesNothingPending() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("ae1226-missing-\(UUID().uuidString).mkv")
+        let engine = try AetherEngine()
+        defer { engine.stop() }
+        engine.volume = 0
+        await #expect(throws: (any Error).self) { _ = try await engine.load(url: url, options: LoadOptions()) }
+        #expect(engine.attachmentReadState == .notApplicable)
+        #expect(engine.attachmentReadLoadID == nil)
+    }
+
+    /// Review of AE#1226: a second load of the same file went `.finished` -> `.notApplicable` ->
+    /// `.pending`, and a host that ends its hold on anything but `.pending` let its lines go mid-reload.
+    @Test("AE#1226: a reload goes from finished straight to pending")
+    func reloadHasNoNotApplicableBlink() async throws {
+        let url = try writeAttachmentFixture()
+        defer { try? FileManager.default.removeItem(at: url) }
+        let engine = try AetherEngine()
+        defer { engine.stop() }
+        engine.volume = 0
+        var options = LoadOptions()
+        options.readsContainerAttachmentsAtOpen = true
+        _ = try await engine.load(url: url, options: options)
+        #expect(engine.attachmentReadState == AetherEngine.finishedAttachmentRead(engine.fontAttachments))
+        var seen: [AttachmentReadState] = []
+        let sink = engine.$attachmentReadState.dropFirst().sink { seen.append($0) }
+        defer { sink.cancel() }
+        _ = try await engine.load(url: url, options: options)
+        #expect(!seen.contains(.notApplicable), "states: \(seen)")
+        #expect(seen.last == AetherEngine.finishedAttachmentRead(engine.fontAttachments))
     }
 
     /// AE#1226: a file without fonts publishes nothing on `fontAttachments`, so only the state says

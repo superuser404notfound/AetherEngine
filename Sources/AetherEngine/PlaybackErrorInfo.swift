@@ -240,7 +240,6 @@ extension AetherEngine {
     /// names the cause of a live start the error itself (an FFmpeg open failure) cannot.
     @MainActor
     func publishLoadFailure(_ error: Error, isLiveStart: Bool = false, transportFailureCode: Int? = nil) {
-        abandonAttachmentRead()   // AE#1226: a load that failed reads nothing
         // A native session that failed while starting already classified its failure.
         if let failure = error as? HLSVideoEngine.VODSourceFailure {
             publishError(failure.errorInfo)
