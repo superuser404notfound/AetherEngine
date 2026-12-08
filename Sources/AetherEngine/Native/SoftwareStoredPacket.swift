@@ -1,5 +1,8 @@
 import Foundation
 
+/// Foundation-only seam for an FFmpeg-owned payload buffer, keeping standalone cache tests free of FFmpeg.
+protocol PacketPayloadBacking: AnyObject, Sendable {}
+
 /// Lossless packet envelope for the software VOD read-ahead store. No decoded pixels or
 /// source URL is retained. In particular DTS, duration and side data must survive a cache hit.
 struct SoftwareStoredPacket: Sendable, Equatable {
@@ -22,7 +25,7 @@ struct SoftwareStoredPacket: Sendable, Equatable {
     /// The FFmpeg buffer `bytes` lives in, when it lives in one: a demuxer packet's buffer on the way
     /// into the store, a padded decoder buffer on the way out. Storage, not value: equality and the
     /// encoded record ignore it.
-    var payloadOwner: PacketPayloadOwner? = nil
+    var payloadOwner: (any PacketPayloadBacking)? = nil
 
     enum EnvelopeError: Error {
         case unknownVersion(UInt8)
@@ -136,6 +139,15 @@ struct SoftwareStoredPacket: Sendable, Equatable {
                 timeBaseNumerator: timeBaseNumerator, timeBaseDenominator: timeBaseDenominator,
                 bytes: bytes, sideData: sides)
         }
+    }
+
+    static func decode(_ record: UnsafeRawBufferPointer) throws -> Self {
+        let layout = try Layout(record)
+        func copy(_ range: Range<Int>) -> Data {
+            range.isEmpty ? Data() : Data(UnsafeRawBufferPointer(rebasing: record[range]))
+        }
+        return layout.packet(payload: copy(layout.payload),
+                             sideData: layout.sideData.map { SideData(type: $0.type, bytes: copy($0.range)) })
     }
 
     static func decode(_ data: Data) throws -> Self {

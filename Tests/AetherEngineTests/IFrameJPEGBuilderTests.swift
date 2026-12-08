@@ -122,4 +122,26 @@ struct IFrameJPEGBuilderTests {
         #expect(builder.build(payload: Data([0, 0, 0, 4, 1, 2, 3, 4]), index: 0, startSeconds: 0,
                               durationSeconds: 4) == nil)
     }
+
+    @Test("isEncodable accepts an sRGB noneSkipLast image at the target size and rejects mismatches")
+    func isEncodableFastPath() throws {
+        func makeImage(width: Int, height: Int, colorSpace: CGColorSpace, alpha: CGImageAlphaInfo) throws -> CGImage {
+            let ctx = try #require(CGContext(
+                data: nil, width: width, height: height, bitsPerComponent: 8,
+                bytesPerRow: width * 4, space: colorSpace, bitmapInfo: alpha.rawValue))
+            return try #require(ctx.makeImage())
+        }
+        let sRGB = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+        let displayP3 = try #require(CGColorSpace(name: CGColorSpace.displayP3))
+
+        let fastPath = try makeImage(width: 640, height: 360, colorSpace: sRGB, alpha: .noneSkipLast)
+        #expect(IFrameJPEGBuilder.isEncodable(fastPath, width: 640, height: 360))
+        #expect(!IFrameJPEGBuilder.isEncodable(fastPath, width: 320, height: 180))
+
+        let wrongSpace = try makeImage(width: 640, height: 360, colorSpace: displayP3, alpha: .noneSkipLast)
+        #expect(!IFrameJPEGBuilder.isEncodable(wrongSpace, width: 640, height: 360))
+
+        let wrongAlpha = try makeImage(width: 640, height: 360, colorSpace: sRGB, alpha: .premultipliedLast)
+        #expect(!IFrameJPEGBuilder.isEncodable(wrongAlpha, width: 640, height: 360))
+    }
 }

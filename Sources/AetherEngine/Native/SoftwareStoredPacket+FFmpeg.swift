@@ -5,7 +5,7 @@ import AetherLibavutil
 /// Holds one reference to an `AVBufferRef` and drops it when the last `Data` or packet using it
 /// goes. A ref-counted FFmpeg buffer is never written while another reference exists, so the bytes
 /// stay what they were when the reference was taken.
-final class PacketPayloadOwner: @unchecked Sendable {
+final class PacketPayloadOwner: PacketPayloadBacking, @unchecked Sendable {
     let buffer: UnsafeMutablePointer<AVBufferRef>
     /// The buffer carries `AV_INPUT_BUFFER_PADDING_SIZE` zero bytes after the payload, which a
     /// decoder may read past the end. Only buffers this file allocated make that promise.
@@ -106,7 +106,7 @@ extension SoftwareStoredPacket {
             throw PacketError.allocationFailed
         }
         do {
-            if let owner = payloadOwner, owner.isDecoderPadded, let data = owner.data, !bytes.isEmpty,
+            if let owner = payloadOwner as? PacketPayloadOwner, owner.isDecoderPadded, let data = owner.data, !bytes.isEmpty,
                bytes.withUnsafeBytes({ $0.baseAddress == UnsafeRawPointer(data) }) {
                 // The payload already sits in a padded FFmpeg buffer: share it.
                 guard let ref = av_buffer_ref(owner.buffer) else { throw PacketError.allocationFailed }

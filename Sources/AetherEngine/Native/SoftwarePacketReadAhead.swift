@@ -557,9 +557,15 @@ final class SoftwarePacketReadAhead: @unchecked Sendable {
         var packet: SoftwareStoredPacket
         // The video anchor's record lies after every skipped one, so the store cannot run dry here.
         repeat {
+            #if canImport(AetherLibavcodec)
             guard let popped = try fifo.popRecord({ try SoftwareStoredPacket.decodeForDecoder($0) }) else {
                 throw ReadError.corruptFIFO
             }
+            #else
+            guard let popped = try fifo.popRecord({ try SoftwareStoredPacket.decode($0) }) else {
+                throw ReadError.corruptFIFO
+            }
+            #endif
             packet = popped
             guard videoSkip > 0 else { break }
             videoSkip -= 1

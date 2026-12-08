@@ -43,18 +43,6 @@ final class HDRToneMapper: @unchecked Sendable {
 
     deinit { freeGraph() }
 
-    /// The one-shot form: a graph for this call only.
-    static func toneMap(
-        frame: UnsafeMutablePointer<AVFrame>,
-        targetWidth: Int,
-        timeBase: AVRational,
-        sar: AVRational,
-        highQuality: Bool = false
-    ) -> UnsafeMutablePointer<AVFrame>? {
-        HDRToneMapper().toneMap(frame: frame, targetWidth: targetWidth, timeBase: timeBase,
-                                sar: sar, highQuality: highQuality)
-    }
-
     func toneMap(
         frame: UnsafeMutablePointer<AVFrame>,
         targetWidth: Int,
