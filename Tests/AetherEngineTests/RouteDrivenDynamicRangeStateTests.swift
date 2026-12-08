@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import Combine
 import AetherLibavcodec
 import AetherLibavformat
 import AetherLibavutil
@@ -614,6 +615,37 @@ struct RouteDrivenDynamicRangeStateTests {
         engine.stop()
         #expect(engine.dynamicRangeState == .confirmed(.sdr))
         #expect(engine.routeVideoFormat == .sdr)
+    }
+
+    @Test("A URL reload's own load keeps the published range; the next load resets it at its start")
+    @MainActor
+    func reloadKeepsRangeOnlyForItsOwnLoad() async throws {
+        let engine = try AetherEngine()
+        engine.playbackBackend = .native
+        engine.routeVideoFormat = .dolbyVision
+        engine.videoFormat = .dolbyVision
+        // SDR published before the load has failed is a reset at the prologue, not the failure's.
+        var resetBeforeFailure = 0
+        let sink = engine.$dynamicRangeState.sink { state in
+            if state == .confirmed(.sdr), engine.errorInfo == nil { resetBeforeFailure += 1 }
+        }
+        defer { sink.cancel() }
+        let missing = URL(fileURLWithPath: "/nonexistent/dynamic-range-reload.mkv")
+
+        engine.nextLoadKeepsDynamicRange = true
+        _ = try? await engine.load(url: missing, options: LoadOptions(autoplay: false))
+        #expect(resetBeforeFailure == 0)
+        #expect(engine.dynamicRangeState == .confirmed(.sdr))
+        #expect(engine.nextLoadKeepsDynamicRange == false)
+
+        // A load that isn't the reload's, such as a host's load superseding it, resets at its start.
+        engine.playbackBackend = .native
+        engine.routeVideoFormat = .dolbyVision
+        engine.videoFormat = .dolbyVision
+        engine.errorInfo = nil
+        _ = try? await engine.load(url: missing, options: LoadOptions(autoplay: false))
+        #expect(resetBeforeFailure == 1)
+        engine.stop()
     }
 
     @Test("A new load starts from confirmed SDR, not the previous session's state")

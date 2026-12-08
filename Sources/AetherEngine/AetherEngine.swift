@@ -729,6 +729,11 @@ public final class AetherEngine: ObservableObject {
     /// again against the options it routes on (`rebuildClampedVideoFormat`).
     var sessionVideoBaseTransfer: AVColorTransferCharacteristic = AVCOL_TRC_UNSPECIFIED
 
+    /// Set by a URL source's session-preserving reload right before its own `load()`, whose prologue
+    /// takes it before any suspension and keeps the published `dynamicRangeState` until the route
+    /// remounts. One-shot, so a host `load()` that supersedes the reload resets its own state.
+    var nextLoadKeepsDynamicRange = false
+
     /// Source video format before panel clamping. Differs from `videoFormat` when the panel can't present the
     /// source (e.g. DV on SDR panel): `videoFormat` reads `.sdr` (what's on screen), this stays `.dolbyVision`.
     /// Use for media-attribute labels (Stats for Nerds); use `videoFormat` for panel-rendering UI.
@@ -7644,6 +7649,7 @@ public final class AetherEngine: ObservableObject {
         // early and reconciled on its behalf, mid-teardown.
         defer {
             sessionPreservingReloadInFlight = wasPreservingSession
+            nextLoadKeepsDynamicRange = false
             if AetherEngine.rebuildOwnsHeldExternalPlaybackEdge(wasAlreadyRebuilding: wasPreservingSession) {
                 reconcileExternalPlaybackAfterReload()
             }
