@@ -299,7 +299,8 @@ final class EmbeddedSubtitleDecoder {
 
         // Dedupe duplicate non-empty events; key includes CONTENT not just times+count:
         // two simultaneous speaker lines (classic anime ASS, identical pts/duration, one body each)
-        // are distinct and must both survive.
+        // are distinct and must both survive. Placement is part of the key too: stereo 3D ASS draws
+        // the same line once per eye, at two `\pos` anchors with identical timing and text.
         if !isClearEvent {
             let contentKey = bodies.map { body -> String in
                 switch body {
@@ -318,7 +319,10 @@ final class EmbeddedSubtitleDecoder {
                     return "i:\(img.cgImage.width)x\(img.cgImage.height)@\(img.position)"
                 }
             }.joined(separator: "\u{1F}")
-            let key = "\(startTime)|\(endTime)|\(contentKey)"
+            let placementKey = placement.map { p in
+                "\(p.alignment ?? 0)@\(p.position.map { "\($0.x),\($0.y)" } ?? "-")"
+            } ?? "-"
+            let key = "\(startTime)|\(endTime)|\(contentKey)|\(placementKey)"
             if seenKeys.contains(key) { return nil }
             seenKeys.insert(key)
         }

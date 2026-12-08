@@ -10,7 +10,9 @@ the public-API contract.
 
 ## [Unreleased]
 
-_Nothing yet._
+### Fixed
+
+- **Stereo 3D ASS keeps both copies of each line.** A stereo 3D ASS track draws every line twice, once per eye: same timing, same text, two `\pos` anchors. Both subtitle dedupes (the embedded decoder's and the retained cue store's) keyed on time and content only, so the second copy was dropped as a duplicate and the host got the line for one eye only. Placement is now part of both keys. The two copies arrive as two cues, and a re-decode after a seek still dedupes, since it carries the same placement. The same holds for any line a script places twice at once. See [Formats › How the cue list stays correct across seeks](docs/formats.md#how-the-cue-list-stays-correct-across-seeks).
 
 ## [7.79.1] - 2026-12-07
 

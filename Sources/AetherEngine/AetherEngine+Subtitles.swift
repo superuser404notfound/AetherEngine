@@ -1532,16 +1532,17 @@ extension AetherEngine {
         let lower = lowerBoundByStartTime(cue.startTime, in: cues)
         let upper = upperBoundByStartTime(cue.startTime, in: cues, from: lower)
 
-        // A non-image cue already present with the same start and flattened text is a re-decode of a retained
-        // line, not a new one. `cue.text` flattens both `.text` and `.richText` (#107 coloured teletext pages)
-        // and is nil for `.image`, so image cues correctly skip this guard and use their own same-start replace
-        // below. Content (not id) is compared: two simultaneous speakers differ in text and both survive; a
-        // genuine repeat at a new time has a different start and is inserted. endTime is deliberately NOT part
+        // A non-image cue already present with the same start, flattened text and placement is a re-decode of a
+        // retained line, not a new one. `cue.text` flattens both `.text` and `.richText` (#107 coloured teletext
+        // pages) and is nil for `.image`, so image cues correctly skip this guard and use their own same-start
+        // replace below. Content (not id) is compared: two simultaneous speakers differ in text and both survive;
+        // the same line at two `\pos` anchors (stereo 3D ASS, one per eye) differs in placement and both survive;
+        // a genuine repeat at a new time has a different start and is inserted. endTime is deliberately NOT part
         // of the key: a retained teletext cue may have been trimmed by its successor (#107) while the re-decode
         // emits the original open-ended window; the retained (trimmed) cue stays authoritative. Deduped cues
         // consume no id.
         if let text = cue.text {
-            for i in lower..<upper where cues[i].text == text { return false }
+            for i in lower..<upper where cues[i].text == text && cues[i].placement == cue.placement { return false }
         }
 
         let stamped = cue.with(id: nextID)
