@@ -729,10 +729,15 @@ public final class AetherEngine: ObservableObject {
     /// again against the options it routes on (`rebuildClampedVideoFormat`).
     var sessionVideoBaseTransfer: AVColorTransferCharacteristic = AVCOL_TRC_UNSPECIFIED
 
-    /// Set by a URL source's session-preserving reload right before its own `load()`, whose prologue
-    /// takes it before any suspension and keeps the published `dynamicRangeState` until the route
-    /// remounts. One-shot, so a host `load()` that supersedes the reload resets its own state.
+    /// Set by `continueStartupAcrossReroute` so the rerouted `load()` keeps the published
+    /// `dynamicRangeState` when the load it continues kept it. Read and cleared at `load(source:)`'s
+    /// entry, next to the reload's own mark (`rebuildEnteringLoad`, AE#1213).
     var nextLoadKeepsDynamicRange = false
+
+    /// Whether the running load keeps the published `dynamicRangeState` until its route remounts: the
+    /// session-preserving reload's own load (a URL source's AirPlay swap or background return), or an
+    /// engine reroute that continues it. A host load, a superseding one included, resets it.
+    var loadKeepsDynamicRange = false
 
     /// Source video format before panel clamping. Differs from `videoFormat` when the panel can't present the
     /// source (e.g. DV on SDR panel): `videoFormat` reads `.sdr` (what's on screen), this stays `.dolbyVision`.
@@ -2993,12 +2998,15 @@ public final class AetherEngine: ObservableObject {
     /// `startupContinuesAcrossReroute`).
     func continueStartupAcrossReroute() {
         startupContinuesAcrossReroute = true
+        // The reroute is the same startup on another route: it keeps what this load kept.
+        nextLoadKeepsDynamicRange = loadKeepsDynamicRange
     }
 
     /// Withdraw a continuation that no `load()` consumed, because the reroute was refused before it
     /// reached one. Left set, it would fold the host's NEXT load into a startup that already ended.
     func abandonStartupContinuation() {
         startupContinuesAcrossReroute = false
+        nextLoadKeepsDynamicRange = false
     }
 
     /// Record a checkpoint against a startup generation. `generation` defaults to the running one,
@@ -5321,6 +5329,10 @@ public final class AetherEngine: ObservableObject {
         // Read before any early throw, so a refused rebuild does not leave the mark for the next host load.
         let enteredAsRebuild = rebuildEnteringLoad
         rebuildEnteringLoad = false
+        // The reload's own load keeps `dynamicRangeState` until its route remounts, and so does an engine
+        // reroute that continues it; any other load, a host's superseding one included, resets it.
+        let keepsDynamicRange = enteredAsRebuild || nextLoadKeepsDynamicRange
+        nextLoadKeepsDynamicRange = false
         // Sodalite#173: a task cancelled before the load began has nothing to end; the running session stays.
         // A reroute's #361 continuation armed for this load is withdrawn with it.
         if Task.isCancelled {
@@ -5334,6 +5346,7 @@ public final class AetherEngine: ObservableObject {
             try Self.validateTimelineOrigin(options, isCustomSource: false)
         }
         settleHeldExternalPlaybackEdgeBeforeFreshLoad(enteredAsRebuild: enteredAsRebuild)
+        loadKeepsDynamicRange = keepsDynamicRange
         let attempt = LoadAttempt()
         defer { if let gen = attempt.generation { waitingLoadGenerations.remove(gen) } }
         do {
@@ -5625,7 +5638,7 @@ public final class AetherEngine: ObservableObject {
         residentRanges = []
         readerStall = .flowing
         nativeClockSeconds = 0
-        resetItemScopedState(keepsPublishedDynamicRange: sessionPreservingReloadInFlight)   // audit LIF-R202
+        resetItemScopedState(keepsPublishedDynamicRange: loadKeepsDynamicRange)   // audit LIF-R202
         // AE#1226: written here and not in the reset, so a reload goes straight from its last state to
         // this one. The remote-HLS bypass demuxes nothing, so it has nothing to read. Every exit from
         // here on is settled by the defer: a load that leaves it pending with no side read running
@@ -7649,7 +7662,6 @@ public final class AetherEngine: ObservableObject {
         // early and reconciled on its behalf, mid-teardown.
         defer {
             sessionPreservingReloadInFlight = wasPreservingSession
-            nextLoadKeepsDynamicRange = false
             if AetherEngine.rebuildOwnsHeldExternalPlaybackEdge(wasAlreadyRebuilding: wasPreservingSession) {
                 reconcileExternalPlaybackAfterReload()
             }

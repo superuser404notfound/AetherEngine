@@ -263,7 +263,7 @@ extension AetherEngine {
     /// Back to the idle value, on stop and at the start of a new load. The route's own format goes first,
     /// so the `videoFormat` reset that follows cannot recompute a stale route into the published state.
     /// `publishing` false keeps the published state for a session-preserving reload that passes through
-    /// `load()` (a URL source's AirPlay swap or background return, `nextLoadKeepsDynamicRange`), which,
+    /// `load()` (a URL source's AirPlay swap or background return, `loadKeepsDynamicRange`), which,
     /// like the custom-source rebuild, keeps it until its route remounts; a failure publishes SDR in
     /// `publishError`.
     func resetDynamicRangeState(publishing: Bool) {

@@ -638,6 +638,14 @@ struct RouteDrivenDynamicRangeStateTests {
         #expect(engine.dynamicRangeState == .confirmed(.sdr))
         #expect(engine.nextLoadKeepsDynamicRange == false)
 
+        // An engine reroute of the reload's load continues the same startup and keeps what it kept;
+        // an abandoned continuation hands nothing to the host's next load.
+        engine.loadKeepsDynamicRange = true
+        engine.continueStartupAcrossReroute()
+        #expect(engine.nextLoadKeepsDynamicRange)
+        engine.abandonStartupContinuation()
+        #expect(engine.nextLoadKeepsDynamicRange == false)
+
         // A load that isn't the reload's, such as a host's load superseding it, resets at its start.
         engine.playbackBackend = .native
         engine.routeVideoFormat = .dolbyVision
