@@ -433,7 +433,7 @@ So on VOD the ladder holds while a media request is open on the loopback and its
 
 - **What holds.** Each rung (stage 1, stage 2, and the stage 2 the wedge re-anchor arms) checks before it acts. Nothing else changes: the fetch count is frozen when a rung gets there, and a progressive chunk counts as a fetch, so the producer has delivered nothing to that request.
 - **Release.** A media fetch during the hold means the request was answered, and the rung stands down. The hold is polled once a second.
-- **Cap.** At most 30 s after the stall (`stallHoldCapSeconds`). Then the rung runs, after checking the player again, so a loader that died with a request still open still gets its fresh item.
+- **Cap.** At most 30 s after the stall (`stallHoldCapSeconds`), counted per rung (the wedge-path stage 2 counts from its nudge rather than a stall). If the hold runs out, stage 1 nudges at about 30 s and stage 2 sleeps its 6 s grace before replacing the item (its own hold is already past the cap), so a `-15628` loader that died with a request still open gets its fresh item at about 36 s instead of 12 s.
 - **Live is unchanged.** A live stall with nothing finalized goes to the host retune at once (#405). The live ingest and the reopen own a lost source there.
 - **Log lines:** `#65 stage-1 held`, `released`, `hold ended after`.
 

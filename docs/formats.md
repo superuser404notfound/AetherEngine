@@ -2084,9 +2084,9 @@ A live HLS upstream can be ingested directly via `HLSLiveIngestReader` (a public
   | --- | --- |
   | A refusal (429, 503, 509) | 60 s (`refreshRetryBudget`) |
   | Any other 5xx, or an unreachable origin before the first segment was delivered | 12 s (`unreachableRetryBudget`) |
-  | An unreachable origin (no HTTP answer) after the first segment was delivered | 28 s (`midStreamNetworkLossRetryBudget`) |
+  | A link-outage transport error (`timedOut`, `networkConnectionLost`, `notConnectedToInternet`, `cannotFindHost`, `dnsLookupFailed`) after the first segment was delivered | 28 s (`midStreamNetworkLossRetryBudget`) |
 
-  The last row is the viewer's own network more often than not. A satellite link handing over (airplane Wi-Fi) goes silent for 10 to 15 s and then carries on, and the 12 s budget used to end such a channel just before it resumed. A tune keeps 12 s, so a dead channel still fails over fast. A reader the live reopen builds starts over at 12 s.
+  The last row is the viewer's own network more often than not. A satellite link handing over (airplane Wi-Fi) goes silent for 10 to 15 s and then carries on, and the 12 s budget used to end such a channel just before it resumed. A tune, any 5xx, and origin-side transport errors (such as `cannotConnectToHost` or TLS failures) keep 12 s, so a dead channel still fails over fast. A reader the live reopen builds starts over at 12 s.
 
 #### fMP4 segments (`EXT-X-MAP`)
 
