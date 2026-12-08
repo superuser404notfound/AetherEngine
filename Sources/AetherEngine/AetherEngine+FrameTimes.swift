@@ -22,6 +22,19 @@ extension AetherEngine {
         nativeVideoSession?.setNativeVideoFrameTimeObserver(observer)
     }
 
+    /// Report each video packet's Dolby Vision RPU and HDR10+ payload as the source carries them
+    /// (`VideoPacketMetadata`), for an info panel or an analysis tool.
+    ///
+    /// Native (loopback HLS) path only. The producer reports every packet it muxes, in decode order, on its pump
+    /// thread, before HDR10+ stripping or Profile 7 conversion. A producer restarted by a seek reports the range
+    /// it reads again under a newer `epoch`, so key a table by `sourceSeconds` and keep the newest epoch. The
+    /// observer must not block. It survives producer restarts and outlives a `load()`: install it once, pass nil
+    /// to remove it.
+    public func setVideoPacketMetadataObserver(_ observer: VideoPacketMetadataObserver?) {
+        videoPacketMetadataObserver = observer
+        nativeVideoSession?.setVideoPacketMetadataObserver(observer)
+    }
+
     /// Report the presentation time of every video frame the software path enqueues (#311).
     ///
     /// The software-path counterpart to `setNativeVideoFrameTimeObserver`, and a separate call

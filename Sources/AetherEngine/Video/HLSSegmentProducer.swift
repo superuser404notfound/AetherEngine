@@ -1423,6 +1423,9 @@ final class HLSSegmentProducer: @unchecked Sendable {
     var videoPacketTapProvider: (@Sendable () -> VideoPacketTap?)?
     /// `LoadOptions.hdr10PlusHandling == .strip`: drop HDR10+ from every video packet before it is muxed.
     var stripsHDR10Plus = false
+    /// Resolves the host's per-packet metadata observer at emission, like the frame time observer. nil leaves the
+    /// extraction out entirely.
+    var videoPacketMetadataObserverProvider: (@Sendable () -> VideoPacketMetadataObserver?)?
 
     /// Monotonic producer generation, reported with every frame time so a consumer can drop entries from an
     /// epoch whose segments a restart has since rewritten (#260).
@@ -5501,6 +5504,17 @@ final class HLSSegmentProducer: @unchecked Sendable {
         )
 
         packet.pointee.stream_index = muxer.videoOutputStreamIndex
+
+        // What the source carries, read before anything below changes the packet.
+        if let observeMetadata = videoPacketMetadataObserverProvider?(), packet.pointee.pts != Int64.min {
+            let codecID = videoConfig.codecpar.pointee.codec_id
+            observeMetadata(VideoPacketMetadata(
+                sourceSeconds: Double(Self.foldingShiftBack(packet.pointee.pts, shift: videoShiftPts)) * sourceVideoTbSeconds,
+                isKeyframe: (packet.pointee.flags & AV_PKT_FLAG_KEY) != 0,
+                doviRPU: VideoPacketMetadataExtract.doviRPU(packet, codecID: codecID, framing: a53NALFraming),
+                hdr10Plus: HDR10PlusMetadataScan.coreMediaPayload(packet, codecID: codecID, framing: a53NALFraming),
+                epoch: epoch))
+        }
 
         // Before the detection below, so a stripped stream never flips `videoFormat` to `.hdr10Plus`.
         if stripsHDR10Plus {
