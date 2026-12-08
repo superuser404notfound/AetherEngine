@@ -153,7 +153,14 @@ enum VTCapabilityProbe {
             return hardwareDecodeVerdict(codecpar: codecpar)
         }
         let key = FormatKey(codecpar: codecpar)
-        if provenFormats.withLock({ $0.contains(key) }) { return .supported }
+        if provenFormats.withLock({ $0.contains(key) }) {
+            EngineLog.emit(
+                "[VTProbe] routingVerdict codec=\(codecID.rawValue) "
+                + "\(codecpar.pointee.width)x\(codecpar.pointee.height) -> supported (proven format, from memory)",
+                category: .engine
+            )
+            return .supported
+        }
         let verdict = hardwareDecodeVerdict(codecpar: codecpar)
         if verdict == .supported {
             provenFormats.withLock { proven in

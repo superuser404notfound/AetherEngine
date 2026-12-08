@@ -2728,9 +2728,9 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             // and holding megabytes for a return that is not coming is just footprint.
             //
             // AE#585: unless the host is running its index pass, where neither half of that premise
-            // holds. The cue prewarm seeks to the middle for the container's index and the cursor is
-            // reset to zero straight after, so a drop here throws the head away one read before
-            // playback asks for exactly those bytes.
+            // holds. The cue prewarm seeks to load the container's index (for example Matroska Cues at
+            // EOF) and the cursor is reset to zero straight after, so a drop here throws the head away
+            // one read before playback asks for exactly those bytes.
             if !openPhaseActive, !indexPassActive, !headSpan.isEmpty,
                spanPos < 0 || spanPos >= Int64(headSpan.count) {
                 // AE#958: the read that drops the head is usually the one about to reconnect at its

@@ -55,6 +55,15 @@ struct Issue550CuePrewarmPolicyTests {
             keyframes: head, videoTimeBase: tb, sourceDurationSeconds: 50))
     }
 
+    @Test("cue prewarm aims just past the first indexed keyframe, or 1 ms when none is indexed")
+    func prewarmTargetAccountsForDelayedStart() {
+        let tb = AVRational(num: 1, den: 1000)
+        #expect(HLSVideoEngine.cuePrewarmTarget(openKeyframes: [], videoTimeBase: tb) == 0.001)
+        #expect(HLSVideoEngine.cuePrewarmTarget(openKeyframes: [0, 2000], videoTimeBase: tb) == 0.001)
+        #expect(HLSVideoEngine.cuePrewarmTarget(openKeyframes: [80, 2080], videoTimeBase: tb) == 0.081)
+        #expect(HLSVideoEngine.cuePrewarmTarget(openKeyframes: [10_000, 12_000], videoTimeBase: tb) == 10.001)
+    }
+
     @Test("DASH random-access points thin to the minimum length, never off a declared SAP (AE#1075)")
     func dashCoalescing() {
         // The irregular-GOP fixture's first SAPs: the absolute hls rule kept 49.75 -> 52.0 (2.25 s),

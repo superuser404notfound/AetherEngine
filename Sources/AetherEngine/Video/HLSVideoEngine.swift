@@ -1319,9 +1319,23 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// degrades into a multi-GB linear scan. Beyond this, abort and build a uniform-stride plan.
     static let cuePrewarmTimeout: TimeInterval = 10.0
 
-    /// Where the cue prewarm seeks. Any seek makes the demuxer load the index; one just past the start
-    /// lands in the head the open already read.
+    /// Where the cue prewarm seeks past the first indexed keyframe (or past zero when none is
+    /// indexed yet). Any seek makes the demuxer load the index; landing just past the first keyframe
+    /// stays in the head the open already read without falling below entry 0 on delayed-start titles.
     static let cuePrewarmTargetSeconds: Double = 0.001
+
+    /// Target timestamp for the cue prewarm seek. Adds `cuePrewarmTargetSeconds` to the first
+    /// keyframe already indexed at open when non-negative, so a file whose video starts past 1 ms
+    /// (for example 42 or 80 ms, or a broadcast cut with a nonzero start time) still hits entry 0
+    /// on a backward index search instead of scanning clusters forward.
+    static func cuePrewarmTarget(openKeyframes: [Int64], videoTimeBase: AVRational) -> Double {
+        guard let firstPTS = openKeyframes.first, videoTimeBase.num > 0, videoTimeBase.den > 0 else {
+            return cuePrewarmTargetSeconds
+        }
+        let firstSeconds = Double(firstPTS) * Double(videoTimeBase.num) / Double(videoTimeBase.den)
+        guard firstSeconds.isFinite, firstSeconds >= 0 else { return cuePrewarmTargetSeconds }
+        return firstSeconds + cuePrewarmTargetSeconds
+    }
 
     struct SessionCacheBudgetResolution: Sendable, Equatable {
         let requestedBytes: Int?
@@ -2057,30 +2071,35 @@ public final class HLSVideoEngine: @unchecked Sendable {
                     "[HLSVideoEngine] cue prewarm: skipped, a seek loads no index in "
                     + (dem.isDiscSource ? "a disc title" : "\(dem.containerFormatName ?? "this container")")
                     + " (it reads its index at open, or has none)")
-            } else if Self.keyframeIndexIsCompleteAtOpen(
-                keyframes: dem.indexedKeyframeEntries(streamIndex: videoIndex).map(\.pts),
-                videoTimeBase: videoTimeBase, sourceDurationSeconds: durationSeconds) {
-                EngineLog.emit(
-                    "[HLSVideoEngine] cue prewarm: skipped, the index read at open already covers the title")
             } else {
-                let prewarmStart = DispatchTime.now()
-                // Near the start, not the middle: the demuxer loads its whole index on the first seek
-                // wherever it lands, and a target in the middle cost a read there, or with no Cues a
-                // linear scan up to the cap. The cursor goes back to zero in step 6 either way.
-                let prewarmOK = dem.seekBounded(to: Self.cuePrewarmTargetSeconds, timeout: Self.cuePrewarmTimeout)
-                let prewarmMs = Double(DispatchTime.now().uptimeNanoseconds - prewarmStart.uptimeNanoseconds) / 1_000_000
-                // AE#1095: what the seek left behind decides the memo, not whether it ran out of time.
-                // Without the midpoint scan a file with no Cues no longer hits the cap, so the cap
-                // alone would never record it.
-                let loadedIndex = prewarmOK && Self.keyframeIndexIsTrustworthy(
-                    keyframes: dem.indexedKeyframeEntries(streamIndex: videoIndex).map(\.pts),
-                    videoTimeBase: videoTimeBase, sourceDurationSeconds: durationSeconds)
-                prewarmFoundNoIndex = !loadedIndex
-                if prewarmOK {
-                    EngineLog.emit("[HLSVideoEngine] cue prewarm: seek took \(String(format: "%.1f", prewarmMs))ms, "
-                                   + (loadedIndex ? "index loaded" : "no usable index (no Cues, or they point past EOF)"))
+                let openKeyframes = dem.indexedKeyframeEntries(streamIndex: videoIndex).map(\.pts)
+                if Self.keyframeIndexIsCompleteAtOpen(
+                    keyframes: openKeyframes,
+                    videoTimeBase: videoTimeBase, sourceDurationSeconds: durationSeconds) {
+                    EngineLog.emit(
+                        "[HLSVideoEngine] cue prewarm: skipped, the index read at open already covers the title")
                 } else {
-                    EngineLog.emit("[HLSVideoEngine] cue prewarm: capped at \(String(format: "%.1f", prewarmMs))ms (no usable Cues index, index points past EOF or is absent); building plan from whatever keyframes were scanned")
+                    let prewarmStart = DispatchTime.now()
+                    // Near the start, not the middle: the demuxer loads its whole index on the first seek
+                    // wherever it lands, and a target in the middle cost a read there, or with no Cues a
+                    // linear scan up to the cap. Offset past the first indexed keyframe so a delayed-start
+                    // title still hits entry 0 on a backward index lookup. The cursor goes back to zero in step 6 either way.
+                    let targetSeconds = Self.cuePrewarmTarget(openKeyframes: openKeyframes, videoTimeBase: videoTimeBase)
+                    let prewarmOK = dem.seekBounded(to: targetSeconds, timeout: Self.cuePrewarmTimeout)
+                    let prewarmMs = Double(DispatchTime.now().uptimeNanoseconds - prewarmStart.uptimeNanoseconds) / 1_000_000
+                    // AE#1095: what the seek left behind decides the memo, not whether it ran out of time.
+                    // Without the midpoint scan a file with no Cues no longer hits the cap, so the cap
+                    // alone would never record it.
+                    let loadedIndex = prewarmOK && Self.keyframeIndexIsTrustworthy(
+                        keyframes: dem.indexedKeyframeEntries(streamIndex: videoIndex).map(\.pts),
+                        videoTimeBase: videoTimeBase, sourceDurationSeconds: durationSeconds)
+                    prewarmFoundNoIndex = !loadedIndex
+                    if prewarmOK {
+                        EngineLog.emit("[HLSVideoEngine] cue prewarm: seek took \(String(format: "%.1f", prewarmMs))ms, "
+                                       + (loadedIndex ? "index loaded" : "no usable index (no Cues, or they point past EOF)"))
+                    } else {
+                        EngineLog.emit("[HLSVideoEngine] cue prewarm: capped at \(String(format: "%.1f", prewarmMs))ms (no usable Cues index, index points past EOF or is absent); building plan from whatever keyframes were scanned")
+                    }
                 }
             }
 
