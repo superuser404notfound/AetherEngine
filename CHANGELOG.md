@@ -10,7 +10,15 @@ the public-API contract.
 
 ## [Unreleased]
 
-_Nothing yet._
+### Added
+
+- **`$attachmentReadState` says when a load's Matroska attachment read is over, and how many fonts it
+  found (AE#1226, asked for by @samimt55).** `fontAttachments` publishes nothing for a file without fonts
+  or a side read that failed, so a host that holds its ASS lines until the fonts arrive had to parse the
+  `[Attachments]` log lines to know when to stop waiting. The new `AttachmentReadState` is
+  `.notApplicable`, `.pending`, `.finished(fonts:bytes:)` or `.failed`, and a read at open is `.finished`
+  when `load()` returns. `aetherctl play` prints an `ATTACHMENTS` line per change. See
+  [API › `readsContainerAttachmentsAtOpen`](docs/api.md#readscontainerattachmentsatopen).
 
 ## [7.79.1] - 2026-12-07
 

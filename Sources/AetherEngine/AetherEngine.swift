@@ -3201,6 +3201,11 @@ public final class AetherEngine: ObservableObject {
     /// read at open, where the list is complete when `load()` returns.
     @Published public private(set) var fontAttachments: [FontAttachment] = []
 
+    /// AE#1226: where this load's read of the Matroska attachments stands, so a host that holds styled
+    /// subtitles for the embedded fonts knows when to stop waiting, also when the file has none or the
+    /// read failed. See `AttachmentReadState`.
+    @Published public internal(set) var attachmentReadState: AttachmentReadState = .notApplicable
+
     /// Where this load reads its Matroska attachments (AE#1129), resolved once per load before the first
     /// open. `playbackOpenProfile(options:)` reads it, so every open of the session agrees.
     var attachmentReadPlan: AttachmentReadPlan = .skip
@@ -3208,6 +3213,8 @@ public final class AetherEngine: ObservableObject {
     var deferredAttachmentDemuxer: Demuxer?
     /// Identifies the side read that may still publish; replaced by every start and cleared with the item.
     var deferredAttachmentToken: UUID?
+    /// AE#1226: the load whose exit may settle `attachmentReadState`; a nested load (a reroute) replaces it.
+    var attachmentReadLoadID: UUID?
     /// Test seam: holds the side read between registering its demuxer and opening it, so a test can
     /// stop the session in that window. Zero in production.
     var deferredAttachmentReadDelayNanosForTesting: UInt64 = 0
@@ -5385,6 +5392,7 @@ public final class AetherEngine: ObservableObject {
         state = .idle
         startupProgress = nil
         resetItemScopedState()   // audit LIF-R202
+        attachmentReadState = .notApplicable   // AE#1226
         loadedURL = nil
         isCustomSource = false
         customSourceIsSeekable = false
@@ -5578,6 +5586,14 @@ public final class AetherEngine: ObservableObject {
         readerStall = .flowing
         nativeClockSeconds = 0
         resetItemScopedState()   // audit LIF-R202
+        // AE#1226: written here and not in the reset, so a reload goes straight from its last state to
+        // this one. The remote-HLS bypass demuxes nothing, so it has nothing to read. Every exit from
+        // here on is settled by the defer: a load that leaves it pending with no side read running
+        // (a failure, a bypass) reads `.notApplicable`.
+        attachmentReadState = attachmentReadPlan == .skip || options.nativeRemoteHLS ? .notApplicable : .pending
+        let attachmentReadLoad = UUID()
+        attachmentReadLoadID = attachmentReadLoad
+        defer { settleAttachmentReadState(afterLoad: attachmentReadLoad) }
         stallRecoveryWindowUntil = .distantPast
         stallRecoveryReasserts = 0
         stallReengageTask?.cancel()
@@ -6083,6 +6099,8 @@ public final class AetherEngine: ObservableObject {
             ? nil
             : avcodec_get_name(detectedCodecID).map { String(cString: $0) }
         sourceContainerFormat = probeOpened ? probe.containerFormatName : nil
+        // AE#1226: only Matroska carries attachments, so any other container is settled once it is known.
+        if !Self.isMatroska(containerFormat: sourceContainerFormat) { attachmentReadState = .notApplicable }
         audioTracks = probedAudioTracks
         ledgerDiscTitleID = probeOpened ? probe.selectedDiscTitleID : nil
         applyConfirmedTrackFlags()
@@ -8657,6 +8675,7 @@ public final class AetherEngine: ObservableObject {
         // startup it is still serving alone.
         startupProgress = nil
         resetItemScopedState()
+        attachmentReadState = .notApplicable   // AE#1226
         pendingExternalMetadata = []
         // Same lifetime as pendingExternalMetadata: session identity the host staged, cleared when the
         // host leaves playback so the next session cannot inherit the previous title's system card.
