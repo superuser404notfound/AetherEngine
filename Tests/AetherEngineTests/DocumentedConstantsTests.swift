@@ -481,6 +481,21 @@ final class DocumentedConstantsTests: XCTestCase {
         assertDocumented("credits elapsed load time since its synchronous criteria write against the 200 ms brief play-gate grace", apiDoc)
     }
 
+    /// docs/architecture-native.md states the VOD stall hold's cap, and docs/formats.md the live
+    /// ingest's retry budgets, including the longer one for a network lost mid-stream.
+    func testStallHoldAndIngestRetryBudgetsMatchDocumentation() throws {
+        XCTAssertEqual(AetherEngine.stallHoldCapSeconds, 30, "documented as 30 s")
+        XCTAssertEqual(HLSLiveIngestReader.refreshRetryBudget, 60, "documented as 60 s")
+        XCTAssertEqual(HLSLiveIngestReader.unreachableRetryBudget, 12, "documented as 12 s")
+        XCTAssertEqual(HLSLiveIngestReader.midStreamNetworkLossRetryBudget, 28, "documented as 28 s")
+        assertDocumented("At most 30 s after the stall (`stallHoldCapSeconds`)",
+                         try sourceFile("docs/architecture-native.md"))
+        let formats = try sourceFile("docs/formats.md")
+        assertDocumented("| A refusal (429, 503, 509) | 60 s (`refreshRetryBudget`) |", formats)
+        assertDocumented("before the first segment was delivered | 12 s (`unreachableRetryBudget`) |", formats)
+        assertDocumented("after the first segment was delivered | 28 s (`midStreamNetworkLossRetryBudget`) |", formats)
+    }
+
     /// docs/architecture-native.md and docs/api.md state the per-tune HLS ingest transport, prefetch
     /// window, origin admission slot wait / contention budget, and MPEG-TS prefix packet strides.
     func testLiveIngestAndMPEGTSPrefixConstantsMatchDocumentation() throws {

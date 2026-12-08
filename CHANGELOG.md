@@ -10,7 +10,11 @@ the public-API contract.
 
 ## [Unreleased]
 
-_Nothing yet._
+### Fixed
+
+- **A short network dropout no longer costs a VOD item or a live channel (bursty networks, airplane Wi-Fi).** A satellite link handing over goes silent for 10 to 15 s. Two timers ran out inside that gap:
+  - **VOD.** The stall watchdog nudged AVPlayer at 6 s and replaced its item at 12 s, while AVPlayer still had a request open on the loopback for the segment the producer was waiting on, and `AVIOReader` replaces a silent connection only after 20 s. The ladder now holds while such a request is open and its client still reads, for at most 30 s after the stall, so `-15628` recovery still runs. Live is unchanged (#405). See [Architecture › A stall while AVPlayer waits on the loopback](docs/architecture-native.md#a-stall-while-avplayer-waits-on-the-loopback).
+  - **Live HLS ingest.** A request that could not reach the origin was retried for 12 s and then ended the ingest, just before the network came back. After the first delivered segment, an unreachable origin (no HTTP answer) is now retried for 28 s. A tune and any 5xx keep 12 s, so a dead channel still fails over fast. See [Formats › HLS live ingest](docs/formats.md#hls-live-ingest).
 
 ## [7.79.1] - 2026-12-07
 

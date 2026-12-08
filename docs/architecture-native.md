@@ -423,6 +423,20 @@ When a VOD pump dies (a read error, a refused credential renewed by the host, a 
 
 Rule 2 is what keeps a resume. Before the first frame the rendered position is still 0, so a revive during startup used to restart the producer at seg0 while AVPlayer waited for a segment near the resume point. A sequential origin is the exception: its first producer reads from byte 0 anyway, so there is no start position to keep.
 
+### A stall while AVPlayer waits on the loopback
+
+The stall watchdog (#65, #93) nudges AVPlayer 6 s into a stall with no media fetch and replaces its item 6 s later. That ladder is for a consumer whose loader died (`-15628`), which asks for nothing.
+
+A VOD stall can look the same while AVPlayer is still waiting on us. It asked for a segment, and the producer behind that request is waiting on a source that went quiet. A satellite link handing over (airplane Wi-Fi) goes silent for 10 to 15 s, and `AVIOReader` replaces a silent connection after 20 s. A nudge or a fresh item at 6 or 12 s only throws the request away and asks for the same segment again.
+
+So on VOD the ladder holds while a media request is open on the loopback and its client still reads (`HLSLocalServer.hasWaitingMediaServe`):
+
+- **What holds.** Each rung (stage 1, stage 2, and the stage 2 the wedge re-anchor arms) checks before it acts. Nothing else changes: the fetch count is frozen when a rung gets there, and a progressive chunk counts as a fetch, so the producer has delivered nothing to that request.
+- **Release.** A media fetch during the hold means the request was answered, and the rung stands down. The hold is polled once a second.
+- **Cap.** At most 30 s after the stall (`stallHoldCapSeconds`). Then the rung runs, after checking the player again, so a loader that died with a request still open still gets its fresh item.
+- **Live is unchanged.** A live stall with nothing finalized goes to the host retune at once (#405). The live ingest and the reopen own a lost source there.
+- **Log lines:** `#65 stage-1 held`, `released`, `hold ended after`.
+
 ### End-of-item recovery
 
 When an item ends, native recovery first records the highest published clock value and how fresh it is, then awaits AVFoundation's off-main reading. A slow reading therefore cannot invalidate that proof of the end and replay an audio tail that already finished.

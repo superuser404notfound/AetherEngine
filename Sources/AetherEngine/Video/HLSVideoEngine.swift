@@ -3320,6 +3320,15 @@ public final class HLSVideoEngine: @unchecked Sendable {
         return server.ensureListening()
     }
 
+    /// A media request on the loopback is waiting on the producer and its client still reads. False
+    /// without a server of our own. See `HLSLocalServer.hasWaitingMediaServe`.
+    var hasWaitingMediaServe: Bool {
+        restartLock.lock()
+        let server = self.server
+        restartLock.unlock()
+        return server?.hasWaitingMediaServe ?? false
+    }
+
     /// HDR-preserving reduced master URL (#98), subtitle-preserving fallback for the #35 cold-DV gate.
     public var reducedHDRMasterPlaylistURL: URL? { server?.reducedHDRMasterPlaylistURL }
     var masterCarriesSupplementalCodecs: Bool { server?.masterCarriesSupplementalCodecs ?? false }

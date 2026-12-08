@@ -2078,6 +2078,15 @@ A live HLS upstream can be ingested directly via `HLSLiveIngestReader` (a public
   - AES-128 clear-key segments (below).
 - **AES-128.** Clear-key segments (`EXT-X-KEY:METHOD=AES-128`, the standard FAST-channel scheme) are decrypted in-line by `HLSSegmentDecryptor`. The key is fetched once per clip and memoised, and each segment is decrypted (AES-128-CBC / PKCS7) before demux. When the segment or key origin has a request cap, each segment fetch finishes before its key request starts. This is standard HLS clear-key, not FairPlay / Widevine.
 - **Refused** with a typed `HLSIngestError`, so the host can fall back to a server-mediated URL: SAMPLE-AES, keyless AES-128 (no `URI`), and a key-fetch / decrypt failure.
+- **Retries.** A playlist refresh, segment or key request that fails is retried within a budget that depends on the failure, counted from the first failure:
+
+  | Failure | Budget |
+  | --- | --- |
+  | A refusal (429, 503, 509) | 60 s (`refreshRetryBudget`) |
+  | Any other 5xx, or an unreachable origin before the first segment was delivered | 12 s (`unreachableRetryBudget`) |
+  | An unreachable origin (no HTTP answer) after the first segment was delivered | 28 s (`midStreamNetworkLossRetryBudget`) |
+
+  The last row is the viewer's own network more often than not. A satellite link handing over (airplane Wi-Fi) goes silent for 10 to 15 s and then carries on, and the 12 s budget used to end such a channel just before it resumed. A tune keeps 12 s, so a dead channel still fails over fast. A reader the live reopen builds starts over at 12 s.
 
 #### fMP4 segments (`EXT-X-MAP`)
 

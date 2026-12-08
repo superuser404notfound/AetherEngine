@@ -57,6 +57,40 @@ final class StallWatchdogLevelRearmTests: XCTestCase {
             "a merely slow session that keeps fetching hands back to the producer-side arms instead of watching forever")
     }
 
+    // MARK: - Hold while AVPlayer waits on the loopback (bursty networks)
+
+    /// A satellite handover goes silent for 10 to 15 s. AVIOReader replaces a silent connection after
+    /// 20 s, but the ladder nudged at 6 s and replaced the item at 12 s, while AVPlayer still had a
+    /// request open on the loopback waiting for that very source. The hold keeps the ladder off a
+    /// consumer that is waiting on us, up to a cap that still lets -15628 recovery run.
+    func testStallWithAnOpenLoopbackRequestHoldsOnVOD() {
+        XCTAssertTrue(AetherEngine.stallEscalationIsHeld(
+            isLive: false, waitingServeOpen: true, secondsSinceStall: 12))
+        XCTAssertTrue(AetherEngine.stallEscalationIsHeld(
+            isLive: false, waitingServeOpen: true,
+            secondsSinceStall: AetherEngine.stallHoldCapSeconds - 0.1),
+            "the hold must outlast AVIOReader's 20 s silent-connection threshold")
+    }
+
+    func testHoldEndsAtTheCapSoLoaderPoisonRecoveryStillRuns() {
+        XCTAssertFalse(AetherEngine.stallEscalationIsHeld(
+            isLive: false, waitingServeOpen: true,
+            secondsSinceStall: AetherEngine.stallHoldCapSeconds),
+            "a -15628 loader that died with a request still open must still get its fresh item")
+    }
+
+    func testNoOpenRequestMeansTheLadderRunsAsBefore() {
+        XCTAssertFalse(AetherEngine.stallEscalationIsHeld(
+            isLive: false, waitingServeOpen: false, secondsSinceStall: 6),
+            "the -15628 signature is a consumer that asks for nothing; that case must not wait")
+    }
+
+    func testLiveNeverHolds() {
+        XCTAssertFalse(AetherEngine.stallEscalationIsHeld(
+            isLive: true, waitingServeOpen: true, secondsSinceStall: 6),
+            "#405: a starved live producer goes to the host retune at once")
+    }
+
     // MARK: - Final rung: frozen live clock after the stage-2 reload
 
     func testFrozenLiveClockAfterReloadPublishesReset() {

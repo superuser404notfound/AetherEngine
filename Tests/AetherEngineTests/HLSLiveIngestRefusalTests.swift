@@ -358,6 +358,26 @@ struct HLSLiveIngestRefusalTests {
         #expect(HLSLiveIngestReader.unreachableRetryBudget < HLSLiveIngestReader.refreshRetryBudget)
     }
 
+    @Test("an unreachable origin after the first delivered segment gets the network-loss budget, and only then")
+    func midStreamNetworkLossBudget() {
+        // A transport error mid-stream is usually the viewer's network (a satellite handover goes
+        // silent for 10 to 15 s); at tune it is a dead channel that should fail over fast.
+        #expect(HLSLiveIngestReader.retryBudget(forStatus: nil, afterDelivery: true)
+                == HLSLiveIngestReader.midStreamNetworkLossRetryBudget)
+        #expect(HLSLiveIngestReader.retryBudget(forStatus: nil, afterDelivery: false)
+                == HLSLiveIngestReader.unreachableRetryBudget)
+        // An HTTP answer is not a lost network: a 5xx keeps the short budget, a refusal the long one.
+        for status in [500, 502, 504] {
+            #expect(HLSLiveIngestReader.retryBudget(forStatus: status, afterDelivery: true)
+                    == HLSLiveIngestReader.unreachableRetryBudget)
+        }
+        #expect(HLSLiveIngestReader.retryBudget(forStatus: 509, afterDelivery: true)
+                == HLSLiveIngestReader.refreshRetryBudget)
+        #expect(HLSLiveIngestReader.midStreamNetworkLossRetryBudget > 15,
+                "must outlast a 10 to 15 s handover")
+        #expect(HLSLiveIngestReader.midStreamNetworkLossRetryBudget < HLSLiveIngestReader.refreshRetryBudget)
+    }
+
     @Test("the wait between retries is a second, or what the origin asks for up to five")
     func retryWaits() {
         #expect(HLSLiveIngestReader.retryWait(retryAfter: nil) == 1)

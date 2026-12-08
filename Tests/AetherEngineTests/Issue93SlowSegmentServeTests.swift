@@ -336,6 +336,55 @@ struct Issue93SlowSegmentServeTests {
         return out
     }
 
+    /// A provider whose serve blocks until the test lets it go.
+    private final class GatedProvider: HLSSegmentProvider, @unchecked Sendable {
+        let release = DispatchSemaphore(value: 0)
+        func initSegment() -> Data? { Data("ftypinit".utf8) }
+        var segmentCount: Int { 4 }
+        func segmentDuration(at index: Int) -> Double { 4.0 }
+        var playlistType: HLSPlaylistType { .vod }
+        func mediaSegment(at index: Int) -> Data? {
+            release.wait()
+            return Data(repeating: 0x5A, count: 64)
+        }
+    }
+
+    @Test("a media request waiting on the producer reads as waiting until its client hangs up",
+          .timeLimit(.minutes(3)))
+    func waitingServeTracksItsClient() async throws {
+        let provider = GatedProvider()
+        let server = HLSLocalServer(provider: provider)
+        try server.start()
+        defer {
+            provider.release.signal()
+            server.stop()
+        }
+        #expect(!server.hasWaitingMediaServe)
+
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        try #require(fd >= 0)
+        var noSigPipe: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+        var addr = sockaddr_in()
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = server.port.bigEndian
+        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+        let connected = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                connect(fd, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        try #require(connected == 0)
+        let request = "GET /\(server.pathToken)/seg1.mp4 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+        _ = request.withCString { send(fd, $0, strlen($0), 0) }
+
+        // The stall watchdog holds on this: AVPlayer is waiting on us, not dead.
+        try await waitFor { server.hasWaitingMediaServe }
+        // A client that gave up is no reason to hold.
+        close(fd)
+        try await waitFor { !server.hasWaitingMediaServe }
+    }
+
     @Test("fast segments keep the exact Content-Length response")
     func fastSegmentUnchanged() throws {
         let payload = Data(repeating: 0x42, count: 4096)

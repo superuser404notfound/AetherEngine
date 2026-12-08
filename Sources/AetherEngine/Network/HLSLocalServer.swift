@@ -581,6 +581,28 @@ final class HLSLocalServer: @unchecked Sendable {
         return receiverMediaRequests
     }
 
+    /// Media serves that are waiting on the producer, by socket. A stall with one of these open is
+    /// AVPlayer waiting on us, not a consumer whose loader died, so the stall watchdog holds its
+    /// escalation while one is open and its client still reads (`hasWaitingMediaServe`).
+    private var waitingMediaServeFds = Set<Int32>()
+
+    private func beginWaitingMediaServe(_ fd: Int32) {
+        stateLock.lock(); waitingMediaServeFds.insert(fd); stateLock.unlock()
+    }
+
+    private func endWaitingMediaServe(_ fd: Int32) {
+        stateLock.lock(); waitingMediaServeFds.remove(fd); stateLock.unlock()
+    }
+
+    /// True while a media segment request waits on the producer and its client has not closed the
+    /// connection. The fds are peeked under the lock, which is safe because a serve leaves the set
+    /// before its handler closes the socket, so no fd here can be reused by another connection.
+    var hasWaitingMediaServe: Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return waitingMediaServeFds.contains { !Self.peerHasClosed($0) }
+    }
+
     private func noteMediaRequest(peer: String?) {
         stateLock.lock(); servedMediaBytes = true; stateLock.unlock()
         guard let peer, Self.isReceiverPeer(peer, ownAddresses: Self.ownIPAddresses()) else { return }
@@ -1572,6 +1594,8 @@ final class HLSLocalServer: @unchecked Sendable {
                     // ~3.5 s time-to-first-byte watchdog logs -12889 per silent request and three
                     // strikes fail the item (failedToPlayToEndTime, terminal from the couch).
                     let early = EarlyHeaderState()
+                    beginWaitingMediaServe(fd)
+                    defer { endWaitingMediaServe(fd) }
                     let source = provider?.mediaSegmentSource(at: index, onSlow: { [weak self] in
                         guard let self, early.markSentOnce() else { return }
                         EngineLog.emit(

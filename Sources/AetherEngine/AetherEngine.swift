@@ -3532,6 +3532,75 @@ public final class AetherEngine: ObservableObject {
         return now <= atStall
     }
 
+    /// Longest a VOD stall holds its nudge and reload while AVPlayer waits on a loopback request.
+    /// Such a request is waiting on the producer, and a producer that stopped is usually waiting on
+    /// its source: a silent connection is replaced by `AVIOReader` after 20 s, so the cap outlasts
+    /// that and its reconnect. Past the cap the ladder runs anyway, so a loader the -15628 poison
+    /// killed with a request still open is still replaced.
+    nonisolated static let stallHoldCapSeconds: TimeInterval = 30
+    /// How often a held stall looks again. One second keeps the release prompt once the segment lands.
+    nonisolated static let stallHoldPollSeconds: TimeInterval = 1
+
+    /// Whether the stall ladder waits instead of escalating. A dead consumer (the -15628 signature)
+    /// asks for nothing. One with a media request open on the loopback, whose client still reads,
+    /// is waiting on us, and a seek or a fresh item only throws that request away and asks for the
+    /// same segment again. The fetch count is frozen when the ladder gets here, so the producer has
+    /// delivered nothing to that request either: progressive chunks count as fetches.
+    ///
+    /// VOD only. A live stall with nothing finalized is #405's starved producer, which goes to the
+    /// host retune at once by design, and the live ingest and reopen own a lost source there.
+    nonisolated static func stallEscalationIsHeld(
+        isLive: Bool,
+        waitingServeOpen: Bool,
+        secondsSinceStall: TimeInterval,
+        cap: TimeInterval = stallHoldCapSeconds
+    ) -> Bool {
+        !isLive && waitingServeOpen && secondsSinceStall < cap
+    }
+
+    enum StallHoldOutcome: Equatable {
+        /// Nothing held the ladder; escalate as before.
+        case proceed
+        /// The ladder waited and the hold ran out; escalate, after checking the player again.
+        case proceedAfterHold
+        /// A media fetch arrived while held: the consumer is moving, so this rung is not needed.
+        case consumerMoved
+        /// Cancelled or superseded while held.
+        case stop
+    }
+
+    /// Waits while `stallEscalationIsHeld` says so. `stillCurrent` is re-checked after every poll.
+    func waitOutStallHold(since stallStartedAt: Date, fetchesBaseline: UInt64, rung: String,
+                          stillCurrent: () -> Bool) async -> StallHoldOutcome {
+        var held = false
+        while Self.stallEscalationIsHeld(
+            isLive: isLive,
+            waitingServeOpen: nativeVideoSession?.hasWaitingMediaServe ?? false,
+            secondsSinceStall: Date().timeIntervalSince(stallStartedAt)
+        ) {
+            if !held {
+                held = true
+                EngineLog.emit(
+                    "[AetherEngine] #65 \(rung) held: AVPlayer is waiting on an open loopback request "
+                    + "(up to \(Int(Self.stallHoldCapSeconds))s after the stall)",
+                    category: .engine)
+            }
+            try? await Task.sleep(nanoseconds: UInt64(Self.stallHoldPollSeconds * 1_000_000_000))
+            guard !Task.isCancelled, stillCurrent() else { return .stop }
+            if (nativeVideoSession?.mediaFetchCountSnapshot ?? 0) != fetchesBaseline {
+                EngineLog.emit("[AetherEngine] #65 \(rung) released: the held request was answered",
+                               category: .engine)
+                return .consumerMoved
+            }
+        }
+        guard held else { return .proceed }
+        EngineLog.emit(
+            "[AetherEngine] #65 \(rung) hold ended after "
+            + "\(String(format: "%.1f", Date().timeIntervalSince(stallStartedAt)))s; escalating",
+            category: .engine)
+        return .proceedAfterHold
+    }
+
     /// #93 round 3: item death (failedToPlayToEndTime after -12889 strikes) escalation.
     /// Deferred-confirm task (a transient that resumes within the window self-clears) plus the
     /// bounded reload budget. Cancelled on load reset; superseded by newer deaths.
