@@ -3189,6 +3189,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         }
         self.servedSourceIsHDR = videoRange != .sdr
         self.servedVideoRange = videoRange
+        self.servedDolbyVisionNeedsMasterBrand = prov.masterSupplementalCodecs != nil
         self.servedDolbyVisionConversion = convertP7ToProfile81 ? .profile7ToProfile81 : nil
         EngineLog.emit("[HLSVideoEngine] serving on \(url.absoluteString) (dvModeAvailable=\(dvModeAvailable) effectiveDvMode=\(effectiveDvMode) panelIsHDR=\(panelIsInHDRMode) displaySupportsHDR=\(displaySupportsHDR) matchContent=\(matchContentEnabled) sourceIsHDR=\(videoRange != .sdr || effectiveDvMode) useMaster=\(useMasterPlaylist) videoRange=\(videoRange) dvVariant=\(dvVariant) audioLang=\(servedAudioLanguage ?? "none"))")
         return url
@@ -3303,6 +3304,14 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// SDR for a Dolby Vision Profile 8.2 whose record the route strips, whatever the source's record
     /// claims. Read after `start()`; feeds `AetherEngine.dynamicRangeState`.
     private(set) var servedVideoRange: HLSVideoRange = .sdr
+
+    /// The served Dolby Vision reaches the display only through the primary master's SUPPLEMENTAL-CODECS
+    /// brand (`db1p` / `db4h`): a cross-compatible Profile 8.1, 8.4, a converted 7, or AV1 10.1 / 10.4,
+    /// whose sample entry is the base layer's own. The reduced master and the media playlist drop that
+    /// brand, and without it AVPlayer presents the HDR10 or HLG base (see `CodecRoutePolicy`). False for a
+    /// route that carries Dolby Vision in its sample entry (`dvh1` / `dav1`) and for one with none.
+    /// Read after `start()`; feeds `AetherEngine.dynamicRangeState`.
+    private(set) var servedDolbyVisionNeedsMasterBrand = false
 
     /// The Dolby Vision rewrite the producer applies to every served video packet, nil when it serves the
     /// source's own profile. Read after `start()`; published as `AetherEngine.dolbyVisionConversion`.

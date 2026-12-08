@@ -26,21 +26,63 @@ extension AetherEngine {
 
     /// The format a loopback route emits. `clampedFormat` is the load's clamp against the session's
     /// display table, which already resolves `.baseLayerOnly` (Profile 7 / 8.1 to HDR10, 8.4 to HLG, a
-    /// genuine Profile 5 kept as Dolby Vision) and a display without Dolby Vision. What it cannot see is a
-    /// route that strips the record outright: Profile 8.2 (and AVC or AV1 10.2 with an SDR base) is
-    /// served as plain SDR on every display, and the served range is the one place that says so.
+    /// genuine Profile 5 kept as Dolby Vision on a display that presents it) and a display without Dolby
+    /// Vision. What it cannot see is the route itself:
+    ///
+    /// - A route that strips the record outright: Profile 8.2 (and AVC or AV1 10.2 with an SDR base) is
+    ///   served as plain SDR on every display, and the served range is the one place that says so.
+    /// - A cross-compatible Dolby Vision (8.1, 8.4, a converted 7, AV1 10.1 / 10.4) is engaged by the
+    ///   primary master's SUPPLEMENTAL-CODECS brand alone (`dolbyVisionNeedsMasterBrand`). Once the
+    ///   session serves the reduced master or the media playlist (`masterBrandServed` false), AVPlayer
+    ///   presents the base layer, which is what the startup gate's "DV upgrade dropped" means. A Profile 5
+    ///   or AV1 10.0 carries Dolby Vision in its sample entry and keeps it on every playlist.
     nonisolated static func loopbackRouteVideoFormat(
         clampedFormat: VideoFormat,
         servedRange: HLSVideoRange,
+        dolbyVisionNeedsMasterBrand: Bool = false,
+        masterBrandServed: Bool = true,
         sourceCarriesHDR10Plus: Bool
     ) -> VideoFormat {
-        let format: VideoFormat = servedRange == .sdr ? .sdr : clampedFormat
+        var format: VideoFormat = servedRange == .sdr ? .sdr : clampedFormat
+        if dolbyVisionNeedsMasterBrand, !masterBrandServed {
+            format = baseLayerRouteVideoFormat(format, servedRange: servedRange)
+        }
         return sourceCarriesHDR10Plus ? hdr10PlusUpgradedFormat(format) : format
+    }
+
+    /// A Dolby Vision route format with the master brand gone: the HDR10 or HLG base layer it serves.
+    /// Anything else is already what the base layer presents and passes through.
+    nonisolated static func baseLayerRouteVideoFormat(_ format: VideoFormat, servedRange: HLSVideoRange) -> VideoFormat {
+        guard format == .dolbyVision else { return format }
+        switch servedRange {
+        case .sdr: return .sdr
+        case .pq: return .hdr10
+        case .hlg: return .hlg
+        }
+    }
+
+    /// The load's format clamp, computed again for a rebuild that reaches `loadNative` without a probe (a
+    /// custom source's `reloadAtCurrentPosition`, an audio switch). The rebuild routes on the options it
+    /// carries now, so a `dolbyVisionHandling` or `panelPresentsDolbyVision` correction moves the served
+    /// route; the clamp the load cached would go on describing the old one. Same terms as the load's own
+    /// clamp: `.baseLayerOnly` reads the table with Dolby Vision unclaimed when the base layer is
+    /// presentable.
+    nonisolated static func rebuildClampedVideoFormat(
+        sourceFormat: VideoFormat,
+        baseTransfer: AVColorTransferCharacteristic,
+        dolbyVisionHandling: DolbyVisionHandling,
+        baseLayerPresentable: Bool,
+        capabilities: DisplayCapabilities
+    ) -> VideoFormat {
+        let presentsBaseLayer = dolbyVisionHandling == .baseLayerOnly && baseLayerPresentable
+        return effectiveVideoFormat(
+            detected: sourceFormat, baseTransfer: baseTransfer,
+            capabilities: presentsBaseLayer ? capabilities.withoutDolbyVision() : capabilities)
     }
 
     /// The format the software host presents: the decoded transfer (the same test that turns the display
     /// layer's HDR output on), and Dolby Vision when the host attaches an RPU to a PQ frame (AV1 10.1 on
-    /// the hardware decoder, the dual-layer Profile 7 route). The HDR10+ upgrade is the engine's to
+    /// either decoder, the dual-layer Profile 7 route). The HDR10+ upgrade is the engine's to
     /// apply, since the T.35 evidence arrives after the host has opened.
     nonisolated static func softwareRouteVideoFormat(
         transfer: AVColorTransferCharacteristic,
@@ -86,7 +128,9 @@ extension AetherEngine {
         case .loopback:
             if routeFormat == .sdr || hdrRefusedByDisplay { return .confirmed(.sdr) }
             guard panelNeedsConfirmation else { return .confirmed(routeFormat) }
-            if presentedFormat != .sdr { return .confirmed(presentedFormat) }
+            // The panel's answer says whether HDR is presented; the route says which. `videoFormat` is the
+            // load's clamp and does not follow a startup fallback that drops the Dolby Vision brand.
+            if presentedFormat != .sdr { return .confirmed(routeFormat) }
             return hdrSentToPanel ? .unconfirmedSent(routeFormat) : .confirmed(.sdr)
         }
     }
@@ -109,10 +153,29 @@ extension AetherEngine {
         dynamicRangeState = next
     }
 
+    /// The session left its primary master (the startup gate's reduced master or media fallback, or a
+    /// display refusal's media fallback). Neither carries the SUPPLEMENTAL-CODECS brand, so a
+    /// cross-compatible Dolby Vision route now presents its base layer; recompute either way, since the
+    /// master flag and the refusal are inputs too.
+    func noteSessionLeftPrimaryMaster(_ session: HLSVideoEngine) {
+        noteSessionLeftPrimaryMaster(
+            servedRange: session.servedVideoRange,
+            dolbyVisionNeedsMasterBrand: session.servedDolbyVisionNeedsMasterBrand)
+    }
+
+    func noteSessionLeftPrimaryMaster(servedRange: HLSVideoRange, dolbyVisionNeedsMasterBrand: Bool) {
+        if dolbyVisionNeedsMasterBrand {
+            let base = Self.baseLayerRouteVideoFormat(routeVideoFormat, servedRange: servedRange)
+            routeVideoFormat = sourceCarriesHDR10PlusMetadata ? Self.hdr10PlusUpgradedFormat(base) : base
+        }
+        recomputeDynamicRangeState()
+    }
+
     /// Back to the idle value, on stop and at the start of a new load. The route's own format goes first,
     /// so the `videoFormat` reset that follows cannot recompute a stale route into the published state.
     func resetDynamicRangeState() {
         sessionClampedVideoFormat = .sdr
+        sessionVideoBaseTransfer = AVCOL_TRC_UNSPECIFIED
         routeVideoFormat = .sdr
         dynamicRangeState = .confirmed(.sdr)
     }

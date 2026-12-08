@@ -1,6 +1,7 @@
 import Testing
 import Foundation
 import AetherLibavcodec
+import AetherLibavformat
 import AetherLibavutil
 @testable import AetherEngine
 
@@ -22,6 +23,7 @@ struct RouteDrivenDynamicRangeStateTests {
         let compat: Int
 
         init(profile: UInt8, blCompatibilityID: UInt8,
+             codecID: AVCodecID = AV_CODEC_ID_HEVC,
              trc: AVColorTransferCharacteristic = AVCOL_TRC_SMPTE2084,
              matrix: AVColorSpace = AVCOL_SPC_BT2020_NCL,
              primaries: AVColorPrimaries = AVCOL_PRI_BT2020) {
@@ -29,7 +31,7 @@ struct RouteDrivenDynamicRangeStateTests {
             self.compat = Int(blCompatibilityID)
             ptr = avcodec_parameters_alloc()
             ptr.pointee.codec_type = AVMEDIA_TYPE_VIDEO
-            ptr.pointee.codec_id = AV_CODEC_ID_HEVC
+            ptr.pointee.codec_id = codecID
             ptr.pointee.width = 3840
             ptr.pointee.height = 2160
             ptr.pointee.level = 153
@@ -67,19 +69,21 @@ struct RouteDrivenDynamicRangeStateTests {
         supportsHDR: true, supportsDolbyVision: false, supportsHDR10: true, supportsHLG: true)
 
     /// The loopback route format a load composes for `par`, the way `loadSession` and `loadNative` do.
+    /// `masterBrandServed` false is the session after a startup or display fallback left the primary master.
     private static func loopbackFormat(
         _ par: DVCodecpar,
         display: DisplayCapabilities = dvDisplay,
-        handling: DolbyVisionHandling
+        handling: DolbyVisionHandling,
+        masterBrandServed: Bool = true
     ) throws -> VideoFormat {
         let codecpar = par.ptr.pointee
-        let presentsBaseLayer = handling == .baseLayerOnly
-            && VideoRoutingPolicy.dolbyVisionBaseLayerIsPresentable(
-                codecID: codecpar.codec_id,
-                dvProfile: par.profile,
-                dvBlCompatID: par.compat,
-                colorTransfer: codecpar.color_trc,
-                colorMatrix: codecpar.color_space)
+        let baseLayerPresentable = VideoRoutingPolicy.dolbyVisionBaseLayerIsPresentable(
+            codecID: codecpar.codec_id,
+            dvProfile: par.profile,
+            dvBlCompatID: par.compat,
+            colorTransfer: codecpar.color_trc,
+            colorMatrix: codecpar.color_space)
+        let presentsBaseLayer = handling == .baseLayerOnly && baseLayerPresentable
         let clamped = AetherEngine.effectiveVideoFormat(
             detected: .dolbyVision, baseTransfer: codecpar.color_trc,
             capabilities: presentsBaseLayer ? display.withoutDolbyVision() : display)
@@ -88,8 +92,14 @@ struct RouteDrivenDynamicRangeStateTests {
             dvModeAvailable: display.supportsDolbyVision,
             dolbyVisionHandling: handling
         ).resolveCodecRoute(codecpar: UnsafePointer(par.ptr))
+        // The same rebuild-time clamp a probe-less reload composes must match the load's own.
+        #expect(AetherEngine.rebuildClampedVideoFormat(
+            sourceFormat: .dolbyVision, baseTransfer: codecpar.color_trc, dolbyVisionHandling: handling,
+            baseLayerPresentable: baseLayerPresentable, capabilities: display) == clamped)
         return AetherEngine.loopbackRouteVideoFormat(
-            clampedFormat: clamped, servedRange: route.videoRange, sourceCarriesHDR10Plus: false)
+            clampedFormat: clamped, servedRange: route.videoRange,
+            dolbyVisionNeedsMasterBrand: route.supplementalCodecs != nil,
+            masterBrandServed: masterBrandServed, sourceCarriesHDR10Plus: false)
     }
 
     private static func genuineProfile5() -> DVCodecpar {
@@ -111,6 +121,114 @@ struct RouteDrivenDynamicRangeStateTests {
         let format = try Self.loopbackFormat(Self.genuineProfile5(), handling: .baseLayerOnly)
         #expect(format == .dolbyVision)
         #expect(Self.edrState(format) == .confirmed(.dolbyVision))
+    }
+
+    @Test("A genuine Profile 5 on a display without Dolby Vision reports the HDR10 AVPlayer tone-maps it to",
+          arguments: [DolbyVisionHandling.automatic, .baseLayerOnly])
+    func genuineProfile5OnHDR10Display(handling: DolbyVisionHandling) throws {
+        let format = try Self.loopbackFormat(Self.genuineProfile5(), display: Self.hdr10Display, handling: handling)
+        #expect(format == .hdr10)
+        #expect(Self.edrState(format) == .confirmed(.hdr10))
+    }
+
+    // MARK: - Startup and display fallbacks
+
+    @Test("A cross-compatible Dolby Vision off the primary master reports its base layer",
+          arguments: [(UInt8(8), UInt8(1), VideoFormat.hdr10), (UInt8(7), UInt8(6), .hdr10),
+                      (UInt8(8), UInt8(4), .hlg)])
+    func crossCompatibleOffMasterIsBaseLayer(profile: UInt8, compat: UInt8, base: VideoFormat) throws {
+        let par = DVCodecpar(profile: profile, blCompatibilityID: compat,
+                             trc: base == .hlg ? AVCOL_TRC_ARIB_STD_B67 : AVCOL_TRC_SMPTE2084)
+        #expect(try Self.loopbackFormat(par, handling: .automatic) == .dolbyVision)
+        // The reduced master and the media playlist both drop SUPPLEMENTAL-CODECS, which is what engaged it.
+        #expect(try Self.loopbackFormat(par, handling: .automatic, masterBrandServed: false) == base)
+    }
+
+    @Test("A Profile 5 carries Dolby Vision in its sample entry and keeps it off the primary master")
+    func profile5KeepsDolbyVisionOffMaster() throws {
+        #expect(try Self.loopbackFormat(Self.genuineProfile5(), handling: .automatic, masterBrandServed: false)
+                == .dolbyVision)
+    }
+
+    @Test("tvOS: a proven panel after a startup fallback reports the route's base layer, not the load's clamp")
+    func provenPanelAfterFallbackFollowsRoute() {
+        // `videoFormat` is still the load's `.dolbyVision`; the mounted media playlist serves the HDR10 base.
+        #expect(AetherEngine.dynamicRangeState(
+            route: .loopback, routeFormat: .hdr10, presentedFormat: .dolbyVision,
+            panelNeedsConfirmation: true, hdrSentToPanel: false, hdrRefusedByDisplay: false)
+            == .confirmed(.hdr10))
+        // The reduced master is still a master: HDR10 sent, panel unproven.
+        #expect(AetherEngine.dynamicRangeState(
+            route: .loopback, routeFormat: .hdr10, presentedFormat: .sdr,
+            panelNeedsConfirmation: true, hdrSentToPanel: true, hdrRefusedByDisplay: false)
+            == .unconfirmedSent(.hdr10))
+    }
+
+    @Test("Leaving the primary master republishes a cross-compatible Dolby Vision session as its base layer")
+    @MainActor
+    func leavingMasterRepublishesBaseLayer() throws {
+        let engine = try AetherEngine()
+        engine.playbackBackend = .native
+        engine.routeVideoFormat = .dolbyVision
+        engine.videoFormat = .dolbyVision
+        #expect(engine.dynamicRangeState == .confirmed(.dolbyVision))
+        engine.noteSessionLeftPrimaryMaster(servedRange: .pq, dolbyVisionNeedsMasterBrand: true)
+        #expect(engine.routeVideoFormat == .hdr10)
+        #expect(engine.dynamicRangeState == .confirmed(.hdr10))
+        // An HDR10+ layer under the Dolby Vision is what the base then presents.
+        engine.routeVideoFormat = .dolbyVision
+        engine.sourceCarriesHDR10PlusMetadata = true
+        engine.noteSessionLeftPrimaryMaster(servedRange: .pq, dolbyVisionNeedsMasterBrand: true)
+        #expect(engine.dynamicRangeState == .confirmed(.hdr10Plus))
+        // A Profile 5 needs no brand and stays.
+        engine.sourceCarriesHDR10PlusMetadata = false
+        engine.routeVideoFormat = .dolbyVision
+        engine.noteSessionLeftPrimaryMaster(servedRange: .pq, dolbyVisionNeedsMasterBrand: false)
+        #expect(engine.dynamicRangeState == .confirmed(.dolbyVision))
+        engine.stop()
+    }
+
+    // MARK: - Rebuild
+
+    @Test("A rebuild's clamp follows a dolbyVisionHandling correction instead of the load's cached one")
+    func rebuildClampFollowsHandlingCorrection() {
+        // Profile 8.1 on a Dolby Vision display: loaded `.automatic`, corrected to `.baseLayerOnly`.
+        #expect(AetherEngine.rebuildClampedVideoFormat(
+            sourceFormat: .dolbyVision, baseTransfer: AVCOL_TRC_SMPTE2084, dolbyVisionHandling: .automatic,
+            baseLayerPresentable: true, capabilities: Self.dvDisplay) == .dolbyVision)
+        let corrected = AetherEngine.rebuildClampedVideoFormat(
+            sourceFormat: .dolbyVision, baseTransfer: AVCOL_TRC_SMPTE2084, dolbyVisionHandling: .baseLayerOnly,
+            baseLayerPresentable: true, capabilities: Self.dvDisplay)
+        #expect(corrected == .hdr10)
+        #expect(Self.edrState(AetherEngine.loopbackRouteVideoFormat(
+            clampedFormat: corrected, servedRange: .pq, sourceCarriesHDR10Plus: false)) == .confirmed(.hdr10))
+        // The correction back restores Dolby Vision; a genuine Profile 5 ignores it.
+        #expect(AetherEngine.rebuildClampedVideoFormat(
+            sourceFormat: .dolbyVision, baseTransfer: AVCOL_TRC_UNSPECIFIED, dolbyVisionHandling: .baseLayerOnly,
+            baseLayerPresentable: false, capabilities: Self.dvDisplay) == .dolbyVision)
+        // Non-Dolby Vision sources pass through.
+        #expect(AetherEngine.rebuildClampedVideoFormat(
+            sourceFormat: .hdr10Plus, baseTransfer: AVCOL_TRC_SMPTE2084, dolbyVisionHandling: .baseLayerOnly,
+            baseLayerPresentable: false, capabilities: Self.dvDisplay) == .hdr10Plus)
+    }
+
+    @Test("Remounting a route recomputes the state even when the route format is unchanged")
+    @MainActor
+    func remountRecomputesWithSameRouteFormat() throws {
+        let engine = try AetherEngine()
+        engine.playbackBackend = .native
+        engine.routeVideoFormat = .dolbyVision
+        engine.videoFormat = .dolbyVision
+        #expect(engine.dynamicRangeState == .confirmed(.dolbyVision))
+        // stopInternal's teardown drops the route; the state is left alone while it is rebuilt.
+        engine.playbackBackend = .none
+        #expect(engine.dynamicRangeState == .confirmed(.dolbyVision))
+        // The rebuilt session inherits a display refusal (AE#849), with the same route format.
+        engine.masterRefusedByDisplay = true
+        engine.playbackBackend = .native
+        #expect(engine.routeVideoFormat == .dolbyVision)
+        #expect(engine.dynamicRangeState == .confirmed(.sdr))
+        engine.stop()
     }
 
     @Test("Profile 7 and 8.1 under .baseLayerOnly report their HDR10 base layer",
@@ -294,6 +412,31 @@ struct RouteDrivenDynamicRangeStateTests {
         #expect(AetherEngine.dynamicRangeState(
             route: .software, routeFormat: .hdr10, presentedFormat: .sdr,
             panelNeedsConfirmation: true, hdrSentToPanel: false, hdrRefusedByDisplay: false) == .confirmed(.sdr))
+    }
+
+    @Test("Both AV1 decoders attach a Profile 10.1 RPU, so the software route presents Dolby Vision")
+    func av1RPUOnEitherDecoder() throws {
+        let context = try #require(avformat_alloc_context())
+        defer { avformat_free_context(context) }
+        let stream = try #require(avformat_new_stream(context, nil))
+        let av1 = DVCodecpar(profile: 10, blCompatibilityID: 1, codecID: AV_CODEC_ID_AV1)
+        #expect(avcodec_parameters_copy(stream.pointee.codecpar, av1.ptr) >= 0)
+        let software = SoftwareVideoDecoder()
+        defer { software.close() }
+        #expect(SoftwarePlaybackHost.decoderAttachesAV1DolbyVisionRPU(software, stream: stream))
+        #expect(AetherEngine.softwareRouteVideoFormat(
+            transfer: AVCOL_TRC_SMPTE2084,
+            attachesDolbyVisionRPU: SoftwarePlaybackHost.decoderAttachesAV1DolbyVisionRPU(software, stream: stream))
+            == .dolbyVision)
+        let hardware = HardwareVideoDecoder()
+        defer { hardware.close() }
+        #expect(SoftwarePlaybackHost.decoderAttachesAV1DolbyVisionRPU(hardware, stream: stream)
+                == HardwareVideoDecoder.decodesAV1DolbyVision(stream: stream))
+
+        // No 10.1 record, no RPU: an HEVC Profile 8.1 on the software decoder stays its PQ base.
+        let hevc = DVCodecpar(profile: 8, blCompatibilityID: 1)
+        #expect(avcodec_parameters_copy(stream.pointee.codecpar, hevc.ptr) >= 0)
+        #expect(!SoftwarePlaybackHost.decoderAttachesAV1DolbyVisionRPU(software, stream: stream))
     }
 
     // MARK: - Reset
