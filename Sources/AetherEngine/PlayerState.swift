@@ -611,6 +611,9 @@ public struct LoadOptions: Sendable, Equatable {
     /// for every other one, decided once the source is open. It is the per-library form of the same
     /// choice: "play my UHD Blu-ray rips as HDR10" without losing Dolby Vision on streaming-style 8.1.
     public var dolbyVisionHandling: DolbyVisionHandling
+    /// What the native path does with HDR10+ in the video stream: `.keep` (the default) or `.strip`, which
+    /// presents the stream as plain HDR10. See `HDR10PlusHandling`.
+    public var hdr10PlusHandling: HDR10PlusHandling = .keep
 
     /// What to show a video stream as when it carries no colour description at all (AE#1103). Some
     /// IPTV and re-encoded files are HDR10 with every tag stripped (no VUI colour, no HDR SEI, no

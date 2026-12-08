@@ -1421,6 +1421,8 @@ final class HLSSegmentProducer: @unchecked Sendable {
     /// The in-process tap of `LoadOptions.dualLayerRoute == .avPlayerOutput`: sees each Profile 7 packet
     /// before the 8.1 conversion and again once it is written. Nil on every other session.
     var videoPacketTapProvider: (@Sendable () -> VideoPacketTap?)?
+    /// `LoadOptions.hdr10PlusHandling == .strip`: drop HDR10+ from every video packet before it is muxed.
+    var stripsHDR10Plus = false
 
     /// Monotonic producer generation, reported with every frame time so a consumer can drop entries from an
     /// epoch whose segments a restart has since rewritten (#260).
@@ -5499,6 +5501,11 @@ final class HLSSegmentProducer: @unchecked Sendable {
         )
 
         packet.pointee.stream_index = muxer.videoOutputStreamIndex
+
+        // Before the detection below, so a stripped stream never flips `videoFormat` to `.hdr10Plus`.
+        if stripsHDR10Plus {
+            HDR10PlusMetadataScan.stripHDR10Plus(packet, codecID: videoConfig.codecpar.pointee.codec_id, framing: a53NALFraming)
+        }
 
         if !hdr10PlusDetected, HDR10PlusMetadataScan.packetCarriesHDR10Plus(
             packet, codecParameters: videoConfig.codecpar, framing: a53NALFraming

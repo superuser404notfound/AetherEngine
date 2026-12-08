@@ -769,6 +769,14 @@ HDR10+ metadata (ST 2094-40) stays in the HEVC bitstream as user-data-registered
 - It is debounced across producer restarts, so a scrub does not re-fire it.
 - Hosts can drive an HDR10+ badge or analytics hook off the `$videoFormat` transition.
 
+**Removing HDR10+.** `LoadOptions.hdr10PlusHandling = .strip` presents an HDR10+ source as plain HDR10.
+
+- The producer drops each SEI NAL unit that carries a valid ST 2094-40 payload, and `AV_PKT_DATA_DYNAMIC_HDR10_PLUS` side data, before the packet is muxed. Units are judged with the same validator the detection uses.
+- The strip runs before the detection, so `videoFormat` stays `.hdr10`.
+- Dolby Vision RPUs, the static HDR10 SEI and every other unit stay.
+- H.264 and HEVC on the native path. Other codecs pass unchanged.
+- A host uses it to show the same title with and without the dynamic metadata, or for a panel that handles HDR10+ badly. The default is `.keep`.
+
 **The metadata probe.** The opt-in metadata probe uses the same structural validator.
 
 - Codec metadata framing, registered T.35 identifiers and the complete ST 2094-40 payload must all be valid. A matching byte sequence inside compressed picture data is not metadata.

@@ -10,7 +10,13 @@ the public-API contract.
 
 ## [Unreleased]
 
-_Nothing yet._
+### Added
+
+- **`LoadOptions.hdr10PlusHandling = .strip` presents an HDR10+ source as plain HDR10.** There was no way to
+  play such a title without its dynamic metadata, so a host could not show the two side by side or work
+  around a panel that handles HDR10+ badly. Now the producer drops the HDR10+ SEI units and side data before
+  muxing, and `videoFormat` reads `.hdr10`. Dolby Vision RPUs and the static HDR10 metadata stay. The default,
+  `.keep`, changes nothing.
 
 ## [7.79.1] - 2026-12-07
 
