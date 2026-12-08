@@ -79,6 +79,13 @@ enum AirPlayPlaylistDecision {
         playlist == .master
     }
 
+    /// Whether the receiver mounts the session's primary master, the only playlist that carries a
+    /// cross-compatible Dolby Vision's SUPPLEMENTAL-CODECS brand. `.media` drops it even while the session
+    /// itself still serves that master locally, so the route presents the base layer.
+    static func mountsPrimaryMaster(_ playlist: ReceiverPlaylist) -> Bool {
+        playlist == .master
+    }
+
     /// Whether a wireless-AirPlay route change has to reload the session so the playback URL is re-resolved
     /// for the new route (#86, and #316 for the second case).
     ///

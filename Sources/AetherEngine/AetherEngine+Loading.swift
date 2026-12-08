@@ -1675,12 +1675,8 @@ extension AetherEngine {
         #if !DolbyVisionFelCurves
         if dolbyVisionConversion == .profile7ToProfile81 { dolbyVisionFoldState = .notBuilt }
         #endif
-        routeVideoFormat = Self.loopbackRouteVideoFormat(
-            clampedFormat: sessionClampedVideoFormat,
-            servedRange: session.servedVideoRange,
-            dolbyVisionNeedsMasterBrand: session.servedDolbyVisionNeedsMasterBrand,
-            masterBrandServed: session.servingMasterPlaylist,
-            sourceCarriesHDR10Plus: sourceCarriesHDR10PlusMetadata)
+        routeVideoFormat = mountedLoopbackRouteVideoFormat(
+            session: session, primaryMasterMounted: served.primaryMasterMounted)
         extractorYieldState.activate(session: session)
 
         // #15: the stores were created before start() (above) so the VideoSegmentProvider got the references at
@@ -3227,6 +3223,14 @@ extension AetherEngine {
                 // Same resolved origin as the first load (see sourceStartSeconds).
                 reopenedStartSeconds = pre.resolvedSourceStartOrigin
             }
+        }
+        // A custom disc's title switch arrives here without a probe, and stopInternal keeps the outgoing
+        // title's source format: the clamp below would describe the previous title (an SDR title's clamp
+        // over the HDR10 title the new session serves).
+        if let inputs = Self.rebuildSourceInputs(
+            titleChanged: customPreopened != nil && titleChanges,
+            reopenedVideoStream: customPreopened.flatMap { $0.stream(at: $0.videoStreamIndex) }) {
+            adoptRebuildSourceInputs(inputs)
         }
 
         // A same-title custom reload passes its title ID too. Keep any decoded progressive

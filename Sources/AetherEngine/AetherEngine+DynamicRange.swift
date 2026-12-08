@@ -1,4 +1,5 @@
 import Foundation
+import AetherLibavformat
 import AetherLibavutil
 
 /// `dynamicRangeState`: the dynamic range the mounted route puts on the display, for a host that has to
@@ -50,6 +51,19 @@ extension AetherEngine {
         return sourceCarriesHDR10Plus ? hdr10PlusUpgradedFormat(format) : format
     }
 
+    /// The route format of the loopback session as the player mounts it. `primaryMasterMounted` comes from
+    /// the playlist actually handed to the player (`airPlayAdjustedPlayback`), not from
+    /// `servingMasterPlaylist`: an AirPlay receiver that refused an HDR master is handed `media.m3u8`
+    /// while the session goes on serving the master locally.
+    func mountedLoopbackRouteVideoFormat(session: HLSVideoEngine, primaryMasterMounted: Bool) -> VideoFormat {
+        Self.loopbackRouteVideoFormat(
+            clampedFormat: sessionClampedVideoFormat,
+            servedRange: session.servedVideoRange,
+            dolbyVisionNeedsMasterBrand: session.servedDolbyVisionNeedsMasterBrand,
+            masterBrandServed: primaryMasterMounted,
+            sourceCarriesHDR10Plus: sourceCarriesHDR10PlusMetadata)
+    }
+
     /// A Dolby Vision route format with the master brand gone: the HDR10 or HLG base layer it serves.
     /// Anything else is already what the base layer presents and passes through.
     nonisolated static func baseLayerRouteVideoFormat(_ format: VideoFormat, servedRange: HLSVideoRange) -> VideoFormat {
@@ -78,6 +92,56 @@ extension AetherEngine {
         return effectiveVideoFormat(
             detected: sourceFormat, baseTransfer: baseTransfer,
             capabilities: presentsBaseLayer ? capabilities.withoutDolbyVision() : capabilities)
+    }
+
+    /// What the load's probe reads off the video stream for the format clamp and the source labels. A
+    /// rebuild that stays on the same title keeps the probe's values; a disc title switch on a custom
+    /// source reaches the rebuild without a probe, so it reads them again from the reopened title.
+    struct DynamicRangeSourceInputs: Equatable {
+        var format: VideoFormat = .sdr
+        var baseTransfer: AVColorTransferCharacteristic = AVCOL_TRC_UNSPECIFIED
+        var dvProfile: Int?
+        var dvBLCompatID: Int?
+        var baseLayerPresentable = false
+
+        /// The probe's reading of `stream`, or the no-video defaults the probe keeps when there is none.
+        nonisolated init(stream: UnsafeMutablePointer<AVStream>?) {
+            guard let stream, let codecpar = stream.pointee.codecpar else { return }
+            let dv = AetherEngine.dvConfig(stream: stream)
+            format = AetherEngine.detectVideoFormat(stream: stream)
+            baseTransfer = codecpar.pointee.color_trc
+            dvProfile = dv?.profile
+            dvBLCompatID = dv?.blCompatID
+            baseLayerPresentable = VideoRoutingPolicy.dolbyVisionBaseLayerIsPresentable(
+                codecID: codecpar.pointee.codec_id,
+                dvProfile: dv?.profile,
+                dvBlCompatID: dv?.blCompatID,
+                colorTransfer: codecpar.pointee.color_trc,
+                colorMatrix: codecpar.pointee.color_space)
+        }
+    }
+
+    /// The clamp inputs a rebuild has to take again, or nil to keep the cached ones. Only a disc title
+    /// switch changes the video stream; an audio switch or a same-title reload reopens the same one.
+    nonisolated static func rebuildSourceInputs(
+        titleChanged: Bool,
+        reopenedVideoStream: UnsafeMutablePointer<AVStream>?
+    ) -> DynamicRangeSourceInputs? {
+        titleChanged ? DynamicRangeSourceInputs(stream: reopenedVideoStream) : nil
+    }
+
+    /// Adopt a reopened title's source inputs. The HDR10+ evidence belonged to the outgoing title; the
+    /// rebuilt session detects the new one's T.35 payload itself.
+    func adoptRebuildSourceInputs(_ inputs: DynamicRangeSourceInputs) {
+        sourceDVBLCompatID = inputs.dvBLCompatID
+        sourceDolbyVisionBaseLayerPresentable = inputs.baseLayerPresentable
+        sourceVideoFormat = inputs.format
+        sessionVideoBaseTransfer = inputs.baseTransfer
+        sourceDVProfile = inputs.dvProfile
+        // The outgoing title's RPU reading would correct the new title's record (AE#532) on the rebuild's
+        // `sessionDolbyVisionHandling`; the new title has not been read.
+        sourceDolbyVisionRPUProfile = nil
+        sourceCarriesHDR10PlusMetadata = false
     }
 
     /// The format the software host presents: the decoded transfer (the same test that turns the display

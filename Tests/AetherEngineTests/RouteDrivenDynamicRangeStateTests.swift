@@ -150,6 +150,26 @@ struct RouteDrivenDynamicRangeStateTests {
                 == .dolbyVision)
     }
 
+    @Test("A Profile 8.1 an AirPlay receiver mounts as the media playlist reports its HDR10 base")
+    func airPlayMediaPlaylistDropsDolbyVisionBrand() throws {
+        let par = DVCodecpar(profile: 8, blCompatibilityID: 1)
+        // The receiver refused this HDR master before: it is handed `media.m3u8` while the session still
+        // serves the primary master locally (`servingMasterPlaylist` stays true).
+        let refused = AirPlayPlaylistDecision.playlistForReceiver(
+            servingMasterPlaylist: true, sourceIsHDR: true, receiverRefusedHDRMaster: true)
+        #expect(refused == .media)
+        #expect(!AirPlayPlaylistDecision.mountsPrimaryMaster(refused))
+        #expect(try Self.loopbackFormat(par, handling: .automatic,
+                                        masterBrandServed: AirPlayPlaylistDecision.mountsPrimaryMaster(refused))
+                == .hdr10)
+        // A receiver offered the primary master keeps the brand and the Dolby Vision it engages.
+        let offered = AirPlayPlaylistDecision.playlistForReceiver(
+            servingMasterPlaylist: true, sourceIsHDR: true, receiverRefusedHDRMaster: false)
+        #expect(try Self.loopbackFormat(par, handling: .automatic,
+                                        masterBrandServed: AirPlayPlaylistDecision.mountsPrimaryMaster(offered))
+                == .dolbyVision)
+    }
+
     @Test("tvOS: a proven panel after a startup fallback reports the route's base layer, not the load's clamp")
     func provenPanelAfterFallbackFollowsRoute() {
         // `videoFormat` is still the load's `.dolbyVision`; the mounted media playlist serves the HDR10 base.
@@ -278,6 +298,94 @@ struct RouteDrivenDynamicRangeStateTests {
     func profile81OnDVDisplay() throws {
         let format = try Self.loopbackFormat(DVCodecpar(profile: 8, blCompatibilityID: 1), handling: .automatic)
         #expect(format == .dolbyVision)
+    }
+
+    // MARK: - Disc title switch
+
+    /// A video stream whose codec parameters are `par`'s, owned by `context`.
+    private static func videoStream(
+        in context: UnsafeMutablePointer<AVFormatContext>, copying par: UnsafePointer<AVCodecParameters>
+    ) throws -> UnsafeMutablePointer<AVStream> {
+        let stream = try #require(avformat_new_stream(context, nil))
+        #expect(avcodec_parameters_copy(stream.pointee.codecpar, par) >= 0)
+        return stream
+    }
+
+    @Test("A custom disc's title switch from an SDR title to an HDR10 one clamps on the new title")
+    func titleSwitchTakesReopenedTitleInputs() throws {
+        let context = try #require(avformat_alloc_context())
+        defer { avformat_free_context(context) }
+        let hdr10 = try #require(avcodec_parameters_alloc())
+        defer { var p: UnsafeMutablePointer<AVCodecParameters>? = hdr10; avcodec_parameters_free(&p) }
+        hdr10.pointee.codec_type = AVMEDIA_TYPE_VIDEO
+        hdr10.pointee.codec_id = AV_CODEC_ID_HEVC
+        hdr10.pointee.color_trc = AVCOL_TRC_SMPTE2084
+        hdr10.pointee.color_space = AVCOL_SPC_BT2020_NCL
+        hdr10.pointee.color_primaries = AVCOL_PRI_BT2020
+        let stream = try Self.videoStream(in: context, copying: hdr10)
+
+        let inputs = try #require(AetherEngine.rebuildSourceInputs(titleChanged: true, reopenedVideoStream: stream))
+        #expect(inputs.format == .hdr10)
+        #expect(inputs.baseTransfer == AVCOL_TRC_SMPTE2084)
+        #expect(inputs.dvProfile == nil)
+        // The outgoing SDR title's cached clamp would keep the PQ route at `.confirmed(.sdr)`.
+        let stale = AetherEngine.rebuildClampedVideoFormat(
+            sourceFormat: .sdr, baseTransfer: AVCOL_TRC_BT709, dolbyVisionHandling: .automatic,
+            baseLayerPresentable: false, capabilities: Self.dvDisplay)
+        #expect(Self.edrState(AetherEngine.loopbackRouteVideoFormat(
+            clampedFormat: stale, servedRange: .pq, sourceCarriesHDR10Plus: false)) == .confirmed(.sdr))
+        let refreshed = AetherEngine.rebuildClampedVideoFormat(
+            sourceFormat: inputs.format, baseTransfer: inputs.baseTransfer, dolbyVisionHandling: .automatic,
+            baseLayerPresentable: inputs.baseLayerPresentable, capabilities: Self.dvDisplay)
+        #expect(Self.edrState(AetherEngine.loopbackRouteVideoFormat(
+            clampedFormat: refreshed, servedRange: .pq, sourceCarriesHDR10Plus: false)) == .confirmed(.hdr10))
+    }
+
+    @Test("A title switch reads a Dolby Vision title's record; a same-title rebuild keeps the cached inputs")
+    func titleSwitchReadsDolbyVisionRecord() throws {
+        let context = try #require(avformat_alloc_context())
+        defer { avformat_free_context(context) }
+        let par = DVCodecpar(profile: 8, blCompatibilityID: 1)
+        let stream = try Self.videoStream(in: context, copying: par.ptr)
+
+        let inputs = try #require(AetherEngine.rebuildSourceInputs(titleChanged: true, reopenedVideoStream: stream))
+        #expect(inputs.format == .dolbyVision)
+        #expect(inputs.dvProfile == 8)
+        #expect(inputs.dvBLCompatID == 1)
+        #expect(inputs.baseLayerPresentable)
+        // An audio switch or a same-title reload reopens the same stream: nothing to take again.
+        #expect(AetherEngine.rebuildSourceInputs(titleChanged: false, reopenedVideoStream: stream) == nil)
+        // A title with no video stream reads the probe's no-video defaults, not the previous title's.
+        #expect(AetherEngine.rebuildSourceInputs(titleChanged: true, reopenedVideoStream: nil)
+                == AetherEngine.DynamicRangeSourceInputs(stream: nil))
+        #expect(AetherEngine.DynamicRangeSourceInputs(stream: nil).format == .sdr)
+    }
+
+    @Test("Adopting a reopened title's inputs replaces the outgoing title's source state")
+    @MainActor
+    func adoptingTitleInputsReplacesSourceState() throws {
+        let engine = try AetherEngine()
+        defer { engine.stop() }
+        engine.sourceVideoFormat = .hdr10Plus
+        engine.sourceCarriesHDR10PlusMetadata = true
+        engine.sourceDVProfile = nil
+        engine.sessionVideoBaseTransfer = AVCOL_TRC_SMPTE2084
+
+        var inputs = AetherEngine.DynamicRangeSourceInputs(stream: nil)
+        inputs.format = .dolbyVision
+        inputs.baseTransfer = AVCOL_TRC_ARIB_STD_B67
+        inputs.dvProfile = 8
+        inputs.dvBLCompatID = 4
+        inputs.baseLayerPresentable = true
+        engine.adoptRebuildSourceInputs(inputs)
+
+        #expect(engine.sourceVideoFormat == .dolbyVision)
+        #expect(engine.sessionVideoBaseTransfer == AVCOL_TRC_ARIB_STD_B67)
+        #expect(engine.sourceDVProfile == 8)
+        #expect(engine.sourceDVBLCompatID == 4)
+        #expect(engine.sourceDolbyVisionBaseLayerPresentable)
+        // The HDR10+ evidence was the outgoing title's; the rebuilt session detects the new one's.
+        #expect(!engine.sourceCarriesHDR10PlusMetadata)
     }
 
     // MARK: - HDR10+
