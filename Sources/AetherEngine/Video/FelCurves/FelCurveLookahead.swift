@@ -57,6 +57,13 @@ final class FelCurveLookahead {
     /// The enhancement layer's VPS, SPS and PPS, kept for the next open in case a later keyframe does
     /// not repeat them.
     private var enhancementParameterSets: [[UInt8]]?
+    /// The base layer's in-band VPS, SPS and PPS from the last keyframe that carried them. Used once the
+    /// stream's configuration record cannot open a session: an `hev1` track whose `hvcC` lists no parameter
+    /// sets carries them only in-band.
+    private var baseParameterSets: [[UInt8]]?
+    /// Latched once the base decoder opened from `baseParameterSets` after the stream's configuration record
+    /// failed, so later fits go straight to the in-band sets.
+    private var baseOpensFromParameterSets = false
     /// The decoders write their open lines the first time only, since they open again for every fit.
     private var baseDecoderOpened = false
     private var enhancementDecoderOpened = false
@@ -139,7 +146,7 @@ final class FelCurveLookahead {
                     // base decoder that cannot open reports failed, never active first. Nothing is held yet,
                     // so the gate may start here even off a keyframe.
                     updateBypass()
-                    if !bypassing { _ = openBaseDecoder() }
+                    if !bypassing { _ = openBaseDecoder(keyframe: packet) }
                 }
                 reportState()
             }
@@ -383,7 +390,7 @@ final class FelCurveLookahead {
     /// decoder for the whole film. Reopening per fit cost no measurable time on an M3 Max
     /// (dolby-vision-fel.md, "What it holds in memory").
     private func decode(_ frames: [Frame], wanted: Set<Int64>, spacing: Int64) -> [Int64: PicturePair] {
-        guard let base = openBaseDecoder() else { return [:] }
+        guard let base = openBaseDecoder(keyframe: frames.first?.packet) else { return [:] }
         defer { closeDecoders() }
         // One failed open per fit, not one per enhancement packet.
         var enhancementOpenFailed = false
@@ -415,15 +422,17 @@ final class FelCurveLookahead {
         return pictures.pairs()
     }
 
-    private func openBaseDecoder() -> HardwareVideoDecoder? {
+    /// Opens the base-layer decoder for a fit. `keyframe` is the packet the fit decodes first; its in-band
+    /// parameter sets open the decoder when the stream's configuration record cannot.
+    private func openBaseDecoder(keyframe: UnsafeMutablePointer<AVPacket>?) -> HardwareVideoDecoder? {
         if let baseDecoder { return baseDecoder }
         guard !baseDecoderFailed else { return nil }
-        let decoder = HardwareVideoDecoder()
-        decoder.appliesOutputMetadata = false
-        decoder.logsOpen = !baseDecoderOpened
-        let store = pictures
+        if let keyframe, let sets = Self.baseParameterSets(in: keyframe, framing: framing) {
+            baseParameterSets = sets
+        }
+        let decoder: HardwareVideoDecoder
         do {
-            try decoder.open(stream: stream) { buffer, time, _ in store.put(buffer, at: time, layer: 0) }
+            decoder = try makeBaseDecoder()
         } catch {
             // A reopen that fails mid-film costs only this fit. Its scenes keep the stream's mapping and the
             // next fit tries again, until `maxReopenFailures` in a row say the session is not coming back.
@@ -445,6 +454,49 @@ final class FelCurveLookahead {
         baseDecoderOpened = true
         reopenFailures = 0
         return decoder
+    }
+
+    /// The stream's configuration record first, then the keyframe's in-band VPS, SPS and PPS, as the
+    /// enhancement decoder and `DualLayerVideoDecoder` open. A Profile 7 `hev1` MP4 whose `hvcC` has no
+    /// parameter-set arrays fails the first with `sessionCreationFailed(-4)` and opens with the second.
+    private func makeBaseDecoder() throws -> HardwareVideoDecoder {
+        let store = pictures
+        let onFrame: DecodedFrameHandler = { buffer, time, _ in store.put(buffer, at: time, layer: 0) }
+        func fresh() -> HardwareVideoDecoder {
+            let decoder = HardwareVideoDecoder()
+            decoder.appliesOutputMetadata = false
+            decoder.logsOpen = !baseDecoderOpened
+            return decoder
+        }
+        var streamError: Error?
+        if !baseOpensFromParameterSets {
+            let decoder = fresh()
+            do {
+                try decoder.open(stream: stream, onFrame: onFrame)
+                return decoder
+            } catch {
+                streamError = error
+            }
+        }
+        guard let sets = baseParameterSets else { throw streamError ?? VideoDecoderError.noExtradata }
+        let decoder = fresh()
+        try decoder.open(parameterSets: sets, timeBase: timeBase, onFrame: onFrame)
+        if let streamError {
+            baseOpensFromParameterSets = true
+            EngineLog.emit("[FelCurves] base-layer decoder opened from the keyframe's in-band parameter sets; "
+                           + "the stream's configuration record did not open one (\(streamError))",
+                           category: .session)
+        }
+        return decoder
+    }
+
+    /// The base layer's VPS, SPS and PPS in a Profile 7 access unit, nil unless it carries all three. The
+    /// enhancement layer's NALs sit inside type 63 NALs, so a top-level walk sees only the base layer's.
+    /// Only 4-byte length-prefixed framing, the one `open(parameterSets:)` decodes.
+    static func baseParameterSets(in packet: UnsafeMutablePointer<AVPacket>,
+                                  framing: VideoNALFraming) -> [[UInt8]]? {
+        guard framing == .lengthPrefixed(size: 4) else { return nil }
+        return parameterSets(in: packet)
     }
 
     /// True while either lookahead decoder holds a VideoToolbox session; false between fits (AE#1209).
