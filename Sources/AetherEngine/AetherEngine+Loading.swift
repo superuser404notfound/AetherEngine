@@ -2462,8 +2462,12 @@ extension AetherEngine {
             inverseTelecine: inverseTelecine
         )
         host.prefersVideoToolbox = loadedOptions.softwarePathHardwareDecode
-        host.onFirstHDR10PlusDetected = { [weak self] in
-            Task { @MainActor in self?.handleHDR10PlusDetected() }
+        // A retired host's queued detection must not reach the next session's HDR10+ latch or route format.
+        host.onFirstHDR10PlusDetected = { [weak self, weak host] in
+            Task { @MainActor in
+                guard let self, let host, self.softwareHost === host else { return }
+                self.handleHDR10PlusDetected()
+            }
         }
         host.onDecodedVideoFormat = { [weak self, weak host] format in
             Task { @MainActor in
@@ -2672,8 +2676,11 @@ extension AetherEngine {
             throw error
         }
         // A rebuild keeps the session's HDR10+ evidence; a fresh load has none yet and takes it later.
-        routeVideoFormat = sourceCarriesHDR10PlusMetadata
-            ? Self.hdr10PlusUpgradedFormat(host.presentedVideoFormat) : host.presentedVideoFormat
+        let hostFormat = Self.softwareRouteDisplayFormat(
+            host.presentedVideoFormat,
+            displayCapabilities: sessionObservedDisplayCaps?.assertingDolbyVision(loadedOptions.panelPresentsDolbyVision),
+            perModeCapabilitiesObservable: Self.perModeDisplayCapabilitiesObservable)
+        routeVideoFormat = sourceCarriesHDR10PlusMetadata ? Self.hdr10PlusUpgradedFormat(hostFormat) : hostFormat
         #if DEBUG
         softwareHostLoadedForTesting?(host)
         #endif
@@ -3157,6 +3164,7 @@ extension AetherEngine {
                 }
                 EngineLog.emit("[AetherEngine] reload: custom reader reopen failed: \(error)", category: .engine)
                 activeAudioTrackIndex = previousAudioIndex
+                publishNoDynamicRange()
                 publishError(.reloadFailed, "Reload failed: \(error.localizedDescription)", underlying: error)
                 return error
             }
@@ -3188,6 +3196,7 @@ extension AetherEngine {
                 }
                 EngineLog.emit("[AetherEngine] reload: disc URL reopen failed: \(error)", category: .engine)
                 activeAudioTrackIndex = previousAudioIndex
+                publishNoDynamicRange()
                 publishError(.reloadFailed, "Reload failed: \(error.localizedDescription)", underlying: error)
                 return error
             }
@@ -3226,9 +3235,12 @@ extension AetherEngine {
         }
         // A custom disc's title switch arrives here without a probe, and stopInternal keeps the outgoing
         // title's source format: the clamp below would describe the previous title (an SDR title's clamp
-        // over the HDR10 title the new session serves).
+        // over the HDR10 title the new session serves). A background resume reopens the same title with
+        // `outgoingDiscTitleID` already cleared; it hands back its parked deinterlace decision, which a
+        // title switch never does (the verdict below reads the same signal), and keeps the cached inputs
+        // with their HDR10+ evidence.
         if let inputs = Self.rebuildSourceInputs(
-            titleChanged: customPreopened != nil && titleChanges,
+            titleChanged: customPreopened != nil && restoredDeinterlaceWarmupDecision == nil && titleChanges,
             reopenedVideoStream: customPreopened.flatMap { $0.stream(at: $0.videoStreamIndex) }) {
             adoptRebuildSourceInputs(inputs)
         }
@@ -3492,6 +3504,7 @@ extension AetherEngine {
                 category: .engine
             )
             activeAudioTrackIndex = previousAudioIndex
+            publishNoDynamicRange()
             // The rebuilt session failed while starting (a full disk, AE#1124): its kind says more than
             // "the switch failed", and a host that retries the switch would only hit it again.
             if let failure = error as? HLSVideoEngine.VODSourceFailure {
@@ -3611,6 +3624,7 @@ extension AetherEngine {
                         category: .engine
                     )
                     self.stopInternal()
+                    self.publishNoDynamicRange()
                     self.publishError(.liveReloadNeverReady, "Live reload failed: player never became ready")
                     return
                 }

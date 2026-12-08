@@ -243,11 +243,13 @@ struct RouteDrivenDynamicRangeStateTests {
         // stopInternal's teardown drops the route; the state is left alone while it is rebuilt.
         engine.playbackBackend = .none
         #expect(engine.dynamicRangeState == .confirmed(.dolbyVision))
-        // The rebuilt session inherits a display refusal (AE#849), with the same route format.
+        // The rebuilt session inherits a display refusal (AE#849), with the same route format. It moves the
+        // state only where the panel has to confirm HDR; a panel that engages HDR on demand keeps the route's.
         engine.masterRefusedByDisplay = true
         engine.playbackBackend = .native
         #expect(engine.routeVideoFormat == .dolbyVision)
-        #expect(engine.dynamicRangeState == .confirmed(.sdr))
+        #expect(engine.dynamicRangeState == (AetherEngine.dynamicRangeNeedsPanelConfirmation
+            ? .confirmed(.sdr) : .confirmed(.dolbyVision)))
         engine.stop()
     }
 
@@ -469,11 +471,12 @@ struct RouteDrivenDynamicRangeStateTests {
             route: .loopback, routeFormat: format, presentedFormat: .sdr,
             panelNeedsConfirmation: true, hdrSentToPanel: false, hdrRefusedByDisplay: true)
             == .confirmed(.sdr))
-        // The refusal wins on every platform.
+        // A panel that engages HDR on demand took the master however it was presenting (AE#849): the
+        // refusal was about the master, and the media fallback still reaches EDR.
         #expect(AetherEngine.dynamicRangeState(
             route: .loopback, routeFormat: format, presentedFormat: format,
             panelNeedsConfirmation: false, hdrSentToPanel: false, hdrRefusedByDisplay: true)
-            == .confirmed(.sdr))
+            == .confirmed(format))
     }
 
     @Test("tvOS: an HDR source routed media-direct to an unproven panel sends no HDR and is SDR")
@@ -484,17 +487,18 @@ struct RouteDrivenDynamicRangeStateTests {
             == .confirmed(.sdr))
     }
 
-    @Test("A display refusal on a mounted loopback session republishes confirmed SDR")
+    @Test("A display refusal republishes confirmed SDR only where the panel has to confirm HDR")
     @MainActor
     func engineRefusalRepublishes() throws {
         let engine = try AetherEngine()
         engine.playbackBackend = .native
-        engine.routeVideoFormat = .dolbyVision
-        engine.videoFormat = .dolbyVision
-        #expect(engine.dynamicRangeState == .confirmed(.dolbyVision))
+        engine.routeVideoFormat = .hdr10
+        engine.videoFormat = .hdr10
+        #expect(engine.dynamicRangeState == .confirmed(.hdr10))
         engine.masterRefusedByDisplay = true
         engine.recomputeDynamicRangeState()
-        #expect(engine.dynamicRangeState == .confirmed(.sdr))
+        #expect(engine.dynamicRangeState == (AetherEngine.dynamicRangeNeedsPanelConfirmation
+            ? .confirmed(.sdr) : .confirmed(.hdr10)))
         #expect(engine.videoRoute == .loopback)
         engine.stop()
     }
@@ -520,6 +524,22 @@ struct RouteDrivenDynamicRangeStateTests {
         #expect(AetherEngine.dynamicRangeState(
             route: .software, routeFormat: .hdr10, presentedFormat: .sdr,
             panelNeedsConfirmation: true, hdrSentToPanel: false, hdrRefusedByDisplay: false) == .confirmed(.sdr))
+    }
+
+    @Test("The software route's Dolby Vision follows the display table where one can be read")
+    func softwareRouteDisplayClamp() {
+        // tvOS / iOS table without Dolby Vision: the RPU frame presents its HDR10 base, like the loopback clamp.
+        #expect(AetherEngine.softwareRouteDisplayFormat(
+            .dolbyVision, displayCapabilities: Self.hdr10Display, perModeCapabilitiesObservable: true) == .hdr10)
+        #expect(AetherEngine.softwareRouteDisplayFormat(
+            .dolbyVision, displayCapabilities: Self.dvDisplay, perModeCapabilitiesObservable: true) == .dolbyVision)
+        // macOS has no per-mode table and its RPU still reaches the pixels (AE#515); no table is no evidence.
+        #expect(AetherEngine.softwareRouteDisplayFormat(
+            .dolbyVision, displayCapabilities: Self.hdr10Display, perModeCapabilitiesObservable: false) == .dolbyVision)
+        #expect(AetherEngine.softwareRouteDisplayFormat(
+            .dolbyVision, displayCapabilities: nil, perModeCapabilitiesObservable: true) == .dolbyVision)
+        #expect(AetherEngine.softwareRouteDisplayFormat(
+            .hlg, displayCapabilities: Self.hdr10Display, perModeCapabilitiesObservable: true) == .hlg)
     }
 
     @Test("Both AV1 decoders attach a Profile 10.1 RPU, so the software route presents Dolby Vision")
@@ -557,6 +577,25 @@ struct RouteDrivenDynamicRangeStateTests {
         #expect(AetherEngine.dynamicRangeState(
             route: .audio, routeFormat: .hdr10, presentedFormat: .hdr10,
             panelNeedsConfirmation: false, hdrSentToPanel: true, hdrRefusedByDisplay: false) == .confirmed(.sdr))
+    }
+
+    @Test("iOS and macOS: a display not eligible for HDR reads confirmed SDR, since AVPlayer tone-maps")
+    @MainActor
+    func ineligibleDisplayIsSDR() throws {
+        let engine = try AetherEngine()
+        engine.playbackBackend = .native
+        engine.routeVideoFormat = .hdr10
+        engine.videoFormat = .hdr10
+        // No table observed for the session yet: no evidence either way.
+        #expect(engine.dynamicRangeState == .confirmed(.hdr10))
+        engine.sessionObservedDisplayCaps = .onDemandEDRDisplay(hdrEligible: false)
+        engine.recomputeDynamicRangeState()
+        #expect(engine.dynamicRangeState == (AetherEngine.dynamicRangeNeedsPanelConfirmation
+            ? .confirmed(.hdr10) : .confirmed(.sdr)))
+        engine.sessionObservedDisplayCaps = .onDemandEDRDisplay(hdrEligible: true)
+        engine.recomputeDynamicRangeState()
+        #expect(engine.dynamicRangeState == .confirmed(.hdr10))
+        engine.stop()
     }
 
     @Test("stop() resets the state to confirmed SDR")

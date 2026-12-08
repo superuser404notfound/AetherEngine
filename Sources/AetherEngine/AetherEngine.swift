@@ -707,9 +707,9 @@ public final class AetherEngine: ObservableObject {
     /// The dynamic range the mounted video route puts on the display, and whether the display confirmed
     /// it. Derived from the route rather than the source: a Dolby Vision Profile 8.2 the route strips
     /// reads `.confirmed(.sdr)`, a `.baseLayerOnly` Profile 7 / 8.1 / 8.4 reads its base layer, a
-    /// genuine Profile 5 stays `.dolbyVision` on a display that presents Dolby Vision (`.hdr10` on one
-    /// without it), and a cross-compatible Dolby Vision reads its base layer once a startup or display
-    /// fallback leaves the primary master. On tvOS an HDR master sent to a panel that has not proven
+    /// genuine Profile 5 stays `.dolbyVision` on a display that presents Dolby Vision (`.hdr10` on an
+    /// HDR10 display without it), and a cross-compatible Dolby Vision reads its base layer once a startup
+    /// or display fallback leaves the primary master. On tvOS an HDR master sent to a panel that has not proven
     /// HDR reads `.unconfirmedSent`, turns `.confirmed` once the panel answers, and `.confirmed(.sdr)` if
     /// the display refuses the master. `.confirmed(.sdr)` while idle. See `VideoDynamicRangeState`.
     @Published public internal(set) var dynamicRangeState: VideoDynamicRangeState = .confirmed(.sdr)
@@ -5423,6 +5423,7 @@ public final class AetherEngine: ObservableObject {
         stopInternal(resetDisplayCriteria: false, keepNativeHost: keepNativeHost,
                      keepCurrentItem: keepNativeHost && pendingInPlaceItemHandover)
         pendingInPlaceItemHandover = false
+        publishNoDynamicRange()
         state = .idle
         startupProgress = nil
         resetItemScopedState()   // audit LIF-R202
@@ -7444,6 +7445,9 @@ public final class AetherEngine: ObservableObject {
                 return nil
             }
             closeFailedLoadLiveIngest()
+            // A backend that failed after mounting (the startup gate giving up) keeps its route until the host
+            // stops, but nothing plays.
+            publishNoDynamicRange()
             publishLoadFailure(error)
             throw error
         }
@@ -9168,6 +9172,9 @@ public final class AetherEngine: ObservableObject {
                ? ", and this receiver is remembered as refusing HDR masters" : "") + ")",
             category: .session)
         session.markServingMediaAfterFallback()
+        // The receiver now mounts media.m3u8, which drops a cross-compatible Dolby Vision's brand, as the
+        // `refusedBefore` mount in `airPlayAdjustedPlayback` does for the next load.
+        noteSessionLeftPrimaryMaster(session)
         nativeSubtitleRenditionsServed = false
         airPlayServedMasterToReceiver = false
         // A live session rejoins its playlist at the player's join point (`LiveReloadPolicy`): a seek to the
