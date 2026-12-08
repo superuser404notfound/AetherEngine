@@ -3201,6 +3201,11 @@ public final class AetherEngine: ObservableObject {
     /// read at open, where the list is complete when `load()` returns.
     @Published public private(set) var fontAttachments: [FontAttachment] = []
 
+    /// AE#1226: where this load's read of the Matroska attachments stands, so a host that holds styled
+    /// subtitles for the embedded fonts knows when to stop waiting, also when the file has none or the
+    /// read failed. See `AttachmentReadState`.
+    @Published public internal(set) var attachmentReadState: AttachmentReadState = .notApplicable
+
     /// Where this load reads its Matroska attachments (AE#1129), resolved once per load before the first
     /// open. `playbackOpenProfile(options:)` reads it, so every open of the session agrees.
     var attachmentReadPlan: AttachmentReadPlan = .skip
@@ -5578,6 +5583,9 @@ public final class AetherEngine: ObservableObject {
         readerStall = .flowing
         nativeClockSeconds = 0
         resetItemScopedState()   // audit LIF-R202
+        // AE#1226: after the reset, so a host sees one edge into the load, not a blink through
+        // `.notApplicable`. `startDeferredAttachmentRead()` settles it when the load returns.
+        attachmentReadState = attachmentReadPlan == .skip ? .notApplicable : .pending
         stallRecoveryWindowUntil = .distantPast
         stallRecoveryReasserts = 0
         stallReengageTask?.cancel()
@@ -8598,6 +8606,7 @@ public final class AetherEngine: ObservableObject {
         // The side read that fills them (AE#1129) belongs to the item for the same reason.
         cancelDeferredAttachmentRead()
         fontAttachments = []
+        attachmentReadState = .notApplicable
         // Container chapters belong to the source URL, not to the pipeline: the internal reopens of the same
         // source (audio switch, iOS background return, #127 expiry) run through stopInternal without
         // re-probing, so stopInternal leaves them alone. Disc chapters are cleared by stopInternal: a title

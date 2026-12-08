@@ -3150,7 +3150,17 @@ Off by default. The session's own open then passes over a Matroska source's atta
 - **It follows the session's requests.** It uses the session's header store, so a token rotated through `updateRequestHeaders(_:)` reaches it, and it does not start on an origin that has dropped to one request at a time since the load (`[Attachments] skipped: ...`).
 - **Turn this on** for a host that reads `fontAttachments` once at load and cannot follow the publisher. The read then happens at open, as before, and the list is complete when `load()` returns.
 - **The engine reads at open by itself where a second reader is not possible:** live sources, a custom reader without an independent cursor, `sequentialOrigin`, `heldSourceConnection`, and an origin already limited to one request at a time. The log says why with `[Attachments] read at open: <reason>`.
-- The side read logs `[Attachments] side read: <n> font(s), <bytes> B, cover=<yes|no>, <ms> ms`, or that it failed. A failure leaves `fontAttachments` empty and never fails the session.
+- **`$attachmentReadState` says when the read is over (AE#1226).** `fontAttachments` publishes nothing for a file without fonts or a read that failed, so a host that holds its ASS lines until the fonts are there ends the hold on this instead:
+
+  | State | Meaning |
+  | --- | --- |
+  | `.notApplicable` | Nothing to read: no load, `skipsContainerAttachments`, or a container other than Matroska. |
+  | `.pending` | The load is running or the side read has not finished. `fontAttachments` may still change. |
+  | `.finished(fonts:bytes:)` | The read is over. `fonts` is 0 for a file without fonts. Set after `fontAttachments`, so a sink on this finds the list filled. |
+  | `.failed` | The side read did not finish: its open or read failed, the custom reader gave no independent cursor, or the origin dropped to one request at a time. `fontAttachments` stays empty. |
+
+  A read at open (this option, or the cases the engine picks itself) is `.finished` when `load()` returns. Every load reads again, a reload of the same item too (an audio switch, `reloadAtCurrentPosition`): the state goes back to `.pending`, and on the side read `fontAttachments` is empty until it lands again. A host that keeps the fonts it already staged for the title need not hold its lines for that.
+- The side read logs `[Attachments] side read: <n> font(s), <bytes> B, cover=<yes|no>, <ms> ms`, or that it failed. A failure leaves `fontAttachments` empty and never fails the session. The log text is for people; key code on `$attachmentReadState`.
 - No other reader reads attachments: the embedded subtitle readers, scrub stills, I-frames, the Atmos and Dolby Vision passes and every reopen of the source skip them.
 - Ignored when `skipsContainerAttachments` is on. Correctable through `reloadAtCurrentPosition(applying:)` on a URL source.
 

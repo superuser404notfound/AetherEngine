@@ -622,6 +622,15 @@ private func playSmokeTest(url: URL, seconds: Double, live: Bool, forceSoftware:
             print(String(format: "  FONTS count=%d bytes=%d t+%.2fs", fonts.count, bytes, elapsed))
         }
         .store(in: &cancellables)
+    // AE#1226: where the read stands, also for a file without fonts, where no FONTS line comes.
+    engine.$attachmentReadState
+        .removeDuplicates()
+        .dropFirst()
+        .sink { readState in
+            let elapsed = Double(DispatchTime.now().uptimeNanoseconds - loadStart.uptimeNanoseconds) / 1e9
+            print(String(format: "  ATTACHMENTS %@ t+%.2fs", String(describing: readState), elapsed))
+        }
+        .store(in: &cancellables)
 
     // AE#440: the 1 Hz tick samples `phase`, which is too coarse to tell a start signal from the
     // moment the rate actually rolls. Every edge, stamped from the same load clock as FIRSTFRAME,

@@ -20,7 +20,38 @@ enum AttachmentReadPlan: Equatable, Sendable {
     }
 }
 
+/// AE#1226: where the current load's read of the Matroska attachments stands
+/// (`AetherEngine.attachmentReadState`). A host that holds ASS lines for the embedded fonts ends the hold
+/// on anything but `.pending`, instead of reading the `[Attachments]` log lines.
+public enum AttachmentReadState: Sendable, Equatable {
+    /// Nothing to read: no load, `LoadOptions.skipsContainerAttachments`, or a container other than
+    /// Matroska, which carries no attachments the open passed over.
+    case notApplicable
+    /// The load is running, or the side read has not finished yet. `fontAttachments` may still change.
+    case pending
+    /// The read is over and `fontAttachments` holds what it found. `fonts` is 0 for a file without
+    /// fonts; `bytes` is their total size. A read at open (`readsContainerAttachmentsAtOpen`) is here
+    /// when `load()` returns.
+    case finished(fonts: Int, bytes: Int)
+    /// The side read did not run to the end: the second open or its read failed, the custom reader gave
+    /// no independent cursor, or the origin dropped to one request at a time. `fontAttachments` stays
+    /// empty for this load.
+    case failed
+}
+
 extension AetherEngine {
+
+    /// The state a read that is over reports for the fonts it found.
+    nonisolated static func finishedAttachmentRead(_ fonts: [FontAttachment]) -> AttachmentReadState {
+        .finished(fonts: fonts.count, bytes: fonts.reduce(0) { $0 + $1.data.count })
+    }
+
+    /// AE#1226: a load that failed leaves nothing pending behind. A cancelled one goes through
+    /// `resetItemScopedState()`, which does the same.
+    func abandonAttachmentRead() {
+        cancelDeferredAttachmentRead()
+        attachmentReadState = .notApplicable
+    }
 
     /// The plan for one load. A second reader is what the default needs, so every origin or reader
     /// that cannot take one keeps the old read at open: a live source (a second connection can cost a
@@ -76,13 +107,30 @@ extension AetherEngine {
     /// token rotated meanwhile (`updateRequestHeaders(_:)`) reaches it too.
     func startDeferredAttachmentRead() {
         cancelDeferredAttachmentRead()
+        switch attachmentReadPlan {
+        case .skip:
+            attachmentReadState = .notApplicable
+            return
+        case .atOpen:
+            // The session's own open read them; the list is final now.
+            let matroska = sourceContainerFormat?.lowercased().contains("matroska") ?? false
+            attachmentReadState = matroska ? Self.finishedAttachmentRead(fontAttachments) : .notApplicable
+            return
+        case .afterFirstFrame:
+            break
+        }
         guard Self.deferredAttachmentReadApplies(plan: attachmentReadPlan, containerFormat: sourceContainerFormat),
-              let url = loadedURL else { return }
+              let url = loadedURL else {
+            attachmentReadState = .notApplicable
+            return
+        }
         let reader: IOReader? = isCustomSource ? customReader?.makeIndependentReader() : nil
         if isCustomSource, reader == nil {
             EngineLog.emit("[Attachments] skipped: the custom reader gave no independent cursor", category: .demux)
+            attachmentReadState = .failed
             return
         }
+        if attachmentReadState != .pending { attachmentReadState = .pending }
         let token = UUID()
         deferredAttachmentToken = token
         let profile = DemuxerOpenProfile.attachmentSideReader
@@ -108,6 +156,7 @@ extension AetherEngine {
                 EngineLog.emit("[Attachments] skipped: the origin dropped to one request at a time; "
                     + "fontAttachments stays empty", category: .demux)
                 reader?.close()
+                self.attachmentReadState = .failed
                 return
             }
             let demuxer = Demuxer()
@@ -124,9 +173,12 @@ extension AetherEngine {
             guard let result else {
                 EngineLog.emit("[Attachments] side read failed after \(ms) ms; fontAttachments stays empty",
                                category: .demux)
+                self.attachmentReadState = .failed
                 return
             }
             self.publishDeferredAttachments(fonts: result.fonts, artwork: result.artwork)
+            // After the fonts, so a host that reacts to `.finished` finds them in `fontAttachments`.
+            self.attachmentReadState = Self.finishedAttachmentRead(result.fonts)
             let bytes = result.fonts.reduce(0) { $0 + $1.data.count }
             EngineLog.emit(
                 "[Attachments] side read: \(result.fonts.count) font(s), \(bytes) B, "
