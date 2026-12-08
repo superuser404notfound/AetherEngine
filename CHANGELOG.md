@@ -10,7 +10,9 @@ the public-API contract.
 
 ## [Unreleased]
 
-_Nothing yet._
+### Fixed
+
+- **Stage 2 of the stall watchdog no longer reads AVPlayer's clock synchronously on the main actor (AE#422).** AE#422 moved the stall nudge and the item reloads onto the rendered-position mirror, because `AVPlayer.currentTime()` is a sync XPC round trip that froze a host for 13.3 s while the media server was stuck. One read was missed: stage 2 took its reload position from `player.currentTime()`, eighteen lines below the stage 1 call that had been fixed, in the same stall. It now reads the mirror too, which is also the right value for a recovery anchor (#115). See [Architecture › Keeping AVPlayer from timing out](docs/architecture-native.md#keeping-avplayer-from-timing-out).
 
 ## [7.79.1] - 2026-12-07
 

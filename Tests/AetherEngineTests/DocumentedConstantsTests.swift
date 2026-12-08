@@ -481,6 +481,13 @@ final class DocumentedConstantsTests: XCTestCase {
         assertDocumented("credits elapsed load time since its synchronous criteria write against the 200 ms brief play-gate grace", apiDoc)
     }
 
+    /// docs/architecture-native.md states the stall watchdog's 6 s grace window (#65, AE#422).
+    func testStallReengageGraceMatchesDocumentation() throws {
+        XCTAssertEqual(AetherEngine.stallReengageGraceSeconds, 6.0, "documented as 6 s")
+        assertDocumented("After 6 s with no media fetch (`stallReengageGraceSeconds`)",
+                         try sourceFile("docs/architecture-native.md"))
+    }
+
     /// docs/architecture-native.md and docs/api.md state the per-tune HLS ingest transport, prefetch
     /// window, origin admission slot wait / contention budget, and MPEG-TS prefix packet strides.
     func testLiveIngestAndMPEGTSPrefixConstantsMatchDocumentation() throws {
