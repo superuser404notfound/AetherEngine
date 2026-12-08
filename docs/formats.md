@@ -1606,7 +1606,7 @@ A second subtitle channel can run alongside the primary, for bilingual playback 
 
 ### How the cue list stays correct across seeks
 
-**Multiple rects and dedupe.** A single packet can carry several rects (subtitle regions; PGS often puts signs/songs at the top and dialogue at the bottom). It becomes several cues with the same time range, and the host renders all of them. Cues are inserted in sorted order. Events re-emitted after a seek dedupe by time range plus content, so two simultaneous speaker lines with identical timing both survive, and the list does not grow on rewind. Placement counts too, so the two copies of a stereo 3D ASS line (same text at two `\pos` anchors, one per eye) both survive.
+**Multiple rects and dedupe.** A single packet can carry several rects (subtitle regions; PGS often puts signs/songs at the top and dialogue at the bottom). It becomes several cues with the same time range, and the host renders all of them. Cues are inserted in sorted order. Events re-emitted after a seek dedupe by time range plus content, so the list does not grow on rewind. Two simultaneous speaker lines with identical timing differ in content, so both survive. Placement counts too, so the two copies of a stereo 3D ASS line (same text at two `\pos` anchors, one per eye) both survive.
 
 **Ending a PGS cue.** A PGS composition carries no end of its own. It is published with FFmpeg's open-ended placeholder end (`end_display_time = UINT32_MAX`) and closed at its successor composition or clear, which the packet store normally holds before the drain reaches it (#362). A seek past a still-open cue closes it at the start of the seek's reconstruction window (#357), so it never covers the new playhead. An authored duration is never touched.
 
