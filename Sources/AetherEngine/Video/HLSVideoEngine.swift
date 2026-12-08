@@ -1319,6 +1319,10 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// degrades into a multi-GB linear scan. Beyond this, abort and build a uniform-stride plan.
     static let cuePrewarmTimeout: TimeInterval = 10.0
 
+    /// Where the cue prewarm seeks. Any seek makes the demuxer load the index; one just past the start
+    /// lands in the head the open already read.
+    static let cuePrewarmTargetSeconds: Double = 0.001
+
     struct SessionCacheBudgetResolution: Sendable, Equatable {
         let requestedBytes: Int?
         let volumeSafetyLimitBytes: Int
@@ -2010,7 +2014,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             dem.decideCompositionOffsetRepair()
 
             // AE#585: everything from here to the cursor reset in step 6 is index work, and it ends
-            // where it began. Without this bracket the prewarm's seek to the middle reads as
+            // where it began. Without this bracket the prewarm's read of the index reads as
             // playback moving away, the retained head is released, and playback's first read at
             // offset zero re-fetches the bytes the open (or the warm) already paid for.
             dem.beginIndexPass()
@@ -2047,14 +2051,35 @@ public final class HLSVideoEngine: @unchecked Sendable {
                         : "[HLSVideoEngine] cue prewarm: skipped for a forward-only source (the seek would be a linear read, "
                           + "and the prefix it consumes is the producer's only pass)"
                 )
+            } else if !Self.cuePrewarmCanLoadIndex(containerFormatName: dem.containerFormatName,
+                                                   isDiscSource: dem.isDiscSource) {
+                EngineLog.emit(
+                    "[HLSVideoEngine] cue prewarm: skipped, a seek loads no index in "
+                    + (dem.isDiscSource ? "a disc title" : "\(dem.containerFormatName ?? "this container")")
+                    + " (it reads its index at open, or has none)")
+            } else if Self.keyframeIndexIsCompleteAtOpen(
+                keyframes: dem.indexedKeyframeEntries(streamIndex: videoIndex).map(\.pts),
+                videoTimeBase: videoTimeBase, sourceDurationSeconds: durationSeconds) {
+                EngineLog.emit(
+                    "[HLSVideoEngine] cue prewarm: skipped, the index read at open already covers the title")
             } else {
                 let prewarmStart = DispatchTime.now()
-                let prewarmOK = dem.seekBounded(to: durationSeconds * 0.5, timeout: Self.cuePrewarmTimeout)
+                // Near the start, not the middle: the demuxer loads its whole index on the first seek
+                // wherever it lands, and a target in the middle cost a read there, or with no Cues a
+                // linear scan up to the cap. The cursor goes back to zero in step 6 either way.
+                let prewarmOK = dem.seekBounded(to: Self.cuePrewarmTargetSeconds, timeout: Self.cuePrewarmTimeout)
                 let prewarmMs = Double(DispatchTime.now().uptimeNanoseconds - prewarmStart.uptimeNanoseconds) / 1_000_000
+                // AE#1095: what the seek left behind decides the memo, not whether it ran out of time.
+                // Without the midpoint scan a file with no Cues no longer hits the cap, so the cap
+                // alone would never record it.
+                let loadedIndex = prewarmOK && Self.keyframeIndexIsTrustworthy(
+                    keyframes: dem.indexedKeyframeEntries(streamIndex: videoIndex).map(\.pts),
+                    videoTimeBase: videoTimeBase, sourceDurationSeconds: durationSeconds)
+                prewarmFoundNoIndex = !loadedIndex
                 if prewarmOK {
-                    EngineLog.emit("[HLSVideoEngine] cue prewarm: seek to \(String(format: "%.1f", durationSeconds * 0.5))s took \(String(format: "%.1f", prewarmMs))ms")
+                    EngineLog.emit("[HLSVideoEngine] cue prewarm: seek took \(String(format: "%.1f", prewarmMs))ms, "
+                                   + (loadedIndex ? "index loaded" : "no usable index (no Cues, or they point past EOF)"))
                 } else {
-                    prewarmFoundNoIndex = true
                     EngineLog.emit("[HLSVideoEngine] cue prewarm: capped at \(String(format: "%.1f", prewarmMs))ms (no usable Cues index, index points past EOF or is absent); building plan from whatever keyframes were scanned")
                 }
             }
@@ -2203,8 +2228,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
                 if prewarmFoundNoIndex, let byteSize = dem.resolvedSourceByteSize {
                     unindexedSource = .init(byteSize: byteSize, durationSeconds: durationSeconds)
                 }
-                // A sparse/clustered index (MPEG-TS / M2TS: no Cues, only what find_stream_info + the
-                // mid-file seek scanned) would otherwise build a multi-thousand-second first segment that
+                // A sparse/clustered index (MPEG-TS / M2TS: no Cues, only what find_stream_info
+                // scanned) would otherwise build a multi-thousand-second first segment that
                 // the frag_custom muxer buffers whole in RAM (#64). A bunched index (remote MKV whose Cues
                 // tail read failed: only open-time keyframes, all within the first few seconds) would build
                 // a single whole-file segment AVPlayer loads zero tracks from (#91). Report both witnesses.
@@ -2350,7 +2375,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             videoExtradataOverride = nil
         }
 
-        // 6. Reset demuxer cursor to 0 (cue prewarm moved it mid-file). Skipped for live
+        // 6. Reset demuxer cursor to 0 (the cue prewarm moved it to the index). Skipped for live
         //    (no prewarm, forward-only feed), and for a forward-only VOD source: the prewarm did not
         //    run there, so the cursor never left the head, and a seek on a pb that cannot rewind
         //    drops the probe's buffered packets and leaves matroskadec resyncing from wherever the
@@ -2358,7 +2383,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         if !isLiveSession {
             if dem.isSourceSeekable { dem.seek(to: 0) }
             dem.endIndexPass()      // AE#585: the next read that lands outside a span is playback's
-            // The prewarm left the streaming connection mid-file, so playback's first miss past the
+            // The prewarm left the streaming connection at the index, so playback's first miss past the
             // retained head was a 4 MB detour block, which on a one-request origin waited its full
             // 4 s budget for the slot that connection held (first frame 11 s on a 1080p MKV). Playback
             // starts here: the first miss anchors the connection, as a restart's does (AE#782).

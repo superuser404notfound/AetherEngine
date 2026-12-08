@@ -10,7 +10,13 @@ the public-API contract.
 
 ## [Unreleased]
 
-_Nothing yet._
+### Performance
+
+- **The cue prewarm runs only where a seek loads an index, and seeks near the start.** Every seekable VOD source got a bounded seek to its middle before the segment plan. Only Matroska (Cues after the clusters) and ASF read their index on a seek. MP4, MOV and AVI have theirs after the open, and MPEG-TS, M2TS and disc titles have none, so there the seek bought nothing: on a remote MPEG-TS it was a byte-space binary search that could run to the 10 s cap. Now `cuePrewarmCanLoadIndex` skips it for those, a Matroska file whose Cues come first skips it too, and the seek that remains targets 1 ms. It lands in the head the open already read, and a file with no Cues no longer scans to the middle. Whether the seek left a usable index, not whether it hit the cap, now records the file for the AE#1095 Resume memo. See [Architecture › Segment plan](docs/architecture-native.md#segment-plan).
+
+- **A load asks VideoToolbox about the same format once.** The Dolby Vision dual-layer gate, the routing policy and the undecodable-format gate each built a throwaway hardware session for the stream, up to four on the main actor for a Profile 7 title. The gate now asks once per load, and the routing gates remember a format that got a hardware session for the life of the process. A refusal is never remembered, so the AE#348 re-ask after a panel switch still probes. See [Formats › High profiles without a hardware decoder](docs/formats.md#high-profiles-without-a-hardware-decoder).
+
+- **Progressive segment delivery wakes on the producer's writes instead of polling, and the loopback sets `TCP_NODELAY`.** The reader of a segment being written polled its file every 20 ms and allocated a buffer for every chunk. It now sleeps until the muxer reports a write, a seal or an abandon (250 ms fallback), reuses one buffer, and ends at once when the client has closed the connection. Accepted connections disable Nagle's algorithm, so the small size-line and CRLF sends of each chunk no longer wait for the client's delayed ACK. No send timeout was added: a paused AVPlayer stops reading, and a timed-out send would end a healthy connection. See [Architecture › Serving a segment while it is written](docs/architecture-native.md#serving-a-segment-while-it-is-written).
 
 ## [7.79.1] - 2026-12-07
 

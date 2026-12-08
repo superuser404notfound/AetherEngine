@@ -2540,6 +2540,13 @@ final class HLSSegmentProducer: @unchecked Sendable {
                                         statesAACPriming: a.bridge == nil && a.statesAACPriming)
         }
 
+        // Progressive delivery wakes its reader on each staging write instead of letting it poll.
+        let stagingGrowthReport: (@Sendable () -> Void)?
+        if servesProgressively {
+            stagingGrowthReport = { [cache] in cache.noteStagingGrew() }
+        } else {
+            stagingGrowthReport = nil
+        }
         do {
             // #15: subtitles ship as a separate WebVTT rendition (HLSLocalServer), NOT muxed into the A/V
             // fMP4. In-band timed text is non-conformant for HLS and fails the AVPlayer open (RFC 8216 §3.1,
@@ -2565,6 +2572,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                         shouldStop: { [weak self] in self?.checkShouldStop() ?? true })
                 },
                 discardStaging: { [cache] path in cache.discardStagingReservation(path: path) },
+                onStagingBytesWritten: stagingGrowthReport,
                 onInitCaptured: { [weak self] initBytes in
                     guard let self = self else { return }
                     if versionedInit {

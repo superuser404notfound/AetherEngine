@@ -481,6 +481,28 @@ final class DocumentedConstantsTests: XCTestCase {
         assertDocumented("credits elapsed load time since its synchronous criteria write against the 200 ms brief play-gate grace", apiDoc)
     }
 
+    /// docs/architecture-native.md states where the cue prewarm seeks, when an index read at open skips
+    /// it, and how long a progressive reader sleeps when nothing woke it.
+    func testCuePrewarmAndProgressiveWaitMatchDocumentation() throws {
+        XCTAssertEqual(HLSVideoEngine.cuePrewarmTargetSeconds, 0.001, "documented as 1 ms")
+        XCTAssertEqual(ProgressiveSegmentReader.fallbackWaitSeconds, 0.25, "documented as 250 ms")
+        let tb = AVRational(num: 1, den: 1000)
+        let segmentMs = Int64(HLSVideoEngine.targetSegmentDuration * 1000)
+        let index = stride(from: Int64(0), through: 100 * segmentMs, by: Int(segmentMs)).map { $0 }
+        let last = Double(index.last!) / 1000
+        XCTAssertTrue(HLSVideoEngine.keyframeIndexIsCompleteAtOpen(
+            keyframes: index, videoTimeBase: tb,
+            sourceDurationSeconds: last + 2 * HLSVideoEngine.targetSegmentDuration),
+            "documented as within two segments of the end")
+        XCTAssertFalse(HLSVideoEngine.keyframeIndexIsCompleteAtOpen(
+            keyframes: index, videoTimeBase: tb,
+            sourceDurationSeconds: last + 2 * HLSVideoEngine.targetSegmentDuration + 1))
+        let archNative = try sourceFile("docs/architecture-native.md")
+        assertDocumented("(`cuePrewarmTargetSeconds`, 1 ms)", archNative)
+        assertDocumented("within two segments of the end at open (`keyframeIndexIsCompleteAtOpen`)", archNative)
+        assertDocumented("with a 250 ms fallback (`ProgressiveSegmentReader.fallbackWaitSeconds`)", archNative)
+    }
+
     /// docs/architecture-native.md and docs/api.md state the per-tune HLS ingest transport, prefetch
     /// window, origin admission slot wait / contention budget, and MPEG-TS prefix packet strides.
     func testLiveIngestAndMPEGTSPrefixConstantsMatchDocumentation() throws {

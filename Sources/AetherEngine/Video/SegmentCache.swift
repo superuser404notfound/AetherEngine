@@ -84,6 +84,12 @@ final class SegmentCache: @unchecked Sendable {
     /// adoption below the 64 highest at once, so after a backward seek each reader read as abandoned.
     private var sealedFromStaging: [URL: Int] = [:]
     private var sealedStagingOrder: [URL] = []
+    /// Bumped whenever a staging file grows, is sealed or is abandoned, so a progressive reader
+    /// sleeps until something changed instead of polling the file (`waitForStagingProgress`).
+    private var stagingProgress: UInt64 = 0
+    /// Progressive readers parked in `waitForStagingProgress`. Muxer writes broadcast only while one
+    /// waits, so a producer with no reader behind it pays a lock and nothing more.
+    private var stagingProgressWaiters = 0
 
     /// Pinned in RAM (~3.5 KB); AVPlayer fetches exactly once per session; never evicted.
     private var initSegment: Data?
@@ -465,7 +471,10 @@ final class SegmentCache: @unchecked Sendable {
         // Sealed or not, this staging file is no longer being written; a failed rename deleted it, so
         // its reservation goes too, and the muxer no longer remembers the path (audit SEG-204).
         stagingReservations.removeValue(forKey: stagingPath)
-        if inProgress[index] == stagingPath { inProgress.removeValue(forKey: index) }
+        if inProgress[index] == stagingPath {
+            inProgress.removeValue(forKey: index)
+            stagingProgress &+= 1
+        }
         if renameOK {
             if sealedFromStaging.updateValue(byteCount, forKey: stagingPath) == nil {
                 sealedStagingOrder.append(stagingPath)
@@ -997,8 +1006,45 @@ final class SegmentCache: @unchecked Sendable {
     /// partial bytes are never adopted. A reader draining it learns that on its next poll.
     func abandonInProgress(index: Int) {
         condition.lock()
-        if inProgress.removeValue(forKey: index) != nil { condition.broadcast() }
+        if inProgress.removeValue(forKey: index) != nil {
+            stagingProgress &+= 1
+            condition.broadcast()
+        }
         condition.unlock()
+    }
+
+    /// The muxer wrote fragment bytes to a staging file. Wakes a progressive reader at once rather
+    /// than at its next poll.
+    func noteStagingGrew() {
+        condition.lock()
+        stagingProgress &+= 1
+        if stagingProgressWaiters > 0 { condition.broadcast() }
+        condition.unlock()
+    }
+
+    /// Taken before a progressive reader looks at its file; `waitForStagingProgress` returns at once
+    /// when anything happened since.
+    func stagingProgressMark() -> UInt64 {
+        condition.lock(); defer { condition.unlock() }
+        return stagingProgress
+    }
+
+    /// A progressive reader is parked in `waitForStagingProgress` right now.
+    var hasParkedProgressiveReader: Bool {
+        condition.lock(); defer { condition.unlock() }
+        return stagingProgressWaiters > 0
+    }
+
+    /// Parks a progressive reader until a staging file grows, is sealed or abandoned, the cache
+    /// closes, or `timeout` passes. The timeout is the fallback for a writer that never reports
+    /// (a test writing the file directly), so it is a poll at worst.
+    func waitForStagingProgress(after mark: UInt64, timeout: TimeInterval) {
+        condition.lock()
+        defer { condition.unlock() }
+        guard stagingProgress == mark, !closed else { return }
+        stagingProgressWaiters += 1
+        defer { stagingProgressWaiters -= 1 }
+        _ = condition.wait(until: Date().addingTimeInterval(timeout))
     }
 
     enum InProgressState: Equatable {
@@ -1699,12 +1745,21 @@ final class ProgressiveSegmentReader: @unchecked Sendable {
     private let fd: Int32
     private weak var cache: SegmentCache?
     private(set) var offset: Int64 = 0
+    /// One buffer for every chunk this reader hands out, instead of a fresh `Data` per chunk.
+    private var scratch: UnsafeMutableRawBufferPointer?
 
     enum Next: Equatable {
+        /// Valid until the next call to `next`: the bytes live in the reader's reused buffer.
         case bytes(Data)
         case finished
         case abandoned
+        /// `isCancelled` said the client is gone; nothing more is worth reading.
+        case cancelled
     }
+
+    /// How long a reader sleeps when nothing woke it. The producer reports every write
+    /// (`SegmentCache.noteStagingGrew`), so this only bounds a writer that does not.
+    static let fallbackWaitSeconds: TimeInterval = 0.25
 
     init?(cache: SegmentCache, index: Int, stagingPath: URL) {
         let fd = open(stagingPath.path, O_RDONLY)
@@ -1715,25 +1770,34 @@ final class ProgressiveSegmentReader: @unchecked Sendable {
         self.stagingPath = stagingPath
     }
 
-    deinit { close(fd) }
+    deinit {
+        close(fd)
+        scratch?.deallocate()
+    }
 
     /// The next bytes past `offset`, waiting for the producer to write them. `.finished` once the
     /// sealed segment is read to its end; `.abandoned` when the producer gave it up, or wrote nothing
-    /// for `idleTimeout` (a wedged producer must not hold a connection forever).
-    func next(maxBytes: Int = 256 * 1024, pollInterval: TimeInterval = 0.02,
-              idleTimeout: TimeInterval = 60) -> Next {
+    /// for `idleTimeout` (a wedged producer must not hold a connection forever); `.cancelled` when
+    /// `isCancelled` turns true while it waits (the server passes "the client closed its socket").
+    ///
+    /// Between looks it sleeps on the cache until a staging file changes, at most `pollInterval`.
+    /// It used to sleep 20 ms and `fstat` again, 50 times a second for as long as a fragment took.
+    func next(maxBytes: Int = 256 * 1024, pollInterval: TimeInterval = ProgressiveSegmentReader.fallbackWaitSeconds,
+              idleTimeout: TimeInterval = 60,
+              isCancelled: (() -> Bool)? = nil) -> Next {
         let deadline = Date().addingTimeInterval(idleTimeout)
         while true {
+            // Taken before the look, so a write that lands after it ends the wait below at once.
+            let mark = cache?.stagingProgressMark() ?? 0
             var st = stat()
             let statOK = fstat(fd, &st) == 0
             if statOK, st.st_size > offset {
                 let count = Int(min(Int64(maxBytes), st.st_size - offset))
-                var data = Data(count: count)
-                let read = data.withUnsafeMutableBytes { pread(fd, $0.baseAddress, count, off_t(offset)) }
+                let buffer = scratchBuffer(capacity: maxBytes)
+                let read = pread(fd, buffer.baseAddress, count, off_t(offset))
                 if read > 0 {
-                    if read < count { data.removeSubrange(read ..< count) }
                     offset += Int64(read)
-                    return .bytes(data)
+                    return .bytes(Data(bytesNoCopy: buffer.baseAddress!, count: read, deallocator: .none))
                 }
             }
             switch cache?.inProgressState(index: index, stagingPath: stagingPath) ?? .abandoned {
@@ -1757,9 +1821,23 @@ final class ProgressiveSegmentReader: @unchecked Sendable {
                 }
                 return .abandoned
             }
-            if Date() >= deadline { return .abandoned }
-            Thread.sleep(forTimeInterval: pollInterval)
+            if isCancelled?() == true { return .cancelled }
+            let remaining = deadline.timeIntervalSinceNow
+            if remaining <= 0 { return .abandoned }
+            if let cache {
+                cache.waitForStagingProgress(after: mark, timeout: min(pollInterval, remaining))
+            } else {
+                Thread.sleep(forTimeInterval: min(pollInterval, remaining))
+            }
         }
+    }
+
+    private func scratchBuffer(capacity: Int) -> UnsafeMutableRawBufferPointer {
+        if let scratch, scratch.count >= capacity { return scratch }
+        scratch?.deallocate()
+        let fresh = UnsafeMutableRawBufferPointer.allocate(byteCount: max(1, capacity), alignment: 16)
+        scratch = fresh
+        return fresh
     }
 
     /// The size of the segment stored at `index` when it is the very file this reader holds open,
@@ -1779,7 +1857,7 @@ final class ProgressiveSegmentReader: @unchecked Sendable {
             switch next() {
             case .bytes(let d): all.append(d)
             case .finished: return all
-            case .abandoned: return nil
+            case .abandoned, .cancelled: return nil
             }
         }
     }

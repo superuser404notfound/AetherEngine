@@ -6579,13 +6579,19 @@ public final class AetherEngine: ObservableObject {
         // Strict verdict: SoftwarePlaybackHost only opens HardwareVideoDecoder for a proven hardware
         // session. An unclassifiable config record stays native, because the host would hand it to
         // libavcodec, which cannot compose the dual layers. Shared by the el_type probe's gate and the
-        // routing decision below, so the two cannot disagree.
+        // routing decision below, so the two cannot disagree. Asked once per load: the gate, the
+        // decision and the routing policy all consult it, and each ask was a throwaway VideoToolbox
+        // session on the main actor (and a refusal is not remembered across loads, see `routingVerdict`).
+        var opensHardwareHEVCAnswer: Bool?
         let opensHardwareHEVC: () -> Bool = {
+            if let known = opensHardwareHEVCAnswer { return known }
+            var answer = false
             if let vStream = probe.stream(at: probe.videoStreamIndex),
                let cp = vStream.pointee.codecpar {
-                return VTCapabilityProbe.opensHardwareDecoder(codecpar: cp)
+                answer = VTCapabilityProbe.opensHardwareDecoder(codecpar: cp)
             }
-            return false
+            opensHardwareHEVCAnswer = answer
+            return answer
         }
         // Dual-layer decision for a Profile 7 source: FEL only, behind a capability gate (hardware HEVC
         // decode, and a pixel rate the box can decode twice in real time), logged once. The el_type
