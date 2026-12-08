@@ -181,19 +181,20 @@ extension AetherEngine {
     /// - `routeFormat`: what the mounted route emits (`loopbackRouteVideoFormat` /
     ///   `softwareRouteVideoFormat`), with the late HDR10+ and Dolby Vision label upgrades applied.
     /// - `presentedFormat`: `videoFormat`, the panel's answer on tvOS and the item's on `.remoteBypass`.
-    /// - `hdrSentToPanel`: the loopback session serves its HDR master. Without it an unproven tvOS panel
-    ///   gets the media playlist, stays in SDR and AVPlayer tone-maps, so nothing HDR was sent.
-    /// - `hdrRefusedByDisplay`: the display refused this session's HDR master (`masterRefusedByDisplay`) while
-    ///   the host did not assert a panel in HDR. It counts only where the panel has to confirm HDR: a panel
-    ///   that engages HDR on demand takes an HDR master however it is presenting, so a refusal there was about
-    ///   the master (AE#849) and the media fallback still reaches EDR.
+    /// - `hdrSentToPanel`: the loopback session serves its HDR master. Without it (the media playlist, or the
+    ///   media fallback after a display refused the master) an unproven tvOS panel stays in SDR and AVPlayer
+    ///   tone-maps, so nothing HDR reaches it.
+    ///
+    /// A display refusal of the master is not an input of its own. On a panel that engages HDR on demand
+    /// it was about the master (AE#849); under a host's `panelIsInHDRMode` assertion it was about the
+    /// stream (AE#887); and a playback probe that reads HDR after the fallback withdraws it. In each case
+    /// the panel's answer stands, and an unproven panel already reads SDR off the media playlist.
     nonisolated static func dynamicRangeState(
         route: VideoRoute,
         routeFormat: VideoFormat,
         presentedFormat: VideoFormat,
         panelNeedsConfirmation: Bool,
-        hdrSentToPanel: Bool,
-        hdrRefusedByDisplay: Bool
+        hdrSentToPanel: Bool
     ) -> VideoDynamicRangeState? {
         switch route {
         case .none:
@@ -211,7 +212,6 @@ extension AetherEngine {
         case .loopback:
             if routeFormat == .sdr { return .confirmed(.sdr) }
             guard panelNeedsConfirmation else { return .confirmed(routeFormat) }
-            if hdrRefusedByDisplay { return .confirmed(.sdr) }
             // The panel's answer says whether HDR is presented; the route says which. `videoFormat` is the
             // load's clamp and does not follow a startup fallback that drops the Dolby Vision brand.
             if presentedFormat != .sdr { return .confirmed(routeFormat) }
@@ -220,25 +220,24 @@ extension AetherEngine {
     }
 
     /// Single funnel for `dynamicRangeState`, called whenever one of its inputs moves (`videoRoute`,
-    /// `videoFormat`, `routeVideoFormat`, the master fallback). Assigns only on a real change.
+    /// `videoFormat`, `routeVideoFormat`, a master fallback). Assigns only on a real change.
     func recomputeDynamicRangeState() {
         // iOS and macOS composite EDR only on a display eligible for HDR. On one that is not, the loopback
         // route serves the media playlist and AVPlayer tone-maps (`resolveUseMasterPlaylist`), as the system
-        // does with the software layer's HDR output. No observed table (nil) is no evidence either way.
-        let displayShowsHDR = Self.dynamicRangeNeedsPanelConfirmation || sessionObservedDisplayCaps?.supportsHDR != false
+        // does with the software layer's HDR output. The host's assertions count as they do for routing, and
+        // no observed table (nil) is no evidence either way, unlike `sessionDisplayEligibleForHDR`.
+        let displayShowsHDR = Self.dynamicRangeNeedsPanelConfirmation || loadedOptions.panelIsInHDRMode
+            || sessionObservedDisplayCaps?.assertingDolbyVision(loadedOptions.panelPresentsDolbyVision).supportsHDR != false
         guard let next = Self.dynamicRangeState(
             route: videoRoute,
             routeFormat: displayShowsHDR ? routeVideoFormat : .sdr,
             presentedFormat: videoFormat,
             panelNeedsConfirmation: Self.dynamicRangeNeedsPanelConfirmation,
-            hdrSentToPanel: nativeVideoSession?.servingMasterPlaylist == true,
-            // AE#887: a host that asserts the panel presents HDR has answered for the panel, so a refusal under
-            // that assertion was about the stream, and the media fallback still plays on an HDR panel.
-            hdrRefusedByDisplay: masterRefusedByDisplay && !loadedOptions.panelIsInHDRMode
+            hdrSentToPanel: nativeVideoSession?.servingMasterPlaylist == true
         ), next != dynamicRangeState else { return }
         EngineLog.emit(
             "[AetherEngine] dynamicRangeState \(dynamicRangeState) -> \(next) (route=\(videoRoute.rawValue) "
-            + "routeFormat=\(routeVideoFormat) videoFormat=\(videoFormat) refused=\(masterRefusedByDisplay))",
+            + "routeFormat=\(routeVideoFormat) videoFormat=\(videoFormat) master=\(nativeVideoSession?.servingMasterPlaylist == true))",
             category: .engine)
         dynamicRangeState = next
     }
@@ -273,10 +272,10 @@ extension AetherEngine {
         if publishing { dynamicRangeState = .confirmed(.sdr) }
     }
 
-    /// Nothing plays any more: a cancelled or failed load, or a rebuild that failed after `stopInternal`.
-    /// The route is `.none` there (or still mounted, after a startup gate gave up), which the funnel would
-    /// leave alone. The clamp inputs stay, since they describe the source and a retried reload computes its
-    /// clamp from them.
+    /// Nothing plays any more: a cancelled load, or any failure (`publishError`), including a rebuild that
+    /// failed after `stopInternal` and a startup gate that gave up with the route still mounted. The
+    /// funnel would leave those alone. The clamp inputs stay, since they describe the source and a retried
+    /// reload computes its clamp from them.
     func publishNoDynamicRange() {
         routeVideoFormat = .sdr
         dynamicRangeState = .confirmed(.sdr)

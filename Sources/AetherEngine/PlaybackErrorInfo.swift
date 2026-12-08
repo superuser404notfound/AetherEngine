@@ -188,6 +188,8 @@ extension AetherEngine {
         } == true
         let info = Self.reclassifiedForFabricatedRanges(info, caught: caught)
         errorInfo = info
+        // Nothing plays after a failure, whatever route is still mounted.
+        publishNoDynamicRange()
         state = .error(info.message)
     }
 
@@ -240,9 +242,6 @@ extension AetherEngine {
     /// names the cause of a live start the error itself (an FFmpeg open failure) cannot.
     @MainActor
     func publishLoadFailure(_ error: Error, isLiveStart: Bool = false, transportFailureCode: Int? = nil) {
-        // Nothing plays after a failed load, including a session-preserving reload that kept the range and
-        // a backend that failed after mounting (the startup gate giving up), whose route stays until stop.
-        publishNoDynamicRange()
         // A native session that failed while starting already classified its failure.
         if let failure = error as? HLSVideoEngine.VODSourceFailure {
             publishError(failure.errorInfo)

@@ -3164,7 +3164,6 @@ extension AetherEngine {
                 }
                 EngineLog.emit("[AetherEngine] reload: custom reader reopen failed: \(error)", category: .engine)
                 activeAudioTrackIndex = previousAudioIndex
-                publishNoDynamicRange()
                 publishError(.reloadFailed, "Reload failed: \(error.localizedDescription)", underlying: error)
                 return error
             }
@@ -3196,7 +3195,6 @@ extension AetherEngine {
                 }
                 EngineLog.emit("[AetherEngine] reload: disc URL reopen failed: \(error)", category: .engine)
                 activeAudioTrackIndex = previousAudioIndex
-                publishNoDynamicRange()
                 publishError(.reloadFailed, "Reload failed: \(error.localizedDescription)", underlying: error)
                 return error
             }
@@ -3504,7 +3502,6 @@ extension AetherEngine {
                 category: .engine
             )
             activeAudioTrackIndex = previousAudioIndex
-            publishNoDynamicRange()
             // The rebuilt session failed while starting (a full disk, AE#1124): its kind says more than
             // "the switch failed", and a host that retries the switch would only hit it again.
             if let failure = error as? HLSVideoEngine.VODSourceFailure {
@@ -3624,7 +3621,6 @@ extension AetherEngine {
                         category: .engine
                     )
                     self.stopInternal()
-                    self.publishNoDynamicRange()
                     self.publishError(.liveReloadNeverReady, "Live reload failed: player never became ready")
                     return
                 }

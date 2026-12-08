@@ -711,7 +711,7 @@ public final class AetherEngine: ObservableObject {
     /// HDR10 display without it), and a cross-compatible Dolby Vision reads its base layer once a startup
     /// or display fallback leaves the primary master. On tvOS an HDR master sent to a panel that has not proven
     /// HDR reads `.unconfirmedSent`, turns `.confirmed` once the panel answers, and `.confirmed(.sdr)` if
-    /// the display refuses the master. `.confirmed(.sdr)` while idle. See `VideoDynamicRangeState`.
+    /// the display refuses the master before the panel proves HDR. `.confirmed(.sdr)` while idle. See `VideoDynamicRangeState`.
     @Published public internal(set) var dynamicRangeState: VideoDynamicRangeState = .confirmed(.sdr)
 
     /// What the mounted loopback or software route emits, before any panel answer: the input
