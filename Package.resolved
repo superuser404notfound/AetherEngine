@@ -1,5 +1,5 @@
 {
-  "originHash" : "512abba68597f6f21e4fbe82f26821b5cd40c40bec76e2ef5af45b47e8918569",
+  "originHash" : "648280422c4378a685fece8f67f6bbc71d93ebe1d0916eaa18b1a9d1aba614e8",
   "pins" : [
     {
       "identity" : "ffmpegbuild",
@@ -24,8 +24,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/superuser404notfound/LibTrueHD",
       "state" : {
-        "revision" : "12b26e487a2ade918e53380d47f5727883fedafc",
-        "version" : "3.2.0"
+        "revision" : "75d2090039f09a52ac7bcc81e78fb2dafb1371af",
+        "version" : "3.2.1"
       }
     },
     {
