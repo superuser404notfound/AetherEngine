@@ -54,10 +54,15 @@ protocol TimeSeekableIOReader: IOReader {
     /// every advertised boundary is one the producer's keyframe gate can actually open (AE#268).
     /// Empty when the reader has no segment structure to report.
     var segmentStartTimesSeconds: [Double] { get }
+
+    /// AE#1249: the source is a recording that is still being written, so `mediaDuration` and
+    /// `segmentStartTimesSeconds` grow until it ends.
+    var sourceIsGrowing: Bool { get }
 }
 
 extension TimeSeekableIOReader {
     var segmentStartTimesSeconds: [Double] { [] }
+    var sourceIsGrowing: Bool { false }
 }
 
 public extension IOReader {

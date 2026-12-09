@@ -14,6 +14,10 @@ final class HLSVODIngestReader: TimeSeekableIOReader, @unchecked Sendable {
         let segments: [HLSMediaSegment]
         let starts: [Double]
         let duration: Double
+        let mediaSequence: Int
+        let targetDuration: Double
+        /// AE#1249: an EVENT playlist without ENDLIST yet, re-read until it has one.
+        let isGrowing: Bool
     }
 
     /// FIFO ceiling, matched to `HLSLiveIngestReader`: the producer parks here until the demuxer drains.
@@ -145,7 +149,7 @@ final class HLSVODIngestReader: TimeSeekableIOReader, @unchecked Sendable {
             if !accepted { reader.close() }
         }
         do {
-            let media = try await reader.resolveMedia()
+            let media = try await reader.resolveMedia(allowsGrowth: acceptance == .anyMPEGTS)
             guard let first = media.segments.first,
                   first.crypt == nil,
                   let segmentURL = HLSPlaylistParser.resolve(
@@ -177,6 +181,10 @@ final class HLSVODIngestReader: TimeSeekableIOReader, @unchecked Sendable {
 
     var mediaDuration: Double {
         condition.withLock { resolved?.duration ?? 0 }
+    }
+
+    var sourceIsGrowing: Bool {
+        condition.withLock { resolved?.isGrowing ?? false }
     }
 
     /// EXTINF sum in front of each segment. A conforming HLS segment opens on a random-access point,
@@ -371,7 +379,7 @@ final class HLSVODIngestReader: TimeSeekableIOReader, @unchecked Sendable {
                 if let preResolved {
                     media = preResolved
                 } else {
-                    media = try await resolveMedia()
+                    media = try await resolveMedia(allowsGrowth: false)
                 }
                 let accepted = condition.withLock { () -> Bool in
                     guard generation == currentGeneration, !closed else {
@@ -760,7 +768,9 @@ final class HLSVODIngestReader: TimeSeekableIOReader, @unchecked Sendable {
         EngineLog.emit("[HLSVODIngest] terminal: \(EngineLog.summary(of: error))", category: .engine)
     }
 
-    private func resolveMedia() async throws -> ResolvedMedia {
+    /// `allowsGrowth`: AE#1249, an EVENT playlist without ENDLIST is taken as a running recording. Only
+    /// the software path asks for it; the loopback plan for AVPlayer is built once and cannot grow.
+    private func resolveMedia(allowsGrowth: Bool) async throws -> ResolvedMedia {
         let (root, rootURL) = try await fetchPlaylist(playlistURL)
         let media: HLSMediaPlaylist
         let mediaURL: URL
@@ -782,7 +792,8 @@ final class HLSVODIngestReader: TimeSeekableIOReader, @unchecked Sendable {
             mediaURL = selectedURL
         }
 
-        guard media.hasEndList else {
+        let isGrowing = !media.hasEndList
+        guard media.hasEndList || (allowsGrowth && media.playlistType == .event) else {
             throw HLSIngestError.playlistInvalid(reason: "finite VOD requires EXT-X-ENDLIST")
         }
         guard !media.hasMap else { throw HLSIngestError.unsupportedSegmentFormat }
@@ -794,7 +805,10 @@ final class HLSVODIngestReader: TimeSeekableIOReader, @unchecked Sendable {
             url: mediaURL,
             segments: media.segments,
             starts: timeline.starts,
-            duration: timeline.duration
+            duration: timeline.duration,
+            mediaSequence: media.mediaSequence,
+            targetDuration: media.targetDuration,
+            isGrowing: isGrowing
         )
     }
 
