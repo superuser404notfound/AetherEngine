@@ -364,6 +364,10 @@ final class NativeAVPlayerHost {
     /// same window, and there the rebuild resumed at 12.00 s once that load had returned. See
     /// `mountHoldsClock`.
     private var mountSeekPending = false
+    /// AE#1247: the item time of the last seek this host sent, the mount seek included. AVPlayer's
+    /// first loaded range after an exact seek opens here, which the #418 readings must not take for a
+    /// placement.
+    private(set) var lastSeekItemSeconds: Double?
 
     // MARK: - Output
 
@@ -1200,6 +1204,7 @@ final class NativeAVPlayerHost {
         }
 
         // Explicit seek prevents AVPlayer from defaulting to the EVENT-playlist live edge. Remote-HLS and loopback live REJOINS set skipInitialSeek (backlog-start seek was the prime suspect for permanent waitingToPlay on rejoin; see LiveReloadPolicy.skipInitialSeek).
+        lastSeekItemSeconds = skipInitialSeek ? nil : (startPosition ?? 0)
         if !skipInitialSeek {
             // AE#509: name the seek and the axis it is spent on. This is the only unconditional
             // reposition of a fresh item, it happens before the item can answer for itself, and
@@ -2585,6 +2590,7 @@ final class NativeAVPlayerHost {
     @discardableResult
     func seek(to seconds: Double, deadlineSeconds: Double?) async -> Bool {
         let target = CMTime(seconds: seconds, preferredTimescale: 600)
+        lastSeekItemSeconds = seconds
         seekGeneration &+= 1
         let gen = seekGeneration
         seekInFlight = true

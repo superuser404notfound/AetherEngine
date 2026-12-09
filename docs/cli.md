@@ -1214,7 +1214,7 @@ Build the twin with `Scripts/timecode-fixture.sh <dir> 600`, which writes an off
 |---|---|
 | `#418 segN placement confirmed` | The measured base matches the axis (residual under a millisecond). `(audio from Xs after the picture)` after the held start means the run's audio starts that much late, and the reading took it off (AE#1211). |
 | `#418 segN placed on base Xs, not Ys (... residual Zs)` | AVPlayer placed the segment elsewhere; the session now maps with the measured base. |
-| `#418 segN opened no run of its own to measure` | No reading was possible for this segment. |
+| `#418 segN opened no run of its own to measure` | No reading was possible for this segment. `but AVPlayer holds those bytes` means the only run it found opens at the seek target, which says nothing about the placement (AE#1247), so the composed axis stays. |
 | `#418 segN superseded before it was measured` | A later placement replaced it first. |
 | `#418 segN sat Xs below the axis it composed on, not Ys; the next composition starts there` | The measured distance below the axis moved. |
 | `#481 the run holding the landing at item Xs opens at Ys, ...` | A seek landing reads the axis its run carries. |

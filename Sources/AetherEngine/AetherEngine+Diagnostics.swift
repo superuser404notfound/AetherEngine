@@ -216,7 +216,8 @@ extension AetherEngine {
                 // axis at all. Asked as "which run is new here", a later seek's run answers for it
                 // (measured against the picture: 21 s of error, and 41.667 s on the wide fixture).
                 if let run = HLSVideoEngine.placementRunStart(
-                    ranges: ranges, predictedSeam: pending.seam, rawSeam: pending.rawSeam) {
+                    ranges: ranges, predictedSeam: pending.seam, rawSeam: pending.rawSeam,
+                    seekLanding: self.nativeHost?.lastSeekItemSeconds) {
                     session.reconcileAxisWithObservedPlacement(
                         observedItemStart: run.start, itemClock: self.nativeClockSeconds,
                         source: run.source)
@@ -235,7 +236,9 @@ extension AetherEngine {
             }
             guard !Task.isCancelled, let session, let pending = session.pendingPlacement else { return }
             session.resolveUnreadablePlacement(
-                heldInBuffer: HLSVideoEngine.placementIsHeld(ranges: lastRanges, seam: pending.seam),
+                heldInBuffer: HLSVideoEngine.placementIsHeld(
+                    ranges: lastRanges, seam: pending.seam,
+                    seekLanding: self?.nativeHost?.lastSeekItemSeconds),
                 answered: session.pendingPlacementDelivery != nil)
         }
     }
