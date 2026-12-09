@@ -1240,8 +1240,14 @@ private func playSmokeTest(url: URL, seconds: Double, live: Bool, forceSoftware:
     var sawNativeVideo = false
     var sawFirstFrame = false
     var previousTickTime: Double? = engine.currentTime
+    // The label can change after load, when the init AVPlayer asks for decides it (the JOC probe).
+    var lastAudioPipeline = engine.activeAudioDecoder
     for tick in 1...ticks {
         try? await Task.sleep(nanoseconds: 1_000_000_000)
+        if engine.activeAudioDecoder != lastAudioPipeline {
+            lastAudioPipeline = engine.activeAudioDecoder
+            print("  audio pipeline now: \(lastAudioPipeline ?? "none")")
+        }
         if resumeAnchor != nil, tick <= 3 {
             resumeLowest = min(resumeLowest ?? .infinity, engine.currentTime)
         }

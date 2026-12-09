@@ -511,6 +511,8 @@ Each 1 Hz line shows the transport state, then the network half of the same `liv
   t=12 state=playing phase=playing cur=11.84 src=11.84 buf=24.00 dur=600.0 rfd=y net=38.20Mbps rx=41.3MB origin=41.3MB ahead=6.2MB cushion=0.48s drop=3
 ```
 
+When `activeAudioDecoder` changes after load, a line `  audio pipeline now: <label>` goes out before the next tick. The E-AC-3 JOC check does that: it decides when AVPlayer first asks for the init, after the load printed its `audio delivery=` line ([Dolby Atmos](formats.md#dolby-atmos)).
+
 | Field | Meaning |
 |---|---|
 | `t` | Tick, one per second. |

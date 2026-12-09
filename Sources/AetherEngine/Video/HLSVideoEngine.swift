@@ -700,6 +700,20 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// `"Stream-copy (EAC3+JOC Atmos)"`, `"Stream-copy (<CODEC>)"`, `"<CODEC> → FLAC bridge"`.
     /// nil when no audio pipeline is live.
     public internal(set) var audioPipelineDescription: String?
+    /// The E-AC-3 JOC stream-copy session's object check (see `EAC3JOCObjectsProbe`); nil on every
+    /// other audio route. Set by the audio cascade, handed to every producer and to the provider.
+    var jocObjectsProbe: EAC3JOCObjectsProbe?
+
+    /// `audioPipelineDescription` as AVPlayer actually decodes it: a JOC track whose init went out
+    /// without the JOC extension plays its core, not Atmos.
+    var servedAudioPipelineDescription: String? {
+        if jocObjectsProbe?.servesCoreOnly == true { return Self.jocCoreOnlyPipelineDescription }
+        return audioPipelineDescription
+    }
+    static let jocCoreOnlyPipelineDescription = "Stream-copy (EAC3 5.1 core; Atmos objects decode silent)"
+    /// The label changed after load: the JOC probe sent the init without its extension, which happens
+    /// when AVPlayer first asks for it, after `activeAudioDecoder` was published.
+    var onAudioPipelineDescriptionChanged: (@Sendable (String) -> Void)?
 
     /// AE#462: the same cascade result as a typed fact, so a host can act on it. The label above is
     /// for a human and cannot separate the two ways of ending up with no pipeline: a source that has
@@ -2926,6 +2940,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             audioLanguage: servedAudioLanguage,
             audioChannelCount: servedAudioChannels,
             audioIsAtmosStreamCopy: servedAudioIsAtmosStreamCopy,
+            jocObjectsProbe: servedAudioIsAtmosStreamCopy ? jocObjectsProbe : nil,
             audioMenuChoices: savedAudioConfig == nil ? [] : audioTrackChoicesForSession,
             servedAudioTrackID: Int(audioStreamIndex),
             videoLayout: stereoSignal != nil ? StereoVideoSignal.videoLayout : nil,
@@ -4505,6 +4520,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         // a gap where nobody claims the link.
         prod.sideReaderLinkGate = sideReaderLinkGate
         prod.playedMediaLedger = playedMediaLedger
+        prod.jocObjectsProbe = jocObjectsProbe
         prod.sourceAnnouncesDiscontinuities = liveSourceAnnouncesDiscontinuities
         prod.onFirstHDR10PlusDetected = { [weak self] in
             self?.notifyHDR10PlusOnce()

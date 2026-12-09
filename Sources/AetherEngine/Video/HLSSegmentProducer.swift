@@ -455,6 +455,9 @@ final class HLSSegmentProducer: @unchecked Sendable {
     /// Pump-thread confined: written only from the two audio write sites, read only from `allocateMuxer`,
     /// and every muxer allocation goes through `ensureMuxer` on the pump thread.
     private var audioMoovPrimeFrame: [UInt8]?
+    /// Set on an E-AC-3 JOC stream-copy session: every muxed frame goes to it until it has decided
+    /// whether the system decodes the objects to silence.
+    var jocObjectsProbe: EAC3JOCObjectsProbe?
     /// True when the session's audio codec derives its mp4 sample entry from a parsed packet
     /// (AC-3/E-AC-3/TrueHD); only then is a per-frame prime copy worth the memcpy. AAC never copies.
     private let capturesAudioPrimeFrames: Bool
@@ -5669,6 +5672,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
         if muxer.writePacket(packet).rc >= 0, let prime {
             audioMoovPrimeFrame = prime
             noteMuxedAudioLayout(prime, corrupt: corrupt)
+            if !corrupt { jocObjectsProbe?.feed(prime) }
         }
 
         var pkt: UnsafeMutablePointer<AVPacket>? = packet
