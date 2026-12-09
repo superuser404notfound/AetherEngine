@@ -793,4 +793,11 @@ final class DocumentedConstantsTests: XCTestCase {
         XCTAssertEqual(DolbyVisionLayerJoin<Int>.agreeingRunForRepair, 16)
         assertDocumented("once sixteen units agreed", try felDocument())
     }
+
+    // MARK: - Projection (docs/api.md, Projection)
+
+    func testFrontHalfBoundToleranceMatchesDocumentation() throws {
+        XCTAssertEqual(VideoProjection.frontHalfBoundTolerance, 0.01)
+        assertDocumented("Up to 1% of the width either way still reads `.halfEquirectangular`", try documentation())
+    }
 }

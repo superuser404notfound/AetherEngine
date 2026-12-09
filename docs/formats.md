@@ -407,6 +407,13 @@ SDR video below 1080p can be upscaled to the display's pixel size on the softwar
 
 SDR 1080p has its own opt-in, `LoadOptions.upscalesFullHDVideo`, which scales with Lanczos-3 (8 or 10 bit). See [api › `upscalesFullHDVideo`](api.md#upscalesfullhdvideo).
 
+### 180° and 360° video
+
+The engine itself maps no 180° or 360° source onto a sphere. It publishes the projection the source declares as `$sourceVideoProjection`, for a host that does ([api › Projection](api.md#projection)).
+
+- The declaration comes from an MP4's `sv3d`, APMP's `vexu { proj }` or Matroska `Projection`.
+- It does not change the route: the source plays on the path its codec takes.
+
 ### Files with broken timestamps or bitstreams
 
 Some files carry timestamps or bitstreams that a player would show wrongly. The engine repairs these shapes at the demuxer or muxer; the host does nothing. Each repair is fail-closed: a file that does not match the shape exactly is delivered as written.
