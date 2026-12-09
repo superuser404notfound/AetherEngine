@@ -7355,7 +7355,7 @@ public final class AetherEngine: ObservableObject {
                     codecID: detectedCodecID, isSoftware: false
                 )
                 // Audio label comes from HLSVideoEngine's stream-copy/FLAC-bridge cascade.
-                activeAudioDecoder = nativeVideoSession?.audioPipelineDescription
+                activeAudioDecoder = nativeVideoSession?.servedAudioPipelineDescription
                 // Reconcile published audioTracks with the session's real pick (side-demuxer tracks for
                 // demuxed-audio sources). Without this a post-load language check would reload the track already playing.
                 syncPublishedAudioStateFromNativeSession()

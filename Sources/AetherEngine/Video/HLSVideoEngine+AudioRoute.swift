@@ -301,6 +301,9 @@ extension HLSVideoEngine {
                 self.savedAudioConfig = cfg
                 // A fresh check per load and per audio track: it decides on this track's frames.
                 self.jocObjectsProbe = sourceIsAtmos ? EAC3JOCObjectsProbe() : nil
+                self.jocObjectsProbe?.onServesCoreOnly = { [weak self] in
+                    self?.onAudioPipelineDescriptionChanged?(Self.jocCoreOnlyPipelineDescription)
+                }
                 do {
                     let prod = try makeProducer(baseIndex: initialProducerBaseIndex)
                     if sourceIsAtmos {

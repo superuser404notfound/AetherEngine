@@ -66,9 +66,15 @@ final class EAC3JOCObjectsProbe: @unchecked Sendable {
     /// How long a request for the init waits for the decision. Only a track that has not decided by
     /// then pays it; the session then starts with the JOC extension as before.
     static let initWaitSeconds: Double = 1.5
+    /// The wait once a probe in this process had frames and still could not open the `ec+3` decoder.
+    /// Short rather than zero: a slow decoder registration must not switch the check off for good.
+    static let initWaitSecondsWithoutDecoder: Double = 0.3
+    /// Decode errors skipped before the probe gives up. A damaged frame without the corrupt flag
+    /// must not end the check.
+    static let decodeErrorBudget = 8
 
-    /// Set once a probe in this process waited its full time without ever opening the `ec+3`
-    /// decoder, so later sessions do not pay the wait for a decoder the system does not have.
+    /// Set when a probe had frames to decode and its `ec+3` decoder never opened by the time the init
+    /// went out; cleared by any probe that opens one.
     private static let decoderMissingLock = NSLock()
     nonisolated(unsafe) private static var _decoderMissing = false
     static var decoderMissing: Bool {
@@ -87,27 +93,35 @@ final class EAC3JOCObjectsProbe: @unchecked Sendable {
     private var decoders: Decoders?
     private var openFailures = 0
     private var lastOpenError: OSStatus = noErr
+    private var decodeErrors = 0
 
     init() {
-        // macOS has the `ec+3` form only once the process registered the Atmos decoder, which the
-        // session's own AVPlayer does too, but only once it exists. The primer is once per process.
-        Task { @MainActor in AtmosDecoderPrimer.shared.begin() }
+        // macOS has the `ec+3` form only once the process registered the Atmos decoder. The session's
+        // own AVPlayer registers it too, but only once it exists, which can be after the first frames.
+        // `ensurePrimed` releases its player after the registration window and runs once per process.
+        Task { @MainActor in await AtmosDecoderPrimer.shared.ensurePrimed() }
     }
 
     var decision: Decision { condition.withLock { verdict.decision } }
+
+    /// Called once, on the serving thread, when the init goes out without the JOC extension.
+    var onServesCoreOnly: (@Sendable () -> Void)?
+
+    /// Whether the init went out without the JOC extension, so the track plays as its core.
+    var servesCoreOnly: Bool { condition.withLock { servedForm == .objectsSilent } }
 
     /// Pump thread: a stream-copied frame was muxed. Copies nothing more than the producer already did.
     func feed(_ frame: [UInt8]) {
         guard isPending else { return }
         queue.async { [self] in
-            guard isPending else { backlog.removeAll(); return }
+            guard isPending else { release(); return }
             if backlog.count < Verdict.frameBudget { backlog.append(frame) }
             drain()
         }
     }
 
-    /// The init as it should be served. Waits for the decision once (up to `initWaitSeconds`), then
-    /// latches the form, so every later request (a refetch, a versioned init) agrees with the first.
+    /// The init as it should be served. Waits for the decision once, then latches the form, so every
+    /// later request (a refetch, a versioned init) agrees with the first.
     func servedInit(_ data: Data) -> Data {
         let form = resolveServedForm()
         guard form == .objectsSilent else { return data }
@@ -128,6 +142,8 @@ final class EAC3JOCObjectsProbe: @unchecked Sendable {
         defer { condition.unlock() }
         while verdict.decision == .pending, Date() < deadline {
             condition.unlock()
+            // Frames that arrived before the decoder existed sit in the backlog; nudge the queue so
+            // they decode while we wait.
             queue.async { [self] in drain() }
             condition.lock()
             _ = condition.wait(until: min(deadline, Date().addingTimeInterval(0.1)))
@@ -135,39 +151,41 @@ final class EAC3JOCObjectsProbe: @unchecked Sendable {
         return verdict.decision
     }
 
+    /// Tests: decode whatever waits in the backlog, without blocking.
+    func nudgeForTesting() { queue.async { [self] in drain() } }
+
     /// Tests: one frame's peaks, without a decoder.
     func noteForTesting(corePeak: Float, objectsPeak: Float) {
         finish { $0.note(corePeak: corePeak, objectsPeak: objectsPeak) }
     }
 
     private func resolveServedForm() -> Decision {
+        if let served = condition.withLock({ servedForm }) { return served }
+        let wait = Self.decoderMissing ? Self.initWaitSecondsWithoutDecoder : Self.initWaitSeconds
+        let decided = awaitDecision(timeout: wait)
         condition.lock()
         if let servedForm { condition.unlock(); return servedForm }
-        let waitsAtAll = !Self.decoderMissing
-        let deadline = Date().addingTimeInterval(waitsAtAll ? Self.initWaitSeconds : 0)
-        while verdict.decision == .pending, Date() < deadline {
-            condition.unlock()
-            // Frames that arrived before the decoder existed (macOS registers it with the first
-            // AVPlayer) sit in the backlog; nudge the queue so they decode while we wait.
-            queue.async { [self] in drain() }
-            condition.lock()
-            _ = condition.wait(until: min(deadline, Date().addingTimeInterval(0.1)))
-        }
-        let decided = verdict.decision
-        let form: Decision = decided == .objectsSilent ? .objectsSilent : (decided == .pending ? .undecided("still pending") : decided)
+        let form: Decision = decided == .pending ? .undecided("still pending") : decided
         servedForm = form
         let seen = verdict.framesSeen
         let audible = verdict.audibleCoreFrames
         condition.unlock()
         if decided == .pending {
             queue.async { [self] in
-                if decoders == nil, waitsAtAll {
+                // Frames came and the decoder still would not open: stop trying for this session,
+                // and keep later sessions from paying the full wait for it.
+                guard decoders == nil else { return }
+                if openFailures > 0 {
                     Self.decoderMissing = true
-                    EngineLog.emit("[JOCProbe] the ec+3 decoder never opened while the init waited (last status \(lastOpenError)); "
-                                   + "later sessions in this process skip the wait", category: .session)
+                    EngineLog.emit("[JOCProbe] the ec+3 decoder did not open (\(openFailures) tries, last status "
+                                   + "\(lastOpenError)); later sessions in this process wait "
+                                   + "\(Self.initWaitSecondsWithoutDecoder) s for it", category: .session)
                 }
+                finish { $0.giveUp("no ec+3 decoder by the time the init went out") }
+                release()
             }
         }
+        if form == .objectsSilent { onServesCoreOnly?() }
         switch form {
         case .objectsSilent:
             EngineLog.emit("[JOCProbe] E-AC-3 JOC objects decode to digital silence while the core is audible "
@@ -185,12 +203,20 @@ final class EAC3JOCObjectsProbe: @unchecked Sendable {
         return form
     }
 
+    /// Queue-confined. Drops the decoders and the backlog once nothing more will be decoded.
+    private func release() {
+        decoders = nil
+        backlog.removeAll()
+    }
+
     /// Queue-confined.
     private func drain() {
-        guard !backlog.isEmpty, isPending else { return }
+        guard isPending else { release(); return }
+        guard !backlog.isEmpty else { return }
         if decoders == nil {
             do {
                 decoders = try Decoders()
+                Self.decoderMissing = false
             } catch let error as Decoders.OpenError {
                 openFailures += 1
                 lastOpenError = error.status
@@ -204,8 +230,12 @@ final class EAC3JOCObjectsProbe: @unchecked Sendable {
         backlog.removeAll()
         for frame in frames {
             guard let peaks = decoders.decode(frame) else {
-                finish { $0.giveUp("decode failed") }
-                return
+                decodeErrors += 1
+                if decodeErrors >= Self.decodeErrorBudget {
+                    finish { $0.giveUp("\(decodeErrors) frames failed to decode") }
+                    break
+                }
+                continue
             }
             var done = false
             finish { v in
@@ -214,6 +244,7 @@ final class EAC3JOCObjectsProbe: @unchecked Sendable {
             }
             if done { break }
         }
+        if !isPending { release() }
     }
 
     private func finish(_ update: (inout Verdict) -> Void) {
