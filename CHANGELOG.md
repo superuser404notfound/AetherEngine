@@ -12,6 +12,17 @@ the public-API contract.
 
 ### Added
 
+- **`LoadOptions.deinterlaceDecomb` puts back pictures that were only sent as fields (AE#1230, by
+  @classicjazz).** Opt-in, off by default. Much 1080i and 480i broadcast was shot as whole pictures
+  (30p news and studio shows, progressive SD series, film with offset field pairs), and bwdif halved its
+  vertical detail wherever something moved. With the option the GPU graph runs `bwdecomb_videotoolbox`
+  from FFmpegBuild: bwdif, plus a per-block weave of the fields that belong to one picture. True
+  interlace looks as before, the output rate does not change, and inverse telecine keeps
+  `bwdif_videotoolbox`. It needs an A14 or later GPU (Apple TV 4K from the 3rd generation) or a Mac;
+  elsewhere, and with a missing filter or one that fails, `bwdif_videotoolbox` runs.
+  `aetherctl play --deinterlace-decomb` sets it. See
+  [Formats › Decomb](docs/formats.md#decomb-opt-in-ae1230).
+
 - **`$dynamicRangeState` says which dynamic range the mounted route puts on the display (AE#1227, by
   @Quick104).** A host matching subtitle brightness to the picture could not use `videoFormat`. On tvOS
   it reads `.sdr` until the panel proves HDR, and it is the format clamp, so a Dolby Vision Profile 8.2

@@ -1430,6 +1430,20 @@ public struct LoadOptions: Sendable, Equatable {
     /// rate). See `DeinterlaceFieldRate`.
     public var deinterlaceFieldRate: DeinterlaceFieldRate = .field
 
+    /// AE#1230, opt-in: the hardware deinterlacer is `bwdecomb_videotoolbox` instead of
+    /// `bwdif_videotoolbox`. It is bwdif plus a per-block check that weaves a block's two fields
+    /// back together where they come from one picture (30p shows and progressive series sent as
+    /// 1080i or 480i, film with offset field pairs), so those keep their full vertical detail in
+    /// motion. True interlace gets bwdif's output. The output rate does not change.
+    ///
+    /// Off (default) changes nothing. On, it applies wherever `bwdif_videotoolbox` runs except under
+    /// inverse telecine, which keeps `bwdif_videotoolbox`, and only on an Apple7 (A14 and later) or Mac2
+    /// GPU. Without the filter in the linked FFmpeg build, on an older GPU, or when it fails to build
+    /// or errors, the session runs `bwdif_videotoolbox` as before.
+    /// It takes about twice `bwdif_videotoolbox`'s wall time per 1080i frame on an M1 Max and has
+    /// not been timed on an Apple TV yet. `VideoDeinterlace.filter` names the filter that runs.
+    public var deinterlaceDecomb: Bool = false
+
     /// Inverse telecine for hard-telecined film on the software path (#853): `.auto` (default)
     /// decides from a load-time sample, `.off` always deinterlaces, `.force` always matches fields.
     /// While it runs the output is 23.976 fps whatever `deinterlaceFieldRate` says. See
@@ -1615,6 +1629,7 @@ public struct LoadOptions: Sendable, Equatable {
         normalizationGainDB: Double? = nil,
         deinterlaceMode: DeinterlaceMode = .auto,
         deinterlaceFieldRate: DeinterlaceFieldRate = .field,
+        deinterlaceDecomb: Bool = false,
         inverseTelecine: InverseTelecineMode = .auto,
         preferredDecodePath: DecodePath = .automatic,
         transcodesVideoForAirPlayReceiver: Bool = false,
@@ -1704,6 +1719,7 @@ public struct LoadOptions: Sendable, Equatable {
             $0.isFinite ? NormalizationGainProcessor.clampedGainDB($0) : nil }
         self.deinterlaceMode = deinterlaceMode
         self.deinterlaceFieldRate = deinterlaceFieldRate
+        self.deinterlaceDecomb = deinterlaceDecomb
         self.inverseTelecine = inverseTelecine
         self.preferredDecodePath = preferredDecodePath
         self.transcodesVideoForAirPlayReceiver = transcodesVideoForAirPlayReceiver

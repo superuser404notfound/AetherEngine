@@ -1057,6 +1057,8 @@ if first == "play" {
     } else {
         playFieldRate = .field
     }
+    // AE#1230: `LoadOptions.deinterlaceDecomb`, bwdecomb_videotoolbox in bwdif_videotoolbox's place.
+    let playDecomb = takeFlag("--deinterlace-decomb", from: &rest)
     // #853: `LoadOptions.inverseTelecine`. `.auto` samples SD NTSC MPEG-2 at load and matches fields on
     // film; `off` is the deinterlacer alone; `force` matches fields without the sample.
     let playInverseTelecineSpec = takeStringFlag("--inverse-telecine", from: &rest)
@@ -1419,6 +1421,7 @@ if first == "play" {
                  httpHeaders: playHeaders,
                  decryption: playDecryption,
                  deinterlaceFieldRate: playFieldRate,
+                 deinterlaceDecomb: playDecomb,
                  inverseTelecine: playInverseTelecine,
                  assertDolbyVision: playAssertDV,
                  preserveASSMarkup: preserveASSMarkup,

@@ -162,6 +162,44 @@ struct DeinterlaceHardwareTests {
         #expect(small.failedHardwareFilters == ["bwdif_videotoolbox"])
     }
 
+    /// AE#1230: the opt-in filter in the linked build, on a GPU that runs it.
+    private static let decombLinked = hardwareAvailable && DeinterlaceFilter.decombAvailable
+
+    @Test("AE#1230: decomb runs bwdecomb_videotoolbox, and an error in it hands over to bwdif_videotoolbox",
+          .enabled(if: DeinterlaceHardwareTests.decombLinked, "needs bwdecomb_videotoolbox and a Metal device"))
+    func decombThenBwdif() throws {
+        let filter = DeinterlaceFilter()
+        filter.config = DeinterlaceConfig(mode: .auto, fieldRate: .field, decomb: true)
+        defer { filter.teardown() }
+        let timeBase = AVRational(num: 1, den: 30)
+        var frame: UnsafeMutablePointer<AVFrame>? = makeFrame(pts: 0)
+        defer { av_frame_free(&frame) }
+
+        try #require(filter.ensureGraph(frame: frame!, timeBase: timeBase))
+        #expect(filter.activeDeinterlace?.filter == DeinterlaceFilter.decombFilterName)
+        #expect(filter.noteGraphError(afterPull: FFmpegErr.eio))
+        try #require(filter.ensureGraph(frame: frame!, timeBase: timeBase))
+        #expect(filter.engine == .hardware)
+        #expect(filter.activeDeinterlace?.filter == "bwdif_videotoolbox")
+        #expect(filter.failedHardwareFilters == [DeinterlaceFilter.decombFilterName])
+    }
+
+    @Test("AE#1230: inverse telecine keeps bwdif_videotoolbox with decomb on",
+          .enabled(if: DeinterlaceHardwareTests.decombLinked
+                   && DeinterlaceFilter.inverseTelecineFiltersLinked, "needs bwdecomb_videotoolbox, fieldmatch and decimate"))
+    func decombNotUnderInverseTelecine() throws {
+        let filter = DeinterlaceFilter()
+        filter.config = DeinterlaceConfig(mode: .auto, fieldRate: .frame, inverseTelecine: true, decomb: true,
+                                          sourceFrameRate: .init(num: 30000, den: 1001))
+        defer { filter.teardown() }
+        var frame: UnsafeMutablePointer<AVFrame>? = makeFrame(pts: 0)
+        defer { av_frame_free(&frame) }
+
+        try #require(filter.ensureGraph(frame: frame!, timeBase: AVRational(num: 1001, den: 30000)))
+        #expect(filter.activeDeinterlace?.inverseTelecine == true)
+        #expect(filter.activeDeinterlace?.filter == "bwdif_videotoolbox")
+    }
+
     @Test("a GPU graph that errors while running falls back to software, not to the next GPU filter",
           .enabled(if: DeinterlaceHardwareTests.hardwareAvailable, DeinterlaceHardwareTests.needsHardware))
     func runtimeErrorGoesToSoftware() throws {

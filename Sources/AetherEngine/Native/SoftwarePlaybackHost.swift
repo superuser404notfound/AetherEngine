@@ -2982,6 +2982,9 @@ final class SoftwarePlaybackHost {
                 // a cycle of five had arrived, so stills keep the plain deinterlacer.
                 var stillDeinterlace = deinterlaceConfig
                 stillDeinterlace.inverseTelecine = false
+                // AE#1230: decomb's frame vote needs a run of frames, so on one still it gives bwdif's
+                // picture at twice the cost.
+                stillDeinterlace.decomb = false
                 let built = try SoftwareStillExtractor(
                     stream: stream,
                     videoStreamIndex: videoStreamIndex,

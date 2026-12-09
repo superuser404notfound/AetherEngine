@@ -1188,7 +1188,8 @@ extension AetherEngine {
             videoTranscode: videoTranscode
         )
         session.transcodeDeinterlace = DeinterlaceConfig(
-            mode: loadedOptions.deinterlaceMode, fieldRate: loadedOptions.deinterlaceFieldRate)
+            mode: loadedOptions.deinterlaceMode, fieldRate: loadedOptions.deinterlaceFieldRate,
+            decomb: loadedOptions.deinterlaceDecomb)
         sessionCacheStatusToken &+= 1
         let cacheStatusToken = sessionCacheStatusToken
         session.onSessionCacheStatusChanged = { [weak self] status in
@@ -2459,7 +2460,8 @@ extension AetherEngine {
         host.deinterlaceConfig = DeinterlaceConfig(
             mode: loadedOptions.deinterlaceMode,
             fieldRate: loadedOptions.deinterlaceFieldRate,
-            inverseTelecine: inverseTelecine
+            inverseTelecine: inverseTelecine,
+            decomb: loadedOptions.deinterlaceDecomb
         )
         host.prefersVideoToolbox = loadedOptions.softwarePathHardwareDecode
         // A retired host's queued detection must not reach the next session's HDR10+ latch or route format.
