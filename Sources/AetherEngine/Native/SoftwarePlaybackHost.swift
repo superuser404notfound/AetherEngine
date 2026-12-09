@@ -343,6 +343,26 @@ final class SoftwarePlaybackHost {
     private(set) var audioShapingApplied = false
     private var audioOutput: AudioOutput?
     private var demuxer: Demuxer?
+
+    /// The dynamic range this host puts on its display layer, set with the layer's HDR output when the
+    /// session opens. Read by the engine after `load` for `AetherEngine.dynamicRangeState`.
+    private(set) var presentedVideoFormat: VideoFormat = .sdr
+
+    /// Whether `decoder` puts an AV1 Profile 10.1 RPU on the frames it decodes from `stream`. Both AV1
+    /// decoders do, under the same tests they open with: VideoToolbox where it decodes AV1
+    /// (`HardwareVideoDecoder.decodesAV1DolbyVision`), libavcodec everywhere else and under
+    /// `decodesAV1DolbyVisionInSoftware`. `attachEnabled` off leaves every frame without one.
+    nonisolated static func decoderAttachesAV1DolbyVisionRPU(
+        _ decoder: any VideoDecodingPipeline,
+        stream: UnsafeMutablePointer<AVStream>
+    ) -> Bool {
+        guard AV1DolbyVisionRPU.attachEnabled else { return false }
+        switch decoder {
+        case is HardwareVideoDecoder: return HardwareVideoDecoder.decodesAV1DolbyVision(stream: stream)
+        case is SoftwareVideoDecoder: return AV1DolbyVisionRPU.carriesProfile10_1(stream: stream)
+        default: return false
+        }
+    }
     private var vodPacketReadAhead: SoftwarePacketReadAhead?
     /// Forward-only ordinary Live source; held until both source and parked-video cleanup finish.
     private var directLiveReadAhead: DirectLiveAudioReadAhead?
@@ -1676,6 +1696,12 @@ final class SoftwarePlaybackHost {
         if let codecpar = vStream.pointee.codecpar {
             let trc = codecpar.pointee.color_trc
             let sourceIsHDR = trc == AVCOL_TRC_SMPTE2084 || trc == AVCOL_TRC_ARIB_STD_B67
+            // An RPU on the frame is what makes the system present Dolby Vision rather than the PQ base:
+            // the dual-layer route attaches the composed frame's, and either AV1 decoder a 10.1's.
+            presentedVideoFormat = AetherEngine.softwareRouteVideoFormat(
+                transfer: trc,
+                attachesDolbyVisionRPU: decodesDualLayer
+                    || Self.decoderAttachesAV1DolbyVisionRPU(videoDecoder, stream: vStream))
             if sourceIsHDR {
                 renderer.setHDROutput(true)
                 EngineLog.emit(

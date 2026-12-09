@@ -12,6 +12,15 @@ the public-API contract.
 
 ### Added
 
+- **`$dynamicRangeState` says which dynamic range the mounted route puts on the display (AE#1227, by
+  @Quick104).** A host matching subtitle brightness to the picture could not use `videoFormat`. On tvOS
+  it reads `.sdr` until the panel proves HDR, and it is the format clamp, so a Dolby Vision Profile 8.2
+  read Dolby Vision while the route served its SDR base. `VideoDynamicRangeState` is `.confirmed(format)`
+  or `.unconfirmedSent(format)` for an HDR master a tvOS panel has not confirmed yet. It follows the
+  route through base-layer serving, fallbacks off the primary master, display refusals, AirPlay, the
+  software route and rebuilds. See
+  [Formats › What the display gets](docs/formats.md#what-the-display-gets-dynamicrangestate-ae1227).
+
 - **`$attachmentReadState` says when a load's Matroska attachment read is over, and how many fonts it
   found (AE#1226, asked for by @samimt55).** `fontAttachments` publishes nothing for a file without fonts
   or a side read that failed, so a host that holds its ASS lines until the fonts arrive had to parse the
