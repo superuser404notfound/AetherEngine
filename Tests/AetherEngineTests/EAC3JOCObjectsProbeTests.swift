@@ -165,7 +165,7 @@ struct EAC3JOCObjectsProbeTests {
             let d = probe.decision
             if d != .pending { return d }
             probe.nudgeForTesting()
-            try? await Task.sleep(for: .milliseconds(50))
+            do { try await Task.sleep(for: .milliseconds(50)) } catch { return probe.decision }
         }
         return probe.decision
     }
