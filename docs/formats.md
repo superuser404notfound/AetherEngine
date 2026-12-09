@@ -379,6 +379,19 @@ The GPU filter is `bwdif_videotoolbox`, a Metal port of bwdif from FFmpegBuild, 
 
 When the linked FFmpegBuild has no `bwdif_videotoolbox`, or its graph fails to build, the engine uses FFmpeg's `yadif_videotoolbox` instead. A GPU graph that errors while it runs falls back to the CPU. `$sourceVideoStreamFormat`'s `deinterlace.filter` names the one that runs.
 
+#### Decomb (opt-in, AE#1230)
+
+`LoadOptions.deinterlaceDecomb` swaps `bwdif_videotoolbox` for `bwdecomb_videotoolbox`. Much 1080i and 480i broadcast was shot as whole pictures and is only sent as fields: 30p news and studio shows, progressive SD series, film whose field pairs are offset. bwdif treats that as true interlace and halves the vertical detail wherever something moves.
+
+bwdecomb is bwdif plus a check per 16x16 block. Where a block's two fields come from one picture, it weaves the source lines back, so the picture keeps its full detail. Every other block gets bwdif's output, so true interlace (live sports, taped video) looks as it did. A weave that would comb falls back to bwdif sample by sample. The output rate does not change.
+
+- **Where it applies.** Wherever `bwdif_videotoolbox` runs, except under inverse telecine, which keeps `bwdif_videotoolbox` because `fieldmatch` has already put the film frames together.
+- **Fallback.** A build without the filter, a graph that fails to build, or one that errors while running all go to `bwdif_videotoolbox`. A missing filter is logged once as `[Deinterlace] decomb asked for, but no bwdecomb_videotoolbox in the linked FFmpeg build`. The CPU fallback stays bwdif.
+- **Cost.** About twice `bwdif_videotoolbox`'s wall time per 1080i frame on an M1 Max, 1.2 times at 480i (the reporter's numbers). Not timed on an Apple TV yet; `[Deinterlace] timing` shows it per device.
+- **Gain.** On the reporter's nine broadcast windows of the whole-picture kind, 5.0 dB PSNR over bwdif on average, up to 15.9 dB. On true interlace it is bwdif's output or within 0.001 dB.
+
+It is off by default until it has been compared with bwdif on a TV.
+
 Since FFmpegBuild 4.0.0 (FFmpeg 9.1) a frame that fails on the GPU, for example a Metal command buffer that ends in error, is such an error. With 3.x the GPU filters sent that frame on with whatever pixels its reused buffer held, so the engine never saw the failure and kept the GPU path.
 
 What the graph costs the decoder's thread is logged as `[Deinterlace] timing` every 240 input frames ([architecture › Deinterlace timing log](architecture-software.md#deinterlace-timing-log-ae1112)).
