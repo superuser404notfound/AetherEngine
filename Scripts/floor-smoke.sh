@@ -34,7 +34,8 @@ RUNTIME="com.apple.CoreSimulator.SimRuntime.$OS-${VERSION//./-}"
 BUNDLE=dev.aetherengine.floorsmoke
 
 echo "==> runtime $OS $VERSION"
-if ! xcrun simctl list runtimes | grep -q "$RUNTIME"; then
+# Read the list first: under pipefail a `| grep -q` that stops early can turn into a SIGPIPE failure.
+if ! grep -q "$RUNTIME" <<<"$(xcrun simctl list runtimes)"; then
     command -v xcodes >/dev/null || { echo "ERROR: $OS $VERSION is not installed and xcodes is missing (brew install xcodes)" >&2; exit 1; }
     # A download that landed before a failed add (a full disk) is used again.
     ls "$WORK"/*Simulator_Runtime*.dmg >/dev/null 2>&1 || xcodes runtimes download "$OS $VERSION" --directory "$WORK"
