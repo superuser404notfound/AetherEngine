@@ -66,6 +66,17 @@ final class HLSVODIngestReader: TimeSeekableIOReader, @unchecked Sendable {
     /// Playlist index the running producer opened at; lets a reposition onto that same segment, before
     /// any byte was consumed, resolve without refetching it.
     private var producerStartIndex: Int?
+    /// AE#1249: re-reads a growing EVENT playlist until ENDLIST. Lives across seeks; only `close` ends it.
+    private var refresher: Task<Void, Never>?
+    /// Tests shorten the refresh delay with this; read on every round.
+    var refreshDelayOverride: Double?
+    /// Refresh reads in a row that failed. condition-guarded.
+    private var refreshFailures = 0
+    /// Latched once the recording's playlist broke or stayed unreachable: a seek must not reopen it.
+    private var growthFailed = false
+    static let maximumRefreshFailures = 5
+
+    var consecutiveRefreshFailures: Int { condition.withLock { refreshFailures } }
 
     init(
         playlistURL: URL,
@@ -247,7 +258,7 @@ final class HLSVODIngestReader: TimeSeekableIOReader, @unchecked Sendable {
         while resolved == nil, !failed, !closed {
             condition.wait()
         }
-        guard let resolved, !failed, !closed else {
+        guard let resolved, !failed, !closed, !growthFailed else {
             condition.unlock()
             return false
         }
@@ -288,6 +299,20 @@ final class HLSVODIngestReader: TimeSeekableIOReader, @unchecked Sendable {
             category: .engine
         )
         return true
+    }
+
+    /// RFC 8216 6.3.4: the target duration after a read that changed the playlist, half of it otherwise.
+    static func refreshDelay(targetDuration: Double, addedSegments: Bool) -> Double {
+        addedSegments ? targetDuration : targetDuration / 2
+    }
+
+    /// AE#1249: an EVENT playlist only appends. A read that moved the media sequence, dropped a segment
+    /// or changed one already read is not the same recording any more.
+    static func extends(previousSequence: Int, previousSegments: [HLSMediaSegment],
+                        with next: HLSMediaPlaylist) -> Bool {
+        next.mediaSequence == previousSequence
+            && next.segments.count >= previousSegments.count
+            && Array(next.segments.prefix(previousSegments.count)) == previousSegments
     }
 
     /// Segment the ingest restarts at for `elapsed` seconds of media time: the segment containing the
@@ -332,6 +357,8 @@ final class HLSVODIngestReader: TimeSeekableIOReader, @unchecked Sendable {
         closed = true
         let task = producer
         producer = nil
+        let refreshTask = refresher
+        refresher = nil
         let primed = primedSegment
         primedSegment = nil
         queue.removeAll()
@@ -339,6 +366,7 @@ final class HLSVODIngestReader: TimeSeekableIOReader, @unchecked Sendable {
         condition.broadcast()
         condition.unlock()
         task?.cancel()
+        refreshTask?.cancel()
         primed?.body.abandon()
         transport?.close()
         // Cancel, never invalidate here: a fetch the cancelled producer's segment batch has not reached
@@ -394,10 +422,11 @@ final class HLSVODIngestReader: TimeSeekableIOReader, @unchecked Sendable {
                 }
                 let durationText = String(format: "%.2f", media.duration)
                 EngineLog.emit(
-                    "[HLSVODIngest] resolved finite MPEG-TS VOD segments=\(media.segments.count) "
-                        + "duration=\(durationText)s",
+                    "[HLSVODIngest] resolved \(media.isGrowing ? "growing EVENT playlist" : "finite MPEG-TS VOD") "
+                        + "segments=\(media.segments.count) duration=\(durationText)s",
                     category: .engine
                 )
+                if media.isGrowing { startRefresher() }
                 await produce(
                     resolved: media,
                     startIndex: 0,
@@ -417,12 +446,22 @@ final class HLSVODIngestReader: TimeSeekableIOReader, @unchecked Sendable {
         generation: UInt64
     ) async {
         do {
-            let remaining = Array(resolved.segments[startIndex...])
-            try await ingestSegmentBatch(
-                remaining,
-                mediaURL: resolved.url,
-                generation: generation
-            )
+            var media = resolved
+            var next = startIndex
+            while true {
+                if next < media.segments.count {
+                    try await ingestSegmentBatch(
+                        Array(media.segments[next...]),
+                        mediaURL: media.url,
+                        generation: generation
+                    )
+                    next = media.segments.count
+                }
+                // AE#1249: a running recording waits here for its next segments instead of ending.
+                guard let current = waitForSegments(after: next, generation: generation) else { return }
+                if current.segments.count <= next { break }
+                media = current
+            }
             condition.withLock {
                 if self.generation == generation, !closed {
                     finished = true
@@ -434,6 +473,116 @@ final class HLSVODIngestReader: TimeSeekableIOReader, @unchecked Sendable {
         } catch {
             fail(error, generation: generation)
         }
+    }
+
+    /// AE#1249: the playlist once it lists more than `count` segments or is complete. Nil when this
+    /// producer was superseded, the reader closed or failed.
+    private func waitForSegments(after count: Int, generation: UInt64) -> ResolvedMedia? {
+        condition.lock()
+        defer { condition.unlock() }
+        while true {
+            guard self.generation == generation, !closed, !failed, let current = resolved else { return nil }
+            if current.segments.count > count || !current.isGrowing { return current }
+            condition.wait()
+        }
+    }
+
+    private func startRefresher() {
+        condition.withLock {
+            guard refresher == nil, !closed else { return }
+            refresher = BlockingWork.detached(priority: .utility) { [self] in
+                await refreshUntilComplete()
+            }
+        }
+    }
+
+    private struct BrokenRecording: Error, CustomStringConvertible {
+        let description = "EVENT playlist did not extend the previous read"
+    }
+
+    /// AE#1249: re-reads the media playlist until it carries ENDLIST. Each read must extend the last
+    /// one; a read that does not, or `maximumRefreshFailures` misses in a row, ends the recording here.
+    private func refreshUntilComplete() async {
+        var added = true
+        while !Task.isCancelled {
+            let (known, override) = condition.withLock { (resolved, refreshDelayOverride) }
+            guard let known, known.isGrowing else { return }
+            let delay = override ?? Self.refreshDelay(targetDuration: known.targetDuration, addedSegments: added)
+            do {
+                try await Task.sleep(nanoseconds: UInt64(max(0.01, delay) * 1_000_000_000))
+            } catch {
+                return
+            }
+            let grown: ResolvedMedia
+            do {
+                let (playlist, _) = try await fetchPlaylist(known.url)
+                guard case .media(let media) = playlist,
+                      Self.extends(previousSequence: known.mediaSequence, previousSegments: known.segments,
+                                   with: media),
+                      !media.hasMap, !media.hasUnsupportedEncryption else {
+                    endGrowth(HLSIngestError.playlistInvalid(reason: BrokenRecording().description))
+                    return
+                }
+                let timeline = try Self.segmentTimeline(media.segments)
+                grown = ResolvedMedia(
+                    url: known.url, segments: media.segments, starts: timeline.starts,
+                    duration: timeline.duration, mediaSequence: media.mediaSequence,
+                    targetDuration: media.targetDuration, isGrowing: !media.hasEndList)
+            } catch {
+                if Task.isCancelled { return }
+                let misses = condition.withLock { () -> Int in
+                    refreshFailures += 1
+                    return refreshFailures
+                }
+                if misses >= Self.maximumRefreshFailures {
+                    endGrowth(error)
+                    return
+                }
+                EngineLog.emit(
+                    "[HLSVODIngest] EVENT refresh miss \(misses)/\(Self.maximumRefreshFailures): "
+                        + EngineLog.summary(of: error),
+                    category: .engine
+                )
+                added = false
+                continue
+            }
+            added = grown.segments.count > known.segments.count
+            let applied = condition.withLock { () -> Bool in
+                guard !closed else { return false }
+                resolved = grown
+                refreshFailures = 0
+                condition.broadcast()
+                return true
+            }
+            guard applied else { return }
+            let durationText = String(format: "%.2f", grown.duration)
+            if !grown.isGrowing {
+                EngineLog.emit(
+                    "[HLSVODIngest] EVENT playlist complete segments=\(grown.segments.count) duration=\(durationText)s",
+                    category: .engine)
+                return
+            }
+            if added {
+                EngineLog.emit(
+                    "[HLSVODIngest] EVENT grew segments=\(grown.segments.count) duration=\(durationText)s",
+                    category: .engine)
+            }
+        }
+    }
+
+    /// The recording cannot be followed any more. Whatever producer runs fails, and no seek reopens it.
+    private func endGrowth(_ error: Error) {
+        let task = condition.withLock { () -> Task<Void, Never>? in
+            guard !closed else { return nil }
+            growthFailed = true
+            failed = true
+            let task = producer
+            producer = nil
+            condition.broadcast()
+            return task
+        }
+        task?.cancel()
+        EngineLog.emit("[HLSVODIngest] EVENT growth ended: \(EngineLog.summary(of: error))", category: .engine)
     }
 
     /// Prefetch depth for an observed segment size: the count cap, narrowed so the segments held in
