@@ -10,6 +10,10 @@ the public-API contract.
 
 ## [Unreleased]
 
+_Nothing yet._
+
+## [7.80.0] - 2026-12-09
+
 ### Added
 
 - **`LoadOptions.deinterlaceDecomb` puts back pictures that were only sent as fields (AE#1230, by
