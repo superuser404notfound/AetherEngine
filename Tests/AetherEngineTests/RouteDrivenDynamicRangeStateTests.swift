@@ -374,6 +374,7 @@ struct RouteDrivenDynamicRangeStateTests {
         engine.sourceCarriesHDR10PlusMetadata = true
         engine.sourceDVProfile = nil
         engine.sessionVideoBaseTransfer = AVCOL_TRC_SMPTE2084
+        engine.sourceDolbyVisionRPUProfile = 7
 
         var inputs = AetherEngine.DynamicRangeSourceInputs(stream: nil)
         inputs.format = .dolbyVision
@@ -390,6 +391,8 @@ struct RouteDrivenDynamicRangeStateTests {
         #expect(engine.sourceDolbyVisionBaseLayerPresentable)
         // The HDR10+ evidence was the outgoing title's; the rebuilt session detects the new one's.
         #expect(!engine.sourceCarriesHDR10PlusMetadata)
+        // Nor may the outgoing title's RPU reading correct the new title's record (AE#532).
+        #expect(engine.sourceDolbyVisionRPUProfile == nil)
     }
 
     // MARK: - HDR10+
