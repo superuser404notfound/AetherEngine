@@ -6,7 +6,8 @@ import Testing
 /// The display mode diagnostic reads `currentVideoFrameRate`, whose getter can block for seconds while
 /// an item comes up. It must read only once the player has played for a moment, never on the main
 /// thread, and give up on its own when playback never settles.
-@Suite(.timeLimit(.minutes(3)))
+// Serialized: `oneReadInFlight` holds the process-wide read lock, which would starve the other tests.
+@Suite(.serialized, .timeLimit(.minutes(3)))
 @MainActor
 struct DisplayModeDiagnosticFrameRateReadTests {
 
