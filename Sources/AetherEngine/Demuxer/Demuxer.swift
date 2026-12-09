@@ -4018,6 +4018,8 @@ public final class Demuxer: @unchecked Sendable {
     @discardableResult
     func seekBounded(to seconds: Double, anchorStreamIndex: Int32 = -1,
                      timeout: TimeInterval) -> Bool {
+        // AE#1249: a read parked at a growing recording's edge holds `accessLock` until the next segment.
+        timeSeekableReader?.wakeForReposition()
         accessLock.lock()
         defer { accessLock.unlock() }
         guard let ctx = formatContext else { return false }
