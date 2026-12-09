@@ -9,6 +9,8 @@ import Foundation
 /// pool each of those holds one of only as many threads as there are cores, and on a 3-core CI
 /// runner a handful of them at once starved every other test, the time-limit watchdogs included.
 /// A sync test runs where its caller runs, so preferring the executor here moves the whole body.
+/// Below iOS / tvOS 18 and macOS 15 there is no task executor and the body stays on the pool; CI
+/// runs the suite on a current macOS only.
 struct OffCooperativePoolTrait: SuiteTrait, TestTrait, TestScoping {
     var isRecursive: Bool { true }
 

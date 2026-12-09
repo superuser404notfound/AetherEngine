@@ -54,22 +54,22 @@ struct EngineTLSTests {
     func httpAuthUntouched() {
         let asked = Mutex(false)
         let got = disposition(
-            evaluator: { _ in asked.set(true); return true },
+            evaluator: { _ in asked.withLock { $0 = true }; return true },
             method: NSURLAuthenticationMethodHTTPBasic)
 
         #expect(got == .performDefaultHandling)
-        #expect(asked.get() == false, "HTTP auth is not a trust decision the host was asked for")
+        #expect(asked.withLock { $0 } == false, "HTTP auth is not a trust decision the host was asked for")
     }
 
     @Test("The evaluator is asked about the origin the challenge came from")
     func evaluatorSeesTheOrigin() {
         let seen = Mutex<String?>(nil)
         _ = disposition(
-            evaluator: { space in seen.set(space.host); return false },
+            evaluator: { space in seen.withLock { $0 = space.host }; return false },
             method: NSURLAuthenticationMethodServerTrust,
             host: "lan.media.example")
 
-        #expect(seen.get() == "lan.media.example")
+        #expect(seen.withLock { $0 } == "lan.media.example")
     }
 
     @Test("An evaluator that declines keeps default handling")
@@ -86,16 +86,5 @@ struct EngineTLSTests {
         #expect(
             disposition(evaluator: { _ in true }, method: NSURLAuthenticationMethodServerTrust)
                 == .performDefaultHandling)
-    }
-
-    /// The evaluator is `@Sendable` and runs on whichever queue raised the
-    /// challenge, so a test recording what it saw cannot capture a plain var.
-    private final class Mutex<Value>: @unchecked Sendable {
-        private let lock = NSLock()
-        private var value: Value
-
-        init(_ value: Value) { self.value = value }
-        func get() -> Value { lock.lock(); defer { lock.unlock() }; return value }
-        func set(_ newValue: Value) { lock.lock(); value = newValue; lock.unlock() }
     }
 }
