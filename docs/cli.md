@@ -1030,7 +1030,7 @@ Pair it with a header-logging origin to read the correction from the other end. 
 
 - `play --sw` logs `AE#1249: growing EVENT MPEG-TS HLS`, then `[HLSVODIngest] EVENT grew` per new segment. `dur=` on the telemetry follows it (12.0, 16.0, ... 60.0), a seek to 45 s with 52 s recorded lands at 45.00, and `EVENT playlist complete` ends the session as `ended`.
 - With 8 s recorded and `--start-position 5`, the playhead runs at the newest segment for 40 s, `state=playing` throughout, no failure.
-- MP2 audio with the segments scrambled for AVPlayer (below): plain `play` prints `#561 AVPlayer refused the media`, `ESCALATION`, the AE#1249 line and `VERDICT: OK`. A build before AE#1249 logs `#461: preferredDecodePath=.software ignored on the nativeRemoteHLS bypass` and ends in `.error` with exit 2.
+- MP2 audio, with the segments scrambled for AVPlayer as described below. Plain `play` prints `#561 AVPlayer refused the media`, `ESCALATION`, the AE#1249 line and `VERDICT: OK`. A build before AE#1249 logs `#461: preferredDecodePath=.software ignored on the nativeRemoteHLS bypass` and ends in `.error` with exit 2.
 
 The refusal half needs a native mount that fails on its media, and macOS AVPlayer plays that fixture. To get one, use an origin that serves AVFoundation (`User-Agent` containing `AppleCoreMedia`) the segments with every PES payload byte scrambled, and serves the engine's own fetcher the real ones. Plain `play` then prints `#561 AVPlayer refused the media (CoreMediaErrorDomain/-12976)`, `ESCALATION at 0.00s`, the AE#990 line and `VERDICT: OK`. A build without AE#990 (main at the time) ends in `.error` with exit 2.
 

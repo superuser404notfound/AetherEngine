@@ -5476,9 +5476,11 @@ final class SoftwarePlaybackHost {
     /// the host's scrub bar follow it. One last read once the recording is complete.
     private func followGrowingDuration() {
         guard let reader = growingReader else { return }
+        // Growth first: a final refresh landing between the two reads then still publishes its length.
+        let stillGrowing = reader.sourceIsGrowing
         let grown = reader.mediaDuration
         if grown > duration { duration = grown }
-        if !reader.sourceIsGrowing {
+        if !stillGrowing {
             growingReader = nil
             EngineLog.emit(
                 "[SoftwarePlaybackHost] AE#1249: recording complete, duration=\(String(format: "%.1f", duration))s",

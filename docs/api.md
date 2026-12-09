@@ -606,7 +606,9 @@ What to know:
 
 The `nativeRemoteHLS` exception (AE#990): a finite, unencrypted playlist of MPEG-TS segments. With `.software` it moves onto the seekable TS ingest that the AE#268 HEVC route uses, and decodes in software whatever the codec. The ingest serves `startPosition` and seeks. This covers a playlist reached through the AE#154 reroute of a `.url` load too. fMP4, live and encrypted playlists keep the bypass.
 
-A recording that is still being written counts too (AE#1249): an MPEG-TS playlist with `#EXT-X-PLAYLIST-TYPE:EVENT` and no `EXT-X-ENDLIST` yet, loaded with `isLive: false`. The ingest re-reads it until `EXT-X-ENDLIST`, `duration` grows with every read, and a seek reaches what is already recorded. Without the EVENT tag a playlist without `EXT-X-ENDLIST` keeps the bypass. A read that drops or changes a known segment, or five failed reads in a row, end the session with a source error.
+A recording that is still being written counts too (AE#1249). That is an MPEG-TS playlist with `#EXT-X-PLAYLIST-TYPE:EVENT` and no `EXT-X-ENDLIST` yet, loaded with `isLive: false`. The ingest re-reads it until `EXT-X-ENDLIST`, `duration` grows with every read, and a seek reaches what is already recorded. Without the EVENT tag a playlist without `EXT-X-ENDLIST` keeps the bypass.
+
+If a read drops or changes a known segment, or five reads in a row fail, the ingest stops following the recording. The session keeps what was listed, plays it to the end and ends there. A slid window is never joined onto the recording. A changed query string on a known segment counts as the same segment, since origins re-sign their links.
 
 The mid-play correction, measured on the Dolby browser test kit, which has both variants: the Profile 5 cut of a clip is refused and keeps playing on VideoToolbox. The Profile 8.1 cut of the SAME material and grading is honoured and rebuilds on `libavcodec HEVC (SW)`.
 
