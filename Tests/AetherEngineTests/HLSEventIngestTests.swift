@@ -162,10 +162,12 @@ struct HLSEventIngestTests {
         let reader = try await growingReader(["a.ts"])
         defer { reader.close() }
         #expect(await readSegment(reader) == 1)
-        RecorderURLProtocol.set(root, body: nil)
-        try await waitFor { reader.consecutiveRefreshFailures >= 1 }
+        // The origin fails exactly twice and then answers. Serving again after a poll for the first miss
+        // raced the reader: at 0.05 s per refresh, a starved one-thread pool let all five misses pass first.
+        RecorderURLProtocol.failNext(root, times: 2)
         serve(["a.ts", "b.ts"])
         #expect(await readSegment(reader) == 2)
+        #expect(RecorderURLProtocol.pendingFailures(root) == 0, "both misses were spent before the success")
         #expect(reader.consecutiveRefreshFailures == 0)
     }
 
@@ -293,9 +295,19 @@ final class RecorderURLProtocol: URLProtocol, @unchecked Sendable {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var bodies: [String: Data] = [:]
     nonisolated(unsafe) private static var redirects: [String: URL] = [:]
+    nonisolated(unsafe) private static var failures: [String: Int] = [:]
 
     static func set(_ url: URL, body: Data?) {
         lock.withLock { bodies[url.absoluteString] = body }
+    }
+
+    /// The next `times` requests for `url` fail, whatever body is set.
+    static func failNext(_ url: URL, times: Int) {
+        lock.withLock { failures[url.absoluteString] = times }
+    }
+
+    static func pendingFailures(_ url: URL) -> Int {
+        lock.withLock { failures[url.absoluteString] ?? 0 }
     }
 
     static func redirect(_ url: URL, to target: URL) {
@@ -315,6 +327,15 @@ final class RecorderURLProtocol: URLProtocol, @unchecked Sendable {
     override func startLoading() {
         guard let url = request.url else {
             client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+            return
+        }
+        let failing = Self.lock.withLock { () -> Bool in
+            guard let left = Self.failures[url.absoluteString], left > 0 else { return false }
+            Self.failures[url.absoluteString] = left - 1
+            return true
+        }
+        if failing {
+            client?.urlProtocol(self, didFailWithError: URLError(.fileDoesNotExist))
             return
         }
         let (body, target) = Self.lock.withLock { (Self.bodies[url.absoluteString], Self.redirects[url.absoluteString]) }
