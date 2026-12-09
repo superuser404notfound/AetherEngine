@@ -1,6 +1,5 @@
 import CoreGraphics
 import Foundation
-import Synchronization
 import Testing
 @testable import AetherEngine
 

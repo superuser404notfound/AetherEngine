@@ -20,6 +20,18 @@ the public-API contract.
   duration, `duration` grows, a seek reaches what is recorded, and the session waits at the newest
   segment. Load it with `isLive: false`.
 
+### Changed
+
+- **The floor is iOS 17.4, tvOS 17.4 and macOS 14.4 again, down from 18 / 18 / 15.** Asked on Discord
+  for iPads that stop at iOS 17. 7.0.0 raised it when the 27 SDKs made `AVSampleBufferDisplayLayer`
+  main-actor only and the pre-18 branch that drew into the layer itself had to go. That branch stays
+  gone: the software path now uses the layer's video renderer on 17.4 too. On iOS and tvOS 17.5 in
+  the Simulator both test clips (VP9, H.264) played and showed picture. Below 18, blocking engine
+  tasks run on the cooperative pool again (no task executors there), and the binaural render cannot
+  switch head tracking off on iOS and tvOS. LibTrueHD 3.2.1 is built for the same floor, since
+  SwiftPM refuses the `TrueHDObjectAudio` trait while its library asks for more than the host. No
+  public symbol changed.
+
 ### Fixed
 
 - **An E-AC-3 Atmos track that Apple's decoder plays silent now plays as its 5.1 core.** Reported on

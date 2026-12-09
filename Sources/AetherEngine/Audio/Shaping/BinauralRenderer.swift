@@ -177,9 +177,12 @@ final class BinauralRenderer {
                                  &stereo, UInt32(MemoryLayout<AudioChannelLayout>.size))
         // No head tracking: the listener's head is the screen's direction, which is what a film wants
         // and what a fixed-output binaural render can promise on any headphones.
-        // visionOS has no such property, and nothing there tracks a head for this unit either.
+        // visionOS has no such property, and nothing there tracks a head for this unit either. iOS and
+        // tvOS name the switch only from 18, so on 17 the mixer keeps whatever it does by default.
         #if !os(visionOS)
-        _ = set(kAudioUnitProperty_SpatialMixerEnableHeadTracking, kAudioUnitScope_Global, UInt32(0))
+        if #available(iOS 18, tvOS 18, *) {
+            _ = set(kAudioUnitProperty_SpatialMixerEnableHeadTracking, kAudioUnitScope_Global, UInt32(0))
+        }
         #endif
         // The listener's own HRTF where the system has one (the Spatial Audio ear scan) and lets this
         // process use it; the generic set otherwise.
