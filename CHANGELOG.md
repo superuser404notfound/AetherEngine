@@ -40,6 +40,13 @@ the public-API contract.
   The host now records its last seek target, and a range that opens exactly there is not read as a placement.
   When AVPlayer never fills it in, the composed axis is kept, as for any placement nobody could measure.
 
+- **The tvOS display mode check no longer blocks the main thread for seconds after a load (AE#1228, reported
+  by @l984-451).** 2.5 s into every tvOS load the `[DisplayCriteria] mode check` line read the video track's
+  `currentVideoFrameRate` on the main actor. While the item was still buffering, that getter waited on
+  MediaToolbox, and Rivulet's hang watchdog caught the main thread blocked for 3.2 to 4.0 s. The read now
+  waits until the player actually plays (at most 10 s, a paused mount logs `player=n/a`) and runs off the main
+  actor. The rate is 0 before playback anyway, so the old read paid the block for nothing.
+
 ## [7.79.1] - 2026-12-07
 
 ### Fixed

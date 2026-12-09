@@ -8989,10 +8989,8 @@ public final class AetherEngine: ObservableObject {
             guard let self, !Task.isCancelled, self.loadGeneration == gen else { return }
             let sample = await self.displayCriteria.measureRefreshRate()
             guard !Task.isCancelled, self.loadGeneration == gen else { return }
-            // currentVideoFrameRate is 0 on audio tracks and while paused, so the first non-zero entry is
-            // the video track's own measure of how many frames the player is actually putting on screen.
-            let playerRate = self.currentAVPlayer?.currentItem?.tracks
-                .lazy.map(\.currentVideoFrameRate).first { $0 > 0 }
+            let playerRate = await self.displayModeDiagnosticPlayerRate(gen: gen)
+            guard !Task.isCancelled, self.loadGeneration == gen else { return }
             func fmt(_ value: Double?) -> String {
                 value.map { String(format: "%.3f", $0) } ?? "n/a"
             }
@@ -9004,6 +9002,40 @@ public final class AetherEngine: ObservableObject {
             )
         }
         #endif
+    }
+
+    /// AE#1228: the video track's own measure of how many frames the player puts on screen, or nil.
+    ///
+    /// `currentVideoFrameRate` is 0 while paused or buffering, and its getter waits on MediaToolbox
+    /// while the item comes up: 3.2 to 4.0 s of a blocked main thread in a field hang report. So the
+    /// read waits until the player actually plays (bounded, a paused mount never does) and then runs
+    /// off the main actor. Any-thread access is documented since tvOS 16, the SDK just keeps the class
+    /// on the UI actor.
+    @MainActor
+    func displayModeDiagnosticPlayerRate(gen: UInt64,
+                                         playWait: Duration = displayModeDiagnosticPlayWait) async -> Float? {
+        var waited: Duration = .zero
+        while true {
+            // The software path has no AVPlayer, so there is nothing to wait for.
+            guard let player = currentAVPlayer else { return nil }
+            if player.timeControlStatus == .playing { break }
+            guard waited < playWait, !Task.isCancelled,
+                  loadGeneration == gen else { return nil }
+            try? await Task.sleep(for: .milliseconds(250))
+            waited += .milliseconds(250)
+        }
+        guard let tracks = currentAVPlayer?.currentItem?.tracks, !tracks.isEmpty else { return nil }
+        return await Self.firstVideoFrameRate(of: UncheckedSendable(tracks))
+    }
+
+    /// How long the diagnostic waits for playback before it logs the player rate as n/a.
+    static let displayModeDiagnosticPlayWait: Duration = .seconds(10)
+
+    /// currentVideoFrameRate is 0 on audio tracks, so the first non-zero entry is the video track's.
+    nonisolated static func firstVideoFrameRate(of tracks: UncheckedSendable<[AVPlayerItemTrack]>) async -> Float? {
+        await BlockingWork.detached(priority: .utility) {
+            tracks.value.lazy.map(\.currentVideoFrameRate).first { $0 > 0 }
+        }.value
     }
 
     /// AE#459: re-ask the panel, once frames are running, whether it is presenting HDR.
