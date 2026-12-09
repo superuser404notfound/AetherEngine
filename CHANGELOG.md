@@ -18,7 +18,8 @@ the public-API contract.
   vertical detail wherever something moved. With the option the GPU graph runs `bwdecomb_videotoolbox`
   from FFmpegBuild: bwdif, plus a per-block weave of the fields that belong to one picture. True
   interlace looks as before, the output rate does not change, and inverse telecine keeps
-  `bwdif_videotoolbox`. A missing filter or one that fails goes to `bwdif_videotoolbox`.
+  `bwdif_videotoolbox`. It needs an A14 or later GPU (Apple TV 4K from the 3rd generation) or a Mac;
+  elsewhere, and with a missing filter or one that fails, `bwdif_videotoolbox` runs.
   `aetherctl play --deinterlace-decomb` sets it. See
   [Formats › Decomb](docs/formats.md#decomb-opt-in-ae1230).
 

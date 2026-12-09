@@ -1,4 +1,5 @@
 import Foundation
+import Metal
 import AetherLibavfilter
 import AetherLibavformat
 import AetherLibavutil
@@ -61,9 +62,10 @@ struct DeinterlaceConfig: Sendable, Equatable {
 ///   `bwdif_videotoolbox` when it is missing, fails to build or errors. `yadif_videotoolbox`
 ///   takes over when the linked FFmpeg build has no bwdif_videotoolbox or its graph fails to build.
 ///   The sink emits `AV_PIX_FMT_VIDEOTOOLBOX` frames wrapping IOSurface-backed CVPixelBuffers
-///   (`frame.data[3]`) that go straight to the renderer, skipping the sws_scale copy. Runs at field rate by default (`config.fieldRate`). Needs a
-///   Metal device; when every GPU filter has failed to build, or a GPU graph errors while
-///   running, hw stays off for the session.
+///   (`frame.data[3]`) that go straight to the renderer, skipping the sws_scale copy. Runs at
+///   field rate by default (`config.fieldRate`). Needs a Metal device; when every GPU filter has
+///   failed to build, or a GPU graph errors while running, hw stays off for the session. The one
+///   exception is a running `bwdecomb_videotoolbox`, whose error hands over to the next GPU filter.
 /// - SOFTWARE (fallback, or `config.mode == .software`): CPU bwdif (yadif for older linked
 ///   frameworks), always `mode=send_frame`, field rate without the GPU is the wrong cost trade.
 ///
@@ -131,6 +133,15 @@ final class DeinterlaceFilter {
     static let decombFilterName = "bwdecomb_videotoolbox"
 
     static let decombFilterLinked: Bool = avfilter_get_by_name(decombFilterName) != nil
+
+    /// bwdecomb's kernels sum with `simd_sum`, a SIMD-group reduction that Metal has only on the Apple7
+    /// (A14 and later) and Mac2 families. On an older GPU (Apple TV 4K up to the A12) it would not run.
+    static let decombDeviceSupported: Bool = {
+        guard let device = MTLCreateSystemDefaultDevice() else { return false }
+        return device.supportsFamily(.apple7) || device.supportsFamily(.mac2)
+    }()
+
+    static var decombAvailable: Bool { decombFilterLinked && decombDeviceSupported }
 
     /// The GPU filters to try for the next build, preferred first.
     static func hardwareCandidates(decomb: Bool, inverseTelecine: Bool, decombLinked: Bool,
@@ -269,6 +280,14 @@ final class DeinterlaceFilter {
             _ = cadence.ensureGraph(frame: frame, timeBase: AVRational(num: 1001, den: 30000))
             cadence.teardown()
         }
+        // AE#1230: the opt-in loads two Metal libraries at init. Warmed here so a host that turns it on
+        // does not pay that on the decode thread; the shared warm-up runs once per process.
+        if filter.engine == .hardware, decombAvailable {
+            let decomb = DeinterlaceFilter()
+            decomb.config = DeinterlaceConfig(mode: .auto, fieldRate: .field, decomb: true)
+            _ = decomb.ensureGraph(frame: frame, timeBase: AVRational(num: 1, den: 30))
+            decomb.teardown()
+        }
         return filter.engine == .hardware
     }
 
@@ -288,14 +307,17 @@ final class DeinterlaceFilter {
         // In the background the software graph goes straight in, without giving up the GPU for the
         // session: the next graph built in the foreground tries it again.
         if config.mode == .auto, !hwDisabled, !isAppInBackground() {
-            if config.decomb, !Self.decombFilterLinked, !loggedDecombUnavailable {
+            let inverseTelecine = inverseTelecineBuildable()
+            if config.decomb, !inverseTelecine, !Self.decombAvailable, !loggedDecombUnavailable {
                 loggedDecombUnavailable = true
-                EngineLog.emit("[Deinterlace] decomb asked for, but no \(Self.decombFilterName) in the linked "
-                               + "FFmpeg build; bwdif_videotoolbox instead (AE#1230)", category: .swPlayback)
+                let why = Self.decombFilterLinked ? "this GPU has no SIMD reductions (Apple7 / Mac2 family)"
+                    : "no \(Self.decombFilterName) in the linked FFmpeg build"
+                EngineLog.emit("[Deinterlace] decomb asked for, but \(why); the usual GPU deinterlacer "
+                               + "runs instead (AE#1230)", category: .swPlayback)
             }
             let candidates = Self.hardwareCandidates(
-                decomb: config.decomb, inverseTelecine: inverseTelecineBuildable(),
-                decombLinked: Self.decombFilterLinked, linked: Self.linkedHardwareFilters,
+                decomb: config.decomb, inverseTelecine: inverseTelecine,
+                decombLinked: Self.decombAvailable, linked: Self.linkedHardwareFilters,
                 failed: failedHardwareFilters)
             if candidates.isEmpty, !loggedUnavailable, failedHardwareFilters.isEmpty {
                 loggedUnavailable = true
@@ -665,10 +687,13 @@ final class DeinterlaceFilter {
                            + "software until the app is in the foreground", category: .swPlayback)
             return true
         }
-        graphErrorCount += 1
         let wasHardware = engine == .hardware
         let wasGPUCadence = builtInverseTelecineHardware
         let wasDecomb = wasHardware && builtFilterName == Self.decombFilterName
+        // A decomb error costs no strike: the session keeps the error budget it had without the opt-in,
+        // so a device fault that hits bwdecomb and then bwdif_videotoolbox still leaves the software
+        // graph its usual room before frames go out as decoded.
+        if !wasDecomb { graphErrorCount += 1 }
         teardown()
         // A running GPU graph that errors goes straight to software, not to the next GPU filter:
         // the cause is usually the device (hwupload ENOMEM, IOSurface pressure) and would hit the
@@ -676,9 +701,10 @@ final class DeinterlaceFilter {
         // AE#1108: a graph with the GPU cadence filters first gives up only those and keeps the GPU
         // deinterlacer, which is far cheaper than the software chain. If the device was at fault,
         // the next hardware graph errors too and goes to software as above.
-        // AE#1230: an error in bwdecomb_videotoolbox gives up only that filter, for the same reason:
-        // it is new, untested on devices, and loads bwdif_videotoolbox's kernels by name, so a fault
-        // in it says nothing about bwdif_videotoolbox, the next candidate.
+        // AE#1230: an error in bwdecomb_videotoolbox gives up only that filter. It is an opt-in on trial
+        // and has not run on many devices, while bwdif_videotoolbox is the proven path the session ran
+        // without the opt-in. If the device was at fault, bwdif_videotoolbox errors too and goes to
+        // software as above.
         if wasGPUCadence {
             hwInverseTelecineDisabled = true
         } else if wasDecomb {

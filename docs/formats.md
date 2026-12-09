@@ -377,7 +377,7 @@ Interlaced sources (DVD-rip MPEG-2, SD / HD broadcast H.264) are deinterlaced th
 
 The GPU filter is `bwdif_videotoolbox`, a Metal port of bwdif from FFmpegBuild, so the GPU path and the CPU fallback deinterlace with the same algorithm (AE#1102). Given the same frames, the GPU filter's output equals CPU bwdif's sample for sample. The two paths still differ in cadence (the GPU runs at field rate by default, the CPU at frame rate) and the GPU path converts to 4:2:0 first.
 
-When the linked FFmpegBuild has no `bwdif_videotoolbox`, or its graph fails to build, the engine uses FFmpeg's `yadif_videotoolbox` instead. A GPU graph that errors while it runs falls back to the CPU. `$sourceVideoStreamFormat`'s `deinterlace.filter` names the one that runs.
+When the linked FFmpegBuild has no `bwdif_videotoolbox`, or its graph fails to build, the engine uses FFmpeg's `yadif_videotoolbox` instead. A GPU graph that errors while it runs falls back to the CPU (with the decomb opt-in below, a failed `bwdecomb_videotoolbox` goes to `bwdif_videotoolbox` first). `$sourceVideoStreamFormat`'s `deinterlace.filter` names the one that runs.
 
 #### Decomb (opt-in, AE#1230)
 
@@ -386,7 +386,8 @@ When the linked FFmpegBuild has no `bwdif_videotoolbox`, or its graph fails to b
 bwdecomb is bwdif plus a check per 16x16 block. Where a block's two fields come from one picture, it weaves the source lines back, so the picture keeps its full detail. Every other block gets bwdif's output, so true interlace (live sports, taped video) looks as it did. A weave that would comb falls back to bwdif sample by sample. The output rate does not change.
 
 - **Where it applies.** Wherever `bwdif_videotoolbox` runs, except under inverse telecine, which keeps `bwdif_videotoolbox` because `fieldmatch` has already put the film frames together.
-- **Fallback.** A build without the filter, a graph that fails to build, or one that errors while running all go to `bwdif_videotoolbox`. A missing filter is logged once as `[Deinterlace] decomb asked for, but no bwdecomb_videotoolbox in the linked FFmpeg build`. The CPU fallback stays bwdif.
+- **Which devices.** Only a GPU of the Apple7 family (A14 and later, so Apple TV 4K from the 3rd generation) or a Mac (Mac2 family). The filter's kernels sum with a SIMD-group reduction that older GPUs do not have. Elsewhere the option changes nothing.
+- **Fallback.** A build without the filter, an older GPU, a graph that fails to build, or one that errors while running all go to `bwdif_videotoolbox`. A missing filter or an older GPU is logged once as `[Deinterlace] decomb asked for, but ...; the usual GPU deinterlacer runs instead`. A decomb error does not count toward the three graph errors after which frames go out as decoded. The CPU fallback stays bwdif.
 - **Cost.** About twice `bwdif_videotoolbox`'s wall time per 1080i frame on an M1 Max, 1.2 times at 480i (the reporter's numbers). Not timed on an Apple TV yet; `[Deinterlace] timing` shows it per device.
 - **Gain.** On the reporter's nine broadcast windows of the whole-picture kind, 5.0 dB PSNR over bwdif on average, up to 15.9 dB. On true interlace it is bwdif's output or within 0.001 dB.
 

@@ -1437,8 +1437,9 @@ public struct LoadOptions: Sendable, Equatable {
     /// motion. True interlace gets bwdif's output. The output rate does not change.
     ///
     /// Off (default) changes nothing. On, it applies wherever `bwdif_videotoolbox` runs except under
-    /// inverse telecine, which keeps `bwdif_videotoolbox`. Without the filter in the linked FFmpeg
-    /// build, or when it fails to build or errors, the session runs `bwdif_videotoolbox` as before.
+    /// inverse telecine, which keeps `bwdif_videotoolbox`, and only on an Apple7 (A14 and later) or Mac2
+    /// GPU. Without the filter in the linked FFmpeg build, on an older GPU, or when it fails to build
+    /// or errors, the session runs `bwdif_videotoolbox` as before.
     /// It takes about twice `bwdif_videotoolbox`'s wall time per 1080i frame on an M1 Max and has
     /// not been timed on an Apple TV yet. `VideoDeinterlace.filter` names the filter that runs.
     public var deinterlaceDecomb: Bool = false

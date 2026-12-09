@@ -162,8 +162,8 @@ struct DeinterlaceHardwareTests {
         #expect(small.failedHardwareFilters == ["bwdif_videotoolbox"])
     }
 
-    /// AE#1230: the opt-in filter in the linked build, with a Metal device.
-    private static let decombLinked = hardwareAvailable && DeinterlaceFilter.decombFilterLinked
+    /// AE#1230: the opt-in filter in the linked build, on a GPU that runs it.
+    private static let decombLinked = hardwareAvailable && DeinterlaceFilter.decombAvailable
 
     @Test("AE#1230: decomb runs bwdecomb_videotoolbox, and an error in it hands over to bwdif_videotoolbox",
           .enabled(if: DeinterlaceHardwareTests.decombLinked, "needs bwdecomb_videotoolbox and a Metal device"))
