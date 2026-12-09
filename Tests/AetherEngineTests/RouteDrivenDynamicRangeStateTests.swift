@@ -159,15 +159,15 @@ struct RouteDrivenDynamicRangeStateTests {
         let refused = AirPlayPlaylistDecision.playlistForReceiver(
             servingMasterPlaylist: true, sourceIsHDR: true, receiverRefusedHDRMaster: true)
         #expect(refused == .media)
-        #expect(!AirPlayPlaylistDecision.mountsPrimaryMaster(refused))
+        #expect(!AirPlayPlaylistDecision.carriesSubtitleRenditions(refused))
         #expect(try Self.loopbackFormat(par, handling: .automatic,
-                                        masterBrandServed: AirPlayPlaylistDecision.mountsPrimaryMaster(refused))
+                                        masterBrandServed: AirPlayPlaylistDecision.carriesSubtitleRenditions(refused))
                 == .hdr10)
         // A receiver offered the primary master keeps the brand and the Dolby Vision it engages.
         let offered = AirPlayPlaylistDecision.playlistForReceiver(
             servingMasterPlaylist: true, sourceIsHDR: true, receiverRefusedHDRMaster: false)
         #expect(try Self.loopbackFormat(par, handling: .automatic,
-                                        masterBrandServed: AirPlayPlaylistDecision.mountsPrimaryMaster(offered))
+                                        masterBrandServed: AirPlayPlaylistDecision.carriesSubtitleRenditions(offered))
                 == .dolbyVision)
     }
 
@@ -437,15 +437,55 @@ struct RouteDrivenDynamicRangeStateTests {
 
     // MARK: - Remote bypass
 
-    @Test("A remote bypass session publishes the item's own range, confirmed, as it updates")
+    @Test("A remote bypass session publishes the item's own range as it updates")
     func remoteBypassFollowsItem() {
         for presented in [VideoFormat.sdr, .hdr10, .hlg, .dolbyVision] {
-            for panelNeedsConfirmation in [false, true] {
-                #expect(AetherEngine.dynamicRangeState(
-                    route: .remoteBypass, routeFormat: .sdr, presentedFormat: presented,
-                    panelNeedsConfirmation: panelNeedsConfirmation, hdrSentToPanel: false) == .confirmed(presented))
-            }
+            // iOS and macOS, or a tvOS panel the host asserts is in HDR: what the item carries.
+            #expect(AetherEngine.dynamicRangeState(
+                route: .remoteBypass, routeFormat: .sdr, presentedFormat: presented,
+                panelNeedsConfirmation: false, hdrSentToPanel: false) == .confirmed(presented))
+            #expect(AetherEngine.dynamicRangeState(
+                route: .remoteBypass, routeFormat: .sdr, presentedFormat: presented,
+                panelNeedsConfirmation: true, hdrSentToPanel: false, panelAssertedHDR: true) == .confirmed(presented))
+            // tvOS: nothing on this route proves the panel took the HDR item.
+            #expect(AetherEngine.dynamicRangeState(
+                route: .remoteBypass, routeFormat: .sdr, presentedFormat: presented,
+                panelNeedsConfirmation: true, hdrSentToPanel: false)
+                == (presented == .sdr ? .confirmed(.sdr) : .unconfirmedSent(presented)))
+            // A display not eligible for HDR gets the item tone-mapped.
+            #expect(AetherEngine.dynamicRangeState(
+                route: .remoteBypass, routeFormat: .sdr, presentedFormat: presented,
+                panelNeedsConfirmation: false, hdrSentToPanel: false, displayShowsHDR: false) == .confirmed(.sdr))
         }
+    }
+
+    @Test("A late format write on a failed session keeps confirmed SDR")
+    @MainActor
+    func failedSessionIgnoresLateFormat() throws {
+        let engine = try AetherEngine()
+        defer { engine.stop() }
+        engine.playbackBackend = .native
+        engine.routeVideoFormat = .hdr10
+        engine.videoFormat = .hdr10
+        #expect(engine.dynamicRangeState == .confirmed(.hdr10))
+        engine.publishError(.sourceOpenFailed, "test")
+        #expect(engine.dynamicRangeState == .confirmed(.sdr))
+        engine.videoFormat = .dolbyVision
+        engine.routeVideoFormat = .dolbyVision
+        #expect(engine.dynamicRangeState == .confirmed(.sdr))
+    }
+
+    @Test("A route that left the primary master marks it, and a remount on the master clears it")
+    @MainActor
+    func leftPrimaryMasterFlag() throws {
+        let engine = try AetherEngine()
+        defer { engine.stop() }
+        engine.routeVideoFormat = .dolbyVision
+        engine.noteSessionLeftPrimaryMaster(servedRange: .pq, dolbyVisionNeedsMasterBrand: true)
+        #expect(engine.routeLeftPrimaryMaster)
+        #expect(engine.routeVideoFormat == .hdr10)
+        engine.stop()
+        #expect(!engine.routeLeftPrimaryMaster)
     }
 
     // MARK: - tvOS panel confirmation

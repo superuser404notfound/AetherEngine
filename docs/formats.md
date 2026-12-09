@@ -601,9 +601,9 @@ The value is a `VideoDynamicRangeState` with two cases:
 | Profile 8.1, 8.4, a converted 7, AV1 10.1 / 10.4 after a fallback off the primary master | the base layer. Only the primary master carries the `SUPPLEMENTAL-CODECS` brand that engages Dolby Vision, and the reduced master, the media playlist and an AirPlay receiver handed `media.m3u8` drop it |
 | Genuine Profile 5 | `.dolbyVision` on a display that presents Dolby Vision, `.hdr10` on an HDR10 display without it (AVPlayer tone-maps it) |
 | Software route | the decoded transfer (PQ `.hdr10`, HLG `.hlg`), `.dolbyVision` when the host attaches an RPU (dual-layer Profile 7, AV1 10.1 on either decoder) and the display table has Dolby Vision |
-| `.remoteBypass` | the item's own range, confirmed |
+| `.remoteBypass` | the item's own range. On tvOS it stays `.unconfirmedSent` unless the host asserts `panelIsInHDRMode`, since nothing on this route proves the panel took it |
 
-The late HDR10+ upgrade and the macOS label upgrade above move it the same way they move `videoFormat`. A rebuild that applies a `dolbyVisionHandling` correction, or switches a custom disc to another title, reads the route it rebuilt.
+The late HDR10+ upgrade and the macOS label upgrade above move it the same way they move `videoFormat`, except that the label upgrade leaves a route that fell back off the primary master at its base layer. A rebuild that applies a `dolbyVisionHandling` correction, or switches a custom disc to another title, reads the route it rebuilt.
 
 **The panel term differs per platform.**
 
@@ -612,7 +612,7 @@ The late HDR10+ upgrade and the macOS label upgrade above move it the same way t
 
 A session-preserving rebuild (an audio switch, an AirPlay swap, a background return) keeps the published value until the new route mounts, so an overlay does not dim to SDR and back over a held HDR picture. A host `load()` always starts from `.confirmed(.sdr)`.
 
-Not yet measured on a device: the move from `.unconfirmedSent` to `.confirmed` on a Match Dynamic Range panel, and `.confirmed(.sdr)` after a refused master. The rules are pinned by `RouteDrivenDynamicRangeStateTests`, which drive the route and panel inputs directly.
+Two cases are not measured on a device yet. One is the move from `.unconfirmedSent` to `.confirmed` on a Match Dynamic Range panel, the other `.confirmed(.sdr)` after a refused master. The rules are pinned by `RouteDrivenDynamicRangeStateTests`, which drive the route and panel inputs directly.
 
 ### Dynamic-range switch in parallel with the start (AE#348)
 

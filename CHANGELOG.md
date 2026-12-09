@@ -13,7 +13,7 @@ the public-API contract.
 ### Added
 
 - **`$dynamicRangeState` says which dynamic range the mounted route puts on the display (AE#1227, by
-  @Quick104).** A host matching subtitle brightness to the picture could not use `videoFormat`: on tvOS
+  @Quick104).** A host matching subtitle brightness to the picture could not use `videoFormat`. On tvOS
   it reads `.sdr` until the panel proves HDR, and it is the format clamp, so a Dolby Vision Profile 8.2
   read Dolby Vision while the route served its SDR base. `VideoDynamicRangeState` is `.confirmed(format)`
   or `.unconfirmedSent(format)` for an HDR master a tvOS panel has not confirmed yet. It follows the

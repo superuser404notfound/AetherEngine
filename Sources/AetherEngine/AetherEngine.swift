@@ -721,6 +721,11 @@ public final class AetherEngine: ObservableObject {
         didSet { if routeVideoFormat != oldValue { recomputeDynamicRangeState() } }
     }
 
+    /// The mounted loopback route left the primary master (a startup or display fallback, or an AirPlay
+    /// receiver handed `media.m3u8`), so a cross-compatible Dolby Vision presents its base layer. Keeps the
+    /// macOS label upgrade from raising the route format back to Dolby Vision off the served record.
+    var routeLeftPrimaryMaster = false
+
     /// This load's format clamp (`effectiveVideoFormat` against the session's display table), kept for
     /// the rebuilds that remount the loopback route without probing again.
     var sessionClampedVideoFormat: VideoFormat = .sdr
@@ -3865,9 +3870,8 @@ public final class AetherEngine: ObservableObject {
         masterRefusalCode = masterRefusedByDisplay ? rejection.code : 0
         latchPanelRefusalIfDue(code: rejection.code, session: session)
         session.markServingMediaAfterFallback()
-        // A display refusal is the panel's answer: no HDR reaches it from here on, whatever `videoRoute`
-        // still says. `masterRefusedByDisplay` is set above; the media route is now the mounted one, and
-        // without the master's brand a cross-compatible Dolby Vision presents its base layer.
+        // The media playlist is the mounted one now. An unproven tvOS panel gets no HDR from it, and without
+        // the master's brand a cross-compatible Dolby Vision presents its base layer.
         noteSessionLeftPrimaryMaster(session)
         nativeSubtitleRenditionsServed = false
         // #227: while AirPlaying, the item under the rejection is the LAN-IP URL; `mediaPlaylistURL` is the
@@ -5441,7 +5445,6 @@ public final class AetherEngine: ObservableObject {
         stopInternal(resetDisplayCriteria: false, keepNativeHost: keepNativeHost,
                      keepCurrentItem: keepNativeHost && pendingInPlaceItemHandover)
         pendingInPlaceItemHandover = false
-        publishNoDynamicRange()
         state = .idle
         startupProgress = nil
         resetItemScopedState()   // audit LIF-R202
@@ -5924,10 +5927,13 @@ public final class AetherEngine: ObservableObject {
                     EngineLog.emit(line, category: .engine)
                 }
                 detectedBaseTransfer = stream.pointee.codecpar.pointee.color_trc
-                effectiveFormat = Self.effectiveVideoFormat(
-                    detected: detectedFormat, stream: stream,
-                    capabilities: presentsDolbyVisionBaseLayer
-                        ? sessionDisplayCaps.withoutDolbyVision() : sessionDisplayCaps)
+                // One rule with the rebuild's clamp, so the two cannot drift.
+                effectiveFormat = Self.rebuildClampedVideoFormat(
+                    sourceFormat: detectedFormat,
+                    baseTransfer: detectedBaseTransfer,
+                    dolbyVisionHandling: sessionDVHandling,
+                    baseLayerPresentable: detectedDVBaseLayerPresentable,
+                    capabilities: sessionDisplayCaps)
                 detectedRate = Self.detectFrameRate(stream: stream)
                 // Sodalite#236: an odd declared rate (a Matroska DefaultDuration of 50 ms on 2:3 film
                 // reads as 20 fps) is checked against the packets find_stream_info already queued.
@@ -9390,7 +9396,7 @@ public final class AetherEngine: ObservableObject {
         // Live: no position, as for any live rejoin (a playhead taken here would be on the outgoing
         // item's axis). On demand: the playhead, as the sequential hop always did.
         let position: Double? = loadedOptions.isLive ? nil : currentTime
-        let served: (url: URL, subtitleRenditionsServed: Bool, primaryMasterMounted: Bool)
+        let served: (url: URL, subtitleRenditionsServed: Bool)
         if airPlayActive {
             // AE#1213: remembered on the way out, so the way back returns to the item the device played
             // and not to whatever the receiver's watchdog left the session serving.
@@ -9400,7 +9406,7 @@ public final class AetherEngine: ObservableObject {
             served = airPlayAdjustedPlayback(url: loopback, session: session)
         } else if let localItem, !loadedOptions.isLive {
             airPlayServedMasterToReceiver = false
-            served = (localItem.url, localItem.servedMaster, localItem.servedMaster)
+            served = (localItem.url, localItem.servedMaster)
             airPlayLocalItem = nil
         } else {
             served = airPlayAdjustedPlayback(url: loopback, session: session)
@@ -9409,7 +9415,7 @@ public final class AetherEngine: ObservableObject {
         // The swapped item can mount the other playlist (media for a receiver that refused the HDR master,
         // the primary master again when AirPlay ends), and only the primary master carries the DV brand.
         routeVideoFormat = mountedLoopbackRouteVideoFormat(
-            session: session, primaryMasterMounted: served.primaryMasterMounted)
+            session: session, primaryMasterMounted: served.subtitleRenditionsServed)
         let reason = loadedOptions.sequentialOrigin && !loadedOptions.isLive
             ? "the source cannot be reopened past byte 0"
             : loadedOptions.isLive
@@ -9520,14 +9526,14 @@ public final class AetherEngine: ObservableObject {
     /// rewrite (#86, #227). Identity outside iOS and macOS and whenever external playback is off; when the LAN IP scan
     /// comes up empty the loopback URL stays as resolved (the receiver then simply cannot reach it, unchanged
     /// from #86). `subtitleRenditionsServed` is what the served playlist actually carries, which is what
-    /// `nativeSubtitleRenditionsServed` promises hosts. `primaryMasterMounted` says whether the playlist the
-    /// player mounts is the primary master, which `routeVideoFormat` needs: a receiver handed `media.m3u8`
-    /// after refusing an HDR master gets no SUPPLEMENTAL-CODECS brand while the session still serves it.
-    func airPlayAdjustedPlayback(url: URL, session: HLSVideoEngine)
-        -> (url: URL, subtitleRenditionsServed: Bool, primaryMasterMounted: Bool) {
+    /// `nativeSubtitleRenditionsServed` promises hosts. It is also whether the player mounts the primary
+    /// master (only that playlist carries the renditions), which `routeVideoFormat` reads: a receiver handed
+    /// `media.m3u8` after refusing an HDR master gets no SUPPLEMENTAL-CODECS brand while the session still
+    /// serves it.
+    func airPlayAdjustedPlayback(url: URL, session: HLSVideoEngine) -> (url: URL, subtitleRenditionsServed: Bool) {
         airPlayServedMasterToReceiver = false
         #if os(iOS) || os(macOS)
-        guard airPlayActive else { return (url, session.servingMasterPlaylist, session.servingMasterPlaylist) }
+        guard airPlayActive else { return (url, session.servingMasterPlaylist) }
         // A flag kept through a teardown (`externalPlaybackEdgeIsTeardown`) whose route has since left the
         // receiver: serve the loopback, as for any session without AirPlay. On macOS also a host built anew,
         // whose player no picker has routed.
@@ -9535,7 +9541,7 @@ public final class AetherEngine: ObservableObject {
             EngineLog.emit("[AirPlay] airPlayActive true -> false at load: the route left the receiver", category: .engine)
             airPlayActive = false
             applyAirPlayImpliedNativeRendering(wirelessActive: false)
-            return (url, session.servingMasterPlaylist, session.servingMasterPlaylist)
+            return (url, session.servingMasterPlaylist)
         }
         let receiverUID = Self.currentAirPlayReceiverUID()
         let refusedBefore = receiverUID.map { airPlayReceiversRefusingHDRMaster.contains($0) } ?? false
@@ -9548,16 +9554,16 @@ public final class AetherEngine: ObservableObject {
         let carriesRenditions = AirPlayPlaylistDecision.carriesSubtitleRenditions(playlist)
         guard let lanURL = airPlayPlaybackURL(base: url, playlist: playlist) else {
             EngineLog.emit("[AirPlay] no LAN IP; keeping \(url.absoluteString)", category: .engine)
-            return (url, session.servingMasterPlaylist, session.servingMasterPlaylist)
+            return (url, session.servingMasterPlaylist)
         }
         airPlayServedMasterToReceiver = carriesRenditions
         EngineLog.emit("[AirPlay] loadNative serving via \(lanURL.absoluteString) (playlist=\(playlist) "
                        + "sourceIsHDR=\(session.servedSourceIsHDR) refusedBefore=\(refusedBefore) "
                        + "background=\(isBackgrounded) "
                        + "subtitle renditions \(carriesRenditions ? "carried" : "dropped"))", category: .engine)
-        return (lanURL, carriesRenditions, AirPlayPlaylistDecision.mountsPrimaryMaster(playlist))
+        return (lanURL, carriesRenditions)
         #else
-        return (url, session.servingMasterPlaylist, session.servingMasterPlaylist)
+        return (url, session.servingMasterPlaylist)
         #endif
     }
 

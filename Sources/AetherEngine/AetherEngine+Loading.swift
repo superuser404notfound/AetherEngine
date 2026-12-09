@@ -1676,7 +1676,7 @@ extension AetherEngine {
         if dolbyVisionConversion == .profile7ToProfile81 { dolbyVisionFoldState = .notBuilt }
         #endif
         routeVideoFormat = mountedLoopbackRouteVideoFormat(
-            session: session, primaryMasterMounted: served.primaryMasterMounted)
+            session: session, primaryMasterMounted: served.subtitleRenditionsServed)
         extractorYieldState.activate(session: session)
 
         // #15: the stores were created before start() (above) so the VideoSegmentProvider got the references at
@@ -2678,7 +2678,8 @@ extension AetherEngine {
         // A rebuild keeps the session's HDR10+ evidence; a fresh load has none yet and takes it later.
         let hostFormat = Self.softwareRouteDisplayFormat(
             host.presentedVideoFormat,
-            displayCapabilities: sessionObservedDisplayCaps?.assertingDolbyVision(loadedOptions.panelPresentsDolbyVision),
+            displayCapabilities: (sessionObservedDisplayCaps ?? Self.displayCapabilities)
+                .assertingDolbyVision(loadedOptions.panelPresentsDolbyVision),
             perModeCapabilitiesObservable: Self.perModeDisplayCapabilitiesObservable)
         routeVideoFormat = sourceCarriesHDR10PlusMetadata ? Self.hdr10PlusUpgradedFormat(hostFormat) : hostFormat
         #if DEBUG
@@ -3652,7 +3653,7 @@ extension AetherEngine {
     @MainActor
     private func applyDolbyVisionLabelUpgrade(itemFormat: VideoFormat) {
         let servesComposableRecord = nativeVideoSession?.servesComposableDolbyVisionRecord ?? false
-        if let routeUpgrade = Self.dolbyVisionLabelUpgrade(
+        if !routeLeftPrimaryMaster, let routeUpgrade = Self.dolbyVisionLabelUpgrade(
             publishedFormat: routeVideoFormat,
             sourceFormat: sourceVideoFormat,
             itemFormat: itemFormat,
