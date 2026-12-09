@@ -57,17 +57,19 @@ echo "==> build $SCHEME"
 # Resolving the engine as a local package rewrites the root Package.resolved without the pins only
 # a trait needs (LibTrueHD), so it is put back afterwards.
 cp "$ROOT/Package.resolved" "$WORK/Package.resolved.keep"
+restore_resolved() { [ -f "$WORK/Package.resolved.keep" ] && mv "$WORK/Package.resolved.keep" "$ROOT/Package.resolved"; true; }
+trap restore_resolved EXIT
 status=0
 xcodebuild build -project "$ROOT/Probes/FloorSmoke/FloorSmoke.xcodeproj" -scheme "$SCHEME" \
     -destination "generic/platform=$DEST" -derivedDataPath "$WORK/dd" \
     ARCHS=arm64 ONLY_ACTIVE_ARCH=NO > "$WORK/build.log" 2>&1 || status=$?
-cp "$WORK/Package.resolved.keep" "$ROOT/Package.resolved"
+restore_resolved
 [ "$status" = 0 ] || { tail -40 "$WORK/build.log"; exit 1; }
 APP="$WORK/dd/Build/Products/$PRODUCTS/$SCHEME.app"
 
 echo "==> run"
 UDID=$(xcrun simctl create "floor-smoke-$PLATFORM" "$DEVICE" "$RUNTIME")
-cleanup() { xcrun simctl shutdown "$UDID" >/dev/null 2>&1 || true; xcrun simctl delete "$UDID" >/dev/null 2>&1 || true; }
+cleanup() { restore_resolved; xcrun simctl shutdown "$UDID" >/dev/null 2>&1 || true; xcrun simctl delete "$UDID" >/dev/null 2>&1 || true; }
 trap cleanup EXIT
 xcrun simctl boot "$UDID"
 # `simctl bootstatus` never returns on the 17.5 runtimes under Xcode 27, although the device runs.
