@@ -20,6 +20,16 @@ the public-API contract.
   duration, `duration` grows, a seek reaches what is recorded, and the session waits at the newest
   segment. Load it with `isLive: false`.
 
+### Fixed
+
+- **An E-AC-3 Atmos track that Apple's decoder plays silent now plays as its 5.1 core.** Reported on
+  Discord for Dune: Part Two (768 kbit/s DD+ JOC) on an iPhone. Measured on macOS without the
+  engine, Apple's object decoder returns exact zeros for that track while its core decodes fine. The
+  engine now decodes the first frames of every stream-copied JOC track both ways. When the core is
+  audible and the objects stay silent, the init goes out without the JOC flag in `dec3`, so AVPlayer
+  picks the core decoder. A healthy track decides on its first audible frame and keeps Atmos. A
+  `[JOCProbe]` log line names the decision.
+
 ## [7.80.0] - 2026-12-09
 
 ### Added

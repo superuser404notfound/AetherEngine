@@ -847,6 +847,8 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
     /// segments. Only then may the rendition claim `"<n>/JOC"`; a JOC source that fell back to the
     /// FLAC bridge has lost its objects and must advertise its bed count like any other track.
     private let audioIsAtmosStreamCopy: Bool
+    /// Decides whether the init goes out without its JOC extension (`EAC3JOCObjectsProbe`).
+    private let jocObjectsProbe: EAC3JOCObjectsProbe?
 
     /// #15: native subtitle cue stores (one per text track) for the WebVTT rendition served to AVPlayer.
     /// Immutable references; each store is internally locked and filled lazily by the readers on selection.
@@ -1138,6 +1140,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         audioLanguage: String? = nil,
         audioChannelCount: Int? = nil,
         audioIsAtmosStreamCopy: Bool = false,
+        jocObjectsProbe: EAC3JOCObjectsProbe? = nil,
         audioMenuChoices: [AudioRenditionChoice] = [],
         servedAudioTrackID: Int = -1,
         videoLayout: String? = nil,
@@ -1212,6 +1215,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         self.servedAudioTrackID = servedAudioTrackID
         self.audioChannelCount = audioChannelCount
         self.audioIsAtmosStreamCopy = audioIsAtmosStreamCopy
+        self.jocObjectsProbe = jocObjectsProbe
         self.videoLayout = videoLayout
         self.restartHandler = restartHandler
         self.continuousFoldHandler = continuousFoldHandler
@@ -1709,7 +1713,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
     // MARK: - HLSSegmentProvider
 
     func initSegment() -> Data? {
-        return cache.fetchInit(timeout: 30.0)
+        served(cache.fetchInit(timeout: 30.0))
     }
 
     func initVersionID(forSegment index: Int) -> Int {
@@ -1717,8 +1721,15 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
     }
 
     func initSegment(versionID: Int) -> Data? {
-        if versionID == 0 { return cache.fetchInit(timeout: 30.0) }  // version 0 may not be ready yet at startup
-        return cache.initData(versionID: versionID)
+        if versionID == 0 { return served(cache.fetchInit(timeout: 30.0)) }  // version 0 may not be ready yet at startup
+        return served(cache.initData(versionID: versionID))
+    }
+
+    /// An init on its way to AVPlayer. Only the HTTP path goes through here; the scrub-preview reader
+    /// keeps the bytes as muxed, since it decodes video only.
+    private func served(_ data: Data?) -> Data? {
+        guard let data, let jocObjectsProbe else { return data }
+        return jocObjectsProbe.servedInit(data)
     }
 
     /// File URL for sendfile(2) fast path. Drives same side effects as mediaSegment(at:);

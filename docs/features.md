@@ -92,6 +92,8 @@ Stream-copied audio is passed on untouched. Bridged audio is decoded and re-enco
 
 **E-AC-3 + JOC (Dolby Atmos) is stream-copied on every route.** JOC is the Atmos object data inside an E-AC-3 track. It reaches HDMI as MAT 2.0 (the format Atmos receivers expect), AirPods with spatial audio, and Bluetooth as a downmix.
 
+A JOC track whose objects Apple's decoder turns into silence while its 5.1 core is audible plays as that core instead. The engine checks the first frames of every stream-copied JOC track and, only for such a track, serves the init without the JOC flag ([Dolby Atmos](formats.md#dolby-atmos)).
+
 The one exception is the opt-in Profile 7 FEL dual-layer route (`preferDualLayerDolbyVision` with the `DualLayerDolbyVision` trait). It runs on the software host. There an E-AC-3 JOC track plays as its 5.1 / 7.1 bed (the plain speaker channels) without the objects.
 
 Setting `LoadOptions.objectAudioRendering` keeps the objects on that route: compressed JOC goes to the renderer, and TrueHD and DTS:X object audio arrive as a rendered bed (in a build with the object-audio traits).

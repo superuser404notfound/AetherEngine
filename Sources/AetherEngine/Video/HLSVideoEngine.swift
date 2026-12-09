@@ -700,6 +700,9 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// `"Stream-copy (EAC3+JOC Atmos)"`, `"Stream-copy (<CODEC>)"`, `"<CODEC> → FLAC bridge"`.
     /// nil when no audio pipeline is live.
     public internal(set) var audioPipelineDescription: String?
+    /// The E-AC-3 JOC stream-copy session's object check (see `EAC3JOCObjectsProbe`); nil on every
+    /// other audio route. Set by the audio cascade, handed to every producer and to the provider.
+    var jocObjectsProbe: EAC3JOCObjectsProbe?
 
     /// AE#462: the same cascade result as a typed fact, so a host can act on it. The label above is
     /// for a human and cannot separate the two ways of ending up with no pipeline: a source that has
@@ -2926,6 +2929,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             audioLanguage: servedAudioLanguage,
             audioChannelCount: servedAudioChannels,
             audioIsAtmosStreamCopy: servedAudioIsAtmosStreamCopy,
+            jocObjectsProbe: servedAudioIsAtmosStreamCopy ? jocObjectsProbe : nil,
             audioMenuChoices: savedAudioConfig == nil ? [] : audioTrackChoicesForSession,
             servedAudioTrackID: Int(audioStreamIndex),
             videoLayout: stereoSignal != nil ? StereoVideoSignal.videoLayout : nil,
@@ -4505,6 +4509,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         // a gap where nobody claims the link.
         prod.sideReaderLinkGate = sideReaderLinkGate
         prod.playedMediaLedger = playedMediaLedger
+        prod.jocObjectsProbe = jocObjectsProbe
         prod.sourceAnnouncesDiscontinuities = liveSourceAnnouncesDiscontinuities
         prod.onFirstHDR10PlusDetected = { [weak self] in
             self?.notifyHDR10PlusOnce()
