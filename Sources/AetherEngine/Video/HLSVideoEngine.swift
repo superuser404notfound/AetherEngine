@@ -4969,7 +4969,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         // AE#1247: a run that opens at the landing is the seek itself, not the segment's position.
         // The sampler reads again once AVPlayer has filled it in below.
         guard !runOpensAtSeekLanding(
-            held.0, seekLanding: landingItemSeconds, seam: openingSegmentStart) else { return nil }
+            held.0, seekLanding: landingItemSeconds, exemptSeam: nil) else { return nil }
         // AE#1211: where the picture of the run begins, which is the held start less the time its
         // opening segment's audio starts late.
         let holding = (held.0 - openingAudioLeadIn, held.1)
@@ -5115,36 +5115,45 @@ public final class HLSVideoEngine: @unchecked Sendable {
         ranges: [(Double, Double)], predictedSeam: Double, rawSeam: Double? = nil,
         seekLanding: Double? = nil
     ) -> (start: Double, source: ReadingSource)? {
-        if let own = runOpening(at: predictedSeam, in: ranges, seekLanding: seekLanding) {
+        if let own = runOpening(
+            at: predictedSeam, in: ranges, seekLanding: seekLanding, landingOnSeamReads: true) {
             return (own, .ownRun)
         }
-        if let raw = rawSeam, let rebuilt = runOpening(at: raw, in: ranges, seekLanding: seekLanding) {
+        if let raw = rawSeam, let rebuilt = runOpening(
+            at: raw, in: ranges, seekLanding: seekLanding, landingOnSeamReads: false) {
             return (rebuilt, .rebuiltTimeline)
         }
         return nil
     }
 
     private static func runOpening(
-        at seam: Double, in ranges: [(Double, Double)], seekLanding: Double?
+        at seam: Double, in ranges: [(Double, Double)], seekLanding: Double?, landingOnSeamReads: Bool
     ) -> Double? {
         return ranges
-            .filter { $0.0.isFinite && abs($0.0 - seam) <= placementSeamToleranceSeconds }
-            .filter { !runOpensAtSeekLanding($0.0, seekLanding: seekLanding, seam: seam) }
+            .filter {
+                $0.0.isFinite && abs($0.0 - seam) <= placementSeamToleranceSeconds
+                    && !runOpensAtSeekLanding(
+                        $0.0, seekLanding: seekLanding, exemptSeam: landingOnSeamReads ? seam : nil)
+            }
             .min(by: { abs($0.0 - seam) < abs($1.0 - seam) })?.0
     }
 
     /// AE#1247: after an exact seek AVPlayer first reports a run that opens at the seek target and
-    /// only later fills it in down to where the segment starts. That first run says where AVPlayer was
-    /// asked to go, not where it put the bytes, so a reading has to wait for the backfill. Measured on
-    /// `tc-bframes.mkv` (seg24 at 99.500): a seek to 99.7 read a base of -0.179 s and a seek to 100.0
-    /// one of -0.479 s, and `sourceTime` stayed that far behind the picture for the whole stretch. A
-    /// landing further than `placementSeamToleranceSeconds` into the segment was never affected,
-    /// because its first run was out of reach anyway. A landing on the seam itself is still a reading,
-    /// since there the two answers are the same number.
-    static func runOpensAtSeekLanding(_ runStart: Double, seekLanding: Double?, seam: Double) -> Bool {
-        guard let seekLanding else { return false }
-        return abs(runStart - seekLanding) <= seekLandingMatchSeconds
-            && abs(seekLanding - seam) > seekLandingMatchSeconds
+    /// only later, on some landings never, fills it in down to where the segment starts. That first
+    /// run says where AVPlayer was asked to go, not where it put the bytes, so a reading has to wait
+    /// for the backfill. Measured on `tc-bframes.mkv` (seg24 at 99.500): a seek to 99.7 read a base of
+    /// -0.179 s and a seek to 100.0 one of -0.479 s, and `sourceTime` stayed that far behind the
+    /// picture for the whole stretch. A landing further than `placementSeamToleranceSeconds` into the
+    /// segment was never affected, because its first run was out of reach anyway.
+    ///
+    /// `exemptSeam` is the one seam where a landing still reads: the position this session's axis
+    /// predicts, where the target and the segment's start are the same number. On the playlist
+    /// position of a timeline that carries an axis they are not, so the raw pass and the #481 landing
+    /// reading never exempt anything.
+    static func runOpensAtSeekLanding(_ runStart: Double, seekLanding: Double?, exemptSeam: Double?) -> Bool {
+        guard let seekLanding, abs(runStart - seekLanding) <= seekLandingMatchSeconds else { return false }
+        guard let exemptSeam else { return true }
+        return abs(seekLanding - exemptSeam) > seekLandingMatchSeconds
     }
 
     /// The seek goes out as a CMTime at timescale 600, so a target can move by up to 1/1200 s on the
@@ -5173,8 +5182,9 @@ public final class HLSVideoEngine: @unchecked Sendable {
             // AE#1247: a run AVPlayer opened at the seek target inside this segment holds its bytes
             // from there on, and on some landings it never fills in below (seg24 at 99.500, seeks to
             // 99.7 and 100.0). That is a placement nobody could measure, not one that never landed.
-            return runOpensAtSeekLanding($0.0, seekLanding: seekLanding, seam: seam)
-                && abs($0.0 - seam) <= placementSeamToleranceSeconds
+            let above = $0.0 - seam
+            return above > seekLandingMatchSeconds && above <= placementSeamToleranceSeconds
+                && runOpensAtSeekLanding($0.0, seekLanding: seekLanding, exemptSeam: nil)
         }
     }
 

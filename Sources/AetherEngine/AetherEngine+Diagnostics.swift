@@ -197,6 +197,8 @@ extension AetherEngine {
     func verifyPlacementAgainstLoadedRanges(session: HLSVideoEngine) {
         placementVerificationTask?.cancel()
         guard session.hasPlacementAwaitingMeasurement else { return }
+        // AE#1247: the landing that led to this placement, not whichever seek comes after it.
+        let seekLanding = nativeHost?.lastSeekItemSeconds
         placementVerificationTask = Task { @MainActor [weak self, weak session] in
             var samplesSinceAnswered = 0
             var lastRanges: [(Double, Double)] = []
@@ -217,7 +219,7 @@ extension AetherEngine {
                 // (measured against the picture: 21 s of error, and 41.667 s on the wide fixture).
                 if let run = HLSVideoEngine.placementRunStart(
                     ranges: ranges, predictedSeam: pending.seam, rawSeam: pending.rawSeam,
-                    seekLanding: self.nativeHost?.lastSeekItemSeconds) {
+                    seekLanding: seekLanding) {
                     session.reconcileAxisWithObservedPlacement(
                         observedItemStart: run.start, itemClock: self.nativeClockSeconds,
                         source: run.source)
@@ -238,7 +240,7 @@ extension AetherEngine {
             session.resolveUnreadablePlacement(
                 heldInBuffer: HLSVideoEngine.placementIsHeld(
                     ranges: lastRanges, seam: pending.seam,
-                    seekLanding: self?.nativeHost?.lastSeekItemSeconds),
+                    seekLanding: seekLanding),
                 answered: session.pendingPlacementDelivery != nil)
         }
     }

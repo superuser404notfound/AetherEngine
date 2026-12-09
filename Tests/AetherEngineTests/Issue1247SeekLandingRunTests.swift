@@ -67,4 +67,21 @@ struct Issue1247SeekLandingRunTests {
         #expect(!HLSVideoEngine.placementIsHeld(
             ranges: [(99.7, 107.6)], seam: 99.5, seekLanding: 37.0))
     }
+
+    @Test("on a timeline that carries an axis, a landing on the playlist position is not a rebuilt reading")
+    func landingOnTheRawSeamIsSkipped() {
+        // Axis -9: the segment's playlist position 99.5 is predicted at 108.5. A seek exactly to 99.5
+        // opens a run there that only echoes the request.
+        #expect(HLSVideoEngine.placementRunStart(
+            ranges: [(99.5, 104.0)], predictedSeam: 108.5, rawSeam: 99.5, seekLanding: 99.5) == nil)
+        let rebuilt = HLSVideoEngine.placementRunStart(
+            ranges: [(99.5, 104.0)], predictedSeam: 108.5, rawSeam: 99.5, seekLanding: 101.0)
+        #expect(rebuilt?.source == .rebuiltTimeline)
+    }
+
+    @Test("a run at a landing below the seam does not hold the segment")
+    func landingBelowTheSeamIsNotHeld() {
+        #expect(!HLSVideoEngine.placementIsHeld(
+            ranges: [(99.2, 99.45)], seam: 99.5, seekLanding: 99.2))
+    }
 }
