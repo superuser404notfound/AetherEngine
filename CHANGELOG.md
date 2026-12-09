@@ -32,6 +32,10 @@ the public-API contract.
   SwiftPM refuses the `TrueHDObjectAudio` trait while its library asks for more than the host. No
   public symbol changed.
 
+- **A weekly smoke test on the floor.** A best-effort workflow (`floor-smoke.yml`) plays a VP9 and an H.264
+  clip on the iOS 17.5 and tvOS 17.5 Simulators every Monday and by hand before a release, so the code paths
+  below 18 run somewhere (`Probes/FloorSmoke`). It is not a required check.
+
 ### Fixed
 
 - **An E-AC-3 Atmos track that Apple's decoder plays silent now plays as its 5.1 core.** Reported on

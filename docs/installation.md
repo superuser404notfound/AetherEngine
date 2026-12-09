@@ -41,13 +41,14 @@ What CI runs:
 | `ci.yml` | Every change | Tests on macOS with and without the optional components, builds the test target for the iOS and tvOS Simulator, and checks the doc links |
 | `ci-extended.yml` | Nightly, and before each release | Release build, visionOS, the device SDKs with every optional component, a test pass on a one-thread pool, and the probe harnesses |
 | `xcode26-compat.yml` | Weekly (best effort), and before each release | Builds the package for tvOS and iOS with Xcode 26.3 (Swift 6.2). A break there is known before a release ships, but it does not block one. |
+| `floor-smoke.yml` | Weekly (best effort), and before each release | Plays a VP9 and an H.264 clip on the iOS 17.5 and tvOS 17.5 Simulators ([Probes/FloorSmoke](../Probes/FloorSmoke/README.md)), so the code paths below 18 run somewhere. |
 
 **Below iOS / tvOS 18 and macOS 15.** Playback works the same. Two things differ:
 
 - Engine tasks that block their thread (a demuxer open, a packet read) run on Swift's cooperative pool, because task executors arrived in 18. A blocked task holds one of its threads, so a busy session can slow other async work in the app. See [Blocking work and the cooperative pool](architecture.md#blocking-work-and-the-cooperative-pool).
 - On iOS and tvOS 17 the binaural headphone render cannot switch head tracking off, because that switch arrived in 18. Whether the mixer tracks the head there is not measured.
 
-The software path draws through the layer's video renderer on every OS. On iOS and tvOS 17.5 it was checked in the Simulator, the native AVPlayer path only on 18 and newer.
+The software path draws through the layer's video renderer on every OS. `floor-smoke.yml` plays it weekly on the iOS 17.5 and tvOS 17.5 Simulators. The native AVPlayer path is checked only on 18 and newer, because the Simulator has no hardware decoders.
 
 **Older OS versions.** 7.0.0 raised the floor to iOS / tvOS 18 and macOS 15, and the next 7.x release lowers it again to 17.4 and 14.4. Below that, a project pins the 6.x line with `.upToNextMajor(from: "6.89.1")`.
 
