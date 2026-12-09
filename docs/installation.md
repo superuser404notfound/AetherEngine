@@ -25,14 +25,14 @@ Next step: [guide.md › First player](guide.md#first-player).
 
 | | Supported |
 | --- | --- |
-| iOS | 18.0 |
-| tvOS | 18.0 |
-| macOS | 15.0 |
+| iOS | 17.4 |
+| tvOS | 17.4 |
+| macOS | 14.4 |
 | visionOS | 1.0 |
 | Swift | 6.4 |
 | Xcode | 27.0 |
 
-**Toolchain.** The Swift and Xcode rows are the toolchain CI builds and tests with (GitHub's `xcode-27` image). Older toolchains are not supported. The OS floor stays at iOS / tvOS 18 and macOS 15, with newer calls behind `#available`.
+**Toolchain.** The Swift and Xcode rows are the toolchain CI builds and tests with (GitHub's `xcode-27` image). Older toolchains are not supported. The OS floor is iOS / tvOS 17.4 and macOS 14.4, with newer calls behind `#available`. Every build checks those calls against the floor, so a call that needs a newer OS without a check does not compile.
 
 What CI runs:
 
@@ -42,7 +42,14 @@ What CI runs:
 | `ci-extended.yml` | Nightly, and before each release | Release build, visionOS, the device SDKs with every optional component, a test pass on a one-thread pool, and the probe harnesses |
 | `xcode26-compat.yml` | Weekly (best effort), and before each release | Builds the package for tvOS and iOS with Xcode 26.3 (Swift 6.2). A break there is known before a release ships, but it does not block one. |
 
-**Older OS versions.** The 7.x line raised the floor from iOS 16, tvOS 17 and macOS 14. A project that still supports those pins the 6.x line with `.upToNextMajor(from: "6.89.1")`.
+**Below iOS / tvOS 18 and macOS 15.** Playback works the same. Two things differ:
+
+- Engine tasks that block their thread (a demuxer open, a packet read) run on Swift's cooperative pool, because task executors arrived in 18. A blocked task holds one of its threads, so a busy session can slow other async work in the app. See [Blocking work and the cooperative pool](architecture.md#blocking-work-and-the-cooperative-pool).
+- On iOS and tvOS 17 the binaural headphone render cannot switch head tracking off, because that switch arrived in 18. Whether the mixer tracks the head there is not measured.
+
+The software path draws through the layer's video renderer on every OS. On iOS and tvOS 17.5 it was checked in the Simulator, the native AVPlayer path only on 18 and newer.
+
+**Older OS versions.** 7.0.0 raised the floor to iOS / tvOS 18 and macOS 15, and the next 7.x release lowers it again to 17.4 and 14.4. Below that, a project pins the 6.x line with `.upToNextMajor(from: "6.89.1")`.
 
 **AV1 / VP9 registration on older Xcode.** `VTRegisterSupplementalVideoDecoderIfAvailable` first appears in the mobile SDKs of Xcode 26.2. A narrow compile-time guard handles older stock Xcode:
 

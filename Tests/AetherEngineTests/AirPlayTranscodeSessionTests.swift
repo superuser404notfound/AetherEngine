@@ -4,7 +4,6 @@
 import AVFoundation
 import VideoToolbox
 import Foundation
-import Synchronization
 import Testing
 @testable import AetherEngine
 import AetherLibavcodec

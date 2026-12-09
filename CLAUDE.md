@@ -4,8 +4,8 @@ Guidance for Claude Code (local sessions and the GitHub review/triage bot) worki
 
 ## What this is
 
-AetherEngine is a Swift package that plays video and audio on Apple platforms (iOS 18+, tvOS 18+,
-macOS 15+, visionOS 1+). FFmpeg demuxes and, where needed, decodes; Apple's native stack displays.
+AetherEngine is a Swift package that plays video and audio on Apple platforms (iOS 17.4+, tvOS 17.4+,
+macOS 14.4+, visionOS 1+). FFmpeg demuxes and, where needed, decodes; Apple's native stack displays.
 Two first-party hosts consume it, [Sodalite](https://github.com/superuser404notfound/Sodalite)
 (Jellyfin client, tvOS + iOS) and [AetherPlayer](https://github.com/superuser404notfound/AetherPlayer)
 (macOS), plus third-party apps listed in the README. Hosts pin releases by commit SHA.

@@ -121,7 +121,7 @@ struct EAC3JOCObjectsProbeTests {
                                 (Self.audibleObjects, .objectsAudible)] {
             let probe = EAC3JOCObjectsProbe()
             for frame in Self.syncFrames(try Data(contentsOf: url)) { probe.feed(frame) }
-            let decision = await Self.decision(of: probe, within: 20)
+            let decision = try await Self.decision(of: probe, within: 20)
             if decision == .pending {
                 print("[EAC3JOCObjectsProbeTests] no ec+3 decoder here, skipping")
                 return
@@ -152,20 +152,20 @@ struct EAC3JOCObjectsProbeTests {
             for frame in frames { probe.feed(frame) }
             fed += frames.count
         }
-        #expect(await Self.decision(of: probe, within: 20) != .objectsSilent)
+        #expect(try await Self.decision(of: probe, within: 20) != .objectsSilent)
     }
 
     // MARK: Helpers
 
     /// Polls without blocking the test's thread; nudges the probe so a backlog decodes once the
     /// decoder opens.
-    static func decision(of probe: EAC3JOCObjectsProbe, within seconds: Double) async -> EAC3JOCObjectsProbe.Decision {
+    static func decision(of probe: EAC3JOCObjectsProbe, within seconds: Double) async throws -> EAC3JOCObjectsProbe.Decision {
         let deadline = Date().addingTimeInterval(seconds)
         while Date() < deadline {
             let d = probe.decision
             if d != .pending { return d }
             probe.nudgeForTesting()
-            try? await Task.sleep(for: .milliseconds(50))
+            try await Task.sleep(for: .milliseconds(50))
         }
         return probe.decision
     }
