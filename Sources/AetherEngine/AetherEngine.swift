@@ -5291,10 +5291,13 @@ public final class AetherEngine: ObservableObject {
         ) else { return .notTaken }
         try checkLoadCurrent(generation)
         EngineLog.emit(
-            acceptance == .anyMPEGTS
-                ? "[AetherEngine] AE#990: finite MPEG-TS HLS with preferredDecodePath=.software; routing "
-                    + "through the seekable TS ingest so the engine decodes it"
-                : "[AetherEngine] AE#268: \(evidence); routing through the seekable TS -> fMP4 ingest",
+            acceptance == .hevcInMPEGTS
+                ? "[AetherEngine] AE#268: \(evidence); routing through the seekable TS -> fMP4 ingest"
+                : reader.sourceIsGrowing
+                    ? "[AetherEngine] AE#1249: growing EVENT MPEG-TS HLS (a running recording) with "
+                        + "preferredDecodePath=.software; routing through the seekable TS ingest so the engine decodes it"
+                    : "[AetherEngine] AE#990: finite MPEG-TS HLS with preferredDecodePath=.software; routing "
+                        + "through the seekable TS ingest so the engine decodes it",
             category: .engine
         )
         var remuxOptions = options
@@ -5707,7 +5710,8 @@ public final class AetherEngine: ObservableObject {
                 EngineLog.emit(
                     "[AetherEngine] #461: preferredDecodePath=.software ignored on the nativeRemoteHLS "
                     + "bypass; AVPlayer plays the remote playlist and the engine decodes nothing. Only "
-                    + "a finite, unencrypted MPEG-TS playlist reaches a decode path the engine owns.",
+                    + "an unencrypted MPEG-TS playlist, finite or a growing EVENT one, reaches a decode "
+                    + "path the engine owns.",
                     category: .engine
                 )
             }

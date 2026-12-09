@@ -343,6 +343,9 @@ final class SoftwarePlaybackHost {
     private(set) var audioShapingApplied = false
     private var audioOutput: AudioOutput?
     private var demuxer: Demuxer?
+    /// AE#1249: the reader of a recording that is still being written, while it grows. The time timer
+    /// republishes its duration; nil for every other source and once the recording is complete.
+    private var growingReader: TimeSeekableIOReader?
 
     /// The dynamic range this host puts on its display layer, set with the layer's HDR output when the
     /// session opens. Read by the engine after `load` for `AetherEngine.dynamicRangeState`.
@@ -1513,6 +1516,7 @@ final class SoftwarePlaybackHost {
         }
         self.demuxer = dem
         self.duration = dem.duration
+        self.growingReader = dem.timeSeekableReader.flatMap { $0.sourceIsGrowing ? $0 : nil }
         self.isLive = isLive
 
         guard dem.videoStreamIndex >= 0,
@@ -3215,6 +3219,7 @@ final class SoftwarePlaybackHost {
         noteSeekSettled(seekGeneration)
         timeTimer?.cancel()
         timeTimer = nil
+        growingReader = nil
         residentRangePublication.invalidate()
         residentRanges = []
         vodPacketReadAhead?.close()
@@ -5428,6 +5433,7 @@ final class SoftwarePlaybackHost {
                 // Independent of the clock below: a seek in flight must not defer the one check.
                 self.checkSurfaceVisibilityIfDue()
                 self.sampleResidentRanges()
+                self.followGrowingDuration()
                 guard let aOut = self.audioOutput else { return }
                 self.pollAudioRendererStatus(aOut.renderer.status)
                 // Counted while the queue is healthy: by the time a recovery trigger arrives the queue
@@ -5464,6 +5470,20 @@ final class SoftwarePlaybackHost {
                     self.onLiveEdge?(edge)
                 }
             }
+    }
+
+    /// AE#1249: a running recording's duration grows with every playlist refresh, so the seek clamp and
+    /// the host's scrub bar follow it. One last read once the recording is complete.
+    private func followGrowingDuration() {
+        guard let reader = growingReader else { return }
+        let grown = reader.mediaDuration
+        if grown > duration { duration = grown }
+        if !reader.sourceIsGrowing {
+            growingReader = nil
+            EngineLog.emit(
+                "[SoftwarePlaybackHost] AE#1249: recording complete, duration=\(String(format: "%.1f", duration))s",
+                category: .engine)
+        }
     }
 
     // MARK: - SW diagnostics (1 Hz)

@@ -1479,7 +1479,11 @@ public struct LoadOptions: Sendable, Equatable {
     /// with `dolbyVisionUnplayableOnSoftwarePath` rather than decoding as YCbCr and rendering
     /// green/purple, and a demuxed-audio live source still fails rather than playing silent.
     /// `nativeRemoteHLS` is a different route entirely (AVPlayer plays the remote playlist, nothing
-    /// is demuxed), so this has nothing to act on there and the engine says so in the log.
+    /// is demuxed), so this has nothing to act on there and the engine says so in the log. The one
+    /// exception is an unencrypted MPEG-TS playlist: a finite one (AE#990) or a growing
+    /// `#EXT-X-PLAYLIST-TYPE:EVENT` one, a recording still being written (AE#1249), moves onto the
+    /// engine's TS ingest and decodes in software. A growing recording loads with `isLive: false`; its
+    /// `duration` grows until the playlist carries `EXT-X-ENDLIST`, and a seek reaches what is recorded.
     ///
     /// On an `audioOnly` session `.software` sends a codec AVPlayer could play to the FFmpeg host
     /// (`AudioPlaybackHost`) instead of `AudioAVPlayerHost`.

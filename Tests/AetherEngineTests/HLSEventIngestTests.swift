@@ -184,7 +184,7 @@ final class HLSEventIngestTests: XCTestCase {
 
     func startRead(_ reader: HLSVODIngestReader) -> PendingRead {
         let pending = PendingRead()
-        DispatchQueue.global().async {
+        Thread.detachNewThread {
             var segment = [UInt8]()
             var bytes = [UInt8](repeating: 0, count: 188)
             while segment.count < 188 * 3 {
