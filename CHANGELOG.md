@@ -10,6 +10,10 @@ the public-API contract.
 
 ## [Unreleased]
 
+_Nothing yet._
+
+## [7.81.0] - 2026-12-09
+
 ### Added
 
 - **A recording that is still being written plays on the software path (AE#1249).** An MPEG-TS HLS
