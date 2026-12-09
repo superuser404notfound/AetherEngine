@@ -1,0 +1,50 @@
+name: Floor smoke test
+
+# Best effort, not a gate. The package's floor is iOS / tvOS 17.4, and every build checks the code
+# against it, but CI runs on a current OS, so the code paths below 18 (BlockingWork without a task
+# executor, the renderer on 17) never execute here. This plays two clips through the engine on the
+# 17.5 simulator runtimes (Scripts/floor-smoke.sh). A runtime download is about 7 GB for iOS and
+# 4 GB for tvOS, too much for every change, so it runs weekly and by hand before a release tag
+# (`gh workflow run floor-smoke.yml`). A red run is a heads-up for the release notes, not a reason
+# to hold one.
+on:
+  schedule:
+    - cron: "41 5 * * 1"
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/floor-smoke.yml
+      - Scripts/floor-smoke.sh
+      - Probes/FloorSmoke/**
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    name: play on ${{ matrix.platform }} 17.5
+    runs-on: xcode-27
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [ios, tvos]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Tools
+        run: |
+          command -v ffmpeg >/dev/null || brew install ffmpeg
+          command -v xcodes >/dev/null || brew install xcodes
+          xcodebuild -version
+
+      - name: Smoke test
+        run: Scripts/floor-smoke.sh ${{ matrix.platform }}
+
+      - name: Logs
+        if: failure()
+        run: |
+          tail -60 .build/floor-smoke-${{ matrix.platform }}/build.log 2>/dev/null || true
+          cat .build/floor-smoke-${{ matrix.platform }}/app.log 2>/dev/null || true
