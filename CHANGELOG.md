@@ -40,6 +40,12 @@ the public-API contract.
   The host now records its last seek target, and a range that opens exactly there is not read as a placement.
   When AVPlayer never fills it in, the composed axis is kept, as for any placement nobody could measure.
 
+- **The tvOS display mode check no longer blocks the main thread for seconds after a load (AE#1228,
+  reported by @l984-451).** The `[DisplayCriteria] mode check` line read `currentVideoFrameRate` on the main
+  actor while the item was still buffering. It now reads only after 1 s of settled playback, off the main
+  actor, one read per process. See
+  [Architecture › The mode check line](docs/architecture-native.md#shared-outputs-and-the-display-switch).
+
 ## [7.79.1] - 2026-12-07
 
 ### Fixed

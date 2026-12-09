@@ -1011,6 +1011,10 @@ Once a switch is known to have started, the gate ends on tvOS's mode-switch end 
 
 The flag can also stay set long after a switch has ended. On one Apple TV 4K (3rd gen, tvOS 27.2.1) it read true for 8 s after the end notification, with the panel idle. A gate that opens with both a start and an end on record therefore does not wait for another end. It watches for a follow-on switch until one second after the recorded end, and waits that one out if it starts (AE#1067).
 
+**The mode check line.** About 2.5 s into every tvOS load the engine logs `[DisplayCriteria] mode check`: the content rate, the rate it asked for, the panel's measured refresh rate, and `player=`, the frame rate AVPlayer itself reports. A judder report can then tell a panel that ignored the request from one that took a rate that does not divide the content.
+
+The `player=` value needs care, because its getter (`currentVideoFrameRate`) can block for seconds while the item comes up (AE#1228). So it is read only after the player has played for 1 s without a stall, at most 10 s into the check, and off the main actor. Only one such read runs per process; while one is stuck in the getter, the next check skips it. `player=n/a` therefore means a paused mount, a start that took longer than that, the software route (no AVPlayer), or a read still stuck from an earlier load.
+
 ## Live sources
 
 How the engine recovers when a live source reconnects, replays media it already sent, or changes shape. This page covers the native stream-copy path, playlist renewal and recording. The software host's live admission and its no-DVR loop are in [architecture-software.md, Live sources on the software host](architecture-software.md#live-sources-on-the-software-host).

@@ -1,5 +1,6 @@
 import Foundation
 import Darwin.Mach
+import os
 import QuartzCore
 import CoreMedia
 import CoreVideo
@@ -8989,10 +8990,8 @@ public final class AetherEngine: ObservableObject {
             guard let self, !Task.isCancelled, self.loadGeneration == gen else { return }
             let sample = await self.displayCriteria.measureRefreshRate()
             guard !Task.isCancelled, self.loadGeneration == gen else { return }
-            // currentVideoFrameRate is 0 on audio tracks and while paused, so the first non-zero entry is
-            // the video track's own measure of how many frames the player is actually putting on screen.
-            let playerRate = self.currentAVPlayer?.currentItem?.tracks
-                .lazy.map(\.currentVideoFrameRate).first { $0 > 0 }
+            let playerRate = await self.displayModeDiagnosticPlayerRate(gen: gen)
+            guard !Task.isCancelled, self.loadGeneration == gen else { return }
             func fmt(_ value: Double?) -> String {
                 value.map { String(format: "%.3f", $0) } ?? "n/a"
             }
@@ -9004,6 +9003,73 @@ public final class AetherEngine: ObservableObject {
             )
         }
         #endif
+    }
+
+    /// AE#1228: the video track's own measure of how many frames the player puts on screen, or nil.
+    ///
+    /// `currentVideoFrameRate` is 0 until AVPlayer has shown frames for a moment, and while the item
+    /// comes up its getter waits on MediaToolbox (3.2 to 4.0 s of a blocked main thread in a field hang
+    /// report). So the read waits until the player has played for `settle` without a stall, bounded by
+    /// `playWait` (a paused mount never plays), and the item's tracks and their rates are read off the
+    /// main actor. Any-thread access is documented since tvOS 16, the SDK just keeps the classes on the
+    /// UI actor. `isPlaying` and `read` are test seams.
+    @MainActor
+    func displayModeDiagnosticPlayerRate(
+        gen: UInt64,
+        playWait: Duration = displayModeDiagnosticPlayWait,
+        settle: Duration = displayModeDiagnosticSettle,
+        isPlaying: (AVPlayer) -> Bool = { $0.timeControlStatus == .playing },
+        read: @escaping @Sendable (UncheckedSendable<AVPlayerItem>) -> Float? = readFirstVideoFrameRate
+    ) async -> Float? {
+        let clock = ContinuousClock()
+        let deadline = clock.now + playWait
+        var playingSince: ContinuousClock.Instant?
+        while true {
+            guard !Task.isCancelled, loadGeneration == gen,
+                  let player = currentAVPlayer else { return nil }
+            if isPlaying(player) {
+                let since = playingSince ?? clock.now
+                playingSince = since
+                if clock.now - since >= settle, let item = player.currentItem {
+                    return await Self.readFrameRateOnce(UncheckedSendable(item), read: read)
+                }
+            } else {
+                playingSince = nil
+            }
+            guard clock.now < deadline else { return nil }
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+    }
+
+    /// How long the diagnostic waits for settled playback before it logs the player rate as n/a.
+    static let displayModeDiagnosticPlayWait: Duration = .seconds(10)
+
+    /// How long the player must have played before its measured rate means anything.
+    static let displayModeDiagnosticSettle: Duration = .seconds(1)
+
+    /// One read in flight per process. A getter that blocks cannot be cancelled, so a viewer zapping
+    /// through channels would otherwise park one GCD thread per load; the next check logs n/a instead.
+    private nonisolated static let frameRateReadInFlight = OSAllocatedUnfairLock(initialState: false)
+
+    nonisolated static func readFrameRateOnce(
+        _ item: UncheckedSendable<AVPlayerItem>,
+        read: @escaping @Sendable (UncheckedSendable<AVPlayerItem>) -> Float?
+    ) async -> Float? {
+        let admitted = frameRateReadInFlight.withLock { busy in
+            if busy { return false }
+            busy = true
+            return true
+        }
+        guard admitted else { return nil }
+        return await BlockingWork.detached(priority: .utility) {
+            defer { frameRateReadInFlight.withLock { $0 = false } }
+            return read(item)
+        }.value
+    }
+
+    /// currentVideoFrameRate is 0 on audio tracks, so the first non-zero entry is the video track's.
+    nonisolated static func readFirstVideoFrameRate(_ item: UncheckedSendable<AVPlayerItem>) -> Float? {
+        item.value.tracks.lazy.map(\.currentVideoFrameRate).first { $0 > 0 }
     }
 
     /// AE#459: re-ask the panel, once frames are running, whether it is presenting HDR.
