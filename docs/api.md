@@ -360,7 +360,7 @@ options.escalatesToSoftwarePath  // default true; false declines the rebuild
 
 **Where it applies.**
 
-- On the remote-HLS bypass, only for a finite playlist (AE#990). The rebuild is the same load with `.software`. A playlist of MPEG-TS segments plays from the seekable TS ingest. Any other playlist mounts on AVPlayer once more and surfaces that failure.
+- On the remote-HLS bypass, only for a finite playlist (AE#990) or a growing `EVENT` one (AE#1249). The rebuild is the same load with `.software`. A playlist of MPEG-TS segments plays from the seekable TS ingest. Any other playlist mounts on AVPlayer once more and surfaces that failure.
 - A live bypass keeps its own reroutes onto the live ingest.
 - Not on a session already asked onto `.software`.
 - Not for a URL-loading failure, which both paths would read through the same reader.
@@ -605,6 +605,8 @@ What to know:
 - **A mid-play correction lands on both source shapes**, URL and custom `IOReader` alike. It moves the session at its own playhead, without a restart. On a source the software path cannot represent, the correction is refused before any teardown with `SessionReloadRefusal` `.softwarePathCannotRepresentSource` or `.demuxedAudioLiveIsNativeOnly`, so the session keeps playing.
 
 The `nativeRemoteHLS` exception (AE#990): a finite, unencrypted playlist of MPEG-TS segments. With `.software` it moves onto the seekable TS ingest that the AE#268 HEVC route uses, and decodes in software whatever the codec. The ingest serves `startPosition` and seeks. This covers a playlist reached through the AE#154 reroute of a `.url` load too. fMP4, live and encrypted playlists keep the bypass.
+
+A recording that is still being written counts too (AE#1249): an MPEG-TS playlist with `#EXT-X-PLAYLIST-TYPE:EVENT` and no `EXT-X-ENDLIST` yet, loaded with `isLive: false`. The ingest re-reads it until `EXT-X-ENDLIST`, `duration` grows with every read, and a seek reaches what is already recorded. Without the EVENT tag a playlist without `EXT-X-ENDLIST` keeps the bypass. A read that drops or changes a known segment, or five failed reads in a row, end the session with a source error.
 
 The mid-play correction, measured on the Dolby browser test kit, which has both variants: the Profile 5 cut of a clip is refused and keeps playing on VideoToolbox. The Profile 8.1 cut of the SAME material and grading is honoured and rebuilds on `libavcodec HEVC (SW)`.
 

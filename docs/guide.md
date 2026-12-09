@@ -639,6 +639,7 @@ For most remote HLS you do not choose the route; the engine does. This table sho
 | A live remote `m3u8` on the default (loopback) path | Rerouted onto the live ingest (#363) |
 | A non-live remote `m3u8` on the default (loopback) path | Rerouted onto the AVPlayer bypass (#154) |
 | A finished MPEG-TS playlist AVPlayer refuses, or one loaded with `preferredDecodePath: .software` | Played on the software host from the seekable TS ingest, seeks included (AE#990) |
+| The same for a recording still being written (`#EXT-X-PLAYLIST-TYPE:EVENT`, no `EXT-X-ENDLIST` yet), loaded with `isLive: false` | The same route; `duration` grows until `EXT-X-ENDLIST` (AE#1249) |
 
 **`nativeRemoteHLS`.** Pair it with `isLive: true`. On this path `LoadOptions.httpHeaders` go into the `AVURLAsset`, so origins that require per-stream `Referer`, `User-Agent` or `Authorization` headers (common for IPTV) work too.
 

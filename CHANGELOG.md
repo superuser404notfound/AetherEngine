@@ -10,7 +10,15 @@ the public-API contract.
 
 ## [Unreleased]
 
-_Nothing yet._
+### Added
+
+- **A recording that is still being written plays on the software path (AE#1249).** An MPEG-TS HLS
+  playlist with `#EXT-X-PLAYLIST-TYPE:EVENT` and no `EXT-X-ENDLIST` yet now takes the AE#990 route:
+  with `preferredDecodePath = .software` at load, and through the AE#561 rebuild when AVPlayer refuses
+  its media (MP2 audio, for example). Before, both landed on the AVPlayer bypass again, and a refused
+  stream ended in an error. The ingest re-reads the playlist every target duration, `duration` grows,
+  a seek reaches what is recorded, and the session waits at the newest segment. Load it with
+  `isLive: false`.
 
 ## [7.80.0] - 2026-12-09
 
