@@ -39,22 +39,23 @@ struct SoftwareAtmosRouteTests {
         #expect(route(codec: AV_CODEC_ID_EAC3, live: true, rendering: .render(.l714), shapesBed: true) == .pcm)
     }
 
-    @Test("AE#923 a native load registers the Atmos decoder first only for shaped E-AC-3 that could be JOC")
+    @Test("AE#923 a native load registers the Atmos decoder first only for shaped E-AC-3 on a PCM bed route")
     func nativeLoadPrimesOnlyWhenNeeded() {
         let night = AudioShaping(compressor: .night)
         let rendering = ObjectAudioRendering.render(.l714)
-        #expect(AetherEngine.needsAtmosDecoderBeforeLoad(shaping: night, rendering: rendering, isLive: false,
-                                                         audioCodecs: ["truehd", "eac3"]))
-        #expect(!AetherEngine.needsAtmosDecoderBeforeLoad(shaping: night, rendering: rendering, isLive: false,
-                                                          audioCodecs: ["truehd", "ac3"]))
-        #expect(!AetherEngine.needsAtmosDecoderBeforeLoad(shaping: AudioShaping(), rendering: rendering, isLive: false,
-                                                          audioCodecs: ["eac3"]))
-        #expect(!AetherEngine.needsAtmosDecoderBeforeLoad(shaping: AudioShaping(maxChannels: 6, compressor: .night),
-                                                          rendering: rendering, isLive: false, audioCodecs: ["eac3"]))
-        #expect(!AetherEngine.needsAtmosDecoderBeforeLoad(shaping: night, rendering: .off, isLive: false,
-                                                          audioCodecs: ["eac3"]))
-        #expect(!AetherEngine.needsAtmosDecoderBeforeLoad(shaping: night, rendering: rendering, isLive: true,
-                                                          audioCodecs: ["eac3"]))
+        func needs(_ shaping: AudioShaping = AudioShaping(compressor: .night), _ r: ObjectAudioRendering = .render(.l714),
+                   live: Bool = false, codecs: [String] = ["eac3"], route: SpatialBedFormat = .lpcm) -> Bool {
+            AetherEngine.needsAtmosDecoderBeforeLoad(shaping: shaping, rendering: r, isLive: live,
+                                                     audioCodecs: codecs, routeFormat: route)
+        }
+        #expect(needs(night, rendering))
+        #expect(!needs(codecs: ["truehd", "ac3"]))
+        #expect(!needs(AudioShaping()))
+        #expect(!needs(AudioShaping(maxChannels: 6, compressor: .night)))
+        #expect(!needs(AudioShaping(compressor: .night), .off))
+        #expect(!needs(live: true))
+        #expect(!needs(route: .apac), "AirPlay takes the channel bridge, nothing to register for")
+        #expect(HLSVideoEngine.jocBedLayout(shaping: night, rendering: rendering, isLive: false, routeFormat: .lpcm) == .l714)
     }
 
     @Test("a route that takes APAC (AirPlay, or APAC asked for) keeps JOC compressed even where the platform decodes it")

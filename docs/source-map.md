@@ -133,7 +133,7 @@ Notes:
 | `RendererClockResume.swift` | AE#549: what a renderer path's `play()` does with a clock the system stopped rather than the host. |
 | `RendererTimeline.swift` | AE#395: the renderer axis (source time minus `origin`) the renderers and their synchronizer run on. |
 | `ResamplerInputParameters.swift` | The input a `SwrContext` was built for, so a context is rebuilt when the frames feeding it change. |
-| `SoftwareEAC3AtmosDecoder.swift` | Software path on tvOS: decodes E-AC-3 JOC through the system Atmos decoder into the speaker bed and hands it to the renderer as PCM. |
+| `SoftwareEAC3AtmosDecoder.swift` | Software path on tvOS, and on iOS and macOS under a shaping that runs on the bed: decodes E-AC-3 JOC through the system Atmos decoder into the speaker bed and hands it to the renderer as PCM. |
 | `EAC3JOCBedBridge.swift` | AE#923: E-AC-3 JOC on the native path while a shaping runs on the bed. Wraps `SoftwareEAC3AtmosDecoder` (system decode, shaping, timing) and hands its PCM bed to the HLS producer as `ipcm` packets, in place of stream copy. |
 
 ### `Audio/Shaping/`

@@ -1071,15 +1071,11 @@ extension AetherEngine {
         // Sodalite#256: AVKit owns the channel preference from here, so a renderer's value goes back first.
         releaseRendererChannelPreference(reason: "native load")
         // AE#923: E-AC-3 JOC under a shaping that runs on the bed is decoded by the system into the bed
-        // (`EAC3JOCBedBridge`), which iOS and macOS open only once the Atmos decoder is registered. The
-        // route is built synchronously, so the registration (0.2 to 0.35 s, once per process) runs here.
+        // (`EAC3JOCBedBridge`), which iOS and macOS open only once the Atmos decoder is registered. `load`
+        // started the registration after its probe; the wait comes right before the session starts.
         #if !os(tvOS)
-        if Self.needsAtmosDecoderBeforeLoad(shaping: loadedOptions.audioShaping,
-                                            rendering: loadedOptions.objectAudioRendering,
-                                            isLive: isLive, audioCodecs: audioTracks.map(\.codec)) {
-            await AtmosDecoderPrimer.shared.ensurePrimed()
-            try checkLoadCurrent(generation)
-        }
+        let primesAtmosDecoder = needsAtmosDecoderBeforeLoad(audioStreamIndex: audioSourceStreamIndex, isLive: isLive)
+        if primesAtmosDecoder { AtmosDecoderPrimer.shared.begin() }
         #endif
         // companionAudioReader is set by the reader's resolver before any main-stream byte flows, so it is
         // final by the time loadNative runs; nil means muxed audio.
@@ -1614,6 +1610,12 @@ extension AetherEngine {
                 category: .session)
         }
 
+        #if !os(tvOS)
+        if primesAtmosDecoder {
+            await AtmosDecoderPrimer.shared.ensurePrimed()
+            try checkLoadCurrent(generation)
+        }
+        #endif
         // session.start() opens its own Demuxer + prewarm seek (~1-3 s on slow CDN); detach so @MainActor doesn't block.
         var playbackURL: URL
         if let resolvePanelRouting {
@@ -3862,11 +3864,23 @@ extension AetherEngine {
 }
 
 extension AetherEngine {
-    /// Whether a native load has to register the system's Atmos decoder before it builds its session: a
-    /// shaping that runs on the bed, object rendering on, VOD, and an E-AC-3 track that could be JOC.
+    /// Whether a native load has to register the system's Atmos decoder before it starts its session: the
+    /// track that plays is E-AC-3, and the shaped JOC bed route would be taken for it
+    /// (`HLSVideoEngine.jocBedLayout`). An unknown track counts when any track is E-AC-3.
+    func needsAtmosDecoderBeforeLoad(audioStreamIndex: Int32?, isLive: Bool) -> Bool {
+        let index = audioStreamIndex.map(Int.init) ?? activeAudioTrackIndex
+        let codecs = index.flatMap { i in audioTracks.first { $0.id == i } }.map { [$0.codec] } ?? audioTracks.map(\.codec)
+        return Self.needsAtmosDecoderBeforeLoad(shaping: loadedOptions.audioShaping,
+                                                rendering: loadedOptions.objectAudioRendering, isLive: isLive,
+                                                audioCodecs: codecs)
+    }
+
     nonisolated static func needsAtmosDecoderBeforeLoad(
-        shaping: AudioShaping, rendering: ObjectAudioRendering, isLive: Bool, audioCodecs: [String]
+        shaping: AudioShaping, rendering: ObjectAudioRendering, isLive: Bool, audioCodecs: [String],
+        routeFormat: @autoclosure () -> SpatialBedFormat = SpatialBedFormat.forCurrentRoute()
     ) -> Bool {
-        shaping.shapesBedInPlace && rendering != .off && !isLive && audioCodecs.contains("eac3")
+        audioCodecs.contains("eac3")
+            && HLSVideoEngine.jocBedLayout(shaping: shaping, rendering: rendering, isLive: isLive,
+                                           routeFormat: routeFormat()) != nil
     }
 }

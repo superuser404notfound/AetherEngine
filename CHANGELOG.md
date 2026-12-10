@@ -33,7 +33,7 @@ the public-API contract.
 
 - **Night mode keeps E-AC-3 JOC heights on iOS and macOS too.** The bed route for shaped E-AC-3 JOC was tvOS
   only, because iOS and macOS open the system's Atmos decoder only after it is registered. Now a native load
-  with such a shaping and an E-AC-3 track registers it first (about 0.3 s, once per process), and the software
+  with such a shaping and an E-AC-3 track registers it first (up to 1 s, once per process, started after the probe so most of it overlaps the load), and the software
   host decodes the bed instead of handing the renderer the compressed stream, which nothing could shape.
 - **A pause no longer costs the line-art upscaler for the rest of the process.** The GPU comes back from a pause
   at a low clock, and the budget check counted the first frames after it: an anime on an Apple TV 4K fell from

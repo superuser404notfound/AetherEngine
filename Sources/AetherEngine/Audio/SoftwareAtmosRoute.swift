@@ -20,7 +20,8 @@ enum SoftwareAtmosRoute: Equatable, Sendable {
     case pcm
     case compressedEAC3JOC
     /// E-AC-3 JOC decoded by the system's Atmos decoder into the speaker bed, delivered as PCM
-    /// (`SoftwareEAC3AtmosDecoder`). tvOS, where the renderer plays the compressed stream silent.
+    /// (`SoftwareEAC3AtmosDecoder`). On tvOS always, where the renderer plays the compressed stream silent;
+    /// on iOS and macOS under a shaping that runs on the bed, since the compressed stream has no PCM to shape.
     case decodedEAC3JOC(SpatialSpeakerLayout)
     case apac(SpatialSpeakerLayout)
     /// The rendered bed as PCM in its own layout, as opposed to `.pcm`, the source's decode.
@@ -95,8 +96,10 @@ enum SoftwareAtmosRoute: Equatable, Sendable {
         return nil
     }
 
-    /// Whether E-AC-3 JOC is decoded here rather than handed to the renderer compressed: tvOS, where
-    /// `AVSampleBufferAudioRenderer` plays the compressed stream silent (`SoftwareEAC3AtmosDecoder`).
+    /// Whether E-AC-3 JOC is always decoded here rather than handed to the renderer compressed: tvOS, where
+    /// `AVSampleBufferAudioRenderer` plays the compressed stream silent (`SoftwareEAC3AtmosDecoder`). It is
+    /// also the one platform that opens the decoder without registering it first. Elsewhere a shaping on the
+    /// bed decodes it too (`route`'s `shapesBed`).
     static var decodesJOCOnThisPlatform: Bool {
         #if os(tvOS)
         return true

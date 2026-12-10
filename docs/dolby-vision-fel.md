@@ -193,7 +193,7 @@ A known trade-off of the route.
 
 With `LoadOptions.objectAudioRendering` set, the host keeps the objects (`SoftwareAtmosRoute`):
 
-- **E-AC-3 JOC on tvOS** is decoded by the system's own Atmos decoder into the speaker bed and reaches the renderer as PCM. Measured on an Apple TV 4K (tvOS 27) into an AV receiver showing Dolby Atmos, in step with the picture and after seeks, on a Profile 7 FEL film (AE#995). Over AirPlay, and on macOS, the track goes to the renderer compressed instead.
+- **E-AC-3 JOC on tvOS** is decoded by the system's own Atmos decoder into the speaker bed and reaches the renderer as PCM. Measured on an Apple TV 4K (tvOS 27) into an AV receiver showing Dolby Atmos, in step with the picture and after seeks, on a Profile 7 FEL film (AE#995). Over AirPlay, and on macOS, the track goes to the renderer compressed instead, unless night mode, a dialogue lift or a loudness target runs on the bed: then macOS decodes it into the bed as well, so it can be shaped ([Formats › Audio shaping](formats.md#audio-shaping)).
 - **TrueHD Atmos and DTS:X** are rendered into a speaker bed, delivered as PCM on a local route and as APAC over AirPlay.
 
 Live sessions keep the plain PCM decode either way.
