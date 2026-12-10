@@ -193,9 +193,10 @@ struct EWATaps {
     }
 
     /// Whether EWA runs at this size: both planes repeat on both axes (`period`), at the target or at the
-    /// size a snap reaches (`snappedSize`). Only there does EWA cost what the separable Lanczos-3 costs. At
-    /// any other ratio (SD to 4K, 1440x1080, odd crops) it needs the any-ratio kernel at 10 to 15 times the
-    /// GPU time, which an A15 cannot hold at 4K, so those plans run the separable Lanczos-3 from the start.
+    /// size a snap reaches (`snappedSize`). Only there does EWA run its fast kernel (5 to 6 ms a frame to 4K
+    /// on an A15). At any other ratio (SD to 4K, 1440x1080, odd crops) it needs the any-ratio kernel, 20 ms
+    /// for 480p on an A15, past a 60 fps budget, and it scored below Lanczos-3 there. Those plans run the
+    /// separable Lanczos-3 from the start.
     static func repeats(sourceWidth: Int, sourceHeight: Int, targetWidth: Int, targetHeight: Int) -> Bool {
         let picture = snappedSize(inputWidth: sourceWidth, inputHeight: sourceHeight,
                                   outputWidth: targetWidth, outputHeight: targetHeight)

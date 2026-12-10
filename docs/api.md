@@ -3535,7 +3535,7 @@ Opt in to upscaling SDR 1080p video to the display's native pixel size, with Lan
 
 Runs a Lanczos plan (`upscalesFullHDVideo`, and `upscaleScaler = .lanczos`) as libplacebo's EWA Lanczos instead of the separable Lanczos-3, where the ratio repeats. nil, the default, keeps the separable one.
 
-**Where it runs.** Only where EWA costs what the separable stage costs: a ratio that repeats every 4 outputs or fewer (2x, 3x, 4x, 3/2, 4/3), or a target a snap reaches (below). That covers 1080p and 720p to a 4K display, their scope crops, and 720p to 1080p. Every other plan runs the separable Lanczos-3 from the start, with the option set: SD (720x480, 704x480, 640x480, 720x576), 1440x1080 HDV and any other ratio. EWA there needs the any-ratio kernel at 10 to 15 times the GPU time, which an A15 would not hold at 4K (`EWATaps.repeats`). The engine picks again at every size change, so a live channel that moves between an SD subchannel and HD switches with it.
+**Where it runs.** Only where EWA runs its fast kernel: a ratio that repeats every 4 outputs or fewer (2x, 3x, 4x, 3/2, 4/3), or a target a snap reaches (below). That covers 1080p and 720p to a 4K display, their scope crops, and 720p to 1080p. Every other plan runs the separable Lanczos-3 from the start, with the option set: SD (720x480, 704x480, 640x480, 720x576), 1440x1080 HDV and any other ratio. EWA there needs the any-ratio kernel, 20 ms a frame for 480p on an Apple TV 4K (A15), past a 60 fps budget, and it scored below Lanczos-3 there (`EWATaps.repeats`). The engine picks again at every size change, so a live channel that moves between an SD subchannel and HD switches with it.
 
 ```swift
 LoadOptions(upscalesFullHDVideo: true, ewaLanczos: EWALanczosSettings())        // libplacebo's ewa_lanczos
@@ -3566,7 +3566,15 @@ LoadOptions(upscalesFullHDVideo: true,
 | 1920x1080 to 2560x1440 | 0.14 ms | 0.20 ms | 0.57 ms |
 | 1904x800 to 3840x1612 | 0.18 ms | 2.22 ms | 4.13 ms |
 
-Nothing has been timed on an Apple TV yet. The separable stage read 7.7 to 8.2 ms there at 24 fps with its earlier two-pass kernels (AE#1225).
+On an Apple TV 4K (A15, tvOS 27.2.1), `runPerFrameBenchmarks`, wall time per frame back to back. EWA costs about twice the separable stage there, unlike on the M1 Max, and still fits a 60 fps budget (15 ms) with room:
+
+| Source to 3840x2160 | Separable Lanczos-3 | `ewa_lanczos` |
+|---|---|---|
+| 1920x1080 | 2.8 ms | 6.0 ms |
+| 1916x1036 (snapped) | | 5.8 ms |
+| 1280x720 | 2.5 ms | 5.3 ms |
+| 720x480 (any-ratio kernel, never picked) | 5.1 ms | 20.3 ms |
+| 1904x800 (any-ratio kernel, never picked) | | 15.9 ms |
 
 **What it scores.** Below the separable Lanczos-3 on every measured scene. `ewa_lanczos` is 0.35 VMAF NEG lower, `ewa_lanczossharp` 0.27 and `ewa_lanczos4sharpest` 1.28 (its anti-ringing costs detail). It is here for its look, the same in every edge direction, and for hosts that offer libplacebo's scalers by name, not for a higher score.
 

@@ -720,7 +720,7 @@ Line art on the same box and source size reads 20 to 22 ms of GPU at 24 fps. The
 
 ### EWA Lanczos (`ewaLanczos`)
 
-Measured on 2026-12-06 (quality) and 2026-12-07 (cost, against the fused Lanczos-3 of AE#1225), Apple M1 Max, macOS 27.2.1. The answer first: **EWA Lanczos costs the same GPU time as the separable Lanczos-3 at 2x and 3x, more at 4/3 and a cropped rip, and scores 0.2 to 1.3 VMAF NEG lower on every scene.** That made it an option beside `.lanczos`, not its replacement.
+Measured on 2026-12-06 (quality) and 2026-12-07 (cost, against the fused Lanczos-3 of AE#1225), Apple M1 Max, macOS 27.2.1. The answer first: **On the M1 Max EWA Lanczos costs the same GPU time as the separable Lanczos-3 at 2x and 3x, more at 4/3 and a cropped rip; on an Apple TV 4K (A15) about twice as much (below), and scores 0.2 to 1.3 VMAF NEG lower on every scene.** That made it an option beside `.lanczos`, not its replacement.
 
 Current rule: [api.md › ewaLanczos](api.md#ewalanczos).
 
@@ -776,13 +776,18 @@ Measured on 2026-12-10, Apple M1 (7 GPU cores), macOS 27.2. **The answer first: 
 - Clean SD frames favour Lanczos-3. Real SD is compressed, so the route follows the MPEG-2 row.
 - VT super resolution on macOS may not be the model tvOS ships. An Apple TV run would settle it.
 
-**Cost**, `aetherctl bench`, wall time per frame back to back, medians of two runs (GPU in brackets):
+**On an Apple TV.** The same 52 inputs ran through the automatic stage on an Apple TV 4K (A15, tvOS 27.2.1). Its VMAF matched the Mac's to 0.01 in every row, so tvOS ships the same super-resolution model and the table holds there.
+
+**Cost**, `aetherctl bench` on the M1 and `runPerFrameBenchmarks` on the A15, wall time per frame back to back. M1 medians of two runs (GPU in brackets), then the A15:
 
 | Source to 3840x2160 | Automatic (ML, MetalFX) | MetalFX alone | Lanczos-3 | `ewa_lanczos` |
 |---|---|---|---|---|
 | 720x480 | 15.2 ms (8.1 ms) | | 1.3 ms (0.9 ms) | 14.3 ms (13.6 ms), any-ratio kernel |
 | 1280x720 | 19.9 ms (9.4 ms) | 5.0 ms (4.3 ms) | 1.3 ms (0.9 ms) | 1.6 ms (1.1 ms) |
 | 1920x1080 | | | 1.5 ms (1.0 ms) | 1.7 ms (1.2 ms) |
+| A15: 720x480 | 29.5 ms | | 5.1 ms | 20.3 ms, any-ratio kernel |
+| A15: 1280x720 | 33.9 ms | 16.7 ms | 2.5 ms | 5.3 ms |
+| A15: 1920x1080 | | | 2.8 ms | 6.0 ms |
 
 ### Bed regression in a Debug build (AE#1106)
 
