@@ -21,6 +21,13 @@ the public-API contract.
   session strips. On the native path an AV1 source keeps its HDR10+ OBU metadata, and a `nativeRemoteHLS`
   session plays the origin's segments untouched. The default, `.keep`, changes nothing.
 
+- **`setVideoPacketMetadataObserver(_:)` hands a host each video packet's Dolby Vision RPU and HDR10+ payload.**
+  A host that wanted to show the per-frame metadata (L1 levels, trims, the HDR10+ curve) had to open the file a
+  second time and demux it itself. Now the native path's producer reports every packet it muxes as a
+  `VideoPacketMetadata`: source time, keyframe flag, the RPU NAL unit and the T.35 payload, read as the packet
+  arrives, before the Profile 7 conversion, the RPU gap fill and stripping, with the producer epoch. A frame the
+  file gives no RPU reads nil. Off until a host installs an observer.
+
 ### Fixed
 
 - **MetalFX is a weak load on tvOS (AE#1253).** Built with the tvOS 27.0 SDK (Xcode 27.1), whose
@@ -115,13 +122,6 @@ the public-API contract.
   actor while the item was still buffering. It now reads only after 1 s of settled playback, off the main
   actor, one read per process. See
   [Architecture › The mode check line](docs/architecture-native.md#shared-outputs-and-the-display-switch).
-
-- **`setVideoPacketMetadataObserver(_:)` hands a host each video packet's Dolby Vision RPU and HDR10+ payload.**
-  A host that wanted to show the per-frame metadata (L1 levels, trims, the HDR10+ curve) had to open the file a
-  second time and demux it itself. Now the native path's producer reports every packet it muxes as a
-  `VideoPacketMetadata`: source time, keyframe flag, the RPU NAL unit and the T.35 payload, read as the packet
-  arrives, before the Profile 7 conversion, the RPU gap fill and stripping, with the producer epoch. A frame the
-  file gives no RPU reads nil. Off until a host installs an observer.
 
 ## [7.79.1] - 2026-12-07
 

@@ -36,6 +36,19 @@ public typealias VideoPacketMetadataObserver = @Sendable (VideoPacketMetadata) -
 enum VideoPacketMetadataExtract {
     /// Marks a packet's `opaque` as carrying `tagSourceRPU`'s buffer, so no other use of `opaque_ref` is read.
     nonisolated(unsafe) private static let sourceRPUTag = UnsafeMutableRawPointer.allocate(byteCount: 1, alignment: 1)
+    /// Marks a packet the FEL fold read while no observer was installed. Its RPU may be converted by the time the
+    /// pump sees it, so it is not reported at all rather than reported wrong.
+    nonisolated(unsafe) private static let foldedUnreadTag = UnsafeMutableRawPointer.allocate(byteCount: 1, alignment: 1)
+
+    /// What `takeSourceRPU` found on a packet.
+    enum SourceRPU: Equatable {
+        /// Never went through the fold's read: the packet is as read, extract from it.
+        case untouched
+        /// Went through the fold's read before an observer was installed: the RPU as read is lost.
+        case foldedUnread
+        /// Kept at read time, nil when the packet had none.
+        case kept(Data?)
+    }
 
     /// Keep the packet's RPU as read on the packet itself (`opaque_ref`), for a path that converts it before the
     /// producer's pump sees it (the FEL fold). The conversion swaps only the packet's data buffer, so the tag
@@ -43,7 +56,10 @@ enum VideoPacketMetadataExtract {
     static func tagSourceRPU(_ packet: UnsafeMutablePointer<AVPacket>, codecID: AVCodecID, framing: VideoNALFraming) {
         let rpu = doviRPU(packet, codecID: codecID, framing: framing)
         let count = 1 + (rpu?.count ?? 0)
-        guard let buffer = av_buffer_alloc(count), let bytes = buffer.pointee.data else { return }
+        guard let buffer = av_buffer_alloc(count), let bytes = buffer.pointee.data else {
+            markFoldedUnread(packet)
+            return
+        }
         bytes[0] = rpu == nil ? 0 : 1
         rpu?.copyBytes(to: bytes + 1, count: count - 1)
         av_buffer_unref(&packet.pointee.opaque_ref)
@@ -51,15 +67,25 @@ enum VideoPacketMetadataExtract {
         packet.pointee.opaque = sourceRPUTag
     }
 
-    /// The RPU `tagSourceRPU` kept, removed from the packet: `.some(nil)` when the packet had none as read, nil
-    /// when it was never tagged.
-    static func takeSourceRPU(_ packet: UnsafeMutablePointer<AVPacket>) -> Data?? {
+    /// The fold's read without an observer: costs one pointer write, so a host that installs the observer while
+    /// the fold's lookahead still holds these packets gets no converted RPU reported as the source's.
+    static func markFoldedUnread(_ packet: UnsafeMutablePointer<AVPacket>) {
+        av_buffer_unref(&packet.pointee.opaque_ref)
+        packet.pointee.opaque = foldedUnreadTag
+    }
+
+    /// What `tagSourceRPU` or `markFoldedUnread` left on the packet, removed from it.
+    static func takeSourceRPU(_ packet: UnsafeMutablePointer<AVPacket>) -> SourceRPU {
+        if packet.pointee.opaque == foldedUnreadTag {
+            packet.pointee.opaque = nil
+            return .foldedUnread
+        }
         guard packet.pointee.opaque == sourceRPUTag, let buffer = packet.pointee.opaque_ref,
-              let bytes = buffer.pointee.data, buffer.pointee.size >= 1 else { return nil }
+              let bytes = buffer.pointee.data, buffer.pointee.size >= 1 else { return .untouched }
         let rpu: Data? = bytes[0] == 1 ? Data(bytes: bytes + 1, count: Int(buffer.pointee.size) - 1) : nil
         av_buffer_unref(&packet.pointee.opaque_ref)
         packet.pointee.opaque = nil
-        return .some(rpu)
+        return .kept(rpu)
     }
 
     /// The first HEVC UNSPEC62 (Dolby Vision RPU) NAL unit in the packet, with its NAL header.

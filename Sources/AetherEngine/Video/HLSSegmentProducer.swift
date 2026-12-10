@@ -3445,9 +3445,13 @@ final class HLSSegmentProducer: @unchecked Sendable {
                     guard let packet = try demuxer.readPacket() else { return nil }
                     boundSourceTimestamps(packet)
                     // The fold converts the RPU before the pump; the metadata observer gets it as read.
-                    if packet.pointee.stream_index == videoStreamIndex, videoPacketMetadataObserverProvider?() != nil {
-                        VideoPacketMetadataExtract.tagSourceRPU(
-                            packet, codecID: videoConfig.codecpar.pointee.codec_id, framing: a53NALFraming)
+                    if packet.pointee.stream_index == videoStreamIndex {
+                        if videoPacketMetadataObserverProvider?() != nil {
+                            VideoPacketMetadataExtract.tagSourceRPU(
+                                packet, codecID: videoConfig.codecpar.pointee.codec_id, framing: a53NALFraming)
+                        } else {
+                            VideoPacketMetadataExtract.markFoldedUnread(packet)
+                        }
                     }
                     return packet
                 }
@@ -5505,15 +5509,22 @@ final class HLSSegmentProducer: @unchecked Sendable {
     /// The metadata observer's view of a video packet as read, or nil when no observer is installed. Called in
     /// the pump before the Profile 7 conversion and the RPU gap fill, so a converted RPU is not reported and a
     /// frame the file gives no RPU reads `doviRPU == nil`. Under the FEL fold, which converts earlier, the RPU
-    /// comes from the tag the read put on the packet. The pts is shifted by then; the fold gives it back.
+    /// comes from the tag the read put on the packet. The pts is shifted by then; the fold gives it back. A packet
+    /// the fold read before the observer was installed is skipped, since its RPU may already be converted.
     private func captureSourceMetadata(_ packet: UnsafeMutablePointer<AVPacket>) -> VideoPacketMetadata? {
-        let keptRPU = VideoPacketMetadataExtract.takeSourceRPU(packet)   // the FEL fold's, taken either way
+        let sourceRPU = VideoPacketMetadataExtract.takeSourceRPU(packet)   // the FEL fold's, taken either way
         guard videoPacketMetadataObserverProvider?() != nil, packet.pointee.pts != Int64.min else { return nil }
         let codecID = videoConfig.codecpar.pointee.codec_id
+        let doviRPU: Data?
+        switch sourceRPU {
+        case .foldedUnread: return nil
+        case .kept(let kept): doviRPU = kept
+        case .untouched: doviRPU = VideoPacketMetadataExtract.doviRPU(packet, codecID: codecID, framing: a53NALFraming)
+        }
         return VideoPacketMetadata(
             sourceSeconds: Double(Self.foldingShiftBack(packet.pointee.pts, shift: videoShiftPts)) * sourceVideoTbSeconds,
             isKeyframe: (packet.pointee.flags & AV_PKT_FLAG_KEY) != 0,
-            doviRPU: keptRPU ?? VideoPacketMetadataExtract.doviRPU(packet, codecID: codecID, framing: a53NALFraming),
+            doviRPU: doviRPU,
             hdr10Plus: HDR10PlusMetadataScan.coreMediaPayload(packet, codecID: codecID, framing: a53NALFraming),
             epoch: epoch)
     }

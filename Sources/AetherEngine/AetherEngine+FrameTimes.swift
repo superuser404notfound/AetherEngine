@@ -27,7 +27,8 @@ extension AetherEngine {
     ///
     /// Native (loopback HLS) path only. The producer reports every packet it muxes, in decode order, on its pump
     /// thread, with what the packet carried as read: before the Profile 7 conversion, the RPU gap fill and HDR10+
-    /// stripping, also under the FEL curve fold. A producer restarted by a seek reports the range
+    /// stripping, also under the FEL curve fold (packets the fold already buffered when the observer is installed
+    /// mid-session are left out, since their RPU may be converted). A producer restarted by a seek reports the range
     /// it reads again under a newer `epoch`, so key a table by `sourceSeconds` and keep the newest epoch. The
     /// observer must not block. It survives producer restarts and outlives a `load()`: install it once, pass nil
     /// to remove it.

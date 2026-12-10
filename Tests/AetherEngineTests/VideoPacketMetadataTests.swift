@@ -107,16 +107,29 @@ struct VideoPacketMetadataTests {
         let el: [UInt8] = [0x7E, 0x01, 0xCC]
         let framing = VideoNALFraming.lengthPrefixed(size: 4)
         let pkt = Self.packet(Self.lp([Self.trail, fel, el])); defer { Self.free(pkt) }
-        #expect(VideoPacketMetadataExtract.takeSourceRPU(pkt) == nil)                          // never tagged
+        #expect(VideoPacketMetadataExtract.takeSourceRPU(pkt) == .untouched)                    // never tagged
         VideoPacketMetadataExtract.tagSourceRPU(pkt, codecID: AV_CODEC_ID_HEVC, framing: framing)
         #expect(DoviRpuConverter.convertPacketToProfile81KeepingMapping(pkt, framing: framing, rewrite: nil))
         #expect(VideoPacketMetadataExtract.doviRPU(pkt, codecID: AV_CODEC_ID_HEVC, framing: framing) != Data(fel))
-        #expect(VideoPacketMetadataExtract.takeSourceRPU(pkt) == .some(Data(fel)))
-        #expect(VideoPacketMetadataExtract.takeSourceRPU(pkt) == nil)                          // taken once
+        #expect(VideoPacketMetadataExtract.takeSourceRPU(pkt) == .kept(Data(fel)))
+        #expect(VideoPacketMetadataExtract.takeSourceRPU(pkt) == .untouched)                    // taken once
         #expect(pkt.pointee.opaque_ref == nil)
 
         let gap = Self.packet(Self.lp([Self.trail])); defer { Self.free(gap) }
         VideoPacketMetadataExtract.tagSourceRPU(gap, codecID: AV_CODEC_ID_HEVC, framing: framing)
-        #expect(VideoPacketMetadataExtract.takeSourceRPU(gap) == .some(nil))
+        #expect(VideoPacketMetadataExtract.takeSourceRPU(gap) == .kept(nil))
+    }
+
+    @Test("A packet the fold read before the observer was installed is marked, so its converted RPU is never reported")
+    func foldedUnreadIsSkipped() throws {
+        let fel = DoviRpuGuardTests.craft(pieces: [[.polynomial], [.mmr], [.mmr]], residual: .fel)
+        let el: [UInt8] = [0x7E, 0x01, 0xCC]
+        let framing = VideoNALFraming.lengthPrefixed(size: 4)
+        let pkt = Self.packet(Self.lp([Self.trail, fel, el])); defer { Self.free(pkt) }
+        VideoPacketMetadataExtract.markFoldedUnread(pkt)
+        #expect(DoviRpuConverter.convertPacketToProfile81KeepingMapping(pkt, framing: framing, rewrite: nil))
+        #expect(VideoPacketMetadataExtract.takeSourceRPU(pkt) == .foldedUnread)
+        #expect(VideoPacketMetadataExtract.takeSourceRPU(pkt) == .untouched)                   // taken once
+        #expect(pkt.pointee.opaque == nil)
     }
 }
