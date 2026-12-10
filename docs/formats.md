@@ -1063,11 +1063,19 @@ On an integer output (the FLAC bridge) libswresample scales its fold so no outpu
 
 **Requirements.** The graph (`AudioShapingGraph`) needs FFmpegBuild 3.11.0 or later, which adds `abuffer`, `abuffersink`, `aformat`, `aresample`, `pan`, `dialoguenhance`, `acompressor` and `alimiter`. The loudness target needs no filter of its own (it is Swift, `LoudnessNormalizer`). Where the graph cannot be built, the remix still applies and the log says the dynamics do not; the loudness target is then off as well, because without the limiter its gain could clip.
 
-**What it costs.** Shaping needs PCM.
+**What it costs.** Shaping needs PCM. While it is active, a stream-copied track is decoded and bridged. Turning shaping off goes back to stream copy.
 
-- While it is active, a stream-copied track is decoded and bridged, so Atmos (E-AC-3 JOC) and every bitstream that would otherwise pass through arrive as their channel bed.
-- On the software host the compressed E-AC-3 JOC route and the object render are skipped (binaural on its own keeps the object render, see below).
-- Turning shaping off goes back to stream copy.
+**Atmos keeps its heights under shaping** when the shaping has no channel cap and no binaural, which are the two things that fold a bed (`shapesBedInPlace`). Night mode, a dialogue lift and a loudness target then run on the speaker bed itself (`BedShaper`), every channel of it: the compressor is linked across the bed, the dialogue lift raises its centre.
+
+| Source | Under such shaping |
+|---|---|
+| TrueHD Atmos, DTS:X | Rendered into the bed as without shaping (`objectAudioRendering` on), the bed shaped before it is packed or encoded (`ShapedBedSink`). Both routes. |
+| E-AC-3 JOC, software host on tvOS | The system decoder renders the bed (`SoftwareEAC3AtmosDecoder`), shaped as it leaves. |
+| E-AC-3 JOC, AVPlayer route | Not stream-copied, since AVPlayer would decode it unshaped. The system decoder renders the bed instead (`EAC3JOCBedBridge`), shaped and delivered as 24-bit PCM (`ipcm`), with the Atmos output activator. Needs `objectAudioRendering` on and a PCM route; over AirPlay (APAC) it takes the channel bridge. |
+| E-AC-3 JOC, software host on macOS | The compressed hand-off has no PCM to shape, so it decodes as the 5.1 core. |
+| 7.1.4 / 9.1.6 PCM | Shaped at its width (see [Wide PCM](#pcm-wider-than-71)). |
+
+A channel cap or binaural folds the bed as before: the stream's 7.1 or 5.1 presentation through the channel bridge (binaural on its own keeps the object render, see below). Live sessions always take the channel bridge.
 - Where AVPlayer owns the audio (`.remoteBypass`, the native audio-only host) there is no PCM to shape, and `$audioShapingState` reads `.unavailable`.
 
 ### Binaural for headphones

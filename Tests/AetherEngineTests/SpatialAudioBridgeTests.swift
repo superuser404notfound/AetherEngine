@@ -243,6 +243,37 @@ struct SpatialAudioBridgeTests {
         #expect(packets.allSatisfy { $0.key })
     }
 
+    @Test("AE#923 shaped on the bed, PCM keeps its 16 channels, every frame, back to back from the same anchor")
+    func shapedBedKeepsWidthAndTimeline() throws {
+        guard #available(macOS 26.0, iOS 26.0, tvOS 26.0, visionOS 26.0, *) else { return }
+        let bridge = try SpatialAudioBridge(
+            srcTimeBase: AVRational(num: 1, den: 1000), layout: .l916,
+            decoder: SyntheticDecoder(skipAfterReset: 5), format: .lpcm,
+            shaping: AudioShaping(dialogueGainDB: 6, compressor: .night))
+        defer { bridge.close() }
+        #expect(bridge.shapesBed)
+        #expect(bridge.encoderCodecpar?.pointee.ch_layout.nb_channels == 16)
+        var packets = try feed(bridge, startMs: 1000, count: 100)
+        packets += bridge.flush().map { fp in
+            defer { var p: UnsafeMutablePointer<AVPacket>? = fp; trackedPacketFree(&p) }
+            return (fp.pointee.pts, fp.pointee.flags & AV_PKT_FLAG_KEY != 0, fp.pointee.size)
+        }
+        #expect(packets.first?.pts == Int64(48_200))
+        #expect(zip(packets, packets.dropFirst()).allSatisfy { $1.pts - $0.pts == Int64($0.size) / 48 })
+        #expect(packets.reduce(0) { $0 + Int($1.size) } == (96_000 - 200) * 16 * 3)
+    }
+
+    @Test("AE#923 a cap or binaural does not shape on the bed")
+    func capOrBinauralDoesNotShapeBed() throws {
+        guard #available(macOS 26.0, iOS 26.0, tvOS 26.0, visionOS 26.0, *) else { return }
+        let capped = try SpatialAudioBridge(
+            srcTimeBase: AVRational(num: 1, den: 1000), layout: .l714,
+            decoder: SyntheticDecoder(skipAfterReset: 0), format: .lpcm,
+            shaping: AudioShaping(maxChannels: 6, compressor: .night))
+        defer { capped.close() }
+        #expect(!capped.shapesBed)
+    }
+
     @Test("a block without its bed plays silence, never its element signals")
     func noBedNoElementSignals() throws {
         guard #available(macOS 26.0, iOS 26.0, tvOS 26.0, visionOS 26.0, *) else { return }

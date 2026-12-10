@@ -241,6 +241,13 @@ extension HLSVideoEngine {
                 + "everything else, and a failed object render, decodes through the PCM bridge",
                 category: .session
             )
+        } else if shapes, sourceAudioStream != nil, audioShaping.shapesBedInPlace {
+            EngineLog.emit(
+                "[HLSVideoEngine] AE#923 audio shaping (\(audioShaping.summary)): TrueHD Atmos and DTS:X are shaped on "
+                + "their rendered bed, \(sourceIsAtmos ? "E-AC-3 JOC on the system-decoded bed, " : "")everything else "
+                + "decodes through the PCM bridge instead of stream copy",
+                category: .session
+            )
         } else if shapes, sourceAudioStream != nil {
             EngineLog.emit(
                 "[HLSVideoEngine] AE#923 audio shaping (\(audioShaping.summary)): decoding \(sourceIsAtmos ? "the EAC3+JOC Atmos track (objects not carried) " : "")"
@@ -338,12 +345,25 @@ extension HLSVideoEngine {
         // #731: TrueHD Atmos or DTS:X with object rendering requested. Tried before the channel bridges,
         // which it falls back to on any failure (see buildSpatialAudioProducerIfEligible). Binaural on
         // its own keeps this route: the rendered bed, heights included, is what goes binaural.
-        if !forcedDrop, !shapes || audioShaping.isBinauralOnly, let audioStream = sourceAudioStream, sourceAudioStreamIndex >= 0,
+        // Shaping without a cap or binaural runs on the rendered bed itself (`ShapedBedSink`), heights kept.
+        if !forcedDrop, !shapes || audioShaping.isBinauralOnly || audioShaping.shapesBedInPlace,
+           let audioStream = sourceAudioStream, sourceAudioStreamIndex >= 0,
            let prod = buildSpatialAudioProducerIfEligible(
                audioStream: audioStream,
                audioDemuxer: audioDemuxer,
                sourceAudioStreamIndex: sourceAudioStreamIndex,
                sourceCodecLabel: sourceCodecLabel,
+               audioHLSCodecs: &audioHLSCodecs,
+               audioLanguage: audioLanguage) {
+            return prod
+        }
+
+        // AE#923: E-AC-3 JOC under shaping keeps its objects through the system decoder, shaped on the bed.
+        if !forcedDrop, shapes, sourceIsAtmos, let audioStream = sourceAudioStream, sourceAudioStreamIndex >= 0,
+           let prod = buildJOCBedProducerIfEligible(
+               audioStream: audioStream,
+               audioDemuxer: audioDemuxer,
+               sourceAudioStreamIndex: sourceAudioStreamIndex,
                audioHLSCodecs: &audioHLSCodecs,
                audioLanguage: audioLanguage) {
             return prod
