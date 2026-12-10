@@ -861,6 +861,21 @@ The frame observer is called once per packaged video frame, with both axes at on
 - It runs on the producer's pump thread, in **decode** order. With B-frames, `source` is therefore not monotonic: sort before using it as a list of frame boundaries.
 - `epoch` rises strictly and process-wide. A restart and a `load()` both continue the sequence. So "a higher epoch retires my older entries" separates one item's frames from the next.
 
+### Per-frame HDR metadata
+
+`setVideoPacketMetadataObserver` hands you each video packet's Dolby Vision RPU and HDR10+ payload, for an info panel or an analysis tool. You no longer need to open and demux the file a second time.
+
+```swift
+player.setVideoPacketMetadataObserver { packet in
+    packet.sourceSeconds; packet.isKeyframe; packet.doviRPU; packet.hdr10Plus; packet.epoch
+}
+```
+
+- You get the metadata as the file carries it. A Profile 7 RPU stays Profile 7, even though the engine plays it as 8.1, and a frame without an RPU reads nil.
+- Like the frame observer, it runs on the pump thread in decode order, and a seek reports a range again under a newer `epoch`. Key your table by `sourceSeconds` and keep the newest epoch.
+- Native path only, H.264 and HEVC only. An AV1 source reports nil in both fields.
+- When you install it mid-session under the FEL curve fold, the few packets the fold already buffered are not reported.
+
 ### Software path
 
 ```swift

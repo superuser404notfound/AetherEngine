@@ -4,18 +4,21 @@ import AetherLibavutil
 
 /// What a video packet carries besides the picture, as the source holds it: the Dolby Vision RPU and the
 /// HDR10+ (SMPTE ST 2094-40) payload. The native path's segment producer reads them as the packet arrives in its
-/// pump, before the Profile 7 to 8.1 conversion, the RPU gap fill and `LoadOptions.hdr10PlusHandling`, so a host
-/// sees the file's metadata whatever is presented: a Profile 7 RPU as Profile 7, and a frame the file gives no
-/// RPU as nil. Under the FEL curve fold, which converts packets before they reach the pump, the RPU is
-/// kept on the packet as read and reported from there.
+/// pump, before the Profile 7 to 8.1 conversion, the RPU gap fill and `LoadOptions.hdr10PlusHandling`. So a host
+/// sees the file's metadata whatever is presented. A Profile 7 RPU reads as Profile 7, and a frame the file gives
+/// no RPU reads nil. Under the FEL curve fold, which converts packets before they reach the pump, the RPU is
+/// kept on the packet as read and reported from there. Both fields are read from H.264 / HEVC only (the RPU from
+/// HEVC). An AV1 source, Dolby Vision Profile 10 included, reports nil in both.
 public struct VideoPacketMetadata: Sendable, Equatable {
     /// Presentation time on the source axis, in seconds (the axis `seek(to:)` and subtitle cues use).
     public let sourceSeconds: Double
     public let isKeyframe: Bool
     /// The Dolby Vision RPU NAL unit (HEVC type 62), including its two-byte NAL header, still escaped.
     /// nil when the packet has none in the source, even where the engine carries the previous RPU onto the frame.
+    /// Always nil for a codec other than HEVC.
     public let doviRPU: Data?
-    /// The HDR10+ ITU-T T.35 payload, starting at the country code (0xB5). nil when the packet has none.
+    /// The HDR10+ ITU-T T.35 payload, starting at the country code (0xB5). nil when the packet has none, and
+    /// always nil for AV1.
     public let hdr10Plus: Data?
     /// The producer generation (as in `NativeVideoFrameTime.epoch`). A producer restarted by a seek reports a
     /// range it reads again under a newer epoch.

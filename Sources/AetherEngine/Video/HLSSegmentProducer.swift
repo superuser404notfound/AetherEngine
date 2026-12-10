@@ -3591,6 +3591,16 @@ final class HLSSegmentProducer: @unchecked Sendable {
     private var felFoldConverted: Bool { felLookahead?.isFolding == true && sideAudioDemuxer == nil }
     #endif
 
+    /// The packets reaching the pump were converted by the FEL fold. An MEL source arms the lookahead without
+    /// folding, so its untagged packets still carry the source RPU.
+    private var packetsArriveFolded: Bool {
+        #if DolbyVisionFelCurves
+        return felFoldConverted
+        #else
+        return false
+        #endif
+    }
+
     /// Pump-thread-only: an out-of-range source timestamp was logged once for this producer.
     private var implausibleTimestampLogged = false
 
@@ -5517,9 +5527,10 @@ final class HLSSegmentProducer: @unchecked Sendable {
         let codecID = videoConfig.codecpar.pointee.codec_id
         let doviRPU: Data?
         switch sourceRPU {
-        case .foldedUnread: return nil
+        case .foldedUnread where packetsArriveFolded: return nil
         case .kept(let kept): doviRPU = kept
-        case .untouched: doviRPU = VideoPacketMetadataExtract.doviRPU(packet, codecID: codecID, framing: a53NALFraming)
+        case .untouched, .foldedUnread:
+            doviRPU = VideoPacketMetadataExtract.doviRPU(packet, codecID: codecID, framing: a53NALFraming)
         }
         return VideoPacketMetadata(
             sourceSeconds: Double(Self.foldingShiftBack(packet.pointee.pts, shift: videoShiftPts)) * sourceVideoTbSeconds,
@@ -5547,11 +5558,6 @@ final class HLSSegmentProducer: @unchecked Sendable {
         )
 
         packet.pointee.stream_index = muxer.videoOutputStreamIndex
-
-        // Reported as the packet is muxed, with what it carried when the pump read it (`captureSourceMetadata`).
-        if let sourceMetadata, let observeMetadata = videoPacketMetadataObserverProvider?() {
-            observeMetadata(sourceMetadata)
-        }
 
         // Before the detection below, so a stripped stream never flips `videoFormat` to `.hdr10Plus`.
         // After a strip of H.264 / HEVC the scan can never match, and it would otherwise run on every
@@ -5645,6 +5651,11 @@ final class HLSSegmentProducer: @unchecked Sendable {
             )
         }
         let written = write.written
+
+        // Reported once the packet is muxed, with what it carried when the pump read it (`captureSourceMetadata`).
+        if write.rc >= 0, let sourceMetadata, let observeMetadata = videoPacketMetadataObserverProvider?() {
+            observeMetadata(sourceMetadata)
+        }
 
         if let tapForWrite, write.rc >= 0,
            let item = Self.cmTime(ticks: written.pts, timeBase: muxer.muxerVideoTimeBase) {

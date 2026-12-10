@@ -26,7 +26,8 @@ the public-API contract.
   second time and demux it itself. Now the native path's producer reports every packet it muxes as a
   `VideoPacketMetadata`: source time, keyframe flag, the RPU NAL unit and the T.35 payload, read as the packet
   arrives, before the Profile 7 conversion, the RPU gap fill and stripping, with the producer epoch. A frame the
-  file gives no RPU reads nil. Off until a host installs an observer.
+  file gives no RPU reads nil. H.264 and HEVC only, an AV1 source reports neither. Off until a host installs an
+  observer.
 
 ### Fixed
 
