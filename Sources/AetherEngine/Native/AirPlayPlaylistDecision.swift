@@ -94,7 +94,7 @@ enum AirPlayPlaylistDecision {
     ///
     /// - Parameters:
     ///   - isRemoteHLSBypass: `LoadOptions.nativeRemoteHLS` for the loaded session.
-    ///   - bypassServesLoopbackOrigin: a #316 subtitle proxy is mounted, so the bypass is playing the
+    ///   - bypassServesLoopbackOrigin: a `RemoteHLSStandIn` is mounted, so the bypass is playing the
     ///     engine's rewritten master off the loopback instead of the origin URL. Meaningless off the bypass.
     static func routeChangeNeedsReload(isRemoteHLSBypass: Bool,
                                        bypassServesLoopbackOrigin: Bool) -> Bool {

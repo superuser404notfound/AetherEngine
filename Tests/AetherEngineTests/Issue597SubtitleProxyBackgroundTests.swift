@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import AetherEngine
 
-/// AE#597 defect 3. `RemoteHLSSubtitleProxy.Prepared` owns an `HLSLocalServer` bound on `0.0.0.0`
+/// AE#597 defect 3. `RemoteHLSStandIn.Prepared` owns an `HLSLocalServer` bound on `0.0.0.0`
 /// with an accept thread and up to 32 connection threads, plus an optional `HLSOriginRelay`. It is
 /// released in `load(source:)`'s prologue and in `stop()`, and **`stopInternal` never mentions it**,
 /// so the one teardown the background path runs is the one teardown that leaves it standing. On

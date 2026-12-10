@@ -227,8 +227,8 @@ struct RemoteHLSMasterRewriteTests {
     }
 
     @Test("Nothing to inject is refused rather than served as a pointless proxy")
-    func noRenditionsRefused() {
-        #expect(throws: RemoteHLSMasterRewrite.Refusal.noRenditions) {
+    func nothingToServeRefused() {
+        #expect(throws: RemoteHLSMasterRewrite.Refusal.nothingToServe) {
             try RemoteHLSMasterRewrite.rewrite(
                 originPlaylist: Self.master, originURL: Self.origin, renditions: [])
         }

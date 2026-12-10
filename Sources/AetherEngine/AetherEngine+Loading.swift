@@ -721,17 +721,10 @@ extension AetherEngine {
             }
             .store(in: &nativeCancellables)
 
-        // #316: sidecars declared at load time can only reach media selection through the playlist, so
-        // when there are any, the engine writes a master of its own and AVPlayer opens that instead. The
-        // segments still come from the origin. Only the variant playlist the stand-in already fetched is
-        // served from here (AE#1122, which also asks for the resume segment first). Any refusal (live,
-        // a playlist that will not rewrite, a slow origin) returns the origin URL and leaves the
-        // sidecars on the host overlay, which is the pre-#316 behaviour. A resume with no sidecars mounts
-        // it for the AE#1122 warm alone, where the fetched variant shows the warm applies.
-        //
-        // AE#495: a host that answered the trust evaluator needs the media on a session the engine
-        // owns, and the same stand-in does that. With sidecars it mounts a relay behind the
-        // rewritten master, without them the relay stands alone.
+        // The stand-in (`RemoteHLSStandIn`) serves a master of its own for sidecars (#316) or a resume
+        // (AE#1122), and relays the media where AVPlayer cannot reach it (AE#495, AE#1196). Segments
+        // stay at the origin unless relayed. A refusal plays the origin URL, and sidecars stay on the
+        // host overlay.
         let playbackURL = try await prepareRemoteHLSStandIn(
             originURL: url, options: options, startPosition: startPosition,
             expectedGeneration: bypassGeneration) ?? url
@@ -741,7 +734,7 @@ extension AetherEngine {
         try checkLoadCurrent(bypassGeneration)
         // With a relay in front, the item AVPlayer fails is a loopback 502 and the refused handshake
         // happened out of its sight, so the classification has to be able to ask the side that made it.
-        if let relay = remoteHLSSubtitleProxy?.server.relay {
+        if let relay = remoteHLSStandIn?.server.relay {
             host.upstreamTrustRefusal = { [weak relay] in relay?.upstreamTrustRefusalCode }
         }
 
@@ -794,7 +787,7 @@ extension AetherEngine {
         // AE#984 R2: the injected renditions nobody picked were held so their extractions would not
         // compete with the origin's start. Subscribed after `host.load`, which reset `isReady`, so a
         // kept host's previous item cannot release them early.
-        if let provider = remoteHLSSubtitleProxy?.provider {
+        if let provider = remoteHLSStandIn?.renditionProvider {
             host.$isReady
                 .first { $0 }
                 .sink { _ in provider.releaseHeldFills() }
@@ -828,13 +821,11 @@ extension AetherEngine {
     /// its transcode at the keyframe before a slot puts ahead of the picture. The engine wrote the
     /// injected renditions, so it can match what AVPlayer presents back to the cue and read the offset.
     /// Without injected renditions nothing is measurable and `sourceTime` stays item time.
-    private func attachRemoteHLSCueClock(host: NativeAVPlayerHost, expectedGeneration: UInt64) {
+    func attachRemoteHLSCueClock(host: NativeAVPlayerHost, expectedGeneration: UInt64) {
         detachRemoteHLSCueClock()
         // Item time until a line says otherwise, and for the whole session without injected renditions.
         clock.sourceTimeFollowsPicture = false
-        // A stand-in up only for the AE#1122 warm injected nothing, so there is nothing to match.
-        guard let proxy = remoteHLSSubtitleProxy, proxy.servesSubtitleRenditions,
-              let provider = proxy.provider,
+        guard let provider = remoteHLSStandIn?.renditionProvider,
               let item = host.currentPlayerItem else { return }
         remoteHLSCueClock = RemoteHLSCueClockObserver(
             item: item, provider: provider,
@@ -881,7 +872,7 @@ extension AetherEngine {
     /// Stand a loopback origin in front of the remote master and return the URL AVPlayer should open.
     /// Nil means "play the origin directly", which is the answer for a live source, and for a session
     /// with neither text sidecars to inject (#316), nor a trust evaluator to honor (AE#495), nor a
-    /// resume the AE#1122 warm can help (`RemoteHLSSubtitleProxy` decides that from the variant). Throws
+    /// resume whose one variant the stand-in can serve (AE#1122, `RemoteHLSStandIn.Purpose`). Throws
     /// `CancellationError` when a load() or stop() superseded the session during its fetches, so nil
     /// never stands for "superseded" (audit LOAD-201).
     ///
@@ -910,6 +901,7 @@ extension AetherEngine {
                                          expectedGeneration: UInt64) async throws -> URL? {
         let mayNeedRelay = EngineTLS.serverTrustEvaluator != nil
             && originURL.scheme?.lowercased() == "https"
+        let resumeAt = options.isLive ? nil : startPosition
         let tracks = options.isLive
             ? []
             : externalSubtitleRegistry
@@ -920,12 +912,10 @@ extension AetherEngine {
         let timelineOrigin = options.effectiveTimelineOrigin
         // AE#1196: read once, so the relay decision and the refusal below are about the same list.
         let proxied = EngineNetwork.keepsFromAVPlayer(originURL)
-        // AE#1122: a VOD resume may want the stand-in for the resume warm alone.
-        let mayWarm = !options.isLive && RemoteHLSResumeWarm.mayApply(startPosition: startPosition)
         // Nothing to stand in for, so the origin is never asked.
-        guard !tracks.isEmpty || mayNeedRelay || timelineOrigin != nil || proxied || mayWarm else {
-            return nil
-        }
+        guard RemoteHLSStandIn.mayMount(
+            hasSidecars: !tracks.isEmpty, mayNeedRelay: mayNeedRelay || timelineOrigin != nil || proxied,
+            resumeAt: resumeAt) else { return nil }
         let needsRelay: Bool
         if timelineOrigin != nil || proxied {
             needsRelay = true
@@ -935,13 +925,11 @@ extension AetherEngine {
                 : false
         }
         try checkLoadCurrent(expectedGeneration)
-        guard !options.isLive || needsRelay else { return nil }
-        guard !tracks.isEmpty || needsRelay || mayWarm else { return nil }
 
-        let prepared = await RemoteHLSSubtitleProxy.prepare(
+        let prepared = await RemoteHLSStandIn.prepare(
             originURL: originURL, tracks: tracks, httpHeaders: options.httpHeaders,
             needsRelay: needsRelay, timelineOrigin: timelineOrigin,
-            resumeAt: options.isLive ? nil : startPosition,
+            resumeAt: resumeAt,
             budgetSeconds: remoteHLSStandInBudgetSeconds, proxied: proxied)
         // The playlist fetches suspend; a load()/stop() can have superseded this session meanwhile, and a
         // proxy nobody owns would keep its socket and decode task for the rest of the process.
@@ -953,7 +941,7 @@ extension AetherEngine {
             }
             return nil
         }
-        remoteHLSSubtitleProxy = prepared
+        remoteHLSStandIn = prepared
         // Audit NAT-2: the NAMEs the served master carries, which the selection and the legible-list
         // filter match against, not the names the tracks asked for (the rewriter disambiguates and
         // escapes them).

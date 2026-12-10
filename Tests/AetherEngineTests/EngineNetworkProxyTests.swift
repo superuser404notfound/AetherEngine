@@ -246,7 +246,7 @@ struct EngineNetworkProxyTests {
             #expect(EngineNetwork.proxies(master))
             // The stand-in the route mounts for it, and a client in AVPlayer's place: it only ever
             // talks to loopback.
-            let prepared = try #require(await RemoteHLSSubtitleProxy.prepare(
+            let prepared = try #require(await RemoteHLSStandIn.prepare(
                 originURL: master, tracks: [], httpHeaders: [:], needsRelay: true))
             defer { prepared.tearDown() }
             #expect(prepared.masterURL.host == "127.0.0.1")
@@ -278,7 +278,7 @@ struct EngineNetworkProxyTests {
             originURL: master, options: LoadOptions(nativeRemoteHLS: true), startPosition: nil,
             expectedGeneration: engine.loadGeneration)
         #expect(uncovered == nil)
-        #expect(engine.remoteHLSSubtitleProxy == nil)
+        #expect(engine.remoteHLSStandIn == nil)
 
         // Set by hand: `withProxies` takes a closure that cannot carry the main-actor engine.
         let previous = EngineNetwork.proxyConfigurations
@@ -294,9 +294,9 @@ struct EngineNetworkProxyTests {
                 let served = try #require(playbackURL, "live: \(isLive)")
                 #expect(served.host == "127.0.0.1", "live: \(isLive)")
                 #expect(served != master)
-                #expect(engine.remoteHLSSubtitleProxy != nil)
-                engine.remoteHLSSubtitleProxy?.tearDown()
-                engine.remoteHLSSubtitleProxy = nil
+                #expect(engine.remoteHLSStandIn != nil)
+                engine.remoteHLSStandIn?.tearDown()
+                engine.remoteHLSStandIn = nil
             }
 
             // An origin the list does not cover is relayed too: its playlist could name a covered
@@ -307,8 +307,8 @@ struct EngineNetworkProxyTests {
                 originURL: elsewhere, options: LoadOptions(nativeRemoteHLS: true), startPosition: nil,
                 expectedGeneration: engine.loadGeneration)
             #expect(try #require(relayed).host == "127.0.0.1")
-            engine.remoteHLSSubtitleProxy?.tearDown()
-            engine.remoteHLSSubtitleProxy = nil
+            engine.remoteHLSStandIn?.tearDown()
+            engine.remoteHLSStandIn = nil
         }
         // Mounting the relay asks the origin nothing; the player's own reads would go through it.
         #expect(origin.requests.isEmpty)
@@ -385,7 +385,7 @@ struct EngineNetworkProxyTests {
             #expect(held.statuses.isEmpty)
 
             // The relayed route: the player gets a 502 from loopback, never the origin's bytes.
-            let prepared = try #require(await RemoteHLSSubtitleProxy.prepare(
+            let prepared = try #require(await RemoteHLSStandIn.prepare(
                 originURL: try Self.url("/master.m3u8", port: hls.port), tracks: [], httpHeaders: [:],
                 needsRelay: true))
             defer { prepared.tearDown() }

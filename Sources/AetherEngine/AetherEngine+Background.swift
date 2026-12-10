@@ -510,9 +510,9 @@ extension AetherEngine {
     /// backstop the system takes when it reclaims the grace assertion early.
     private func releaseSubtitleProxyForBackground() {
         guard Self.shouldReleaseSubtitleProxyForBackground(
-            hasProxy: remoteHLSSubtitleProxy != nil, isCustomSource: isCustomSource) else { return }
-        remoteHLSSubtitleProxy?.tearDown()
-        remoteHLSSubtitleProxy = nil
+            hasProxy: remoteHLSStandIn != nil, isCustomSource: isCustomSource) else { return }
+        remoteHLSStandIn?.tearDown()
+        remoteHLSStandIn = nil
         injectedSubtitleRenditionNames = [:]
         detachRemoteHLSCueClock()   // AE#616
         detachTimelineGapObserver()

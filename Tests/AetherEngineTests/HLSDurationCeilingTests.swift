@@ -51,7 +51,7 @@ struct HLSDurationCeilingTests {
 
     @Test("The subtitle proxy's program ceiling is the parser's")
     func proxySharesTheCeiling() {
-        #expect(RemoteHLSSubtitleProxy.maxProgramDurationSeconds == MediaDurationCeiling.seconds)
+        #expect(RemoteHLSStandIn.maxProgramDurationSeconds == MediaDurationCeiling.seconds)
         #expect(MediaDurationCeiling.seconds == 604_800)
     }
 
