@@ -18,8 +18,9 @@ import Foundation
 /// serves it to AVPlayer itself (`RemoteHLSMasterRewrite.servedVariantURI`). A resume with no sidecars
 /// mounts the stand-in for the warm alone, and only where `target` finds a segment.
 ///
-/// The warm fires when the player asks for that variant and the answer waits for it (`Gate`), for one reason: Jellyfin names a
-/// transcode job after the media path, the User-Agent, the DeviceId and the PlaySessionId. A warm sent
+/// The warm fires when the player asks for that variant and the answer waits for it (`Gate`), for
+/// one reason: Jellyfin names a transcode job after the media path, the User-Agent, the DeviceId and
+/// the PlaySessionId. A warm sent
 /// with URLSession's own agent started a second job that AVPlayer (`AppleCoreMedia`) never touched,
 /// measured against Jellyfin 12.2. The variant request is the first place the player's real agent is
 /// known, and on AirPlay it is the receiver's, which is the one that then asks for the segments.
