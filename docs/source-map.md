@@ -602,6 +602,7 @@ Notes:
 | `MP4SegmentMuxer.swift` | Native path: session-long fragmented-MP4 muxer (`+empty_moov+default_base_moof+frag_custom+delay_moov`). |
 | `AACPrimingEditList.swift` | Native path: the fixed "trim nothing" `elst` an AAC track gets in the init when its source states its priming, so CoreMedia does not take 2112 samples off a second time and play the audio early (Sodalite#267). |
 | `InitSegmentBoxes.swift` | The box walk and size-keeping splice the init rewrites share (`APACSampleEntry`, `AACPrimingEditList`). |
+| `VideoNALUnits.swift` | Walks the NAL units of an H.264 / HEVC packet in either framing, giving each unit's full span (prefix or start code included) and its payload, for passes that read or rewrite single units. |
 | `NALUnitChain.swift` | Last-stage payload guard before the fMP4 mux: cuts a length-prefixed NAL chain at its last complete unit when it overruns a sample (AE#561), and removes incomplete one-byte HEVC headers while preserving valid payloads (#960). |
 | `AudioLanguageMap.swift` | Native path: the ISO 639-2/T code an audio track is declared with in the master's `EXT-X-MEDIA:TYPE=AUDIO` rendition and written into its `mdhd` (AE#458). See note. |
 | `FragmentSplitter.swift` | Native path: splits the mp4 muxer's avio output into `init.mp4` (ftyp+moov) and per-segment moof+mdat files. |
@@ -633,6 +634,7 @@ Notes:
 | `RefusingSourceReviveBudget.swift` | #377: how long a session keeps trying a source that refuses it, as one number. |
 | `StereoVideoSignal.swift` | `StereoPresentation` (`LoadOptions.stereoPresentation`), `VideoStereoLayout` (what the source declares, `sourceVideoStereoLayout`) and how the native path signals frame-packed 3D in the served HLS. |
 | `HDR10PlusDetectionProbe.swift` | `probe(url:detecting:)`: the opt-in HDR10+ / HDR Vivid pre-playback scan, its bounds and `ProbeDetail`. |
+| `HDR10PlusStrip.swift` | `HDR10PlusHandling` and the in-place removal of the ST 2094-40 SEI messages (re-escaping the units that keep other messages) and side data behind `LoadOptions.hdr10PlusHandling = .strip`. |
 | `HDR10PlusMetadataScan.swift` | Decoder-free HDR10+ confirmation from T.35 SEI / OBU or Matroska side data, for playback and the probe. |
 | `ForcedDolbyVisionHDR10Plus.swift` | Sodalite#245: when the load reads the head of the stream for HDR10+, and when the forced Dolby Vision route (AE#455) steps aside for it. |
 | `HDR10PassThroughProbe.swift` | AE#957: with `AETHER_HDR10_PROBE`, runs software-path frames through the frame chain and/or sets HDR10 metadata of its own, to check on a television whether that metadata arrives (`Probes/HDR10PassThrough`). |

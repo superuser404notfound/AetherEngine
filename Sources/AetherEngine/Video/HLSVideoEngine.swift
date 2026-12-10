@@ -427,6 +427,9 @@ public final class HLSVideoEngine: @unchecked Sendable {
         return _videoPacketTap
     }
 
+    /// `LoadOptions.hdr10PlusHandling == .strip`, handed to every producer the session builds.
+    var stripsHDR10Plus = false
+
     private func nativeVideoFrameTimeObserverSnapshot() -> NativeVideoFrameTimeObserver? {
         frameTimeObserverLock.lock(); defer { frameTimeObserverLock.unlock() }
         return _nativeVideoFrameTimeObserver
@@ -4584,6 +4587,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         prod.videoPacketTapProvider = { [weak self] in
             self?.videoPacketTapSnapshot()
         }
+        prod.stripsHDR10Plus = stripsHDR10Plus
         // Sodalite#32: build the tap routes lazily on the first producer that has stores + stream
         // indices (the host sets both before start()), then wire the tap onto every producer.
         subtitleTapLock.lock()

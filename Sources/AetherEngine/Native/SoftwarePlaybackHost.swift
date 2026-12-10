@@ -270,6 +270,8 @@ final class SoftwarePlaybackHost {
     /// metadata appears on a decoded frame. Hooked by `AetherEngine` to
     /// upgrade the published `videoFormat` from `.hdr10` → `.hdr10Plus`.
     nonisolated(unsafe) var onFirstHDR10PlusDetected: (@Sendable () -> Void)?
+    /// `LoadOptions.hdr10PlusHandling == .strip`: no HDR10+ attachment on any frame, and no `.hdr10Plus` upgrade.
+    nonisolated(unsafe) var stripsHDR10Plus = false
 
     /// Fires (off-main) when the demux loop re-anchors the clock at a first sample past the load anchor,
     /// with the session zero it resolved. Hooked by `AetherEngine` to republish `mediaChapters` from the
@@ -1454,8 +1456,9 @@ final class SoftwarePlaybackHost {
                 let interval = frameRate.flatMap { $0.isFinite && $0 > 0 ? 1 / $0 : nil } ?? 1.0 / 25
                 let stage = FrameToneMapper(plan: plan, frameInterval: interval)
                 frameToneMapper = stage
+                let strips = stripsHDR10Plus
                 let pipeline = makeFramePipeline(handler) { buffer, pts, hdr10Plus in
-                    stage.begin(buffer, pts: pts, carriesHDR10Plus: hdr10Plus != nil)
+                    stage.begin(buffer, pts: pts, carriesHDR10Plus: hdr10Plus != nil && !strips)
                 }
                 framePipeline = pipeline
                 return pipeline.frameHandler
@@ -1729,7 +1732,7 @@ final class SoftwarePlaybackHost {
             // AE#491: a frame decoded from a pre-seek packet is not late, it is from somewhere else.
             guard self.decodeGeneration == self.seekGeneration else { return }
             // Decoder callback is off-main; SampleBufferRenderer is internally locked.
-            self.renderer.enqueue(pixelBuffer: pixelBuffer, pts: pts, hdr10PlusData: hdr10PlusData)
+            self.renderer.enqueue(pixelBuffer: pixelBuffer, pts: pts, hdr10PlusData: self.stripsHDR10Plus ? nil : hdr10PlusData)
             // First-frame milestone: demux reached a video packet + decoder produced a pixel buffer.
             if self.bumpFramesEnqueued() == 0 {
                 self.noteFirstFrameEnqueuedForDisplayFallback()
@@ -1785,7 +1788,8 @@ final class SoftwarePlaybackHost {
         }
 
         videoDecoder.onFirstHDR10PlusDetected = { [weak self] in
-            self?.onFirstHDR10PlusDetected?()
+            guard let self, !self.stripsHDR10Plus else { return }
+            self.onFirstHDR10PlusDetected?()
         }
         videoDecoder.onDecodedFormat = { [weak self] format in
             self?.onDecodedVideoFormat?(format)

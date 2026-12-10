@@ -10,6 +10,17 @@ the public-API contract.
 
 ## [Unreleased]
 
+### Added
+
+- **`LoadOptions.hdr10PlusHandling = .strip` presents an H.264 / HEVC HDR10+ source as plain HDR10.** There was no way to
+  play such a title without its dynamic metadata, so a host could not show the two side by side or work
+  around a panel that handles HDR10+ badly. Now the native path removes the ST 2094-40 SEI messages and
+  side data before muxing (other messages in the same SEI unit, such as mastering display or captions, stay),
+  the software host attaches no HDR10+ to its frames, and `videoFormat` reads `.hdr10`. Dolby Vision RPUs and
+  the static HDR10 metadata stay, and `preferHDR10PlusOverForcedDolbyVision` no longer yields to HDR10+ the
+  session strips. On the native path an AV1 source keeps its HDR10+ OBU metadata. The default, `.keep`,
+  changes nothing.
+
 ### Fixed
 
 - **MetalFX is a weak load on tvOS (AE#1253).** Built with the tvOS 27.0 SDK (Xcode 27.1), whose
