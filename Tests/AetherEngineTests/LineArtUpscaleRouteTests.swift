@@ -5,7 +5,7 @@ import AetherLibavutil
 
 /// AE#1039: what `.lineArt` changes about the upscale route. It takes 1080p and 10-bit SDR, needs no
 /// MetalFX, and plans one 2x pass followed by a bilinear resample to the display box.
-@Suite("Line-art upscale route")
+@Suite("Line-art upscale route", .timeLimit(.minutes(3)))
 struct LineArtUpscaleRouteTests {
 
     private func decide(
@@ -121,12 +121,30 @@ struct LineArtUpscaleRouteTests {
         let fullHD = try #require(decide().plan)
         let sd = try #require(decide(source: geo(720, 480, 8, 9)).plan)
         LineArtCostMemory.record(.init(width: 1280, height: 720, frameInterval: 1.0 / 24, meanMs: 40), rung: .upscale)
+        #expect(LineArtCostMemory.overrun(covering: hd, frameInterval: 1.0 / 24, rung: .upscale) == nil,
+                "one overrun is not remembered yet")
+        LineArtCostMemory.record(.init(width: 1280, height: 720, frameInterval: 1.0 / 24, meanMs: 41), rung: .upscale)
         #expect(LineArtCostMemory.overrun(covering: hd, frameInterval: 1.0 / 24, rung: .restore) == nil, "rungs are separate")
         #expect(LineArtCostMemory.overrun(covering: hd, frameInterval: 1001.0 / 24000, rung: .upscale) != nil)
         #expect(LineArtCostMemory.overrun(covering: fullHD, frameInterval: 1.0 / 60, rung: .upscale) != nil)
         #expect(LineArtCostMemory.overrun(covering: sd, frameInterval: 1.0 / 24, rung: .upscale) == nil)
         #expect(LineArtCostMemory.overrun(covering: hd, frameInterval: 1.0 / 12, rung: .upscale) == nil)
         #expect(LineArtCostMemory.overrun(covering: hd, frameInterval: nil, rung: .upscale) != nil)
+    }
+
+    /// Turning upscaling on again by hand is what makes the engine forget remembered overruns.
+    @Test func turningUpscaleOnIsNoticed() {
+        var off = LoadOptions()
+        off.upscaleScaler = .lineArt
+        var fullHD = off
+        fullHD.upscalesFullHDVideo = true
+        var both = fullHD
+        both.upscalesLowResolutionVideo = true
+        #expect(SessionOptionCorrection.turnsUpscaleOn(current: off, proposed: fullHD))
+        #expect(SessionOptionCorrection.turnsUpscaleOn(current: off, proposed: both))
+        #expect(!SessionOptionCorrection.turnsUpscaleOn(current: fullHD, proposed: both), "already on")
+        #expect(!SessionOptionCorrection.turnsUpscaleOn(current: both, proposed: off))
+        #expect(!SessionOptionCorrection.turnsUpscaleOn(current: off, proposed: off))
     }
 
     /// A custom source's in-place rebuild keeps its plan, so switching the scaler there needs a fresh load.

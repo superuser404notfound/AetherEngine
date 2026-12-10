@@ -171,6 +171,16 @@ extension AetherEngine {
             throw AetherEngineError.sessionNotReloadable(refusal)
         }
 
+        // A viewer who turns the stage on again asks for it to be tried again: an overrun or a disable the
+        // process remembered (often a GPU still clocked down after a pause) would otherwise pick the
+        // fallback for every later load, this one included, until the app restarts. After every refusal
+        // above, so a correction that is turned down forgets nothing.
+        if SessionOptionCorrection.turnsUpscaleOn(current: loadedOptions, proposed: proposed) {
+            UpscaleCostMemories.forget()
+            EngineLog.emit("[Upscale] turned on again: remembered overruns forgotten, the stage is tried as asked",
+                           category: .engine)
+        }
+
         // Stating the no-op matters for the same reason #364's teletext switch states it: a host
         // that corrected an option and saw a plain reload cannot otherwise tell "the correction was
         // already in force" from "the correction did not arrive".
@@ -568,6 +578,13 @@ enum SessionOptionCorrection {
             && current.upscaleScaler != proposed.upscaleScaler
         guard turnsOn || switchesScaler else { return nil }
         return .upscaleRouteNeedsFreshLoad
+    }
+
+    /// Whether a correction turns upscaling on: neither `upscalesLowResolutionVideo` nor
+    /// `upscalesFullHDVideo` was on, and one of them is now (either one alone takes the stage).
+    static func turnsUpscaleOn(current: LoadOptions, proposed: LoadOptions) -> Bool {
+        (proposed.upscalesLowResolutionVideo || proposed.upscalesFullHDVideo)
+            && !(current.upscalesLowResolutionVideo || current.upscalesFullHDVideo)
     }
 
     /// Why a correction of `videoProcessing` cannot be honoured, or nil when it can (#957). Same rule as

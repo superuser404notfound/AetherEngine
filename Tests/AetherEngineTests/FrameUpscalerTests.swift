@@ -545,6 +545,44 @@ struct FrameUpscalerTests {
         }
     }
 
+    /// A pause gives a stage that kept up a warm-up: the GPU comes back from a pause at a low clock, and the
+    /// first frames after it read slow without the stage being too slow (Wohnzimmer, 2026-12-10).
+    @Test
+    @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
+    func aPauseGivesAStageThatKeptUpAWarmUp() throws {
+        let up = try upscaler(try plan(720, 480, ml: []), frameInterval: 1)
+        let clock = ManualClock()
+        up.uptimeNanoseconds = { clock.now }
+        let input = try TestFrames.nv12(720, 480)
+        for _ in 0..<10 { clock.advance(0.04); _ = up.upscale(input) }
+        #expect(up.warmupFramesLeftForTesting == 0)
+        clock.advance(35)
+        _ = up.upscale(input)
+        #expect(up.warmupFramesLeftForTesting == FrameUpscaler.warmupFramesAfterGap - 1)
+        clock.advance(1.0)
+        _ = up.upscale(input)
+        #expect(up.warmupFramesLeftForTesting == FrameUpscaler.warmupFramesAfterGap - 2, "1 s is no pause")
+    }
+
+    /// A stage that was over budget before the gap gets no warm-up, so stalls it causes itself cannot keep
+    /// it from being judged.
+    @Test
+    @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
+    func aStageOverBudgetGetsNoWarmUp() throws {
+        let up = try upscaler(try plan(720, 480, ml: []), frameInterval: 0.0001)
+        let clock = ManualClock()
+        up.uptimeNanoseconds = { clock.now }
+        let input = try TestFrames.nv12(720, 480)
+        for _ in 0..<20 { clock.advance(0.04); _ = up.upscale(input) }
+        clock.advance(35)
+        for _ in 0..<(FrameUpscaler.budgetWindow - 21) { clock.advance(0.04); _ = up.upscale(input) }
+        #expect(up.warmupFramesLeftForTesting == 0)
+        #expect(!up.isDisabled)
+        clock.advance(0.04)
+        _ = up.upscale(input)
+        #expect(up.isDisabled, "the window counts across the gap")
+    }
+
     /// Deinterlaced SD runs at field rate: the configured interval says 25 fps, the frames arrive at 50.
     @Test
     @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
@@ -901,4 +939,12 @@ private enum TestFrames {
         return (y.0, c.0, y.1, c.1)
     }
 }
+/// A clock the upscaler's idle check reads, moved by hand.
+private final class ManualClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: UInt64 = 1_000_000_000
+    var now: UInt64 { lock.withLock { value } }
+    func advance(_ seconds: Double) { lock.withLock { value += UInt64(seconds * 1e9) } }
+}
+
 #endif

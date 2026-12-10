@@ -66,6 +66,14 @@ final class FrameUpscaler: @unchecked Sendable {
     /// about 15.6 ms at 60 fps), so a stricter fraction trips on the clock, not on a stage that falls behind.
     static let budgetFraction = 0.9
     static let maxConsecutiveFailures = 3
+    /// Frames after a pause, a seek or a stall that do not count against the budget. The GPU drops its
+    /// clock while nothing is drawn and takes a moment to raise it again: on an A15 the line-art stage that
+    /// had settled at 21 to 28 ms a frame read 48 to 57 ms for the first windows after a 35 s pause, and the
+    /// ladder fell back to Lanczos for the rest of the process. Two windows, about 4 s at 24 fps.
+    static let warmupFramesAfterGap = 2 * budgetWindow
+    /// Time between two frames entering `begin` longer than this is a pause, a seek or a stall. Well above
+    /// a frame period. A stage slow enough to hold a frame that long is over budget, and gets no warm-up.
+    static let maxIdleSeconds = 1.5
     /// PTS deltas the live frame interval is the median of.
     static let intervalWindow = 8
     /// A gap longer than this is a seek or a stall, not a frame period.
@@ -148,6 +156,14 @@ final class FrameUpscaler: @unchecked Sendable {
     private var stage: Stage?
     private var lastPassThroughNote: String?
     private var recentTimes: [StageTimes] = []
+    /// When the last frame entered `begin`, for the idle check; nil before the first.
+    private var lastBeginStart: UInt64?
+    /// The clock the idle check reads; a test seam.
+    var uptimeNanoseconds: @Sendable () -> UInt64 = { DispatchTime.now().uptimeNanoseconds }
+    /// Frames still to pass after a gap before the budget counts again (`warmupFramesAfterGap`).
+    private var warmupFramesLeft = 0
+    /// Test seam.
+    var warmupFramesLeftForTesting: Int { processLock.lock(); defer { processLock.unlock() }; return warmupFramesLeft }
     private var degraded = false
     private var stageFrames = 0
     private var timingLines = 0
@@ -314,9 +330,11 @@ final class FrameUpscaler: @unchecked Sendable {
     func begin(_ input: CVPixelBuffer, pts: CMTime) -> PipelinedFrameStage.Begun {
         processLock.lock()
         defer { processLock.unlock() }
+        let now = uptimeNanoseconds()
         recordCompletions()
         guard !isDisabled else { return .passThrough }
         notePTS(pts)
+        noteIdle(now: now)
         guard let built = stage else {
             notePassThrough("stage still building")
             return .passThrough
@@ -576,12 +594,32 @@ final class FrameUpscaler: @unchecked Sendable {
 
     // MARK: - Accounting
 
+    /// A pause, seek or stall since the last frame: the next `warmupFramesAfterGap` frames do not count, so
+    /// the GPU's climb back to its clock is not read as a stage that cannot keep up. Only for a stage that
+    /// kept up before the gap: one that was already over budget, or whose own frames make the gaps, gets no
+    /// warm-up, or stalls it causes would keep it from ever being judged. With `processLock` held.
+    private func noteIdle(now: UInt64) {
+        defer { lastBeginStart = now }
+        guard let last = lastBeginStart, now > last else { return }
+        let idle = Double(now - last) / 1e9
+        guard idle > Self.maxIdleSeconds, !recentTimes.isEmpty,
+              StageTimes.mean(recentTimes).total <= Self.budgetFraction * frameInterval * 1000 else { return }
+        warmupFramesLeft = Self.warmupFramesAfterGap
+        EngineLog.emit(String(format: "[Upscale] %.1f s without a frame (pause, seek or stall): the next %d frames "
+                              + "do not count against the budget, while the GPU clock comes back",
+                              idle, Self.warmupFramesAfterGap), category: .swPlayback)
+    }
+
     private func recordSuccess(_ times: StageTimes, stage: Stage) {
         consecutiveFailures = 0
         if stage.plan.mlScale != nil { mlPassSucceeded = true }
         backgroundRefusalNoted = false
         totalMs += times.total
-        recentTimes.append(times)
+        if warmupFramesLeft > 0 {
+            warmupFramesLeft -= 1
+        } else {
+            recentTimes.append(times)
+        }
         if recentTimes.count > Self.budgetWindow { recentTimes.removeFirst() }
         let windowMean = StageTimes.mean(recentTimes)
         stateLock.lock()
