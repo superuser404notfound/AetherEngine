@@ -64,4 +64,21 @@ final class DemuxerDurationTests: XCTestCase {
         XCTAssertEqual(Demuxer.containerSpanSeconds(
             declared: 120, start: 0, firstIndexedKeyframe: 0, lastIndexedKeyframe: 118, largestIndexGap: 2), 120)
     }
+
+    func test_startInsideTheToleranceKeepsTheDeclaredValue() {
+        // mkvmerge span file starting at 15 s whose Cues end 40 s early: the readings differ by only 15 s.
+        XCTAssertEqual(Demuxer.containerSpanSeconds(
+            declared: 7200, start: 15, firstIndexedKeyframe: 15, lastIndexedKeyframe: 7175, largestIndexGap: 2), 7200)
+    }
+
+    func test_lastChapterRunsToTheSettledDuration() {
+        // A cut clip's last chapter with end == start falls back to the container duration. The probe's
+        // snapshot holds the end timestamp; rebased on the settled span it ends at the clip's end.
+        let snapshot = Demuxer.ContainerChapterSource(
+            chapters: [.init(start: 3904.544, end: 3904.544, title: "Last")],
+            containerDuration: 3920.314, formatStartSeconds: 3904.544, sourceStartOrigin: 3904.544)
+        let chapters = Demuxer.chapterInfos(snapshot.withContainerDuration(15.77), origin: 3904.544)
+        XCTAssertEqual(chapters.count, 1)
+        XCTAssertEqual(chapters[0].durationSeconds, 15.77, accuracy: 0.001)
+    }
 }
