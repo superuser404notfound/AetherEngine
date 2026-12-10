@@ -2976,6 +2976,7 @@ Neither live startup option (`liveStartupGraceSeconds`, `liveStartupSingleSegmen
 | `escalatesToSoftwarePath` | `true` | Whether a failing native session may be rebuilt once on the software path (AE#561). `false` surfaces the failure as `.error` instead, for a host with its own fallback ladder (AE#629). Correctable. See the note below. |
 | `upscalesLowResolutionVideo` | false | Opt in to upscaling SDR video below 1080p to the display's native pixel size (#846). See [`upscalesLowResolutionVideo`](#upscaleslowresolutionvideo). |
 | `upscalesFullHDVideo` | false | Opt in to upscaling SDR 1080p video to the display with Lanczos-3. See [`upscalesFullHDVideo`](#upscalesfullhdvideo). |
+| `ewaLanczos` | nil | An `EWALanczosSettings`: run every Lanczos plan as libplacebo's EWA Lanczos (one radial pass) instead of the separable Lanczos-3. nil keeps the separable one. See [`ewaLanczos`](#ewalanczos). |
 | `upscaleScaler` | `.automatic` | The scaler that upscale stage runs. `.lineArt` is a 2x line-art network for animation that also takes 1080p and 10-bit SDR (AE#1039). See [`upscaleScaler`](#upscalescaler). |
 | `videoProcessing` | nil | A `VideoProcessingOptions`: tone map HDR10 titles brighter than the display to its peak (#957). nil is off. See [`videoProcessing`](#videoprocessing). |
 | `deinterlaceMode` | `.auto` | A `DeinterlaceMode` for the software path: the Metal / VideoToolbox graph with a CPU bwdif fallback, or `.software` to force the CPU path. |
@@ -3521,9 +3522,79 @@ Opt in to upscaling SDR 1080p video to the display's native pixel size, with Lan
 
 **With both options on**, the source's size picks the scaler (`UpscaleSizePolicy`): a `.lineArt` title keeps line art up to 1080p, anything larger than 720p gets Lanczos (also a cropped 1080p the automatic scaler would otherwise take with MetalFX), and the rest gets `upscaleScaler`. A size change mid-stream (an adaptive ladder, a live channel moving between 720p and 1080i) picks again by the same rule, unless an overrun already moved the stage down a rung.
 
-**How it behaves.** The same stage as the low-resolution one, with the same budget, logs and switch-off. The load logs `[Upscale] taken: 1920x1080 -> 3840x2160 (Lanczos)`, and `UpscaleStatus.scaler` is `.lanczos` with `mlScale` nil. A Lanczos stage that overruns has nothing below it and switches off.
+**How it behaves.** The same stage as the low-resolution one, with the same budget, logs and switch-off. The load logs `[Upscale] taken: 1920x1080 -> 3840x2160 (Lanczos)`, and `UpscaleStatus.scaler` is `.lanczos` with `mlScale` nil. A Lanczos stage that overruns has nothing below it and switches off. With `ewaLanczos` set it runs EWA Lanczos instead, which falls back to this one (see [`ewaLanczos`](#ewalanczos)).
 
 **Correcting it.** A tuning field like `upscalesLowResolutionVideo`, with the same rule on a custom `IOReader` source: turning it on there is refused with `SessionReloadRefusal.upscaleRouteNeedsFreshLoad`, turning it off is honoured in place.
+
+#### `ewaLanczos`
+
+Runs every Lanczos plan (`upscalesFullHDVideo`, and `upscaleScaler = .lanczos`) as libplacebo's EWA Lanczos instead of the separable Lanczos-3. nil, the default, keeps the separable one.
+
+```swift
+LoadOptions(upscalesFullHDVideo: true, ewaLanczos: EWALanczosSettings())        // libplacebo's ewa_lanczos
+LoadOptions(upscalesFullHDVideo: true,
+            ewaLanczos: EWALanczosSettings(filter: .ewaLanczosSharp))          // its high_quality upscaler
+```
+
+**What it is.** EWA ("elliptical weighted average") weighs every source sample inside a circle around the output's position by its distance alone, in one 2D pass. The separable Lanczos-3 runs one pass along the rows and one along the columns, which treats a diagonal edge differently from a level one. EWA treats every direction the same. The kernel is a jinc windowed by a jinc, cut where it falls below 1e-3, with each output's weights normalized to sum to 1 (`EWATaps`, written from the published math).
+
+| `EWALanczosSettings.Filter` | libplacebo name | Radius | Blur | Taps per output at 2x | Own anti-ringing |
+|---|---|---|---|---|---|
+| `.ewaLanczos` (default) | `ewa_lanczos` | 3.2383 | 1 | 30 | none |
+| `.ewaLanczosSharp` | `ewa_lanczossharp` | 3.2383 | 0.98125 | 30 | none |
+| `.ewaLanczos4Sharpest` | `ewa_lanczos4sharpest` | 4.2411 | 0.88451 | 41 | 0.8 |
+
+- `antiringing` (nil, or 0 to 1) is a soft clamp of each output to the range of its taps inside the kernel's first zero. nil is the filter's own value.
+- `sigmoid` (default false) sigmoidizes the luma plane around the scaling, center 0.75 and slope 6.5 as libplacebo, which softens dark halos beside bright edges.
+- Chroma runs the same filter at the chroma plane's size, keeping its siting.
+- `EWALanczosSettings.Filter.libplaceboName` gives the libplacebo name, for a settings screen or a log.
+
+**What it costs.** About the same as the separable Lanczos-3 at 2x and 3x, more at 4/3, and about twelve times as much at a ratio that does not repeat. GPU time per frame on an Apple M1 Max, 10-bit, measured back to back ([measurements › EWA Lanczos](measurements.md#ewa-lanczos-ewalanczos)):
+
+| Source to target | Separable Lanczos-3 | `ewa_lanczos` | `ewa_lanczos4sharpest` |
+|---|---|---|---|
+| 1920x1080 to 3840x2160 | 0.24 ms | 0.24 ms | 0.50 ms |
+| 1280x720 to 3840x2160 | 0.22 ms | 0.22 ms | 1.02 ms |
+| 1916x1036 to 3840x2076 | 0.23 ms | 0.25 ms | 0.49 ms |
+| 1920x1080 to 2560x1440 | 0.14 ms | 0.20 ms | 0.57 ms |
+| 1904x800 to 3840x1612 | 0.18 ms | 2.22 ms | 4.13 ms |
+
+Nothing has been timed on an Apple TV yet. The separable stage read 7.7 to 8.2 ms there at 24 fps with its earlier two-pass kernels (AE#1225).
+
+**What it scores.** Below the separable Lanczos-3 on every measured scene. `ewa_lanczos` is 0.35 VMAF NEG lower, `ewa_lanczossharp` 0.27 and `ewa_lanczos4sharpest` 1.28 (its anti-ringing costs detail). It is here for its look, the same in every edge direction, and for hosts that offer libplacebo's scalers by name, not for a higher score.
+
+**How it runs** (`EWAPlaneScaler`). One kernel per plane, one pass, no intermediate texture. A threadgroup reads the source samples it needs into threadgroup memory once. Luma runs one lane, CbCr two. Which kernel a plane gets depends on the ratio.
+
+- **A ratio that repeats every 4 outputs or fewer** (2x, 3x, 3/2, 4/3), such as 1080p and 1920x800 to a 4K display, 720p to 4K, 1080p to 1440p. The kernel is generated for the plan, with every tap's weight and offset written into its source, and one thread computes one repeat (a 2x2 block at 2x). It is compiled when the stage is built and kept for the process.
+- **A target a few samples off such a ratio**, at most 8 samples smaller on an axis, both sizes even, the aspect within 0.3%. The stage scales at the repeating ratio and centers the picture in the target with a black border. 1916x1036 goes 2x to 3832x2072 inside 3840x2076, a border of 4 and 2 samples. The load logs `[Upscale] EWA Lanczos: 1916x1036 to 3832x2072, centered in 3840x2076 (repeating ratio)`.
+- **Any other ratio** (1904x800 to 3840x1612, a display size that is not a multiple). One thread per output, with the weights from a table of 1024 entries over the squared distance, interpolated linearly. It costs about ten times the repeating kernel.
+
+Output samples are rounded to the plane's codes and clamped only to the code range, as with the separable stage.
+
+Every kernel dispatches whole threadgroups, so none needs non-uniform threadgroup support (A10X). On a GPU with 16 KB of threadgroup memory (A8, A10X) a repeating plan whose source tile does not fit runs the any-ratio kernel, which takes at most 12 KB. No ratio in the table above needs that. The output is the same either way.
+
+**How it behaves.**
+
+- Same route, sizes and bit depths as `.lanczos`. The load logs `[Upscale] taken: 1920x1080 -> 3840x2160 (EWA Lanczos: ewa_lanczos)`, and `UpscaleStatus.ewaLanczos` carries the settings.
+- **An overrun falls back to the separable Lanczos-3** on the same geometry for the rest of the session: `[Upscale] degraded: EWA Lanczos over budget (...), falling back to Lanczos`. `UpscaleStatus.ewaLanczos` is then nil and `degraded` true. A separable stage that overruns as well switches off.
+- The overrun is remembered for the process (`EWACostMemory`). A later Lanczos plan for a source at least as large, at a frame rate at least as high, starts on the separable stage and logs why.
+- A line-art stage that falls back to Lanczos takes the separable one, since it fell back for cost.
+- A mid-stream size change keeps EWA for the new Lanczos plan, unless it already fell back.
+
+**Correcting it.** A tuning field. On a custom `IOReader` source a change is refused with `SessionReloadRefusal.upscaleRouteNeedsFreshLoad` while a Lanczos plan can run, because the rebuild keeps the session's plan.
+
+**Where this differs from libplacebo and FFmpeg.** The filters and their values are libplacebo's. These are the places the stage works differently, and why:
+
+| | libplacebo (mpv, FFmpeg's `vf_libplacebo`) | Here | Why |
+|---|---|---|---|
+| What is scaled | Chroma is upsampled to the luma grid, converted to RGB, and the RGB image is scaled | The Y' plane and the CbCr plane are each scaled straight to the target, which stays 4:2:0 | The display layer takes NV12 / P010. A 4K RGB frame would be 2 to 4 times the output traffic, another format, and a color conversion the engine avoids. The planes match libplacebo's own polar sampler on the same plane within 0.58 codes |
+| Sigmoid | On by default, on RGB | Off by default, an option, on Y' only | On Y' it approximates an RGB operation. It raised EWA's VMAF by 0.12 on average, which still leaves it below Lanczos-3 ([measurements](measurements.md#ewa-lanczos-ewalanczos)), so it stays a host's choice |
+| Dither | Blue noise on the output by default | None, rounded to the nearest code | Input and output have the same bit depth, as with the separable stage. Dither would add noise to every frame |
+| Weights | A 256-entry lookup texture with linear filtering, at every ratio | Exact (computed in double precision, stored as float) for a repeating ratio; a 1024-entry table over the squared distance for any other | Exact weights cost nothing when compiled into the kernel. The table is over the squared distance so the kernel needs no square root |
+| Anti-ringing taps | Every tap inside the first zero | The same, except a tap on the zero itself with a weight of about -1e-9 | That tap can make the soft maximum divide by a negative sum, which moved single samples by up to 200 codes in testing |
+| `antiringing` | A filter's own value applies | nil keeps the filter's own value; a number replaces it | So `ewaLanczos4Sharpest` can also run without |
+| Size | Exactly the size asked for | A target within 8 samples of a repeating ratio gets that ratio and a black border | The any-ratio kernel costs ten times as much |
+| Where it lives | One scaler setting of a renderer (`upscaler=ewa_lanczos`); FFmpeg's own scaler, swscale, has no EWA | A stage of its own beside the separable one, chosen by its own option on a Lanczos plan rather than a new `UpscaleScaler` | It keeps every route rule of `.lanczos` (sizes, bit depths, the line-art fallback), and the separable stage is the rung EWA falls back to |
 
 #### `upscaleScaler`
 
@@ -3647,8 +3718,10 @@ So correcting it through `reloadAtCurrentPosition(applying:)` does nothing. Call
 | `AudioShaping` | `maxChannels` (nil or 1...8, never upmixes), `dialogueGainDB` (0...`maxDialogueGainDB`, 12), `compressor`, `loudnessTargetLUFS` (nil or within `loudnessTargetRange`, -36...-12; raises by at most `maxLoudnessGainDB`, 18 dB), `lfeMixDB` (nil or within `lfeMixRange`, -20...+10; the LFE level in a fold that drops it), `clamped`, `isActive`, `summary` (the wording the engine's log uses). |
 | `AudioShaping.Compressor` | `thresholdDB` (clamped to -60...0 dBFS), `ratio` (1...20), `makeupGainDB` (0...24 dB), `attackMilliseconds` (0.1...200), `releaseMilliseconds` (10...2000), `kneeDB` (0...18); a non-finite value reads back as a neutral default. `clamped`, and the `night` preset (-30 dB, 4:1, +10 dB makeup, 5 ms attack, 250 ms release, 6 dB knee). |
 | `AudioShapingState` | `.off`, `.applied`, `.unavailable`; see `$audioShapingState`. |
-| `UpscaleStatus` | `sourceSize` (the decoded size the stage receives), `mlScale` (the VideoToolbox super-resolution factor; nil when no VideoToolbox pass runs: MetalFX alone, line art or Lanczos), `targetSize` (the delivered size: the source's display aspect fitted into the display), `disabledReason` (set when the stage switched itself off mid-session), `degraded` (see note 3), `scaler` (the `UpscaleScaler` the stage runs). See `$activeUpscale`. |
+| `UpscaleStatus` | `sourceSize` (the decoded size the stage receives), `mlScale` (the VideoToolbox super-resolution factor; nil when no VideoToolbox pass runs: MetalFX alone, line art or Lanczos), `targetSize` (the delivered size: the source's display aspect fitted into the display), `disabledReason` (set when the stage switched itself off mid-session), `degraded` (see note 3), `scaler` (the `UpscaleScaler` the stage runs), `ewaLanczos` (the `EWALanczosSettings` a `.lanczos` stage runs, nil for the separable Lanczos-3). See `$activeUpscale`. |
 | `UpscaleScaler` | `.automatic`, `.lineArt` or `.lanczos`, the scaler `LoadOptions.upscaleScaler` selects (`.lanczos` is also what `upscalesFullHDVideo` runs). See [`upscaleScaler`](#upscalescaler). |
+| `EWALanczosSettings` | `filter` (an `EWALanczosSettings.Filter`, default `.ewaLanczos`), `antiringing` (nil for the filter's own value, or 0 to 1), `sigmoid` (default false). `LoadOptions.ewaLanczos`; see [`ewaLanczos`](#ewalanczos). |
+| `EWALanczosSettings.Filter` | `.ewaLanczos`, `.ewaLanczosSharp`, `.ewaLanczos4Sharpest`, libplacebo's three EWA Lanczos presets; `libplaceboName` gives `ewa_lanczos`, `ewa_lanczossharp`, `ewa_lanczos4sharpest`. |
 | `VideoProcessingOptions` | `targetPeakNits`, the display's peak in nit. `LoadOptions.videoProcessing`; see [`videoProcessing`](#videoprocessing). |
 | `VideoProcessingStatus` | `stages` (`[VideoProcessingStage]`), `sourcePeakNits`, `sourcePeak` (a `ToneMapSourcePeak`), `targetPeakNits`, `disabledReason` (set when the processing switched itself off mid-session). See [Picture processing status](#picture-processing-status). |
 | `VideoProcessingStage` | `.toneMap`, the BT.2390 tone map. |

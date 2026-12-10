@@ -420,7 +420,7 @@ Film put on NTSC video with its 3:2 pulldown baked into the pictures (hard telec
 
 SDR video below 1080p can be upscaled to the display's pixel size on the software host. It is opt-in with `LoadOptions.upscalesLowResolutionVideo` (#846). The default scaler is VideoToolbox super resolution plus MetalFX. `upscaleScaler = .lineArt` runs a network made for drawn content instead (Anime4K mode A, 8 or 10 bit, up to 1080p; AE#1039). HDR, Dolby Vision and AirPlay routes are not upscaled. See [api › `upscalesLowResolutionVideo`](api.md#upscaleslowresolutionvideo).
 
-SDR 1080p has its own opt-in, `LoadOptions.upscalesFullHDVideo`, which scales with Lanczos-3 (8 or 10 bit). See [api › `upscalesFullHDVideo`](api.md#upscalesfullhdvideo).
+SDR 1080p has its own opt-in, `LoadOptions.upscalesFullHDVideo`, which scales with Lanczos-3 (8 or 10 bit), or with libplacebo's EWA Lanczos filters when `ewaLanczos` is set. See [api › `upscalesFullHDVideo`](api.md#upscalesfullhdvideo).
 
 ### Files with broken timestamps or bitstreams
 

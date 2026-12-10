@@ -33,6 +33,8 @@ struct UpscalePlan: Hashable, Sendable {
     var displayWidth: Int
     var displayHeight: Int
     var scaler: UpscaleScaler = .automatic
+    /// A `.lanczos` plan's EWA settings (`LoadOptions.ewaLanczos`); nil runs the separable Lanczos-3.
+    var ewa: EWALanczosSettings?
 
     var needsMetalFX: Bool {
         scaler == .automatic && (mlOutputWidth != targetWidth || mlOutputHeight != targetHeight)
@@ -49,16 +51,19 @@ struct UpscaleSizePolicy: Equatable, Sendable {
     var lowResolution: Bool
     var requested: UpscaleScaler
     var fullHD: Bool
+    /// What a Lanczos plan runs: EWA with these settings, or the separable Lanczos-3 when nil.
+    var ewa: EWALanczosSettings?
 
-    init(lowResolution: Bool, requested: UpscaleScaler, fullHD: Bool) {
+    init(lowResolution: Bool, requested: UpscaleScaler, fullHD: Bool, ewa: EWALanczosSettings? = nil) {
         self.lowResolution = lowResolution
         self.requested = requested
         self.fullHD = fullHD
+        self.ewa = ewa
     }
 
     init(_ options: LoadOptions) {
         self.init(lowResolution: options.upscalesLowResolutionVideo, requested: options.upscaleScaler,
-                  fullHD: options.upscalesFullHDVideo)
+                  fullHD: options.upscalesFullHDVideo, ewa: options.ewaLanczos)
     }
 
     /// Line art where it is asked for and the size allows; else Lanczos for a 1080p source under
@@ -114,6 +119,7 @@ enum UpscaleRouteDecision: Equatable {
         display: CGSize, wirelessAirPlayRoute: Bool, demuxedAudioLive: Bool,
         mlScaleFactors: (Int, Int) -> [Float],
         scaler requested: UpscaleScaler = .automatic, isTenBit420: Bool = false, fullHD: Bool = false,
+        ewa: EWALanczosSettings? = nil,
         stageFailedEarlier: (UpscalePlan) -> Bool = { _ in false }
     ) -> UpscaleRouteDecision {
         guard preference || fullHD else { return .notTaken(.preferenceOff) }
@@ -129,10 +135,11 @@ enum UpscaleRouteDecision: Equatable {
         guard let scaler = sized else {
             return .notTaken(sizeRefusal(source, preference: preference, requested: requested, fullHD: fullHD))
         }
-        guard let plan = makePlan(source: source, display: display, mlScaleFactors: mlScaleFactors, scaler: scaler),
+        guard var plan = makePlan(source: source, display: display, mlScaleFactors: mlScaleFactors, scaler: scaler),
               plan.targetWidth > source.width || plan.targetHeight > source.height,
               scaler != .lanczos || plan.scalesUpOnly
         else { return .notTaken(.displayNotLarger) }
+        if scaler == .lanczos { plan.ewa = ewa }
         // Without MetalFX an automatic plan needs its ML pass, which then runs alone (the display scales the
         // rest). The line-art stage is plain Metal compute.
         if scaler == .automatic, !metalFXSupported, plan.needsMetalFX, plan.mlScale == nil {
@@ -304,7 +311,8 @@ enum UpscaleRouteDecision: Equatable {
         case .notTaken(.preferenceOff):
             return nil
         case let .taken(plan) where plan.scaler == .lanczos:
-            return "[Upscale] taken: \(plan.sourceWidth)x\(plan.sourceHeight) -> \(plan.targetWidth)x\(plan.targetHeight) (Lanczos)"
+            return "[Upscale] taken: \(plan.sourceWidth)x\(plan.sourceHeight) -> \(plan.targetWidth)x\(plan.targetHeight) "
+                + (plan.ewa.map { "(EWA Lanczos: \($0.logDescription))" } ?? "(Lanczos)")
         case let .taken(plan) where plan.scaler == .lineArt:
             let rest = plan.mlOutputWidth == plan.targetWidth && plan.mlOutputHeight == plan.targetHeight
                 ? "" : ", then bilinear"
@@ -319,6 +327,29 @@ enum UpscaleRouteDecision: Equatable {
                 + "\(plan.targetWidth)x\(plan.targetHeight) (\(stages))"
         case let .notTaken(reason):
             return "[Upscale] not taken (\(reason.text))"
+        }
+    }
+}
+
+extension EWALanczosSettings {
+    /// libplacebo's name for the filter, then the anti-ringing and sigmoid in effect: `ewa_lanczos`,
+    /// `ewa_lanczos4sharpest, antiringing 0.8`, `ewa_lanczossharp, sigmoid`.
+    var logDescription: String {
+        let taps = EWATaps(self)
+        return [filter.libplaceboName,
+                taps.antiringing > 0 ? String(format: "antiringing %g", taps.antiringing) : nil,
+                sigmoid ? "sigmoid" : nil].compactMap { $0 }.joined(separator: ", ")
+    }
+}
+
+extension EWALanczosSettings.Filter {
+    /// The filter's name in libplacebo (and mpv's `scale=`): `ewa_lanczos`, `ewa_lanczossharp`,
+    /// `ewa_lanczos4sharpest`.
+    public var libplaceboName: String {
+        switch self {
+        case .ewaLanczos: return "ewa_lanczos"
+        case .ewaLanczosSharp: return "ewa_lanczossharp"
+        case .ewaLanczos4Sharpest: return "ewa_lanczos4sharpest"
         }
     }
 }
@@ -456,5 +487,35 @@ enum UpscaleCostMemories {
         #if !targetEnvironment(simulator)
         MetalFXCostMemory.reset()
         #endif
+        EWACostMemory.reset()
+    }
+}
+
+/// EWA Lanczos overruns seen in this process: a later Lanczos plan for a source at least as large, at a
+/// frame interval no longer, starts on the separable Lanczos-3 instead. Here for the same reason as
+/// `LineArtCostMemory`.
+enum EWACostMemory {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var overruns: [LineArtCostMemory.Overrun] = []
+
+    static func record(_ overrun: LineArtCostMemory.Overrun) {
+        lock.lock(); defer { lock.unlock() }
+        guard !overruns.contains(where: { $0.pixels <= overrun.pixels && $0.frameInterval >= overrun.frameInterval })
+        else { return }
+        overruns.removeAll { $0.pixels >= overrun.pixels && $0.frameInterval <= overrun.frameInterval }
+        overruns.append(overrun)
+    }
+
+    static func overrun(covering plan: UpscalePlan, frameInterval: Double?) -> LineArtCostMemory.Overrun? {
+        lock.lock(); defer { lock.unlock() }
+        let pixels = plan.sourceWidth * plan.sourceHeight
+        return overruns.first { o in
+            guard let frameInterval else { return pixels >= o.pixels }
+            return o.covers(pixels: pixels, frameInterval: frameInterval)
+        }
+    }
+
+    static func reset() {
+        lock.lock(); overruns.removeAll(); lock.unlock()
     }
 }

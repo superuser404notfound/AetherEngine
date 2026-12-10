@@ -12,6 +12,8 @@ the public-API contract.
 
 ### Added
 
+- **`LoadOptions.ewaLanczos` runs Lanczos plans as libplacebo's EWA Lanczos.** The separable Lanczos-3 scales rows and then columns, so a diagonal edge comes out differently from a level one. `EWALanczosSettings` runs libplacebo's `ewa_lanczos` (the default), `ewa_lanczossharp` or `ewa_lanczos4sharpest` instead, one radial pass per plane with the filter's own anti-ringing and an optional sigmoid on luma. It applies to `upscalesFullHDVideo` and to `upscaleScaler = .lanczos`, and nil keeps the separable stage. At 1080p to 2160p it costs the same GPU time as the fused Lanczos-3 (0.24 ms on an M1 Max), with a kernel generated for the plan and its weights compiled in. It scores 0.35 VMAF NEG below Lanczos-3 on the 13 measured scenes and is offered for its even treatment of edge directions and for hosts that name libplacebo's scalers. An overrun falls back to the separable stage for the session. `UpscaleStatus.ewaLanczos` says what runs, and `aetherctl play --ewa-lanczos ewa_lanczos` sets it.
+
 - **`LoadOptions.hdr10PlusHandling = .strip` presents an H.264 / HEVC HDR10+ source as plain HDR10.** There was no way to
   play such a title without its dynamic metadata, so a host could not show the two side by side or work
   around a panel that handles HDR10+ badly. Now the native path removes the ST 2094-40 SEI messages and

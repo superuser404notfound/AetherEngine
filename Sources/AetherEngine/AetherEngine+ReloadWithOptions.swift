@@ -140,7 +140,7 @@ extension AetherEngine {
             isCustomSource: isCustomSource, current: loadedOptions, proposed: proposed
         ) {
             EngineLog.emit(
-                "[AetherEngine] upscalesLowResolutionVideo / upscaleScaler / upscalesFullHDVideo correction refused, \(refusal.rawValue): a custom "
+                "[AetherEngine] upscalesLowResolutionVideo / upscaleScaler / upscalesFullHDVideo / ewaLanczos correction refused, \(refusal.rawValue): a custom "
                 + "source keeps the route it was loaded with; load() it again with the new option",
                 category: .engine
             )
@@ -352,7 +352,7 @@ public enum SessionReloadRefusal: String, Sendable, Equatable, CustomStringConve
     /// new option. URL sources are not affected: their correction re-runs `load()`.
     case dualLayerRouteNeedsFreshLoad
     /// #846: a correction that turns `upscalesLowResolutionVideo` or `upscalesFullHDVideo` on, or changes
-    /// `upscaleScaler` while the former is on (AE#1039), for a session that plays from a custom `IOReader` source. The route is decided by
+    /// `upscaleScaler` while the former is on (AE#1039), or `ewaLanczos` while a Lanczos plan can run, for a session that plays from a custom `IOReader` source. The route is decided by
     /// `load()`, which a custom source's in-place rebuild does not re-run, so the change could not take
     /// effect. Call `load()` again with the new option. Turning it off is honoured in place, and URL
     /// sources are not affected: their correction re-runs `load()`.
@@ -564,10 +564,11 @@ enum SessionOptionCorrection {
         return .dualLayerRouteNeedsFreshLoad
     }
 
-    /// Why a correction of `upscalesLowResolutionVideo`, `upscaleScaler` or `upscalesFullHDVideo` cannot be
-    /// honoured, or nil when it can (#846, AE#1039). A custom source's rebuild keeps the session's route and
-    /// plan, so turning either option ON, or switching the scaler while the low-resolution one stays on, is
-    /// refused there; turning one off is honoured, because the next host simply gets no plan.
+    /// Why a correction of `upscalesLowResolutionVideo`, `upscaleScaler`, `upscalesFullHDVideo` or
+    /// `ewaLanczos` cannot be honored, or nil when it can (#846, AE#1039). A custom source's rebuild keeps
+    /// the session's route and plan, so turning either option ON, switching the scaler while the
+    /// low-resolution one stays on, or changing `ewaLanczos` while a Lanczos plan can run, is refused there;
+    /// turning one off is honored, because the next host simply gets no plan.
     static func upscaleRouteRefusal(
         isCustomSource: Bool, current: LoadOptions, proposed: LoadOptions
     ) -> SessionReloadRefusal? {
@@ -576,7 +577,11 @@ enum SessionOptionCorrection {
             || (proposed.upscalesFullHDVideo && !current.upscalesFullHDVideo)
         let switchesScaler = current.upscalesLowResolutionVideo && proposed.upscalesLowResolutionVideo
             && current.upscaleScaler != proposed.upscaleScaler
-        guard turnsOn || switchesScaler else { return nil }
+        // The plan carries the EWA settings, and the rebuild keeps the plan.
+        let runsLanczos = proposed.upscalesFullHDVideo
+            || (proposed.upscalesLowResolutionVideo && proposed.upscaleScaler == .lanczos)
+        let switchesEWA = runsLanczos && current.ewaLanczos != proposed.ewaLanczos
+        guard turnsOn || switchesScaler || switchesEWA else { return nil }
         return .upscaleRouteNeedsFreshLoad
     }
 
@@ -638,7 +643,7 @@ enum SessionOptionCorrection {
     static let knownFields: [String] = [
         "sourceDiagnosticsContext",
         "omitCriteriaColorExtensions", "suppressDisplayCriteria", "displayCriteriaOwner", "httpHeaders", "decryption", "nativeVideoFrameDiagnostics", "nativeVideoFrameRecovery", "hostRetriesExhaustedLiveReplay",
-        "keepDvh1TagWithoutDV", "forceDolbyVisionOnNonDVDisplay", "preferHDR10PlusOverForcedDolbyVision", "dolbyVisionHandling", "hdr10PlusHandling", "untaggedVideoColor", "preferDualLayerDolbyVision", "dualLayerRoute", "foldsDolbyVisionFEL", "upscalesLowResolutionVideo", "upscaleScaler", "upscalesFullHDVideo", "videoProcessing", "matchContentEnabled",
+        "keepDvh1TagWithoutDV", "forceDolbyVisionOnNonDVDisplay", "preferHDR10PlusOverForcedDolbyVision", "dolbyVisionHandling", "hdr10PlusHandling", "untaggedVideoColor", "preferDualLayerDolbyVision", "dualLayerRoute", "foldsDolbyVisionFEL", "upscalesLowResolutionVideo", "upscaleScaler", "upscalesFullHDVideo", "ewaLanczos", "videoProcessing", "matchContentEnabled",
         "panelIsInHDRMode", "attemptsHDRMasterOnUnprovenPanel", "panelPresentsDolbyVision",
         "audioBridgeMode", "objectAudioRendering", "rendersDTSXObjectAudio", "stereoPresentation", "isLive", "audioOnly",
         "dvrWindowSeconds",

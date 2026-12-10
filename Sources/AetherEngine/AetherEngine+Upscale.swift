@@ -58,23 +58,31 @@ extension AetherEngine {
         sourceUpscaleFrameRate = frameRate
         let display = DisplayPixelSize.current() ?? .zero
         func decide(_ scaler: UpscaleScaler, preference: Bool = options.upscalesLowResolutionVideo,
-                    fullHD: Bool = options.upscalesFullHDVideo) -> UpscaleRouteDecision {
+                    fullHD: Bool = options.upscalesFullHDVideo,
+                    ewa: EWALanczosSettings? = options.ewaLanczos) -> UpscaleRouteDecision {
             UpscaleRouteDecision.decide(
                 preference: preference, osSupportsStage: osSupportsStage, metalFXSupported: metalFXSupported,
                 source: source, isSDR: isSDR, isDolbyVision: dvProfile != nil, isEightBit420: isEightBit420,
                 display: display,
                 wirelessAirPlayRoute: wirelessAirPlayRoute, demuxedAudioLive: demuxedAudioLive,
                 mlScaleFactors: mlScaleFactors, scaler: scaler, isTenBit420: isTenBit420, fullHD: fullHD,
-                stageFailedEarlier: { UpscaleFailureMemory.contains($0, frameRate: frameRate) })
+                ewa: ewa, stageFailedEarlier: { UpscaleFailureMemory.contains($0, frameRate: frameRate) })
         }
-        let decision = decide(options.upscaleScaler)
+        var decision = decide(options.upscaleScaler)
+        // EWA that overran here before starts on the separable Lanczos-3, as its overrun falls back to.
+        if let plan = decision.plan, plan.ewa != nil,
+           let overrun = EWACostMemory.overrun(covering: plan, frameInterval: frameRate.map { 1 / $0 }) {
+            EngineLog.emit(String(format: "[Upscale] EWA Lanczos overran on this device earlier (%.1f ms at %.1f ms), "
+                                  + "using Lanczos", overrun.meanMs, overrun.frameInterval * 1000), category: .engine)
+            decision = decide(options.upscaleScaler, ewa: nil)
+        }
         // AE#1039: line art that overran here before starts on the rung it fell back to.
         if let plan = decision.plan, plan.scaler == .lineArt,
            let overrun = LineArtCostMemory.overrun(covering: plan, frameInterval: frameRate.map { 1 / $0 }, rung: .upscale) {
             // The fallback's own scaler, decided as if asked for: a 1080p source falls to Lanczos.
             let next = UpscaleRouteDecision.lineArtFallback(for: plan, eightBit: isEightBit420,
                                                             mlScaleFactors: mlScaleFactors)?.scaler
-            let fallback = next.map { decide($0, preference: true, fullHD: false) } ?? .notTaken(.stageFailedEarlier)
+            let fallback = next.map { decide($0, preference: true, fullHD: false, ewa: nil) } ?? .notTaken(.stageFailedEarlier)
             EngineLog.emit(String(format: "[Upscale] line art overran on this device earlier (%.1f ms at %.1f ms), %@",
                                   overrun.meanMs, overrun.frameInterval * 1000,
                                   fallback.plan.map { $0.scaler == .lanczos ? "using Lanczos" : "using the automatic scaler" }

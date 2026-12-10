@@ -326,16 +326,17 @@ With `LoadOptions.upscalesLowResolutionVideo` (#846, AE#1039), `load()` asks `Up
 - `.automatic`: VideoToolbox low-latency super resolution on the Neural Engine where the device offers a scale factor, then MetalFX Spatial to the target size.
 - `.lineArt`: Anime4K's 2x upscale and restore networks as Metal compute kernels (`LineArtShaderSource`), then a bilinear resample.
 - `.lanczos`: Lanczos-3 on the Y'CbCr planes, rows then columns in one kernel per plane, straight to the target (`LanczosPlaneScaler`, taps from `LanczosTaps`). No RGB texture and no colour arithmetic.
+- `.lanczos` with `LoadOptions.ewaLanczos`: libplacebo's EWA Lanczos on the same planes, one radial pass per plane (`EWAPlaneScaler`, weights from `EWATaps`). A ratio that repeats every 4 outputs or fewer runs a kernel generated for the plan with its weights compiled in; a target within 8 samples of such a ratio takes it, centered with a black border; any other ratio runs a table-driven kernel at about ten times the cost. See [api.md, `ewaLanczos`](api.md#ewalanczos).
 - The stage returns nil whenever the original frame should go out instead. Its VideoToolbox session is built off the decode thread (about 4 s cold on Apple TV), and frames pass through unchanged until it is ready.
 
 **Budget.** Over a 48-frame window the stage's mean time must stay under 90% of the frame interval. The time counted is how long each frame holds the decoder's thread ([two frames in flight](#two-frames-in-flight-on-the-gpu)).
 
-- An overrun first drops one rung: MetalFX after an ML pass, or the line-art restore pass and then line art itself, for the automatic scaler (8-bit below 1080p with a VT pass) or Lanczos (everything else, `lineArtFallback`).
+- An overrun first drops one rung: MetalFX after an ML pass, or the line-art restore pass and then line art itself, for the automatic scaler (8-bit below 1080p with a VT pass) or Lanczos (everything else, `lineArtFallback`), or EWA Lanczos for the separable Lanczos-3 (`EWACostMemory` remembers it for the process).
 - Three ML failures in a row drop the VideoToolbox pass: MetalFX alone to the same target (AE#957). If the pass never delivered a frame, `MLRefusalMemory` stops offering ML factors for the process. An A12 Apple TV on tvOS 27.2 reports VT super resolution and fails every pass ([measurements](measurements.md#upscale-stage-on-the-a12-ae957)).
 - A further overrun, or three failures in a row of anything else, disables the stage for the session.
 - If only the stage had put a URL VOD session on the software path, the session is then rebuilt on the native path (`upscaleDisableReturnsToNative`).
 
-`$activeUpscale` publishes what runs. See [api.md, `upscalesLowResolutionVideo`](api.md#upscaleslowresolutionvideo). To time each plan on a device, [`aetherctl bench`](cli.md#bench) runs the real stage (`UpscaleBenchmarkStage`) for 480p and 720p automatic, 720p MetalFX only, both line-art rungs at 1080p, and Lanczos at 1080p.
+`$activeUpscale` publishes what runs. See [api.md, `upscalesLowResolutionVideo`](api.md#upscaleslowresolutionvideo). To time each plan on a device, [`aetherctl bench`](cli.md#bench) runs the real stage (`UpscaleBenchmarkStage`) for 480p and 720p automatic, 720p MetalFX only, both line-art rungs at 1080p, Lanczos at 1080p, and EWA Lanczos at 1080p, 1916x1036 and 1904x800 (one case per kernel).
 
 **The frame chain** (`FrameChain`, AE#957) is what the line-art scaler runs on. It turns the 4:2:0 frame into a half-float RGB texture, runs its stages, and turns the result back into the input's format at the target size, all in one command buffer.
 
@@ -350,7 +351,7 @@ With `LoadOptions.upscalesLowResolutionVideo` (#846, AE#1039), `load()` asks `Up
 - The frame chain and the MetalFX conversion sample the chroma bilinearly at each luma sample's own position. The frame chain already sampled bilinearly, so its timings above stand. The MetalFX conversion read the nearest chroma sample before and now takes a filtered fetch per pixel.
 - On the way back, a 2x2 block's chroma is the block's RGB taken at the chroma sample's position. That is the mean of the block for centred chroma and the mean of its left column for left-sited chroma, with no samples from outside the block.
 - On an axis where chroma sits on a luma sample, that is a point sample without a prefilter. In a same-size round trip it is the exact inverse of the read. A [1, 2, 1] prefilter would need the neighbouring block, which the line-art output kernel does not have, and at 2x the chroma in the scaled picture comes from the source's chroma plane, a quarter of the target width, so there is little for it to remove.
-- Lanczos scales the chroma plane on its own, so its chroma taps move each output sample's source position by the siting (`LanczosTaps`, `offset`).
+- Lanczos scales the chroma plane on its own, so its chroma taps move each output sample's source position by the siting (`LanczosTaps`, `offset`). EWA Lanczos places its chroma samples the same way (`EWATaps.position`); a frame with a siting not seen before compiles its chroma kernel on the encoding thread, once.
 - Before this, every scaler treated chroma as centred. Left-sited chroma came out half a target pixel to the right at 2x, a colour edge beside its luma edge. A same-size round trip blurred each chroma sample with its neighbours, by up to 72 codes (10-bit) on hard chroma edges in `ChromaSitingTests`.
 
 **Colour volume.** Each stage declares the colour volume of its output (`FrameChainStage.outputColorVolume`), and the chain writes the frames' HDR10 metadata from it. Without that, a stage that tone maps to the display's peak would still go out with the source's metadata, and the display would tone map a second time.

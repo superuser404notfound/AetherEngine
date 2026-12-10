@@ -735,6 +735,14 @@ public struct LoadOptions: Sendable, Equatable {
     /// Default false. A tuning field like `upscalesLowResolutionVideo`.
     public var upscalesFullHDVideo: Bool = false
 
+    /// Runs every Lanczos plan (`upscalesFullHDVideo`, and `upscaleScaler` `.lanczos`) as libplacebo's EWA
+    /// Lanczos instead of the separable Lanczos-3: one radial (polar) pass per plane, with the filter,
+    /// anti-ringing and sigmoid these settings name. nil (the default) keeps the separable Lanczos-3. A
+    /// line-art stage that falls back to Lanczos takes the separable one, since it fell back for cost. EWA
+    /// that overruns the frame budget falls back to the separable Lanczos-3 for the session. Ignored while
+    /// no Lanczos plan runs. A tuning field like `upscalesLowResolutionVideo`.
+    public var ewaLanczos: EWALanczosSettings?
+
     /// Opt in to picture processing for HDR10 titles brighter than the display (#957). nil (the default)
     /// is off.
     ///
@@ -1574,6 +1582,7 @@ public struct LoadOptions: Sendable, Equatable {
         upscalesLowResolutionVideo: Bool = false,
         upscaleScaler: UpscaleScaler = .automatic,
         upscalesFullHDVideo: Bool = false,
+        ewaLanczos: EWALanczosSettings? = nil,
         videoProcessing: VideoProcessingOptions? = nil,
         matchContentEnabled: Bool = true,
         panelIsInHDRMode: Bool = false,
@@ -1664,6 +1673,7 @@ public struct LoadOptions: Sendable, Equatable {
         self.upscalesLowResolutionVideo = upscalesLowResolutionVideo
         self.upscaleScaler = upscaleScaler
         self.upscalesFullHDVideo = upscalesFullHDVideo
+        self.ewaLanczos = ewaLanczos
         self.videoProcessing = videoProcessing
         self.matchContentEnabled = matchContentEnabled
         self.panelIsInHDRMode = panelIsInHDRMode
@@ -2513,6 +2523,35 @@ public enum UpscaleScaler: Sendable, Hashable {
     case lanczos
 }
 
+/// libplacebo's EWA ("elliptical weighted average") Lanczos, as `LoadOptions.ewaLanczos` runs it in place
+/// of the separable Lanczos-3. The defaults are libplacebo's: `ewa_lanczos`, the filter's own anti-ringing,
+/// no sigmoid (libplacebo's renderer sigmoidizes RGB; here it is an option on the luma plane).
+public struct EWALanczosSettings: Sendable, Hashable {
+    /// libplacebo's three EWA Lanczos presets: a jinc windowed by a jinc, cut where it falls below 1e-3.
+    public enum Filter: String, Sendable, Hashable, CaseIterable {
+        /// `ewa_lanczos`: radius 3.2383 (the third zero of jinc), no blur.
+        case ewaLanczos
+        /// `ewa_lanczossharp`: as `ewaLanczos`, blur 0.98125 (sharper). libplacebo's `high_quality` upscaler.
+        case ewaLanczosSharp
+        /// `ewa_lanczos4sharpest`: radius 4.2411, blur 0.88451, its own anti-ringing 0.8. The slowest.
+        case ewaLanczos4Sharpest
+    }
+
+    public var filter: Filter
+    /// Anti-ringing strength, 0 to 1: a soft clamp of each output to the range of the taps inside the
+    /// kernel's first zero. nil (the default) is the filter's own value (0, 0, 0.8), as in libplacebo.
+    public var antiringing: Float?
+    /// Sigmoidizes the luma plane around the scaling (libplacebo's center 0.75, slope 6.5), which softens
+    /// the dark halos beside bright edges. Default false.
+    public var sigmoid: Bool
+
+    public init(filter: Filter = .ewaLanczos, antiringing: Float? = nil, sigmoid: Bool = false) {
+        self.filter = filter
+        self.antiringing = antiringing
+        self.sigmoid = sigmoid
+    }
+}
+
 /// What the low-resolution upscale stage is doing for the current session (#846), published as
 /// `AetherEngine.activeUpscale` once the first upscaled frame is delivered, nil otherwise.
 public struct UpscaleStatus: Sendable, Equatable {
@@ -2532,10 +2571,14 @@ public struct UpscaleStatus: Sendable, Equatable {
     public let degraded: Bool
     /// The scaler the stage runs (`LoadOptions.upscaleScaler`).
     public let scaler: UpscaleScaler
+    /// The EWA settings a `.lanczos` stage runs (`LoadOptions.ewaLanczos`), nil for the separable Lanczos-3
+    /// and every other scaler. nil again after EWA overran and fell back.
+    public let ewaLanczos: EWALanczosSettings?
 
     init(plan: UpscalePlan, degraded: Bool = false, disabledReason: String? = nil) {
         sourceSize = CGSize(width: plan.sourceWidth, height: plan.sourceHeight)
         scaler = plan.scaler
+        ewaLanczos = plan.ewa
         mlScale = plan.mlScale
         targetSize = CGSize(width: plan.targetWidth, height: plan.targetHeight)
         self.degraded = degraded
@@ -2556,13 +2599,15 @@ public struct UpscaleStatus: Sendable, Equatable {
                       targetSize: current?.targetSize ?? CGSize(width: plan.targetWidth, height: plan.targetHeight),
                       degraded: current?.degraded ?? false,
                       scaler: current?.scaler ?? plan.scaler,
+                      ewaLanczos: current.map(\.ewaLanczos) ?? plan.ewa,
                       disabledReason: reason)
     }
 
     private init(sourceSize: CGSize, mlScale: Float?, targetSize: CGSize, degraded: Bool, scaler: UpscaleScaler,
-                 disabledReason: String?) {
+                 ewaLanczos: EWALanczosSettings?, disabledReason: String?) {
         self.sourceSize = sourceSize
         self.scaler = scaler
+        self.ewaLanczos = ewaLanczos
         self.mlScale = mlScale
         self.targetSize = targetSize
         self.degraded = degraded
