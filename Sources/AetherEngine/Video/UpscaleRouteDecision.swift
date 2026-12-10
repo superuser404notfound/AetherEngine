@@ -383,13 +383,23 @@ enum UpscaleFailureMemory {
 /// Line-art overruns seen in this process, per rung: a later source at least as large, at a frame interval
 /// no longer, would overrun again. A restore overrun starts later stages without the restore pass, an
 /// upscale overrun makes the load decide for the automatic scaler instead (AE#1039).
+///
+/// An overrun counts for later stages only once it happened twice (`strikesToRemember`). One window over
+/// budget can be the device rather than the stage: a GPU still clocked down after a pause, a burst of other
+/// GPU work, a thermal dip. That costs the stage it happened in, and the next stage tries again; a stage
+/// that cannot keep up overruns there too and is then remembered.
 enum LineArtCostMemory {
     enum Rung: Sendable { case restore, upscale }
+
+    /// Overruns of a stage this one covers before a later stage starts on the fallback.
+    static let strikesToRemember = 2
 
     struct Overrun: Equatable, Sendable {
         var width: Int, height: Int
         var frameInterval: Double
         var meanMs: Double
+        /// How often an overrun this entry stands for was recorded.
+        var strikes = 1
         var pixels: Int { width * height }
 
         /// 1% slack, so 24 fps counts as at least as fast as 23.976.
@@ -404,10 +414,19 @@ enum LineArtCostMemory {
     static func record(_ overrun: Overrun, rung: Rung) {
         lock.lock(); defer { lock.unlock() }
         var list = overruns[rung] ?? []
-        guard !list.contains(where: { $0.pixels <= overrun.pixels && $0.frameInterval >= overrun.frameInterval })
-        else { return }
+        // One already standing for this one (as light and as slow, or lighter and slower) takes the strike.
+        if let i = list.firstIndex(where: { $0.pixels <= overrun.pixels && $0.frameInterval >= overrun.frameInterval }) {
+            list[i].strikes += 1
+            overruns[rung] = list
+            return
+        }
+        // Entries this one stands for give it their strikes.
+        let carried = list.filter { $0.pixels >= overrun.pixels && $0.frameInterval <= overrun.frameInterval }
+            .reduce(0) { $0 + $1.strikes }
         list.removeAll { $0.pixels >= overrun.pixels && $0.frameInterval <= overrun.frameInterval }
-        list.append(overrun)
+        var entry = overrun
+        entry.strikes = max(overrun.strikes, 1) + carried
+        list.append(entry)
         overruns[rung] = list
     }
 
@@ -417,6 +436,7 @@ enum LineArtCostMemory {
         lock.lock(); defer { lock.unlock() }
         let pixels = plan.sourceWidth * plan.sourceHeight
         return (overruns[rung] ?? []).first { o in
+            guard o.strikes >= strikesToRemember else { return false }
             guard let frameInterval else { return pixels >= o.pixels }
             return o.covers(pixels: pixels, frameInterval: frameInterval)
         }

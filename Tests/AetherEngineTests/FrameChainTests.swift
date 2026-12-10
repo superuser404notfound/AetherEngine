@@ -352,6 +352,12 @@ struct LineArtUpscalerTests {
         #expect(up.upscale(input, pts: .invalid) != nil, "the Lanczos stage delivers frames")
         for _ in 0..<47 { _ = up.upscale(input, pts: .invalid) }
         #expect(up.isDisabled)
+        // One stage's overruns are one strike each: the next stage tries again.
+        #expect(LineArtCostMemory.overrun(covering: p, frameInterval: 0.0001, rung: .restore) == nil)
+        #expect(LineArtCostMemory.overrun(covering: p, frameInterval: 0.0001, rung: .upscale) == nil)
+        let again = try #require(FrameUpscaler(plan: p, frameInterval: 0.0001))
+        #expect(again.runsLineArtRestore, "one strike leaves the restore pass in")
+        for _ in 0..<(48 + 48) { _ = again.upscale(input, pts: .invalid) }
         #expect(LineArtCostMemory.overrun(covering: p, frameInterval: 0.0001, rung: .restore) != nil)
         #expect(LineArtCostMemory.overrun(covering: p, frameInterval: 0.0001, rung: .upscale) != nil)
     }
@@ -362,6 +368,7 @@ struct LineArtUpscalerTests {
     func aRememberedRestoreOverrunStartsWithoutIt() throws {
         FrameUpscaler.resetLineArtCostMemoryForTesting()
         defer { FrameUpscaler.resetLineArtCostMemoryForTesting() }
+        LineArtCostMemory.record(.init(width: 1280, height: 720, frameInterval: 1.0 / 24, meanMs: 40), rung: .restore)
         LineArtCostMemory.record(.init(width: 1280, height: 720, frameInterval: 1.0 / 24, meanMs: 40), rung: .restore)
         let covered = try #require(FrameUpscaler(plan: try plan(1920, 1080), frameInterval: 1.0 / 24))
         #expect(!covered.runsLineArtRestore)

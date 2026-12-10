@@ -147,15 +147,6 @@ extension AetherEngine {
             throw AetherEngineError.sessionNotReloadable(refusal)
         }
 
-        // A viewer who turns the stage on again asks for it to be tried again: an overrun or a disable the
-        // process remembered (often a GPU still clocked down after a pause) would otherwise pick the
-        // fallback for every later load, this one included, until the app restarts.
-        if SessionOptionCorrection.turnsUpscaleOn(current: loadedOptions, proposed: proposed) {
-            UpscaleCostMemories.forget()
-            EngineLog.emit("[Upscale] turned on again: remembered overruns forgotten, the stage is tried as asked",
-                           category: .engine)
-        }
-
         // #957: the same shape for the picture processing.
         if let refusal = SessionOptionCorrection.videoProcessingRouteRefusal(
             isCustomSource: isCustomSource, current: loadedOptions, proposed: proposed
@@ -178,6 +169,16 @@ extension AetherEngine {
                 category: .engine
             )
             throw AetherEngineError.sessionNotReloadable(refusal)
+        }
+
+        // A viewer who turns the stage on again asks for it to be tried again: an overrun or a disable the
+        // process remembered (often a GPU still clocked down after a pause) would otherwise pick the
+        // fallback for every later load, this one included, until the app restarts. After every refusal
+        // above, so a correction that is turned down forgets nothing.
+        if SessionOptionCorrection.turnsUpscaleOn(current: loadedOptions, proposed: proposed) {
+            UpscaleCostMemories.forget()
+            EngineLog.emit("[Upscale] turned on again: remembered overruns forgotten, the stage is tried as asked",
+                           category: .engine)
         }
 
         // Stating the no-op matters for the same reason #364's teletext switch states it: a host
@@ -579,10 +580,11 @@ enum SessionOptionCorrection {
         return .upscaleRouteNeedsFreshLoad
     }
 
-    /// Whether a correction turns `upscalesLowResolutionVideo` or `upscalesFullHDVideo` on.
+    /// Whether a correction turns upscaling on: neither `upscalesLowResolutionVideo` nor
+    /// `upscalesFullHDVideo` was on, and one of them is now (either one alone takes the stage).
     static func turnsUpscaleOn(current: LoadOptions, proposed: LoadOptions) -> Bool {
-        (proposed.upscalesLowResolutionVideo && !current.upscalesLowResolutionVideo)
-            || (proposed.upscalesFullHDVideo && !current.upscalesFullHDVideo)
+        (proposed.upscalesLowResolutionVideo || proposed.upscalesFullHDVideo)
+            && !(current.upscalesLowResolutionVideo || current.upscalesFullHDVideo)
     }
 
     /// Why a correction of `videoProcessing` cannot be honoured, or nil when it can (#957). Same rule as
