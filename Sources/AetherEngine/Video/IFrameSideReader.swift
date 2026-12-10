@@ -10,6 +10,8 @@ final class IFrameSideReader: @unchecked Sendable {
     private let cleanup: () -> Void
     private let convertP7ToProfile81: Bool
     private let nalFraming: VideoNALFraming
+    /// `LoadOptions.hdr10PlusHandling == .strip`: the trick-play keyframes lose their HDR10+ like the playing samples.
+    private let stripHDR10PlusCodec: AVCodecID?
     private let readDeadlineSeconds: TimeInterval
     private let now: () -> Date
 
@@ -49,12 +51,14 @@ final class IFrameSideReader: @unchecked Sendable {
          cleanup: @escaping () -> Void = {},
          convertP7ToProfile81: Bool = false,
          nalFraming: VideoNALFraming = .lengthPrefixed(size: 4),
+         stripHDR10PlusCodec: AVCodecID? = nil,
          readDeadlineSeconds: TimeInterval = 8,
          now: @escaping () -> Date = Date.init) {
         self.open = open
         self.cleanup = cleanup
         self.convertP7ToProfile81 = convertP7ToProfile81
         self.nalFraming = nalFraming
+        self.stripHDR10PlusCodec = stripHDR10PlusCodec
         self.readDeadlineSeconds = readDeadlineSeconds
         self.now = now
     }
@@ -163,6 +167,9 @@ final class IFrameSideReader: @unchecked Sendable {
                   (packet.pointee.flags & AV_PKT_FLAG_KEY) != 0 else { continue }
             if convertP7ToProfile81 {
                 _ = DoviRpuConverter.convertPacketToProfile81(packet, framing: nalFraming)
+            }
+            if let codecID = stripHDR10PlusCodec {
+                HDR10PlusMetadataScan.stripHDR10Plus(packet, codecID: codecID, framing: nalFraming)
             }
             guard let bytes = packet.pointee.data, packet.pointee.size > 0 else { return nil }
             let size = Int(packet.pointee.size)

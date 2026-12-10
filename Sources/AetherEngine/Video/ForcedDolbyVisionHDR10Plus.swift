@@ -28,7 +28,7 @@ enum ForcedDolbyVisionHDR10Plus {
         dvBLCompatID: Int?,
         isLive: Bool,
         isSourceSeekable: Bool,
-        hdr10PlusHandling: HDR10PlusHandling = .keep
+        hdr10PlusHandling: HDR10PlusHandling
     ) -> Bool {
         // A session that strips HDR10+ has none to yield to.
         guard hdr10PlusHandling == .keep else { return false }
@@ -48,7 +48,7 @@ enum ForcedDolbyVisionHDR10Plus {
 
     /// Whether the forced route yields for this session.
     static func yieldsToHDR10Plus(preferHDR10Plus: Bool, sourceCarriesHDR10Plus: Bool,
-                                  hdr10PlusHandling: HDR10PlusHandling = .keep) -> Bool {
+                                  hdr10PlusHandling: HDR10PlusHandling) -> Bool {
         preferHDR10Plus && sourceCarriesHDR10Plus && hdr10PlusHandling == .keep
     }
 

@@ -131,9 +131,9 @@ struct ForcedDolbyVisionHDR10PlusTests {
 
     @Test("the route yields only when the host prefers HDR10+ and the source carries it")
     func yieldNeedsBoth() {
-        #expect(ForcedDolbyVisionHDR10Plus.yieldsToHDR10Plus(preferHDR10Plus: true, sourceCarriesHDR10Plus: true))
-        #expect(!ForcedDolbyVisionHDR10Plus.yieldsToHDR10Plus(preferHDR10Plus: true, sourceCarriesHDR10Plus: false))
-        #expect(!ForcedDolbyVisionHDR10Plus.yieldsToHDR10Plus(preferHDR10Plus: false, sourceCarriesHDR10Plus: true))
+        #expect(ForcedDolbyVisionHDR10Plus.yieldsToHDR10Plus(preferHDR10Plus: true, sourceCarriesHDR10Plus: true, hdr10PlusHandling: .keep))
+        #expect(!ForcedDolbyVisionHDR10Plus.yieldsToHDR10Plus(preferHDR10Plus: true, sourceCarriesHDR10Plus: false, hdr10PlusHandling: .keep))
+        #expect(!ForcedDolbyVisionHDR10Plus.yieldsToHDR10Plus(preferHDR10Plus: false, sourceCarriesHDR10Plus: true, hdr10PlusHandling: .keep))
     }
 
     @Test("a session that strips HDR10+ never yields to it")

@@ -256,7 +256,9 @@ extension AetherEngine {
         // `load`, but the custom-source branch reaches `reloadWithAudioOverride`, which reads
         // `loadedOptions` field by field at reload time and never takes a struct. One write covers
         // both, and the didSet's route recompute cannot move (`nativeRemoteHLS` is refused above).
+        let hdr10PlusHandlingChanged = proposed.hdr10PlusHandling != loadedOptions.hdr10PlusHandling
         applySessionOptionCorrection(proposed)
+        if hdr10PlusHandlingChanged { forgetHDR10PlusEvidence() }
         // AE#560: a reload re-opens the source, which can come back with different codecs or a
         // different program, so the recording ends as a source reset rather than as a session end.
         // stopInternal's own call further down is then a no-op.

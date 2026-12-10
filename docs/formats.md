@@ -822,11 +822,13 @@ HDR10+ metadata (ST 2094-40) stays in the HEVC bitstream as user-data-registered
 
 **Removing HDR10+.** `LoadOptions.hdr10PlusHandling = .strip` presents an HDR10+ source as plain HDR10.
 
-- **Native path.** Before the packet is muxed, the producer removes each SEI message that carries a valid ST 2094-40 payload (judged with the same validator the detection uses), and `AV_PKT_DATA_DYNAMIC_HDR10_PLUS` side data. Only those messages go: mastering display, content light level, A53 captions and any other message in the same SEI unit stay, and a unit left with no message is dropped. H.264 and HEVC; other codecs pass unchanged. A malformed packet passes unchanged.
+- **Native path.** Before the packet is muxed (and in the keyframes of the I-frame playlist), the producer removes each SEI message that carries a valid ST 2094-40 payload (judged with the same validator the detection uses), and `AV_PKT_DATA_DYNAMIC_HDR10_PLUS` side data. Only those messages go. Mastering display, content light level, A53 captions and any other message in the same SEI unit stay, and a unit left with no message is dropped. This covers H.264 and HEVC, other codecs pass unchanged. A malformed packet passes unchanged.
 - **Software host.** No frame carries `kCMSampleAttachmentKey_HDR10PlusPerFrameData`, and the tone mapper treats every frame as plain HDR10.
 - The strip runs before the detection, so `videoFormat` stays `.hdr10`.
 - Dolby Vision RPUs, the static HDR10 metadata and every other NAL unit stay.
-- **With the forced Dolby Vision route.** A stripped session has no HDR10+ to keep, so `preferHDR10PlusOverForcedDolbyVision` never makes `forceDolbyVisionOnNonDVDisplay` yield: the load skips the head scan and takes the forced route as if the source carried none.
+- **With the forced Dolby Vision route.** A stripped session has no HDR10+ to keep, so `preferHDR10PlusOverForcedDolbyVision` never makes `forceDolbyVisionOnNonDVDisplay` yield. The load skips the head scan and takes the forced route as if the source carried none.
+- **Not on `nativeRemoteHLS`.** That route hands AVPlayer the origin's own segments, which the engine never touches, so their HDR10+ stays.
+- **Switched mid-session.** A correction through `reloadAtCurrentPosition(applying:)` drops the HDR10+ label the old session found. The rebuilt session sets it again only where it keeps HDR10+.
 - A host uses it to show the same title with and without the dynamic metadata, or for a panel that handles HDR10+ badly. The default is `.keep`.
 
 **The metadata probe.** The opt-in metadata probe uses the same structural validator.

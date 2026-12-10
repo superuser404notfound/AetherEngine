@@ -4361,7 +4361,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
             },
             cleanup: { custom?.reader.close() },
             convertP7ToProfile81: cfg.convertP7ToProfile81,
-            nalFraming: framing)
+            nalFraming: framing,
+            stripHDR10PlusCodec: stripsHDR10Plus ? cfg.codecpar.pointee.codec_id : nil)
         return IFrameRendition(
             entries: entries,
             cache: cache,

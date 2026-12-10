@@ -5506,11 +5506,16 @@ final class HLSSegmentProducer: @unchecked Sendable {
         packet.pointee.stream_index = muxer.videoOutputStreamIndex
 
         // Before the detection below, so a stripped stream never flips `videoFormat` to `.hdr10Plus`.
-        if stripsHDR10Plus {
-            HDR10PlusMetadataScan.stripHDR10Plus(packet, codecID: videoConfig.codecpar.pointee.codec_id, framing: a53NALFraming)
+        // After a strip of H.264 / HEVC the scan can never match, and it would otherwise run on every
+        // packet for the whole session, since nothing latches `hdr10PlusDetected`. AV1 is not stripped
+        // and keeps its scan.
+        let videoCodec = videoConfig.codecpar.pointee.codec_id
+        let strippedThisCodec = stripsHDR10Plus && (videoCodec == AV_CODEC_ID_HEVC || videoCodec == AV_CODEC_ID_H264)
+        if strippedThisCodec {
+            HDR10PlusMetadataScan.stripHDR10Plus(packet, codecID: videoCodec, framing: a53NALFraming)
         }
 
-        if !hdr10PlusDetected, HDR10PlusMetadataScan.packetCarriesHDR10Plus(
+        if !hdr10PlusDetected, !strippedThisCodec, HDR10PlusMetadataScan.packetCarriesHDR10Plus(
             packet, codecParameters: videoConfig.codecpar, framing: a53NALFraming
         ) {
             hdr10PlusDetected = true

@@ -18,8 +18,8 @@ the public-API contract.
   side data before muxing (other messages in the same SEI unit, such as mastering display or captions, stay),
   the software host attaches no HDR10+ to its frames, and `videoFormat` reads `.hdr10`. Dolby Vision RPUs and
   the static HDR10 metadata stay, and `preferHDR10PlusOverForcedDolbyVision` no longer yields to HDR10+ the
-  session strips. On the native path an AV1 source keeps its HDR10+ OBU metadata. The default, `.keep`,
-  changes nothing.
+  session strips. On the native path an AV1 source keeps its HDR10+ OBU metadata, and a `nativeRemoteHLS`
+  session plays the origin's segments untouched. The default, `.keep`, changes nothing.
 
 ### Fixed
 

@@ -132,6 +132,18 @@ extension AetherEngine {
         titleChanged ? DynamicRangeSourceInputs(stream: reopenedVideoStream) : nil
     }
 
+    /// A `hdr10PlusHandling` correction. The HDR10+ the outgoing session saw says nothing about what the
+    /// rebuilt one presents, and a rebuild keeps the evidence otherwise, so a switch to `.strip` went on
+    /// reading `.hdr10Plus` and refusing video processing. The rebuilt session detects HDR10+ again where it
+    /// keeps it (`.keep`, or an AV1 source the native path does not strip). `.hdr10Plus` only ever comes
+    /// from that evidence, so `.hdr10` is the label without it.
+    func forgetHDR10PlusEvidence() {
+        sourceCarriesHDR10PlusMetadata = false
+        if sourceVideoFormat == .hdr10Plus { sourceVideoFormat = .hdr10 }
+        if routeVideoFormat == .hdr10Plus { routeVideoFormat = .hdr10 }
+        if videoFormat == .hdr10Plus { videoFormat = .hdr10 }
+    }
+
     /// Adopt a reopened title's source inputs. The HDR10+ evidence belonged to the outgoing title; the
     /// rebuilt session detects the new one's T.35 payload itself.
     func adoptRebuildSourceInputs(_ inputs: DynamicRangeSourceInputs) {

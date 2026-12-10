@@ -6,8 +6,11 @@ import AetherLibavutil
 public enum HDR10PlusHandling: String, Sendable, Equatable, CaseIterable {
     /// Pass it through untouched. The default.
     case keep
-    /// Remove it, so the stream presents (and `videoFormat` reads) as plain HDR10: the native path drops the
-    /// ST 2094-40 SEI messages before muxing, and the software host attaches no HDR10+ to its frames.
+    /// Remove it, so the stream presents (and `videoFormat` reads) as plain HDR10. The native path drops the
+    /// ST 2094-40 SEI messages of H.264 and HEVC before muxing, and the software host attaches no HDR10+ to
+    /// its frames. Two exceptions. On the native path an AV1 source keeps its HDR10+ OBU metadata and still
+    /// reads `.hdr10Plus`. A `nativeRemoteHLS` session plays the origin's segments untouched, so nothing
+    /// is stripped there.
     case strip
 }
 
@@ -73,7 +76,10 @@ extension HDR10PlusMetadataScan {
         guard nal.count > headerSize, let base = nal.baseAddress else { return .unchanged }
         let isSEI = hevc ? [39, 40].contains((nal[0] >> 1) & 0x3F) : nal[0] & 0x1F == 6
         guard isSEI, mayContainT35Header(base, size: nal.count) else { return .unchanged }
-        let rbsp = unescapeRBSP(nal[headerSize...])
+        var rbsp = unescapeRBSP(nal[headerSize...])
+        // A length-prefixed unit can keep trailing_zero_8bits inside its length (Annex B trims them). Read
+        // as messages they would come back as empty payloads of type 128 and 0, so they go before the parse.
+        while rbsp.last == 0 { rbsp.removeLast() }
         var kept: [UInt8] = []
         var removed = false
         var offset = 0

@@ -190,6 +190,35 @@ struct HDR10PlusStripTests {
         #expect(escaped.withUnsafeBufferPointer { HDR10PlusMetadataScan.unescapeRBSP($0[...]) } == rbsp)
     }
 
+    @Test("Trailing zero bytes inside a length-prefixed SEI unit are not read as messages")
+    func trailingZerosInsideTheLength() {
+        let plus = (type: 4, payload: Self.t35())
+        let mixed = Self.seiUnit([Self.masteringDisplay, plus]) + [0x00, 0x00]
+        let kept = Self.seiUnit([Self.masteringDisplay])
+        let p = Self.packet(Self.lp([Self.aud, mixed, Self.slice]))
+        defer { var q: UnsafeMutablePointer<AVPacket>? = p; av_packet_free(&q) }
+        HDR10PlusMetadataScan.stripHDR10Plus(p, codecID: AV_CODEC_ID_HEVC, framing: .lengthPrefixed(size: 4))
+        #expect(Self.contents(p) == Self.lp([Self.aud, kept, Self.slice]))
+    }
+
+    @Test("A hdr10PlusHandling correction forgets the HDR10+ the outgoing session saw")
+    @MainActor
+    func correctionForgetsEvidence() throws {
+        let engine = try AetherEngine()
+        engine.sourceCarriesHDR10PlusMetadata = true
+        engine.sourceVideoFormat = .hdr10Plus
+        engine.routeVideoFormat = .hdr10Plus
+        engine.videoFormat = .hdr10Plus
+        engine.forgetHDR10PlusEvidence()
+        #expect(!engine.sourceCarriesHDR10PlusMetadata)
+        #expect(engine.sourceVideoFormat == .hdr10)
+        #expect(engine.routeVideoFormat == .hdr10)
+        #expect(engine.videoFormat == .hdr10)
+        engine.routeVideoFormat = .dolbyVision
+        engine.forgetHDR10PlusEvidence()
+        #expect(engine.routeVideoFormat == .dolbyVision)
+    }
+
     @Test("LoadOptions defaults to keeping HDR10+")
     func optionDefault() {
         #expect(LoadOptions().hdr10PlusHandling == .keep)
