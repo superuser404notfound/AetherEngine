@@ -12,7 +12,16 @@ the public-API contract.
 
 ### Added
 
-- **`LoadOptions.ewaLanczos` runs Lanczos plans as libplacebo's EWA Lanczos.** The separable Lanczos-3 scales rows and then columns, so a diagonal edge comes out differently from a level one. `EWALanczosSettings` runs libplacebo's `ewa_lanczos` (the default), `ewa_lanczossharp` or `ewa_lanczos4sharpest` instead, one radial pass per plane with the filter's own anti-ringing and an optional sigmoid on luma. It applies to `upscalesFullHDVideo` and to `upscaleScaler = .lanczos`, and nil keeps the separable stage. At 1080p to 2160p it costs the same GPU time as the fused Lanczos-3 (0.24 ms on an M1 Max), with a kernel generated for the plan and its weights compiled in. It scores 0.35 VMAF NEG below Lanczos-3 on the 13 measured scenes and is offered for its even treatment of edge directions and for hosts that name libplacebo's scalers. An overrun falls back to the separable stage for the session. `UpscaleStatus.ewaLanczos` says what runs, and `aetherctl play --ewa-lanczos ewa_lanczos` sets it.
+- **`LoadOptions.ewaLanczos` runs libplacebo's EWA Lanczos where the ratio repeats (AE#1229).** The separable
+  Lanczos-3 scales rows, then columns, so diagonal edges step more than level ones. `EWALanczosSettings` picks
+  `ewa_lanczos` (the default), `ewa_lanczossharp` or `ewa_lanczos4sharpest`, with libplacebo's radius, blur,
+  cutoff and anti-ringing, in one radial pass per plane. At 2x and 3x (1080p and 720p to 4K) it costs what
+  Lanczos-3 costs (0.24 ms GPU at 1080p on an M1 Max) and has about half the jaggies and a third of the
+  aliasing on diagonals, at 0.1 to 0.5 VMAF NEG below. SD, HDV and every other ratio keep Lanczos-3, since EWA
+  there costs 10 to 15 times as much. A 1080p cropped a few samples is scaled 2x and centered with a border of
+  up to 8 samples. An overrun falls back to Lanczos-3 for the session, and a second one for the process.
+  `UpscaleStatus.ewaLanczos` says what runs, and `aetherctl play --ewa-lanczos ewa_lanczos` sets it. Port and
+  measurements by classicjazz.
 
 - **`LoadOptions.hdr10PlusHandling = .strip` presents an H.264 / HEVC HDR10+ source as plain HDR10.** There was no way to
   play such a title without its dynamic metadata, so a host could not show the two side by side or work

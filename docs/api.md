@@ -2976,7 +2976,7 @@ Neither live startup option (`liveStartupGraceSeconds`, `liveStartupSingleSegmen
 | `escalatesToSoftwarePath` | `true` | Whether a failing native session may be rebuilt once on the software path (AE#561). `false` surfaces the failure as `.error` instead, for a host with its own fallback ladder (AE#629). Correctable. See the note below. |
 | `upscalesLowResolutionVideo` | false | Opt in to upscaling SDR video below 1080p to the display's native pixel size (#846). See [`upscalesLowResolutionVideo`](#upscaleslowresolutionvideo). |
 | `upscalesFullHDVideo` | false | Opt in to upscaling SDR 1080p video to the display with Lanczos-3. See [`upscalesFullHDVideo`](#upscalesfullhdvideo). |
-| `ewaLanczos` | nil | An `EWALanczosSettings`: run every Lanczos plan as libplacebo's EWA Lanczos (one radial pass) instead of the separable Lanczos-3. nil keeps the separable one. See [`ewaLanczos`](#ewalanczos). |
+| `ewaLanczos` | nil | An `EWALanczosSettings`: run a Lanczos plan whose ratio repeats (1080p and 720p to 4K) as libplacebo's EWA Lanczos (one radial pass) instead of the separable Lanczos-3. nil keeps the separable one. See [`ewaLanczos`](#ewalanczos). |
 | `upscaleScaler` | `.automatic` | The scaler that upscale stage runs. `.lineArt` is a 2x line-art network for animation that also takes 1080p and 10-bit SDR (AE#1039). See [`upscaleScaler`](#upscalescaler). |
 | `videoProcessing` | nil | A `VideoProcessingOptions`: tone map HDR10 titles brighter than the display to its peak (#957). nil is off. See [`videoProcessing`](#videoprocessing). |
 | `deinterlaceMode` | `.auto` | A `DeinterlaceMode` for the software path: the Metal / VideoToolbox graph with a CPU bwdif fallback, or `.software` to force the CPU path. |
@@ -3528,7 +3528,9 @@ Opt in to upscaling SDR 1080p video to the display's native pixel size, with Lan
 
 #### `ewaLanczos`
 
-Runs every Lanczos plan (`upscalesFullHDVideo`, and `upscaleScaler = .lanczos`) as libplacebo's EWA Lanczos instead of the separable Lanczos-3. nil, the default, keeps the separable one.
+Runs a Lanczos plan (`upscalesFullHDVideo`, and `upscaleScaler = .lanczos`) as libplacebo's EWA Lanczos instead of the separable Lanczos-3, where the ratio repeats. nil, the default, keeps the separable one.
+
+**Where it runs.** Only where EWA costs what the separable stage costs: a ratio that repeats every 4 outputs or fewer (2x, 3x, 4x, 3/2, 4/3), or a target a snap reaches (below). That covers 1080p and 720p to a 4K display, their scope crops, and 720p to 1080p. Every other plan runs the separable Lanczos-3 from the start, with the option set: SD (720x480, 704x480, 640x480, 720x576), 1440x1080 HDV and any other ratio. EWA there needs the any-ratio kernel at 10 to 15 times the GPU time, which an A15 would not hold at 4K (`EWATaps.repeats`). The engine picks again at every size change, so a live channel that moves between an SD subchannel and HD switches with it.
 
 ```swift
 LoadOptions(upscalesFullHDVideo: true, ewaLanczos: EWALanczosSettings())        // libplacebo's ewa_lanczos
@@ -3567,7 +3569,7 @@ Nothing has been timed on an Apple TV yet. The separable stage read 7.7 to 8.2 m
 
 - **A ratio that repeats every 4 outputs or fewer** (2x, 3x, 3/2, 4/3), such as 1080p and 1920x800 to a 4K display, 720p to 4K, 1080p to 1440p. The kernel is generated for the plan, with every tap's weight and offset written into its source, and one thread computes one repeat (a 2x2 block at 2x). It is compiled when the stage is built and kept for the process.
 - **A target a few samples off such a ratio**, at most 8 samples smaller on an axis, both sizes even, the aspect within 0.3%. The stage scales at the repeating ratio and centers the picture in the target with a black border. 1916x1036 goes 2x to 3832x2072 inside 3840x2076, a border of 4 and 2 samples. The load logs `[Upscale] EWA Lanczos: 1916x1036 to 3832x2072, centered in 3840x2076 (repeating ratio)`.
-- **Any other ratio** (1904x800 to 3840x1612, a display size that is not a multiple). One thread per output, with the weights from a table of 1024 entries over the squared distance, interpolated linearly. It costs about ten times the repeating kernel.
+- **Any other ratio** (1904x800 to 3840x1612). One thread per output, with the weights from a table of 1024 entries over the squared distance, interpolated linearly. It costs about ten times the repeating kernel, so a plan never picks EWA at such a ratio (see where it runs). The kernel stays for a GPU whose repeating tile does not fit (below) and for `aetherctl bench`.
 
 Output samples are rounded to the plane's codes and clamped only to the code range, as with the separable stage.
 
@@ -3577,9 +3579,9 @@ Every kernel dispatches whole threadgroups, so none needs non-uniform threadgrou
 
 - Same route, sizes and bit depths as `.lanczos`. The load logs `[Upscale] taken: 1920x1080 -> 3840x2160 (EWA Lanczos: ewa_lanczos)`, and `UpscaleStatus.ewaLanczos` carries the settings.
 - **An overrun falls back to the separable Lanczos-3** on the same geometry for the rest of the session: `[Upscale] degraded: EWA Lanczos over budget (...), falling back to Lanczos`. `UpscaleStatus.ewaLanczos` is then nil and `degraded` true. A separable stage that overruns as well switches off.
-- The overrun is remembered for the process (`EWACostMemory`). A later Lanczos plan for a source at least as large, at a frame rate at least as high, starts on the separable stage and logs why.
+- A second overrun is remembered for the process (`EWACostMemory`, counted like line art's, so a GPU clock that dropped during a pause costs one session, not every later one). A later Lanczos plan for a source at least as large, at a frame rate at least as high, then starts on the separable stage and logs why.
 - A line-art stage that falls back to Lanczos takes the separable one, since it fell back for cost.
-- A mid-stream size change keeps EWA for the new Lanczos plan, unless it already fell back.
+- A mid-stream size change picks again by the same rule: EWA for a repeating ratio, the separable stage for any other, and the separable stage for the rest of the session once EWA fell back.
 
 **Correcting it.** A tuning field. On a custom `IOReader` source a change is refused with `SessionReloadRefusal.upscaleRouteNeedsFreshLoad` while a Lanczos plan can run, because the rebuild keeps the session's plan.
 

@@ -917,7 +917,7 @@ SDR video below 1080p is scaled up to the display's native size, with VideoToolb
 
 `upscalesFullHDVideo` covers 1080p, which an Apple TV otherwise scales to a 4K display bilinearly. It runs Lanczos-3, which is cheap and keeps visibly more detail. It is a separate switch because it puts most of a library on the software path.
 
-`ewaLanczos` runs libplacebo's EWA Lanczos filters in its place, for a host that offers mpv's scalers by name. It treats every edge direction the same, scores slightly lower than Lanczos-3 on VMAF, and falls back to Lanczos-3 when it overruns.
+`ewaLanczos` runs libplacebo's EWA Lanczos filters in its place, for a host that offers mpv's scalers by name. It treats every edge direction the same, with about half the jaggies on diagonals, and scores slightly lower than Lanczos-3 on VMAF. It runs where the ratio repeats (1080p and 720p to 4K); SD and other ratios keep Lanczos-3, and an overrun falls back to it.
 
 - **It moves the title onto the software path,** so that path's rules apply: PiP through `softwarePiPSource`, no native subtitle renditions.
 - **Some titles keep their usual route:** HDR, Dolby Vision, a display no larger than the source, and any AirPlay route. The load logs one `[Upscale]` line saying why.

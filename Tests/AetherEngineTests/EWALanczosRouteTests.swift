@@ -79,6 +79,23 @@ struct EWALanczosRouteTests {
         #expect(lowRes.ewa == EWALanczosSettings())
     }
 
+    /// The rule: EWA where the ratio repeats or snaps to one (1080p and 720p to 4K, a cropped 1080p), the
+    /// separable Lanczos-3 for SD, HDV and every other ratio, where EWA would cost 10 to 15 times as much.
+    @Test(arguments: [
+        (1920, 1080, 1, 1, true), (1920, 800, 1, 1, true), (1920, 804, 1, 1, true), (1280, 720, 1, 1, true),
+        (1280, 536, 1, 1, true), (960, 540, 1, 1, true), (1916, 1036, 1, 1, true),
+        (720, 480, 32, 27, false), (704, 480, 40, 33, false), (720, 480, 8, 9, false), (640, 480, 1, 1, false),
+        (720, 576, 64, 45, false), (1440, 1080, 4, 3, false), (1904, 800, 1, 1, false),
+    ])
+    func ewaRunsWhereTheRatioRepeats(width: Int, height: Int, sarNum: Int, sarDen: Int, runsEWA: Bool) throws {
+        let source = SourceGeometry(width: width, height: height, sarNum: sarNum, sarDen: sarDen)
+        let plan = try #require(decide(fullHD: true, lowRes: true, scaler: .lanczos, source: source).plan,
+                                "\(width)x\(height)")
+        #expect(plan.scaler == .lanczos)
+        #expect((plan.ewa != nil) == runsEWA, "\(width)x\(height) -> \(plan.targetWidth)x\(plan.targetHeight)")
+        #expect(plan.ewaIfRepeating(nil) == nil)
+    }
+
     @Test func changingTheSettingsForACustomSourceNeedsAFreshLoad() {
         var current = LoadOptions()
         current.upscalesFullHDVideo = true
@@ -99,6 +116,12 @@ struct EWALanczosRouteTests {
         EWACostMemory.reset()
         defer { EWACostMemory.reset() }
         EWACostMemory.record(.init(width: 1920, height: 800, frameInterval: 1.0 / 24, meanMs: 40))
+        let plan0 = UpscalePlan(sourceWidth: 1920, sourceHeight: 800, mlScale: nil, mlOutputWidth: 3840,
+                                mlOutputHeight: 1600, targetWidth: 3840, targetHeight: 1600, displayWidth: 3840,
+                                displayHeight: 2160, scaler: .lanczos, ewa: EWALanczosSettings())
+        // One overrun (a GPU clock low after a pause) is not remembered; a second one is.
+        #expect(EWACostMemory.overrun(covering: plan0, frameInterval: 1.0 / 24) == nil)
+        EWACostMemory.record(.init(width: 1920, height: 1080, frameInterval: 1.0 / 24, meanMs: 40))
         let plan = UpscalePlan(sourceWidth: 1920, sourceHeight: 1080, mlScale: nil, mlOutputWidth: 3840,
                                mlOutputHeight: 2160, targetWidth: 3840, targetHeight: 2160, displayWidth: 3840,
                                displayHeight: 2160, scaler: .lanczos, ewa: EWALanczosSettings())

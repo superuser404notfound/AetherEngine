@@ -736,6 +736,9 @@ struct EWAUpscalerTests {
         #expect(up.upscale(input, pts: .invalid) != nil, "the separable stage delivers frames")
         for _ in 0..<47 { _ = up.upscale(input, pts: .invalid) }
         #expect(up.isDisabled)
+        // One overrun costs this stage only; a second one is remembered for later plans.
+        #expect(EWACostMemory.overrun(covering: p, frameInterval: 0.0001) == nil)
+        FrameUpscaler.recordEWAOverrunForTesting(p, frameInterval: 0.0001)
         #expect(EWACostMemory.overrun(covering: p, frameInterval: 0.0001) != nil)
     }
 
@@ -751,6 +754,29 @@ struct EWAUpscalerTests {
         let cropped = try #require(up.upscale(try ChainFrames.gradient(1916, 1036, tenBit: false), pts: .invalid))
         #expect(CVPixelBufferGetWidth(cropped) == 3840 && CVPixelBufferGetHeight(cropped) == 2076)
         #expect(up.plan.ewa == EWALanczosSettings() && up.plan.sourceWidth == 1916)
+    }
+
+    /// A live channel that starts on an SD subchannel runs the separable stage there and EWA once it moves
+    /// to HD, and goes back to the separable stage for SD again.
+    @Test
+    @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
+    func anSDStartRunsEWAOnceTheChannelMovesToHD() throws {
+        FrameUpscaler.resetEWACostMemoryForTesting()
+        defer { FrameUpscaler.resetEWACostMemoryForTesting() }
+        var sd = try #require(UpscaleRouteDecision.makePlan(
+            source: SourceGeometry(width: 720, height: 480, sarNum: 32, sarDen: 27),
+            display: CGSize(width: 3840, height: 2160), mlScaleFactors: { _, _ in [] }, scaler: .lanczos))
+        sd.ewa = sd.ewaIfRepeating(EWALanczosSettings())
+        #expect(sd.ewa == nil)
+        let up = try #require(FrameUpscaler(plan: sd, frameInterval: 1.0 / 30,
+                                            sizePolicy: UpscaleSizePolicy(lowResolution: true, requested: .lanczos,
+                                                                          fullHD: true, ewa: EWALanczosSettings())))
+        _ = try #require(up.upscale(try ChainFrames.gradient(720, 480, tenBit: false), pts: .invalid))
+        #expect(up.plan.ewa == nil)
+        let hd = try #require(up.upscale(try ChainFrames.gradient(1920, 1080, tenBit: false), pts: .invalid))
+        #expect(CVPixelBufferGetWidth(hd) == 3840 && up.plan.ewa == EWALanczosSettings())
+        _ = try #require(up.upscale(try ChainFrames.gradient(720, 480, tenBit: false), pts: .invalid))
+        #expect(up.plan.ewa == nil)
     }
 }
 

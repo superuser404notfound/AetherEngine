@@ -192,6 +192,21 @@ struct EWATaps {
         return (w, h)
     }
 
+    /// Whether EWA runs at this size: both planes repeat on both axes (`period`), at the target or at the
+    /// size a snap reaches (`snappedSize`). Only there does EWA cost what the separable Lanczos-3 costs. At
+    /// any other ratio (SD to 4K, 1440x1080, odd crops) it needs the any-ratio kernel at 10 to 15 times the
+    /// GPU time, which an A15 cannot hold at 4K, so those plans run the separable Lanczos-3 from the start.
+    static func repeats(sourceWidth: Int, sourceHeight: Int, targetWidth: Int, targetHeight: Int) -> Bool {
+        let picture = snappedSize(inputWidth: sourceWidth, inputHeight: sourceHeight,
+                                  outputWidth: targetWidth, outputHeight: targetHeight)
+            ?? (targetWidth, targetHeight)
+        func both(_ w: Int, _ h: Int, _ ow: Int, _ oh: Int) -> Bool {
+            period(inputCount: w, outputCount: ow) != nil && period(inputCount: h, outputCount: oh) != nil
+        }
+        return both(sourceWidth, sourceHeight, picture.width, picture.height)
+            && both((sourceWidth + 1) / 2, (sourceHeight + 1) / 2, picture.width / 2, picture.height / 2)
+    }
+
     /// The kernel as a function of the squared distance, `count` samples from 0 to `cutRadius^2`, for the
     /// any-ratio kernel's linear lookup. Squared, so the shader needs no square root, and the jinc-jinc is
     /// smooth in it.

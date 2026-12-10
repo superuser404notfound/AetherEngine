@@ -735,9 +735,11 @@ public struct LoadOptions: Sendable, Equatable {
     /// Default false. A tuning field like `upscalesLowResolutionVideo`.
     public var upscalesFullHDVideo: Bool = false
 
-    /// Runs every Lanczos plan (`upscalesFullHDVideo`, and `upscaleScaler` `.lanczos`) as libplacebo's EWA
+    /// Runs a Lanczos plan (`upscalesFullHDVideo`, and `upscaleScaler` `.lanczos`) as libplacebo's EWA
     /// Lanczos instead of the separable Lanczos-3: one radial (polar) pass per plane, with the filter,
-    /// anti-ringing and sigmoid these settings name. nil (the default) keeps the separable Lanczos-3. A
+    /// anti-ringing and sigmoid these settings name. Only where the ratio repeats (1080p and 720p to 4K);
+    /// SD and every other ratio keep the separable stage, where EWA costs 10 to 15 times as much. nil (the
+    /// default) keeps the separable Lanczos-3. A
     /// line-art stage that falls back to Lanczos takes the separable one, since it fell back for cost. EWA
     /// that overruns the frame budget falls back to the separable Lanczos-3 for the session. Ignored while
     /// no Lanczos plan runs. A tuning field like `upscalesLowResolutionVideo`.

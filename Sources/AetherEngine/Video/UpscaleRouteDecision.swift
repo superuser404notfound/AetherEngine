@@ -36,6 +36,14 @@ struct UpscalePlan: Hashable, Sendable {
     /// A `.lanczos` plan's EWA settings (`LoadOptions.ewaLanczos`); nil runs the separable Lanczos-3.
     var ewa: EWALanczosSettings?
 
+    /// `settings` when this plan's ratio repeats (`EWATaps.repeats`), else nil: the separable Lanczos-3.
+    func ewaIfRepeating(_ settings: EWALanczosSettings?) -> EWALanczosSettings? {
+        guard let settings,
+              EWATaps.repeats(sourceWidth: sourceWidth, sourceHeight: sourceHeight,
+                              targetWidth: targetWidth, targetHeight: targetHeight) else { return nil }
+        return settings
+    }
+
     var needsMetalFX: Bool {
         scaler == .automatic && (mlOutputWidth != targetWidth || mlOutputHeight != targetHeight)
     }
@@ -139,7 +147,7 @@ enum UpscaleRouteDecision: Equatable {
               plan.targetWidth > source.width || plan.targetHeight > source.height,
               scaler != .lanczos || plan.scalesUpOnly
         else { return .notTaken(.displayNotLarger) }
-        if scaler == .lanczos { plan.ewa = ewa }
+        if scaler == .lanczos { plan.ewa = plan.ewaIfRepeating(ewa) }
         // Without MetalFX an automatic plan needs its ML pass, which then runs alone (the display scales the
         // rest). The line-art stage is plain Metal compute.
         if scaler == .automatic, !metalFXSupported, plan.needsMetalFX, plan.mlScale == nil {
@@ -492,24 +500,32 @@ enum UpscaleCostMemories {
 }
 
 /// EWA Lanczos overruns seen in this process: a later Lanczos plan for a source at least as large, at a
-/// frame interval no longer, starts on the separable Lanczos-3 instead. Here for the same reason as
-/// `LineArtCostMemory`.
+/// frame interval no longer, starts on the separable Lanczos-3 instead. Counted like `LineArtCostMemory`:
+/// one overrun costs the stage it happened in, a second one covering the same plan is remembered, so a
+/// GPU clock that dropped during a pause does not cost EWA for the rest of the process.
 enum EWACostMemory {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var overruns: [LineArtCostMemory.Overrun] = []
 
     static func record(_ overrun: LineArtCostMemory.Overrun) {
         lock.lock(); defer { lock.unlock() }
-        guard !overruns.contains(where: { $0.pixels <= overrun.pixels && $0.frameInterval >= overrun.frameInterval })
-        else { return }
+        if let i = overruns.firstIndex(where: { $0.pixels <= overrun.pixels && $0.frameInterval >= overrun.frameInterval }) {
+            overruns[i].strikes += 1
+            return
+        }
+        let carried = overruns.filter { $0.pixels >= overrun.pixels && $0.frameInterval <= overrun.frameInterval }
+            .reduce(0) { $0 + $1.strikes }
         overruns.removeAll { $0.pixels >= overrun.pixels && $0.frameInterval <= overrun.frameInterval }
-        overruns.append(overrun)
+        var entry = overrun
+        entry.strikes = max(overrun.strikes, 1) + carried
+        overruns.append(entry)
     }
 
     static func overrun(covering plan: UpscalePlan, frameInterval: Double?) -> LineArtCostMemory.Overrun? {
         lock.lock(); defer { lock.unlock() }
         let pixels = plan.sourceWidth * plan.sourceHeight
         return overruns.first { o in
+            guard o.strikes >= LineArtCostMemory.strikesToRemember else { return false }
             guard let frameInterval else { return pixels >= o.pixels }
             return o.covers(pixels: pixels, frameInterval: frameInterval)
         }

@@ -145,7 +145,9 @@ final class FrameUpscaler: @unchecked Sendable {
     private let sizePolicy: UpscaleSizePolicy?
     /// Set once a line-art overrun fell back: the fallback stays for every later size.
     private var fellBack = false
-    /// What a Lanczos plan runs at a new size: the initial plan's EWA settings, nil once EWA overran.
+    /// What a Lanczos plan runs at a new size: the option's EWA settings, nil once EWA overran. Taken from
+    /// the size policy, not the first plan, so a live channel that starts in SD (separable) runs EWA once it
+    /// moves to HD.
     private var ewa: EWALanczosSettings?
     /// The last frame's sample depth; the automatic route takes 8-bit only.
     private var lastInputEightBit = true
@@ -220,7 +222,7 @@ final class FrameUpscaler: @unchecked Sendable {
         self.initialPlan = plan
         self.buildQueue = buildQueue
         self.scaler = plan.scaler
-        self.ewa = plan.ewa
+        self.ewa = sizePolicy?.ewa ?? plan.ewa
         self.configuredInterval = frameInterval
         self.frameInterval = frameInterval
         // Without MetalFX (tvOS before 27.2, or a GPU without it) the ML pass alone is the next best:
@@ -539,7 +541,10 @@ final class FrameUpscaler: @unchecked Sendable {
             return false
         }
         // A Lanczos stage a line-art overrun fell back to stays separable: it fell back for cost.
-        if plan.scaler == .lanczos, !fellBack { plan.ewa = ewa }
+        if plan.scaler == .lanczos, !fellBack, let settings = plan.ewaIfRepeating(ewa),
+           EWACostMemory.overrun(covering: plan, frameInterval: frameInterval) == nil {
+            plan.ewa = settings
+        }
         let rebuilt: Stage
         do {
             let mlOnly = (degraded && plan.mlScale != nil)
@@ -997,6 +1002,10 @@ extension FrameUpscaler {
     static func resetMetalFXCostMemoryForTesting() { MetalFXCostMemory.reset() }
     static func resetLineArtCostMemoryForTesting() { LineArtCostMemory.reset() }
     static func resetEWACostMemoryForTesting() { EWACostMemory.reset() }
+    static func recordEWAOverrunForTesting(_ plan: UpscalePlan, frameInterval: Double) {
+        EWACostMemory.record(LineArtCostMemory.Overrun(width: plan.sourceWidth, height: plan.sourceHeight,
+                                                       frameInterval: frameInterval, meanMs: 40))
+    }
 }
 
 // MARK: - GPU state shared across rebuilds
