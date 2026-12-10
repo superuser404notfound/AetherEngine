@@ -2002,7 +2002,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         // encoder-side reorder artifact rather than an origin, so it clamps to 0.
         let formatStart = dem.formatStartTime
         sourceStartSeconds = formatStart == Int64.min ? 0 : max(0, Double(formatStart) / Double(AV_TIME_BASE))
-        let durationSeconds = dem.duration
+        var durationSeconds = dem.duration
         var plan: [Segment]
         var keyframeBytePositions: [Int64: Int64] = [:]
         planKeyframeAdvanceTicks = 0
@@ -2089,6 +2089,15 @@ public final class HLSVideoEngine: @unchecked Sendable {
                     prewarmFoundNoIndex = true
                     EngineLog.emit("[HLSVideoEngine] cue prewarm: capped at \(String(format: "%.1f", prewarmMs))ms (no usable Cues index, index points past EOF or is absent); building plan from whatever keyframes were scanned")
                 }
+            }
+
+            // AE#1236: the prewarm loaded the Cues, which is what tells an ffmpeg-written Matroska
+            // Duration (the end timestamp) from a span. Read it again before the plan uses it.
+            let indexedDuration = dem.duration
+            if indexedDuration != durationSeconds {
+                EngineLog.emit("[HLSVideoEngine] duration after the index load: "
+                    + "\(String(format: "%.3f", durationSeconds))s -> \(String(format: "%.3f", indexedDuration))s (AE#1236)")
+                durationSeconds = indexedDuration
             }
 
             // 3. Build the segment plan. Uses the same cut algorithm as libavformat's hls muxer

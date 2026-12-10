@@ -116,6 +116,7 @@ A VOD playlist lists every segment before any of them exists, so the engine must
 The plan needs the source's keyframe positions, read from the container's keyframe index:
 
 - **MKV / MP4:** from a brief cue prewarm, a bounded seek that loads the index (Matroska Cues, or the MP4 `stss` sync-sample table).
+- **The duration is read again after the prewarm.** A Matroska file that keeps the timestamps of a longer source can declare its end timestamp as its Duration (ffmpeg does, mkvmerge writes the span). Only the loaded Cues can tell the two apart, so the plan takes `duration` after the prewarm, not before it (AE#1236, [formats › Files with broken timestamps](formats.md#files-with-broken-timestamps-or-bitstreams)).
 - **No prewarm** where the seek cannot load an index or would cost too much: a forward-only source (the seek would be a linear read of the producer's only pass, AE#550), a segmented HLS ingest (every reposition refetches a segment, #268), and an MPEG-DASH source (a fragmented MP4 with no `stss`, AE#1075). `cuePrewarmMayRun` holds that rule.
 - **MPEG-TS / M2TS:** these have no index, so only whatever `avformat_find_stream_info` plus that seek happened to scan.
 
