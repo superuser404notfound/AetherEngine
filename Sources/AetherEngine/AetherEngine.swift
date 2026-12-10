@@ -3470,7 +3470,8 @@ public final class AetherEngine: ObservableObject {
 
     /// #316: the loopback origin standing in front of a remote HLS master to carry the host's declared
     /// sidecars as legible renditions. Nil whenever the bypass plays the origin URL directly, which is
-    /// every live source, every source without declared sidecars, and every refused rewrite.
+    /// every live source, every source without declared sidecars (unless a resume mounts it for the
+    /// AE#1122 warm alone), and every refused rewrite.
     var remoteHLSSubtitleProxy: RemoteHLSSubtitleProxy.Prepared?
 
     /// AE#984 R2: moves with every pick of an injected rendition, so a pick still waiting for its

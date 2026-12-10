@@ -44,7 +44,7 @@ enum RemoteHLSMasterRewrite {
         case notAPlaylist
         /// A master whose `EXT-X-STREAM-INF` tags have no URI line after them.
         case masterWithoutVariants
-        /// Nothing to inject.
+        /// Nothing to inject and no variant to serve.
         case noRenditions
     }
 
@@ -90,12 +90,15 @@ enum RemoteHLSMasterRewrite {
     /// selects an injected rendition by that NAME and hides it from the legible list by it, so it has
     /// to key on what the master says, not on the name it asked for (audit NAT-2): a sidecar that
     /// repeats another's name, or the origin's, is written with a disambiguator.
+    ///
+    /// AE#1122: `renditions` may be empty when there is a `servedVariant`. The master then only moves
+    /// that variant onto the loopback origin, and declares no subtitles group the origin did not.
     static func rewriteDeclaringNames(originPlaylist: String,
                                       originURL: URL,
                                       renditions: [Rendition],
                                       mediaPlaylistBandwidth: Int = 5_000_000,
                                       servedVariant: ServedVariant? = nil) throws -> Rewritten {
-        guard !renditions.isEmpty else { throw Refusal.noRenditions }
+        guard !renditions.isEmpty || servedVariant != nil else { throw Refusal.noRenditions }
         let lines = originPlaylist.components(separatedBy: .newlines)
         guard lines.contains(where: { $0.trimmingCharacters(in: .whitespaces).hasPrefix("#EXTM3U") }) else {
             throw Refusal.notAPlaylist
@@ -135,7 +138,7 @@ enum RemoteHLSMasterRewrite {
             $0.hasPrefix("#EXT-X-STREAM-INF:") && HLSPlaylistParser.attribute("SUBTITLES", in: $0) == nil
         }
         var targetGroups = originGroups
-        if variantsWithoutGroup || targetGroups.isEmpty {
+        if !renditions.isEmpty, variantsWithoutGroup || targetGroups.isEmpty {
             if !targetGroups.contains(injectedGroupID) { targetGroups.append(injectedGroupID) }
         }
 
@@ -163,7 +166,7 @@ enum RemoteHLSMasterRewrite {
                                                      groups: targetGroups))
                     injected = true
                 }
-                out.append(withSubtitlesGroup(trimmed))
+                out.append(renditions.isEmpty ? trimmed : withSubtitlesGroup(trimmed))
                 expectVariantURI = true
                 continue
             }
@@ -191,7 +194,8 @@ enum RemoteHLSMasterRewrite {
         lines.append(contentsOf: mediaTags(renditions: renditions,
                                            names: names,
                                            groups: [injectedGroupID]))
-        lines.append("#EXT-X-STREAM-INF:BANDWIDTH=\(bandwidth),SUBTITLES=\"\(injectedGroupID)\"")
+        lines.append("#EXT-X-STREAM-INF:BANDWIDTH=\(bandwidth)"
+                     + (renditions.isEmpty ? "" : ",SUBTITLES=\"\(injectedGroupID)\""))
         lines.append(variantLine)
         return lines.joined(separator: "\n") + "\n"
     }

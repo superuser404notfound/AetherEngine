@@ -1,6 +1,6 @@
 import Foundation
 
-/// Stands a loopback origin in front of a remote HLS master, for either of two reasons.
+/// Stands a loopback origin in front of a remote HLS master, for one of three reasons.
 ///
 /// #316: host-declared sidecars can only be declared as legible renditions through a playlist, so the
 /// engine writes a master of its own, without moving a single media byte off the origin.
@@ -22,6 +22,9 @@ import Foundation
 /// AE#1122: the variant it fetched is served to AVPlayer from here too, so AVPlayer does not fetch it a
 /// second time (0.8 to 1.8 s per fetch on a Jellyfin transcode). And on a resume, the first answer for
 /// that variant waits until the origin has been asked for the resume segment (`RemoteHLSResumeWarm`).
+/// That warm is the third reason: a resume with no sidecars and no relay mounts the stand-in for it
+/// alone. The master then injects nothing, and the stand-in is only kept when the fetched variant
+/// shows the warm applies. Otherwise AVPlayer opens the origin, as it would without the stand-in.
 enum RemoteHLSSubtitleProxy {
 
     /// A standing stand-in: the caller plays `masterURL` and owns the teardown.
@@ -32,8 +35,9 @@ enum RemoteHLSSubtitleProxy {
         /// The NAME the served master declares for each injected track, in track order (audit NAT-2).
         var renditionNames: [String] = []
 
-        /// False when the relay stands alone and nothing was injected.
-        var servesSubtitleRenditions: Bool { provider != nil }
+        /// False when nothing was injected: the relay stands alone, or the stand-in is up only for the
+        /// AE#1122 resume warm.
+        var servesSubtitleRenditions: Bool { !(provider?.tracks.isEmpty ?? true) }
 
         func tearDown() {
             provider?.cancelFill()
@@ -49,6 +53,9 @@ enum RemoteHLSSubtitleProxy {
         case notVOD
         case unusablePlaylist(String)
         case serverUnavailable(String)
+        /// AE#1122: no sidecars, and the resume warm, the only other reason to stand in without a
+        /// relay, does not apply to this playlist.
+        case noResumeWarm
     }
 
     /// Whole-operation budget. A slow origin must not add itself to time-to-first-frame; the fetches
@@ -64,8 +71,11 @@ enum RemoteHLSSubtitleProxy {
                         budgetSeconds: TimeInterval = budgetSeconds,
                         resumeWarmWaitSeconds: TimeInterval = RemoteHLSResumeWarm.waitSeconds,
                         proxied: Bool = false) async -> Prepared? {
-        guard !tracks.isEmpty || needsRelay else { return nil }
-        if !tracks.isEmpty {
+        // AE#1122: the warm needs the served variant, which a relay never has.
+        let warmsAlone = tracks.isEmpty && !needsRelay
+            && RemoteHLSResumeWarm.mayApply(startPosition: startPosition)
+        guard !tracks.isEmpty || needsRelay || warmsAlone else { return nil }
+        if !tracks.isEmpty || warmsAlone {
             do {
                 let prepared = try await build(
                     originURL: originURL, tracks: tracks, httpHeaders: httpHeaders,
@@ -73,15 +83,21 @@ enum RemoteHLSSubtitleProxy {
                     startPosition: startPosition, budgetSeconds: budgetSeconds,
                     resumeWarmWaitSeconds: resumeWarmWaitSeconds)
                 EngineLog.emit(
-                    "[AetherEngine] #316: serving \(tracks.count) external subtitle rendition(s) over a "
-                    + "rewritten master at \(prepared.masterURL.absoluteString), media "
-                    + (needsRelay ? "comes back through the AE#495 relay" : "stays at the origin"),
+                    warmsAlone
+                        ? "[AetherEngine] AE#1122: no sidecars, serving the variant over a rewritten master at "
+                            + "\(prepared.masterURL.absoluteString) for the resume warm, media stays at the origin"
+                        : "[AetherEngine] #316: serving \(tracks.count) external subtitle rendition(s) over a "
+                            + "rewritten master at \(prepared.masterURL.absoluteString), media "
+                            + (needsRelay ? "comes back through the AE#495 relay" : "stays at the origin"),
                     category: .engine)
                 return prepared
             } catch {
                 EngineLog.emit(
-                    "[AetherEngine] #316: no subtitle renditions on this remote-HLS source (\(reason(error))), "
-                    + "the declared sidecars stay host-overlay only",
+                    warmsAlone
+                        ? "[AetherEngine] AE#1122: no stand-in for this resume (\(reason(error))), AVPlayer "
+                            + "opens the origin"
+                        : "[AetherEngine] #316: no subtitle renditions on this remote-HLS source "
+                            + "(\(reason(error))), the declared sidecars stay host-overlay only",
                     category: .engine)
             }
         }
@@ -130,6 +146,9 @@ enum RemoteHLSSubtitleProxy {
         case Refusal.notVOD: return "no EXT-X-ENDLIST, so not a finished program"
         case Refusal.unusablePlaylist(let detail): return "unusable playlist: \(detail)"
         case Refusal.serverUnavailable(let detail): return "loopback origin unavailable: \(detail)"
+        case Refusal.noResumeWarm:
+            return "the resume warm does not apply (it needs one variant with EXT-X-MAP served from here, "
+                + "a start past the first segment and no byte ranges)"
         case RemoteHLSMasterRewrite.Refusal.notAPlaylist: return "origin did not answer with a playlist"
         case RemoteHLSMasterRewrite.Refusal.masterWithoutVariants: return "master declares no variant URI"
         case RemoteHLSMasterRewrite.Refusal.noRenditions: return "nothing declared to inject"
@@ -154,6 +173,11 @@ enum RemoteHLSSubtitleProxy {
         let fetched = try await fetchPlaylist(originURL, session: session, headers: httpHeaders)
         let (body, finalURL) = (fetched.body, fetched.url)
         let parsed = try parse(body, at: finalURL)
+        // AE#1122: with no sidecars only the warm could keep this stand-in, and it never runs where
+        // AVPlayer picks among variants, so that master is not worth a variant fetch.
+        if tracks.isEmpty, case .master(let master) = parsed, master.variants.count > 1 {
+            throw Refusal.noResumeWarm
+        }
         let program = try await resolveProgram(of: parsed, fetched: fetched,
                                                session: session, credentials: credentials)
         let duration = try sumSegmentDurations(program.playlist.segments)
@@ -173,6 +197,14 @@ enum RemoteHLSSubtitleProxy {
             renditions: RemoteHLSSubtitleProvider.renditions(for: tracks),
             servedVariant: servedVariant)
         let master = rewritten.master
+        let warmTarget = rewritten.servesVariant
+            ? RemoteHLSResumeWarm.target(
+                startPosition: startPosition, playlist: program.playlist, playlistURL: program.url,
+                variantCount: program.variantCount)
+            : nil
+        // AE#1122: with no sidecars the warm is the only reason to stand in. Where it does not apply,
+        // nothing is mounted and AVPlayer opens the origin, as it did before.
+        guard !tracks.isEmpty || warmTarget != nil else { throw Refusal.noResumeWarm }
 
         // The whole-program rendition is one entry with item-time cues; under a timeline origin the
         // video playlist starts at item zero, so the rendition spans the origin too.
@@ -187,9 +219,7 @@ enum RemoteHLSSubtitleProxy {
         if rewritten.servesVariant {
             provider.setVariantPlaylistBody(
                 RemoteHLSMasterRewrite.absolutizedMediaPlaylist(program.body, against: program.url))
-            if let target = RemoteHLSResumeWarm.target(
-                startPosition: startPosition, playlist: program.playlist, playlistURL: program.url,
-                variantCount: program.variantCount) {
+            if let target = warmTarget {
                 provider.setResumeWarm(RemoteHLSResumeWarm.Gate(
                     target: target, headers: credentials.headers(for: target.url),
                     startPosition: startPosition ?? 0, waitSeconds: resumeWarmWaitSeconds))

@@ -272,4 +272,111 @@ struct Issue1122ResumeWarmTests {
         #expect(variant.body.contains("\n\(server.baseURL)/videos/42/hls1/main/2.mp4\n"))
         #expect(server.requests(to: "/videos/42/main.m3u8").count == 1)
     }
+
+    // MARK: - Without sidecars
+
+    @Test("With no renditions the master only moves the served variant and declares no subtitles group")
+    func rewriteWithoutRenditionsDeclaresNoGroup() throws {
+        let served = RemoteHLSMasterRewrite.ServedVariant(
+            originURL: Self.variantURL, localURI: RemoteHLSMasterRewrite.servedVariantURI)
+        let master = try RemoteHLSMasterRewrite.rewriteDeclaringNames(
+            originPlaylist: "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=8000000\nmain.m3u8?api_key=k\n",
+            originURL: try #require(URL(string: "https://jf.test/videos/42/master.m3u8?api_key=k")),
+            renditions: [], servedVariant: served)
+        #expect(master.servesVariant)
+        #expect(master.renditionNames.isEmpty)
+        #expect(master.master == "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=8000000\n"
+                + "\(RemoteHLSMasterRewrite.servedVariantURI)\n\n")
+
+        let wrapped = try RemoteHLSMasterRewrite.rewriteDeclaringNames(
+            originPlaylist: "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6.0,\n0.mp4\n#EXT-X-ENDLIST\n",
+            originURL: Self.variantURL, renditions: [], servedVariant: served)
+        #expect(wrapped.servesVariant)
+        #expect(!wrapped.master.contains("SUBTITLES"))
+        #expect(!wrapped.master.contains("#EXT-X-MEDIA"))
+        #expect(wrapped.master.components(separatedBy: "\n").contains(RemoteHLSMasterRewrite.servedVariantURI))
+    }
+
+    /// What the bypass load asks for, with no sidecars declared and an origin on loopback, which no
+    /// proxy list or trust evaluator relays.
+    @MainActor
+    private static func standIn(_ engine: AetherEngine, origin: CannedHTTPOrigin, startPosition: Double?,
+                                isLive: Bool = false) async throws -> URL? {
+        var options = LoadOptions(nativeRemoteHLS: true)
+        options.isLive = isLive
+        options.httpHeaders = ["X-Emby-Token": "t0k3n"]
+        return try await engine.prepareRemoteHLSStandIn(
+            originURL: try #require(URL(string: "\(origin.baseURL)/master.m3u8")), options: options,
+            startPosition: startPosition, expectedGeneration: engine.loadGeneration)
+    }
+
+    @Test("A resume with no sidecars mounts the stand-in, and the resume segment is asked for before the variant goes out")
+    @MainActor
+    func resumeWithoutSidecarsWarmsTheResumeSegment() async throws {
+        let server = try Self.origin()
+        defer { server.stop() }
+        server.route("/videos/42/hls1/main/2.mp4", .body("seg2", contentType: "video/mp4"))
+        let engine = try AetherEngine()
+        defer {
+            engine.remoteHLSSubtitleProxy?.tearDown()
+            engine.remoteHLSSubtitleProxy = nil
+        }
+
+        let played = try #require(try await Self.standIn(engine, origin: server, startPosition: 13))
+        #expect(played.host == "127.0.0.1")
+        let prepared = try #require(engine.remoteHLSSubtitleProxy)
+        #expect(!prepared.servesSubtitleRenditions)
+        #expect(engine.injectedSubtitleRenditionNames.isEmpty)
+
+        let master = try await Self.get(played)
+        #expect(master.body.components(separatedBy: "\n").contains(RemoteHLSMasterRewrite.servedVariantURI))
+        #expect(!master.body.contains("SUBTITLES"), "no sidecars, so no subtitles group the origin did not declare")
+        #expect(!master.body.contains("#EXT-X-MEDIA"))
+        #expect(server.requests(to: "/videos/42/hls1/main/2.mp4").isEmpty)
+
+        let variant = try await Self.get(Self.variantURL(prepared), userAgent: "AppleCoreMedia/1.0.0.test")
+        #expect(variant.status == 200)
+        let warm = server.requests(to: "/videos/42/hls1/main/2.mp4")
+        #expect(warm.count == 1, "the variant answer waited for the resume segment")
+        #expect(warm.first?.headers["user-agent"] == "AppleCoreMedia/1.0.0.test")
+        #expect(warm.first?.headers["x-emby-token"] == "t0k3n")
+        #expect(variant.body.contains("#EXT-X-MAP:URI=\"\(server.baseURL)/videos/42/hls1/main/-1.mp4\""),
+                "the init stays at the origin")
+        #expect(variant.body.contains("\n\(server.baseURL)/videos/42/hls1/main/2.mp4\n"))
+        #expect(server.requests(to: "/videos/42/hls1/main/-1.mp4").isEmpty)
+        #expect(server.requests(to: "/videos/42/main.m3u8").count == 1)
+    }
+
+    @Test("With no sidecars, a load the warm cannot help mounts nothing and AVPlayer gets the origin")
+    @MainActor
+    func noSidecarsAndNoWarmMountsNothing() async throws {
+        let engine = try AetherEngine()
+        defer {
+            engine.remoteHLSSubtitleProxy?.tearDown()
+            engine.remoteHLSSubtitleProxy = nil
+        }
+        let noMap = Self.originVariant.replacingOccurrences(of: "#EXT-X-MAP:URI=\"hls1/main/-1.mp4\"\n", with: "")
+        let twoVariants = Self.originMaster + "\n#EXT-X-STREAM-INF:BANDWIDTH=2000000\nvideos/42/low.m3u8"
+        // (start position, live, variant, master, playlists the origin may see)
+        let cases: [(String, Double?, Bool, String, String, [String])] = [
+            ("from the head", nil, false, Self.originVariant, Self.originMaster, []),
+            ("at zero", 0, false, Self.originVariant, Self.originMaster, []),
+            ("live", 13, true, Self.originVariant, Self.originMaster, []),
+            ("in the first segment", 3, false, Self.originVariant, Self.originMaster,
+             ["/master.m3u8", "/videos/42/main.m3u8"]),
+            ("no EXT-X-MAP", 13, false, noMap, Self.originMaster, ["/master.m3u8", "/videos/42/main.m3u8"]),
+            ("two variants", 13, false, Self.originVariant, twoVariants, ["/master.m3u8"]),
+        ]
+        for (name, start, isLive, variant, master, fetched) in cases {
+            let server = try Self.origin()
+            defer { server.stop() }
+            server.route("/master.m3u8", .body(master, contentType: "application/vnd.apple.mpegurl"))
+            server.route("/videos/42/main.m3u8", .body(variant, contentType: "application/vnd.apple.mpegurl"))
+
+            let played = try await Self.standIn(engine, origin: server, startPosition: start, isLive: isLive)
+            #expect(played == nil, "\(name)")
+            #expect(engine.remoteHLSSubtitleProxy == nil, "\(name)")
+            #expect(server.requests.map(\.path) == fetched, "\(name)")
+        }
+    }
 }

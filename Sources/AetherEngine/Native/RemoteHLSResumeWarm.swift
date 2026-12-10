@@ -14,9 +14,11 @@ import Foundation
 /// (0.16 s for the init in the same measurement). Only the response head is awaited: Jellyfin answers a
 /// segment once the file is finished, and the body is AVPlayer's to fetch.
 ///
-/// It runs only inside the #316 stand-in, which has already fetched the variant playlist it needs and
-/// serves it to AVPlayer itself (`RemoteHLSMasterRewrite.servedVariantURI`). The warm fires when the
-/// player asks for that variant and the answer waits for it (`Gate`), for one reason: Jellyfin names a
+/// It runs inside the #316 stand-in, which has already fetched the variant playlist it needs and
+/// serves it to AVPlayer itself (`RemoteHLSMasterRewrite.servedVariantURI`). A resume with no sidecars
+/// mounts the stand-in for the warm alone, and only where `target` finds a segment.
+///
+/// The warm fires when the player asks for that variant and the answer waits for it (`Gate`), for one reason: Jellyfin names a
 /// transcode job after the media path, the User-Agent, the DeviceId and the PlaySessionId. A warm sent
 /// with URLSession's own agent started a second job that AVPlayer (`AppleCoreMedia`) never touched,
 /// measured against Jellyfin 12.2. The variant request is the first place the player's real agent is
@@ -47,7 +49,7 @@ enum RemoteHLSResumeWarm {
                        playlist: HLSMediaPlaylist,
                        playlistURL: URL,
                        variantCount: Int) -> Target? {
-        guard let startPosition, startPosition.isFinite, startPosition > 0,
+        guard mayApply(startPosition: startPosition), let startPosition,
               playlist.hasEndList, playlist.hasMap, variantCount == 1 else { return nil }
         var segmentStart = 0.0
         for (index, segment) in playlist.segments.enumerated() {
@@ -61,6 +63,14 @@ enum RemoteHLSResumeWarm {
             segmentStart = segmentEnd
         }
         return nil
+    }
+
+    /// The part of `target`'s gate a load can answer before any playlist is read: a start past zero.
+    /// A session with no sidecars asks this first, so a load from the head fetches no playlist for a
+    /// warm that cannot run.
+    static func mayApply(startPosition: Double?) -> Bool {
+        guard let startPosition else { return false }
+        return startPosition.isFinite && startPosition > 0
     }
 
     enum Outcome: Equatable {
