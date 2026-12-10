@@ -31,6 +31,12 @@ the public-API contract.
 
 ### Fixed
 
+- **A Matroska clip that keeps its source timestamps plays to its end (AE#1236).** ffmpeg writes such a
+  file's Duration as the end timestamp, so a 15.8 s clip cut at 3904.5 s reported 1:05:20. The plan then
+  listed 523 segments for three, playback stalled in a reload loop about 1 s before the real end, and a
+  resume near the end never showed a frame. The demuxer now reads the end from the Cues and reports the span
+  (15.77 s), on the native route and on the software and audio hosts. A file mkvmerge wrote, which states
+  the span already, is unchanged.
 - **Night mode keeps E-AC-3 JOC heights on iOS and macOS too.** The bed route for shaped E-AC-3 JOC was tvOS
   only, because iOS and macOS open the system's Atmos decoder only after it is registered. Now a native load
   with such a shaping and an E-AC-3 track registers it first (up to 1 s, once per process, started after the probe so most of it overlaps the load), and the software

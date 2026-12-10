@@ -2669,6 +2669,7 @@ extension AetherEngine {
                     try dem.open(url: url, extraHeaders: sourceHTTPHeaders, profile: openProfile, isLive: isLive)
                 }
                 dem.onNetworkPhaseChanged = networkPhaseSink
+                if !isLive { dem.loadIndexForAmbiguousDuration() }
                 try await host.load(
                     demuxer: dem,
                     startPosition: startPosition,
@@ -2788,6 +2789,7 @@ extension AetherEngine {
                     try dem.open(url: url, extraHeaders: sourceHTTPHeaders, profile: openProfile)
                 }
                 dem.onNetworkPhaseChanged = networkPhaseSink
+                dem.loadIndexForAmbiguousDuration()
                 try await host.load(
                     demuxer: dem,
                     startPosition: startPosition,

@@ -686,7 +686,10 @@ public final class AetherEngine: ObservableObject {
     /// state transitions, so a log with several engines in it can be read. nil for a lone engine.
     public var logTag: String?
 
-    @Published public internal(set) var duration: Double = 0
+    @Published public internal(set) var duration: Double = 0 {
+        // AE#1236: the last chapter's fallback end follows the settled duration (see republishMediaChapters).
+        didSet { if duration != oldValue, containerChapterSource != nil { republishMediaChapters() } }
+    }
 
     /// Forwarder; see `clock.progress`.
     public var progress: Float { clock.progress }
@@ -10295,9 +10298,14 @@ public final class AetherEngine: ObservableObject {
     /// is not known, and raw container times must not reach a host as seek targets. The backend's `didSet`
     /// publishes once it is.
     func republishMediaChapters() {
-        guard let source = containerChapterSource, playbackBackend != .none else {
+        guard var source = containerChapterSource, playbackBackend != .none else {
             if !mediaChapters.isEmpty { mediaChapters = [] }
             return
+        }
+        // AE#1236: the snapshot is taken at the probe, before a Matroska file's Cues can show that its
+        // Duration is an end timestamp. The settled `duration` is the span the session plays.
+        if !isLive, duration > 0, source.containerDuration != duration {
+            source = source.withContainerDuration(duration)
         }
         let origin = PresentationAxis.containerChapterOrigin(
             backend: playbackBackend, formatStartSeconds: source.formatStartSeconds,
