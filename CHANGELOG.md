@@ -31,6 +31,13 @@ the public-API contract.
 
 ### Fixed
 
+- **Night mode and dialogue lift no longer fold a 7.1.4 or 9.1.6 PCM bed to 7.1.** Any active audio shaping
+  folded the bed first, which cost its heights and also the tvOS Atmos output activator. On a Sonos Arc, whose
+  HDMI route takes 2 channels of PCM without the activator, the shaped 7.1 played as stereo. Now the compressor,
+  the dialogue lift and loudness run on the bed itself (24-bit PCM on the AVPlayer route, float on the software
+  host), so it keeps every channel and the activator. Only a channel cap of 7 or fewer folds it, and binaural
+  still renders from the full bed.
+
 - **A stereo 3D ASS track keeps both copies of each line.** Such a track draws every line twice, once per eye: same timing and text, two `\pos` anchors. The subtitle dedupe compared only time and text, so it dropped the second copy and the host got the line for one eye only. That hit embedded tracks, and external tracks whose overlay is backfilled from the native rendition store. Placement now counts too. A re-decode after a seek is still dropped, and the WebVTT rendition still serves the line once, since it carries no placement. See [Formats › How the cue list stays correct across seeks](docs/formats.md#how-the-cue-list-stays-correct-across-seeks) and [Formats › Native subtitle renditions](docs/formats.md#native-subtitle-renditions-webvtt-for-pip-airplay-and-external-display).
 - **MetalFX is a weak load on tvOS (AE#1253).** Built with the tvOS 27.0 SDK (Xcode 27.1), whose
   MetalFX headers carry no tvOS mark, the engine linked MetalFX as a required library, although every
