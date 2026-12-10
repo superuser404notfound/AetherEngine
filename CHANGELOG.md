@@ -16,6 +16,7 @@ the public-API contract.
   MetalFX headers carry no tvOS mark, the engine linked MetalFX as a required library, although every
   use sits behind `#available(tvOS 27.2, *)`. An Apple TV without MetalFX would then not start the app.
   Both import sites are `@_weakLinked` now, so the load is `LC_LOAD_WEAK_DYLIB` whatever the SDK says.
+- **The FEL curve fold works on `hev1` MP4s whose `hvcC` lists no parameter sets (AE#1233).** The fold's base-layer decoder opened only from the stream's configuration record. With no VPS, SPS or PPS in the `hvcC`, VideoToolbox returned `sessionCreationFailed(-4)`, the fold reported `.failed` and no scene was fitted. It now opens from the keyframe's in-band parameter sets when the record fails, as the enhancement decoder does. On one such Profile 7 FEL MP4, all 17 scenes now fit (none did before). See [Dolby Vision FEL › Where the base decoder opens from](docs/dolby-vision-fel.md).
 
 ## [7.81.0] - 2026-12-09
 
