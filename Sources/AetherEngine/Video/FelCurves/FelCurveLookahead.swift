@@ -480,7 +480,13 @@ final class FelCurveLookahead {
         }
         guard let sets = baseParameterSets else { throw streamError ?? VideoDecoderError.noExtradata }
         let decoder = fresh()
-        try decoder.open(parameterSets: sets, timeBase: timeBase, onFrame: onFrame)
+        do {
+            try decoder.open(parameterSets: sets, timeBase: timeBase, onFrame: onFrame)
+        } catch {
+            // Keep the record's error too: it is the one that says why the in-band route ran.
+            guard let streamError else { throw error }
+            throw BaseOpenFailure(record: streamError, inBand: error)
+        }
         if let streamError {
             baseOpensFromParameterSets = true
             EngineLog.emit("[FelCurves] base-layer decoder opened from the keyframe's in-band parameter sets; "
@@ -488,6 +494,13 @@ final class FelCurveLookahead {
                            category: .session)
         }
         return decoder
+    }
+
+    /// Both routes failed. The open-failure line shows the two causes.
+    struct BaseOpenFailure: Error, CustomStringConvertible {
+        let record: Error
+        let inBand: Error
+        var description: String { "configuration record: \(record), in-band parameter sets: \(inBand)" }
     }
 
     /// The base layer's VPS, SPS and PPS in a Profile 7 access unit, nil unless it carries all three. The

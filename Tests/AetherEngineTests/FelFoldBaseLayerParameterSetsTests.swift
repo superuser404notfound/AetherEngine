@@ -80,7 +80,7 @@ struct FelFoldBaseLayerParameterSetsTests {
         }
         lookahead.reset()
         #expect(lookahead.isFolding == true)
-        #expect(lookahead.scenesFitted >= 1)
+        #expect(lookahead.scenesFitted >= 2, "fits after the first reopen through the latched in-band sets")
         #expect(lookahead.scenesFailed == 0)
         #expect(lookahead.state == .active)
     }
