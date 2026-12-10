@@ -632,7 +632,7 @@ The mid-play correction, measured on the Dolby browser test kit, which has both 
 2. **`.bridged`** has two forms:
    - The channel bridge to FLAC or E-AC-3. Lossless for the bed channels; object metadata is lost in the PCM intermediate.
    - Under `objectAudioRendering`, in a build with the `TrueHDObjectAudio` / `DTSXObjectAudio` package traits (off by default): rendered with its objects and heights into a speaker bed, on the loopback route and on the software host alike. The bed is delivered as lossless PCM (the `.render` default) or as APAC (lossy: on AirPlay, or forced with `.apac`).
-   - On the tvOS software host it also covers E-AC-3 JOC that the system's Atmos decoder decoded into a PCM bed (AE#995).
+   - On the software host it also covers E-AC-3 JOC that the system's Atmos decoder decoded into a PCM bed: on tvOS always (AE#995), on iOS and macOS under a shaping that runs on the bed (AE#923).
 3. **`.droppedNoPipeline`** causes: no decoder for it in this build; the bridge could not be built or could not write its header; the probe left its parameters empty, so no stream could be picked; or (live only) the bridge was built but its decoder produced nothing, after which the engine rebuilds the session without the track (AE#641).
 
 ```swift
@@ -1560,7 +1560,7 @@ It does nothing in these cases. Every refusal is logged, so a picker that does n
 Values are clamped, and read back clamped. The default shapes nothing and leaves every route as it was.
 
 - **Active shaping needs PCM.** While it is on, a stream-copied track is decoded and bridged. Turning it off goes back to stream copy.
-- **Atmos keeps its heights** when the shaping has no `maxChannels` cap and no `binaural`: TrueHD Atmos, DTS:X and E-AC-3 JOC are rendered into the `objectAudioRendering` bed and shaped there (E-AC-3 JOC through the system decoder on tvOS, on a PCM route). With a cap the stream's channel presentation is shaped instead; `binaural` on its own keeps the object render ([formats.md › Audio shaping](formats.md#audio-shaping)).
+- **Atmos keeps its heights** when the shaping has no `maxChannels` cap and no `binaural`: TrueHD Atmos, DTS:X and E-AC-3 JOC are rendered into the `objectAudioRendering` bed and shaped there (E-AC-3 JOC through the system decoder, on a PCM route; on iOS and macOS the first such load registers the Atmos decoder, up to 1 s once per process, mostly overlapping the load). With a cap the stream's channel presentation is shaped instead; `binaural` on its own keeps the object render ([formats.md › Audio shaping](formats.md#audio-shaping)).
 - **Every change is the session-preserving reload** (`reloadAtCurrentPosition`), because it changes which pipeline the session runs. Changes that arrive during that rebuild are folded into it, as with `setAudioDelay(_:)`. The exception is a change between two inactive values (an `lfeMixDB` without a cap): it is stored, and nothing is rebuilt.
 - **`$audioShapingState`** publishes an `AudioShapingState`: `.off` (nothing asked, or the rebuild that carries a new value is still on the way), `.applied`, or `.unavailable` (AVPlayer owns the audio on `.remoteBypass` and the native audio-only host, or the session plays no audio).
 
@@ -3420,7 +3420,7 @@ A Profile 7 MEL source, and anything the device cannot decode twice in real time
 
 - With `objectAudioRendering` off (the default), an E-AC-3 (JOC) track plays as its channel-bed core (5.1 or 7.1), without the objects.
 - With `objectAudioRendering` set (and the object-audio traits built in), TrueHD Atmos and DTS:X are rendered into the bed, PCM or APAC as the option picks ([Atmos on the receiver](formats.md#atmos-on-the-receiver-tvos)).
-- E-AC-3 JOC goes to the renderer compressed. On tvOS with a PCM bed, the system's Atmos decoder turns it into the bed instead, because the renderer plays compressed JOC silently there.
+- E-AC-3 JOC goes to the renderer compressed. With a PCM bed the system's Atmos decoder turns it into the bed instead: on tvOS always, because the renderer plays compressed JOC silently there, and on iOS and macOS under a shaping that runs on the bed, because the compressed stream has no PCM to shape.
 
 **The display is not consulted.** With the flag on and a display that does not take Dolby Vision, the route is still taken. The composed full-FEL picture is presented with its attached metadata, and how tvOS presents it is up to the platform. (The native route would have played the HDR10 base layer there.) The audio notes above apply there too.
 

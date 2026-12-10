@@ -5,6 +5,16 @@ import AetherLibavutil
 
 extension HLSVideoEngine {
 
+    /// The bed a shaped E-AC-3 JOC track is decoded into on the AVPlayer route, or nil when that route is
+    /// not taken: a shaping that does not run on the bed, object rendering off, live, or a route that takes
+    /// APAC (AirPlay). The one rule both this builder and `AetherEngine.needsAtmosDecoderBeforeLoad` ask.
+    nonisolated static func jocBedLayout(shaping: AudioShaping, rendering: ObjectAudioRendering, isLive: Bool,
+                                         routeFormat: @autoclosure () -> SpatialBedFormat) -> SpatialSpeakerLayout? {
+        guard shaping.shapesBedInPlace, !isLive, let layout = rendering.layout,
+              rendering.bedFormat(routeFormat: routeFormat()) == .lpcm else { return nil }
+        return layout
+    }
+
     /// AE#923: E-AC-3 JOC under shaping, rendered by the system's Atmos decoder into the speaker bed and
     /// shaped there (`EAC3JOCBedBridge`), so night mode or a dialogue lift keeps the objects. nil keeps
     /// the channel bridge, which plays the 5.1 core: no shaping that runs on a bed, no object rendering
@@ -17,24 +27,18 @@ extension HLSVideoEngine {
         audioLanguage: String?
     ) -> HLSSegmentProducer? {
         let par = audioStream.pointee.codecpar.pointee
-        guard audioShaping.shapesBedInPlace, par.codec_id == AV_CODEC_ID_EAC3 else { return nil }
-        let rendering = objectAudioRendering(for: par.codec_id)
-        guard let layout = rendering.layout else {
-            EngineLog.emit("[HLSVideoEngine] AE#923 E-AC-3 JOC under shaping with objectAudioRendering off: "
-                           + "the channel bridge plays the 5.1 core", category: .session)
+        guard par.codec_id == AV_CODEC_ID_EAC3 else { return nil }
+        guard let layout = Self.jocBedLayout(shaping: audioShaping, rendering: objectAudioRendering(for: par.codec_id),
+                                             isLive: isLiveSession, routeFormat: SpatialBedFormat.forCurrentRoute()) else {
+            EngineLog.emit("[HLSVideoEngine] AE#923 E-AC-3 under shaping stays on the channel bridge (5.1 core): "
+                           + "object rendering off, a live session, or an APAC route", category: .session)
             return nil
         }
-        guard !isLiveSession else { return nil }
-        // tvOS opens `ec+3` without registering the Atmos decoder first (measured). Elsewhere the
-        // registration has to run before the open, which a load cannot wait for here; those keep the channel bridge.
-        guard SoftwareAtmosRoute.decodesJOCOnThisPlatform else {
-            EngineLog.emit("[HLSVideoEngine] AE#923 E-AC-3 JOC under shaping decodes as the 5.1 core on this "
-                           + "platform (the system bed decode is tvOS only)", category: .session)
-            return nil
-        }
-        guard rendering.bedFormat(routeFormat: SpatialBedFormat.forCurrentRoute()) == .lpcm else {
-            EngineLog.emit("[HLSVideoEngine] AE#923 E-AC-3 JOC under shaping on an APAC route: the channel bridge "
-                           + "plays the 5.1 core", category: .session)
+        // tvOS opens `ec+3` without registering the Atmos decoder first (measured). iOS and macOS open it only
+        // once it is registered, which `loadNative` waits for; a session built without that keeps the bridge.
+        if !SoftwareAtmosRoute.decodesJOCOnThisPlatform, !AtmosDecoderPrimer.isRegistered {
+            EngineLog.emit("[HLSVideoEngine] AE#923 E-AC-3 JOC under shaping: the Atmos decoder is not registered "
+                           + "in this process yet, so the channel bridge plays the 5.1 core", category: .session)
             return nil
         }
         let probe = SoftwarePlaybackHost.firstEAC3Entry(demuxer: audioDemuxer, streamIndex: sourceAudioStreamIndex)

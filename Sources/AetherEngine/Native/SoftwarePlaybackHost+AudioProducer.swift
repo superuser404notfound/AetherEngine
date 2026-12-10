@@ -87,7 +87,8 @@ extension SoftwarePlaybackHost {
             codecID: par.pointee.codec_id, profile: par.pointee.profile,
             sampleRate: par.pointee.sample_rate, channels: par.pointee.ch_layout.nb_channels,
             framesPerPacket: par.pointee.frame_size, isLive: isLive,
-            rendering: rendering, confirmedJOC: joc?.carriesJOC == true)
+            rendering: rendering, confirmedJOC: joc?.carriesJOC == true,
+            shapesBed: audioShaping.shapesBedInPlace)
         switch route {
         case .pcm:
             if par.pointee.codec_id == AV_CODEC_ID_EAC3 {
@@ -121,9 +122,14 @@ extension SoftwarePlaybackHost {
             }
         case .decodedEAC3JOC(let layout):
             guard let joc else { return try pcm() }
+            #if !os(tvOS)
+            // iOS and macOS open `ec+3` only once the Atmos decoder is registered; once per process.
+            await atmosPrimerWait()
+            try stillLive()
+            #endif
             do {
-                // Opened at once: on tvOS the system decoder reads the objects without the registration
-                // (measured), which still runs so a later session or a route change finds it done.
+                // Opened at once on tvOS: the system decoder reads the objects there without the
+                // registration (measured), which still runs so a later session or a route change finds it done.
                 AtmosDecoderPrimer.shared.begin()
                 let producer = try SoftwareEAC3AtmosDecoder(
                     stream: stream, entry: joc, layout: layout,

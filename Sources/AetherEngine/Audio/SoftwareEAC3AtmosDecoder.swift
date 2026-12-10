@@ -5,7 +5,8 @@ import AetherLibavformat
 import AetherLibavcodec
 import AetherLibavutil
 
-/// E-AC-3 JOC for the software host on tvOS: the system's own Atmos decoder, run here through an
+/// E-AC-3 JOC for the software host on tvOS, and on iOS and macOS under a shaping that runs on the bed
+/// (AE#923), and inside `EAC3JOCBedBridge` on the AVPlayer route: the system's own Atmos decoder, run here through an
 /// `AudioConverter`, renders the objects into the session's speaker bed, and the bed goes to the audio
 /// renderer as PCM, the form the TrueHD Atmos route already delivers (`PCMBedPacker`).
 ///
