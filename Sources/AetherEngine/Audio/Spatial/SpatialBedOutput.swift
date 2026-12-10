@@ -339,3 +339,83 @@ final class BinauralBedSink: SpatialBedSink, @unchecked Sendable {
     func settle() -> (packets: [SpatialBedPacket], errors: [Error]) { packer.settle() }
     func collect() -> (packets: [SpatialBedPacket], errors: [Error]) { packer.collect() }
 }
+
+/// The rendered bed shaped before it reaches the APAC encoder or the PCM packer (`BedShaper`): night
+/// mode, a dialogue lift and a loudness target at the bed's full width, so the heights stay. The bridge
+/// renders into this sink's buffer as always; on `submit` the bed goes through the shaper, and every
+/// output it has ready goes on to the inner sink at the position the shaper stamped it with.
+///
+/// Before a jump (`restart`, `shift`) and at the end of input the shaper's held frames are pushed out
+/// first, at their old positions, so nothing of the old run lands in the new one.
+final class ShapedBedSink: SpatialBedSink, @unchecked Sendable {
+    private let inner: SpatialBedSink
+    private let shaper: BedShaper
+    private let channels: Int
+    private let bed: SpatialBedBuffer
+    private var innerBuffer: SpatialBedBuffer
+    private var interleaved: [Float] = []
+    var leadingFrames: Int { inner.leadingFrames }
+
+    init(inner: SpatialBedSink, shaper: BedShaper, bufferFrames: Int) {
+        self.inner = inner
+        self.shaper = shaper
+        channels = shaper.channels
+        bed = SpatialBedBuffer(channels: shaper.channels, capacity: bufferFrames)
+        innerBuffer = inner.takeInitialBuffer()
+    }
+
+    func takeInitialBuffer() -> SpatialBedBuffer { bed }
+
+    func submit(_ buffer: SpatialBedBuffer, frames: Int, position: Int64) -> SpatialBedBuffer {
+        guard frames > 0 else { return buffer }
+        let count = frames * channels
+        if interleaved.count < count { interleaved = [Float](repeating: 0, count: count) }
+        interleaved.withUnsafeMutableBufferPointer { out in
+            for c in 0..<channels {
+                let plane = buffer.planes[c]
+                var i = c
+                for f in 0..<frames {
+                    out[i] = plane[f]
+                    i += channels
+                }
+            }
+            shaper.process(UnsafePointer(out.baseAddress!), frames: frames, position: position) { samples, n, pts in
+                forward(samples, frames: n, position: pts ?? position)
+            }
+        }
+        return buffer
+    }
+
+    private func forward(_ samples: UnsafePointer<Float>, frames: Int, position: Int64) {
+        guard frames > 0 else { return }
+        innerBuffer.ensureCapacity(frames, keeping: 0)
+        for c in 0..<channels {
+            let plane = innerBuffer.planes[c]
+            var i = c
+            for f in 0..<frames {
+                plane[f] = samples[i]
+                i += channels
+            }
+        }
+        innerBuffer = inner.submit(innerBuffer, frames: frames, position: position)
+    }
+
+    /// The shaper's held frames out at their own positions, and the shaper ready for new input.
+    private func flushShaper() {
+        shaper.drain { samples, n, pts in
+            if let pts { forward(samples, frames: n, position: pts) }
+        }
+        shaper.reset()
+    }
+
+    func restart() { flushShaper(); inner.restart() }
+    func shift(by frames: Int64) { flushShaper(); inner.shift(by: frames) }
+    func reset() { shaper.reset(); inner.reset() }
+    func close() { inner.close() }
+    func finish() -> (packets: [SpatialBedPacket], errors: [Error]) {
+        flushShaper()
+        return inner.finish()
+    }
+    func settle() -> (packets: [SpatialBedPacket], errors: [Error]) { inner.settle() }
+    func collect() -> (packets: [SpatialBedPacket], errors: [Error]) { inner.collect() }
+}

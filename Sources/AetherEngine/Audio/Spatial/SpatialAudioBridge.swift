@@ -30,12 +30,14 @@ final class SpatialAudioBridge: AudioTranscodingBridge, @unchecked Sendable {
         case codecparAllocFailed
         case unsupportedSampleRate(Int)
         case binauralUnavailable
+        case shapingUnavailable
 
         var description: String {
             switch self {
             case .codecparAllocFailed: return "SpatialAudioBridge: avcodec_parameters_alloc failed"
             case .unsupportedSampleRate(let r): return "SpatialAudioBridge: object audio at \(r) Hz (48 kHz only)"
             case .binauralUnavailable: return "SpatialAudioBridge: the spatial mixer refused the bed for binaural"
+            case .shapingUnavailable: return "SpatialAudioBridge: the shaping filter graph could not be built for the bed"
             }
         }
     }
@@ -44,6 +46,8 @@ final class SpatialAudioBridge: AudioTranscodingBridge, @unchecked Sendable {
     let format: SpatialBedFormat
     /// The bed leaves as binaural stereo PCM (`BinauralBedSink`) instead of in its own layout.
     let binaural: Bool
+    /// The bed is shaped at its full width before it is encoded (`ShapedBedSink`).
+    let shapesBed: Bool
     private(set) var encoderCodecpar: UnsafeMutablePointer<AVCodecParameters>?
     let encoderTimeBase = AVRational(num: 1, den: Int32(SpatialAudioBridge.sampleRate))
     let soundSampleEntryOverride: Data?
@@ -140,7 +144,8 @@ final class SpatialAudioBridge: AudioTranscodingBridge, @unchecked Sendable {
         decoder: ObjectAudioDecoding,
         format requestedFormat: SpatialBedFormat = .apac,
         bitRate: Int? = nil,
-        binaural: Bool = false
+        binaural: Bool = false,
+        shaping: AudioShaping? = nil
     ) throws {
         // Binaural is two channels of PCM whatever the route: APAC would have to carry a bed.
         let format: SpatialBedFormat = binaural ? .lpcm : requestedFormat
@@ -152,6 +157,7 @@ final class SpatialAudioBridge: AudioTranscodingBridge, @unchecked Sendable {
         levelMeter = BedLevelMeter(layout: layout, sampleRate: Self.sampleRate)
         limiter = PeakLimiter(sampleRate: Self.sampleRate)
         let rate: Int
+        let baseSink: SpatialBedSink
         let codecpar: UnsafeMutablePointer<AVCodecParameters>?
         switch format {
         case .apac:
@@ -159,7 +165,7 @@ final class SpatialAudioBridge: AudioTranscodingBridge, @unchecked Sendable {
             let encoder = try APACEncoder(layout: layout, sampleRate: Double(Self.sampleRate), bitRate: rate)
             let pipeline = APACEncodePipeline(
                 encoder: encoder, channels: layout.channelCount, bufferFrames: Self.encodeChunkFrames * 4)
-            sink = pipeline
+            baseSink = pipeline
             packetFormatDescription = encoder.formatDescription
             soundSampleEntryOverride = APACSampleEntry.sampleEntry(
                 magicCookie: encoder.magicCookie, sampleRate: Self.sampleRate)
@@ -172,14 +178,14 @@ final class SpatialAudioBridge: AudioTranscodingBridge, @unchecked Sendable {
                   let description = PCMBedPacker.stereoFormatDescription(sampleRate: Self.sampleRate) else {
                 throw BridgeError.binauralUnavailable
             }
-            sink = binauralSink
+            baseSink = binauralSink
             packetFormatDescription = description
             soundSampleEntryOverride = nil
             hlsCodecs = Self.pcmHLSCodecs
             codecpar = PCMBedPacker.makeCodecpar(speakers: [.left, .right], sampleRate: Self.sampleRate)
         case .lpcm:
             rate = layout.channelCount * PCMBedPacker.bytesPerSample * 8 * Self.sampleRate
-            sink = PCMBedPacker(channels: layout.channelCount, bufferFrames: Self.encodeChunkFrames * 4)
+            baseSink = PCMBedPacker(channels: layout.channelCount, bufferFrames: Self.encodeChunkFrames * 4)
             guard let description = PCMBedPacker.formatDescription(layout: layout, sampleRate: Self.sampleRate) else {
                 throw BridgeError.codecparAllocFailed
             }
@@ -188,6 +194,19 @@ final class SpatialAudioBridge: AudioTranscodingBridge, @unchecked Sendable {
             hlsCodecs = Self.pcmHLSCodecs
             codecpar = PCMBedPacker.makeCodecpar(layout: layout, sampleRate: Self.sampleRate)
         }
+        // Binaural takes the channel bridge's shaping path; a bed in its own layout is shaped here.
+        if !binaural, let shaping, shaping.shapesBedInPlace,
+           let shaper = BedShaper(shaping: shaping, speakers: layout.speakers, sampleRate: Self.sampleRate) {
+            sink = ShapedBedSink(inner: baseSink, shaper: shaper, bufferFrames: Self.encodeChunkFrames * 4)
+            shapesBed = true
+        } else if !binaural, let shaping, shaping.shapesBedInPlace {
+            // Unshaped Atmos would ignore night mode; the caller's channel bridge honours it.
+            baseSink.close()
+            throw BridgeError.shapingUnavailable
+        } else {
+            sink = baseSink
+            shapesBed = false
+        }
         peakOutputBitRate = Int64(rate)
         encoderLeadingFrames = sink.leadingFrames
         output = sink.takeInitialBuffer()
@@ -195,7 +214,8 @@ final class SpatialAudioBridge: AudioTranscodingBridge, @unchecked Sendable {
         encoderCodecpar = cp
         EngineLog.emit(
             "[SpatialAudioBridge] init: layout=\(layout.rawValue) format=\(format.rawValue)"
-            + (binaural ? " binaural stereo" : "") + " "
+            + (binaural ? " binaural stereo" : "")
+            + (shapesBed ? " AE#923 shaped (\(shaping?.summary ?? ""))" : "") + " "
             + "bitRate=\(rate / 1000) kbps codecs=\(hlsCodecs) priming=\(encoderLeadingFrames) frames",
             category: .session
         )

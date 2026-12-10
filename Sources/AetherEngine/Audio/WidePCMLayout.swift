@@ -87,11 +87,19 @@ enum WidePCMLayout {
         bed(codecID: codecID, layout: layout, mode: mode) != nil
     }
 
-    /// Whether a PCM decode of this track keeps more than 8 channels: carried, and not shaped. Active
-    /// `AudioShaping` folds a carried bed to 7.1 first, so shaping only ever runs on 8 channels or fewer.
+    /// Whether a PCM decode of this track keeps more than 8 channels: carried, and not folded by shaping.
     static func decodesWide(_ codecpar: UnsafeMutablePointer<AVCodecParameters>, shaping: AudioShaping,
                             mode: AudioBridgeMode) -> Bool {
-        !shaping.isActive && carries(codecID: codecpar.pointee.codec_id, layout: &codecpar.pointee.ch_layout, mode: mode)
+        keepsWidth(under: shaping, sourceChannels: codecpar.pointee.ch_layout.nb_channels)
+            && carries(codecID: codecpar.pointee.codec_id, layout: &codecpar.pointee.ch_layout, mode: mode)
+    }
+
+    /// Whether a carried bed of `sourceChannels` stays a bed under `shaping`. Dialogue lift, night mode and
+    /// loudness run on the bed itself, heights included; only a channel cap or binaural folds it, and then
+    /// to the count they ask for. Before, any active shaping folded the bed to 7.1, which also dropped the
+    /// Atmos activator, so a Sonos Arc on a 2-channel PCM route played the shaped 7.1 as stereo.
+    static func keepsWidth(under shaping: AudioShaping, sourceChannels: Int32) -> Bool {
+        !shaping.isActive || shaping.outputChannels(forSource: sourceChannels) == sourceChannels
     }
 
     /// The bed whose speakers `layout` names exactly, each once, in any order. FFmpeg's own `7.1.4` is

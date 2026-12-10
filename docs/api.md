@@ -1559,7 +1559,8 @@ It does nothing in these cases. Every refusal is logged, so a picker that does n
 
 Values are clamped, and read back clamped. The default shapes nothing and leaves every route as it was.
 
-- **Active shaping needs PCM.** While it is on, a stream-copied track (Atmos and every lossless bitstream included) is decoded and bridged, and shaping takes precedence over `objectAudioRendering`, except for `binaural` on its own. Turning it off goes back to stream copy.
+- **Active shaping needs PCM.** While it is on, a stream-copied track is decoded and bridged. Turning it off goes back to stream copy.
+- **Atmos keeps its heights** when the shaping has no `maxChannels` cap and no `binaural`: TrueHD Atmos, DTS:X and E-AC-3 JOC are rendered into the `objectAudioRendering` bed and shaped there (E-AC-3 JOC through the system decoder on tvOS, on a PCM route). With a cap the stream's channel presentation is shaped instead; `binaural` on its own keeps the object render ([formats.md › Audio shaping](formats.md#audio-shaping)).
 - **Every change is the session-preserving reload** (`reloadAtCurrentPosition`), because it changes which pipeline the session runs. Changes that arrive during that rebuild are folded into it, as with `setAudioDelay(_:)`. The exception is a change between two inactive values (an `lfeMixDB` without a cap): it is stored, and nothing is rebuilt.
 - **`$audioShapingState`** publishes an `AudioShapingState`: `.off` (nothing asked, or the rebuild that carries a new value is still on the way), `.applied`, or `.unavailable` (AVPlayer owns the audio on `.remoteBypass` and the native audio-only host, or the session plays no audio).
 

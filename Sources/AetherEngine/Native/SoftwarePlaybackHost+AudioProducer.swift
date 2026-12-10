@@ -35,7 +35,11 @@ extension SoftwarePlaybackHost {
         // binaural with its heights. Every other codec, and any other shaping, takes the PCM decode.
         let binauralObjects = audioShaping.isBinauralOnly && rendering != .off && !isLive
             && (par.pointee.codec_id == AV_CODEC_ID_TRUEHD || par.pointee.codec_id == AV_CODEC_ID_DTS)
-        if shapes, !binauralObjects {
+        // Shaping without a cap or binaural runs on a rendered or system-decoded bed, heights kept, so
+        // these codecs still try their object route below.
+        let shapedObjects = audioShaping.shapesBedInPlace && rendering != .off && !isLive
+            && [AV_CODEC_ID_TRUEHD, AV_CODEC_ID_DTS, AV_CODEC_ID_EAC3].contains(par.pointee.codec_id)
+        if shapes, !binauralObjects, !shapedObjects {
             EngineLog.emit("[SWHost] audio: AE#923 shaping (\(audioShaping.summary)) keeps the track on the PCM decode",
                            category: .swPlayback)
             return try pcm()
@@ -97,6 +101,12 @@ extension SoftwarePlaybackHost {
             return try pcm()
         case .compressedEAC3JOC:
             guard let joc else { return try pcm() }
+            if shapes {
+                // The renderer decodes this one itself, so nothing could shape it.
+                EngineLog.emit("[SWHost] audio: AE#923 shaping (\(audioShaping.summary)) keeps E-AC-3 JOC on the PCM "
+                               + "decode: the compressed hand-off has no PCM to shape", category: .swPlayback)
+                return try pcm()
+            }
             do {
                 let producer = try SoftwareEAC3Passthrough(stream: stream, formatDescription: joc.formatDescription)
                 // The registration takes a moment; it runs while the rest of the load does.
@@ -115,7 +125,9 @@ extension SoftwarePlaybackHost {
                 // Opened at once: on tvOS the system decoder reads the objects without the registration
                 // (measured), which still runs so a later session or a route change finds it done.
                 AtmosDecoderPrimer.shared.begin()
-                let producer = try SoftwareEAC3AtmosDecoder(stream: stream, entry: joc, layout: layout)
+                let producer = try SoftwareEAC3AtmosDecoder(
+                    stream: stream, entry: joc, layout: layout,
+                    shaping: audioShaping.shapesBedInPlace ? audioShaping : nil)
                 EngineLog.emit("[SWHost] audio: E-AC-3 JOC decoded by the system into \(layout.rawValue) as PCM for the renderer",
                                category: .swPlayback)
                 return (producer, route)
@@ -130,7 +142,7 @@ extension SoftwarePlaybackHost {
             let format: SpatialBedFormat = route == .pcmBed(layout) ? .lpcm : .apac
             let producer = await makeAPACProducer(
                 demuxer: dem, stream: stream, streamIndex: streamIndex, layout: layout, format: format,
-                binaural: binauralObjects)
+                binaural: binauralObjects, shaping: shapedObjects ? audioShaping : nil)
             if let settled = try Self.settleAPACProducer(producer, stopped: stopRequested || Task.isCancelled) {
                 return (settled, binauralObjects ? .binauralBed(layout) : route)
             }
@@ -205,7 +217,7 @@ extension SoftwarePlaybackHost {
     @available(macOS 26.0, iOS 26.0, tvOS 26.0, visionOS 26.0, *)
     private func makeAPACProducer(
         demuxer dem: Demuxer, stream: UnsafeMutablePointer<AVStream>, streamIndex: Int32,
-        layout: SpatialSpeakerLayout, format: SpatialBedFormat, binaural: Bool
+        layout: SpatialSpeakerLayout, format: SpatialBedFormat, binaural: Bool, shaping: AudioShaping?
     ) async -> (any SoftwareAudioProducing)? {
         // `nil` after a stop() is as good as any other nil: the caller checks the stop before it
         // touches the stream again. Nothing here reads `stream` once the verdict has been awaited
@@ -246,13 +258,14 @@ extension SoftwarePlaybackHost {
             }
             let bridge = try SpatialAudioBridge(
                 srcTimeBase: stream.pointee.time_base, layout: layout, decoder: decoder, format: format,
-                binaural: binaural)
+                binaural: binaural, shaping: shaping)
             bridge.onDecoderProducedNothing = { stats in
                 EngineLog.emit("[SWHost] ERROR: \(source.name) object decoder produced nothing: \(stats.summary)",
                                category: .swPlayback)
             }
             EngineLog.emit("[SWHost] audio: \(source.name) rendered into \(layout.rawValue) as "
-                           + (binaural ? "binaural stereo PCM" : format == .lpcm ? "PCM" : "APAC") + " for the renderer",
+                           + (binaural ? "binaural stereo PCM" : format == .lpcm ? "PCM" : "APAC") + " for the renderer"
+                           + (bridge.shapesBed ? ", AE#923 shaped on the bed (\(shaping?.summary ?? ""))" : ""),
                            category: .swPlayback)
             return SoftwareAPACProducer(bridge: bridge, stream: stream)
         } catch {
@@ -266,7 +279,7 @@ extension SoftwarePlaybackHost {
     @available(macOS 26.0, iOS 26.0, tvOS 26.0, visionOS 26.0, *)
     private func makeAPACProducer(
         demuxer dem: Demuxer, stream: UnsafeMutablePointer<AVStream>, streamIndex: Int32,
-        layout: SpatialSpeakerLayout, format: SpatialBedFormat, binaural: Bool
+        layout: SpatialSpeakerLayout, format: SpatialBedFormat, binaural: Bool, shaping: AudioShaping?
     ) async -> (any SoftwareAudioProducing)? {
         EngineLog.emit("[SWHost] audio: built without an object-audio trait; PCM decode", category: .swPlayback)
         return nil

@@ -127,11 +127,14 @@ enum SoftwareAtmosRoute: Equatable, Sendable {
         takesAtmosOutputActivator || (self == .pcm && decodesWidePCM)
     }
 
-    /// Whether audio shaping reaches the output on this route: the PCM decode, and the binaural bed.
-    var carriesShaping: Bool {
+    /// Whether `shaping` reaches the output on this route: always on the PCM decode and the binaural
+    /// bed, on a rendered or system-decoded bed when it runs there at full width (`shapesBedInPlace`),
+    /// never on compressed E-AC-3, which the renderer decodes itself.
+    func carriesShaping(_ shaping: AudioShaping) -> Bool {
         switch self {
         case .pcm, .binauralBed: return true
-        case .compressedEAC3JOC, .decodedEAC3JOC, .apac, .pcmBed: return false
+        case .decodedEAC3JOC, .apac, .pcmBed: return shaping.shapesBedInPlace
+        case .compressedEAC3JOC: return false
         }
     }
 

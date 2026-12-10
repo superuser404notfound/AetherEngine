@@ -151,3 +151,111 @@ struct SoftwareEAC3AtmosDecoderTests {
         #expect(abs(CMSampleBufferGetPresentationTimeStamp(first).seconds - (flushPTS + lead)) < 0.0005)
     }
 }
+
+/// AE#923: E-AC-3 JOC under shaping on the AVPlayer route, decoded by the system into the bed and shaped
+/// there (`EAC3JOCBedBridge`), and the software host's decoder with the same shaping.
+@Suite(.serialized, .timeLimit(.minutes(3)),
+       .enabled("needs the system's Atmos decoder") { await JOCDecoderGate.systemDecodesJOC() })
+@MainActor
+struct EAC3JOCBedBridgeTests {
+
+    private func opened() async throws -> (Demuxer, Int32, SoftwareEAC3Passthrough.Entry) {
+        await AtmosDecoderPrimer.shared.ensurePrimed()
+        let demuxer = Demuxer()
+        try demuxer.open(url: AtmosOutputActivator.silentAtmosStream)
+        let index = try #require((0..<Int32(8)).first { i in
+            demuxer.stream(at: i)?.pointee.codecpar?.pointee.codec_id == AV_CODEC_ID_EAC3
+        })
+        let entry = try #require(SoftwarePlaybackHost.firstEAC3Entry(demuxer: demuxer, streamIndex: index).entry)
+        return (demuxer, index, entry)
+    }
+
+    @Test("the bridge delivers the shaped bed as 12-channel PCM packets, back to back on 48 kHz")
+    func bridgeDeliversShapedBed() async throws {
+        let (demuxer, index, entry) = try await opened()
+        defer { demuxer.close() }
+        let stream = try #require(demuxer.stream(at: index))
+        let bridge = try EAC3JOCBedBridge(stream: stream, entry: entry, layout: .l714,
+                                          shaping: AudioShaping(compressor: .night))
+        defer { bridge.close() }
+        #expect(bridge.shapesBed)
+        let cp = try #require(bridge.encoderCodecpar)
+        #expect(cp.pointee.codec_id == AV_CODEC_ID_PCM_S24LE)
+        #expect(cp.pointee.ch_layout.nb_channels == 12)
+        var packets: [(pts: Int64, frames: Int64, size: Int32)] = []
+        func take(_ list: [UnsafeMutablePointer<AVPacket>]) {
+            for p in list {
+                packets.append((p.pointee.pts, p.pointee.duration, p.pointee.size))
+                var owned: UnsafeMutablePointer<AVPacket>? = p
+                trackedPacketFree(&owned)
+            }
+        }
+        while let packet = try demuxer.readPacket() {
+            defer { var p: UnsafeMutablePointer<AVPacket>? = packet; av_packet_free(&p) }
+            guard packet.pointee.stream_index == index else { continue }
+            take(try bridge.feed(packet: packet))
+        }
+        take(bridge.flush())
+        try #require(!packets.isEmpty)
+        #expect(packets.allSatisfy { Int64($0.size) == $0.frames * 12 * 3 })
+        for (a, b) in zip(packets, packets.dropFirst()) { #expect(b.pts == a.pts + a.frames, "\(a) -> \(b)") }
+        #expect(bridge.feedStats.packetsEmitted == packets.count)
+    }
+
+    @Test("AE#1208 a jump in the source is filled with silence and reported, so the packets stay back to back")
+    func bridgeFillsGaps() async throws {
+        let (demuxer, index, entry) = try await opened()
+        defer { demuxer.close() }
+        let stream = try #require(demuxer.stream(at: index))
+        let bridge = try EAC3JOCBedBridge(stream: stream, entry: entry, layout: .l714,
+                                          shaping: AudioShaping(compressor: .night))
+        defer { bridge.close() }
+        bridge.setFillsSourceGaps(true)
+        let tb = stream.pointee.time_base
+        let jump = Int64((2.0 * Double(tb.den) / Double(tb.num)).rounded())
+        var packets: [(pts: Int64, frames: Int64)] = []
+        var fed = 0
+        while let packet = try demuxer.readPacket() {
+            defer { var p: UnsafeMutablePointer<AVPacket>? = packet; av_packet_free(&p) }
+            guard packet.pointee.stream_index == index else { continue }
+            fed += 1
+            if fed > 10 { packet.pointee.pts += jump; packet.pointee.dts += jump }
+            for p in try bridge.feed(packet: packet) {
+                packets.append((p.pointee.pts, p.pointee.duration))
+                var owned: UnsafeMutablePointer<AVPacket>? = p
+                trackedPacketFree(&owned)
+            }
+        }
+        try #require(fed > 12)
+        for (a, b) in zip(packets, packets.dropFirst()) { #expect(b.pts == a.pts + a.frames, "\(a) -> \(b)") }
+        let gaps = bridge.takeFilledGaps()
+        #expect(gaps.count == 1)
+        if let gap = gaps.first { #expect(abs((gap.to - gap.from) - 2.0) < 0.01) }
+    }
+
+    @Test("the software decoder shapes the bed it decodes, same frames, same stamps")
+    func softwareDecoderShapes() async throws {
+        let (demuxer, index, entry) = try await opened()
+        defer { demuxer.close() }
+        let stream = try #require(demuxer.stream(at: index))
+        let plain = try SoftwareEAC3AtmosDecoder(stream: stream, entry: entry, layout: .l714)
+        let shaped = try SoftwareEAC3AtmosDecoder(stream: stream, entry: entry, layout: .l714,
+                                                  shaping: AudioShaping(dialogueGainDB: 6, compressor: .night))
+        defer { plain.close(); shaped.close() }
+        #expect(!plain.shapesBed)
+        #expect(shaped.shapesBed)
+        var a: [CMSampleBuffer] = [], b: [CMSampleBuffer] = []
+        while let packet = try demuxer.readPacket() {
+            defer { var p: UnsafeMutablePointer<AVPacket>? = packet; av_packet_free(&p) }
+            guard packet.pointee.stream_index == index else { continue }
+            a += plain.decode(packet: packet)
+            b += shaped.decode(packet: packet)
+        }
+        a += plain.endOfStream()
+        b += shaped.endOfStream()
+        let frames: ([CMSampleBuffer]) -> Int = { $0.reduce(0) { $0 + CMSampleBufferGetNumSamples($1) } }
+        #expect(frames(a) == frames(b))
+        let start: ([CMSampleBuffer]) -> Double? = { $0.first.map { CMSampleBufferGetPresentationTimeStamp($0).seconds } }
+        #expect(start(a) != nil && start(a) == start(b))
+    }
+}
