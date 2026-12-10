@@ -50,8 +50,10 @@ struct LanczosUpscaleRouteTests {
     }
 
     @Test func bothOptionsSplitTheSourcesBySize() throws {
-        let hd = try #require(decide(lowRes: true, source: geo(1280, 720)).plan)
-        #expect(hd.scaler == .automatic && hd.mlScale != nil)
+        let sd = try #require(decide(lowRes: true, source: geo(960, 540)).plan)
+        #expect(sd.scaler == .automatic && sd.mlScale != nil)
+        // AE#1229: above SD the automatic route runs Lanczos too.
+        #expect(try #require(decide(lowRes: true, source: geo(1280, 720)).plan).scaler == .lanczos)
         #expect(try #require(decide(lowRes: true).plan).scaler == .lanczos)
         #expect(decide(lowRes: true, source: geo(3840, 2160)) == .notTaken(.largerThan1080p))
     }
@@ -107,12 +109,14 @@ struct LanczosUpscaleRouteTests {
         #expect(decide(source: geo(1280, 720)) == .notTaken(.belowFullHD))
         // With both on, Lanczos takes them from the automatic scaler (which would run MetalFX there).
         #expect(decide(lowRes: true, source: geo(1916, 1036)).plan?.scaler == .lanczos)
-        #expect(decide(lowRes: true, fullHD: false, source: geo(1916, 1036)).plan?.scaler == .automatic)
+        // The automatic route takes them with Lanczos as well, since they are above SD (AE#1229).
+        #expect(decide(lowRes: true, fullHD: false, source: geo(1916, 1036)).plan?.scaler == .lanczos)
     }
 
     @Test func theSizePolicyPicksPerSize() {
         let both = policy(low: true, fullHD: true)
-        #expect(both.scaler(width: 1280, height: 720) == .automatic)
+        #expect(both.scaler(width: 960, height: 540) == .automatic)
+        #expect(both.scaler(width: 1280, height: 720) == .lanczos)
         #expect(both.scaler(width: 1920, height: 1080) == .lanczos)
         #expect(both.scaler(width: 3840, height: 2160) == nil)
         #expect(policy(low: true, .lineArt, fullHD: true).scaler(width: 1920, height: 1080) == .lineArt)

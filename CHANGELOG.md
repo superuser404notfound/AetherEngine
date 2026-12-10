@@ -40,6 +40,16 @@ the public-API contract.
   file gives no RPU reads nil. H.264 and HEVC only, an AV1 source reports neither. Off until a host installs an
   observer.
 
+### Changed
+
+- **The automatic upscaler scales 720p with Lanczos, not super resolution then MetalFX (AE#1229).** Above SD
+  (wider than 1024 or taller than 576) `upscalesLowResolutionVideo` now runs Lanczos-3, or EWA Lanczos with
+  `ewaLanczos`. On 13 scenes, 720p to 4K, VMAF NEG rose from 63.7 to 83.6 clean and from 58.0 to 67.3 after
+  x264 CRF 20, and the stage costs 1.3 ms a frame on an M1 instead of 20 ms. The 1.5x ML pass sharpened
+  past the picture and left halos. SD keeps super resolution and MetalFX, which scored higher on MPEG-2
+  compressed DVD frames (49.2 against 46.0). 720p also no longer needs MetalFX, so an A12 or tvOS before
+  27.2 upscales it too. `UpscaleStatus.scaler` reads `.lanczos` for these sources.
+
 ### Fixed
 
 - **A Matroska clip that keeps its source timestamps plays to its end (AE#1236).** ffmpeg writes such a

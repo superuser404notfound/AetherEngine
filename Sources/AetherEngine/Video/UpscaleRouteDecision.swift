@@ -76,12 +76,14 @@ struct UpscaleSizePolicy: Equatable, Sendable {
 
     /// Line art where it is asked for and the size allows; else Lanczos for a 1080p source under
     /// `upscalesFullHDVideo` (it beats MetalFX on cropped 1080p the automatic route would also take); else
-    /// the requested scaler where `upscalesLowResolutionVideo` covers the size; else nil. An unknown size
-    /// counts as covered, the geometry check refuses it.
+    /// Lanczos for an automatic source above SD (AE#1229); else the requested scaler where
+    /// `upscalesLowResolutionVideo` covers the size; else nil. An unknown size counts as covered, the
+    /// geometry check refuses it.
     func scaler(width: Int, height: Int) -> UpscaleScaler? {
         let low = lowResolution && UpscaleRouteDecision.sizeAllowed(width: width, height: height, scaler: requested)
         if low, requested == .lineArt { return .lineArt }
         if fullHD, UpscaleRouteDecision.isFullHDClass(width: width, height: height) { return .lanczos }
+        if low, requested == .automatic, UpscaleRouteDecision.isAboveSD(width: width, height: height) { return .lanczos }
         return low ? requested : nil
     }
 
@@ -176,6 +178,20 @@ enum UpscaleRouteDecision: Equatable {
         sizeAllowed(width: width, height: height, scaler: .lanczos) && (width > 1280 || height > 720)
     }
 
+    /// The largest SD frame: PAL's 720x576, and 1024 across for a square-pixel 16:9 PAL picture.
+    static let sdMaxWidth = 1024
+    static let sdMaxHeight = 576
+
+    /// Wider than 1024 or taller than 576: 720p and the like. The automatic route scales these with
+    /// Lanczos (EWA where `ewaLanczos` asks), not VT super resolution then MetalFX (AE#1229). Measured on 13
+    /// scenes, 720p to 2160p, VMAF NEG on an M1: the ML chain 63.7 clean and 58.0 at x264 CRF 20, Lanczos-3
+    /// 83.6 and 67.3, EWA 82.5 and 66.8. The ML pass sharpens past the truth and halos at 1.5x, and costs
+    /// ten times as much. SD keeps it: on MPEG-2 compressed DVD frames it scored 49.2 against 46.0, because
+    /// it smooths the compression damage that Lanczos keeps.
+    static func isAboveSD(width: Int, height: Int) -> Bool {
+        width > sdMaxWidth || height > sdMaxHeight
+    }
+
     /// What a line-art plan falls back to when it overruns (AE#1039): the automatic plan for the same
     /// source and display where it has a VT super-resolution pass (below 1080p; MetalFX alone costs about
     /// what line art does), else Lanczos straight to the target, which costs about a third of line art.
@@ -192,6 +208,7 @@ enum UpscaleRouteDecision: Equatable {
         let source = SourceGeometry(width: plan.sourceWidth, height: plan.sourceHeight, sarNum: num, sarDen: den)
         let display = CGSize(width: plan.displayWidth, height: plan.displayHeight)
         if eightBit, sizeAllowed(width: plan.sourceWidth, height: plan.sourceHeight, scaler: .automatic),
+           !isAboveSD(width: plan.sourceWidth, height: plan.sourceHeight),
            let automatic = makePlan(source: source, display: display, mlScaleFactors: mlScaleFactors, scaler: .automatic),
            automatic.mlScale != nil {
             return automatic

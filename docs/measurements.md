@@ -758,6 +758,32 @@ Current rule: [api.md › ewaLanczos](api.md#ewalanczos).
 - The any-ratio kernel spends its time in arithmetic. A threadgroup copy of the table, unrolled loops and row spans each left it at 2.75 to 2.9 ms. That is why the snap exists. 1916x1036 took 2.75 ms on that kernel and 0.24 ms snapped.
 - Every repeating plan in this table fits 16 KB of threadgroup memory (A8, A10X), on both planes and for every filter (`EWAKernelLimitsTests`).
 
+### Which scaler below 1080p (AE#1229)
+
+Measured on 2026-12-10, Apple M1 (7 GPU cores), macOS 27.2. **The answer first: at 720p Lanczos-3 and EWA Lanczos beat the super-resolution chain by 9 to 20 VMAF points and cost a tenth. At SD the super-resolution chain wins on compressed frames, by its ML pass alone.** That is why the automatic route splits at 1024x576 ([api.md › upscalesLowResolutionVideo](api.md#upscaleslowresolutionvideo)).
+
+**Method.** The 13 xiph.org scenes of [Lanczos for 1080p](#lanczos-for-1080p), frame 0 each, cropped to 3840x2160 and taken to 8-bit. Each was brought down with swscale's Lanczos to 1280x720 and to 720x480 (the anamorphic 16:9 DVD frame). Compressed variants: x264 CRF 20 (preset slow) for 720p, MPEG-2 intra at `-q:v 4` for SD (about 48 KB a frame, a DVD I-frame). Each input then ran through the engine's own stages to 3840x2160 (`UpscaleBenchmarkStage`, the stage playback builds), and VMAF NEG (`vmaf_v0.6.1neg`, luma) was taken against the 4K frame. Bilinear is what the Apple TV does without the stage.
+
+| Source | Bilinear | MetalFX alone | ML, then MetalFX (automatic) | ML, then Lanczos-3 | Lanczos-3 | `ewa_lanczos` | `ewa_lanczossharp` |
+|---|---|---|---|---|---|---|---|
+| 720p, clean | 71.04 | 82.28 | 63.66 | 66.07 | **83.62** | 82.47 | 82.77 |
+| 720p, CRF 20 | 59.24 | **68.08** | 57.97 | 59.25 | 67.32 | 66.83 | 67.00 |
+| 480p, clean | 43.91 | 61.54 | 55.97 | 56.97 | **64.06** | 61.40 | 62.12 |
+| 480p, MPEG-2 | 32.42 | 46.06 | **49.23** | 49.26 | 45.96 | 44.76 | 45.18 |
+
+- 720p: Lanczos-3 is ahead of the automatic chain in 13 of 13 scenes clean and 11 of 13 at CRF 20. The ML pass (1.5x) is what costs it: with ML first, the scaler after it hardly matters.
+- 480p MPEG-2: the automatic chain is ahead of Lanczos-3 in 12 of 13 scenes. ML then Lanczos-3 scores the same as ML then MetalFX (49.26 against 49.23), so after the ML pass MetalFX buys nothing but cost.
+- Clean SD frames favour Lanczos-3. Real SD is compressed, so the route follows the MPEG-2 row.
+- VT super resolution on macOS may not be the model tvOS ships. An Apple TV run would settle it.
+
+**Cost**, `aetherctl bench`, wall time per frame back to back, medians of two runs (GPU in brackets):
+
+| Source to 3840x2160 | Automatic (ML, MetalFX) | MetalFX alone | Lanczos-3 | `ewa_lanczos` |
+|---|---|---|---|---|
+| 720x480 | 15.2 ms (8.1 ms) | | 1.3 ms (0.9 ms) | 14.3 ms (13.6 ms), any-ratio kernel |
+| 1280x720 | 19.9 ms (9.4 ms) | 5.0 ms (4.3 ms) | 1.3 ms (0.9 ms) | 1.6 ms (1.1 ms) |
+| 1920x1080 | | | 1.5 ms (1.0 ms) | 1.7 ms (1.2 ms) |
+
 ### Bed regression in a Debug build (AE#1106)
 
 Measured on an M1 on 2026-11-21. **With per-bin Swift loops the bed regression ran at 0.2x real time in an unoptimised build, so a host's Debug build stalled TrueHD Atmos on every segment. Through Accelerate it runs at 11x there, and twice as fast optimised.** An Apple TV has not been measured since the change.

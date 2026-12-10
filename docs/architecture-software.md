@@ -323,7 +323,7 @@ With `LoadOptions.upscalesLowResolutionVideo` (#846, AE#1039), `load()` asks `Up
 
 **Where it runs.** A taken route moves the session to the software host, also when it would otherwise have played natively (`sourceSoftwareOnlyForUpscale`). The host wraps its decoder's frame handler (`UpscalingFrameHandler`), and `FrameUpscaler` runs on every decoded frame:
 
-- `.automatic`: VideoToolbox low-latency super resolution on the Neural Engine where the device offers a scale factor, then MetalFX Spatial to the target size.
+- `.automatic`: for SD (at most 1024x576), VideoToolbox low-latency super resolution on the Neural Engine where the device offers a scale factor, then MetalFX Spatial to the target size. Above SD the size policy hands the source to `.lanczos` instead (`UpscaleRouteDecision.isAboveSD`, AE#1229).
 - `.lineArt`: Anime4K's 2x upscale and restore networks as Metal compute kernels (`LineArtShaderSource`), then a bilinear resample.
 - `.lanczos`: Lanczos-3 on the Y'CbCr planes, rows then columns in one kernel per plane, straight to the target (`LanczosPlaneScaler`, taps from `LanczosTaps`). No RGB texture and no colour arithmetic.
 - `.lanczos` with `LoadOptions.ewaLanczos`: libplacebo's EWA Lanczos on the same planes, one radial pass per plane (`EWAPlaneScaler`, weights from `EWATaps`). Only where the ratio repeats every 4 outputs or fewer (`EWATaps.repeats`), with a kernel generated for the plan and its weights compiled in; a target within 8 samples of such a ratio takes it, centered with a black border. Every other ratio runs the separable Lanczos-3, since EWA there costs ten times as much. See [api.md, `ewaLanczos`](api.md#ewalanczos).

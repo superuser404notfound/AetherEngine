@@ -396,10 +396,10 @@ struct LineArtUpscalerTests {
     func overrunBelow1080pFallsBackToTheAutomaticScaler() throws {
         FrameUpscaler.resetLineArtCostMemoryForTesting()
         defer { FrameUpscaler.resetLineArtCostMemoryForTesting() }
-        let up = try #require(FrameUpscaler(plan: try plan(1280, 720), frameInterval: 0.0001))
+        let up = try #require(FrameUpscaler(plan: try plan(960, 540), frameInterval: 0.0001))
         let fallback = LockedPlan()
         up.onEvent = { if case let .degraded(plan, _, _) = $0 { fallback.set(plan) } }
-        let input = try ChainFrames.gradient(1280, 720, tenBit: false)
+        let input = try ChainFrames.gradient(960, 540, tenBit: false)
         for _ in 0..<96 { _ = up.upscale(input, pts: .invalid) }
         #expect(!up.isDisabled)
         #expect(fallback.value?.scaler == .automatic && fallback.value?.mlScale != nil)

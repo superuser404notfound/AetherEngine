@@ -3468,7 +3468,12 @@ The load logs `DV P7 dual-layer: AVPlayer-output route (...)` after the usual `D
 
 Opt in to upscaling SDR video below 1080p (coded width under 1920 and height under 1080) to the display's native pixel size (#846).
 
-**How.** Such a source routes through `SoftwarePlaybackHost`. Each decoded frame runs VideoToolbox low-latency super resolution where the device and frame size allow it. Then MetalFX spatial scaling fits it, at the source's display aspect, into the display, never beyond it. Needs tvOS / iOS / macOS 26. Status is published as `$activeUpscale`.
+**How.** Such a source routes through `SoftwarePlaybackHost`. What scales it depends on its size. Needs tvOS / iOS / macOS 26. Status is published as `$activeUpscale`.
+
+- **SD** (at most 1024 wide and 576 tall: DVD, SD broadcast, 960x540). Each decoded frame runs VideoToolbox low-latency super resolution where the device and frame size allow it. Then MetalFX spatial scaling fits it, at the source's display aspect, into the display, never beyond it.
+- **Above SD** (720p, and anything else wider than 1024 or taller than 576, below 1080p). Lanczos-3 straight to the display, as [`upscalesFullHDVideo`](#upscalesfullhdvideo) does for 1080p, or EWA Lanczos where [`ewaLanczos`](#ewalanczos) is set. `UpscaleStatus.scaler` reads `.lanczos` (AE#1229).
+
+Why the split: measured on 13 scenes, one 4K frame each, brought down and scaled back to 4K, VMAF NEG on an M1 ([measurements › Which scaler below 1080p](measurements.md#which-scaler-below-1080p-ae1229)). At 720p the super-resolution chain scored far below Lanczos-3 (63.7 against 83.6 clean, 58.0 against 67.3 after x264 CRF 20), because its 1.5x pass sharpens past the picture and leaves halos, and it costs ten times as much. At SD it is the other way round on real material: on MPEG-2 compressed DVD frames it scored 49.2 against 46.0, since it smooths the compression damage that Lanczos keeps.
 
 Without MetalFX spatial scaling (tvOS before 27.2, or a GPU without it), the stage starts on its VideoToolbox-only step, and the display scales the rest. This is logged as `[Upscale] MetalFX unavailable on this device, starting ML only` and published with `degraded` true. A plan with no VideoToolbox pass is then not taken.
 

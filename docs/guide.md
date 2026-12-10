@@ -911,7 +911,7 @@ LoadOptions(upscalesFullHDVideo: true, ewaLanczos: EWALanczosSettings()) // the 
 player.$activeUpscale   // UpscaleStatus?: what the stage is doing, nil while none runs
 ```
 
-SDR video below 1080p is scaled up to the display's native size, with VideoToolbox super resolution and MetalFX (#846).
+SDR video below 1080p is scaled up to the display's native size (#846). SD (DVD, SD broadcast) runs VideoToolbox super resolution and MetalFX, which clean up its compression damage. 720p runs Lanczos-3, or EWA Lanczos with `ewaLanczos`, which scored far higher there at a tenth of the cost (AE#1229).
 
 `.lineArt` runs a network made for drawn content instead (AE#1039). Set it per title, from the genre or a per-show switch: on live action it looks wrong.
 

@@ -71,8 +71,12 @@ struct EWALanczosRouteTests {
         #expect(sharpest.logLine?.hasSuffix("(EWA Lanczos: ewa_lanczos4sharpest, antiringing 0.8, sigmoid)") == true)
         #expect(try #require(decide(ewa: nil).plan).ewa == nil)
         let automatic = try #require(decide(fullHD: false, lowRes: true,
-                                            source: SourceGeometry(width: 1280, height: 720, sarNum: 1, sarDen: 1)).plan)
+                                            source: SourceGeometry(width: 960, height: 540, sarNum: 1, sarDen: 1)).plan)
         #expect(automatic.scaler == .automatic && automatic.ewa == nil)
+        // 720p under the automatic scaler runs Lanczos (AE#1229), and so EWA at its 3x.
+        let hd = try #require(decide(fullHD: false, lowRes: true,
+                                     source: SourceGeometry(width: 1280, height: 720, sarNum: 1, sarDen: 1)).plan)
+        #expect(hd.scaler == .lanczos && hd.ewa == EWALanczosSettings())
         // The low-resolution option asked for Lanczos runs EWA too.
         let lowRes = try #require(decide(fullHD: false, lowRes: true, scaler: .lanczos,
                                          source: SourceGeometry(width: 1280, height: 720, sarNum: 1, sarDen: 1)).plan)
