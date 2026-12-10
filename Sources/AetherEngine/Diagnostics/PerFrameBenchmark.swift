@@ -218,6 +218,10 @@ struct PerFrameBenchmark {
         case automatic480 = "upscale: 480p to 2160p, automatic, wall time"
         case automatic720 = "upscale: 720p to 2160p, automatic, wall time"
         case metalFX720 = "upscale: 720p to 2160p, MetalFX only, wall time"
+        case lanczos480 = "upscale: 480p to 2160p, Lanczos, wall time"
+        case ewaLanczos480 = "upscale: 480p to 2160p, EWA Lanczos, wall time"
+        case lanczos720 = "upscale: 720p to 2160p, Lanczos, wall time"
+        case ewaLanczos720 = "upscale: 720p to 2160p, EWA Lanczos, wall time"
         case lineArt1080 = "upscale: 1080p to 2160p, line art, wall time"
         case lineArtRestore1080 = "upscale: 1080p to 2160p, line art with restore, wall time"
         case lanczos1080 = "upscale: 1080p to 2160p, Lanczos, wall time"
@@ -228,8 +232,9 @@ struct PerFrameBenchmark {
         /// The coded source: 16:9 DVD (720x480, 32:27 pixels), 720p, 1080p.
         var source: SourceGeometry {
             switch self {
-            case .automatic480: return SourceGeometry(width: 720, height: 480, sarNum: 32, sarDen: 27)
-            case .automatic720, .metalFX720: return SourceGeometry(width: 1280, height: 720, sarNum: 1, sarDen: 1)
+            case .automatic480, .lanczos480, .ewaLanczos480:
+                return SourceGeometry(width: 720, height: 480, sarNum: 32, sarDen: 27)
+            case .automatic720, .metalFX720, .lanczos720, .ewaLanczos720: return SourceGeometry(width: 1280, height: 720, sarNum: 1, sarDen: 1)
             case .lineArt1080, .lineArtRestore1080, .lanczos1080, .ewaLanczos1080:
                 return SourceGeometry(width: 1920, height: 1080, sarNum: 1, sarDen: 1)
             case .ewaLanczosCropped: return SourceGeometry(width: 1916, height: 1036, sarNum: 1, sarDen: 1)
@@ -239,16 +244,19 @@ struct PerFrameBenchmark {
         var scaler: UpscaleScaler {
             switch self {
             case .lineArt1080, .lineArtRestore1080: return .lineArt
-            case .lanczos1080, .ewaLanczos1080, .ewaLanczosCropped, .ewaLanczosAnyRatio: return .lanczos
+            case .lanczos480, .ewaLanczos480, .lanczos720, .ewaLanczos720,
+                 .lanczos1080, .ewaLanczos1080, .ewaLanczosCropped, .ewaLanczosAnyRatio: return .lanczos
             case .automatic480, .automatic720, .metalFX720: return .automatic
             }
         }
         /// libplacebo's defaults (`ewa_lanczos`) for the EWA cases. 1080p takes the per-plan 2x kernel, and so
         /// does 1916x1036 (2x to 3832x2072 in a border, `EWATaps.snappedSize`); 1904x800 (2.017x) takes the
-        /// any-ratio kernel.
+        /// any-ratio kernel. 720p takes the 3x kernel. 480p (16:9 DVD, 16/3 across) takes the any-ratio kernel,
+        /// which playback never picks there (`EWATaps.repeats`); the case shows what it would cost.
         var ewa: EWALanczosSettings? {
             switch self {
-            case .ewaLanczos1080, .ewaLanczosCropped, .ewaLanczosAnyRatio: return EWALanczosSettings()
+            case .ewaLanczos480, .ewaLanczos720, .ewaLanczos1080, .ewaLanczosCropped, .ewaLanczosAnyRatio:
+                return EWALanczosSettings()
             default: return nil
             }
         }
