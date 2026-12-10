@@ -129,6 +129,26 @@ struct LineArtUpscaleRouteTests {
         #expect(LineArtCostMemory.overrun(covering: hd, frameInterval: nil, rung: .upscale) != nil)
     }
 
+    /// Turning the stage on again by hand forgets what the process remembered, so it is tried as asked.
+    @Test func turningUpscaleOnAgainForgetsRememberedOverruns() throws {
+        LineArtCostMemory.reset()
+        UpscaleFailureMemory.reset()
+        defer { LineArtCostMemory.reset(); UpscaleFailureMemory.reset() }
+        let fullHD = try #require(decide().plan)
+        LineArtCostMemory.record(.init(width: 1920, height: 1080, frameInterval: 1.0 / 24, meanMs: 58), rung: .upscale)
+        UpscaleFailureMemory.record(fullHD, frameRate: 24)
+        var off = LoadOptions()
+        off.upscaleScaler = .lineArt
+        var on = off
+        on.upscalesFullHDVideo = true
+        #expect(SessionOptionCorrection.turnsUpscaleOn(current: off, proposed: on))
+        #expect(!SessionOptionCorrection.turnsUpscaleOn(current: on, proposed: on))
+        #expect(!SessionOptionCorrection.turnsUpscaleOn(current: on, proposed: off))
+        UpscaleCostMemories.forget()
+        #expect(LineArtCostMemory.overrun(covering: fullHD, frameInterval: 1.0 / 24, rung: .upscale) == nil)
+        #expect(!UpscaleFailureMemory.contains(fullHD, frameRate: 24))
+    }
+
     /// A custom source's in-place rebuild keeps its plan, so switching the scaler there needs a fresh load.
     @Test func switchingTheScalerOnACustomSourceNeedsAFreshLoad() {
         var on = LoadOptions()

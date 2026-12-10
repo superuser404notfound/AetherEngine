@@ -66,6 +66,14 @@ final class FrameUpscaler: @unchecked Sendable {
     /// about 15.6 ms at 60 fps), so a stricter fraction trips on the clock, not on a stage that falls behind.
     static let budgetFraction = 0.9
     static let maxConsecutiveFailures = 3
+    /// Frames after a pause, a seek or a stall that do not count against the budget. The GPU drops its
+    /// clock while nothing is drawn and takes a moment to raise it again: on an A15 the line-art stage that
+    /// had settled at 21 to 28 ms a frame read 48 to 57 ms for the first windows after a 35 s pause, and the
+    /// ladder fell back to Lanczos for the rest of the process. Two windows, about 4 s at 24 fps.
+    static let warmupFramesAfterGap = 2 * budgetWindow
+    /// Idle time between two frames (from one `begin` returning to the next one starting) longer than this
+    /// is a pause, a seek or a stall. Well above a frame period, and above what one slow frame holds.
+    static let maxIdleSeconds = 1.5
     /// PTS deltas the live frame interval is the median of.
     static let intervalWindow = 8
     /// A gap longer than this is a seek or a stall, not a frame period.
@@ -148,6 +156,12 @@ final class FrameUpscaler: @unchecked Sendable {
     private var stage: Stage?
     private var lastPassThroughNote: String?
     private var recentTimes: [StageTimes] = []
+    /// When the last `begin` returned, for the idle check; nil before the first frame.
+    private var lastBeginEnd: UInt64?
+    /// The clock the idle check reads; a test seam.
+    var uptimeNanoseconds: @Sendable () -> UInt64 = { DispatchTime.now().uptimeNanoseconds }
+    /// Frames still to pass after a gap before the budget counts again (`warmupFramesAfterGap`).
+    private var warmupFramesLeft = 0
     private var degraded = false
     private var stageFrames = 0
     private var timingLines = 0
@@ -314,9 +328,11 @@ final class FrameUpscaler: @unchecked Sendable {
     func begin(_ input: CVPixelBuffer, pts: CMTime) -> PipelinedFrameStage.Begun {
         processLock.lock()
         defer { processLock.unlock() }
+        defer { lastBeginEnd = uptimeNanoseconds() }
         recordCompletions()
         guard !isDisabled else { return .passThrough }
         notePTS(pts)
+        noteIdle(now: uptimeNanoseconds())
         guard let built = stage else {
             notePassThrough("stage still building")
             return .passThrough
@@ -576,12 +592,29 @@ final class FrameUpscaler: @unchecked Sendable {
 
     // MARK: - Accounting
 
+    /// A pause, seek or stall since the last frame starts a fresh budget window after a warm-up, so the
+    /// GPU's slow climb back to its clock is not read as a stage that cannot keep up. With `processLock` held.
+    private func noteIdle(now: UInt64) {
+        guard let last = lastBeginEnd, now > last else { return }
+        let idle = Double(now - last) / 1e9
+        guard idle > Self.maxIdleSeconds else { return }
+        recentTimes.removeAll()
+        warmupFramesLeft = Self.warmupFramesAfterGap
+        EngineLog.emit(String(format: "[Upscale] %.1f s without a frame (pause, seek or stall): the budget "
+                              + "counts again after %d frames, while the GPU clock comes back",
+                              idle, Self.warmupFramesAfterGap), category: .swPlayback)
+    }
+
     private func recordSuccess(_ times: StageTimes, stage: Stage) {
         consecutiveFailures = 0
         if stage.plan.mlScale != nil { mlPassSucceeded = true }
         backgroundRefusalNoted = false
         totalMs += times.total
-        recentTimes.append(times)
+        if warmupFramesLeft > 0 {
+            warmupFramesLeft -= 1
+        } else {
+            recentTimes.append(times)
+        }
         if recentTimes.count > Self.budgetWindow { recentTimes.removeFirst() }
         let windowMean = StageTimes.mean(recentTimes)
         stateLock.lock()
@@ -600,7 +633,7 @@ final class FrameUpscaler: @unchecked Sendable {
             handler?(.firstFrame(stage.plan, degraded: degraded))
         }
         stageFrames += 1
-        if stageFrames % Self.budgetWindow == 0, timingLines < Self.timingLinesPerStage {
+        if stageFrames % Self.budgetWindow == 0, !recentTimes.isEmpty, timingLines < Self.timingLinesPerStage {
             timingLines += 1
             EngineLog.emit("[Upscale] timing: " + windowMean.logLine(frames: recentTimes.count, intervalMs: frameInterval * 1000),
                            category: .swPlayback)

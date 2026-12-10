@@ -426,3 +426,15 @@ enum LineArtCostMemory {
         lock.lock(); overruns.removeAll(); lock.unlock()
     }
 }
+
+/// Every process-wide memory of an upscale stage that overran or switched itself off, forgotten together
+/// when the viewer turns the stage on again by hand.
+enum UpscaleCostMemories {
+    static func forget() {
+        UpscaleFailureMemory.reset()
+        LineArtCostMemory.reset()
+        #if !targetEnvironment(simulator)
+        MetalFXCostMemory.reset()
+        #endif
+    }
+}

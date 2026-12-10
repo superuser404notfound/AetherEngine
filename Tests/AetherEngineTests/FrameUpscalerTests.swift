@@ -545,6 +545,43 @@ struct FrameUpscalerTests {
         }
     }
 
+    /// A pause starts a fresh budget window after a warm-up: the GPU comes back from a pause at a low clock,
+    /// and the first frames after it read slow without the stage being too slow (Wohnzimmer, 2026-12-10).
+    @Test
+    @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
+    func aPauseRestartsTheBudgetAfterAWarmUp() throws {
+        let up = try upscaler(try plan(720, 480, ml: []), frameInterval: 0.0001)
+        let clock = ManualClock()
+        up.uptimeNanoseconds = { clock.now }
+        let input = try TestFrames.nv12(720, 480)
+        for _ in 0..<40 { clock.advance(0.01); _ = up.upscale(input) }
+        clock.advance(35)
+        let beforeVerdict = FrameUpscaler.warmupFramesAfterGap + FrameUpscaler.budgetWindow - 1
+        for i in 0..<beforeVerdict {
+            clock.advance(0.01)
+            #expect(up.upscale(input) != nil, "frame \(i) after the pause")
+        }
+        #expect(!up.isDisabled, "the pre-pause frames and the warm-up do not count")
+        clock.advance(0.01)
+        _ = up.upscale(input)
+        #expect(up.isDisabled, "a whole window after the warm-up still over budget")
+    }
+
+    /// Short idle between frames (a slow frame, a frame period) is no pause.
+    @Test
+    @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
+    func shortIdleKeepsTheWindow() throws {
+        let up = try upscaler(try plan(720, 480, ml: []), frameInterval: 0.0001)
+        let clock = ManualClock()
+        up.uptimeNanoseconds = { clock.now }
+        let input = try TestFrames.nv12(720, 480)
+        for _ in 0..<(FrameUpscaler.budgetWindow - 1) { clock.advance(1.0); _ = up.upscale(input) }
+        #expect(!up.isDisabled)
+        clock.advance(1.0)
+        _ = up.upscale(input)
+        #expect(up.isDisabled)
+    }
+
     /// Deinterlaced SD runs at field rate: the configured interval says 25 fps, the frames arrive at 50.
     @Test
     @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
@@ -901,4 +938,12 @@ private enum TestFrames {
         return (y.0, c.0, y.1, c.1)
     }
 }
+/// A clock the upscaler's idle check reads, moved by hand.
+private final class ManualClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: UInt64 = 1_000_000_000
+    var now: UInt64 { lock.withLock { value } }
+    func advance(_ seconds: Double) { lock.withLock { value += UInt64(seconds * 1e9) } }
+}
+
 #endif

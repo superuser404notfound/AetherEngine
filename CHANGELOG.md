@@ -31,6 +31,12 @@ the public-API contract.
 
 ### Fixed
 
+- **A pause no longer costs the line-art upscaler for the rest of the process.** The GPU comes back from a pause
+  at a low clock, and the budget check counted the first frames after it: an anime on an Apple TV 4K fell from
+  line art to Lanczos right after a 35 s pause, and every later load and a manual re-enable stayed on Lanczos
+  until the app restarted. Now more than 1.5 s without a frame starts a fresh budget window after 96 frames of
+  warm-up, and turning the stage on again through a session correction forgets every remembered overrun.
+
 - **Night mode and dialogue lift keep Atmos heights.** Any active audio shaping sent TrueHD Atmos, DTS:X and
   E-AC-3 JOC through the channel bridge, so they played their 7.1 or 5.1 presentation without heights. Now, with no
   channel cap and no binaural, the bed is rendered as without shaping and shaped there (`BedShaper`): TrueHD
