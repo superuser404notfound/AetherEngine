@@ -9377,7 +9377,7 @@ public final class AetherEngine: ObservableObject {
                 bypassServesLoopbackOrigin: remoteHLSStandIn != nil) else { return }
         if swapsItemForAirPlayEdge() { return }
         EngineLog.emit("[AirPlay] external playback \(wantAirPlay ? "active (wireless) -> LAN reload" : "ended -> loopback reload")"
-                       + (loadedOptions.nativeRemoteHLS ? " (remote-HLS bypass on its #316 subtitle origin)" : ""),
+                       + (loadedOptions.nativeRemoteHLS ? " (remote-HLS bypass on its stand-in origin)" : ""),
                        category: .engine)
         Task { try? await reloadAtCurrentPosition() }
     }
