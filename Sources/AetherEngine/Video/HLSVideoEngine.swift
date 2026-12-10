@@ -430,6 +430,21 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// `LoadOptions.hdr10PlusHandling == .strip`, handed to every producer the session builds.
     var stripsHDR10Plus = false
 
+    /// Per-packet Dolby Vision RPU / HDR10+ observer. Lock-guarded like the frame time observer.
+    private let packetMetadataObserverLock = NSLock()
+    private var _videoPacketMetadataObserver: VideoPacketMetadataObserver?
+
+    func setVideoPacketMetadataObserver(_ observer: VideoPacketMetadataObserver?) {
+        packetMetadataObserverLock.lock()
+        _videoPacketMetadataObserver = observer
+        packetMetadataObserverLock.unlock()
+    }
+
+    private func videoPacketMetadataObserverSnapshot() -> VideoPacketMetadataObserver? {
+        packetMetadataObserverLock.lock(); defer { packetMetadataObserverLock.unlock() }
+        return _videoPacketMetadataObserver
+    }
+
     private func nativeVideoFrameTimeObserverSnapshot() -> NativeVideoFrameTimeObserver? {
         frameTimeObserverLock.lock(); defer { frameTimeObserverLock.unlock() }
         return _nativeVideoFrameTimeObserver
@@ -4589,6 +4604,9 @@ public final class HLSVideoEngine: @unchecked Sendable {
             self?.videoPacketTapSnapshot()
         }
         prod.stripsHDR10Plus = stripsHDR10Plus
+        prod.videoPacketMetadataObserverProvider = { [weak self] in
+            self?.videoPacketMetadataObserverSnapshot()
+        }
         // Sodalite#32: build the tap routes lazily on the first producer that has stores + stream
         // indices (the host sets both before start()), then wire the tap onto every producer.
         subtitleTapLock.lock()

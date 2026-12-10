@@ -568,6 +568,9 @@ final class HLSSegmentProducer: @unchecked Sendable {
 
     /// One-packet look-behind; next packet's dts fills pending.duration when per-block duration is missing.
     private var pendingVideoPkt: UnsafeMutablePointer<AVPacket>?
+    /// What `pendingVideoPkt` carried as read, before the pump's Profile 7 conversion and RPU gap fill. Set
+    /// with every packet that becomes pending; nil while no metadata observer is installed.
+    private var pendingVideoMetadata: VideoPacketMetadata?
     private var pendingAudioPkt: UnsafeMutablePointer<AVPacket>?
 
     /// Live segment index captured when pending packet was examined; the live cutter advances at keyframes.
@@ -1426,6 +1429,9 @@ final class HLSSegmentProducer: @unchecked Sendable {
     var videoPacketTapProvider: (@Sendable () -> VideoPacketTap?)?
     /// `LoadOptions.hdr10PlusHandling == .strip`: drop HDR10+ from every video packet before it is muxed.
     var stripsHDR10Plus = false
+    /// Resolves the host's per-packet metadata observer at emission, like the frame time observer. nil leaves the
+    /// extraction out entirely.
+    var videoPacketMetadataObserverProvider: (@Sendable () -> VideoPacketMetadataObserver?)?
 
     /// Monotonic producer generation, reported with every frame time so a consumer can drop entries from an
     /// epoch whose segments a restart has since rewritten (#260).
@@ -2629,7 +2635,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                 firstSyncItemPtsBySegment[currentMuxerSegmentIndex] =
                     planBoundaryAxis.timestamp(dts: pending.pointee.dts, pts: pending.pointee.pts)
             }
-            finalizeAndWriteVideo(pending, nextDts: nil, muxer: muxer)
+            finalizeAndWriteVideo(pending, nextDts: nil, muxer: muxer, sourceMetadata: pendingVideoMetadata)
             bumpPacketsWritten()
         }
         switch muxer.cutFragmentForNextSegment(newIdx) {
@@ -3438,6 +3444,11 @@ final class HLSSegmentProducer: @unchecked Sendable {
                 let packet = try lookahead.next {
                     guard let packet = try demuxer.readPacket() else { return nil }
                     boundSourceTimestamps(packet)
+                    // The fold converts the RPU before the pump; the metadata observer gets it as read.
+                    if packet.pointee.stream_index == videoStreamIndex, videoPacketMetadataObserverProvider?() != nil {
+                        VideoPacketMetadataExtract.tagSourceRPU(
+                            packet, codecID: videoConfig.codecpar.pointee.codec_id, framing: a53NALFraming)
+                    }
                     return packet
                 }
                 return packet.map { ($0, .main) }
@@ -4813,6 +4824,8 @@ final class HLSSegmentProducer: @unchecked Sendable {
                 }
 
                 if isVideoPkt {
+                    // The metadata observer sees the packet as read, before the conversion and gap fill below.
+                    let sourceMetadata = captureSourceMetadata(packet)
                     if !loggedFirstVideoPktInfo {
                         loggedFirstVideoPktInfo = true
                         EngineLog.emit(
@@ -4993,7 +5006,8 @@ final class HLSSegmentProducer: @unchecked Sendable {
                                                                    pts: prev.pointee.pts)
                                 }
                             }
-                            finalizeAndWriteVideo(prev, nextDts: packet.pointee.dts, muxer: muxer)
+                            finalizeAndWriteVideo(prev, nextDts: packet.pointee.dts, muxer: muxer,
+                                                  sourceMetadata: pendingVideoMetadata)
                             bumpPacketsWritten()
                         } else {
                             var pkt: UnsafeMutablePointer<AVPacket>? = prev
@@ -5004,6 +5018,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                         }
                     }
                     pendingVideoPkt = packet
+                    pendingVideoMetadata = sourceMetadata
                     pendingVideoSegIndex = thisVideoSeg   // live: liveVideoSegmentIndex; VOD: keyframe-gated cutter
                     pktPtr = nil  // ownership transferred to pendingVideoPkt
                     continue
@@ -5148,7 +5163,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
         if let prev = pendingVideoPkt {
             let prevSeg = pendingVideoSegIndex   // unified: live + VOD both carry the routed index
             if let muxer = ensureMuxer(forSegmentIndex: prevSeg) {
-                finalizeAndWriteVideo(prev, nextDts: nil, muxer: muxer)
+                finalizeAndWriteVideo(prev, nextDts: nil, muxer: muxer, sourceMetadata: pendingVideoMetadata)
                 bumpPacketsWritten()
             } else {
                 var pkt: UnsafeMutablePointer<AVPacket>? = prev
@@ -5487,10 +5502,27 @@ final class HLSSegmentProducer: @unchecked Sendable {
             : Int64.max
     }
 
+    /// The metadata observer's view of a video packet as read, or nil when no observer is installed. Called in
+    /// the pump before the Profile 7 conversion and the RPU gap fill, so a converted RPU is not reported and a
+    /// frame the file gives no RPU reads `doviRPU == nil`. Under the FEL fold, which converts earlier, the RPU
+    /// comes from the tag the read put on the packet. The pts is shifted by then; the fold gives it back.
+    private func captureSourceMetadata(_ packet: UnsafeMutablePointer<AVPacket>) -> VideoPacketMetadata? {
+        let keptRPU = VideoPacketMetadataExtract.takeSourceRPU(packet)   // the FEL fold's, taken either way
+        guard videoPacketMetadataObserverProvider?() != nil, packet.pointee.pts != Int64.min else { return nil }
+        let codecID = videoConfig.codecpar.pointee.codec_id
+        return VideoPacketMetadata(
+            sourceSeconds: Double(Self.foldingShiftBack(packet.pointee.pts, shift: videoShiftPts)) * sourceVideoTbSeconds,
+            isKeyframe: (packet.pointee.flags & AV_PKT_FLAG_KEY) != 0,
+            doviRPU: keptRPU ?? VideoPacketMetadataExtract.doviRPU(packet, codecID: codecID, framing: a53NALFraming),
+            hdr10Plus: HDR10PlusMetadataScan.coreMediaPayload(packet, codecID: codecID, framing: a53NALFraming),
+            epoch: epoch)
+    }
+
     private func finalizeAndWriteVideo(
         _ packet: UnsafeMutablePointer<AVPacket>,
         nextDts: Int64?,
-        muxer: MP4SegmentMuxer
+        muxer: MP4SegmentMuxer,
+        sourceMetadata: VideoPacketMetadata?
     ) {
         muxer.nextVideoSampleDeclaresHold = Self.declaresHold(
             existingDuration: packet.pointee.duration, dts: packet.pointee.dts, nextDts: nextDts,
@@ -5504,6 +5536,11 @@ final class HLSSegmentProducer: @unchecked Sendable {
         )
 
         packet.pointee.stream_index = muxer.videoOutputStreamIndex
+
+        // Reported as the packet is muxed, with what it carried when the pump read it (`captureSourceMetadata`).
+        if let sourceMetadata, let observeMetadata = videoPacketMetadataObserverProvider?() {
+            observeMetadata(sourceMetadata)
+        }
 
         // Before the detection below, so a stripped stream never flips `videoFormat` to `.hdr10Plus`.
         // After a strip of H.264 / HEVC the scan can never match, and it would otherwise run on every

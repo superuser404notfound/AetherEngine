@@ -3080,6 +3080,7 @@ public final class AetherEngine: ObservableObject {
     /// Host observer for per-frame presentation times (#260). Held here so it survives across loads and is
     /// re-installed on each new native session; see `setNativeVideoFrameTimeObserver`.
     var nativeVideoFrameTimeObserver: NativeVideoFrameTimeObserver?
+    var videoPacketMetadataObserver: VideoPacketMetadataObserver?
     /// Set by the load's route decision when a Profile 7 FEL source takes `DualLayerRoute.avPlayerOutput`:
     /// the stream's frame rate (known and positive; the decision refuses the route otherwise). `loadNative`
     /// starts the route for the session it builds.
