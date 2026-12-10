@@ -130,6 +130,9 @@ struct HLSMediaPlaylist: Equatable {
     /// init section and fails on this; the carriage probe and the VOD checks read `hasMap` alone, as
     /// they did before maps were parsed.
     var invalidMap: HLSIngestError? = nil
+    /// `#EXT-X-PLAYLIST-TYPE` as `.event` or `.vod` (AE#1249). Nil when the playlist declares none or a
+    /// value the RFC does not define; never `.live`, since a missing tag proves nothing.
+    var playlistType: HLSPlaylistType? = nil
 }
 
 enum HLSPlaylist: Equatable {
@@ -236,6 +239,7 @@ enum HLSPlaylistParser {
         var isEncrypted = false
         var hasUnsupportedEncryption = false
         var hasMap = false
+        var playlistType: HLSPlaylistType?
         var pendingDuration: Double?
         var pendingDiscontinuity = false
         // AES-128 keys are "sticky": one EXT-X-KEY tag governs all following segments until the next tag. Pluto/Samsung-TV+ emit one tag per segment with the same URI and an incrementing explicit IV.
@@ -305,6 +309,12 @@ enum HLSPlaylistParser {
                     currentInitSection = nil
                     if invalidMap == nil { invalidMap = error }
                 }
+            } else if line.hasPrefix("#EXT-X-PLAYLIST-TYPE:") {
+                switch line.dropFirst("#EXT-X-PLAYLIST-TYPE:".count).trimmingCharacters(in: .whitespaces) {
+                case "EVENT": playlistType = .event
+                case "VOD": playlistType = .vod
+                default: playlistType = nil
+                }
             } else if line.hasPrefix("#EXT-X-ENDLIST") {
                 hasEndList = true
             } else if !line.hasPrefix("#") {
@@ -366,7 +376,8 @@ enum HLSPlaylistParser {
             isEncrypted: isEncrypted,
             hasUnsupportedEncryption: hasUnsupportedEncryption,
             hasMap: hasMap,
-            invalidMap: invalidMap
+            invalidMap: invalidMap,
+            playlistType: playlistType
         )
     }
 

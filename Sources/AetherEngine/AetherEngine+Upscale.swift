@@ -1,7 +1,9 @@
 import Foundation
 #if !targetEnvironment(simulator)
 import Metal
-import MetalFX
+// Weak, because SDKs without a tvOS mark on MetalFX (27.0) otherwise make it a required load below
+// every #available(tvOS 27.2) guard (AE#1253). Must match the other import site, or the build fails.
+@_weakLinked import MetalFX
 #endif
 import AetherLibavformat
 import AetherLibavutil

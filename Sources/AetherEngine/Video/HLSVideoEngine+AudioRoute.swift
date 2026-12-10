@@ -229,6 +229,7 @@ extension HLSVideoEngine {
             )
         }
         let forcedDrop = forcedForTesting || knownUndecodable
+        jocObjectsProbe = nil
         // AE#923: shaping needs PCM, so it takes the session past stream copy and object rendering.
         let shapes = audioShaping.isActive(
             forSourceChannels: sourceAudioStream?.pointee.codecpar.pointee.ch_layout.nb_channels ?? 0)
@@ -298,6 +299,11 @@ extension HLSVideoEngine {
                 }
             } else {
                 self.savedAudioConfig = cfg
+                // A fresh check per load and per audio track: it decides on this track's frames.
+                self.jocObjectsProbe = sourceIsAtmos ? EAC3JOCObjectsProbe() : nil
+                self.jocObjectsProbe?.onServesCoreOnly = { [weak self] in
+                    self?.onAudioPipelineDescriptionChanged?(Self.jocCoreOnlyPipelineDescription)
+                }
                 do {
                     let prod = try makeProducer(baseIndex: initialProducerBaseIndex)
                     if sourceIsAtmos {
@@ -314,6 +320,7 @@ extension HLSVideoEngine {
                     self.audioDelivery = .streamCopy
                     return prod
                 } catch {
+                    self.jocObjectsProbe = nil
                     EngineLog.emit(
                         "[HLSVideoEngine] makeProducer failed after stream-copy probe succeeded (\(error)), retrying with FLAC bridge",
                         category: .session

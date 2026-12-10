@@ -131,6 +131,7 @@ A remote HLS playlist plays on AVPlayer straight from the origin by default (the
 - **Finite playlist of HEVC in MPEG-TS (AE#268).** AVFoundation builds no video track for HEVC in MPEG-TS. When the playlist and the first segment's PMT (its stream table) prove that shape, the load goes through the seekable MPEG-TS ingest instead. The ingest remuxes to fMP4 for the engine's own loopback. fMP4, live, encrypted, demuxed-audio and H.264 playlists stay on the bypass.
 - **Live master that advertises HEVC, Dolby Vision or AV1 but delivers MPEG-TS (#168).** The session reaches `readyToPlay` with no video track, so a watchdog moves it onto the live ingest. `LoadOptions.nativeRemoteHLSIngestFallback` turns this off.
 - **Finite MPEG-TS playlist in software (AE#990).** With `preferredDecodePath = .software`, any finite MPEG-TS playlist plays on the software host from the same seekable ingest, including the start position and seeks. A finite playlist whose media AVPlayer refuses takes that rebuild too (the AE#561 escalation). Other finite playlists mount AVPlayer once more and surface its failure.
+- **A recording that is still being written (AE#1249).** An MPEG-TS playlist with `#EXT-X-PLAYLIST-TYPE:EVENT` and no `EXT-X-ENDLIST` yet takes the same software route, by either door. The ingest re-reads the playlist every target duration, `duration` grows with it, a seek reaches anything already recorded, and at the newest segment the session waits for the next one. `EXT-X-ENDLIST` ends it like a finished file. Load it with `isLive: false`. A playlist without the EVENT tag is never taken as a recording, since a live window looks the same on its first read. If the playlist drops or changes a segment, or stays unreachable for five reads, the session plays what was listed and ends there.
 
 **How the HEVC-in-MPEG-TS check runs** (#168). The engine reads the playlist and the head of one segment while AVPlayer starts, so the reroute does not wait for a grace window to run out. A media playlist URL with no master is covered too (#293). Only a codec that the HLS Authoring Spec allows in fMP4 alone triggers that read, so an H.264 channel spends no extra request on it.
 
@@ -377,7 +378,21 @@ Interlaced sources (DVD-rip MPEG-2, SD / HD broadcast H.264) are deinterlaced th
 
 The GPU filter is `bwdif_videotoolbox`, a Metal port of bwdif from FFmpegBuild, so the GPU path and the CPU fallback deinterlace with the same algorithm (AE#1102). Given the same frames, the GPU filter's output equals CPU bwdif's sample for sample. The two paths still differ in cadence (the GPU runs at field rate by default, the CPU at frame rate) and the GPU path converts to 4:2:0 first.
 
-When the linked FFmpegBuild has no `bwdif_videotoolbox`, or its graph fails to build, the engine uses FFmpeg's `yadif_videotoolbox` instead. A GPU graph that errors while it runs falls back to the CPU. `$sourceVideoStreamFormat`'s `deinterlace.filter` names the one that runs.
+When the linked FFmpegBuild has no `bwdif_videotoolbox`, or its graph fails to build, the engine uses FFmpeg's `yadif_videotoolbox` instead. A GPU graph that errors while it runs falls back to the CPU (with the decomb opt-in below, a failed `bwdecomb_videotoolbox` goes to `bwdif_videotoolbox` first). `$sourceVideoStreamFormat`'s `deinterlace.filter` names the one that runs.
+
+#### Decomb (opt-in, AE#1230)
+
+`LoadOptions.deinterlaceDecomb` swaps `bwdif_videotoolbox` for `bwdecomb_videotoolbox`. Much 1080i and 480i broadcast was shot as whole pictures and is only sent as fields: 30p news and studio shows, progressive SD series, film whose field pairs are offset. bwdif treats that as true interlace and halves the vertical detail wherever something moves.
+
+bwdecomb is bwdif plus a check per 16x16 block. Where a block's two fields come from one picture, it weaves the source lines back, so the picture keeps its full detail. Every other block gets bwdif's output, so true interlace (live sports, taped video) looks as it did. A weave that would comb falls back to bwdif sample by sample. The output rate does not change.
+
+- **Where it applies.** Wherever `bwdif_videotoolbox` runs, except under inverse telecine, which keeps `bwdif_videotoolbox` because `fieldmatch` has already put the film frames together.
+- **Which devices.** Only a GPU of the Apple7 family (A14 and later, so Apple TV 4K from the 3rd generation) or a Mac (Mac2 family). The filter's kernels sum with a SIMD-group reduction that older GPUs do not have. Elsewhere the option changes nothing.
+- **Fallback.** A build without the filter, an older GPU, a graph that fails to build, or one that errors while running all go to `bwdif_videotoolbox`. A missing filter or an older GPU is logged once as `[Deinterlace] decomb asked for, but ...; the usual GPU deinterlacer runs instead`. A decomb error does not count toward the three graph errors after which frames go out as decoded. The CPU fallback stays bwdif.
+- **Cost.** About twice `bwdif_videotoolbox`'s wall time per 1080i frame on an M1 Max, 1.2 times at 480i (the reporter's numbers). Not timed on an Apple TV yet; `[Deinterlace] timing` shows it per device.
+- **Gain.** On the reporter's nine broadcast windows of the whole-picture kind, 5.0 dB PSNR over bwdif on average, up to 15.9 dB. On true interlace it is bwdif's output or within 0.001 dB.
+
+It is off by default until it has been compared with bwdif on a TV.
 
 Since FFmpegBuild 4.0.0 (FFmpeg 9.1) a frame that fails on the GPU, for example a Metal command buffer that ends in error, is such an error. With 3.x the GPU filters sent that frame on with whatever pixels its reused buffer held, so the engine never saw the failure and kept the GPU path.
 
@@ -577,6 +592,42 @@ It is an upgrade and not a mirror of what AVFoundation parsed, for two reasons:
 - On tvOS and iOS the per-mode table answers the capability question, so the label follows it rather than a sample entry that a Profile 5 master carries on every panel.
 
 Profile 8.1 reports `hvc1` with the DV configuration alongside it, so the item alone never said Dolby Vision. It composes on a Mac all the same (the measurement above), so the served record is the evidence there. Until Sodalite#268 it kept `.hdr10`, and a Mac badged every streaming-grade Dolby Vision title HDR10 while other players on the same Mac said Dolby Vision.
+
+### What the display gets: `dynamicRangeState` (AE#1227)
+
+`dynamicRangeState` says which dynamic range the mounted route puts on the display. A host uses it for anything drawn over the picture that has to match it, such as subtitle brightness. `videoFormat` cannot answer that question for two reasons:
+
+- On tvOS it reads `.sdr` until the panel proves HDR. With Match Dynamic Range that can take a while, or never happen, while an HDR master is already playing.
+- It is the format clamp, not the route. A Dolby Vision Profile 8.2 reads `.dolbyVision` or `.hdr10` there, but the route strips its record and serves the Rec.709 base as plain `hvc1`.
+
+The value is a `VideoDynamicRangeState` with two cases:
+
+- `.confirmed(format)`: what the display presents.
+- `.unconfirmedSent(format)`: an HDR or Dolby Vision master sent to a tvOS panel that has not proven HDR yet. It moves to `.confirmed` once the panel answers.
+
+`videoFormat` on the value reads the format either case carries. Idle, audio-only, stop, the start of a load and any failure read `.confirmed(.sdr)`.
+
+**The format is the route's.**
+
+| Source | Reads |
+| --- | --- |
+| Dolby Vision Profile 8.2 | `.sdr` on every display |
+| Profile 7, 8.1, 8.4 under `.baseLayerOnly`, or on a display without Dolby Vision | the base layer, `.hdr10` or `.hlg` |
+| Profile 8.1, 8.4, a converted 7, AV1 10.1 / 10.4 after a fallback off the primary master | the base layer. Only the primary master carries the `SUPPLEMENTAL-CODECS` brand that engages Dolby Vision, and the reduced master, the media playlist and an AirPlay receiver handed `media.m3u8` drop it |
+| Genuine Profile 5 | `.dolbyVision` on a display that presents Dolby Vision, `.hdr10` on an HDR10 display without it (AVPlayer tone-maps it) |
+| Software route | the decoded transfer (PQ `.hdr10`, HLG `.hlg`), `.dolbyVision` when the host attaches an RPU (dual-layer Profile 7, AV1 10.1 on either decoder) and the display table has Dolby Vision |
+| `.remoteBypass` | the item's own range. On tvOS it stays `.unconfirmedSent` unless the host asserts `panelIsInHDRMode`, since nothing on this route proves the panel took it |
+
+The late HDR10+ upgrade and the macOS label upgrade above move it the same way they move `videoFormat`, except that the label upgrade leaves a route that fell back off the primary master at its base layer. A rebuild that applies a `dolbyVisionHandling` correction, or switches a custom disc to another title, reads the route it rebuilt.
+
+**The panel term differs per platform.**
+
+- iOS and macOS: a loopback session is `.confirmed` as soon as it mounts, since EDR engages on demand. A display not eligible for HDR reads `.confirmed(.sdr)`, because the route serves the media playlist and AVPlayer tone-maps. A refused master there is about the master, not the panel (AE#849), so the media fallback reads the base layer.
+- tvOS and visionOS: an unproven panel serving the HDR master reads `.unconfirmedSent`. When the display refuses the master and the session falls back to the media playlist, it reads `.confirmed(.sdr)` while `videoRoute` still says `.loopback`. A panel that proved HDR (the host's `panelIsInHDRMode`, AE#887, or a playback probe that reads HDR after the fallback) reads the base layer instead. An HDR source sent media-direct to an unproven panel reads `.confirmed(.sdr)`, since no HDR was sent. The software route reads `.sdr` while the panel presents SDR.
+
+A session-preserving rebuild (an audio switch, an AirPlay swap, a background return) keeps the published value until the new route mounts, so an overlay does not dim to SDR and back over a held HDR picture. A host `load()` always starts from `.confirmed(.sdr)`.
+
+Two cases are not measured on a device yet. One is the move from `.unconfirmedSent` to `.confirmed` on a Match Dynamic Range panel, the other `.confirmed(.sdr)` after a refused master. The rules are pinned by `RouteDrivenDynamicRangeStateTests`, which drive the route and panel inputs directly.
 
 ### Dynamic-range switch in parallel with the start (AE#348)
 
@@ -1010,7 +1061,7 @@ On an integer output (the FLAC bridge) libswresample scales its fold so no outpu
 
 `AudioShaping(binaural: true)` turns a surround source into stereo you hear around you on headphones. A plain fold puts the surrounds and heights inside your head between left and right. The binaural render puts them beside, behind and above you. The output is ordinary two-channel PCM, so it plays on any headphones, wired or Bluetooth, and needs nothing from the output device.
 
-**How it works.** Every channel of the source becomes a virtual speaker at the direction its channel label names. Apple's `AUSpatialMixer` (the renderer behind Spatial Audio) then renders all of them to two ears with a head-related transfer function (HRTF), the filters that model how a sound from one direction reaches each ear. The mixer runs in its headphone mode, without head tracking. Where the system has the listener's personalized HRTF (the Spatial Audio ear scan) and lets the process use it, the mixer takes it; otherwise it uses a generic one. The engine drives the mixer offline on its own audio thread (`BinauralRenderer`), so no audio device is involved.
+**How it works.** Every channel of the source becomes a virtual speaker at the direction its channel label names. Apple's `AUSpatialMixer` (the renderer behind Spatial Audio) then renders all of them to two ears with a head-related transfer function (HRTF), the filters that model how a sound from one direction reaches each ear. The mixer runs in its headphone mode, without head tracking (iOS and tvOS 17 have no switch for it, and what the mixer does there is not measured). Where the system has the listener's personalized HRTF (the Spatial Audio ear scan) and lets the process use it, the mixer takes it; otherwise it uses a generic one. The engine drives the mixer offline on its own audio thread (`BinauralRenderer`), so no audio device is involved.
 
 **Which sources.**
 
@@ -1120,6 +1171,22 @@ Two things decide the value:
 - **Muxer parameters.** The count is read from the codec parameters the muxer was configured with, not the source's, so a bridged track reports the encoder's layout.
 
 The literal `16` is the object count that Dolby's delivery kit and Apple's own Atmos masters carry. Strictly, it is `complexity_index_type_a` from the `EC3SpecificBox`, which is not available at the playlist layer.
+
+**Objects that decode to silence.** Some E-AC-3 JOC tracks play silent through Apple's object decoder while their 5.1 core is fine. AVPlayer picks the decoder from the `dec3` box. With the JOC extension it opens the object decoder (`ec+3`), without it the plain E-AC-3 decoder (`ec-3`), which plays the core. This was measured on a user report (Dune: Part Two, 768 kbit/s DD+ JOC, iOS 27.3 and macOS 27). The engine's segments played silent in AVPlayer and Safari, an `ec+3` AudioConverter returned exact zeros on every channel in every output layout, and another JOC title through the same path played. The same segments behind an init without the extension played with sound, from the first segment and after a discontinuity.
+
+So a stream-copied JOC session decodes its first muxed frames both ways on a side queue (`EAC3JOCObjectsProbe`):
+
+- One object sample that is not zero decides for the objects. A healthy track decides on its first audible frame and its init stays as muxed.
+- About 1.5 s of audible core (peak at -60 dBFS or more) with every object sample at zero decides that the objects are silent. The init then goes out without `flag_ec3_extension_type_a` and `complexity_index_type_a`, and the track plays as its 5.1 core without Atmos.
+- Anything else, a quiet opening that lasts 20 s of frames, no `ec+3` decoder, a decode error, keeps the extension, as every session did before.
+
+The first request for the init waits up to 1.5 s for that decision, and only a track that has not decided by then pays it. The form served first holds for the whole session, versioned inits included. When a probe had frames and its `ec+3` decoder still did not open by then, it stops, and later sessions in the process wait only 0.3 s until a probe opens the decoder again. Up to eight frames that fail to decode are skipped. On macOS the object decoder exists only once the process registered it, so the probe starts `AtmosDecoderPrimer`. The decoders are released as soon as the probe has decided.
+
+When the init went out without the extension, `activeAudioDecoder` reads `Stream-copy (EAC3 5.1 core; Atmos objects decode silent)` instead of `Stream-copy (EAC3+JOC Atmos)`. `audioTracks` keeps `isAtmos`, since the track does carry Atmos. One `[JOCProbe]` line names the decision. A verdict that arrives after the init went out with the extension is logged as a warning and changes nothing. The master keeps `CHANNELS="16/JOC"`, which measured as making no difference to the decoder choice.
+
+Two gaps remain. A verdict that lands after the init went out (a quiet opening or resume point that lasts past the wait) cannot change a VOD session, whose playlist is fixed. And the software host's compressed JOC route (`SoftwareEAC3Passthrough`, `objectAudioRendering` or the Profile 7 FEL route) hands the renderer the same object decoder without this check.
+
+Not verified on tvOS. There the change only touches a track whose objects the system decodes to silence anyway, but whether a receiver behind HDMI passthrough would have played it with its own decoder is not known.
 
 **`dec3` / `dac3` from Matroska.** Matroska CodecPrivate does not usually carry the pre-parsed `dec3` / `dac3` box content the mov muxer needs at `avformat_write_header` time. So the muxer is configured with `+delay_moov` (alongside `+empty_moov+default_base_moof+frag_custom`):
 
@@ -1864,7 +1931,7 @@ Hosts that render authored ASS styling themselves (positioning, speaker colours,
 
 - Cues carry the raw event line (override tags, style references, escapes intact).
 - The script header (`[Script Info]` + `[V4+ Styles]`) is surfaced.
-- `engine.fontAttachments` carries the container's embedded fonts (TTF / OTF) for the renderer's font directory. They arrive after the first frame (AE#1129), so observe `$fontAttachments` and rebuild the renderer's font set when it changes. A host that does not use them sets `LoadOptions.skipsContainerAttachments` and nothing reads them (AE#956).
+- `engine.fontAttachments` carries the container's embedded fonts (TTF / OTF) for the renderer's font directory. They arrive after the first frame (AE#1129), so observe `$fontAttachments` and rebuild the renderer's font set when it changes. `$attachmentReadState` says when the read is over, also for a file without fonts (AE#1226). A host that does not use them sets `LoadOptions.skipsContainerAttachments` and nothing reads them (AE#956).
 
 **Fonts under a modern MIME type no longer stretch the open (AE#1129).** MKVToolNix labels fonts `font/ttf`, `font/otf` or `font/sfnt` by default (on Windows since v58), and since v99 it rewrites the older names to these whenever it remuxes. libavformat's Matroska demuxer only knows the older names (`application/x-truetype-font`, `application/vnd.ms-opentype`), so it leaves such an attachment without a codec id. `find_stream_info` counts that as a stream it has not identified yet, and an attachment never sends a packet, so the analysis read on to its full 60 s window before the first frame. The demuxer now gives these attachments a placeholder codec id for the analysis and takes it away again afterwards. The fonts and `fontAttachments` are unchanged, and the `open timings` line counts the skipped attachments as `attachmentsParked`.
 

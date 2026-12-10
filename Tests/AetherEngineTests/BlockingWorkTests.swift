@@ -9,6 +9,7 @@ struct BlockingWorkTests {
     }
 
     @Test("Blocking work runs off the cooperative pool, before and after an await")
+    @available(iOS 18, tvOS 18, macOS 15, visionOS 2, *)  // below that BlockingWork runs on the pool by design
     func runsOffThePool() async {
         let labels = await BlockingWork.detached(priority: .userInitiated) { () async -> [String] in
             let before = Self.currentQueueLabel()
@@ -21,6 +22,7 @@ struct BlockingWorkTests {
     // More blocked jobs than the pool has threads: on the pool the last waiter could never
     // start, here every one of them is parked at once.
     @Test("Blocked jobs do not hold the cooperative pool")
+    @available(iOS 18, tvOS 18, macOS 15, visionOS 2, *)  // below that BlockingWork runs on the pool by design
     func blockedJobsLeaveThePoolFree() async throws {
         let count = ProcessInfo.processInfo.activeProcessorCount + 2
         let gate = ProbeTestGate()
@@ -34,6 +36,7 @@ struct BlockingWorkTests {
     }
 
     @Test("The off-pool trait moves a synchronous test body off the cooperative pool", .offCooperativePool)
+    @available(iOS 18, tvOS 18, macOS 15, visionOS 2, *)  // below that BlockingWork runs on the pool by design
     func traitMovesASyncBody() {
         let label = Self.currentQueueLabel()
         #expect(!label.contains("cooperative"), "ran on \(label)")
@@ -67,7 +70,7 @@ struct BlockingWorkTests {
     }
 
     @Test("Job priorities map onto the matching GCD class")
-    @available(visionOS 2, *)
+    @available(iOS 18, tvOS 18, macOS 15, visionOS 2, *)
     func priorityMapping() {
         #expect(BlockingExecutor.qos(for: JobPriority(rawValue: TaskPriority.userInitiated.rawValue)) == .userInitiated)
         #expect(BlockingExecutor.qos(for: JobPriority(rawValue: TaskPriority.utility.rawValue)) == .utility)

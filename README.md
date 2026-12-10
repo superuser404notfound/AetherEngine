@@ -51,7 +51,7 @@ AetherEngine is a video and audio player engine for iOS, tvOS, macOS and visionO
 Add the package:
 
 ```swift
-.package(url: "https://github.com/superuser404notfound/AetherEngine", from: "7.79.1")
+.package(url: "https://github.com/superuser404notfound/AetherEngine", from: "7.81.0")
 ```
 
 Play a video:
@@ -106,7 +106,7 @@ Also available as a searchable site: **[aetherengine.superuser404.de](https://ae
 
 ## Requirements
 
-iOS 18, tvOS 18, macOS 15 and visionOS 1, built with Xcode 27 (Swift 6.4). Toolchains, CI and older OS versions: [Installation › Requirements](docs/installation.md#requirements).
+iOS 17.4, tvOS 17.4, macOS 14.4 and visionOS 1, built with Xcode 27 (Swift 6.4). Toolchains, CI and older OS versions: [Installation › Requirements](docs/installation.md#requirements).
 
 ## Optional components
 
