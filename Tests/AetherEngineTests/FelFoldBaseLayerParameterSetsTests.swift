@@ -35,9 +35,9 @@ struct FelFoldBaseLayerParameterSetsTests {
         ])
         var keyframe: UnsafeMutablePointer<AVPacket>? = try Self.packet(unit)
         defer { trackedPacketFree(&keyframe) }
-        let sets = FelCurveLookahead.baseParameterSets(in: try #require(keyframe), framing: .lengthPrefixed(size: 4))
+        let sets = FelCurveLookahead.inBandBaseParameterSets(in: try #require(keyframe), framing: .lengthPrefixed(size: 4))
         #expect(sets == [Self.vps, baseSPS, basePPS])
-        #expect(FelCurveLookahead.baseParameterSets(in: try #require(keyframe), framing: .annexB) == nil,
+        #expect(FelCurveLookahead.inBandBaseParameterSets(in: try #require(keyframe), framing: .annexB) == nil,
                 "open(parameterSets:) decodes 4-byte length-prefixed NALs only")
     }
 
@@ -50,7 +50,32 @@ struct FelFoldBaseLayerParameterSetsTests {
         ])
         var picture: UnsafeMutablePointer<AVPacket>? = try Self.packet(unit)
         defer { trackedPacketFree(&picture) }
-        #expect(FelCurveLookahead.baseParameterSets(in: try #require(picture), framing: .lengthPrefixed(size: 4)) == nil)
+        #expect(FelCurveLookahead.inBandBaseParameterSets(in: try #require(picture), framing: .lengthPrefixed(size: 4)) == nil)
+    }
+
+    @Test("AE#1233: every distinct PPS of the base layer is kept, a repeated one once")
+    func severalPictureParameterSets() throws {
+        let sps = B.sps(pocLsbBits: 8)
+        let pps0 = B.pps()
+        let pps1 = B.pps(id: 1)
+        let unit = B.accessUnit([
+            Self.vps, sps, pps0, pps1, pps0,
+            B.slice(type: B.T.idrWRADL, pocLsb: 0, pocLsbBits: 8),
+        ])
+        var keyframe: UnsafeMutablePointer<AVPacket>? = try Self.packet(unit)
+        defer { trackedPacketFree(&keyframe) }
+        let sets = FelCurveLookahead.inBandBaseParameterSets(in: try #require(keyframe), framing: .lengthPrefixed(size: 4))
+        #expect(sets == [Self.vps, sps, pps0, pps1])
+    }
+
+    @Test("AE#1233: when both routes fail, the open-failure text names both errors")
+    func bothRoutesNameBothErrors() {
+        let failure = FelCurveLookahead.BaseOpenFailure.bothRoutes(
+            record: VideoDecoderError.sessionCreationFailed(status: -4),
+            inBand: VideoDecoderError.sessionCreationFailed(status: -12911))
+        let text = "\(failure)"
+        #expect(text.contains("configuration record: sessionCreationFailed(status: -4)"))
+        #expect(text.contains("in-band parameter sets: sessionCreationFailed(status: -12911)"))
     }
 
     /// The real-clip case: a FEL Matroska clip turned into the failing shape in memory. Its `hvcC` keeps the
