@@ -1070,6 +1070,17 @@ extension AetherEngine {
     ) async throws {
         // Sodalite#256: AVKit owns the channel preference from here, so a renderer's value goes back first.
         releaseRendererChannelPreference(reason: "native load")
+        // AE#923: E-AC-3 JOC under a shaping that runs on the bed is decoded by the system into the bed
+        // (`EAC3JOCBedBridge`), which iOS and macOS open only once the Atmos decoder is registered. The
+        // route is built synchronously, so the registration (0.2 to 0.35 s, once per process) runs here.
+        #if !os(tvOS)
+        if Self.needsAtmosDecoderBeforeLoad(shaping: loadedOptions.audioShaping,
+                                            rendering: loadedOptions.objectAudioRendering,
+                                            isLive: isLive, audioCodecs: audioTracks.map(\.codec)) {
+            await AtmosDecoderPrimer.shared.ensurePrimed()
+            try checkLoadCurrent(generation)
+        }
+        #endif
         // companionAudioReader is set by the reader's resolver before any main-stream byte flows, so it is
         // final by the time loadNative runs; nil means muxed audio.
         let liveIngest = customReader as? LiveIngestSourceInfo
@@ -3847,5 +3858,15 @@ extension AetherEngine {
                 }
             }
         }
+    }
+}
+
+extension AetherEngine {
+    /// Whether a native load has to register the system's Atmos decoder before it builds its session: a
+    /// shaping that runs on the bed, object rendering on, VOD, and an E-AC-3 track that could be JOC.
+    nonisolated static func needsAtmosDecoderBeforeLoad(
+        shaping: AudioShaping, rendering: ObjectAudioRendering, isLive: Bool, audioCodecs: [String]
+    ) -> Bool {
+        shaping.shapesBedInPlace && rendering != .off && !isLive && audioCodecs.contains("eac3")
     }
 }

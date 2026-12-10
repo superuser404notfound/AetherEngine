@@ -29,7 +29,8 @@ enum SoftwareAtmosRoute: Equatable, Sendable {
     case binauralBed(SpatialSpeakerLayout)
 
     /// The route for a track. `confirmedJOC` is whether the first E-AC-3 packets carry the JOC flag
-    /// (a container does not declare it reliably, so the host reads it off the stream).
+    /// (a container does not declare it reliably, so the host reads it off the stream). `shapesBed` is
+    /// whether the session's shaping runs on a bed (`AudioShaping.shapesBedInPlace`).
     ///
     /// Live sessions stay PCM: their timeline folds and splices re-time audio in ways a compressed
     /// stream, and the APAC encoder's priming, do not follow.
@@ -42,6 +43,7 @@ enum SoftwareAtmosRoute: Equatable, Sendable {
         isLive: Bool,
         rendering: ObjectAudioRendering,
         confirmedJOC: Bool,
+        shapesBed: Bool = false,
         osSupportsAPAC: Bool = ObjectAudioRendering.isAvailable,
         decodesJOC: Bool = SoftwareAtmosRoute.decodesJOCOnThisPlatform,
         routeFormat: @autoclosure () -> SpatialBedFormat = SpatialBedFormat.forCurrentRoute()
@@ -53,8 +55,9 @@ enum SoftwareAtmosRoute: Equatable, Sendable {
             guard confirmedJOC, channels == 6, sampleRate == 48_000,
                   framesPerPacket == 0 || framesPerPacket == 1536 else { return .pcm }
             // A PCM bed only: over AirPlay the TrueHD route sends APAC, and a decoded JOC bed there is
-            // unmeasured, so that route keeps the compressed stream it had.
-            if decodesJOC, rendering.bedFormat(routeFormat: routeFormat()) == .lpcm {
+            // unmeasured, so that route keeps the compressed stream it had. A shaping that runs on the bed
+            // (AE#923) needs the decoded bed on every platform: the compressed hand-off has no PCM to shape.
+            if decodesJOC || shapesBed, rendering.bedFormat(routeFormat: routeFormat()) == .lpcm {
                 return .decodedEAC3JOC(layout)
             }
             return .compressedEAC3JOC

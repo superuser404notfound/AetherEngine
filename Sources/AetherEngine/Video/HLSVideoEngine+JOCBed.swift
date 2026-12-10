@@ -25,13 +25,9 @@ extension HLSVideoEngine {
             return nil
         }
         guard !isLiveSession else { return nil }
-        // tvOS opens `ec+3` without registering the Atmos decoder first (measured). Elsewhere the
-        // registration has to run before the open, which a load cannot wait for here; those keep the channel bridge.
-        guard SoftwareAtmosRoute.decodesJOCOnThisPlatform else {
-            EngineLog.emit("[HLSVideoEngine] AE#923 E-AC-3 JOC under shaping decodes as the 5.1 core on this "
-                           + "platform (the system bed decode is tvOS only)", category: .session)
-            return nil
-        }
+        // tvOS opens `ec+3` without registering the Atmos decoder first (measured). iOS and macOS need the
+        // registration, which `loadNative` waits for before it builds this session
+        // (`needsAtmosDecoderBeforeLoad`); a converter that still refuses keeps the channel bridge.
         guard rendering.bedFormat(routeFormat: SpatialBedFormat.forCurrentRoute()) == .lpcm else {
             EngineLog.emit("[HLSVideoEngine] AE#923 E-AC-3 JOC under shaping on an APAC route: the channel bridge "
                            + "plays the 5.1 core", category: .session)
