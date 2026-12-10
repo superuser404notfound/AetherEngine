@@ -129,7 +129,9 @@ struct BedShapingTests {
         #expect(AudioShaping(loudnessTargetLUFS: -24).shapesBedInPlace)
         #expect(!AudioShaping().shapesBedInPlace)
         #expect(!AudioShaping(maxChannels: 6, compressor: .night).shapesBedInPlace)
-        #expect(!AudioShaping(maxChannels: 8, compressor: .night).shapesBedInPlace)
+        // A cap of 8 is no cap, as in `isActive`.
+        #expect(AudioShaping(maxChannels: 8, compressor: .night).shapesBedInPlace)
+        #expect(!AudioShaping(maxChannels: 7, compressor: .night).shapesBedInPlace)
         #expect(!AudioShaping(compressor: .night, binaural: true).shapesBedInPlace)
         #expect(!AudioShaping(binaural: true).shapesBedInPlace)
     }

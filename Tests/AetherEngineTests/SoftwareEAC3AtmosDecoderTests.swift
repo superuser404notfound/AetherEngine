@@ -202,6 +202,37 @@ struct EAC3JOCBedBridgeTests {
         #expect(bridge.feedStats.packetsEmitted == packets.count)
     }
 
+    @Test("AE#1208 a jump in the source is filled with silence and reported, so the packets stay back to back")
+    func bridgeFillsGaps() async throws {
+        let (demuxer, index, entry) = try await opened()
+        defer { demuxer.close() }
+        let stream = try #require(demuxer.stream(at: index))
+        let bridge = try EAC3JOCBedBridge(stream: stream, entry: entry, layout: .l714,
+                                          shaping: AudioShaping(compressor: .night))
+        defer { bridge.close() }
+        bridge.setFillsSourceGaps(true)
+        let tb = stream.pointee.time_base
+        let jump = Int64((2.0 * Double(tb.den) / Double(tb.num)).rounded())
+        var packets: [(pts: Int64, frames: Int64)] = []
+        var fed = 0
+        while let packet = try demuxer.readPacket() {
+            defer { var p: UnsafeMutablePointer<AVPacket>? = packet; av_packet_free(&p) }
+            guard packet.pointee.stream_index == index else { continue }
+            fed += 1
+            if fed > 10 { packet.pointee.pts += jump; packet.pointee.dts += jump }
+            for p in try bridge.feed(packet: packet) {
+                packets.append((p.pointee.pts, p.pointee.duration))
+                var owned: UnsafeMutablePointer<AVPacket>? = p
+                trackedPacketFree(&owned)
+            }
+        }
+        try #require(fed > 12)
+        for (a, b) in zip(packets, packets.dropFirst()) { #expect(b.pts == a.pts + a.frames, "\(a) -> \(b)") }
+        let gaps = bridge.takeFilledGaps()
+        #expect(gaps.count == 1)
+        if let gap = gaps.first { #expect(abs((gap.to - gap.from) - 2.0) < 0.01) }
+    }
+
     @Test("the software decoder shapes the bed it decodes, same frames, same stamps")
     func softwareDecoderShapes() async throws {
         let (demuxer, index, entry) = try await opened()

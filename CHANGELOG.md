@@ -34,8 +34,9 @@ the public-API contract.
 - **Night mode and dialogue lift keep Atmos heights.** Any active audio shaping sent TrueHD Atmos, DTS:X and
   E-AC-3 JOC through the channel bridge, so they played their 7.1 or 5.1 presentation without heights. Now, with no
   channel cap and no binaural, the bed is rendered as without shaping and shaped there (`BedShaper`): TrueHD
-  Atmos and DTS:X on both routes, E-AC-3 JOC through the system's Atmos decoder (on the AVPlayer route a new
-  `EAC3JOCBedBridge` delivers it as 24-bit PCM instead of stream copy). Needs `objectAudioRendering` on.
+  Atmos and DTS:X on both routes, E-AC-3 JOC through the system's Atmos decoder on tvOS (on the AVPlayer route a
+  new `EAC3JOCBedBridge` delivers it as 24-bit PCM instead of stream copy). Needs `objectAudioRendering` on. A
+  cap of 8 counts as no cap, and a bed whose filter graph cannot be built keeps the channel bridge, which shapes.
 - **The shaping filter graph builds for a 9.1.6 bed.** It named the layout in a 64-byte buffer, which a 16-channel
   speaker list overran, so the graph was refused and the bed played without dynamics.
 - **Night mode and dialogue lift no longer fold a 7.1.4 or 9.1.6 PCM bed to 7.1.** Any active audio shaping

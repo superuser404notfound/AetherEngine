@@ -25,14 +25,18 @@ extension HLSVideoEngine {
             return nil
         }
         guard !isLiveSession else { return nil }
+        // tvOS opens `ec+3` without registering the Atmos decoder first (measured). Elsewhere the
+        // registration has to run before the open, which a load cannot wait for here; those keep the channel bridge.
+        guard SoftwareAtmosRoute.decodesJOCOnThisPlatform else {
+            EngineLog.emit("[HLSVideoEngine] AE#923 E-AC-3 JOC under shaping decodes as the 5.1 core on this "
+                           + "platform (the system bed decode is tvOS only)", category: .session)
+            return nil
+        }
         guard rendering.bedFormat(routeFormat: SpatialBedFormat.forCurrentRoute()) == .lpcm else {
             EngineLog.emit("[HLSVideoEngine] AE#923 E-AC-3 JOC under shaping on an APAC route: the channel bridge "
                            + "plays the 5.1 core", category: .session)
             return nil
         }
-        // tvOS opens `ec+3` without the registration (measured); macOS needs it, and a first open there
-        // that comes too early keeps the channel bridge for this load.
-        Task { @MainActor in AtmosDecoderPrimer.shared.begin() }
         let probe = SoftwarePlaybackHost.firstEAC3Entry(demuxer: audioDemuxer, streamIndex: sourceAudioStreamIndex)
         guard let entry = probe.entry, entry.carriesJOC else {
             EngineLog.emit("[HLSVideoEngine] AE#923 E-AC-3 under shaping stays on the channel bridge "
@@ -61,6 +65,12 @@ extension HLSVideoEngine {
             language: audioLanguage
         )
         audioBridge = bridge
+        if sideAudioDemuxer == nil {
+            let streamIndex = sourceAudioStreamIndex
+            bridge.onDecoderProducedNothing = { [weak self] stats in
+                self?.handleBridgeDecodedNothing(streamIndex: streamIndex, summary: stats.summary)
+            }
+        }
         do {
             let producer = try makeProducer(baseIndex: initialProducerBaseIndex)
             audioHLSCodecs = bridge.hlsCodecs
@@ -71,7 +81,7 @@ extension HLSVideoEngine {
             EngineLog.emit(
                 "[HLSVideoEngine] AE#923 E-AC-3 JOC decoded by the system into \(layout.rawValue), delivered as "
                 + "\(bridge.hlsCodecs) (lossless 24-bit PCM)"
-                + (bridge.shapesBed ? ", shaped on the bed (\(audioShaping.summary))" : ", unshaped (no filter graph)"),
+                + ", shaped on the bed (\(audioShaping.summary))",
                 category: .session)
             return producer
         } catch {

@@ -31,6 +31,17 @@ final class EAC3JOCBedBridge: AudioTranscodingBridge, @unchecked Sendable {
     private(set) var outputBytesLifetime: Int64 = 0
     /// Where the last packet ended, on the 48 kHz time base; nil after a restart.
     private var nextPTS: Int64?
+    private var fillsSourceGaps = false
+    private var filledGaps: [AudioBridge.FilledGap] = []
+    private var decodedNothingReported = false
+
+    /// AE#641: called once when `silentFeedPacketThreshold` packets in a row produced no audio, so a stream
+    /// the system decoder takes but cannot decode surfaces instead of playing the picture over silence.
+    var onDecoderProducedNothing: (@Sendable (AudioBridge.FeedStats) -> Void)?
+    /// Two seconds of E-AC-3: the converter answers from the first packet.
+    static let silentFeedPacketThreshold = 64
+    /// The longest gap filled with silence, as on the channel bridge.
+    static let maxGapFillSeconds = AudioBridge.maxGapFillSeconds
 
     init(stream: UnsafeMutablePointer<AVStream>, entry: SoftwareEAC3Passthrough.Entry,
          layout: SpatialSpeakerLayout, shaping: AudioShaping?) throws {
@@ -54,7 +65,14 @@ final class EAC3JOCBedBridge: AudioTranscodingBridge, @unchecked Sendable {
         defer { lock.unlock() }
         stats.packetsFed += 1
         stats.packetsFedSinceLastEnqueue += 1
-        return packets(from: decoder.decode(packet: UnsafeMutablePointer(mutating: packet)))
+        let out = packets(from: decoder.decode(packet: UnsafeMutablePointer(mutating: packet)))
+        if !decodedNothingReported, stats.packetsFedSinceLastEnqueue >= Self.silentFeedPacketThreshold {
+            decodedNothingReported = true
+            EngineLog.emit("[EAC3JOCBedBridge] ERROR: AE#641 the system decoder has produced nothing: \(stats.summary)",
+                           category: .session)
+            onDecoderProducedNothing?(stats)
+        }
+        return out
     }
 
     /// Synchronous: every fed packet's audio is already out.
@@ -65,14 +83,24 @@ final class EAC3JOCBedBridge: AudioTranscodingBridge, @unchecked Sendable {
     }
 
     func startSegment() {
-        lock.withLock { nextPTS = nil }
+        lock.withLock { nextPTS = nil; decodedNothingReported = false }
         decoder.flush()
     }
 
     /// Live only, and this bridge is VOD only. A jump in the source re-anchors inside the decoder.
     func noteTimelineJump(deltaSeconds: Double) {}
-    func setFillsSourceGaps(_ on: Bool) {}
-    func takeFilledGaps() -> [AudioBridge.FilledGap] { [] }
+
+    /// AE#1208: a jump forward in the source, which the decoder re-anchors past, is filled with silence
+    /// here, so the packets stay back to back and the producer hears about the stretch.
+    func setFillsSourceGaps(_ on: Bool) { lock.withLock { fillsSourceGaps = on } }
+
+    func takeFilledGaps() -> [AudioBridge.FilledGap] {
+        lock.withLock {
+            let gaps = filledGaps
+            filledGaps.removeAll()
+            return gaps
+        }
+    }
 
     func close() { decoder.close() }
 
@@ -81,7 +109,39 @@ final class EAC3JOCBedBridge: AudioTranscodingBridge, @unchecked Sendable {
         AudioBridge.LiveBytes(fifoSamples: 0, fifoBytes: 0, swrDelaySamples: 0, swrDelayBytes: 0)
     }
     var fifoSampleCount: Int { 0 }
-    var objectAudioActivity: ObjectAudioActivity? { nil }
+
+    /// Silence from `from` to `to` (48 kHz frames) when gap filling is on and the gap is not longer than the
+    /// channel bridge would fill. Caller holds `lock`.
+    private func fillGap(from: Int64, to: Int64, into out: inout [UnsafeMutablePointer<AVPacket>]) {
+        let gap = to - from
+        guard fillsSourceGaps, gap <= Int64(Self.maxGapFillSeconds * Double(Self.sampleRate)) else { return }
+        let bytesPerFrame = layout.channelCount * PCMBedPacker.bytesPerSample
+        var at = from
+        while at < to {
+            let n = Int(min(Int64(PCMBedPacker.framesPerPacket), to - at))
+            guard let packet = trackedPacketAlloc() else { return }
+            guard av_new_packet(packet, Int32(n * bytesPerFrame)) >= 0 else {
+                var p: UnsafeMutablePointer<AVPacket>? = packet
+                trackedPacketFree(&p)
+                return
+            }
+            packet.pointee.data.update(repeating: 0, count: n * bytesPerFrame)
+            packet.pointee.pts = at
+            packet.pointee.dts = at
+            packet.pointee.duration = Int64(n)
+            packet.pointee.flags |= AV_PKT_FLAG_KEY
+            outputBytesLifetime += Int64(n * bytesPerFrame)
+            stats.packetsEmitted += 1
+            out.append(packet)
+            at += Int64(n)
+        }
+        // On the source's timeline: the decoder's stamps sit its lead-in after the packets'.
+        let lead = SoftwareEAC3AtmosDecoder.leadingFrameOffset
+        filledGaps.append(AudioBridge.FilledGap(from: Double(from - lead) / Double(Self.sampleRate),
+                                                to: Double(to - lead) / Double(Self.sampleRate)))
+        EngineLog.emit(String(format: "[EAC3JOCBedBridge] AE#1208 filled %.3f s of silence over a gap in the source",
+                              Double(gap) / Double(Self.sampleRate)), category: .session)
+    }
 
     /// The decoder's PCM sample buffers as packets on the 48 kHz time base. Caller holds `lock`.
     private func packets(from buffers: [CMSampleBuffer]) -> [UnsafeMutablePointer<AVPacket>] {
@@ -98,12 +158,11 @@ final class EAC3JOCBedBridge: AudioTranscodingBridge, @unchecked Sendable {
                 trackedPacketFree(&p)
                 continue
             }
-            let seconds = CMSampleBufferGetPresentationTimeStamp(buffer).seconds
-            let stamped = Int64((seconds * Double(Self.sampleRate)).rounded())
-            // A buffer's time comes back from CMTime a frame off now and then; within a couple of frames
-            // of where the last one ended it is that, so the packets stay back to back. A real jump
-            // (a re-anchor in the decoder) moves further and is kept.
-            let pts = nextPTS.map { abs(stamped - $0) <= 2 ? $0 : stamped } ?? stamped
+            // The decoder stamps in exact 48 kHz frames.
+            let time = CMSampleBufferGetPresentationTimeStamp(buffer)
+            let pts = time.timescale == Self.sampleRate ? time.value
+                : Int64((time.seconds * Double(Self.sampleRate)).rounded())
+            if let next = nextPTS, pts > next { fillGap(from: next, to: pts, into: &out) }
             nextPTS = pts + Int64(frames)
             packet.pointee.pts = pts
             packet.pointee.dts = pts

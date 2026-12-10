@@ -1071,11 +1071,11 @@ On an integer output (the FLAC bridge) libswresample scales its fold so no outpu
 |---|---|
 | TrueHD Atmos, DTS:X | Rendered into the bed as without shaping (`objectAudioRendering` on), the bed shaped before it is packed or encoded (`ShapedBedSink`). Both routes. |
 | E-AC-3 JOC, software host on tvOS | The system decoder renders the bed (`SoftwareEAC3AtmosDecoder`), shaped as it leaves. |
-| E-AC-3 JOC, AVPlayer route | Not stream-copied, since AVPlayer would decode it unshaped. The system decoder renders the bed instead (`EAC3JOCBedBridge`), shaped and delivered as 24-bit PCM (`ipcm`), with the Atmos output activator. Needs `objectAudioRendering` on and a PCM route; over AirPlay (APAC) it takes the channel bridge. |
-| E-AC-3 JOC, software host on macOS | The compressed hand-off has no PCM to shape, so it decodes as the 5.1 core. |
+| E-AC-3 JOC, AVPlayer route on tvOS | Not stream-copied, since AVPlayer would decode it unshaped. The system decoder renders the bed instead (`EAC3JOCBedBridge`), shaped and delivered as 24-bit PCM (`ipcm`), with the Atmos output activator. Needs `objectAudioRendering` on and a PCM route; over AirPlay (APAC) it takes the channel bridge. A gap in the source is filled with silence, as on the channel bridge. |
+| E-AC-3 JOC on iOS and macOS | The system decoder there needs the Atmos decoder registered before it opens, which a load cannot wait for, so it decodes as the 5.1 core through the channel bridge. |
 | 7.1.4 / 9.1.6 PCM | Shaped at its width (see [Wide PCM](#pcm-wider-than-71)). |
 
-A channel cap or binaural folds the bed as before: the stream's 7.1 or 5.1 presentation through the channel bridge (binaural on its own keeps the object render, see below). Live sessions always take the channel bridge.
+A cap of 8 counts as no cap here, as everywhere in shaping. A channel cap below 8 or binaural folds the bed as before: the stream's 7.1 or 5.1 presentation through the channel bridge (binaural on its own keeps the object render, see below). Live sessions always take the channel bridge. If the filter graph cannot be built for the bed, the bed route is not taken either: the channel bridge or PCM decode then applies the shaping, so night mode never plays unshaped.
 - Where AVPlayer owns the audio (`.remoteBypass`, the native audio-only host) there is no PCM to shape, and `$audioShapingState` reads `.unavailable`.
 
 ### Binaural for headphones

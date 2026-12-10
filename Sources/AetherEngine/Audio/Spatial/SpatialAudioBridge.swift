@@ -30,12 +30,14 @@ final class SpatialAudioBridge: AudioTranscodingBridge, @unchecked Sendable {
         case codecparAllocFailed
         case unsupportedSampleRate(Int)
         case binauralUnavailable
+        case shapingUnavailable
 
         var description: String {
             switch self {
             case .codecparAllocFailed: return "SpatialAudioBridge: avcodec_parameters_alloc failed"
             case .unsupportedSampleRate(let r): return "SpatialAudioBridge: object audio at \(r) Hz (48 kHz only)"
             case .binauralUnavailable: return "SpatialAudioBridge: the spatial mixer refused the bed for binaural"
+            case .shapingUnavailable: return "SpatialAudioBridge: the shaping filter graph could not be built for the bed"
             }
         }
     }
@@ -197,11 +199,11 @@ final class SpatialAudioBridge: AudioTranscodingBridge, @unchecked Sendable {
            let shaper = BedShaper(shaping: shaping, speakers: layout.speakers, sampleRate: Self.sampleRate) {
             sink = ShapedBedSink(inner: baseSink, shaper: shaper, bufferFrames: Self.encodeChunkFrames * 4)
             shapesBed = true
+        } else if !binaural, let shaping, shaping.shapesBedInPlace {
+            // Unshaped Atmos would ignore night mode; the caller's channel bridge honours it.
+            baseSink.close()
+            throw BridgeError.shapingUnavailable
         } else {
-            if !binaural, let shaping, shaping.shapesBedInPlace {
-                EngineLog.emit("[SpatialAudioBridge] the shaping filter graph could not be built for "
-                               + "\(layout.rawValue); the bed plays unshaped", category: .session)
-            }
             sink = baseSink
             shapesBed = false
         }

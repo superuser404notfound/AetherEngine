@@ -32,6 +32,7 @@ final class SoftwareEAC3AtmosDecoder: SoftwareAudioProducing, @unchecked Sendabl
         case cookie(OSStatus)
         case layout(OSStatus)
         case bedFormat
+        case shaping
 
         var description: String {
             switch self {
@@ -40,6 +41,7 @@ final class SoftwareEAC3AtmosDecoder: SoftwareAudioProducing, @unchecked Sendabl
             case .cookie(let s): return "decompression cookie \(s)"
             case .layout(let s): return "output channel layout \(s)"
             case .bedFormat: return "no PCM bed format description"
+            case .shaping: return "the shaping filter graph could not be built for the bed"
             }
         }
     }
@@ -71,6 +73,8 @@ final class SoftwareEAC3AtmosDecoder: SoftwareAudioProducing, @unchecked Sendabl
     private var _feedEpoch: UInt64 = 0
     /// The source time of the first packet since the last flush, and the frames produced since.
     private var anchorSeconds: Double?
+    /// `anchorSeconds` in 48 kHz frames, so every stamp is an exact frame count from it.
+    private var anchorFrame: Int64 = 0
     private var producedFrames: Int64 = 0
     /// Where the next packet sits when the container left its stamps out.
     private var nextSeconds: Double?
@@ -108,6 +112,17 @@ final class SoftwareEAC3AtmosDecoder: SoftwareAudioProducing, @unchecked Sendabl
         guard let bed = PCMBedPacker.formatDescription(layout: layout, sampleRate: Int(Self.sampleRate)) else {
             throw OpenError.bedFormat
         }
+        // Built before the converter, so a refusal leaves nothing to dispose. Unshaped Atmos would ignore
+        // night mode, so a shaping that cannot be built fails the open and the caller's PCM decode applies it.
+        var builtShaper: BedShaper?
+        if let shaping, shaping.shapesBedInPlace {
+            guard let made = BedShaper(shaping: shaping, speakers: layout.speakers, sampleRate: Int(Self.sampleRate)) else {
+                throw OpenError.shaping
+            }
+            builtShaper = made
+            EngineLog.emit("[SWHost] audio: AE#923 shaping (\(shaping.summary)) runs on the decoded \(layout.rawValue) bed",
+                           category: .swPlayback)
+        }
         var input = AudioStreamBasicDescription(
             mSampleRate: Self.sampleRate, mFormatID: Self.jocFormatID, mFormatFlags: 0, mBytesPerPacket: 0,
             mFramesPerPacket: UInt32(Self.framesPerPacket), mBytesPerFrame: 0, mChannelsPerFrame: 16,
@@ -131,15 +146,7 @@ final class SoftwareEAC3AtmosDecoder: SoftwareAudioProducing, @unchecked Sendabl
         self.timeBase = stream.pointee.time_base
         self.tap = LazyTapDecoder(stream: stream)
         self.converter = made
-        if let shaping, shaping.shapesBedInPlace {
-            shaper = BedShaper(shaping: shaping, speakers: layout.speakers, sampleRate: Int(Self.sampleRate))
-            EngineLog.emit(shaper != nil
-                ? "[SWHost] audio: AE#923 shaping (\(shaping.summary)) runs on the decoded \(layout.rawValue) bed"
-                : "[SWHost] audio: AE#923 the shaping filter graph could not be built for \(layout.rawValue); unshaped",
-                category: .swPlayback)
-        } else {
-            shaper = nil
-        }
+        shaper = builtShaper
         self.output = [UInt8](repeating: 0, count: Self.framesPerPacket * 2 * Int(out.mBytesPerFrame))
     }
 
@@ -174,11 +181,15 @@ final class SoftwareEAC3AtmosDecoder: SoftwareAudioProducing, @unchecked Sendabl
            abs(seconds - expected) > Self.reanchorThresholdSeconds {
             // The stamps run from one anchor, so a jump in the source (a splice, a lost packet) would
             // otherwise shift every later buffer against the picture by the size of the jump.
+            // What the shaper still holds belongs before the jump: out first, on the old anchor.
+            pendingShaped += drainShaper()
             anchorSeconds = anchor + (seconds - expected)
+            anchorFrame = Int64((anchorSeconds! * Self.sampleRate).rounded())
         }
         nextSeconds = seconds + Double(Self.framesPerPacket) / Self.sampleRate
         if anchorSeconds == nil {
             anchorSeconds = seconds
+            anchorFrame = Int64((seconds * Self.sampleRate).rounded())
             producedFrames = 0
         }
         pending.bytes = UnsafeMutableRawPointer(data)
@@ -187,7 +198,29 @@ final class SoftwareEAC3AtmosDecoder: SoftwareAudioProducing, @unchecked Sendabl
             mStartOffset: 0, mVariableFramesInPacket: 0, mDataByteSize: UInt32(packet.pointee.size))
         pending.consumed = false
         defer { pending.bytes = nil }
-        return drain(converter)
+        let held = pendingShaped
+        pendingShaped = []
+        return held + drain(converter)
+    }
+
+    /// Buffers the shaper released at a re-anchor, handed out ahead of the packet that moved it.
+    private var pendingShaped: [CMSampleBuffer] = []
+
+    /// The shaper's held frames as buffers on the current anchor, and the shaper ready for new input.
+    /// Caller holds `lock`.
+    private func drainShaper() -> [CMSampleBuffer] {
+        guard let shaper, anchorSeconds != nil else { return [] }
+        var buffers: [CMSampleBuffer] = []
+        shaper.drain { shaped, n, pts in
+            if let pts, let buffer = shapedBuffer(shaped, frames: n, position: pts) { buffers.append(buffer) }
+        }
+        shaper.reset()
+        return buffers
+    }
+
+    /// The stamp of the frame `position` frames into the run: exact, on a 48 kHz time scale.
+    private func time(atPosition position: Int64) -> CMTime {
+        CMTime(value: anchorFrame + position + Self.leadingFrameOffset, timescale: CMTimeScale(Self.sampleRate))
     }
 
     /// Pulls everything the converter can produce from the pending packet. Caller holds `lock`.
@@ -237,14 +270,14 @@ final class SoftwareEAC3AtmosDecoder: SoftwareAudioProducing, @unchecked Sendabl
     /// `frames` of the output buffer as PCM sample buffers, stamped from the run's anchor: one buffer
     /// unshaped, or whatever the shaper hands back, each at the position it stamped.
     private func makeBuffers(frames: Int) -> [CMSampleBuffer] {
-        guard let anchor = anchorSeconds else { return [] }
+        guard anchorSeconds != nil else { return [] }
         let position = producedFrames
         producedFrames += Int64(frames)
         let count = frames * bytesPerFrame
         guard let shaper else {
-            let seconds = anchor + Double(position + Self.leadingFrameOffset) / Self.sampleRate
             return output.withUnsafeBytes {
-                AudioSampleBuffers.make(bytes: UnsafeRawBufferPointer(rebasing: $0.prefix(count)), seconds: seconds,
+                AudioSampleBuffers.make(bytes: UnsafeRawBufferPointer(rebasing: $0.prefix(count)),
+                                        time: time(atPosition: position),
                                         formatDescription: bedFormat, sampleCount: frames, compressedPacket: false)
             }.map { [$0] } ?? []
         }
@@ -261,7 +294,7 @@ final class SoftwareEAC3AtmosDecoder: SoftwareAudioProducing, @unchecked Sendabl
         var buffers: [CMSampleBuffer] = []
         shapedIn.withUnsafeBufferPointer { input in
             shaper.process(input.baseAddress!, frames: frames, position: position) { shaped, n, pts in
-                if let buffer = shapedBuffer(shaped, frames: n, position: pts ?? position, anchor: anchor) {
+                if let buffer = shapedBuffer(shaped, frames: n, position: pts ?? position) {
                     buffers.append(buffer)
                 }
             }
@@ -270,8 +303,7 @@ final class SoftwareEAC3AtmosDecoder: SoftwareAudioProducing, @unchecked Sendabl
     }
 
     /// Shaped interleaved float back into the bed's 24-bit PCM, as one sample buffer at `position`.
-    private func shapedBuffer(_ samples: UnsafePointer<Float>, frames: Int, position: Int64,
-                              anchor: Double) -> CMSampleBuffer? {
+    private func shapedBuffer(_ samples: UnsafePointer<Float>, frames: Int, position: Int64) -> CMSampleBuffer? {
         guard frames > 0 else { return nil }
         let count = frames * channels
         if shapedOut.count < count * 3 { shapedOut = [UInt8](repeating: 0, count: count * 3) }
@@ -284,9 +316,9 @@ final class SoftwareEAC3AtmosDecoder: SoftwareAudioProducing, @unchecked Sendabl
                 out[i * 3 + 2] = UInt8(truncatingIfNeeded: v >> 16)
             }
         }
-        let seconds = anchor + Double(position + Self.leadingFrameOffset) / Self.sampleRate
         return shapedOut.withUnsafeBytes {
-            AudioSampleBuffers.make(bytes: UnsafeRawBufferPointer(rebasing: $0.prefix(count * 3)), seconds: seconds,
+            AudioSampleBuffers.make(bytes: UnsafeRawBufferPointer(rebasing: $0.prefix(count * 3)),
+                                    time: time(atPosition: position),
                                     formatDescription: bedFormat, sampleCount: frames, compressedPacket: false)
         }
     }
@@ -299,16 +331,9 @@ final class SoftwareEAC3AtmosDecoder: SoftwareAudioProducing, @unchecked Sendabl
             pending.consumed = true
             pending.atEnd = true
             defer { pending.atEnd = false }
-            var buffers = drain(converter)
-            if let shaper, let anchor = anchorSeconds {
-                shaper.drain { shaped, n, pts in
-                    if let pts, let buffer = shapedBuffer(shaped, frames: n, position: pts, anchor: anchor) {
-                        buffers.append(buffer)
-                    }
-                }
-                shaper.reset()
-            }
-            return buffers
+            let held = pendingShaped
+            pendingShaped = []
+            return held + drain(converter) + drainShaper()
         }
     }
 
@@ -317,6 +342,7 @@ final class SoftwareEAC3AtmosDecoder: SoftwareAudioProducing, @unchecked Sendabl
             _feedEpoch &+= 1
             if let converter { AudioConverterReset(converter) }
             shaper?.reset()
+            pendingShaped = []
             anchorSeconds = nil
             producedFrames = 0
             nextSeconds = nil

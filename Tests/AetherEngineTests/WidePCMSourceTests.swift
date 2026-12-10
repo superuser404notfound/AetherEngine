@@ -388,9 +388,14 @@ struct WidePCMSourceTests {
                 #expect(!packets.isEmpty)
             }
         }
-        // A cap of 8 is no cap, as before: nothing to shape, so the bed keeps its width.
+        // A cap of 8 is no cap, as before: nothing to shape, so the bed keeps its width; next to night
+        // mode it still keeps it.
         try bridge(name, shaping: AudioShaping(maxChannels: 8)) { bridge, _ in
             #expect(bridge.outputCodecID == AudioBridge.pcmOutputCodecID)
+        }
+        try bridge(name, shaping: AudioShaping(maxChannels: 8, compressor: .night)) { bridge, _ in
+            #expect(bridge.outputCodecID == AudioBridge.pcmOutputCodecID)
+            #expect(bridge.encoderCodecpar?.pointee.ch_layout.nb_channels == width)
         }
         try bridge(name, shaping: AudioShaping(maxChannels: 6)) { bridge, _ in
             #expect(bridge.outputCodecID == AV_CODEC_ID_FLAC)

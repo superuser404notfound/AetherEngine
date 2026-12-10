@@ -14,6 +14,16 @@ enum AudioSampleBuffers {
         bytes: UnsafeRawBufferPointer, seconds: Double, formatDescription: CMAudioFormatDescription,
         sampleCount: Int, compressedPacket: Bool
     ) -> CMSampleBuffer? {
+        make(bytes: bytes, time: CMTime(seconds: seconds, preferredTimescale: 90_000),
+             formatDescription: formatDescription, sampleCount: sampleCount, compressedPacket: compressedPacket)
+    }
+
+    /// The same, stamped at an exact `time`: a producer that counts in frames keeps them exact this way,
+    /// where a round trip through seconds lands a frame off now and then.
+    static func make(
+        bytes: UnsafeRawBufferPointer, time: CMTime, formatDescription: CMAudioFormatDescription,
+        sampleCount: Int, compressedPacket: Bool
+    ) -> CMSampleBuffer? {
         guard let base = bytes.baseAddress, bytes.count > 0 else { return nil }
         var block: CMBlockBuffer?
         guard CMBlockBufferCreateWithMemoryBlock(
@@ -29,7 +39,7 @@ enum AudioSampleBuffers {
         let status = withUnsafeMutablePointer(to: &description) { pointer in
             CMAudioSampleBufferCreateReadyWithPacketDescriptions(
                 allocator: kCFAllocatorDefault, dataBuffer: block, formatDescription: formatDescription,
-                sampleCount: sampleCount, presentationTimeStamp: CMTime(seconds: seconds, preferredTimescale: 90_000),
+                sampleCount: sampleCount, presentationTimeStamp: time,
                 packetDescriptions: compressedPacket ? pointer : nil, sampleBufferOut: &sample)
         }
         return status == noErr ? sample : nil
