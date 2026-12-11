@@ -1207,7 +1207,8 @@ public final class AetherEngine: ObservableObject {
             return engineOwned(applied: softwareHost?.audioShapingApplied, delivery: softwareHost?.audioDelivery)
         case .audio:
             if audioAVPlayerActive { return false }
-            return audioHost.flatMap { $0.audioShaping.isActive ? true : nil }
+            // A compressed E-AC-3 JOC route hands the track to the renderer undecoded (AE#781).
+            return audioHost.flatMap { $0.audioShaping.isActive ? $0.audioShapingApplied : nil }
         }
     }
 
@@ -6352,12 +6353,7 @@ public final class AetherEngine: ObservableObject {
             tracks: probedAudioTracks,
             override: audioSourceStreamIndex,
             preferredLanguages: options.preferredAudioLanguages,
-            // Only where the spatial bridge can run: a VOD video session on an OS with the APAC encoder,
-            // on the loopback route or on the software host (which renders TrueHD Atmos and DTS:X as
-            // APAC too). Live, audio-only and older systems would decode TrueHD or DTS for its 7.1 bed
-            // and no heights, so the default track keeps its place there.
-            prefersObjectAudio: options.objectAudioRendering != .off && ObjectAudioRendering.isAvailable
-                && !options.isLive && !options.audioOnly,
+            prefersObjectAudio: Self.prefersObjectAudio(options),
             rendersDTSX: options.rendersDTSXObjectAudio,
             defaultIndex: probedDefaultAudioIndex
         ) ?? (probeOpened ? nil : audioSourceStreamIndex)

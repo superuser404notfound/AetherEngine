@@ -2,6 +2,7 @@
 #if TrueHDObjectAudio || DTSXObjectAudio
 import Foundation
 import CoreMedia
+import os
 import AetherLibavcodec
 import AetherLibavutil
 
@@ -70,6 +71,60 @@ final class SpatialAudioBridge: AudioTranscodingBridge, @unchecked Sendable {
     private var levelMeter: BedLevelMeter
     /// Keeps the bed under full scale, since the encoder carries anything over it on (see `PeakLimiter`).
     private var limiter: PeakLimiter
+
+    /// Sodalite#242: a track's loudness correction on the rendered bed, for the audio-only host. Runs
+    /// ahead of `limiter`, whose ceiling it already holds, so the limiter has nothing left to do. The
+    /// processor looks 5 ms ahead and delays the bed by as much, which only an audio-only session can
+    /// afford, so the video hosts never set a gain.
+    private struct Normalization {
+        var gainDB: Double?
+        var processor: NormalizationGainProcessor?
+        /// Figures of processors a seek replaced.
+        var carried = NormalizationGainProcessor.Statistics()
+    }
+    private let normalization = OSAllocatedUnfairLock(initialState: Normalization())
+
+    var normalizationGainDB: Double? {
+        get { normalization.withLock { $0.gainDB } }
+        set {
+            let processor = normalization.withLock { state -> NormalizationGainProcessor? in
+                state.gainDB = newValue
+                return state.processor
+            }
+            processor?.setGainDB(newValue ?? 0)
+        }
+    }
+
+    var normalizationStatistics: NormalizationGainProcessor.Statistics? {
+        normalization.withLock { state in
+            guard let current = state.processor?.statistics else {
+                return state.carried.frames > 0 ? state.carried : nil
+            }
+            return state.carried.merged(with: current)
+        }
+    }
+
+    /// Caller holds `opLock`. Built on first use once a gain was set; a cleared gain keeps the
+    /// processor at 0 dB, as on the PCM decode.
+    private func normalizationProcessor(channels: Int) -> NormalizationGainProcessor? {
+        normalization.withLock { state in
+            if let processor = state.processor { return processor }
+            guard state.gainDB != nil, channels > 0 else { return nil }
+            let processor = NormalizationGainProcessor(
+                gainDB: state.gainDB ?? 0, sampleRate: Double(Self.sampleRate), channels: channels)
+            state.processor = processor
+            return processor
+        }
+    }
+
+    /// Caller holds `opLock`. The delay line holds audio from before the seek; the next chunk builds
+    /// a fresh one.
+    private func resetNormalization() {
+        normalization.withLock { state in
+            if let old = state.processor { state.carried = state.carried.merged(with: old.statistics) }
+            state.processor = nil
+        }
+    }
 
     /// Rendered bed awaiting the encoder. TrueHD decodes one 40-frame access unit per block, 1200
     /// a second; feeding the converter that often costs more in call overhead than the encode, so
@@ -388,6 +443,7 @@ final class SpatialAudioBridge: AudioTranscodingBridge, @unchecked Sendable {
         splitter?.reset()
         sink.reset()
         limiter.reset()
+        resetNormalization()
         logLevels(levelMeter.restart())
         pendingFrames = 0
         originFrame = nil
@@ -579,6 +635,7 @@ final class SpatialAudioBridge: AudioTranscodingBridge, @unchecked Sendable {
         let frames = pendingFrames
         pendingFrames = 0
         guard let start = encoderStartFrame else { return }
+        normalizationProcessor(channels: output.planes.count)?.process(planes: output.planes, frames: frames)
         limiter.process(output.planes, frameCount: frames)
         let position = start + encoderFramesIn
         // Where this chunk plays, for the level line: the anchor is a source PTS in 48 kHz frames.

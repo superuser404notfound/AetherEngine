@@ -34,6 +34,13 @@ protocol SoftwareAudioProducing: AnyObject, Sendable {
     /// `LiveTelemetry.objectAudio`: what the object renderer is doing. nil for every producer but the
     /// APAC one, which renders TrueHD Atmos and DTS:X.
     var objectAudioActivity: ObjectAudioActivity? { get }
+    /// Sodalite#242: whether this producer applies `normalizationGainDB`. True for the PCM decode and
+    /// the rendered bed; false for the E-AC-3 routes, whose audio the system decodes.
+    var appliesNormalization: Bool { get }
+    /// The track's loudness correction in dB, nil for none. Ignored where `appliesNormalization` is false.
+    var normalizationGainDB: Double? { get set }
+    /// What the normalization stage did, nil if it never ran.
+    var normalizationStatistics: NormalizationGainProcessor.Statistics? { get }
 }
 
 extension SoftwareAudioProducing {
@@ -51,8 +58,15 @@ extension SoftwareAudioProducing {
         produced
     }
     var objectAudioActivity: ObjectAudioActivity? { nil }
+    var appliesNormalization: Bool { false }
+    var normalizationGainDB: Double? {
+        get { nil }
+        set {}
+    }
+    var normalizationStatistics: NormalizationGainProcessor.Statistics? { nil }
 }
 
 extension AudioDecoder: SoftwareAudioProducing {
     func endOfStream() -> [CMSampleBuffer] { drain() }
+    var appliesNormalization: Bool { true }
 }

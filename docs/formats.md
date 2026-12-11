@@ -882,6 +882,8 @@ A source that states its priming (an MP4 edit list, a Matroska `CodecDelay`) has
 - Everything else, every custom `IOReader` source and `preferredDecodePath = .software` go to the FFmpeg host.
 - FLAC also leaves AVPlayer in the two cases above, and when its frames carry fewer samples than `STREAMINFO`'s `max_blocksize` (AVPlayer mistimes those, AE#946).
 
+**Atmos in an audio-only file (AE#781).** TrueHD and DTS always take the FFmpeg host. With `objectAudioRendering` on, a TrueHD Atmos or DTS:X track there is rendered into the speaker bed as under a picture ([TrueHD Atmos with heights](#truehd-atmos-with-heights)), and E-AC-3 JOC in a container AVPlayer cannot open (Matroska) reaches the system's Atmos decoder. Before, the FFmpeg host decoded TrueHD Atmos to its 7.1 presentation and the heights were lost, so a Blu-ray audio rip in an `.mka` played as 7.1 or 5.1. A file with several tracks prefers the Atmos one, as a video load does.
+
 See [architecture › Audio-only pipeline](architecture.md#audio-only-pipeline-music-podcasts-audiobooks).
 
 **PCM shapes the bridge decodes.** Signed 8, 16, 24 and 32-bit integer and 32 / 64-bit float PCM, each little and big endian where the shape has an order, plus unsigned 8-bit, G.711 A-law / mu-law, Blu-ray LPCM and DVD LPCM. That covers the 24-bit big-endian PCM camera MOVs record (QuickTime `in24`) and 32-bit WAV. MPEG-1 Layer I (`mp1`) bridges like MP2. All of these need FFmpegBuild 3.15.0; with an older build a track in one of the newer shapes plays silent inside a video file (`audioDelivery` reads `.droppedNoPipeline`).
@@ -944,7 +946,7 @@ What the engine does with it:
 - **Software host.** `AudioDecoder` keeps the width and stamps the sample buffers with the same layout.
 - **Order.** The track leaves in CoreAudio's order for its bed, the order `PCMBedPacker` writes the engine's own rendered bed in, so it reads back as `Atmos_7_1_4` / `Atmos_9_1_6`, the format that bed was measured in ([PCM or APAC](#pcm-or-apac)).
 - **tvOS.** On an all-HDMI route the AVPlayer route and the software host run `AtmosOutputActivator`, as for a rendered bed. Without it some sinks stay on stereo PCM.
-- **Audio-only playback** keeps the width too, but runs no activator, the same as for a rendered bed there. Not measured on a sink yet.
+- **Audio-only playback** keeps the width too, and since AE#781 runs the activator on the FFmpeg host like the software host does, for this bed and for a rendered one. Not measured on a sink yet.
 - **Shaping.** Dialogue lift, night mode and loudness run on the bed itself, so it keeps its width, its heights and the activator. The compressor is linked across all 12 or 16 channels, and the dialogue lift raises the front centre as in any layout.
 - **A channel cap folds it.** A cap of 7 or fewer folds the bed to 7.1 first, then to the cap (FLAC). The fold keeps every speaker: libswresample folds the heights, and the wides fold into front and side as in any [channel cap](#audio-shaping). A cap of 8 is no cap, so the bed keeps its width.
 - **Binaural** renders from the source's own layout, as for any source, so a bed reaches the binaural renderer at full width.
@@ -1235,6 +1237,7 @@ The box then describes a bare 5.1 bed, and an Atmos receiver reports multichanne
 **Why it is opt-in.** It is a trade: the rendered bed, PCM or lossy APAC at several Mbit/s, in place of the lossless 7.1 the channel bridge delivers.
 
 - It applies only to TrueHD that FFmpeg marks as Atmos, at 48 kHz, on OS 26 or later. Anything else, and any failure to start, keeps `audioBridgeMode` with the audio intact.
+- It runs on every on-demand path: the AVPlayer route, the software host, and audio-only files on the FFmpeg host (AE#781). Live keeps the channel bridge.
 - To learn before playback whether a TrueHD track carries Atmos, `probe(url:detecting: .atmos)` reads its major sync and answers in `TrackInfo.trueHDAtmos` (`.atmos`, `.noAtmos` or `.unsettled`; #1035).
 - The decoder and the bed regression are an optional component, compiled only with the `TrueHDObjectAudio` package trait, off by default. Built without it, TrueHD Atmos keeps the channel bridge whatever the option asks, and the session log says so ([Installation › Optional components](installation.md#optional-components)).
 - Silo built the first implementation in its fork: an exact object render, since replaced by this path.
@@ -1323,6 +1326,8 @@ tvOS sends APAC over HDMI as Dolby MAT, and some sinks show Dolby Atmos for it o
 
 - On tvOS the renderer plays compressed E-AC-3 JOC silent (Apple TV 4K, tvOS 27, HDMI). So there `SoftwareEAC3AtmosDecoder` decodes it with the system's Atmos decoder into the bed whenever the bed is PCM. Over AirPlay the compressed route stays.
 - Only the software host's PCM decode of the source never runs the activator.
+
+**On the audio-only FFmpeg host** (AE#781) it runs under the same rule as on the software host, following that host's transport.
 - With a PCM bed the renderer needed it: the Sonos above stayed on stereo PCM without it.
 
 #### Peak limiter

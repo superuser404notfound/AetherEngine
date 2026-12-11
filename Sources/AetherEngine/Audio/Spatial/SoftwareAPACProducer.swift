@@ -23,6 +23,14 @@ final class SoftwareAPACProducer: SoftwareAudioProducing, @unchecked Sendable {
     /// AE#1026: the bridge's own activity, so a rendered bed on this host reports its objects as the
     /// loopback route does. Behind the bridge's activity lock, never its feed lock.
     var objectAudioActivity: ObjectAudioActivity? { bridge.objectAudioActivity }
+
+    /// Sodalite#242: the gain runs on the rendered bed, before the bridge's limiter and the encoder.
+    var appliesNormalization: Bool { true }
+    var normalizationGainDB: Double? {
+        get { bridge.normalizationGainDB }
+        set { bridge.normalizationGainDB = newValue }
+    }
+    var normalizationStatistics: NormalizationGainProcessor.Statistics? { bridge.normalizationStatistics }
     private let sampleRate = Double(SpatialAudioBridge.sampleRate)
     /// PCM for the audio tap, which wants the 7.1 channel presentation the renderer is not given.
     private let tap: LazyTapDecoder
