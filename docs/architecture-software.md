@@ -660,6 +660,14 @@ Ordinary live software playback with audio uses `DirectLiveAudioReadAhead` on th
 
 **What a record holds.** Payload, PTS/DTS, packet duration, position, flags, stream index, time base and every side-data entry. Neither decoded pictures nor source URLs are kept in metadata.
 
+**Two payload copies per packet.** Between the demuxer and the decoder a packet's payload is copied twice, once into the store and once out of it:
+
+- The intake keeps a reference to the demuxer's buffer (`av_buffer_ref`) instead of copying it.
+- The memory store writes the record straight into its chunk (`append(encoding:)`). The disk store still encodes it into `Data` for the file write.
+- The consumer reads the record in place (`popRecord`) and copies the payload once into a padded buffer (`decodeForDecoder`). The decoder's `AVPacket` shares that buffer instead of copying it again.
+
+Before, the memory store made five payload copies per packet and four allocations, and the disk store three copies. The record layout on disk and in memory is unchanged.
+
 **What is not cached.** A source libavformat opens itself (a local path) stays on the direct loop. The spool exists to avoid a second trip to a source, and re-reading a local file is a page-cache hit.
 
 ### Storage

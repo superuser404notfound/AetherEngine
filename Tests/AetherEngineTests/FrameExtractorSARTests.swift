@@ -128,8 +128,9 @@ struct FrameExtractorSARTests {
             let pixels = UnsafeMutableRawPointer(base).assumingMemoryBound(to: UInt16.self)
             for index in 0..<(Int(stride) * rows / 2) { pixels[index] = 512 }
         }
+        let mapper = HDRToneMapper()
         for (width, height) in [(13, 10), (12, 9), (320, 54)] {
-            var toned = HDRToneMapper.toneMap(frame: f, targetWidth: width,
+            var toned = mapper.toneMap(frame: f, targetWidth: width,
                 timeBase: AVRational(num: 1, den: 1), sar: sar, highQuality: true)
             let output = try #require(toned)
             #expect(output.pointee.width == min(width, 72))

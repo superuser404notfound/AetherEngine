@@ -1,5 +1,7 @@
 import Foundation
 import Testing
+import AetherLibavcodec
+import AetherLibavutil
 @testable import AetherEngine
 
 /// AE#592: every compressed byte on the software VOD route crosses this envelope twice, once into
@@ -83,6 +85,64 @@ struct Issue592PacketEnvelopeTests {
         var framed = Data([1, 2, 3])
         framed.append(try p.encoded())
         #expect(try SoftwareStoredPacket.decode(framed.dropFirst(3)) == p)
+    }
+
+    /// The store writes a record in place, and the read side decodes it in place into a padded
+    /// decoder buffer that the outgoing AVPacket shares. Both have to be the same record the
+    /// `Data` path makes, or a cache hit would differ from a fresh read.
+    @Test("a record written in place is byte for byte the encoded one", .timeLimit(.minutes(3)))
+    func inPlaceRecordMatchesEncoded() throws {
+        let fifo = SoftwarePacketMemoryFIFO(chunkTargetBytes: 1, historyCapBytes: 0, kernelMayPurge: false)
+        let packets = [packet(payload: 0), packet(payload: 1, sideData: 1), packet(payload: 70_000, sideData: 3)]
+        for p in packets { try fifo.append(encoding: p) }
+        for p in packets { #expect(try fifo.pop() == p.encoded()) }
+        #expect(try fifo.pop() == nil)
+    }
+
+    @Test("a demuxer packet reaches the decoder whole through the memory store", .timeLimit(.minutes(3)))
+    func demuxerPacketSurvivesTheMemoryStore() throws {
+        let fifo = SoftwarePacketMemoryFIFO(chunkTargetBytes: 1, historyCapBytes: 0, kernelMayPurge: false)
+        let payload = Data((0..<50_000).map { UInt8(truncatingIfNeeded: $0 &* 31) })
+        let side = Data((0..<40).map { UInt8($0) })
+
+        // A ref-counted source packet, as `av_read_frame` returns them.
+        var source: UnsafeMutablePointer<AVPacket>? = av_packet_alloc()
+        defer { av_packet_free(&source) }
+        let src = try #require(source)
+        #expect(av_new_packet(src, Int32(payload.count)) == 0)
+        payload.copyBytes(to: src.pointee.data, count: payload.count)
+        src.pointee.pts = 90_090; src.pointee.dts = 87_087; src.pointee.duration = 3_003
+        src.pointee.pos = 1 << 33; src.pointee.stream_index = 2
+        src.pointee.flags = AV_PKT_FLAG_KEY | AV_PKT_FLAG_DISCARD
+        src.pointee.time_base = AVRational(num: 1, den: 90_000)
+        let sideTarget = try #require(av_packet_new_side_data(src, AV_PKT_DATA_NEW_EXTRADATA, side.count))
+        side.copyBytes(to: sideTarget, count: side.count)
+
+        let stored = try SoftwareStoredPacket(copying: src)
+        #expect(stored.payloadOwner != nil, "a ref-counted packet is referenced, not copied")
+        #expect(stored.bytes == payload)
+        try fifo.append(encoding: stored)
+        // The demuxer's packet goes before the record is read back, as in the producer.
+        av_packet_unref(src)
+
+        let popped = try #require(try fifo.popRecord { try SoftwareStoredPacket.decodeForDecoder($0) })
+        #expect(popped == stored)
+        let out = try popped.makeAVPacket()
+        defer { av_packet_unref(out); av_packet_free_safe(out) }
+        let o = out.pointee
+        #expect(Data(bytes: o.data, count: Int(o.size)) == payload)
+        #expect(o.pts == 90_090 && o.dts == 87_087 && o.duration == 3_003 && o.pos == 1 << 33)
+        #expect(o.stream_index == 2 && o.flags == AV_PKT_FLAG_KEY | AV_PKT_FLAG_DISCARD)
+        #expect(o.time_base.num == 1 && o.time_base.den == 90_000)
+        #expect(o.side_data_elems == 1)
+        #expect(o.side_data[0].type == AV_PKT_DATA_NEW_EXTRADATA)
+        #expect(Data(bytes: o.side_data[0].data, count: o.side_data[0].size) == side)
+        // Shared, not copied again, and padded the way `av_new_packet` pads.
+        let buf = try #require(o.buf)
+        #expect(UnsafeRawPointer(buf.pointee.data) == popped.bytes.withUnsafeBytes { $0.baseAddress })
+        #expect(buf.pointee.size == Int(o.size) + Int(AV_INPUT_BUFFER_PADDING_SIZE))
+        let padding = UnsafeBufferPointer(start: o.data + Int(o.size), count: Int(AV_INPUT_BUFFER_PADDING_SIZE))
+        #expect(padding.allSatisfy { $0 == 0 })
     }
 
     /// Reported, not asserted: a throughput floor pinned here would be a CI coin toss. The number is

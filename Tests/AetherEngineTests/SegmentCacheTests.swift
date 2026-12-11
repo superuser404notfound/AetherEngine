@@ -213,4 +213,26 @@ struct SegmentCacheTests {
         #expect(c.contiguousForwardFrontier(from: 9) == 8)   // 9 absent -> targetIdx - 1
         #expect(c.contiguousForwardFrontier(from: 99) == 98) // fully absent -> targetIdx - 1
     }
+
+    @Test("init generation stays the same on identical bytes and bumps on new bytes")
+    func initGenerationTracksChanges() throws {
+        let c = SegmentCache()
+        defer { c.close() }
+        #expect(c.peekInitWithGeneration() == nil)
+
+        let first = makeData(16, fill: 1)
+        c.setInit(first)
+        let g1 = try #require(c.peekInitWithGeneration())
+        #expect(g1.data == first)
+
+        c.setInit(first)
+        let gSame = try #require(c.peekInitWithGeneration())
+        #expect(gSame.generation == g1.generation)
+
+        let second = makeData(16, fill: 2)
+        c.setInit(second)
+        let g2 = try #require(c.peekInitWithGeneration())
+        #expect(g2.data == second)
+        #expect(g2.generation > g1.generation)
+    }
 }

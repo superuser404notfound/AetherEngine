@@ -92,7 +92,20 @@ final class SegmentCache: @unchecked Sendable {
     private var stagingProgressWaiters = 0
 
     /// Pinned in RAM (~3.5 KB); AVPlayer fetches exactly once per session; never evicted.
-    private var initSegment: Data?
+    private var initSegment: Data? {
+        didSet { if initSegment != oldValue { initGeneration = Self.nextInitGeneration() } }
+    }
+    /// Names the bytes in `initSegment`: a new number whenever they change, never reused in this
+    /// process. A scrub still keys its decoder on it instead of on the bytes themselves.
+    private var initGeneration: UInt64 = 0
+    private nonisolated(unsafe) static var lastInitGeneration: UInt64 = 0
+    private static let initGenerationLock = NSLock()
+    private static func nextInitGeneration() -> UInt64 {
+        initGenerationLock.withLock {
+            lastInitGeneration &+= 1
+            return lastInitGeneration
+        }
+    }
     /// AE#1095: `initSegment` came from a parked session; the producer's first own init is checked against it.
     private var adoptedParkedInit = false
 
@@ -1106,6 +1119,13 @@ final class SegmentCache: @unchecked Sendable {
             return nil
         }
         return data
+    }
+
+    /// The init now, without waiting, and the generation that names it.
+    func peekInitWithGeneration() -> (data: Data, generation: UInt64)? {
+        condition.lock()
+        defer { condition.unlock() }
+        return initSegment.map { ($0, initGeneration) }
     }
 
     func fetchInit(timeout: TimeInterval = 15.0) -> Data? {

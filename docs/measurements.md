@@ -459,6 +459,19 @@ Current rule: [architecture-native.md › Cutting segments at runtime](architect
 
 The earlier code assigned each packet to a segment by its DTS against PTS-valued boundaries. With B-frame reorder, a keyframe whose DTS trailed its PTS fell into the previous segment, so the next segment started mid-GOP and depended on its predecessor. A fresh decode at that boundary (rebuffer recovery) showed brief blocky corruption (#92).
 
+### HDR still tone-map graph
+
+Measured on 2026-12-08 on a MacBook Pro (M3 Max, macOS) with a debug test build, FFmpegBuild 4.0.1. A 1920x1080 10-bit BT.2020 PQ frame was mapped 20 times, each time with a new `HDRToneMapper` and then with one kept mapper. Per still, in ms:
+
+| Output width | New graph | Kept graph |
+|---|---|---|
+| 320 (scrub still) | 4.1 | 0.5 |
+| 640 (I-frame JPEG) | 4.5 | 0.9 |
+
+Building the graph is most of the cost, so a scrub that asks for one still after another pays it once.
+
+Current rule: [architecture-native.md › Trick play and scrub stills](architecture-native.md#trick-play-and-scrub-stills).
+
 ### Native scrub picture latency
 
 Measured: on a native AVKit scrub the picture arrives a fetch and a decode after the producer restart drains, 1.4 s on a WAN source in the reporting host's capture. So a scrub's window ends when the picture reaches the restarted region, not when the restart drains.

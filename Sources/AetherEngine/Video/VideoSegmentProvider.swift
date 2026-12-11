@@ -1706,8 +1706,8 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
     }
 
     /// Non-blocking init.mp4 peek; the 30s blocking initSegment() is only for the HTTP server path.
-    func peekInitSegment() -> Data? {
-        cache.fetchInit(timeout: 0)
+    func peekInitSegmentWithGeneration() -> (data: Data, generation: UInt64)? {
+        cache.peekInitWithGeneration()
     }
 
     // MARK: - HLSSegmentProvider
