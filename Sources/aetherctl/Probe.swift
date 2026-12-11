@@ -84,6 +84,15 @@ func runProbe(url: URL, detecting: ProbeDetail = [], untaggedColor: UntaggedVide
         for chapter in probe.discChapters {
             print("  chapter \(chapter.id + 1) at " + String(format: "%.3fs", chapter.startSeconds))
         }
+        // AE#1255: the playlists that are not titles, grouped by reason.
+        if let inventory = probe.discPlaylistInventory {
+            print("  playlist scan: " + (inventory.scanStop.map { "stopped (\($0.rawValue))" } ?? "complete")
+                  + ", \(inventory.excluded.count) not a title")
+            let byReason = Dictionary(grouping: inventory.excluded, by: \.reason)
+            for (reason, entries) in byReason.sorted(by: { $0.key.rawValue < $1.key.rawValue }) {
+                print("    \(reason.rawValue) (\(entries.count)): " + entries.map(\.playlist).joined(separator: " "))
+            }
+        }
     }
     print("")
 

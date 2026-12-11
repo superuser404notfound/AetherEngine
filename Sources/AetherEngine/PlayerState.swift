@@ -1873,6 +1873,10 @@ public struct SourceProbe: Sendable {
     /// The chapters of `selectedDiscTitleID`, title-relative like a loaded session's `discChapters`.
     /// Empty for a source that is no disc and for a title without chapter marks (AE#1172).
     public let discChapters: [ChapterInfo]
+    /// Blu-ray: every playlist that is not in `discTitles`, with the reason, and whether the scan read
+    /// the whole PLAYLIST directory (AE#1255). The same value a loaded session publishes as
+    /// `discPlaylistInventory`. Nil for a DVD and for a source that is no disc.
+    public let discPlaylistInventory: DiscPlaylistInventory?
     /// AE#658: pixel format, bit depth, colour description and profile of the video stream; nil when
     /// the source has no video.
     public let videoStreamFormat: VideoStreamFormat?
@@ -1923,6 +1927,7 @@ public struct SourceProbe: Sendable {
         discTitles: [TitleInfo] = [],
         selectedDiscTitleID: Int? = nil,
         discChapters: [ChapterInfo] = [],
+        discPlaylistInventory: DiscPlaylistInventory? = nil,
         carriesHDR10PlusMetadata: Bool = false,
         carriesHDRVividMetadata: Bool = false,
         dolbyVisionEnhancementLayer: DolbyVisionEnhancementLayer? = nil,
@@ -1948,6 +1953,7 @@ public struct SourceProbe: Sendable {
         self.discTitles = discTitles
         self.selectedDiscTitleID = selectedDiscTitleID
         self.discChapters = discChapters
+        self.discPlaylistInventory = discPlaylistInventory
         self.carriesHDR10PlusMetadata = carriesHDR10PlusMetadata
         self.carriesHDRVividMetadata = carriesHDRVividMetadata
         self.dolbyVisionEnhancementLayer = dolbyVisionEnhancementLayer

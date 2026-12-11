@@ -3272,6 +3272,7 @@ extension AetherEngine {
         // the picker; an audio switch / non-disc reload re-publishes identical values, a harmless no-op (#67).
         var reopenedDiscTitles: [TitleInfo] = []
         var reopenedDiscChapters: [ChapterInfo] = []
+        var reopenedPlaylistInventory: DiscPlaylistInventory? = nil
         var reopenedSelectedTitleID: Int? = nil
         var reopenedAudioTracks: [TrackInfo] = []
         var reopenedSubtitleTracks: [TrackInfo] = []
@@ -3280,6 +3281,7 @@ extension AetherEngine {
             reopenedDiscTitles = pre.discTitleInfos()
             if !reopenedDiscTitles.isEmpty {
                 reopenedDiscChapters = pre.discChapterInfos()
+                reopenedPlaylistInventory = pre.discPlaylistInventory
                 reopenedSelectedTitleID = pre.selectedDiscTitleID
                 reopenedAudioTracks = pre.audioTrackInfos()
                 reopenedSubtitleTracks = pre.subtitleTrackInfos()
@@ -3578,6 +3580,7 @@ extension AetherEngine {
         if !reopenedDiscTitles.isEmpty {
             activeDiscTitleID = reopenedSelectedTitleID
             discTitles = reopenedDiscTitles
+            discPlaylistInventory = reopenedPlaylistInventory
             discChapters = reopenedDiscChapters
             selectedDiscTitle = reopenedSelectedTitleID.flatMap { id in reopenedDiscTitles.first { $0.id == id } }
             sourceStartSeconds = reopenedStartSeconds

@@ -51,12 +51,12 @@ enum DiscReader {
             return nil
         }
         let playlistDir = (try? udf.list(path: ["BDMV", "PLAYLIST"])) ?? []
-        let parsed = scanPlaylists(playlistDir,
-                                   extents: { (try? udf.extents(of: $0)) ?? [] },
-                                   read: { readAll(reader, $0) })
-        let titles = BDTitleSelector.enumerateTitles(parsed)
+        let scan = scanPlaylistDirectory(playlistDir, name: \.name,
+                                         extents: { (try? udf.extents(of: $0)) ?? [] },
+                                         read: { readAll(reader, $1) })
+        let (titles, inventory) = BDTitleSelector.titlesAndInventory(scan)
         guard !titles.isEmpty else {
-            EngineLog.emit("[disc] BDMV present but no parseable .mpls (\(playlistDir.count) PLAYLIST entries, \(parsed.count) parsed); cannot select a title", category: .demux)
+            EngineLog.emit("[disc] BDMV present but no parseable .mpls (\(playlistDir.count) PLAYLIST entries, \(scan.parsed.count) parsed); cannot select a title", category: .demux)
             return nil
         }
         let selectedIndex = selectedTitleIndex(titles, selectTitleID: selectTitleID, selectPlaylist: selectPlaylist)
@@ -98,7 +98,7 @@ enum DiscReader {
             clipTimeline = []
         }
         let totalBytes = allExtents.reduce(Int64(0)) { $0 + max(0, $1.length) }
-        EngineLog.emit("[disc] Blu-ray recognized: \(titles.count) title(s), selected \(selectedIndex) playlist=\(selected.bdPlaylist ?? "-") clips=\(selected.bdClipIDs ?? []) m2ts-extents=\(allExtents.count) bytes=\(totalBytes) clipSpans=\(clipTimeline.count) cutItems=\(plan.cutCount) stnLanguages=\(selected.streamLanguages.count)", category: .demux)
+        EngineLog.emit("[disc] Blu-ray recognized: \(titles.count) title(s), selected \(selectedIndex) playlist=\(selected.bdPlaylist ?? "-") clips=\(selected.bdClipIDs ?? []) m2ts-extents=\(allExtents.count) bytes=\(totalBytes) clipSpans=\(clipTimeline.count) cutItems=\(plan.cutCount) excludedPlaylists=\(inventory.excluded.count) scanStop=\(inventory.scanStop?.rawValue ?? "-") stnLanguages=\(selected.streamLanguages.count)", category: .demux)
         let seekTable = buildSeekTable(title: selected, plan: plan, resolved: assembled.resolved, entriesOf: entriesOf)
         // The selected title's duration and chapters as its cut parts play (AE#1169).
         var published = titles
@@ -106,10 +106,11 @@ enum DiscReader {
         // A pick by playlist is cached under the id it resolved to, never under the main title's nil.
         storeRecognition(cacheKey: cacheKey, selectTitleID: selectPlaylist == nil ? selectTitleID : selectedIndex,
                          formatHint: "mpegts", titles: published, selectedIndex: selectedIndex,
-                         extents: allExtents, clipTimeline: clipTimeline, seekTable: seekTable)
+                         extents: allExtents, clipTimeline: clipTimeline, seekTable: seekTable,
+                         playlistInventory: inventory)
         return DiscInfo(reader: ConcatIOReader(base: reader, extents: allExtents),
                         formatHint: "mpegts", titles: published, selectedTitleIndex: selectedIndex,
-                        clipTimeline: clipTimeline, seekTable: seekTable)
+                        clipTimeline: clipTimeline, seekTable: seekTable, playlistInventory: inventory)
     }
 
     /// The title to open: the one playing `selectPlaylist` when the disc has it, else `selectTitleID`
@@ -160,46 +161,81 @@ enum DiscReader {
         extents: (Entry) -> [(offset: Int64, length: Int64)],
         read: (Entry, [(offset: Int64, length: Int64)]) -> [UInt8]
     ) -> [MPLSPlaylist] {
+        scanPlaylistDirectory(entries, name: name, extents: extents, read: read).parsed
+    }
+
+    /// What a PLAYLIST scan kept, what it left out before parsing, and whether it reached the end (AE#1255).
+    struct PlaylistScan {
         var parsed: [MPLSPlaylist] = []
+        /// Playlists dropped while reading: unreadable, unparsable, too large, or behind a bound.
+        var excluded: [ExcludedDiscPlaylist] = []
+        var stop: DiscPlaylistInventory.ScanStop?
+    }
+
+    /// The scan, with every `.mpls` it does not keep named and given a reason.
+    static func scanPlaylistDirectory<Entry>(
+        _ entries: [Entry],
+        name: (Entry) -> String,
+        extents: (Entry) -> [(offset: Int64, length: Int64)],
+        read: (Entry, [(offset: Int64, length: Int64)]) -> [UInt8]
+    ) -> PlaylistScan {
+        var scan = PlaylistScan()
         var examined = 0
         var bytesRead: Int64 = 0
         var items = 0
         var shortReads = 0
-        for e in entries where name(e).lowercased().hasSuffix(".mpls") {
+        let playlists = entries.filter { name($0).lowercased().hasSuffix(".mpls") }
+        func fileName(_ e: Entry) -> String { name(e).split(separator: "/").last.map(String.init) ?? name(e) }
+        func exclude(_ e: Entry, _ reason: ExcludedDiscPlaylist.Reason) {
+            scan.excluded.append(ExcludedDiscPlaylist(playlist: fileName(e), reason: reason))
+        }
+        func stop(_ reason: DiscPlaylistInventory.ScanStop, at index: Int, message: String) {
+            EngineLog.emit("[disc] \(message)", category: .demux)
+            scan.stop = reason
+            playlists[index...].forEach { exclude($0, .notScanned) }
+        }
+        for (index, e) in playlists.enumerated() {
             examined += 1
             guard examined <= maxPlaylistFiles else {
-                EngineLog.emit("[disc] PLAYLIST scan stopped at \(maxPlaylistFiles) .mpls entries", category: .demux)
+                stop(.fileLimit, at: index, message: "PLAYLIST scan stopped at \(maxPlaylistFiles) .mpls entries")
                 break
             }
             let exts = extents(e)
-            guard !exts.isEmpty else { continue }
+            guard !exts.isEmpty else { exclude(e, .unreadable); continue }
             let declared = exts.reduce(Int64(0)) { $0 + max(0, $1.length) }
-            guard declared > 0, declared <= maxSmallFileBytes else { continue }
+            guard declared > 0 else { exclude(e, .unreadable); continue }
+            guard declared <= maxSmallFileBytes else { exclude(e, .tooLarge); continue }
             bytesRead += declared
             guard bytesRead <= maxPlaylistBytes else {
-                EngineLog.emit("[disc] PLAYLIST scan stopped after \(maxPlaylistBytes) bytes of playlists", category: .demux)
+                stop(.byteLimit, at: index, message: "PLAYLIST scan stopped after \(maxPlaylistBytes) bytes of playlists")
                 break
             }
             let bytes = read(e, exts)
-            if Int64(bytes.count) < declared {
+            let shortRead = Int64(bytes.count) < declared
+            if shortRead {
                 shortReads += 1
                 if shortReads >= maxConsecutiveShortReads {
-                    EngineLog.emit("[disc] PLAYLIST scan stopped, \(shortReads) unreadable playlists in a row", category: .demux)
+                    exclude(e, .unreadable)
+                    stop(.unreadableRun, at: index + 1,
+                         message: "PLAYLIST scan stopped, \(shortReads) unreadable playlists in a row")
                     break
                 }
             } else {
                 shortReads = 0
             }
-            guard var pl = MPLSParser.parse(bytes) else { continue }
-            pl.fileName = name(e).split(separator: "/").last.map(String.init)
+            guard var pl = MPLSParser.parse(bytes) else {
+                exclude(e, shortRead ? .unreadable : .unparsable)
+                continue
+            }
+            pl.fileName = fileName(e)
             items += pl.clipIDs.count
             guard items <= maxPlaylistItems else {
-                EngineLog.emit("[disc] PLAYLIST scan stopped after \(maxPlaylistItems) PlayItems", category: .demux)
+                stop(.playItemLimit, at: index, message: "PLAYLIST scan stopped after \(maxPlaylistItems) PlayItems")
                 break
             }
-            parsed.append(pl)
+            scan.parsed.append(pl)
         }
-        return parsed
+        return scan
     }
 
     /// Resolves a title's clips into the concatenated extent list plus one `ClipSpan` per resolved clip
@@ -296,12 +332,14 @@ enum DiscReader {
         cacheKey: String?, selectTitleID: Int?,
         formatHint: String, titles: [DiscTitle], selectedIndex: Int,
         extents: [(offset: Int64, length: Int64)], clipTimeline: [ClipSpan] = [],
-        seekTable: DiscSeekTable? = nil, dvdTimeMap: DVDTimeMap? = nil
+        seekTable: DiscSeekTable? = nil, dvdTimeMap: DVDTimeMap? = nil,
+        playlistInventory: DiscPlaylistInventory? = nil
     ) {
         guard let cacheKey else { return }
         let recognition = DiscRecognition(formatHint: formatHint, titles: titles,
                                           selectedTitleIndex: selectedIndex, extents: extents,
-                                          clipTimeline: clipTimeline, seekTable: seekTable, dvdTimeMap: dvdTimeMap)
+                                          clipTimeline: clipTimeline, seekTable: seekTable, dvdTimeMap: dvdTimeMap,
+                                          playlistInventory: playlistInventory)
         DiscRecognitionCache.store(key: cacheKey, selectTitleID: selectTitleID, recognition)
         // The probe opens with selectTitleID == nil (default title), but the rest of the engine
         // references that same title by its resolved id (== selectedIndex): reloads and the subtitle
@@ -371,7 +409,7 @@ enum DiscReader {
                             formatHint: cached.formatHint, titles: cached.titles,
                             selectedTitleIndex: cached.selectedTitleIndex,
                             clipTimeline: cached.clipTimeline, seekTable: cached.seekTable,
-                            dvdTimeMap: cached.dvdTimeMap)
+                            dvdTimeMap: cached.dvdTimeMap, playlistInventory: cached.playlistInventory)
         }
         guard looksLikeISO9660(reader) else {
             // The anchor is read once: a probe's input budget counts every read recognition makes.

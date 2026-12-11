@@ -354,6 +354,7 @@ player.$mediaChapters          // [ChapterInfo]; startSeconds are seek(to:) valu
 - **A remote ISO** plays from its URL, on a server that honours `Range` requests.
 - **To come back to the same title later**, store `TitleInfo.playlist` (Blu-ray) or `titleSet` (DVD), not `id`. The `id` is only the title's place in the current scan.
 - **To open a stored Blu-ray title**, pass the name as `load(..., discPlaylist:)`. No probe is needed first, and `discTitles` still lists the whole disc.
+- **To know a Blu-ray title list is complete**, read `discPlaylistInventory` (on the session and on `SourceProbe`). It names every playlist that is not a title and why (too short, a repeated-clip decoy, unreadable, unparsable, too large, not scanned), and `isComplete` says the scan reached every `.mpls`. So a playlist missing from `discTitles` on a complete scan was left out by rule, not lost (AE#1255).
 - **To read a disc before playing it**, call `AetherEngine.probe(..., discTitleID:)` once per title. The answer has that title's tracks and `discChapters`.
 - **Every Blu-ray title lists its PlayItems and STN streams** in `TitleInfo.clips` and `streams`, read from the playlist without opening a clip. A "play all" playlist shows up as the other titles' clips in a row, and two playlists whose clips match in `clipID`, `inTicks` and `outTicks` are the same title.
 

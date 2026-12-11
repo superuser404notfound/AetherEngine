@@ -36,10 +36,39 @@ enum BDTitleSelector {
     /// "default plays the main title" behavior). Trivially-short playlists and repeated-clip decoys are
     /// filtered (see above); if filtering would leave nothing, the unfiltered set is used.
     static func enumerateTitles(_ playlists: [MPLSPlaylist]) -> [DiscTitle] {
-        let minTicks = UInt64(minTitleSeconds * discTickRate)
-        let real = playlists.filter { $0.durationTicks >= minTicks && !isRepeatedClipDecoy($0) }
-        let pool = real.isEmpty ? playlists : real
-        return pool.sorted { $0.durationTicks > $1.durationTicks }
+        makeTitles(titlePool(playlists))
+    }
+
+    /// Why a parsed playlist is not a title, nil when it is one. Matches `enumerateTitles`, fallback
+    /// included: when the rules would leave nothing, nothing is excluded.
+    static func exclusionReason(_ playlist: MPLSPlaylist) -> ExcludedDiscPlaylist.Reason? {
+        if playlist.durationTicks < UInt64(minTitleSeconds * discTickRate) { return .tooShort }
+        if isRepeatedClipDecoy(playlist) { return .repeatedClipDecoy }
+        return nil
+    }
+
+    private static func titlePool(_ playlists: [MPLSPlaylist]) -> [MPLSPlaylist] {
+        let real = playlists.filter { exclusionReason($0) == nil }
+        return real.isEmpty ? playlists : real
+    }
+
+    /// The disc's titles plus every playlist the scan saw that is not one of them (AE#1255).
+    static func titlesAndInventory(_ scan: DiscReader.PlaylistScan, forcedStop: DiscPlaylistInventory.ScanStop? = nil)
+        -> (titles: [DiscTitle], inventory: DiscPlaylistInventory) {
+        let pool = titlePool(scan.parsed)
+        var excluded = scan.excluded
+        if pool.count < scan.parsed.count {
+            for playlist in scan.parsed {
+                guard let reason = exclusionReason(playlist), let name = playlist.fileName else { continue }
+                excluded.append(ExcludedDiscPlaylist(playlist: name, reason: reason))
+            }
+        }
+        excluded.sort { $0.playlist.localizedStandardCompare($1.playlist) == .orderedAscending }
+        return (makeTitles(pool), DiscPlaylistInventory(excluded: excluded, scanStop: forcedStop ?? scan.stop))
+    }
+
+    private static func makeTitles(_ pool: [MPLSPlaylist]) -> [DiscTitle] {
+        pool.sorted { $0.durationTicks > $1.durationTicks }
             .enumerated()
             .map { index, playlist in
                 let chapters = playlist.chapterStartTicks.enumerated().map { i, start in

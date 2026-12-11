@@ -16,10 +16,14 @@ struct DiscRecognition: Sendable {
     let seekTable: DiscSeekTable?
     /// The selected DVD title's time map, cached so a re-open seeks the same way.
     let dvdTimeMap: DVDTimeMap?
+    /// Blu-ray: what the title list leaves out (AE#1255), so a cache hit reports the same as the read.
+    let playlistInventory: DiscPlaylistInventory?
 
     init(formatHint: String, titles: [DiscTitle], selectedTitleIndex: Int,
          extents: [(offset: Int64, length: Int64)], clipTimeline: [ClipSpan] = [],
-         seekTable: DiscSeekTable? = nil, dvdTimeMap: DVDTimeMap? = nil) {
+         seekTable: DiscSeekTable? = nil, dvdTimeMap: DVDTimeMap? = nil,
+         playlistInventory: DiscPlaylistInventory? = nil) {
+        self.playlistInventory = playlistInventory
         self.seekTable = seekTable
         self.dvdTimeMap = dvdTimeMap
         self.formatHint = formatHint
