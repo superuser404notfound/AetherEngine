@@ -495,15 +495,17 @@ struct TrickleWatchdogTests {
     @Test("an origin that trickles on every connection is replaced like a silent one",
           .timeLimit(.minutes(3)))
     func perpetualTrickleMatchesTheGapPath() async throws {
-        // A 2 s period, as in the tests above: on a loaded runner the origin stamped one request
-        // late, the reader timed its threshold from its own clock, and two replacements read 0.38 s
-        // apart against 0.5 s (CI, 2026-11-23). A real pacing defect shows gaps near zero.
+        // The pacing is read on the reader's clock (how long each ended generation ran), not from
+        // the origin's request stamps: the origin stamps a request only once a freshly spawned
+        // thread has read its headers, and on a loaded runner that put two replacements 0.38 s
+        // apart against a 0.5 s threshold (2026-11-23), then 1.24 s against 2 s (PR #1238).
         let stallTimeout: TimeInterval = 2
         let dripOffset = Self.dripOffset
         let totalSize = Self.totalSize
         let region: (Int64) -> Bool = { $0 >= dripOffset && $0 < dripOffset + 8 * 1024 * 1024 }
 
-        func observe(_ pace: Pace) async throws -> (starts: [Date], ended: Bool, trickleEnds: Int) {
+        func observe(_ pace: Pace) async throws
+            -> (starts: [Date], lifetimes: [Double], ended: Bool, trickleEnds: Int) {
             let originMaybe = PacedOrigin(totalSize: totalSize, pace: { start, _ in
                 start >= dripOffset && start < dripOffset + 8 * 1024 * 1024 ? pace : .fast
             })
@@ -518,24 +520,25 @@ struct TrickleWatchdogTests {
             // Ten thresholds: room for several replacements, and for any backoff or give-up to show.
             _ = try await waitFor(upTo: .seconds(10 * stallTimeout)) { progress.done }
             return (origin.requests.filter { region($0.start) }.map(\.at),
+                    reader.watchdogEndLifetimesForTesting,
                     progress.done, reader.trickleEndCountForTesting)
         }
 
         let trickle = try await observe(.drip(bytes: 4 * 1024, everyUs: 200_000))
         let silent = try await observe(.silentAfter(bytes: 4 * 1024))
 
-        func minGap(_ starts: [Date]) -> TimeInterval {
-            zip(starts.dropFirst(), starts).map { $0.timeIntervalSince($1) }.min() ?? .infinity
-        }
         #expect(trickle.trickleEnds >= 2, "the perpetual trickle was not replaced repeatedly")
         // No expectation on which detector ends the silent origin: 4 KB in a threshold is under the
         // floor too, so the trickle verdict and the gap verdict race for it. Either one ends it the
         // same way, which is the point of the comparison.
         #expect(trickle.starts.count >= 2 && silent.starts.count >= 2)
-        // Not faster than the reference: each replacement waits out a full threshold.
-        #expect(minGap(trickle.starts) >= 0.8 * stallTimeout,
-                "trickle replacements \(minGap(trickle.starts))s apart, under the threshold")
-        #expect(minGap(silent.starts) >= 0.8 * stallTimeout)
+        // Not faster than the reference: each ended generation ran a full threshold first.
+        let shortest = { (l: [Double]) in l.min() ?? .infinity }
+        #expect(!trickle.lifetimes.isEmpty && !silent.lifetimes.isEmpty)
+        #expect(shortest(trickle.lifetimes) >= stallTimeout,
+                "a trickling generation was ended after \(shortest(trickle.lifetimes))s")
+        #expect(shortest(silent.lifetimes) >= stallTimeout,
+                "a silent generation was ended after \(shortest(silent.lifetimes))s")
         #expect(trickle.starts.count <= silent.starts.count + 2,
                 "trickle: \(trickle.starts.count) requests, silent: \(silent.starts.count)")
         // Same give-up as the silent origin.
