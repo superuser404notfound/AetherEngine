@@ -83,7 +83,7 @@ final class VideoTranscodeStage: @unchecked Sendable {
         // encoder's rate and the segment grid are not built for a decimated cadence.
         decoder.deinterlaceConfig = DeinterlaceConfig(
             mode: transcoder.deinterlace.mode, fieldRate: transcoder.deinterlace.fieldRate,
-            sourceFrameRate: .init(stream: stream))
+            decomb: transcoder.deinterlace.decomb, sourceFrameRate: .init(stream: stream))
         // The frame handler runs inside `decode`, on this thread; `unowned` because the decoder is ours.
         try decoder.open(stream: stream) { [unowned self] pixelBuffer, pts, _ in
             self.receive(pixelBuffer, pts: pts)

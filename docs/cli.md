@@ -511,6 +511,8 @@ Each 1 Hz line shows the transport state, then the network half of the same `liv
   t=12 state=playing phase=playing cur=11.84 src=11.84 buf=24.00 dur=600.0 rfd=y net=38.20Mbps rx=41.3MB origin=41.3MB ahead=6.2MB cushion=0.48s drop=3
 ```
 
+When `activeAudioDecoder` changes after load, a line `  audio pipeline now: <label>` goes out before the next tick. The E-AC-3 JOC check does that: it decides when AVPlayer first asks for the init, after the load printed its `audio delivery=` line ([Dolby Atmos](formats.md#dolby-atmos)).
+
 | Field | Meaning |
 |---|---|
 | `t` | Tick, one per second. |
@@ -654,8 +656,10 @@ Other lines `play` prints:
 | `--upscale` | `LoadOptions.upscalesLowResolutionVideo` (#846). | off |
 | `--line-art` | `LoadOptions.upscaleScaler = .lineArt` (AE#1039); implies `--upscale`. | off |
 | `--upscale-fullhd` | `LoadOptions.upscalesFullHDVideo`: Lanczos-3 for SDR 1080p sources. | off |
+| `--ewa-lanczos SPEC` | Sets `LoadOptions.ewaLanczos`, EWA Lanczos for every Lanczos plan whose ratio repeats: 1080p under `--upscale-fullhd`, and 720p under `--upscale` (AE#1229). `SPEC` is libplacebo's filter name (`ewa_lanczos`, `ewa_lanczossharp`, `ewa_lanczos4sharpest`), then optionally `,antiring=X` (0 to 1) and `,sigmoid`. | off |
 | `--tone-map <nits>` | `LoadOptions.videoProcessing` with this `targetPeakNits` (#957). | off |
 | `--deinterlace-field-rate field\|frame` | `LoadOptions.deinterlaceFieldRate` (AE#492). | `field` |
+| `--deinterlace-decomb` | `LoadOptions.deinterlaceDecomb` (AE#1230): `bwdecomb_videotoolbox` in `bwdif_videotoolbox`'s place. | off |
 | `--inverse-telecine auto\|off\|force` | `LoadOptions.inverseTelecine` (#853). | `auto` |
 | `--native-video-frame-diagnostics` | `LoadOptions.nativeVideoFrameDiagnostics`. | off |
 | `--native-video-frame-recovery` | Bounded SDR native decoded-output repair. | off |
@@ -1025,6 +1029,12 @@ Pair it with a header-logging origin to read the correction from the other end. 
 - the session dispatches `codec=27 → software` off the seekable TS ingest,
 - `--start-position` and `--seek-pattern` land (30.00 s and 41.29 s on a 60 s 1080i H.264 fixture with 5 reference frames, MP2 plus AC-3).
 
+**Growing EVENT recording (AE#1249).** Serve a single-file TS (`ffmpeg ... -f hls -hls_flags single_file`) as an `EVENT` playlist that lists one more `BYTERANGE` segment every target duration and adds `EXT-X-ENDLIST` at the end. Measured on a 60 s H.264 fixture with 4 s segments and 12 s recorded at start:
+
+- `play --sw` logs `AE#1249: growing EVENT MPEG-TS HLS`, then `[HLSVODIngest] EVENT grew` per new segment. `dur=` on the telemetry follows it (12.0, 16.0, ... 60.0), a seek to 45 s with 52 s recorded lands at 45.00, and `EVENT playlist complete` ends the session as `ended`.
+- With 8 s recorded and `--start-position 5`, the playhead runs at the newest segment for 40 s, `state=playing` throughout, no failure.
+- MP2 audio, with the segments scrambled for AVPlayer as described below. Plain `play` prints `#561 AVPlayer refused the media`, `ESCALATION`, the AE#1249 line and `VERDICT: OK`. A build before AE#1249 logs `#461: preferredDecodePath=.software ignored on the nativeRemoteHLS bypass` and ends in `.error` with exit 2.
+
 The refusal half needs a native mount that fails on its media, and macOS AVPlayer plays that fixture. To get one, use an origin that serves AVFoundation (`User-Agent` containing `AppleCoreMedia`) the segments with every PES payload byte scrambled, and serves the engine's own fetcher the real ones. Plain `play` then prints `#561 AVPlayer refused the media (CoreMediaErrorDomain/-12976)`, `ESCALATION at 0.00s`, the AE#990 line and `VERDICT: OK`. A build without AE#990 (main at the time) ends in `.error` with exit 2.
 
 **`play --no-sw-escalation`** sets `LoadOptions.escalatesToSoftwarePath = false` (AE#629). Together with the `ESCALATION` line, this is the A/B for a host's own fallback ladder. On a 40 s HEVC fixture from `Scripts/nal-overrun-fixture.py --after 20`, played with `AETHER_DISABLE_NAL_SANITIZER=1`:
@@ -1068,6 +1078,8 @@ See [dolby-vision-fel.md](dolby-vision-fel.md).
 `--line-art` runs the line-art scaler instead (`LoadOptions.upscaleScaler = .lineArt`, AE#1039) and implies `--upscale`. It also takes 1080p and 10-bit SDR. The `UPSCALE` line then ends in `scaler=lineArt`, and the `[Upscale] timing` lines show the chain's GPU time under `metal`.
 
 `--upscale-fullhd` opts in to Lanczos-3 for SDR 1080p sources (`LoadOptions.upscalesFullHDVideo`). It combines with `--upscale`; the source's size picks the scaler. The `UPSCALE` line then ends in `scaler=lanczos`.
+
+`--ewa-lanczos ewa_lanczos` runs those Lanczos plans as EWA Lanczos (`LoadOptions.ewaLanczos`); `--ewa-lanczos ewa_lanczos4sharpest,antiring=0.5,sigmoid` sets all three settings. The `UPSCALE` line then ends in `scaler=lanczos ewa=ewa_lanczos`.
 
 ### Tone map (`--tone-map`)
 
@@ -1139,6 +1151,8 @@ With `--frame-times` the output reads `ft=24` a second and the `[SWDiag]` lines 
 **`--attachments-at-open`** sets `LoadOptions.readsContainerAttachmentsAtOpen` (AE#1129), the read of the Matroska attachments at open that the default moved behind the first frame. `play` prints `FONTS count=<n> bytes=<b> t+<s>` when `fontAttachments` fills, on the same load clock as `FIRSTFRAME`, so one run each way shows both sides of the trade: the first frame moves earlier by the fonts' transfer time, and the fonts land later by about the same amount.
 
 **`--attachments-at-first-frame`** sets `LoadOptions.readsContainerAttachmentsAtFirstFrame` (AE#1202): the side read starts right after the first frame instead of waiting for 15 s of buffer. Compare the `FONTS ... t+` line against `FIRSTFRAME` with and without it.
+
+`play` also prints `ATTACHMENTS <state> t+<s>` on every change of `$attachmentReadState` (AE#1226), on the same clock, so a file without fonts shows `finished(fonts: 0, bytes: 0)` where no `FONTS` line comes.
 
 **`--held-connection`** declares `LoadOptions.heldSourceConnection` (#377). The reader asks the origin once and pulls the whole file over that connection, instead of ending at the window high water and asking again every drain cycle.
 
@@ -1212,7 +1226,7 @@ Build the twin with `Scripts/timecode-fixture.sh <dir> 600`, which writes an off
 |---|---|
 | `#418 segN placement confirmed` | The measured base matches the axis (residual under a millisecond). `(audio from Xs after the picture)` after the held start means the run's audio starts that much late, and the reading took it off (AE#1211). |
 | `#418 segN placed on base Xs, not Ys (... residual Zs)` | AVPlayer placed the segment elsewhere; the session now maps with the measured base. |
-| `#418 segN opened no run of its own to measure` | No reading was possible for this segment. |
+| `#418 segN opened no run of its own to measure` | No reading was possible for this segment. `but AVPlayer holds those bytes` means the only run it found opens at the seek target, which says nothing about the placement (AE#1247), so the composed axis stays. |
 | `#418 segN superseded before it was measured` | A later placement replaced it first. |
 | `#418 segN sat Xs below the axis it composed on, not Ys; the next composition starts there` | The measured distance below the axis moved. |
 | `#481 the run holding the landing at item Xs opens at Ys, ...` | A seek landing reads the axis its run carries. |
@@ -2399,9 +2413,16 @@ swift run -c release aetherctl bench --baseline /tmp/base.json
 | `upscale: 480p to 2160p, automatic, wall time` | The `upscalesLowResolutionVideo` stage on a 16:9 DVD frame (720x480) for a 3840x2160 display: VT super resolution at the largest factor the device offers, then MetalFX. |
 | `upscale: 720p to 2160p, automatic, wall time` | The same stage on a 1280x720 frame. |
 | `upscale: 720p to 2160p, MetalFX only, wall time` | MetalFX alone on the 720p frame, the rung the stage drops to without an ML pass. |
+| `upscale: 480p to 2160p, Lanczos, wall time` | The separable Lanczos-3 (`upscaleScaler = .lanczos`) on the DVD frame. |
+| `upscale: 480p to 2160p, EWA Lanczos, wall time` | The same with `ewaLanczos`, forced onto the any-ratio kernel. Playback never runs EWA at this ratio (16/3 across); the case shows why. |
+| `upscale: 720p to 2160p, Lanczos, wall time` | The separable Lanczos-3 on the 720p frame. |
+| `upscale: 720p to 2160p, EWA Lanczos, wall time` | The same with `ewaLanczos`, on the kernel generated for 3x. |
 | `upscale: 1080p to 2160p, line art, wall time` | `upscaleScaler = .lineArt` on a 1920x1080 frame, upscale network only (its lower rung). |
 | `upscale: 1080p to 2160p, line art with restore, wall time` | The same with the restore pass and the highlight clamp, the stage's top rung. |
 | `upscale: 1080p to 2160p, Lanczos, wall time` | `upscalesFullHDVideo` (`.lanczos`) on a 1920x1080 frame. |
+| `upscale: 1080p to 2160p, EWA Lanczos, wall time` | The same with `ewaLanczos` (libplacebo's `ewa_lanczos`), on the kernel generated for 2x. |
+| `upscale: 1916x1036 to 2160p, EWA Lanczos, wall time` | A cropped rip a few samples off 2x, on the 2x kernel, centered in 3840x2076 with a border. |
+| `upscale: 1904x800 to 2160p, EWA Lanczos, wall time` | A crop 32 samples off 2x, on the any-ratio kernel. |
 
 The upscale cases build the stage playback builds for that plan, with its VT session and MetalFX scaler, and wait for each frame's ML pass. Their note names the plan's steps (for example `1280x720 -> ML 2x 2560x1440 -> MetalFX 3840x2160`) and the median ML and GPU time. A case is skipped with the reason when the device cannot build it: MetalFX needs tvOS 27.2, and every upscale case needs OS 26 and real hardware. The display size is fixed, so `--iterations` is the only flag that changes them.
 

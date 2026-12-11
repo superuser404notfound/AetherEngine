@@ -33,6 +33,16 @@ struct UpscalePlan: Hashable, Sendable {
     var displayWidth: Int
     var displayHeight: Int
     var scaler: UpscaleScaler = .automatic
+    /// A `.lanczos` plan's EWA settings (`LoadOptions.ewaLanczos`); nil runs the separable Lanczos-3.
+    var ewa: EWALanczosSettings?
+
+    /// `settings` when this plan's ratio repeats (`EWATaps.repeats`), else nil: the separable Lanczos-3.
+    func ewaIfRepeating(_ settings: EWALanczosSettings?) -> EWALanczosSettings? {
+        guard let settings,
+              EWATaps.repeats(sourceWidth: sourceWidth, sourceHeight: sourceHeight,
+                              targetWidth: targetWidth, targetHeight: targetHeight) else { return nil }
+        return settings
+    }
 
     var needsMetalFX: Bool {
         scaler == .automatic && (mlOutputWidth != targetWidth || mlOutputHeight != targetHeight)
@@ -49,26 +59,31 @@ struct UpscaleSizePolicy: Equatable, Sendable {
     var lowResolution: Bool
     var requested: UpscaleScaler
     var fullHD: Bool
+    /// What a Lanczos plan runs: EWA with these settings, or the separable Lanczos-3 when nil.
+    var ewa: EWALanczosSettings?
 
-    init(lowResolution: Bool, requested: UpscaleScaler, fullHD: Bool) {
+    init(lowResolution: Bool, requested: UpscaleScaler, fullHD: Bool, ewa: EWALanczosSettings? = nil) {
         self.lowResolution = lowResolution
         self.requested = requested
         self.fullHD = fullHD
+        self.ewa = ewa
     }
 
     init(_ options: LoadOptions) {
         self.init(lowResolution: options.upscalesLowResolutionVideo, requested: options.upscaleScaler,
-                  fullHD: options.upscalesFullHDVideo)
+                  fullHD: options.upscalesFullHDVideo, ewa: options.ewaLanczos)
     }
 
     /// Line art where it is asked for and the size allows; else Lanczos for a 1080p source under
     /// `upscalesFullHDVideo` (it beats MetalFX on cropped 1080p the automatic route would also take); else
-    /// the requested scaler where `upscalesLowResolutionVideo` covers the size; else nil. An unknown size
-    /// counts as covered, the geometry check refuses it.
+    /// Lanczos for an automatic source above SD (AE#1229); else the requested scaler where
+    /// `upscalesLowResolutionVideo` covers the size; else nil. An unknown size counts as covered, the
+    /// geometry check refuses it.
     func scaler(width: Int, height: Int) -> UpscaleScaler? {
         let low = lowResolution && UpscaleRouteDecision.sizeAllowed(width: width, height: height, scaler: requested)
         if low, requested == .lineArt { return .lineArt }
         if fullHD, UpscaleRouteDecision.isFullHDClass(width: width, height: height) { return .lanczos }
+        if low, requested == .automatic, UpscaleRouteDecision.isAboveSD(width: width, height: height) { return .lanczos }
         return low ? requested : nil
     }
 
@@ -114,6 +129,7 @@ enum UpscaleRouteDecision: Equatable {
         display: CGSize, wirelessAirPlayRoute: Bool, demuxedAudioLive: Bool,
         mlScaleFactors: (Int, Int) -> [Float],
         scaler requested: UpscaleScaler = .automatic, isTenBit420: Bool = false, fullHD: Bool = false,
+        ewa: EWALanczosSettings? = nil,
         stageFailedEarlier: (UpscalePlan) -> Bool = { _ in false }
     ) -> UpscaleRouteDecision {
         guard preference || fullHD else { return .notTaken(.preferenceOff) }
@@ -129,10 +145,11 @@ enum UpscaleRouteDecision: Equatable {
         guard let scaler = sized else {
             return .notTaken(sizeRefusal(source, preference: preference, requested: requested, fullHD: fullHD))
         }
-        guard let plan = makePlan(source: source, display: display, mlScaleFactors: mlScaleFactors, scaler: scaler),
+        guard var plan = makePlan(source: source, display: display, mlScaleFactors: mlScaleFactors, scaler: scaler),
               plan.targetWidth > source.width || plan.targetHeight > source.height,
               scaler != .lanczos || plan.scalesUpOnly
         else { return .notTaken(.displayNotLarger) }
+        if scaler == .lanczos { plan.ewa = plan.ewaIfRepeating(ewa) }
         // Without MetalFX an automatic plan needs its ML pass, which then runs alone (the display scales the
         // rest). The line-art stage is plain Metal compute.
         if scaler == .automatic, !metalFXSupported, plan.needsMetalFX, plan.mlScale == nil {
@@ -161,6 +178,20 @@ enum UpscaleRouteDecision: Equatable {
         sizeAllowed(width: width, height: height, scaler: .lanczos) && (width > 1280 || height > 720)
     }
 
+    /// The largest SD frame: PAL's 720x576, and 1024 across for a square-pixel 16:9 PAL picture.
+    static let sdMaxWidth = 1024
+    static let sdMaxHeight = 576
+
+    /// Wider than 1024 or taller than 576: 720p and the like. The automatic route scales these with
+    /// Lanczos (EWA where `ewaLanczos` asks), not VT super resolution then MetalFX (AE#1229). Measured on 13
+    /// scenes, 720p to 2160p, VMAF NEG on an M1: the ML chain 63.7 clean and 58.0 at x264 CRF 20, Lanczos-3
+    /// 83.6 and 67.3, EWA 82.5 and 66.8. The ML pass sharpens past the truth and halos at 1.5x, and costs
+    /// ten times as much. SD keeps it: on MPEG-2 compressed DVD frames it scored 49.2 against 46.0, because
+    /// it smooths the compression damage that Lanczos keeps.
+    static func isAboveSD(width: Int, height: Int) -> Bool {
+        width > sdMaxWidth || height > sdMaxHeight
+    }
+
     /// What a line-art plan falls back to when it overruns (AE#1039): the automatic plan for the same
     /// source and display where it has a VT super-resolution pass (below 1080p; MetalFX alone costs about
     /// what line art does), else Lanczos straight to the target, which costs about a third of line art.
@@ -177,6 +208,7 @@ enum UpscaleRouteDecision: Equatable {
         let source = SourceGeometry(width: plan.sourceWidth, height: plan.sourceHeight, sarNum: num, sarDen: den)
         let display = CGSize(width: plan.displayWidth, height: plan.displayHeight)
         if eightBit, sizeAllowed(width: plan.sourceWidth, height: plan.sourceHeight, scaler: .automatic),
+           !isAboveSD(width: plan.sourceWidth, height: plan.sourceHeight),
            let automatic = makePlan(source: source, display: display, mlScaleFactors: mlScaleFactors, scaler: .automatic),
            automatic.mlScale != nil {
             return automatic
@@ -304,7 +336,8 @@ enum UpscaleRouteDecision: Equatable {
         case .notTaken(.preferenceOff):
             return nil
         case let .taken(plan) where plan.scaler == .lanczos:
-            return "[Upscale] taken: \(plan.sourceWidth)x\(plan.sourceHeight) -> \(plan.targetWidth)x\(plan.targetHeight) (Lanczos)"
+            return "[Upscale] taken: \(plan.sourceWidth)x\(plan.sourceHeight) -> \(plan.targetWidth)x\(plan.targetHeight) "
+                + (plan.ewa.map { "(EWA Lanczos: \($0.logDescription))" } ?? "(Lanczos)")
         case let .taken(plan) where plan.scaler == .lineArt:
             let rest = plan.mlOutputWidth == plan.targetWidth && plan.mlOutputHeight == plan.targetHeight
                 ? "" : ", then bilinear"
@@ -319,6 +352,29 @@ enum UpscaleRouteDecision: Equatable {
                 + "\(plan.targetWidth)x\(plan.targetHeight) (\(stages))"
         case let .notTaken(reason):
             return "[Upscale] not taken (\(reason.text))"
+        }
+    }
+}
+
+extension EWALanczosSettings {
+    /// libplacebo's name for the filter, then the anti-ringing and sigmoid in effect: `ewa_lanczos`,
+    /// `ewa_lanczos4sharpest, antiringing 0.8`, `ewa_lanczossharp, sigmoid`.
+    var logDescription: String {
+        let taps = EWATaps(self)
+        return [filter.libplaceboName,
+                taps.antiringing > 0 ? String(format: "antiringing %g", taps.antiringing) : nil,
+                sigmoid ? "sigmoid" : nil].compactMap { $0 }.joined(separator: ", ")
+    }
+}
+
+extension EWALanczosSettings.Filter {
+    /// The filter's name in libplacebo (and mpv's `scale=`): `ewa_lanczos`, `ewa_lanczossharp`,
+    /// `ewa_lanczos4sharpest`.
+    public var libplaceboName: String {
+        switch self {
+        case .ewaLanczos: return "ewa_lanczos"
+        case .ewaLanczosSharp: return "ewa_lanczossharp"
+        case .ewaLanczos4Sharpest: return "ewa_lanczos4sharpest"
         }
     }
 }
@@ -383,13 +439,23 @@ enum UpscaleFailureMemory {
 /// Line-art overruns seen in this process, per rung: a later source at least as large, at a frame interval
 /// no longer, would overrun again. A restore overrun starts later stages without the restore pass, an
 /// upscale overrun makes the load decide for the automatic scaler instead (AE#1039).
+///
+/// An overrun counts for later stages only once it happened twice (`strikesToRemember`). One window over
+/// budget can be the device rather than the stage: a GPU still clocked down after a pause, a burst of other
+/// GPU work, a thermal dip. That costs the stage it happened in, and the next stage tries again; a stage
+/// that cannot keep up overruns there too and is then remembered.
 enum LineArtCostMemory {
     enum Rung: Sendable { case restore, upscale }
+
+    /// Overruns of a stage this one covers before a later stage starts on the fallback.
+    static let strikesToRemember = 2
 
     struct Overrun: Equatable, Sendable {
         var width: Int, height: Int
         var frameInterval: Double
         var meanMs: Double
+        /// How often an overrun this entry stands for was recorded.
+        var strikes = 1
         var pixels: Int { width * height }
 
         /// 1% slack, so 24 fps counts as at least as fast as 23.976.
@@ -404,22 +470,93 @@ enum LineArtCostMemory {
     static func record(_ overrun: Overrun, rung: Rung) {
         lock.lock(); defer { lock.unlock() }
         var list = overruns[rung] ?? []
-        guard !list.contains(where: { $0.pixels <= overrun.pixels && $0.frameInterval >= overrun.frameInterval })
-        else { return }
-        list.removeAll { $0.pixels >= overrun.pixels && $0.frameInterval <= overrun.frameInterval }
-        list.append(overrun)
+        record(overrun, into: &list)
         overruns[rung] = list
+    }
+
+    /// The strike rule every overrun ledger shares (this one and `EWACostMemory`).
+    static func record(_ overrun: Overrun, into list: inout [Overrun]) {
+        // One already standing for this one (as light and as slow, or lighter and slower) takes the strike.
+        if let i = list.firstIndex(where: { $0.pixels <= overrun.pixels && $0.frameInterval >= overrun.frameInterval }) {
+            list[i].strikes += 1
+            return
+        }
+        // Entries this one stands for give it their strikes.
+        let carried = list.filter { $0.pixels >= overrun.pixels && $0.frameInterval <= overrun.frameInterval }
+            .reduce(0) { $0 + $1.strikes }
+        list.removeAll { $0.pixels >= overrun.pixels && $0.frameInterval <= overrun.frameInterval }
+        var entry = overrun
+        entry.strikes = max(overrun.strikes, 1) + carried
+        list.append(entry)
+    }
+
+    /// The remembered entry of `list` covering `pixels` at `frameInterval` (unknown counts as covered by any
+    /// rate, like `UpscaleFailureMemory`).
+    static func remembered(in list: [Overrun], pixels: Int, frameInterval: Double?) -> Overrun? {
+        list.first { o in
+            guard o.strikes >= strikesToRemember else { return false }
+            guard let frameInterval else { return pixels >= o.pixels }
+            return o.covers(pixels: pixels, frameInterval: frameInterval)
+        }
     }
 
     /// The overrun of `rung` covering a line-art plan for this source at `frameInterval` (unknown counts as
     /// covered by any rate, like `UpscaleFailureMemory`).
     static func overrun(covering plan: UpscalePlan, frameInterval: Double?, rung: Rung) -> Overrun? {
         lock.lock(); defer { lock.unlock() }
-        let pixels = plan.sourceWidth * plan.sourceHeight
-        return (overruns[rung] ?? []).first { o in
-            guard let frameInterval else { return pixels >= o.pixels }
-            return o.covers(pixels: pixels, frameInterval: frameInterval)
-        }
+        return remembered(in: overruns[rung] ?? [], pixels: plan.sourceWidth * plan.sourceHeight,
+                          frameInterval: frameInterval)
+    }
+
+    static func reset() {
+        lock.lock(); overruns.removeAll(); lock.unlock()
+    }
+}
+
+/// Every process-wide memory of an upscale stage that overran or switched itself off, forgotten together
+/// when the viewer turns the stage on again by hand.
+enum UpscaleCostMemories {
+    static func forget() {
+        UpscaleFailureMemory.reset()
+        LineArtCostMemory.reset()
+        #if !targetEnvironment(simulator)
+        MetalFXCostMemory.reset()
+        #endif
+        EWACostMemory.reset()
+    }
+}
+
+/// EWA Lanczos overruns seen in this process: a later Lanczos plan with at least as much EWA work, at a
+/// frame interval no longer, starts on the separable Lanczos-3 instead. Counted like `LineArtCostMemory`:
+/// one overrun costs the stage it happened in, a second one covering the same plan is remembered, so a
+/// GPU clock that dropped during a pause does not cost EWA for the rest of the process.
+///
+/// The work is output samples times the filter's footprint, not source pixels: EWA reads the same window
+/// for every output sample, so 720p and 1080p to 4K cost about the same (5.3 and 6.0 ms on an A15), and a
+/// wider filter costs more at the same size.
+enum EWACostMemory {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var overruns: [LineArtCostMemory.Overrun] = []
+
+    /// Output samples times the filter's radius squared (in hundredths), which the taps per sample follow.
+    static func work(of plan: UpscalePlan, settings: EWALanczosSettings) -> Int {
+        let radius = EWATaps(settings).cutRadius
+        return plan.targetWidth * plan.targetHeight * Int((radius * radius * 100).rounded())
+    }
+
+    static func record(plan: UpscalePlan, settings: EWALanczosSettings, frameInterval: Double, meanMs: Double) {
+        lock.lock(); defer { lock.unlock() }
+        // `pixels` stands for the work here: width carries it, height is 1.
+        LineArtCostMemory.record(LineArtCostMemory.Overrun(width: work(of: plan, settings: settings), height: 1,
+                                                           frameInterval: frameInterval, meanMs: meanMs),
+                                 into: &overruns)
+    }
+
+    static func overrun(covering plan: UpscalePlan, settings: EWALanczosSettings,
+                        frameInterval: Double?) -> LineArtCostMemory.Overrun? {
+        lock.lock(); defer { lock.unlock() }
+        return LineArtCostMemory.remembered(in: overruns, pixels: work(of: plan, settings: settings),
+                                            frameInterval: frameInterval)
     }
 
     static func reset() {

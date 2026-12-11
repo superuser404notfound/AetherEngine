@@ -427,6 +427,24 @@ public final class HLSVideoEngine: @unchecked Sendable {
         return _videoPacketTap
     }
 
+    /// `LoadOptions.hdr10PlusHandling == .strip`, handed to every producer the session builds.
+    var stripsHDR10Plus = false
+
+    /// Per-packet Dolby Vision RPU / HDR10+ observer. Lock-guarded like the frame time observer.
+    private let packetMetadataObserverLock = NSLock()
+    private var _videoPacketMetadataObserver: VideoPacketMetadataObserver?
+
+    func setVideoPacketMetadataObserver(_ observer: VideoPacketMetadataObserver?) {
+        packetMetadataObserverLock.lock()
+        _videoPacketMetadataObserver = observer
+        packetMetadataObserverLock.unlock()
+    }
+
+    private func videoPacketMetadataObserverSnapshot() -> VideoPacketMetadataObserver? {
+        packetMetadataObserverLock.lock(); defer { packetMetadataObserverLock.unlock() }
+        return _videoPacketMetadataObserver
+    }
+
     private func nativeVideoFrameTimeObserverSnapshot() -> NativeVideoFrameTimeObserver? {
         frameTimeObserverLock.lock(); defer { frameTimeObserverLock.unlock() }
         return _nativeVideoFrameTimeObserver
@@ -700,6 +718,20 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// `"Stream-copy (EAC3+JOC Atmos)"`, `"Stream-copy (<CODEC>)"`, `"<CODEC> → FLAC bridge"`.
     /// nil when no audio pipeline is live.
     public internal(set) var audioPipelineDescription: String?
+    /// The E-AC-3 JOC stream-copy session's object check (see `EAC3JOCObjectsProbe`); nil on every
+    /// other audio route. Set by the audio cascade, handed to every producer and to the provider.
+    var jocObjectsProbe: EAC3JOCObjectsProbe?
+
+    /// `audioPipelineDescription` as AVPlayer actually decodes it: a JOC track whose init went out
+    /// without the JOC extension plays its core, not Atmos.
+    var servedAudioPipelineDescription: String? {
+        if jocObjectsProbe?.servesCoreOnly == true { return Self.jocCoreOnlyPipelineDescription }
+        return audioPipelineDescription
+    }
+    static let jocCoreOnlyPipelineDescription = "Stream-copy (EAC3 5.1 core; Atmos objects decode silent)"
+    /// The label changed after load: the JOC probe sent the init without its extension, which happens
+    /// when AVPlayer first asks for it, after `activeAudioDecoder` was published.
+    var onAudioPipelineDescriptionChanged: (@Sendable (String) -> Void)?
 
     /// AE#462: the same cascade result as a typed fact, so a host can act on it. The label above is
     /// for a human and cannot separate the two ways of ending up with no pipeline: a source that has
@@ -1988,7 +2020,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         // encoder-side reorder artifact rather than an origin, so it clamps to 0.
         let formatStart = dem.formatStartTime
         sourceStartSeconds = formatStart == Int64.min ? 0 : max(0, Double(formatStart) / Double(AV_TIME_BASE))
-        let durationSeconds = dem.duration
+        var durationSeconds = dem.duration
         var plan: [Segment]
         var keyframeBytePositions: [Int64: Int64] = [:]
         planKeyframeAdvanceTicks = 0
@@ -2101,6 +2133,15 @@ public final class HLSVideoEngine: @unchecked Sendable {
                         EngineLog.emit("[HLSVideoEngine] cue prewarm: capped at \(String(format: "%.1f", prewarmMs))ms (no usable Cues index, index points past EOF or is absent); building plan from whatever keyframes were scanned")
                     }
                 }
+            }
+
+            // AE#1236: the prewarm loaded the Cues, which is what tells an ffmpeg-written Matroska
+            // Duration (the end timestamp) from a span. Read it again before the plan uses it.
+            let indexedDuration = dem.duration
+            if indexedDuration != durationSeconds {
+                EngineLog.emit("[HLSVideoEngine] duration after the index load: "
+                    + "\(String(format: "%.3f", durationSeconds))s -> \(String(format: "%.3f", indexedDuration))s (AE#1236)")
+                durationSeconds = indexedDuration
             }
 
             // 3. Build the segment plan. Uses the same cut algorithm as libavformat's hls muxer
@@ -2970,6 +3011,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             audioLanguage: servedAudioLanguage,
             audioChannelCount: servedAudioChannels,
             audioIsAtmosStreamCopy: servedAudioIsAtmosStreamCopy,
+            jocObjectsProbe: servedAudioIsAtmosStreamCopy ? jocObjectsProbe : nil,
             audioMenuChoices: savedAudioConfig == nil ? [] : audioTrackChoicesForSession,
             servedAudioTrackID: Int(audioStreamIndex),
             videoLayout: stereoSignal != nil ? StereoVideoSignal.videoLayout : nil,
@@ -3232,6 +3274,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
             }
         }
         self.servedSourceIsHDR = videoRange != .sdr
+        self.servedVideoRange = videoRange
+        self.servedDolbyVisionNeedsMasterBrand = prov.masterSupplementalCodecs != nil
         self.servedDolbyVisionConversion = convertP7ToProfile81 ? .profile7ToProfile81 : nil
         EngineLog.emit("[HLSVideoEngine] serving on \(url.absoluteString) (dvModeAvailable=\(dvModeAvailable) effectiveDvMode=\(effectiveDvMode) panelIsHDR=\(panelIsInHDRMode) displaySupportsHDR=\(displaySupportsHDR) matchContent=\(matchContentEnabled) sourceIsHDR=\(videoRange != .sdr || effectiveDvMode) useMaster=\(useMasterPlaylist) videoRange=\(videoRange) dvVariant=\(dvVariant) audioLang=\(servedAudioLanguage ?? "none"))")
         return url
@@ -3341,6 +3385,19 @@ public final class HLSVideoEngine: @unchecked Sendable {
 
     /// The served video stream is H.264, read off this session's own codecpar after `start()`.
     private(set) var servedVideoIsH264: Bool = false
+
+    /// The range the mounted route serves (`CodecRoute.videoRange`), which is what reaches the display:
+    /// SDR for a Dolby Vision Profile 8.2 whose record the route strips, whatever the source's record
+    /// claims. Read after `start()`; feeds `AetherEngine.dynamicRangeState`.
+    private(set) var servedVideoRange: HLSVideoRange = .sdr
+
+    /// The served Dolby Vision reaches the display only through the primary master's SUPPLEMENTAL-CODECS
+    /// brand (`db1p` / `db4h`): a cross-compatible Profile 8.1, 8.4, a converted 7, or AV1 10.1 / 10.4,
+    /// whose sample entry is the base layer's own. The reduced master and the media playlist drop that
+    /// brand, and without it AVPlayer presents the HDR10 or HLG base (see `CodecRoutePolicy`). False for a
+    /// route that carries Dolby Vision in its sample entry (`dvh1` / `dav1`) and for one with none.
+    /// Read after `start()`; feeds `AetherEngine.dynamicRangeState`.
+    private(set) var servedDolbyVisionNeedsMasterBrand = false
 
     /// The Dolby Vision rewrite the producer applies to every served video packet, nil when it serves the
     /// source's own profile. Read after `start()`; published as `AetherEngine.dolbyVisionConversion`.
@@ -4372,7 +4429,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
             },
             cleanup: { custom?.reader.close() },
             convertP7ToProfile81: cfg.convertP7ToProfile81,
-            nalFraming: framing)
+            nalFraming: framing,
+            stripHDR10PlusCodec: stripsHDR10Plus ? cfg.codecpar.pointee.codec_id : nil)
         return IFrameRendition(
             entries: entries,
             cache: cache,
@@ -4534,6 +4592,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         // a gap where nobody claims the link.
         prod.sideReaderLinkGate = sideReaderLinkGate
         prod.playedMediaLedger = playedMediaLedger
+        prod.jocObjectsProbe = jocObjectsProbe
         prod.sourceAnnouncesDiscontinuities = liveSourceAnnouncesDiscontinuities
         prod.onFirstHDR10PlusDetected = { [weak self] in
             self?.notifyHDR10PlusOnce()
@@ -4596,6 +4655,10 @@ public final class HLSVideoEngine: @unchecked Sendable {
         }
         prod.videoPacketTapProvider = { [weak self] in
             self?.videoPacketTapSnapshot()
+        }
+        prod.stripsHDR10Plus = stripsHDR10Plus
+        prod.videoPacketMetadataObserverProvider = { [weak self] in
+            self?.videoPacketMetadataObserverSnapshot()
         }
         // Sodalite#32: build the tap routes lazily on the first producer that has stores + stream
         // indices (the host sets both before start()), then wire the tap onto every producer.
@@ -5010,6 +5073,10 @@ public final class HLSVideoEngine: @unchecked Sendable {
         guard let held = ranges.first(where: {
             $0.0.isFinite && $0.1.isFinite && $0.0 <= landingItemSeconds && landingItemSeconds <= $0.1
         }) else { return nil }
+        // AE#1247: a run that opens at the landing is the seek itself, not the segment's position.
+        // The sampler reads again once AVPlayer has filled it in below.
+        guard !runOpensAtSeekLanding(
+            held.0, seekLanding: landingItemSeconds, exemptSeam: nil) else { return nil }
         // AE#1211: where the picture of the run begins, which is the held start less the time its
         // opening segment's audio starts late.
         let holding = (held.0 - openingAudioLeadIn, held.1)
@@ -5152,20 +5219,53 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// that read -10.125. The same burst on the wide fixture adopted a run 41.667 s away by the
     /// disjoint-from-the-baseline test, for a segment whose bytes were nowhere near it.
     static func placementRunStart(
-        ranges: [(Double, Double)], predictedSeam: Double, rawSeam: Double? = nil
+        ranges: [(Double, Double)], predictedSeam: Double, rawSeam: Double? = nil,
+        seekLanding: Double? = nil
     ) -> (start: Double, source: ReadingSource)? {
-        if let own = runOpening(at: predictedSeam, in: ranges) { return (own, .ownRun) }
-        if let raw = rawSeam, let rebuilt = runOpening(at: raw, in: ranges) {
+        if let own = runOpening(
+            at: predictedSeam, in: ranges, seekLanding: seekLanding, landingOnSeamReads: true) {
+            return (own, .ownRun)
+        }
+        if let raw = rawSeam, let rebuilt = runOpening(
+            at: raw, in: ranges, seekLanding: seekLanding, landingOnSeamReads: false) {
             return (rebuilt, .rebuiltTimeline)
         }
         return nil
     }
 
-    private static func runOpening(at seam: Double, in ranges: [(Double, Double)]) -> Double? {
+    private static func runOpening(
+        at seam: Double, in ranges: [(Double, Double)], seekLanding: Double?, landingOnSeamReads: Bool
+    ) -> Double? {
         return ranges
-            .filter { $0.0.isFinite && abs($0.0 - seam) <= placementSeamToleranceSeconds }
+            .filter {
+                $0.0.isFinite && abs($0.0 - seam) <= placementSeamToleranceSeconds
+                    && !runOpensAtSeekLanding(
+                        $0.0, seekLanding: seekLanding, exemptSeam: landingOnSeamReads ? seam : nil)
+            }
             .min(by: { abs($0.0 - seam) < abs($1.0 - seam) })?.0
     }
+
+    /// AE#1247: after an exact seek AVPlayer first reports a run that opens at the seek target and
+    /// only later, on some landings never, fills it in down to where the segment starts. That first
+    /// run says where AVPlayer was asked to go, not where it put the bytes, so a reading has to wait
+    /// for the backfill. Measured on `tc-bframes.mkv` (seg24 at 99.500): a seek to 99.7 read a base of
+    /// -0.179 s and a seek to 100.0 one of -0.479 s, and `sourceTime` stayed that far behind the
+    /// picture for the whole stretch. A landing further than `placementSeamToleranceSeconds` into the
+    /// segment was never affected, because its first run was out of reach anyway.
+    ///
+    /// `exemptSeam` is the one seam where a landing still reads: the position this session's axis
+    /// predicts, where the target and the segment's start are the same number. On the playlist
+    /// position of a timeline that carries an axis they are not, so the raw pass and the #481 landing
+    /// reading never exempt anything.
+    static func runOpensAtSeekLanding(_ runStart: Double, seekLanding: Double?, exemptSeam: Double?) -> Bool {
+        guard let seekLanding, abs(runStart - seekLanding) <= seekLandingMatchSeconds else { return false }
+        guard let exemptSeam else { return true }
+        return abs(seekLanding - exemptSeam) > seekLandingMatchSeconds
+    }
+
+    /// The seek goes out as a CMTime at timescale 600, so a target can move by up to 1/1200 s on the
+    /// way. Two milliseconds covers that and stays below half a frame at 240 fps.
+    static let seekLandingMatchSeconds = 0.002
 
     /// How far from its predicted seam a run can open and still be this placement's.
     ///
@@ -5180,8 +5280,19 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// nobody holds never moved the axis. The reporter's run 1 kept a composition of -28.028 s for a
     /// placement whose producer was torn down with its segment discarded: unmeasurable, kept, and
     /// 4.5 s later the next measurable placement found the axis 33 ms from where it stood before it.
-    static func placementIsHeld(ranges: [(Double, Double)], seam: Double) -> Bool {
-        return ranges.contains { $0.0.isFinite && $0.1.isFinite && $0.0 <= seam && seam <= $0.1 }
+    static func placementIsHeld(
+        ranges: [(Double, Double)], seam: Double, seekLanding: Double? = nil
+    ) -> Bool {
+        return ranges.contains {
+            guard $0.0.isFinite, $0.1.isFinite else { return false }
+            if $0.0 <= seam && seam <= $0.1 { return true }
+            // AE#1247: a run AVPlayer opened at the seek target inside this segment holds its bytes
+            // from there on, and on some landings it never fills in below (seg24 at 99.500, seeks to
+            // 99.7 and 100.0). That is a placement nobody could measure, not one that never landed.
+            let above = $0.0 - seam
+            return above > seekLandingMatchSeconds && above <= placementSeamToleranceSeconds
+                && runOpensAtSeekLanding($0.0, seekLanding: seekLanding, exemptSeam: nil)
+        }
     }
 
     /// What a placement measured out of AVPlayer's own buffer says the axis is.

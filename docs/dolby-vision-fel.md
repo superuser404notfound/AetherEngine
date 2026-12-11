@@ -193,7 +193,7 @@ A known trade-off of the route.
 
 With `LoadOptions.objectAudioRendering` set, the host keeps the objects (`SoftwareAtmosRoute`):
 
-- **E-AC-3 JOC on tvOS** is decoded by the system's own Atmos decoder into the speaker bed and reaches the renderer as PCM. Measured on an Apple TV 4K (tvOS 27) into an AV receiver showing Dolby Atmos, in step with the picture and after seeks, on a Profile 7 FEL film (AE#995). Over AirPlay, and on macOS, the track goes to the renderer compressed instead.
+- **E-AC-3 JOC on tvOS** is decoded by the system's own Atmos decoder into the speaker bed and reaches the renderer as PCM. Measured on an Apple TV 4K (tvOS 27) into an AV receiver showing Dolby Atmos, in step with the picture and after seeks, on a Profile 7 FEL film (AE#995). Over AirPlay, and on macOS, the track goes to the renderer compressed instead, unless night mode, a dialogue lift or a loudness target runs on the bed: then macOS decodes it into the bed as well, so it can be shaped ([Formats › Audio shaping](formats.md#audio-shaping)).
 - **TrueHD Atmos and DTS:X** are rendered into a speaker bed, delivered as PCM on a local route and as APAC over AirPlay.
 
 Live sessions keep the plain PCM decode either way.
@@ -901,6 +901,10 @@ On the nine FEL clips below, the drift stayed under 5.1 codes at every keyframe 
 **What it holds in memory** (AE#1209). Both VideoToolbox sessions are open only while a fit decodes. Every fit starts at its GOP's keyframe, so nothing carries over from one to the next, and the sessions close once the pictures are out. Their frames are only read as pixels, so they skip the colour and HDR10 attachments the playback decoders add, and with them the copy into a pool of their own. The enhancement layer's parameter sets are kept for the next open, in case a later keyframe does not repeat them. A reopen that fails mid-film costs only that fit. Its scenes keep the stream's mapping and the next fit tries again. A first open that fails, or three reopens in a row, report `.failed` for the rest of the load.
 
 Measured with `aetherctl felcurves` on an M3 Max, peak footprint before and after: Panem 55 to 36 MB, Mockingjay 98 to 32 MB, La La Land 63 to 29 MB, Minions battle 1 38 to 32 MB, WALL-E 55 to 35 MB. Run time stayed the same and every RPU came out bit for bit the same. On Panem, dropping the copy took the peak from 55 to 41 MB, and closing the sessions between fits took it on to 36 MB and the resident size from 122 to 79 MB. On a Mac VideoToolbox keeps part of its surfaces outside the process, so an Apple TV saves more than these numbers show.
+
+**Where the base decoder opens from** (AE#1233). The base-layer decoder opens from the stream's configuration record. When that fails, it opens from the VPS, SPS and PPS in the keyframe. An `hev1` MP4 whose `hvcC` lists no parameter sets carries them only there, and its configuration record fails with `sessionCreationFailed(-4)`.
+
+When the record has never opened a session, later fits go straight to the keyframe's sets. A record that opened before and fails once mid-film only falls back for that fit. A load that starts off a keyframe waits for the first keyframe before it calls the open failed. When both routes fail, the log line names both errors.
 
 A scene without a residual (`disable_residual_flag`, MEL) or whose picture cannot be decoded keeps the stream's mapping as it is.
 

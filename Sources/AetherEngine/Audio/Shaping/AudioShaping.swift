@@ -172,10 +172,20 @@ public struct AudioShaping: Sendable, Equatable, Hashable {
         return !rest.isActive
     }
 
-    /// The channel count a source of `sourceChannels` is shaped into. Never above the source.
+    /// Whether this value runs on an Atmos bed at its full width, heights included: active, with no
+    /// channel cap below 8 and no binaural, which are the two things that fold a bed. A rendered bed (TrueHD
+    /// Atmos, DTS:X, E-AC-3 JOC through the system decoder) then keeps its objects under night mode,
+    /// a dialogue lift or a loudness target instead of giving way to the channel bridge.
+    var shapesBedInPlace: Bool {
+        let c = clamped
+        return isActive && !c.binaural && (c.maxChannels ?? 8) >= 8
+    }
+
+    /// The channel count a source of `sourceChannels` is shaped into. Never above the source. A cap of 8
+    /// is no cap, as in `isActive`: it never folds a 7.1.4 or 9.1.6 bed.
     func outputChannels(forSource sourceChannels: Int32) -> Int32 {
         let c = clamped
-        let capped = c.maxChannels.map { min(sourceChannels, Int32($0)) } ?? sourceChannels
+        let capped = c.maxChannels.flatMap { $0 < 8 ? min(sourceChannels, Int32($0)) : nil } ?? sourceChannels
         return c.binaural && capped > 2 ? 2 : capped
     }
 

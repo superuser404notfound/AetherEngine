@@ -101,12 +101,13 @@ struct ForcedDolbyVisionHDR10PlusTests {
     private static func scans(
         force: Bool = true, prefer: Bool = true, dvDisplay: Bool = false,
         handling: DolbyVisionHandling = .automatic, codec: AVCodecID = AV_CODEC_ID_HEVC,
-        profile: Int? = 8, compat: Int? = 1, isLive: Bool = false, seekable: Bool = true
+        profile: Int? = 8, compat: Int? = 1, isLive: Bool = false, seekable: Bool = true,
+        hdr10Plus: HDR10PlusHandling = .keep
     ) -> Bool {
         ForcedDolbyVisionHDR10Plus.scansHead(
             forceDolbyVisionOnNonDVDisplay: force, preferHDR10Plus: prefer, displayTakesDolbyVision: dvDisplay,
             dolbyVisionHandling: handling, codecID: codec, dvProfile: profile, dvBLCompatID: compat,
-            isLive: isLive, isSourceSeekable: seekable)
+            isLive: isLive, isSourceSeekable: seekable, hdr10PlusHandling: hdr10Plus)
     }
 
     @Test("the scan runs exactly where the forced route could be taken")
@@ -125,13 +126,22 @@ struct ForcedDolbyVisionHDR10PlusTests {
         #expect(!Self.scans(compat: 2))
         #expect(!Self.scans(isLive: true))
         #expect(!Self.scans(seekable: false))
+        #expect(!Self.scans(hdr10Plus: .strip))
     }
 
     @Test("the route yields only when the host prefers HDR10+ and the source carries it")
     func yieldNeedsBoth() {
-        #expect(ForcedDolbyVisionHDR10Plus.yieldsToHDR10Plus(preferHDR10Plus: true, sourceCarriesHDR10Plus: true))
-        #expect(!ForcedDolbyVisionHDR10Plus.yieldsToHDR10Plus(preferHDR10Plus: true, sourceCarriesHDR10Plus: false))
-        #expect(!ForcedDolbyVisionHDR10Plus.yieldsToHDR10Plus(preferHDR10Plus: false, sourceCarriesHDR10Plus: true))
+        #expect(ForcedDolbyVisionHDR10Plus.yieldsToHDR10Plus(preferHDR10Plus: true, sourceCarriesHDR10Plus: true, hdr10PlusHandling: .keep))
+        #expect(!ForcedDolbyVisionHDR10Plus.yieldsToHDR10Plus(preferHDR10Plus: true, sourceCarriesHDR10Plus: false, hdr10PlusHandling: .keep))
+        #expect(!ForcedDolbyVisionHDR10Plus.yieldsToHDR10Plus(preferHDR10Plus: false, sourceCarriesHDR10Plus: true, hdr10PlusHandling: .keep))
+    }
+
+    @Test("a session that strips HDR10+ never yields to it")
+    func stripNeverYields() {
+        #expect(!ForcedDolbyVisionHDR10Plus.yieldsToHDR10Plus(
+            preferHDR10Plus: true, sourceCarriesHDR10Plus: true, hdr10PlusHandling: .strip))
+        #expect(ForcedDolbyVisionHDR10Plus.yieldsToHDR10Plus(
+            preferHDR10Plus: true, sourceCarriesHDR10Plus: true, hdr10PlusHandling: .keep))
     }
 
     // MARK: - The head scan on real bytes

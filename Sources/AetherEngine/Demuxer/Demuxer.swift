@@ -368,11 +368,17 @@ struct DemuxerOpenProfile: Sendable {
 /// network stack in FFmpegBuild); file:// uses FFmpeg's file protocol directly.
 /// `readPacket()` and `seek()` serialized via `accessLock` for thread safety.
 public final class Demuxer: @unchecked Sendable {
-    private var formatContext: UnsafeMutablePointer<AVFormatContext>?
+    private var formatContext: UnsafeMutablePointer<AVFormatContext>? {
+        didSet { spanLatchLock.withLock { containerSpanLatch = nil } }
+    }
 
     // Serializes formatContext access between readPacket() and seek();
     // concurrent access triggers assertion failures in matroskadec.c.
     private let accessLock = NSLock()
+    /// AE#1236: the corrected container span of the current `formatContext` (see `containerSpanSeconds`),
+    /// cleared whenever the context changes. Its own lock, because `duration` must not wait on `accessLock`.
+    private let spanLatchLock = NSLock()
+    private var containerSpanLatch: Double?
 
     /// Audit DMX-11: `markClosed()` is the lock-free cross-thread abort, so it loads this reference
     /// while the demux thread may be clearing it in `close()` or a failed open. A leaf lock of its
@@ -2493,17 +2499,150 @@ public final class Demuxer: @unchecked Sendable {
     }
 
     var duration: Double {
-        let container: Double = {
-            guard let ctx = formatContext else { return 0 }
-            let dur = ctx.pointee.duration
-            return dur > 0 ? Double(dur) / Double(AV_TIME_BASE) : 0
-        }()
+        let container = containerSpanSecondsLatched()
         // Declared (sequential-origin caller trust) > custom reader > disc MPLS/IFO (AE#105) > container.
         return Self.effectiveDurationSeconds(
             declared: openProfile.declaredDurationSeconds,
             readerDuration: (avioProvider as? CustomIOReaderBridge)?.timeSeekableReader?.mediaDuration,
             discTitle: selectedDiscTitleDurationSeconds,
             container: container)
+    }
+
+    /// The container's duration as a content span (AE#1236). Every source but a Matroska file that starts
+    /// past `spanMinimumTolerance` and declares more than its start returns the declared value at once,
+    /// without a lock, as this getter always did. For that shape a correction is latched per opened
+    /// context. The index walk needs `accessLock`, which a read holds for the whole of `av_read_frame`,
+    /// so it only tries the lock: a caller never waits behind a remote read here, and the decisive reads
+    /// (the native plan after its prewarm, the hosts after `loadIndexForAmbiguousDuration`) run while no
+    /// read is in flight.
+    private func containerSpanSecondsLatched() -> Double {
+        guard let ctx = formatContext else { return 0 }
+        guard let shape = Self.ambiguousSpanShape(ctx) else { return Self.declaredDurationSeconds(ctx) }
+        if let latched = spanLatchLock.withLock({ containerSpanLatch }) { return latched }
+        guard accessLock.try() else { return shape.declared }
+        defer { accessLock.unlock() }
+        return containerSpanSecondsLocked(ctx)
+    }
+
+    /// Caller holds `accessLock`.
+    private func containerSpanSecondsLocked(_ ctx: UnsafeMutablePointer<AVFormatContext>) -> Double {
+        guard let shape = Self.ambiguousSpanShape(ctx) else { return Self.declaredDurationSeconds(ctx) }
+        if let latched = spanLatchLock.withLock({ containerSpanLatch }) { return latched }
+        let index = Self.indexedKeyframeExtent(ctx)
+        let seconds = Self.containerSpanSeconds(
+            declared: shape.declared, start: shape.start, firstIndexedKeyframe: index?.first,
+            lastIndexedKeyframe: index?.last, largestIndexGap: index?.largestGap ?? 0)
+        // Only a correction is latched. Matroska loads its Cues on the first seek, so an early read sees
+        // the probe's keyframes alone and must not freeze the declared value before the index arrives.
+        guard seconds != shape.declared else { return seconds }
+        EngineLog.emit(
+            "[Demuxer] AE#1236 container duration \(String(format: "%.3f", shape.declared))s is the end timestamp, "
+            + "not the span (start=\(String(format: "%.3f", shape.start))s, last indexed keyframe="
+            + "\(String(format: "%.3f", index?.last ?? 0))s); duration=\(String(format: "%.3f", seconds))s",
+            category: .demux)
+        spanLatchLock.withLock { containerSpanLatch = seconds }
+        return seconds
+    }
+
+    private static func declaredDurationSeconds(_ ctx: UnsafeMutablePointer<AVFormatContext>) -> Double {
+        let declared = ctx.pointee.duration
+        return declared > 0 ? Double(declared) / Double(AV_TIME_BASE) : 0
+    }
+
+    /// The one shape whose Duration has two readings (`containerSpanSeconds`): Matroska, a start past the
+    /// smallest tolerance, and a declared value past the start. nil for every other source.
+    private static func ambiguousSpanShape(
+        _ ctx: UnsafeMutablePointer<AVFormatContext>
+    ) -> (declared: Double, start: Double)? {
+        let start = ctx.pointee.start_time
+        guard start != Int64.min, start > 0, ctx.pointee.duration > start,
+              let name = ctx.pointee.iformat?.pointee.name, strstr(name, "matroska") != nil else { return nil }
+        let startSeconds = Double(start) / Double(AV_TIME_BASE)
+        guard startSeconds > spanMinimumTolerance else { return nil }
+        return (declaredDurationSeconds(ctx), startSeconds)
+    }
+
+    /// AE#1236: loads the Matroska Cues the open deferred, when the declared duration could be an end
+    /// timestamp (`containerSpanSeconds`) and the index read so far does not settle it. The native
+    /// route's cue prewarm does this for its plan; the software and audio hosts take `duration` straight
+    /// after the open, so they call this first. The seek goes to the content start, where a fresh read
+    /// starts anyway, and is bracketed as an index pass so the head the open fetched stays retained.
+    /// Any other source, a live or forward-only one, or one already corrected costs nothing.
+    func loadIndexForAmbiguousDuration(timeout: TimeInterval = 10) {
+        accessLock.lock()
+        let startSeconds: Double? = {
+            guard let ctx = formatContext, timeSeekableReader == nil,
+                  let shape = Self.ambiguousSpanShape(ctx),
+                  containerSpanSecondsLocked(ctx) == shape.declared else { return nil }
+            return shape.start
+        }()
+        accessLock.unlock()
+        guard let startSeconds, isSourceSeekable else { return }
+        beginIndexPass()
+        let loaded = seekBounded(to: startSeconds, timeout: timeout)
+        endIndexPass()
+        EngineLog.emit("[Demuxer] AE#1236 index load for an ambiguous Matroska duration: "
+                       + (loaded ? "done" : "capped") + ", duration=\(String(format: "%.3f", duration))s",
+                       category: .demux)
+    }
+
+    /// First and last keyframe the container's own index names, and the largest gap between two of them, in seconds
+    /// on the source axis. Taken from the best video stream, else the first stream that has an index.
+    private static func indexedKeyframeExtent(
+        _ ctx: UnsafeMutablePointer<AVFormatContext>
+    ) -> (first: Double, last: Double, largestGap: Double)? {
+        let best = av_find_best_stream(ctx, AVMEDIA_TYPE_VIDEO, -1, -1, nil, 0)
+        var order: [Int] = best >= 0 ? [Int(best)] : []
+        order += (0..<Int(ctx.pointee.nb_streams)).filter { $0 != Int(best) }
+        for i in order {
+            guard let stream = ctx.pointee.streams[i] else { continue }
+            let tb = stream.pointee.time_base
+            let count = avformat_index_get_entries_count(stream)
+            guard tb.num > 0, tb.den > 0, count > 0 else { continue }
+            let scale = Double(tb.num) / Double(tb.den)
+            var times: [Double] = []
+            for e in 0..<count {
+                guard let entry = avformat_index_get_entry(stream, e), entry.pointee.flags & 0x0001 != 0,
+                      entry.pointee.timestamp != Int64.min else { continue }
+                times.append(Double(entry.pointee.timestamp) * scale)
+            }
+            guard !times.isEmpty else { continue }
+            times.sort()
+            let gap = zip(times, times.dropFirst()).map { $1 - $0 }.max() ?? 0
+            return (times[0], times[times.count - 1], gap)
+        }
+        return nil
+    }
+
+    /// AE#1236: Matroska's Duration has two readings in the wild. mkvmerge writes the content span; ffmpeg
+    /// writes the end timestamp, since a Matroska segment counts from 0. On a source that starts at 0 they
+    /// agree, so only a non-zero start can tell them apart, and the header cannot: a 15.8 s clip cut at
+    /// 3904.5 s declares 3920.3 s, and the plan built 523 segments over a file that has three.
+    ///
+    /// The container's own index can. Under the span reading the last keyframe sits within one GOP of
+    /// `start + declared`, so it lies past `declared` as soon as the start is longer than a GOP. A last
+    /// keyframe at or before `declared`, close to it, and far short of `start + declared` is the
+    /// end-timestamp writer, and the span is `declared - start`. The index has to cover at least half
+    /// of that span, so a few keyframes the probe read near the start cannot pass for the Cues. "Close"
+    /// is the tolerance, two of the index's largest gaps and at least 30 s, and the start has to exceed
+    /// it, since the two readings differ by exactly the start. Otherwise the declared value stands.
+    /// The smallest distance `containerSpanSeconds` treats as telling its two readings apart.
+    nonisolated static let spanMinimumTolerance: Double = 30
+
+    nonisolated static func containerSpanSeconds(
+        declared: Double, start: Double, firstIndexedKeyframe: Double?, lastIndexedKeyframe: Double?,
+        largestIndexGap: Double
+    ) -> Double {
+        guard declared > 0, start > 0, declared > start, largestIndexGap > 0,
+              let first = firstIndexedKeyframe, let last = lastIndexedKeyframe,
+              first >= start, last > first, last <= declared else { return declared }
+        let span = declared - start
+        // An index that covers less than half of it is a few probed keyframes, not the Cues.
+        guard (last - first) / span >= 0.5 else { return declared }
+        let tolerance = max(spanMinimumTolerance, 2 * largestIndexGap)
+        // The two readings differ by the start, so a start inside the tolerance cannot be told apart.
+        guard start > tolerance, declared - last <= tolerance else { return declared }
+        return span
     }
 
     /// AVFormatContext.bit_rate in bps, or 0 if unknown. Used by
@@ -2822,6 +2961,11 @@ public final class Demuxer: @unchecked Sendable {
         /// `resolvedSourceStartOrigin`: the container start, backed up by the video stream's own start when
         /// the container does not state one. The software host anchors its clock on this origin.
         let sourceStartOrigin: Double
+
+        func withContainerDuration(_ seconds: Double) -> ContainerChapterSource {
+            ContainerChapterSource(chapters: chapters, containerDuration: seconds,
+                                   formatStartSeconds: formatStartSeconds, sourceStartOrigin: sourceStartOrigin)
+        }
     }
 
     /// The container's chapters, or nil when the container declares none.
@@ -2849,8 +2993,8 @@ public final class Demuxer: @unchecked Sendable {
             ))
         }
         guard !raw.isEmpty else { return nil }
-        let declared = ctx.pointee.duration
-        let containerDuration = declared > 0 ? Double(declared) / Double(AV_TIME_BASE) : nil
+        let span = containerSpanSecondsLocked(ctx)
+        let containerDuration = span > 0 ? span : nil
         let formatStart = ctx.pointee.start_time
         let formatStartSeconds = formatStart != Int64.min && formatStart > 0
             ? Double(formatStart) / Double(AV_TIME_BASE) : 0
@@ -4018,6 +4162,8 @@ public final class Demuxer: @unchecked Sendable {
     @discardableResult
     func seekBounded(to seconds: Double, anchorStreamIndex: Int32 = -1,
                      timeout: TimeInterval) -> Bool {
+        // AE#1249: a read parked at a growing recording's edge holds `accessLock` until the next segment.
+        timeSeekableReader?.wakeForReposition()
         accessLock.lock()
         defer { accessLock.unlock() }
         guard let ctx = formatContext else { return false }

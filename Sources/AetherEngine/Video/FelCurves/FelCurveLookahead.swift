@@ -57,6 +57,16 @@ final class FelCurveLookahead {
     /// The enhancement layer's VPS, SPS and PPS, kept for the next open in case a later keyframe does
     /// not repeat them.
     private var enhancementParameterSets: [[UInt8]]?
+    /// The base layer's in-band VPS, SPS and PPS from the last keyframe that carried them. Read only once
+    /// the stream's configuration record cannot open a session: an `hev1` track whose `hvcC` lists no
+    /// parameter sets carries them only in-band.
+    private var storedBaseParameterSets: [[UInt8]]?
+    /// Latched once the base decoder opened from the in-band sets because the configuration record never
+    /// opened one, so later fits go straight to the in-band sets.
+    private var baseOpensFromParameterSets = false
+    /// True once the configuration record opened a session. A record that worked before and fails once
+    /// later is a passing failure, not a record without parameter sets, so it never latches the in-band route.
+    private var baseOpenedFromRecord = false
     /// The decoders write their open lines the first time only, since they open again for every fit.
     private var baseDecoderOpened = false
     private var enhancementDecoderOpened = false
@@ -139,7 +149,7 @@ final class FelCurveLookahead {
                     // base decoder that cannot open reports failed, never active first. Nothing is held yet,
                     // so the gate may start here even off a keyframe.
                     updateBypass()
-                    if !bypassing { _ = openBaseDecoder() }
+                    if !bypassing { _ = openBaseDecoder(keyframe: packet) }
                 }
                 reportState()
             }
@@ -383,7 +393,7 @@ final class FelCurveLookahead {
     /// decoder for the whole film. Reopening per fit cost no measurable time on an M3 Max
     /// (dolby-vision-fel.md, "What it holds in memory").
     private func decode(_ frames: [Frame], wanted: Set<Int64>, spacing: Int64) -> [Int64: PicturePair] {
-        guard let base = openBaseDecoder() else { return [:] }
+        guard let base = openBaseDecoder(keyframe: frames.first?.packet) else { return [:] }
         defer { closeDecoders() }
         // One failed open per fit, not one per enhancement packet.
         var enhancementOpenFailed = false
@@ -415,15 +425,18 @@ final class FelCurveLookahead {
         return pictures.pairs()
     }
 
-    private func openBaseDecoder() -> HardwareVideoDecoder? {
+    /// Opens the base-layer decoder for a fit. `keyframe` is the packet the fit decodes first; its in-band
+    /// parameter sets open the decoder when the stream's configuration record cannot.
+    private func openBaseDecoder(keyframe: UnsafeMutablePointer<AVPacket>?) -> HardwareVideoDecoder? {
         if let baseDecoder { return baseDecoder }
         guard !baseDecoderFailed else { return nil }
-        let decoder = HardwareVideoDecoder()
-        decoder.appliesOutputMetadata = false
-        decoder.logsOpen = !baseDecoderOpened
-        let store = pictures
+        let decoder: HardwareVideoDecoder
         do {
-            try decoder.open(stream: stream) { buffer, time, _ in store.put(buffer, at: time, layer: 0) }
+            decoder = try makeBaseDecoder(keyframe: keyframe)
+        } catch BaseOpenFailure.awaitingKeyframe {
+            // The record failed and no in-band sets were seen yet, on a packet that is not a keyframe (the
+            // eager open on the first packet, or a GOP cut short). The next keyframe decides.
+            return nil
         } catch {
             // A reopen that fails mid-film costs only this fit. Its scenes keep the stream's mapping and the
             // next fit tries again, until `maxReopenFailures` in a row say the session is not coming back.
@@ -445,6 +458,91 @@ final class FelCurveLookahead {
         baseDecoderOpened = true
         reopenFailures = 0
         return decoder
+    }
+
+    /// The stream's configuration record first, then the keyframe's in-band VPS, SPS and PPS, as the
+    /// enhancement decoder and `DualLayerVideoDecoder` open. A Profile 7 `hev1` MP4 whose `hvcC` has no
+    /// parameter-set arrays fails the first with `sessionCreationFailed(-4)` and opens with the second.
+    private func makeBaseDecoder(keyframe: UnsafeMutablePointer<AVPacket>?) throws -> HardwareVideoDecoder {
+        let store = pictures
+        let onFrame: DecodedFrameHandler = { buffer, time, _ in store.put(buffer, at: time, layer: 0) }
+        func fresh() -> HardwareVideoDecoder {
+            let decoder = HardwareVideoDecoder()
+            decoder.appliesOutputMetadata = false
+            decoder.logsOpen = !baseDecoderOpened
+            return decoder
+        }
+        var streamError: Error?
+        if !baseOpensFromParameterSets {
+            let decoder = fresh()
+            do {
+                try decoder.open(stream: stream, onFrame: onFrame)
+                baseOpenedFromRecord = true
+                return decoder
+            } catch {
+                streamError = error
+            }
+        }
+        // Scanned only here, so a source whose record opens never walks its keyframes.
+        if let keyframe, let sets = Self.inBandBaseParameterSets(in: keyframe, framing: framing) {
+            storedBaseParameterSets = sets
+        }
+        guard let sets = storedBaseParameterSets else {
+            if !baseDecoderOpened, keyframe.map({ $0.pointee.flags & AV_PKT_FLAG_KEY == 0 }) ?? true {
+                throw BaseOpenFailure.awaitingKeyframe
+            }
+            throw streamError ?? VideoDecoderError.noExtradata
+        }
+        let decoder = fresh()
+        do {
+            try decoder.open(parameterSets: sets, timeBase: timeBase, onFrame: onFrame)
+        } catch {
+            // Keep the record's error too: it is the one that says why the in-band route ran.
+            guard let streamError else { throw error }
+            throw BaseOpenFailure.bothRoutes(record: streamError, inBand: error)
+        }
+        if let streamError, !baseOpenedFromRecord {
+            baseOpensFromParameterSets = true
+            EngineLog.emit("[FelCurves] base-layer decoder opened from the keyframe's in-band parameter sets; "
+                           + "the stream's configuration record did not open one (\(streamError))",
+                           category: .session)
+        }
+        return decoder
+    }
+
+    enum BaseOpenFailure: Error, CustomStringConvertible {
+        /// The record failed and no in-band sets are known yet, on a packet that is not a keyframe.
+        case awaitingKeyframe
+        /// Both routes failed. The open-failure line shows the two causes.
+        case bothRoutes(record: Error, inBand: Error)
+
+        var description: String {
+            switch self {
+            case .awaitingKeyframe:
+                return "no in-band parameter sets before the first keyframe"
+            case .bothRoutes(let record, let inBand):
+                return "configuration record: \(record), in-band parameter sets: \(inBand)"
+            }
+        }
+    }
+
+    /// The base layer's VPS, SPS and PPS in a Profile 7 access unit, every distinct one of each kind in
+    /// order (a base layer may carry several PPS ids), nil unless all three kinds are there. The enhancement
+    /// layer's NALs sit inside type 63 NALs, so a top-level walk sees only the base layer's. Only the
+    /// parameter sets are copied, never the slices. Only 4-byte length-prefixed framing, the one
+    /// `open(parameterSets:)` decodes.
+    static func inBandBaseParameterSets(in packet: UnsafeMutablePointer<AVPacket>,
+                                        framing: VideoNALFraming) -> [[UInt8]]? {
+        guard framing == .lengthPrefixed(size: 4), let data = packet.pointee.data else { return nil }
+        var sets: [[[UInt8]]] = [[], [], []]
+        A53SEIParser.forEachNAL(data, Int(packet.pointee.size), framing) { nal, len in
+            let kind = Int((nal[0] >> 1) & 0x3F) - 32
+            guard (0...2).contains(kind) else { return }
+            let bytes = [UInt8](UnsafeBufferPointer(start: nal, count: len))
+            if !sets[kind].contains(bytes) { sets[kind].append(bytes) }
+        }
+        guard sets.allSatisfy({ !$0.isEmpty }) else { return nil }
+        return sets.flatMap { $0 }
     }
 
     /// True while either lookahead decoder holds a VideoToolbox session; false between fits (AE#1209).

@@ -18,6 +18,30 @@ import AetherLibavcodec
 /// Adding a number to the docs? Pin it here in the same commit.
 @MainActor
 final class DocumentedConstantsTests: XCTestCase {
+    /// docs/api.md › `ewaLanczos` states the kernels' limits and libplacebo's values.
+    func testEWALanczosLimitsMatchDocumentation() throws {
+        let docs = try documentation()
+        XCTAssertEqual(EWATaps.maxPeriod, 4)
+        XCTAssertEqual(EWATaps.snapBorder, 8)
+        XCTAssertEqual(EWATaps.cutoff, 1e-3)
+        XCTAssertEqual(EWATaps.sigmoidCenter, 0.75)
+        XCTAssertEqual(EWATaps.sigmoidSlope, 6.5)
+        XCTAssertEqual(EWATaps.tableCount, 1024)
+        XCTAssertEqual(EWATaps.snapAspect, 0.003)
+        // docs/api.md and architecture-software.md: "at most 1024 wide and 576 tall" is SD (AE#1229).
+        XCTAssertEqual(UpscaleRouteDecision.sdMaxWidth, 1024)
+        XCTAssertEqual(UpscaleRouteDecision.sdMaxHeight, 576)
+        assertDocumented("A ratio that repeats every 4 outputs or fewer", docs)
+        assertDocumented("at most 8 samples smaller on an axis, both sizes even, the aspect within 0.3%", docs)
+        assertDocumented("cut where it falls below 1e-3", docs)
+        assertDocumented("center 0.75 and slope 6.5 as libplacebo", docs)
+        assertDocumented("a table of 1024 entries over the squared distance", docs)
+        #if !targetEnvironment(simulator)
+        XCTAssertLessThanOrEqual(EWAShaderSource.generalMemory(chroma: true), 12_288)
+        assertDocumented("runs the any-ratio kernel, which takes at most 12 KB", docs)
+        #endif
+    }
+
     func testDemuxNSErrorCaseCodesMatchDocumentation() throws {
         XCTAssertEqual((DemuxerError.openFailed(code: -1) as NSError).code, 0)
         XCTAssertEqual((DemuxerError.streamInfoFailed(code: -1) as NSError).code, 1)
@@ -501,6 +525,13 @@ final class DocumentedConstantsTests: XCTestCase {
         assertDocumented("(`cuePrewarmTargetSeconds`, 1 ms)", archNative)
         assertDocumented("within two segments of the end at open (`keyframeIndexIsCompleteAtOpen`)", archNative)
         assertDocumented("with a 250 ms fallback (`ProgressiveSegmentReader.fallbackWaitSeconds`)", archNative)
+    }
+
+    /// docs/architecture-native.md states the stall watchdog's 6 s grace window (#65, AE#422).
+    func testStallReengageGraceMatchesDocumentation() throws {
+        XCTAssertEqual(AetherEngine.stallReengageGraceSeconds, 6.0, "documented as 6 s")
+        assertDocumented("After 6 s with no media fetch (`stallReengageGraceSeconds`)",
+                         try sourceFile("docs/architecture-native.md"))
     }
 
     /// docs/architecture-native.md and docs/api.md state the per-tune HLS ingest transport, prefetch

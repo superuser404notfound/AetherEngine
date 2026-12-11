@@ -41,12 +41,24 @@ final class AtmosDecoderPrimer {
         let clock = ContinuousClock()
         if let started {
             let remaining = Duration.seconds(Self.holdSeconds) - (clock.now - started)
-            if remaining > .zero { try? await Task.sleep(for: remaining) }
+            // A cancelled wait (the load was left) keeps the player holding: releasing it early leaves the
+            // decoder unregistered for the process, and the next caller waits out the rest.
+            if remaining > .zero {
+                do { try await Task.sleep(for: remaining) } catch { return }
+            }
         }
         if !finished {
             finished = true
             player = nil
+            Self.registeredLock.withLock { Self._registered = true }
             EngineLog.emit("[AtmosPrimer] Atmos decoder registration window over", category: .swPlayback)
         }
     }
+
+    private nonisolated static let registeredLock = NSLock()
+    nonisolated(unsafe) private static var _registered = false
+
+    /// Whether the registration window is over in this process, readable off the main actor. A route
+    /// built on a background thread (`EAC3JOCBedBridge`) checks it on iOS and macOS before it opens.
+    nonisolated static var isRegistered: Bool { registeredLock.withLock { _registered } }
 }

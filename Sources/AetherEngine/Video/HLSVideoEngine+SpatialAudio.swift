@@ -367,7 +367,8 @@ extension HLSVideoEngine {
             bridge = try SpatialAudioBridge(
                 srcTimeBase: audioStream.pointee.time_base, layout: layout, decoder: decoder,
                 format: objectAudioRendering.bedFormat(routeFormat: SpatialBedFormat.forCurrentRoute()) ?? .apac,
-                binaural: audioShaping.isBinauralOnly)
+                binaural: audioShaping.isBinauralOnly,
+                shaping: audioShaping.shapesBedInPlace ? audioShaping : nil)
         } catch {
             EngineLog.emit(
                 "[HLSVideoEngine] ERROR: \(source.name) rendering unavailable (\(error)); keeping the channel bridge",
@@ -409,7 +410,7 @@ extension HLSVideoEngine {
             audioDelivery = .bridged
             // A binaural bed is plain stereo: no sink should be pushed into Atmos for it.
             audioIsRenderedBed = !bridge.binaural
-            audioShapingApplied = bridge.binaural
+            audioShapingApplied = bridge.binaural || bridge.shapesBed
             let rendering: String
             switch source {
             case .trueHDAtmos:
@@ -420,7 +421,8 @@ extension HLSVideoEngine {
             EngineLog.emit(
                 "[HLSVideoEngine] \(source.name): \(rendering), delivered as \(bridge.hlsCodecs) "
                 + (bridge.binaural ? "(binaural stereo for headphones, 24-bit PCM)"
-                   : "(\(bridge.format == .lpcm ? "lossless 24-bit PCM" : "lossy"))"),
+                   : "(\(bridge.format == .lpcm ? "lossless 24-bit PCM" : "lossy"))")
+                + (bridge.shapesBed ? ", AE#923 shaped on the bed (\(audioShaping.summary))" : ""),
                 category: .session
             )
             return producer

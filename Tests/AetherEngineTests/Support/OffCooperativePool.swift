@@ -9,13 +9,15 @@ import Foundation
 /// pool each of those holds one of only as many threads as there are cores, and on a 3-core CI
 /// runner a handful of them at once starved every other test, the time-limit watchdogs included.
 /// A sync test runs where its caller runs, so preferring the executor here moves the whole body.
+/// Below iOS / tvOS 18 and macOS 15 there is no task executor and the body stays on the pool; CI
+/// runs the suite on a current macOS only.
 struct OffCooperativePoolTrait: SuiteTrait, TestTrait, TestScoping {
     var isRecursive: Bool { true }
 
     func provideScope(for test: Test, testCase: Test.Case?,
                       performing function: @Sendable () async throws -> Void) async throws {
         guard testCase != nil else { return try await function() }
-        if #available(visionOS 2, *) {
+        if #available(iOS 18, tvOS 18, macOS 15, visionOS 2, *) {
             try await withTaskExecutorPreference(BlockingExecutor.shared) { try await function() }
         } else {
             try await function()

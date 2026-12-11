@@ -364,6 +364,16 @@ final class NativeAVPlayerHost {
     /// same window, and there the rebuild resumed at 12.00 s once that load had returned. See
     /// `mountHoldsClock`.
     private var mountSeekPending = false
+    /// AE#1247: the item time of the last seek, the mount seek and AVPlayer's own jumps (AVKit, Control
+    /// Center) included. AVPlayer's first loaded range after an exact seek opens here, which the #418
+    /// readings must not take for a placement.
+    private(set) var lastSeekItemSeconds: Double?
+
+    /// Nothing lies below item 0 for AVPlayer to fill in, so a run that opens there is real and a
+    /// target at 0 is not recorded.
+    private func noteSeekLanding(_ seconds: Double?) {
+        lastSeekItemSeconds = seconds.flatMap { $0.isFinite && $0 > 0.001 ? $0 : nil }
+    }
 
     // MARK: - Output
 
@@ -674,6 +684,7 @@ final class NativeAVPlayerHost {
         self.sessionContract = contract
         self.sourceDiagnosticContext = diagnosticContext
         mountedStartPosition = skipInitialSeek ? nil : (startPosition ?? 0)
+        noteSeekLanding(mountedStartPosition)
         mountSeekPending = Self.mountHoldsClock(inPlaceSwap: inPlaceSwap, skipInitialSeek: skipInitialSeek,
                                                 startPosition: startPosition, isLive: contract.isLive)
         // A swap keeps the outgoing item's clock, which already reads the place it holds. A fresh
@@ -1087,6 +1098,20 @@ final class NativeAVPlayerHost {
             }
         }
         notificationObservers.append(stalledObs)
+
+        // AE#1247: a jump the host did not send (AVKit's scrubber, Control Center, the lock screen)
+        // opens its first range at its target just like the host's own seek.
+        let jumpObs = NotificationCenter.default.addObserver(
+            forName: AVPlayerItem.timeJumpedNotification,
+            object: item,
+            queue: .main
+        ) { [weak self, weak item] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.sessionID == sid, !self.seekInFlight, let item else { return }
+                self.noteSeekLanding(item.currentTime().seconds)
+            }
+        }
+        notificationObservers.append(jumpObs)
 
         let didEndObs = NotificationCenter.default.addObserver(
             forName: AVPlayerItem.didPlayToEndTimeNotification,
@@ -2585,6 +2610,7 @@ final class NativeAVPlayerHost {
     @discardableResult
     func seek(to seconds: Double, deadlineSeconds: Double?) async -> Bool {
         let target = CMTime(seconds: seconds, preferredTimescale: 600)
+        noteSeekLanding(seconds)
         seekGeneration &+= 1
         let gen = seekGeneration
         seekInFlight = true

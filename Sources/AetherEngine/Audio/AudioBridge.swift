@@ -417,14 +417,16 @@ final class AudioBridge: @unchecked Sendable {
         // 5.1/7.1, which the WARNING logs as a repro (proper fix: peek the first packet before opening the encoder).
         let containerChannels = srcCodecpar.pointee.ch_layout.nb_channels
         let decoderChannels = dec.pointee.ch_layout.nb_channels
-        // A 7.1.4 or 9.1.6 PCM bed keeps its width (`WidePCMLayout`). Shaped, it folds to 7.1 first, so the
-        // shaping runs on the 8-channel layouts it was built and tested on.
+        // A 7.1.4 or 9.1.6 PCM bed keeps its width (`WidePCMLayout`), shaped or not. Only a channel cap or
+        // binaural folds it, from 7.1 as before.
         let wideVerdict = containerChannels > 0
             ? WidePCMLayout.verdict(codecID: srcCodecID, layout: &srcCodecpar.pointee.ch_layout, mode: mode)
             : WidePCMLayout.verdict(codecID: srcCodecID, layout: &dec.pointee.ch_layout, mode: mode)
         let carriedBed: SpatialSpeakerLayout?
         if case .carried(let bed) = wideVerdict { carriedBed = bed } else { carriedBed = nil }
-        let carriesWide = carriedBed != nil && !self.shaping.isActive
+        let carriesWide = carriedBed.map {
+            WidePCMLayout.keepsWidth(under: self.shaping, sourceChannels: Int32($0.channelCount))
+        } ?? false
         let resolvedChannels: Int32
         let resolvedSource: String
         if containerChannels > 0 && containerChannels <= 8 {
@@ -435,7 +437,7 @@ final class AudioBridge: @unchecked Sendable {
             resolvedSource = containerChannels > 0 ? "container, wide PCM" : "decoder, wide PCM"
         } else if carriedBed != nil {
             resolvedChannels = 8
-            resolvedSource = "wide PCM folded to 7.1 for shaping"
+            resolvedSource = "wide PCM folded to 7.1 for the channel cap"
         } else if decoderChannels > 0 && decoderChannels <= 8 {
             resolvedChannels = decoderChannels
             resolvedSource = "decoder"

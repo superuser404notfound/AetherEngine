@@ -372,21 +372,30 @@ struct WidePCMSourceTests {
 
     // MARK: - Shaping
 
-    @Test("active shaping folds a bed to 7.1 first: any shaping is FLAC of 8 or fewer, binaural stereo", arguments: [
+    @Test("shaping without a cap keeps the bed at its width; a cap folds it, binaural renders stereo", arguments: [
         "7.1.4", shuffled916,
     ])
     func shaping(name: String) throws {
+        var layout = try Self.layout(name)
+        defer { av_channel_layout_uninit(&layout) }
+        let width = layout.nb_channels
         for shaping in [AudioShaping(compressor: .night), AudioShaping(dialogueGainDB: 6),
-                        AudioShaping(loudnessTargetLUFS: -24)] {
+                        AudioShaping(loudnessTargetLUFS: -24),
+                        AudioShaping(dialogueGainDB: 6, compressor: .night, loudnessTargetLUFS: -24)] {
             try bridge(name, shaping: shaping) { bridge, packets in
-                #expect(bridge.outputCodecID == AV_CODEC_ID_FLAC)
-                #expect(bridge.encoderCodecpar?.pointee.ch_layout.nb_channels == 8)
+                #expect(bridge.outputCodecID == AudioBridge.pcmOutputCodecID, "\(shaping.summary)")
+                #expect(bridge.encoderCodecpar?.pointee.ch_layout.nb_channels == width, "\(shaping.summary)")
                 #expect(!packets.isEmpty)
             }
         }
-        // A cap of 8 is no cap, as before: nothing to shape, so the bed keeps its width.
+        // A cap of 8 is no cap, as before: nothing to shape, so the bed keeps its width; next to night
+        // mode it still keeps it.
         try bridge(name, shaping: AudioShaping(maxChannels: 8)) { bridge, _ in
             #expect(bridge.outputCodecID == AudioBridge.pcmOutputCodecID)
+        }
+        try bridge(name, shaping: AudioShaping(maxChannels: 8, compressor: .night)) { bridge, _ in
+            #expect(bridge.outputCodecID == AudioBridge.pcmOutputCodecID)
+            #expect(bridge.encoderCodecpar?.pointee.ch_layout.nb_channels == width)
         }
         try bridge(name, shaping: AudioShaping(maxChannels: 6)) { bridge, _ in
             #expect(bridge.outputCodecID == AV_CODEC_ID_FLAC)
@@ -397,7 +406,43 @@ struct WidePCMSourceTests {
         }
     }
 
-    @Test("the 7.1 fold for shaping, and a cap below it, keep the heights and wides instead of dropping them", arguments: [
+    @Test("a dialogue lift on a bed raises only the centre, every other channel stays on its speaker", arguments: [
+        "7.1.4", shuffled916,
+    ])
+    func dialogueLiftOnBed(name: String) throws {
+        var source = try Self.layout(name)
+        defer { av_channel_layout_uninit(&source) }
+        let sourceChannels = Self.channels(&source)
+        let count = sourceChannels.count
+        let shaping = AudioShaping(dialogueGainDB: 6)
+        try bridge(name, shaping: shaping) { bridge, packets in
+            #expect(bridge.outputCodecID == AudioBridge.pcmOutputCodecID)
+            let cp = try #require(bridge.encoderCodecpar)
+            let out = Self.channels(&cp.pointee.ch_layout)
+            let sourceIndex = out.map { c in sourceChannels.firstIndex(of: c)! }
+            // The limiter's lookahead is held back and handed out aligned, so frame f is still source frame f.
+            var frame = 0
+            var worst = Array(repeating: 0.0, count: count)
+            for packet in packets {
+                let bytes = Int(packet.pointee.size)
+                let data = try #require(packet.pointee.data)
+                for f in 0..<(bytes / (count * 3)) {
+                    for slot in 0..<count {
+                        let o = (f * count + slot) * 3
+                        let v = Int32(data[o]) | Int32(data[o + 1]) << 8 | Int32(Int8(bitPattern: data[o + 2])) << 16
+                        let gain = out[slot] == AV_CHAN_FRONT_CENTER ? shaping.dialogueGain : 1
+                        let expected = Double(Self.sample(channel: sourceIndex[slot], frame: frame + f)) * gain
+                        worst[slot] = max(worst[slot], abs(Double(v) - expected) / expected)
+                    }
+                }
+                frame += bytes / (count * 3)
+            }
+            #expect(frame > 0)
+            for slot in 0..<count { #expect(worst[slot] < 0.001, "\(name) slot \(slot): off by \(worst[slot])") }
+        }
+    }
+
+    @Test("the 7.1 fold for a cap, and a cap below it, keep the heights and wides instead of dropping them", arguments: [
         ("7.1.4", "stereo"), ("7.1.4", "5.1"), ("7.1.4", "7.1"), (shuffled916, "stereo"), (shuffled916, "7.1"),
     ])
     func capFoldsHeights(source name: String, target: String) throws {
@@ -507,11 +552,14 @@ struct WidePCMSourceTests {
         }
     }
 
-    @Test("the software decode of a shaped or refused wide source stays within 8 channels")
+    @Test("the software decode keeps a shaped bed at its width; a capped or refused one stays within 8 channels")
     func softwareDecodeCappedOrRefused() throws {
         try decode(Self.shuffled916, shaping: AudioShaping(compressor: .night)) { buffers in
             let fd = try #require(buffers.first.flatMap(CMSampleBufferGetFormatDescription))
-            #expect(CMAudioFormatDescriptionGetStreamBasicDescription(fd)?.pointee.mChannelsPerFrame == 8)
+            #expect(CMAudioFormatDescriptionGetStreamBasicDescription(fd)?.pointee.mChannelsPerFrame == 16)
+            var size = 0
+            let layout = try #require(CMAudioFormatDescriptionGetChannelLayout(fd, sizeOut: &size))
+            #expect(layout.pointee.mChannelLayoutTag == SpatialSpeakerLayout.l916.channelLayoutTag)
         }
         try decode("7.1.4", shaping: AudioShaping(maxChannels: 6)) { buffers in
             let fd = try #require(buffers.first.flatMap(CMSampleBufferGetFormatDescription))
@@ -529,7 +577,9 @@ struct WidePCMSourceTests {
         defer { Self.free(cp) }
         #expect(WidePCMLayout.decodesWide(cp, shaping: AudioShaping(), mode: .lossless))
         #expect(WidePCMLayout.decodesWide(cp, shaping: AudioShaping(maxChannels: 8), mode: .lossless))
-        #expect(!WidePCMLayout.decodesWide(cp, shaping: AudioShaping(compressor: .night), mode: .lossless))
+        #expect(WidePCMLayout.decodesWide(cp, shaping: AudioShaping(compressor: .night), mode: .lossless))
+        #expect(WidePCMLayout.decodesWide(cp, shaping: AudioShaping(dialogueGainDB: 6), mode: .lossless))
+        #expect(!WidePCMLayout.decodesWide(cp, shaping: AudioShaping(maxChannels: 6), mode: .lossless))
         #expect(!WidePCMLayout.decodesWide(cp, shaping: AudioShaping(binaural: true), mode: .lossless))
         #expect(SoftwareAtmosRoute.pcm.takesAtmosOutputActivator(decodesWidePCM: true))
         #expect(!SoftwareAtmosRoute.pcm.takesAtmosOutputActivator(decodesWidePCM: false))
