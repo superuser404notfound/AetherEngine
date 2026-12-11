@@ -47,10 +47,12 @@ jobs:
       - name: swift build --build-tests
         run: swift build --build-tests ${{ matrix.traits && '--enable-all-traits' || '' }}
 
+      # On one thread the whole suite takes 7 to 11 min on a runner (2026-12-10: 7 min, 2026-12-11: still
+      # finishing tests at 10 min, twice), so the hang deadline sits above that, under the job's 45.
       - name: swift test (one-thread cooperative pool)
         env:
           LIBDISPATCH_COOPERATIVE_POOL_STRICT: "1"
-        run: Scripts/ci-hang-watchdog.sh 10 swift test --skip-build --disable-xctest ${{ matrix.traits && '--enable-all-traits' || '' }}
+        run: Scripts/ci-hang-watchdog.sh 20 swift test --skip-build --disable-xctest ${{ matrix.traits && '--enable-all-traits' || '' }}
 
   # Every other Swift step in CI is Debug, and aetherctl is not a product, so no consumer compiles
   # it either: a DEBUG-only engine hook called without a guard kept Release broken from 7.6.0 to
