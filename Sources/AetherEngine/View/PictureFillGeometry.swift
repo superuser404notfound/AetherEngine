@@ -1,11 +1,20 @@
 import CoreGraphics
 import Foundation
 
-/// The zoom behind a host's "Fill" when the picture does not fill its own raster (Sodalite#118).
+/// How the area meets the view. `cover` zooms until it covers the view on both axes and crops the
+/// rest (a host's "Fill"). `fit` zooms only until it touches the view on one axis, so none of the
+/// area is cut off. On the other axis the view shows whatever lies past the area in the frame, which
+/// for a detected area is the painted bars (Sodalite#271, a 2.39 band on a 2.17 phone).
+public enum PictureScaling: String, Sendable, Hashable {
+    case cover, fit
+}
+
+/// The zoom behind a host's "Fill" (and "Fit") when the picture does not fill its own raster
+/// (Sodalite#118, #271).
 ///
 /// The layer showing the video fills `bounds` and lays its content out `.resizeAspect`; `area` is the
-/// part of the picture that should cover `bounds` (a `PictureArea.rect`, or the full frame for a plain
-/// aspect fill). The transform scales about the centre of `bounds` and moves the area's centre there.
+/// part of the picture that should cover or fit `bounds` (a `PictureArea.rect`, or the full frame for a
+/// plain aspect fill). The transform scales about the centre of `bounds` and moves the area's centre there.
 /// Coordinates are top-left based; `sublayerTransform(_:bounds:anchorPoint:yUp:)` adapts the result
 /// to a layer with another anchor or a y-up geometry (a macOS view's backing layer).
 public enum PictureFillGeometry {
@@ -21,36 +30,50 @@ public enum PictureFillGeometry {
     }
 
     public static func coverTransform(presentationSize: CGSize, area: CGRect, bounds: CGSize) -> CGAffineTransform {
-        guard let plane = fitPlane(presentationSize: presentationSize, bounds: bounds) else { return .identity }
-        return coverTransform(plane: plane, area: area, bounds: bounds)
+        transform(presentationSize: presentationSize, area: area, bounds: bounds, scaling: .cover)
     }
 
     /// Same as above for a host that can read the fitted plane off its layer (`AVPlayerLayer.videoRect`).
     public static func coverTransform(plane: CGRect, area: CGRect, bounds: CGSize) -> CGAffineTransform {
+        transform(plane: plane, area: area, bounds: bounds, scaling: .cover)
+    }
+
+    public static func transform(presentationSize: CGSize, area: CGRect, bounds: CGSize,
+                                 scaling: PictureScaling) -> CGAffineTransform {
+        guard let plane = fitPlane(presentationSize: presentationSize, bounds: bounds) else { return .identity }
+        return transform(plane: plane, area: area, bounds: bounds, scaling: scaling)
+    }
+
+    /// The zoom that brings `area` to the centre of `bounds` and scales it by `scaling`'s rule.
+    public static func transform(plane: CGRect, area: CGRect, bounds: CGSize,
+                                 scaling: PictureScaling) -> CGAffineTransform {
         guard plane.width > 0, plane.height > 0, area.width > 0, area.height > 0,
               bounds.width > 0, bounds.height > 0 else { return .identity }
         let onScreen = CGRect(x: plane.minX + area.minX * plane.width, y: plane.minY + area.minY * plane.height,
                               width: area.width * plane.width, height: area.height * plane.height)
-        let s = max(bounds.width / onScreen.width, bounds.height / onScreen.height)
+        let sx = bounds.width / onScreen.width, sy = bounds.height / onScreen.height
+        let s = scaling == .cover ? max(sx, sy) : min(sx, sy)
         let centre = CGPoint(x: bounds.width / 2, y: bounds.height / 2)
         return CGAffineTransform(a: s, b: 0, c: 0, d: s,
                                  tx: -s * (onScreen.midX - centre.x), ty: -s * (onScreen.midY - centre.y))
     }
 
-    /// Where the whole picture plane lands once `coverTransform` is applied. Overlays that place
+    /// Where the whole picture plane lands once the transform is applied. Overlays that place
     /// things against the picture (bitmap subtitles) lay out against this.
-    public static func planeRect(presentationSize: CGSize, area: CGRect, bounds: CGSize) -> CGRect {
+    public static func planeRect(presentationSize: CGSize, area: CGRect, bounds: CGSize,
+                                 scaling: PictureScaling = .cover) -> CGRect {
         guard let plane = fitPlane(presentationSize: presentationSize, bounds: bounds) else {
             return CGRect(origin: .zero, size: bounds)
         }
-        let t = coverTransform(plane: plane, area: area, bounds: bounds)
+        let t = transform(plane: plane, area: area, bounds: bounds, scaling: scaling)
         let c = CGPoint(x: bounds.width / 2, y: bounds.height / 2)
         return CGRect(x: c.x + t.a * (plane.minX - c.x) + t.tx, y: c.y + t.d * (plane.minY - c.y) + t.ty,
                       width: plane.width * t.a, height: plane.height * t.d)
     }
 
-    public static func changesPicture(presentationSize: CGSize, area: CGRect, bounds: CGSize) -> Bool {
-        let t = coverTransform(presentationSize: presentationSize, area: area, bounds: bounds)
+    public static func changesPicture(presentationSize: CGSize, area: CGRect, bounds: CGSize,
+                                      scaling: PictureScaling = .cover) -> Bool {
+        let t = transform(presentationSize: presentationSize, area: area, bounds: bounds, scaling: scaling)
         return t.a > noChangeScale || abs(t.tx) > 0.5 || abs(t.ty) > 0.5
     }
 

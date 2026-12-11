@@ -2278,10 +2278,16 @@ public final class AetherEngine: ObservableObject {
     /// `PictureFillGeometry`, so a 2.39 film painted into a 16:9 raster fills a 16:9 screen. A host
     /// that renders through AVKit applies the same geometry to AVKit's layer itself.
     public private(set) var fillPictureArea: CGRect?
+    /// How `fillPictureArea` meets the view: `cover` crops to fill it, `fit` keeps all of the area
+    /// and leaves bars on one axis (Sodalite#271).
+    public private(set) var fillPictureScaling: PictureScaling = .cover
 
-    public func setFillPictureArea(_ area: CGRect?, animated: Bool = false) {
-        guard area != fillPictureArea else { return }
+    /// `scaling` left out means `.cover`. With no area there is no zoom, so the scaling reads `.cover`.
+    public func setFillPictureArea(_ area: CGRect?, scaling: PictureScaling = .cover, animated: Bool = false) {
+        let scaling = area == nil ? .cover : scaling
+        guard area != fillPictureArea || scaling != fillPictureScaling else { return }
         fillPictureArea = area
+        fillPictureScaling = scaling
         applyEffectiveVideoGravity()
         refreshFillTransform(animated: animated)
     }
@@ -2303,7 +2309,7 @@ public final class AetherEngine: ObservableObject {
     }
 
     func refreshFillTransform(animated: Bool = false) {
-        boundView?.setFill(area: fillPictureArea, softwarePresentationSize: softwareDisplaySize, animated: animated)
+        boundView?.setFill(area: fillPictureArea, scaling: fillPictureScaling, softwarePresentationSize: softwareDisplaySize, animated: animated)
     }
 
     // MARK: - Capabilities

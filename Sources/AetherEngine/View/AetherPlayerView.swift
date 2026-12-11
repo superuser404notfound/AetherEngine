@@ -105,6 +105,7 @@ public final class AetherPlayerView: PlatformBaseView, HeldStillSurface {
     /// Sodalite#118: the picture area the engine zooms to cover this view, and the software path's
     /// presented size (the native path reads its plane off `AVPlayerLayer.videoRect`).
     private var fillArea: CGRect?
+    private var fillScaling: PictureScaling = .cover
     private var fillSoftwareSize: CGSize?
     private var videoRectObservation: NSKeyValueObservation?
 
@@ -133,9 +134,11 @@ public final class AetherPlayerView: PlatformBaseView, HeldStillSurface {
         applyLayerFrame()
     }
 
-    /// Engine-internal. Zoom the hosted layers so `area` of the picture covers this view (nil: no zoom).
-    func setFill(area: CGRect?, softwarePresentationSize: CGSize?, animated: Bool) {
+    /// Engine-internal. Zoom the hosted layers so `area` of the picture covers (or fits) this view
+    /// (nil: no zoom).
+    func setFill(area: CGRect?, scaling: PictureScaling, softwarePresentationSize: CGSize?, animated: Bool) {
         fillArea = area
+        fillScaling = scaling
         fillSoftwareSize = softwarePresentationSize
         updateClipping()
         applyFillTransform(animated: animated)
@@ -159,7 +162,7 @@ public final class AetherPlayerView: PlatformBaseView, HeldStillSurface {
             plane = nil
         }
         guard let plane else { return nil }
-        return PictureFillGeometry.coverTransform(plane: plane, area: area, bounds: size)
+        return PictureFillGeometry.transform(plane: plane, area: area, bounds: size, scaling: fillScaling)
     }
 
     /// `resize`: the backing layer's running resize animation (AE#1167). The zoom then follows it
@@ -242,7 +245,9 @@ public final class AetherPlayerView: PlatformBaseView, HeldStillSurface {
 
     /// The aspect-fill rectangle is larger than the view, so the view clips it while the fit is on.
     private var wantsClipping: Bool {
-        // A zoomed picture overflows the view on at least one axis.
+        // A cover zoom overflows the view on at least one axis, and a fit zoom past painted bars
+        // pushes those bars past it. Only a fit of the whole frame stays inside, and clipping costs
+        // nothing there.
         if fillArea != nil { return true }
         guard let sample = hostedLayer as? AVSampleBufferDisplayLayer else { return false }
         // The area frame can exceed this view, so the view clips it.
@@ -392,6 +397,7 @@ public final class AetherPlayerView: PlatformBaseView, HeldStillSurface {
         pictureFit = nil
         pictureArea = nil
         fillArea = nil
+        fillScaling = .cover
         fillSoftwareSize = nil
         videoRectObservation = nil
         applyFillTransform(animated: false)
