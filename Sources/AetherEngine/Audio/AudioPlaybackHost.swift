@@ -10,6 +10,10 @@ import AetherLibavutil
 /// for sources with no video track, skipping video decoder/display/HDR/HLS/muxer/loopback. The synchronizer is the
 /// master clock; `seekClock(to:rate:)` anchors it once on the first decoded packet (SoftwarePlaybackHost clock-arming
 /// pattern), then `currentTime` is polled at 4 Hz off the synchronizer.
+///
+/// AE#781: the track's producer comes from the same `SoftwareAudioProducerFactory` as the software host's, so a
+/// TrueHD Atmos or DTS:X track renders into a speaker bed with its heights under `objectAudioRendering`, and an
+/// E-AC-3 JOC track reaches the system's Atmos decoder.
 @MainActor
 final class AudioPlaybackHost {
 
@@ -25,7 +29,7 @@ final class AudioPlaybackHost {
 
     // MARK: - Internals
 
-    private var audioDecoder: AudioDecoder?
+    private var audioDecoder: (any SoftwareAudioProducing)?
     private var audioOutput: AudioOutput?
     private var demuxer: Demuxer?
 
@@ -190,19 +194,36 @@ final class AudioPlaybackHost {
             category: .swPlayback
         )
 
-        let aDec = AudioDecoder()
-        aDec.shaping = audioShaping
-        aDec.bridgeMode = audioBridgeMode
-        aDec.normalizationGainDB = normalizationGainDB
-        try aDec.open(stream: aStream)
-        self.audioDecoder = aDec
+        // The peeks behind an Atmos route read the head of the file, so this runs before the resume seek.
+        let made = try await SoftwareAudioProducerFactory(
+            objectAudioRendering: objectAudioRendering,
+            rendersDTSXObjectAudio: rendersDTSXObjectAudio,
+            audioShaping: audioShaping,
+            audioBridgeMode: audioBridgeMode,
+            normalizationGainDB: normalizationGainDB,
+            dualLayerRoute: false,
+            logPrefix: "[AudioHost]",
+            isStopped: { [weak self] in self?.stopRequested ?? true },
+            atmosPrimerWait: atmosPrimerWait
+        ).make(demuxer: dem, streamIndex: resolvedAudioIdx, isLive: false)
+        // A stop() can land on the suspensions above. It closed the demuxer, not the new producer.
+        guard !stopRequested else {
+            made.producer.close()
+            return
+        }
+        self.audioDecoder = made.producer
+        self.audioRoute = made.route
+        self.audioRouteTakesAtmosActivator = made.route.takesAtmosOutputActivator(
+            decodesWidePCM: WidePCMLayout.decodesWide(aStream.pointee.codecpar, shaping: audioShaping, mode: audioBridgeMode))
         self.audioStreamIndex = resolvedAudioIdx
         self.audioOutput = AudioOutput()
         self.audioOutput?.volume = volume
 
         if let start = startPosition, start.isFinite, start > 0 {
-            // #254: same off-main, deadline-bounded reposition the transport seek uses. Also load()'s
-            // only suspension point, so the only place a stop() can land mid-load.
+            // #254: same off-main, deadline-bounded reposition the transport seek uses. One of several
+            // suspension points in load() (the producer's peeks and the primer wait are others), and a
+            // stop() during any of them closes the demuxer: nothing reads `dem` or `aStream` after one
+            // without the stop check.
             _ = await dem.seekBounded(to: start, timeout: Self.seekBudgetSeconds, on: seekQueue)
             guard !stopRequested else { return }
             initialClockTime = CMTime(seconds: start, preferredTimescale: 90000)
@@ -210,6 +231,9 @@ final class AudioPlaybackHost {
         } else {
             initialClockTime = .zero
         }
+        // Only the compressed E-AC-3 JOC route waits here; the first enqueue is after load().
+        await SoftwarePlaybackHost.awaitAtmosPrimer(for: made.route, wait: atmosPrimerWait)
+        guard !stopRequested else { return }
 
         startTimeUpdates()
         isReady = true
@@ -402,6 +426,20 @@ final class AudioPlaybackHost {
         return heldDemuxer
     }
 
+    /// From `LoadOptions.objectAudioRendering` (AE#781): how a TrueHD Atmos, DTS:X or E-AC-3 JOC
+    /// track is delivered. `.off` keeps the PCM decode every audio-only session had.
+    var objectAudioRendering: ObjectAudioRendering = .off
+    /// From `LoadOptions.rendersDTSXObjectAudio`: false keeps DTS on the PCM decode (AE#1060).
+    var rendersDTSXObjectAudio = true
+    /// The route the session's track took, `.pcm` until a load picked one.
+    private(set) var audioRoute: SoftwareAtmosRoute = .pcm
+    /// The route needs `AtmosOutputActivator` on tvOS (`SoftwareAtmosRoute.takesAtmosOutputActivator`).
+    private(set) var audioRouteTakesAtmosActivator = false
+    /// `LiveTelemetry.objectAudio` for a rendered bed, nil on every other route.
+    var objectAudioActivity: ObjectAudioActivity? { audioDecoder?.objectAudioActivity }
+    /// How the host waits for the Atmos decoder registration. Replaced by tests.
+    var atmosPrimerWait: @MainActor () async -> Void = { await AtmosDecoderPrimer.shared.ensurePrimed() }
+
     /// #660: held here, not only on the output, because the engine sets it before `load()` builds one.
     /// AE#923: the host's audio shaping, handed to the decoder when the session opens.
     var audioShaping = AudioShaping()
@@ -421,6 +459,12 @@ final class AudioPlaybackHost {
 
     var normalizationReport: NormalizationGainReport? {
         let stats = normalizationStatistics
+        if let decoder = audioDecoder, !decoder.appliesNormalization {
+            guard let requested = normalizationGainDB.map(NormalizationGainProcessor.clampedGainDB) else { return nil }
+            return NormalizationGainReport(requestedDB: requested, appliedDB: 0, host: .ffmpeg, stage: .none,
+                                           note: "the gain arrived after the track took an E-AC-3 Atmos route, "
+                                               + "which no engine stage applies it on")
+        }
         guard let requested = normalizationGainDB.map(NormalizationGainProcessor.clampedGainDB) else {
             // Cleared mid-session: the stage ran and stays at 0 dB.
             guard stats != nil else { return nil }
@@ -516,7 +560,7 @@ final class AudioPlaybackHost {
     /// the first decoded packet. Non-audio discarded; EOF flushes decoder and signals end.
     nonisolated private static func runDemuxLoop(
         demuxer: Demuxer,
-        audioDecoder: AudioDecoder?,
+        audioDecoder: (any SoftwareAudioProducing)?,
         audioOutput: AudioOutput?,
         audioStreamIndex: Int32,
         condition: NSCondition,
@@ -581,6 +625,9 @@ final class AudioPlaybackHost {
             // Audit DEC-106: read before the packet, so a flush landing anywhere after this retires every
             // buffer decided on below, inside `enqueue`, where the comparison is atomic with the enqueue.
             let epochBeforeRead = audioOutput?.epoch ?? 0
+            // The same for the producer: the APAC one anchors a whole run on the packet it takes first,
+            // so a packet read before a seek's flush must not reach it after (AE#492 for audio).
+            let feedEpochBeforeRead = audioDecoder?.feedEpoch ?? 0
             let packet: UnsafeMutablePointer<AVPacket>?
             do {
                 packet = try demuxer.readPacket()
@@ -600,7 +647,7 @@ final class AudioPlaybackHost {
                 if let aDec = audioDecoder, let aOut = audioOutput,
                    seekGeneration() == seenSeekGeneration {
                     // Audit DEC-2: a seek's flush can land inside the drain, as in `decode` below.
-                    let drained = aDec.drain()
+                    let drained = aDec.endOfStream()
                     let tail = seekGeneration() == seenSeekGeneration ? drained : []
                     var tailAccepted = true
                     for buf in tail {
@@ -648,7 +695,7 @@ final class AudioPlaybackHost {
 
             if packet.pointee.stream_index == audioStreamIndex,
                let aDec = audioDecoder, let aOut = audioOutput {
-                let buffers = aDec.decode(packet: packet)
+                let buffers = aDec.decode(packet: packet, epoch: feedEpochBeforeRead)
                 // Audit DEC-2 (the AE#491 rule on the audio-only host): the seek's flush can land
                 // inside `decode`, so the buffers are checked out again.
                 if seekGeneration() != seenSeekGeneration {

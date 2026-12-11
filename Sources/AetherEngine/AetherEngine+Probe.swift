@@ -622,6 +622,14 @@ extension AetherEngine {
         )
     }
 
+    /// Whether the load's track choice prefers a TrueHD Atmos or DTS:X track: only where the spatial
+    /// bridge can run, a VOD session on an OS with the APAC encoder. The loopback route, the software
+    /// host and the audio-only host (AE#781) all render them into a bed; live and older systems would
+    /// decode TrueHD or DTS for its 7.1 bed and no heights, so the default track keeps its place there.
+    nonisolated static func prefersObjectAudio(_ options: LoadOptions) -> Bool {
+        options.objectAudioRendering != .off && ObjectAudioRendering.isAvailable && !options.isLive
+    }
+
     /// Pure, nonisolated, and unit-testable: audio-only path when the host requested it OR a *successful* probe
     /// genuinely found no video stream.
     ///

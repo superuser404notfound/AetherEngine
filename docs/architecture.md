@@ -126,12 +126,14 @@ These cases take the libavcodec route even when the codec is on the whitelist:
 | Any FLAC in the raw `flac` container | CoreMedia ignores the `SEEKTABLE`, places a seek by an estimated byte rate, and stamps the requested time on the frame it reached, seconds early on real music (AE#946). FLAC in MP4 seeks exactly. |
 | `LoadOptions.preferredDecodePath = .software` | The host app asked for it. |
 
+**Atmos without a picture (AE#781).** The libavcodec host takes its producer from the same `SoftwareAudioProducerFactory` as the software video host. With `objectAudioRendering` on, a TrueHD Atmos or DTS:X track is rendered into the speaker bed (`SpatialAudioBridge` behind `SoftwareAPACProducer`) instead of being decoded to its 7.1 presentation, and an E-AC-3 JOC track in a container AVPlayer cannot open reaches the system's Atmos decoder. A Blu-ray audio rip in an `.mka` keeps its heights this way. With the option off nothing changes.
+
 `audioOnlyUsesAVPlayer` holds the whole decision. Transport calls (`play` / `pause` / `seek`) go to the active host. `stopInternal` tears it down, so the next load can hand over cleanly to the video path.
 
 ```
 audioOnly == true
    ├─ whitelisted codec and container, URL source, not .software ──► AVPlayer (AudioAVPlayerHost) ──► AVR / speakers
-   └─ otherwise ──► Demuxer ──► AudioDecoder ──► AVSampleBufferAudioRenderer ──► AVR / speakers
+   └─ otherwise ──► Demuxer ──► AudioDecoder, or the object bed (AE#781) ──► AVSampleBufferAudioRenderer ──► AVR / speakers
 ```
 
 (AVR: the AV receiver.) The AVPlayer audio host survives across tracks and does not pause when the app goes to the background. Now Playing for both audio hosts is under [Now Playing routes](architecture-native.md#now-playing-routes).

@@ -644,7 +644,7 @@ extension AetherEngine {
     /// What the object renderer is doing, for `LiveTelemetry.objectAudio`; nil off `objectAudioRendering`.
     /// AE#1026: both routes render through a `SpatialAudioBridge`, so both report it.
     var objectAudioActivity: ObjectAudioActivity? {
-        softwareHost?.objectAudioActivity ?? nativeVideoSession?.objectAudioActivity
+        softwareHost?.objectAudioActivity ?? nativeVideoSession?.objectAudioActivity ?? audioHost?.objectAudioActivity
     }
 
     /// Cumulative encoded-audio bytes the bridge has emitted this session. Zero when bridge is not active

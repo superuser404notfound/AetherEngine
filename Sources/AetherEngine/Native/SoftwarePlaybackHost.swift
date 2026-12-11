@@ -1215,11 +1215,7 @@ final class SoftwarePlaybackHost {
                                           route: SoftwareAtmosRoute = .pcm) -> AudioDelivery {
         guard resolvedAudioIndex >= 0 else { return sourceCarriesAudio ? .droppedNoPipeline : .noAudioInSource }
         guard decoderOpened else { return .droppedNoPipeline }
-        switch route {
-        case .pcm: return .decoded
-        case .compressedEAC3JOC: return .streamCopy
-        case .apac, .pcmBed, .binauralBed, .decodedEAC3JOC: return .bridged
-        }
+        return route.audioDelivery
     }
 
     /// Whether this session plays audio at all, on whichever route.

@@ -362,7 +362,7 @@ struct SoftwareAtmosRouteTests {
         }
     }
 
-    private static func silentWAV() -> Data {
+    static func silentWAV() -> Data {
         let pcm = Data(count: 48_000 * 2 * 2)
         var d = Data()
         func str(_ s: String) { d.append(s.data(using: .ascii)!) }

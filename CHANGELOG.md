@@ -10,6 +10,15 @@ the public-API contract.
 
 ## [Unreleased]
 
+### Added
+
+- **TrueHD Atmos and DTS:X keep their heights without a picture (AE#781).** An audio-only file on the FFmpeg host,
+  such as a Blu-ray audio rip in an `.mka`, now renders into the speaker bed `objectAudioRendering` names, as a
+  video file does, instead of playing its 7.1 presentation. E-AC-3 JOC in Matroska reaches the system's Atmos
+  decoder there too, and on tvOS the Atmos output activator runs for both. The audio-only host takes its producer
+  from the software host's code (`SoftwareAudioProducerFactory`). `normalizationGainDB` runs on the rendered bed,
+  and an E-AC-3 JOC track loaded with a gain keeps the PCM decode, which applies it. With `objectAudioRendering` off nothing changes.
+
 ### Changed
 
 - **FFmpegBuild 4.1.1 (FFmpegBuild#16, #1243).** Three aarch64 FFmpeg files with a GPL-2.0-or-later header were

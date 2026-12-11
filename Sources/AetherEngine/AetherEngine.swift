@@ -1162,8 +1162,9 @@ public final class AetherEngine: ObservableObject {
         (loopback: nativeVideoSession?.audioDelivery,
          software: softwareHost?.audioDelivery,
          // Neither audio-only host can reach video-only: AVPlayer owns the selection on the native
-         // one, and the software one throws out of its load when the decoder does not open.
-         audioOnly: audioAVPlayerActive ? .playerManaged : (audioHost != nil ? .decoded : nil))
+         // one, and the software one throws out of its load when the decoder does not open. The
+         // software one names its route like the software host (AE#781).
+         audioOnly: audioAVPlayerActive ? .playerManaged : audioHost?.audioRoute.audioDelivery)
     }
 
     /// Idempotent for the same reason as the route above. Logged on every change, including the drop
@@ -6352,12 +6353,7 @@ public final class AetherEngine: ObservableObject {
             tracks: probedAudioTracks,
             override: audioSourceStreamIndex,
             preferredLanguages: options.preferredAudioLanguages,
-            // Only where the spatial bridge can run: a VOD video session on an OS with the APAC encoder,
-            // on the loopback route or on the software host (which renders TrueHD Atmos and DTS:X as
-            // APAC too). Live, audio-only and older systems would decode TrueHD or DTS for its 7.1 bed
-            // and no heights, so the default track keeps its place there.
-            prefersObjectAudio: options.objectAudioRendering != .off && ObjectAudioRendering.isAvailable
-                && !options.isLive && !options.audioOnly,
+            prefersObjectAudio: Self.prefersObjectAudio(options),
             rendersDTSX: options.rendersDTSXObjectAudio,
             defaultIndex: probedDefaultAudioIndex
         ) ?? (probeOpened ? nil : audioSourceStreamIndex)
@@ -6493,7 +6489,8 @@ public final class AetherEngine: ObservableObject {
                     activeVideoDecoder = nil
                     activeAudioDecoder = Self.softwareAudioDecoderLabel(
                         audioTracks: probedAudioTracks,
-                        activeIndex: resolvedInitialAudio
+                        activeIndex: resolvedInitialAudio,
+                        route: audioHost?.audioRoute ?? .pcm
                     )
                     videoFormat = .sdr
                     // #124: a paused mount skips autostart; loadAudio's host.$isReady settles .paused.
