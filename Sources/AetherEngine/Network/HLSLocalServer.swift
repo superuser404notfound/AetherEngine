@@ -1600,8 +1600,9 @@ final class HLSLocalServer: @unchecked Sendable {
                     // ~3.5 s time-to-first-byte watchdog logs -12889 per silent request and three
                     // strikes fail the item (failedToPlayToEndTime, terminal from the couch).
                     let early = EarlyHeaderState()
+                    // Waiting on the producer only, never while writing: a write blocked on a
+                    // consumer that stopped reading is the dead loader the stall ladder replaces.
                     beginWaitingMediaServe(fd)
-                    defer { endWaitingMediaServe(fd) }
                     let source = provider?.mediaSegmentSource(at: index, onSlow: { [weak self] in
                         guard let self, early.markSentOnce() else { return }
                         EngineLog.emit(
@@ -1611,6 +1612,7 @@ final class HLSLocalServer: @unchecked Sendable {
                                           data: Self.chunkedResponseHeader(contentType: "video/mp4"),
                                           path: "\(normalizedPath) [early header]")
                     })
+                    endWaitingMediaServe(fd)
                     // A segment being written: commit the chunked header (unless the slow-serve
                     // signal already did) and send each fragment as it lands. An abandoned segment
                     // ends the connection without the final chunk, so AVPlayer retries it rather
@@ -1713,7 +1715,10 @@ final class HLSLocalServer: @unchecked Sendable {
         var sent = 0
         while true {
             // A client that left mid-segment ends the serve at once, not when the producer is done.
-            switch reader.next(isCancelled: { Self.peerHasClosed(fd) }) {
+            beginWaitingMediaServe(fd)
+            let next = reader.next(isCancelled: { Self.peerHasClosed(fd) })
+            endWaitingMediaServe(fd)
+            switch next {
             case .bytes(let data):
                 guard writeAll(fd: fd, data: Self.chunkFrameHeader(size: data.count), path: "\(path) [chunk size]"),
                       writeAll(fd: fd, data: data, path: path),

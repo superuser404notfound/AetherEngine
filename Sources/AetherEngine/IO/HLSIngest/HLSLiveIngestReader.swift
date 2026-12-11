@@ -1462,13 +1462,16 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
     static let refreshRetryBudget: TimeInterval = 60
 
     /// How long a refresh or segment is retried when the origin cannot be reached or answers with any
-    /// other 5xx. That is not a refusal that lifts by itself: a dead channel or a lost network would
-    /// otherwise sit behind a spinner for a minute before the host's reopen or fallback gets a turn.
-    /// FIFO and producer buffer give 10 to 20 s of slack, so 12 s still bridges a single CDN timeout.
+    /// other 5xx. That is not a refusal that lifts by itself: a dead channel would otherwise sit
+    /// behind a spinner for a minute before the host's reopen or fallback gets a turn. FIFO and
+    /// producer buffer give 10 to 20 s of slack, so 12 s still bridges a single CDN timeout. A lost
+    /// link after the first delivered segment gets `midStreamNetworkLossRetryBudget` instead.
     static let unreachableRetryBudget: TimeInterval = 12
 
     /// The retry budget for a failure with this HTTP status, nil for a transport error. A retry loop
     /// keeps the longest budget it has seen, so one transport blip inside a refusal does not end it.
+    /// The retry loops ask `retryBudget(forStatus:error:afterDelivery:)`, which lifts a link outage
+    /// mid-stream to `midStreamNetworkLossRetryBudget`.
     static func retryBudget(forStatus status: Int?) -> TimeInterval {
         guard let status, refusalStatuses.contains(status) else { return unreachableRetryBudget }
         return refreshRetryBudget

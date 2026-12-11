@@ -339,19 +339,44 @@ struct Issue93SlowSegmentServeTests {
     /// A provider whose serve blocks until the test lets it go.
     private final class GatedProvider: HLSSegmentProvider, @unchecked Sendable {
         let release = DispatchSemaphore(value: 0)
+        let payloadSize: Int
+        init(payloadSize: Int = 64) { self.payloadSize = payloadSize }
         func initSegment() -> Data? { Data("ftypinit".utf8) }
         var segmentCount: Int { 4 }
         func segmentDuration(at index: Int) -> Double { 4.0 }
         var playlistType: HLSPlaylistType { .vod }
         func mediaSegment(at index: Int) -> Data? {
             release.wait()
-            return Data(repeating: 0x5A, count: 64)
+            return Data(repeating: 0x5A, count: payloadSize)
         }
     }
 
-    @Test("a media request waiting on the producer reads as waiting until its client hangs up",
+    /// Opens a loopback connection and sends one GET, off the test's thread (blocking syscalls).
+    private static func openRequest(port: UInt16, path: String) async -> Int32 {
+        await Task.detached {
+            let fd = socket(AF_INET, SOCK_STREAM, 0)
+            guard fd >= 0 else { return -1 }
+            var noSigPipe: Int32 = 1
+            setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+            var addr = sockaddr_in()
+            addr.sin_family = sa_family_t(AF_INET)
+            addr.sin_port = port.bigEndian
+            addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+            let connected = withUnsafePointer(to: &addr) { ptr in
+                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                    connect(fd, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+                }
+            }
+            guard connected == 0 else { close(fd); return -1 }
+            let request = "GET \(path) HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+            _ = request.withCString { send(fd, $0, strlen($0), 0) }
+            return fd
+        }.value
+    }
+
+    @Test("AE#1241: a media request waiting on the producer reads as waiting until its client hangs up",
           .timeLimit(.minutes(3)))
-    func waitingServeTracksItsClient() async throws {
+    func issue1241WaitingServeTracksItsClient() async throws {
         let provider = GatedProvider()
         let server = HLSLocalServer(provider: provider)
         try server.start()
@@ -361,27 +386,30 @@ struct Issue93SlowSegmentServeTests {
         }
         #expect(!server.hasWaitingMediaServe)
 
-        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        let fd = await Self.openRequest(port: server.port, path: "/\(server.pathToken)/seg1.mp4")
         try #require(fd >= 0)
-        var noSigPipe: Int32 = 1
-        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
-        var addr = sockaddr_in()
-        addr.sin_family = sa_family_t(AF_INET)
-        addr.sin_port = server.port.bigEndian
-        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
-        let connected = withUnsafePointer(to: &addr) { ptr in
-            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
-                connect(fd, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
-            }
-        }
-        try #require(connected == 0)
-        let request = "GET /\(server.pathToken)/seg1.mp4 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
-        _ = request.withCString { send(fd, $0, strlen($0), 0) }
-
         // The stall watchdog holds on this: AVPlayer is waiting on us, not dead.
         try await waitFor { server.hasWaitingMediaServe }
         // A client that gave up is no reason to hold.
-        close(fd)
+        await Task.detached { _ = close(fd) }.value
+        try await waitFor { !server.hasWaitingMediaServe }
+    }
+
+    @Test("AE#1241: a served segment no longer reads as waiting, even while its client does not read",
+          .timeLimit(.minutes(3)))
+    func issue1241AnsweredServeStopsWaiting() async throws {
+        // Far past any loopback send buffer, so the serve blocks in its write.
+        let provider = GatedProvider(payloadSize: 32 << 20)
+        let server = HLSLocalServer(provider: provider)
+        try server.start()
+        defer { server.stop() }
+
+        let fd = await Self.openRequest(port: server.port, path: "/\(server.pathToken)/seg1.mp4")
+        try #require(fd >= 0)
+        defer { close(fd) }
+        try await waitFor { server.hasWaitingMediaServe }
+        // The producer delivers and the client never reads: the hold must let the ladder run.
+        provider.release.signal()
         try await waitFor { !server.hasWaitingMediaServe }
     }
 

@@ -359,7 +359,7 @@ struct HLSLiveIngestRefusalTests {
     }
 
     @Test("a link-outage error after the first delivered segment gets the network-loss budget, and only then")
-    func midStreamNetworkLossBudget() {
+    func issue1241MidStreamNetworkLossBudget() {
         // A link outage mid-stream is usually the viewer's network (a satellite handover goes
         // silent for 10 to 15 s); at tune it is a dead channel that should fail over fast.
         for code: URLError.Code in [.timedOut, .networkConnectionLost, .notConnectedToInternet,

@@ -1330,18 +1330,9 @@ extension AetherEngine {
                           player.currentItem?.status != .failed else { return }
                     // Same hold as the stall watchdog's stage 2: a request AVPlayer still waits on
                     // is answered by the re-anchored producer, not by a fresh item.
-                    switch await self.waitOutStallHold(
-                        since: nudgedAt, fetchesBaseline: fetchesFinal, rung: "wedge stage-2",
-                        stillCurrent: { true }) {
-                    case .proceed:
-                        break
-                    case .proceedAfterHold:
-                        guard self.currentAVPlayer === player,
-                              player.timeControlStatus == .waitingToPlayAtSpecifiedRate,
-                              player.currentItem?.status != .failed else { return }
-                    case .consumerMoved, .stop:
-                        return
-                    }
+                    guard await self.stage2HoldAllowsReload(
+                        player: player, since: nudgedAt, fetchesBaseline: fetchesFinal,
+                        rung: "wedge stage-2", stillCurrent: { true }) else { return }
                     // #115: read the position at reload time, same as the stall watchdog's
                     // stage 2; the wedge-trip capture is two grace windows stale by now.
                     // AE#422: the mirror, not a sync XPC read on the main actor from inside a stall.
@@ -2058,18 +2049,10 @@ extension AetherEngine {
                           let player2 = self.currentAVPlayer,
                           player2.timeControlStatus == .waitingToPlayAtSpecifiedRate,
                           player2.currentItem?.status != .failed else { return }
-                    switch await self.waitOutStallHold(
-                        since: stallStartedAt, fetchesBaseline: fetchesFinal, rung: "stage-2",
-                        stillCurrent: { [weak host] in host?.stallCount == count }) {
-                    case .proceed:
-                        break
-                    case .proceedAfterHold:
-                        guard self.currentAVPlayer === player2,
-                              player2.timeControlStatus == .waitingToPlayAtSpecifiedRate,
-                              player2.currentItem?.status != .failed else { return }
-                    case .consumerMoved, .stop:
-                        return
-                    }
+                    guard await self.stage2HoldAllowsReload(
+                        player: player2, since: stallStartedAt, fetchesBaseline: fetchesFinal,
+                        rung: "stage-2",
+                        stillCurrent: { [weak host] in host?.stallCount == count }) else { return }
                     // Storm shape of the final rung: on a frozen live playlist each reload replays
                     // the tail and re-stalls within seconds, and the fresh stall supersedes this
                     // task BEFORE the post-reload rung below can run. The persistent gate spans

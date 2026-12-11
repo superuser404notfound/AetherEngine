@@ -3600,10 +3600,11 @@ public final class AetherEngine: ObservableObject {
     nonisolated static let stallHoldPollSeconds: TimeInterval = 1
 
     /// Whether the stall ladder waits instead of escalating. A dead consumer (the -15628 signature)
-    /// asks for nothing. One with a media request open on the loopback, whose client still reads,
-    /// is waiting on us, and a seek or a fresh item only throws that request away and asks for the
-    /// same segment again. The fetch count is frozen when the ladder gets here, so the producer has
-    /// delivered nothing to that request either: progressive chunks count as fetches.
+    /// asks for nothing. One with a media request open on the loopback that waits on the producer,
+    /// whose client is still connected, is waiting on us, and a seek or a fresh item only throws
+    /// that request away and asks for the same segment again. The fetch count is frozen when the
+    /// ladder gets here, so the producer has delivered nothing to that request either: progressive
+    /// chunks count as fetches.
     ///
     /// VOD only. A live stall with nothing finalized is #405's starved producer, which goes to the
     /// host retune at once by design, and the live ingest and reopen own a lost source there.
@@ -3652,11 +3653,66 @@ public final class AetherEngine: ObservableObject {
             }
         }
         guard held else { return .proceed }
+        let heldFor = Date().timeIntervalSince(stallStartedAt)
+        if heldFor < Self.stallHoldCapSeconds {
+            // The request left the loopback before the cap: answered through a whole-segment
+            // serve (which moves no fetch count) or dropped by its client. Either way the rung's
+            // caller looks again instead of escalating over a segment that may just have landed.
+            EngineLog.emit("[AetherEngine] #65 \(rung) released: the held request ended",
+                           category: .engine)
+            return .consumerMoved
+        }
         EngineLog.emit(
             "[AetherEngine] #65 \(rung) hold ended after "
             + "\(String(format: "%.1f", Date().timeIntervalSince(stallStartedAt)))s; escalating",
             category: .engine)
         return .proceedAfterHold
+    }
+
+    /// The hold in front of a stage-2 reload, the stall watchdog's and the wedge path's. True when
+    /// the item should be replaced now. A release is not taken as recovery on its own: a loader the
+    /// -15628 poison killed can keep its socket open, and chunks written into the kernel's send
+    /// buffer count as fetches. So after a release the rung watches one grace window at a time, as
+    /// stage 1 does, and stands down only once the player plays or the fetches keep moving past
+    /// `maxStallWatchPasses`. The hold's cap counts from `startedAt`, so this ends.
+    func stage2HoldAllowsReload(player: AVPlayer, since startedAt: Date, fetchesBaseline: UInt64,
+                                rung: String, stillCurrent: () -> Bool) async -> Bool {
+        var baseline = fetchesBaseline
+        var passes = 0
+        while true {
+            switch await waitOutStallHold(since: startedAt, fetchesBaseline: baseline, rung: rung,
+                                          stillCurrent: stillCurrent) {
+            case .proceed:
+                return true
+            case .proceedAfterHold:
+                return currentAVPlayer === player
+                    && player.timeControlStatus == .waitingToPlayAtSpecifiedRate
+                    && player.currentItem?.status != .failed
+            case .stop:
+                return false
+            case .consumerMoved:
+                baseline = nativeVideoSession?.mediaFetchCountSnapshot ?? 0
+                watch: while true {
+                    try? await Task.sleep(
+                        nanoseconds: UInt64(Self.stallReengageGraceSeconds * 1_000_000_000))
+                    guard !Task.isCancelled, stillCurrent(), currentAVPlayer === player else { return false }
+                    let fetchesNow = nativeVideoSession?.mediaFetchCountSnapshot ?? 0
+                    switch Self.stallWatchVerdict(
+                        fetchesNow: fetchesNow, baseline: baseline,
+                        isWaitingToPlay: player.timeControlStatus == .waitingToPlayAtSpecifiedRate,
+                        itemFailed: player.currentItem?.status == .failed,
+                        passesSoFar: passes, cap: Self.maxStallWatchPasses) {
+                    case .disarm:
+                        return false
+                    case .rewatch:
+                        passes += 1
+                        baseline = fetchesNow
+                    case .escalate:
+                        break watch
+                    }
+                }
+            }
+        }
     }
 
     /// #93 round 3: item death (failedToPlayToEndTime after -12889 strikes) escalation.

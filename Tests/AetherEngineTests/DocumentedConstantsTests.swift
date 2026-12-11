@@ -512,7 +512,7 @@ final class DocumentedConstantsTests: XCTestCase {
         XCTAssertEqual(HLSLiveIngestReader.refreshRetryBudget, 60, "documented as 60 s")
         XCTAssertEqual(HLSLiveIngestReader.unreachableRetryBudget, 12, "documented as 12 s")
         XCTAssertEqual(HLSLiveIngestReader.midStreamNetworkLossRetryBudget, 28, "documented as 28 s")
-        assertDocumented("At most 30 s after the stall (`stallHoldCapSeconds`)",
+        assertDocumented("One window of 30 s from the stall (`stallHoldCapSeconds`)",
                          try sourceFile("docs/architecture-native.md"))
         let formats = try sourceFile("docs/formats.md")
         assertDocumented("| A refusal (429, 503, 509) | 60 s (`refreshRetryBudget`) |", formats)
