@@ -2255,6 +2255,10 @@ public final class AetherEngine: ObservableObject {
     /// VOD; a session is one or the other). Reuses open demux/decode contexts across scrubs
     /// within the same segment; torn down in stopInternal.
     var scrubThumbnailExtractors: [(segmentIndex: Int, extractor: FrameExtractor)] = []
+    /// One tone-map graph for every cache-backed scrub extractor. Each segment gets an extractor of
+    /// its own, so a graph per extractor was built again on almost every still of a drag. Freed when
+    /// the scrub ends and with the session.
+    nonisolated let scrubToneMapper = HDRToneMapper()
 
     // MARK: - Output
 
@@ -10770,6 +10774,7 @@ public final class AetherEngine: ObservableObject {
         for entry in scrubThumbs {
             Task { await entry.extractor.shutdown() }
         }
+        scrubToneMapper.reset()
 
         softwareCancellables.removeAll()
         stopNowPlayingPublisher(clearCard: false)

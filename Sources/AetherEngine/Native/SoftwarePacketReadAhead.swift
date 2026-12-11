@@ -557,15 +557,7 @@ final class SoftwarePacketReadAhead: @unchecked Sendable {
         var packet: SoftwareStoredPacket
         // The video anchor's record lies after every skipped one, so the store cannot run dry here.
         repeat {
-            #if canImport(AetherLibavcodec)
-            guard let popped = try fifo.popRecord({ try SoftwareStoredPacket.decodeForDecoder($0) }) else {
-                throw ReadError.corruptFIFO
-            }
-            #else
-            guard let popped = try fifo.popRecord({ try SoftwareStoredPacket.decode($0) }) else {
-                throw ReadError.corruptFIFO
-            }
-            #endif
+            guard let popped = try fifo.popRecord(Self.decodeRecord) else { throw ReadError.corruptFIFO }
             packet = popped
             guard videoSkip > 0 else { break }
             videoSkip -= 1
@@ -595,6 +587,16 @@ final class SoftwarePacketReadAhead: @unchecked Sendable {
         }
         condition.broadcast()
         return packet
+    }
+
+    /// Reads one record lent by the store. With FFmpeg it lands straight in a padded decoder buffer;
+    /// the standalone packet-cache scripts build without FFmpeg and take the plain copy.
+    private static func decodeRecord(_ record: UnsafeRawBufferPointer) throws -> SoftwareStoredPacket {
+        #if canImport(AetherLibavcodec)
+        try SoftwareStoredPacket.decodeForDecoder(record)
+        #else
+        try SoftwareStoredPacket.decode(record)
+        #endif
     }
 
     /// The audio point a hit at `seconds` restarts from: the latest one at least the decoder lead

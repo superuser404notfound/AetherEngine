@@ -664,7 +664,7 @@ Ordinary live software playback with audio uses `DirectLiveAudioReadAhead` on th
 
 - The intake keeps a reference to the demuxer's buffer (`av_buffer_ref`) instead of copying it.
 - The memory store writes the record straight into its chunk (`append(encoding:)`). The disk store still encodes it into `Data` for the file write.
-- The consumer reads the record in place (`popRecord`) and copies the payload once into a padded buffer (`decodeForDecoder`). The decoder's `AVPacket` shares that buffer instead of copying it again.
+- On the memory store the consumer reads the record in place (`popRecord`) and copies the payload once into a padded buffer (`decodeForDecoder`). The disk store's `popRecord` reads the record into a `Data` first, then does the same. The decoder's `AVPacket` shares that buffer instead of copying it again.
 
 Before, the memory store made five payload copies per packet and four allocations, and the disk store three copies. The record layout on disk and in memory is unchanged.
 

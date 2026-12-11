@@ -139,6 +139,14 @@ struct SoftwareStoredPacket: Sendable, Equatable {
                 timeBaseNumerator: timeBaseNumerator, timeBaseDenominator: timeBaseDenominator,
                 bytes: bytes, sideData: sides)
         }
+
+        /// The side data as copies, for a record whose memory goes back to the store after the read.
+        func copiedSideData(of record: UnsafeRawBufferPointer) -> [SideData] {
+            sideData.map {
+                SideData(type: $0.type,
+                         bytes: $0.range.isEmpty ? Data() : Data(UnsafeRawBufferPointer(rebasing: record[$0.range])))
+            }
+        }
     }
 
     static func decode(_ record: UnsafeRawBufferPointer) throws -> Self {
@@ -146,8 +154,7 @@ struct SoftwareStoredPacket: Sendable, Equatable {
         func copy(_ range: Range<Int>) -> Data {
             range.isEmpty ? Data() : Data(UnsafeRawBufferPointer(rebasing: record[range]))
         }
-        return layout.packet(payload: copy(layout.payload),
-                             sideData: layout.sideData.map { SideData(type: $0.type, bytes: copy($0.range)) })
+        return layout.packet(payload: copy(layout.payload), sideData: layout.copiedSideData(of: record))
     }
 
     static func decode(_ data: Data) throws -> Self {

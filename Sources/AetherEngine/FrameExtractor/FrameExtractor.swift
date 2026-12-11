@@ -209,9 +209,9 @@ public actor FrameExtractor: StillSource {
     }
 
     init(residentReader: IOReader, formatHint: String, identity: String,
-         residentBudget: Duration = .milliseconds(750)) {
+         residentBudget: Duration = .milliseconds(750), toneMapper: HDRToneMapper? = nil) {
         self.init(context: FrameDecodeContext(reader: residentReader, formatHint: formatHint,
-                                              residentBudget: residentBudget),
+                                              residentBudget: residentBudget, toneMapper: toneMapper),
                   yieldWhile: nil, residentIdentity: identity, idleInterval: Self.residentIdleInterval)
     }
 

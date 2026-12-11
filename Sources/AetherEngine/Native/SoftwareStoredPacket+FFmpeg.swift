@@ -84,17 +84,12 @@ extension SoftwareStoredPacket {
     /// a padded FFmpeg buffer that `makeAVPacket` then references instead of copying again.
     static func decodeForDecoder(_ record: UnsafeRawBufferPointer) throws -> Self {
         let layout = try Layout(record)
-        var sides: [SideData] = []
-        sides.reserveCapacity(layout.sideData.count)
-        for side in layout.sideData {
-            sides.append(SideData(type: side.type, bytes: Data(UnsafeRawBufferPointer(rebasing: record[side.range]))))
-        }
+        let sides = layout.copiedSideData(of: record)
         let count = layout.payload.count
         guard count > 0 else { return layout.packet(payload: Data(), sideData: sides) }
         guard let owner = PacketPayloadOwner.decoderBuffer(count: count), let data = owner.data,
               let source = record.baseAddress else { throw PacketError.allocationFailed }
-        data.update(from: source.advanced(by: layout.payload.lowerBound).assumingMemoryBound(to: UInt8.self),
-                    count: count)
+        UnsafeMutableRawPointer(data).copyMemory(from: source + layout.payload.lowerBound, byteCount: count)
         var packet = layout.packet(payload: owner.view(data, count: count), sideData: sides)
         packet.payloadOwner = owner
         return packet

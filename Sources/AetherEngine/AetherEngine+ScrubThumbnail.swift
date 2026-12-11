@@ -37,6 +37,7 @@ extension AetherEngine {
                 group.addTask { await host.releaseStillDecoder() }
             }
         }
+        scrubToneMapper.reset()
     }
 
     /// Keeps the open decoders inside `scrubDecoderPixelBudget` before `incoming` decodes. The
@@ -123,7 +124,8 @@ extension AetherEngine {
         guard let carried = source.carriedOffset else { return nil }
         guard let extractor = scrubExtractor(key: source.segmentIndex, identity: source.identity, make: {
             source.makeReader().map {
-                FrameExtractor(residentReader: $0, formatHint: "mp4", identity: source.identity)
+                FrameExtractor(residentReader: $0, formatHint: "mp4", identity: source.identity,
+                               toneMapper: scrubToneMapper)
             }
         }) else { return nil }
         let rawTarget = live ? output : sourceTarget - carried
@@ -157,7 +159,7 @@ extension AetherEngine {
         guard let rung, gen == loadGeneration, !Task.isCancelled, !isCancelled() else { return nil }
         guard let extractor = scrubExtractor(key: Self.ladderStillKey(segmentIndex: rung.segmentIndex), make: {
             FrameExtractor(residentReader: rung.makeReader(), formatHint: "mp4",
-                           identity: "ladder:\(rung.segmentIndex)")
+                           identity: "ladder:\(rung.segmentIndex)", toneMapper: scrubToneMapper)
         }) else { return nil }
         guard let frame = await decodeScrubStill(
             on: extractor, generation: gen, stillWanted: { !Task.isCancelled && !isCancelled() }, {

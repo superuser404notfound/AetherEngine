@@ -468,7 +468,7 @@ Measured on 2026-12-08 on a MacBook Pro (M3 Max, macOS) with a debug test build,
 | 320 (scrub still) | 4.1 | 0.5 |
 | 640 (I-frame JPEG) | 4.5 | 0.9 |
 
-Building the graph is most of the cost, so a scrub that asks for one still after another pays it once.
+Building the graph is most of the cost. Every cache-backed scrub extractor shares one graph, so a drag across segments of one source pays it once, not once per segment.
 
 Current rule: [architecture-native.md › Trick play and scrub stills](architecture-native.md#trick-play-and-scrub-stills).
 

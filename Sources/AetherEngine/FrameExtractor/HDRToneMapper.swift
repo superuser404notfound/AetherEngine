@@ -36,8 +36,13 @@ final class HDRToneMapper: @unchecked Sendable {
     private var source: UnsafeMutablePointer<AVFilterContext>?
     private var sink: UnsafeMutablePointer<AVFilterContext>?
     private var key: GraphKey?
+    private var builtCount = 0
     /// Graphs built so far. Tests read it to see whether a call reused the graph.
-    private(set) var graphsBuilt = 0
+    var graphsBuilt: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return builtCount
+    }
 
     init() {}
 
@@ -118,7 +123,7 @@ final class HDRToneMapper: @unchecked Sendable {
     private func buildGraph(for key: GraphKey) -> Bool {
         guard let graph = avfilter_graph_alloc() else { return false }
         self.graph = graph
-        graphsBuilt += 1
+        builtCount += 1
 
         guard let bufferFilter = avfilter_get_by_name("buffer"),
               let sinkFilter = avfilter_get_by_name("buffersink") else { return false }
