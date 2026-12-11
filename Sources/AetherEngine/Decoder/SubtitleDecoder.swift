@@ -311,14 +311,11 @@ enum SubtitleDecoder {
                 : Double(pkt.pointee.pts) * tbSec
             lastPktPTS = pktPTS
             let startOffset = Double(sub.start_display_time) / 1000.0
-            let endOffset: Double
-            if sub.end_display_time > 0 {
-                endOffset = Double(sub.end_display_time) / 1000.0
-            } else if pkt.pointee.duration > 0 {
-                endOffset = Double(pkt.pointee.duration) * tbSec
-            } else {
-                endOffset = 5.0
-            }
+            let endOffset = SubtitleEventEnd.offset(endDisplayTimeMs: sub.end_display_time,
+                                                    packetDuration: pkt.pointee.duration,
+                                                    timeBaseSeconds: tbSec,
+                                                    startOffset: startOffset,
+                                                    codecID: codecCtx.pointee.codec_id)
             let startTime = pktPTS + startOffset
             let endTime = pktPTS + endOffset
 

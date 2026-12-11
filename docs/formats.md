@@ -1992,6 +1992,8 @@ Measured on a 970 MB MKV with 14 fonts and about 5 Mbit/s of video and audio, ov
 
 **ASS and SSA only (AE#587).** The flag reaches ASS and SSA tracks only, on the embedded and the sidecar path alike. libavcodec normalises SubRip, WebVTT and mov_text into event lines of the same shape (through `ff_ass_add_rect`). So those rects carry an ASS payload the engine could emit, and it deliberately never does. No header is surfaced for them (`TrackInfo.assHeader` is ASS/SSA-only), which would leave a host stripping the nine leading fields by hand. A session that mixes an ASS track with a SubRip one therefore needs no reload to switch between them, and `aetherctl play --preserve-ass-markup --subs <track>` shows which of the two a given track is.
 
+**A zero-length event yields no cue (AE#1254).** An ASS or SSA event lasts as long as its packet, so a packet with a duration of 0 (Matroska `BlockDuration` 0, written for Start equal to End) is an event that lasts no time, and libass never draws one. The engine drops it instead of giving it the 5 s fallback that other codecs get for an event with no end. Karaoke templates leave hundreds of these copies, and at 5 s each they covered the following lines.
+
 **Where the header arrives (AetherEngine#48).**
 
 - Embedded tracks carry it on `TrackInfo.assHeader`. `Dialogue:` lines a muxer left in it are taken out and arrive as cues instead ([ASS events stored in the track header](#ass-events-stored-in-the-track-header-ae1127)).
