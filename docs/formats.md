@@ -1872,7 +1872,7 @@ engine.setNativeSubtitleRendering(_ active: Bool)
 engine.$nativeSubtitleSelectionState       // @Published var NativeSubtitleSelectionState
 ```
 
-`NativeSubtitleTrack` carries `.ordinal` (position in the rendition declaration), `.language` (ISO 639-2 tag), and `.displayName` (localized name suitable for a picker label).
+`NativeSubtitleTrack` carries `.ordinal` (position in the rendition declaration), `.language` (ISO 639-2 tag), and `.displayName` (the label AVKit's menu shows for it, suitable for a picker).
 
 #### Rendition names and SDH
 
@@ -1880,7 +1880,26 @@ The rendition's `NAME`, which AVKit shows in its subtitle menu and which `.displ
 
 An SDH track drops "SDH" from its title, because AVFoundation appends "SDH" to an option with the SDH characteristic by itself. Measured on tvOS 26, `NAME="English (SDH)"` read "English (SDH) SDH" in AVKit's menu. So an English track titled "SDH" with the hearing-impaired disposition is named "English", and AVKit shows "English SDH".
 
-Names stay unique within the group, because AVFoundation folds renditions with the same `NAME` into one option. Two tracks that end up with the same name get a number on the second ("English 2").
+Names stay unique within the group, because AVFoundation folds renditions with the same `NAME` into one option. Two tracks that would read the same in the menu get a number on the second ("English 2").
+
+Repeats are counted by the name AVKit shows, "SDH" included (AE#1252). A plain and an SDH English track therefore read "English" and "English SDH", not "English" and "English 2 SDH". Their `NAME`s are still both "English" before AVKit adds anything, and AVFoundation folds two equal `NAME`s into one option even when only one carries the SDH characteristics (measured on macOS 27). So the second one gets a zero-width space (U+200B) at the end of its `NAME`, which keeps the options apart and draws nothing. `.displayName` leaves that character out and adds the "SDH", so it matches the menu.
+
+#### Script and region in `LANGUAGE`
+
+AVKit names an option in a language other than the device's after its `LANGUAGE`, not its `NAME`. A "Chinese (Simplified)" and a "Chinese (Traditional)" track both tagged `chi` read "Chinese" twice on an English Apple TV. When the file's tag names no script or region and the track title does, the master's `LANGUAGE` gets it (AE#1252):
+
+| Title names | `LANGUAGE` | AVKit shows (English device) |
+|---|---|---|
+| Simplified, 简体 | `zh-Hans` | Chinese, Simplified |
+| Traditional, 繁體 | `zh-Hant` | Chinese, Traditional |
+| Cantonese, 粵語 | `zh-yue` | Cantonese |
+| Latin America(n), Latino | `es-419` | Spanish (Latin America) |
+| Castilian, European, Spain | `es-ES` | Spanish (Spain) |
+| Brazil(ian) | `pt-BR` | Portuguese (Brazil) |
+| European, Portugal | `pt-PT` | Portuguese (Portugal) |
+| Canadian, Québec | `fr-CA` | French (Canada) |
+
+The display names were read back through `AVMediaSelectionOption.displayName` on macOS 27. The primary language never changes, which is why Cantonese is `zh-yue` and not `yue`: a menu pick maps back to its track by comparing the option's tag with the file's, and that comparison ignores script and region but not the language. `NativeSubtitleTrack.language` and `subtitleTracks` keep the file's own tag, so host-side matching does not change.
 
 A track whose container marks it hearing impaired gets `CHARACTERISTICS="public.accessibility.transcribes-spoken-dialog,public.accessibility.describes-music-and-sound"`, the value Apple's HLS authoring spec uses for SDH. AVKit can label and rank the option from it. The remote HLS master rewrite writes the same value.
 

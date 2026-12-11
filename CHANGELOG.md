@@ -20,6 +20,12 @@ the public-API contract.
 
 ### Fixed
 
+- **Clearer subtitle names in AVKit's menu (AE#1252).** A plain and an SDH track in one language read "English"
+  and "English SDH" instead of "English" and "English 2 SDH". The two `NAME`s stay apart through a zero-width
+  space, since AVFoundation folds equal names into one option even with different characteristics. A title that
+  names a script or region the file's tag leaves out now goes into `LANGUAGE` (`zh-Hans`, `zh-Hant`, `zh-yue`,
+  `es-419`, `es-ES`, `pt-BR`, `pt-PT`, `fr-CA`), so "Chinese (Simplified)" and "Chinese (Traditional)" no longer
+  both read "Chinese". `NativeSubtitleTrack.displayName` matches the menu label now.
 - **The package builds for Mac Catalyst again (AE#1250).** `NormalizationTap` and `BinauralRenderer` use
   `UnsafeMutableAudioBufferListPointer`, which comes from the CoreAudio overlay. iOS and tvOS pull it in through
   AVFoundation and AudioToolbox, Catalyst does not, so both files now import CoreAudio like the other audio files.

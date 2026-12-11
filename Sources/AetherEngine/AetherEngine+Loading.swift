@@ -1516,7 +1516,7 @@ extension AetherEngine {
         let renditionInfos = Array(combinedInfos.prefix(nativeSubtitleTrackTable.count))
         let bitmapInfos = Array(combinedInfos.suffix(bitmapEntries.count))
         nativeSubtitleTracks = renditionInfos.enumerated().map { ordinal, info in
-            NativeSubtitleTrack(ordinal: ordinal, language: info.language, displayName: info.name)
+            NativeSubtitleTrack(ordinal: ordinal, language: info.language, displayName: info.displayName)
         }
         let hasTextSubtitleTrack = !nativeSubtitleTrackTable.isEmpty
         // #98: an in-band CEA-608 track (no text track needed) also warrants the native path so its
@@ -1591,7 +1591,7 @@ extension AetherEngine {
                 session.nativeSubtitleSourceStreamIndicesForSession.append(nil)
                 nativeSubtitleTrackTable.append(entry)
                 nativeSubtitleTracks.append(NativeSubtitleTrack(
-                    ordinal: ordinal, language: entry.language, displayName: bitmapInfos[i].name))
+                    ordinal: ordinal, language: entry.language, displayName: bitmapInfos[i].displayName))
             }
             // Sodalite#32: with eager readers the whole cue set is available up front, so serve the rendition as
             // one whole-program .vtt (the AVPlayer-reliable shape). VOD only (a live program has no fixed end).

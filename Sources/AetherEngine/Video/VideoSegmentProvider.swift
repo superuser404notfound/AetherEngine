@@ -16,10 +16,25 @@ struct AudioRenditionChoice: Sendable, Equatable {
 }
 
 struct NativeSubtitleRenditionInfo: Sendable, Equatable {
+    /// The file's own tag. The published track list and the menu pick mapping read this one.
     let language: String?
+    /// NAME as the master writes it, unique within the group (it may end in `invisibleSeparator`).
     let name: String
     let isForced: Bool
     var isHearingImpaired: Bool = false
+    /// AE#1252: LANGUAGE as the master writes it, when the title names a script or region the
+    /// file's tag leaves out. nil writes `language`.
+    var masterLanguage: String? = nil
+
+    /// AE#1252: appended to a NAME another rendition already holds. Zero width, so AVKit's menu
+    /// shows nothing of it, while AVFoundation keeps the options apart (measured, macOS 27).
+    static let invisibleSeparator = "\u{200B}"
+
+    /// The label AVKit shows: the NAME without the separator, plus the "SDH" it appends itself.
+    var displayName: String {
+        let visible = name.replacingOccurrences(of: Self.invisibleSeparator, with: "")
+        return isHearingImpaired ? "\(visible) SDH" : visible
+    }
 }
 
 // MARK: - Live window sizing
@@ -3793,7 +3808,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
             // AVFoundation's legible options, so real sessions should always pass infos).
             if i < nativeSubRenditionInfos.count {
                 let info = nativeSubRenditionInfos[i]
-                return (ordinal: i, language: info.language, name: info.name, isForced: info.isForced)
+                return (ordinal: i, language: info.masterLanguage ?? info.language, name: info.name, isForced: info.isForced)
             }
             let lang = i < nativeSubLanguages.count ? nativeSubLanguages[i] : nil
             let name = lang.flatMap { Locale.current.localizedString(forIdentifier: $0) } ?? "Subtitle \(i + 1)"

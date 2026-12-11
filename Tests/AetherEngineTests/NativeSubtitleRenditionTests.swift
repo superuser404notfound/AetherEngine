@@ -114,6 +114,88 @@ struct NativeSubtitleRenditionTests {
         #expect(infos[1].name == "\(infos[0].name) 2")
     }
 
+    // MARK: - AE#1252: names as AVKit shows them
+
+    @Test("AE#1252: a plain and an SDH track of one language are not numbered")
+    func sdhPairIsNotNumbered() {
+        let en = languageName("eng")
+        let infos = AetherEngine.nativeSubtitleRenditionInfos(
+            for: [titled("eng", "Forced"), titled("eng", nil), titled("eng", "SDH", sdh: true)])
+        #expect(infos.map(\.displayName) == ["\(en) (Forced)", en, "\(en) SDH"])
+        // NAMEs stay unique, or AVFoundation collapses the two options into one (macOS 27).
+        #expect(Set(infos.map(\.name)).count == 3)
+        #expect(infos[2].name == en + NativeSubtitleRenditionInfo.invisibleSeparator)
+    }
+
+    @Test("AE#1252: two plain tracks of one language still get a visible number")
+    func plainPairKeepsNumber() {
+        let en = languageName("eng")
+        let infos = AetherEngine.nativeSubtitleRenditionInfos(
+            for: [titled("eng", nil), titled("eng", "SDH", sdh: true), titled("eng", nil), titled("eng", "SDH", sdh: true)])
+        #expect(infos.map(\.displayName) == [en, "\(en) SDH", "\(en) 2", "\(en) 2 SDH"])
+        #expect(Set(infos.map(\.name)).count == 4)
+    }
+
+    @Test("AE#1252: a title that names a script or region refines LANGUAGE")
+    func languageTagFromTitle() {
+        func tag(_ language: String?, _ title: String?) -> String? {
+            AetherEngine.nativeSubtitleRenditionLanguageTag(language: language, title: title)
+        }
+        #expect(tag("chi", "Chinese (Simplified)") == "zh-Hans")
+        #expect(tag("zho", "繁體中文") == "zh-Hant")
+        #expect(tag("chi", "粵語") == "zh-yue")
+        #expect(tag("spa", "Spanish (Latin America)") == "es-419")
+        #expect(tag("spa", "Castilian") == "es-ES")
+        #expect(tag("por", "Brazilian") == "pt-BR")
+        #expect(tag("por", "European Portuguese") == "pt-PT")
+        #expect(tag("fre", "Canadian French") == "fr-CA")
+        // The file's tag already says it, the title says nothing, or the language does not fit.
+        #expect(tag("zh-Hant", "Simplified") == nil)
+        #expect(tag("chi", "Chinese") == nil)
+        #expect(tag("eng", "Canadian") == nil)
+        #expect(tag(nil, "Simplified") == nil)
+    }
+
+    @Test("AE#1252: a refined LANGUAGE still maps the menu pick to its track")
+    func refinedTagKeepsMapping() {
+        let entries = [titled("chi", "Simplified"), titled("chi", "Traditional"), titled("chi", "粵語")]
+        let infos = AetherEngine.nativeSubtitleRenditionInfos(for: entries)
+        #expect(infos.map(\.masterLanguage) == ["zh-Hans", "zh-Hant", "zh-yue"])
+        // The published language stays the file's own.
+        #expect(infos.allSatisfy { $0.language == "chi" })
+        // Option tags as AVFoundation reads the declared LANGUAGEs back (measured).
+        let optionTags: [String?] = ["zh-Hans", "zh-Hant", "zh-yue"]
+        for rank in 0..<3 {
+            #expect(AetherEngine.nativeOptionIndex(forLanguage: "chi", rank: rank, optionLanguageTags: optionTags) == rank)
+        }
+    }
+
+    @Test("AE#1252: the master writes the refined LANGUAGE and the unique NAME")
+    func masterCarriesRefinedTagAndUniqueName() {
+        let infos = AetherEngine.nativeSubtitleRenditionInfos(
+            for: [titled("chi", "Simplified"), titled("eng", nil), titled("eng", "SDH", sdh: true)])
+        let cache = SegmentCache(forwardWindow: 10, backwardWindow: 10)
+        defer { cache.close() }
+        let segments = [HLSVideoEngine.Segment(startPts: 0, endPts: 4000, startSeconds: 0, durationSeconds: 4)]
+        let provider = VideoSegmentProvider(
+            cache: cache, segments: segments, codecsString: "hvc1.2.4.L150.B0", supplementalCodecs: nil,
+            resolution: (1920, 1080), videoRange: .sdr, frameRate: 24, hdcpLevel: nil,
+            sourceBitrate: 8_000_000,
+            nativeSubtitleStores: infos.map { _ in NativeSubtitleCueStore() },
+            nativeSubtitleLanguages: infos.map(\.language),
+            nativeSubtitleRenditionInfos: infos,
+            nativeSubtitleWholeProgram: false)
+        let master = HLSLocalServer.buildMasterPlaylistText(provider: provider)
+        let subtitleTags = master.split(separator: "\n").filter { $0.contains("TYPE=SUBTITLES") }
+        #expect(subtitleTags.count == 3)
+        #expect(subtitleTags[0].contains("LANGUAGE=\"zh-Hans\""))
+        #expect(subtitleTags[1].contains("LANGUAGE=\"eng\""))
+        let en = languageName("eng")
+        #expect(subtitleTags[1].contains("NAME=\"\(en)\""))
+        #expect(subtitleTags[2].contains("NAME=\"\(en)\u{200B}\""))
+        #expect(subtitleTags[2].contains("CHARACTERISTICS="))
+    }
+
     // MARK: - Phase D: bitmap OCR renditions
 
     @Test("bitmap tracks become needsOCR entries; text tracks and live sessions are excluded")

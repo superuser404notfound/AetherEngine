@@ -3104,23 +3104,71 @@ extension AetherEngine {
     /// get a numbered suffix; the forced disposition is carried for FORCED=YES.
     /// AE#1050: a track with its own title is named after it, so an SDH and a CC track in one
     /// language read "English (SDH)" and "English (CC)" instead of "English" and "English 2".
+    ///
+    /// AE#1252: repeats are counted by the name AVKit SHOWS, which for an SDH track is the base name
+    /// plus the "SDH" AVKit appends from CHARACTERISTICS. A plain and an SDH English track are then
+    /// "English" and "English SDH" in the menu, not "English" and "English 2 SDH". Their NAMEs still
+    /// have to differ: measured on macOS 27, two renditions with the same NAME collapse into one
+    /// option even when only one of them carries the SDH characteristics. So a NAME that is already
+    /// taken gets a zero-width space, which keeps all three options of an English forced, plain and
+    /// SDH set apart and is not drawn. `displayName` is the visible label for hosts.
     nonisolated static func nativeSubtitleRenditionInfos(
         for entries: [NativeSubtitleTrackEntry]
     ) -> [NativeSubtitleRenditionInfo] {
         var counts: [String: Int] = [:]
+        var takenNames: Set<String> = []
         return entries.enumerated().map { i, entry in
             let base = nativeSubtitleRenditionBaseName(language: entry.language, title: entry.title,
                                                        isHearingImpaired: entry.isHearingImpaired)
                 ?? "Subtitle \(i + 1)"
-            let n = (counts[base] ?? 0) + 1
-            counts[base] = n
+            let shown = entry.isHearingImpaired ? "\(base) SDH" : base
+            let n = (counts[shown] ?? 0) + 1
+            counts[shown] = n
+            var name = n == 1 ? base : "\(base) \(n)"
+            while takenNames.contains(name) { name += NativeSubtitleRenditionInfo.invisibleSeparator }
+            takenNames.insert(name)
             return NativeSubtitleRenditionInfo(
                 language: entry.language,
-                name: n == 1 ? base : "\(base) \(n)",
+                name: name,
                 isForced: entry.isForced,
-                isHearingImpaired: entry.isHearingImpaired
+                isHearingImpaired: entry.isHearingImpaired,
+                masterLanguage: nativeSubtitleRenditionLanguageTag(language: entry.language, title: entry.title)
             )
         }
+    }
+
+    /// AE#1252: the LANGUAGE a rendition declares. AVKit names an option in another language than
+    /// the device's after LANGUAGE, not NAME, so a "Chinese (Simplified)" and a "Chinese
+    /// (Traditional)" track tagged `chi` both read "Chinese". When the file's tag names no script or
+    /// region and the title does, the tag gets it, and AVKit then says "Chinese, Simplified" or
+    /// "Portuguese (Brazil)" by itself. Measured on macOS 27 for every tag below.
+    ///
+    /// The primary language never changes (Cantonese is `zh-yue`, which AVFoundation reads as
+    /// Cantonese, not `yue`): the menu pick maps back to the track through `languageMatches` against
+    /// the file's tag, which ignores script and region but not the language. nil keeps the file's tag.
+    nonisolated static func nativeSubtitleRenditionLanguageTag(language: String?, title: String?) -> String? {
+        guard let language, let title, !title.isEmpty,
+              !language.contains("-"), !language.contains("_"),
+              let tag = LanguageTag(language) else { return nil }
+        func names(_ pattern: String) -> Bool {
+            title.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil
+        }
+        switch tag.canonical {
+        case "zho":
+            if names(#"cantonese|粵語|粤语|廣東話|广东话"#) { return "zh-yue" }
+            if names(#"simplified|简体|簡體|简中"#) { return "zh-Hans" }
+            if names(#"traditional|繁體|繁体|繁中"#) { return "zh-Hant" }
+        case "spa":
+            if names(#"latin[ -]?americ|latino|latam|\b419\b"#) { return "es-419" }
+            if names(#"castilian|castellano|european|\bspain\b|españa|espana"#) { return "es-ES" }
+        case "por":
+            if names(#"brazil|brasil"#) { return "pt-BR" }
+            if names(#"european|portugal"#) { return "pt-PT" }
+        case "fra":
+            if names(#"canad|québ|queb"#) { return "fr-CA" }
+        default: break
+        }
+        return nil
     }
 
     /// The language name, the track title, or both. A title that already names the language
