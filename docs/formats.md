@@ -882,7 +882,7 @@ A source that states its priming (an MP4 edit list, a Matroska `CodecDelay`) has
 - Everything else, every custom `IOReader` source and `preferredDecodePath = .software` go to the FFmpeg host.
 - FLAC also leaves AVPlayer in the two cases above, and when its frames carry fewer samples than `STREAMINFO`'s `max_blocksize` (AVPlayer mistimes those, AE#946).
 
-**Atmos in an audio-only file (AE#781).** TrueHD and DTS always take the FFmpeg host. With `objectAudioRendering` on, a TrueHD Atmos or DTS:X track there is rendered into the speaker bed as under a picture ([TrueHD Atmos with heights](#truehd-atmos-with-heights)), and E-AC-3 JOC in a container AVPlayer cannot open (Matroska) reaches the system's Atmos decoder. Before, the FFmpeg host decoded TrueHD Atmos to its 7.1 presentation and the heights were lost, so a Blu-ray audio rip in an `.mka` played as 7.1 or 5.1. A file with several tracks prefers the Atmos one, as a video load does.
+**Atmos in an audio-only file (AE#781).** TrueHD and DTS always take the FFmpeg host. With `objectAudioRendering` on, a TrueHD Atmos or DTS:X track there is rendered into the speaker bed as under a picture ([TrueHD Atmos with heights](#truehd-atmos-with-heights)), and E-AC-3 JOC in a container AVPlayer cannot open (Matroska) reaches the system's Atmos decoder, unless a loudness gain (`normalizationGainDB`) keeps it on the PCM decode. Before, the FFmpeg host decoded TrueHD Atmos to its 7.1 presentation and the heights were lost, so a Blu-ray audio rip in an `.mka` played as 7.1 or 5.1. A file with several tracks prefers the Atmos one, as a video load does.
 
 See [architecture › Audio-only pipeline](architecture.md#audio-only-pipeline-music-podcasts-audiobooks).
 
@@ -1325,10 +1325,10 @@ tvOS sends APAC over HDMI as Dolby MAT, and some sinks show Dolby Atmos for it o
 **On the software host** (the Dolby Vision FEL route), the activator runs the same way while its renderer receives a rendered bed (TrueHD Atmos or DTS:X, APAC or PCM, and on tvOS E-AC-3 JOC decoded by the system into a PCM bed) or compressed E-AC-3 JOC.
 
 - On tvOS the renderer plays compressed E-AC-3 JOC silent (Apple TV 4K, tvOS 27, HDMI). So there `SoftwareEAC3AtmosDecoder` decodes it with the system's Atmos decoder into the bed whenever the bed is PCM. Over AirPlay the compressed route stays.
-- Only the software host's PCM decode of the source never runs the activator.
-
-**On the audio-only FFmpeg host** (AE#781) it runs under the same rule as on the software host, following that host's transport.
+- Only the PCM decode of the source never runs the activator, on this host and on the audio-only one.
 - With a PCM bed the renderer needed it: the Sonos above stayed on stereo PCM without it.
+
+**On the audio-only FFmpeg host** (AE#781) the activator runs under the same rule as on the software host, following that host's transport.
 
 #### Peak limiter
 

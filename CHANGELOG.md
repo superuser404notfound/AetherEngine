@@ -16,8 +16,8 @@ the public-API contract.
   such as a Blu-ray audio rip in an `.mka`, now renders into the speaker bed `objectAudioRendering` names, as a
   video file does, instead of playing its 7.1 presentation. E-AC-3 JOC in Matroska reaches the system's Atmos
   decoder there too, and on tvOS the Atmos output activator runs for both. The audio-only host takes its producer
-  from the software host's code (`SoftwareAudioProducerFactory`). `normalizationGainDB` runs on the rendered bed;
-  on the E-AC-3 JOC route the report says it was not applied. With `objectAudioRendering` off nothing changes.
+  from the software host's code (`SoftwareAudioProducerFactory`). `normalizationGainDB` runs on the rendered bed,
+  and an E-AC-3 JOC track loaded with a gain keeps the PCM decode, which applies it. With `objectAudioRendering` off nothing changes.
 
 ### Changed
 

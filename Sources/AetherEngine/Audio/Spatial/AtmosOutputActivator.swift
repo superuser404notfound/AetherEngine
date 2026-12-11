@@ -253,28 +253,36 @@ extension AetherEngine {
                 return session.audioIsRenderedBed || session.audioIsWidePCM
             }
         } else if let host = softwareHost, host.audioRouteTakesAtmosActivator {
-            let activator = atmosOutputActivator ?? AtmosOutputActivator()
-            atmosOutputActivator = activator
-            activator.attachRenderer { [weak self, weak host] in
-                guard let self, let host, self.softwareHost === host,
-                      let playing = Self.softwareAtmosOutputPlaying(self.state) else { return nil }
-                // `setRate(0)` parks the host without moving `state` off `.playing`.
-                return playing && (self.state != .playing || host.isPlaying)
+            followRendererAtmosOutput { [weak self, weak host] in
+                guard let self, let host, self.softwareHost === host else { return nil }
+                return host.isPlaying
             }
         } else if let host = audioHost, host.audioRouteTakesAtmosActivator {
             // AE#781: the audio-only host's renderer, same transport rule.
-            let activator = atmosOutputActivator ?? AtmosOutputActivator()
-            atmosOutputActivator = activator
-            activator.attachRenderer { [weak self, weak host] in
-                guard let self, let host, self.audioHost === host,
-                      let playing = Self.softwareAtmosOutputPlaying(self.state) else { return nil }
-                return playing && (self.state != .playing || host.isPlaying)
+            followRendererAtmosOutput { [weak self, weak host] in
+                guard let self, let host, self.audioHost === host else { return nil }
+                return host.isPlaying
             }
         } else {
             atmosOutputActivator?.detach()
         }
         #endif
     }
+
+    #if os(tvOS)
+    /// Attaches the activator to a renderer host. `hostIsPlaying` answers the host's own transport, nil
+    /// once that host is no longer the engine's.
+    private func followRendererAtmosOutput(hostIsPlaying: @escaping @MainActor () -> Bool?) {
+        let activator = atmosOutputActivator ?? AtmosOutputActivator()
+        atmosOutputActivator = activator
+        activator.attachRenderer { [weak self] in
+            guard let self, let hostPlaying = hostIsPlaying(),
+                  let playing = Self.softwareAtmosOutputPlaying(self.state) else { return nil }
+            // `setRate(0)` parks the host without moving `state` off `.playing`.
+            return playing && (self.state != .playing || hostPlaying)
+        }
+    }
+    #endif
 
     /// The software host's transport as the activator reads it: true while playing or about to (a seek,
     /// the load's own start), false while paused, nil once the session has ended or failed.

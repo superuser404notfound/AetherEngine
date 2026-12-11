@@ -622,13 +622,6 @@ extension AetherEngine {
         )
     }
 
-    /// Pure, nonisolated, and unit-testable: audio-only path when the host requested it OR a *successful* probe
-    /// genuinely found no video stream.
-    ///
-    /// A failed probe (`probeOpened == false`) must NOT route here. probeOpened false means we never looked, not
-    /// that there is no video; conflating the two silently degrades a real video file to the audio-only backend
-    /// when the open-time probe loses to a transient origin 429 (#78). On probe failure the caller falls through
-    /// to the native path so HLSVideoEngine reopens and discovers the stream (it demonstrably can).
     /// Whether the load's track choice prefers a TrueHD Atmos or DTS:X track: only where the spatial
     /// bridge can run, a VOD session on an OS with the APAC encoder. The loopback route, the software
     /// host and the audio-only host (AE#781) all render them into a bed; live and older systems would
@@ -637,6 +630,13 @@ extension AetherEngine {
         options.objectAudioRendering != .off && ObjectAudioRendering.isAvailable && !options.isLive
     }
 
+    /// Pure, nonisolated, and unit-testable: audio-only path when the host requested it OR a *successful* probe
+    /// genuinely found no video stream.
+    ///
+    /// A failed probe (`probeOpened == false`) must NOT route here. probeOpened false means we never looked, not
+    /// that there is no video; conflating the two silently degrades a real video file to the audio-only backend
+    /// when the open-time probe loses to a transient origin 429 (#78). On probe failure the caller falls through
+    /// to the native path so HLSVideoEngine reopens and discovers the stream (it demonstrably can).
     nonisolated static func shouldUseAudioOnlyPath(audioOnlyRequested: Bool, probeOpened: Bool, hasVideoStream: Bool) -> Bool {
         if audioOnlyRequested { return true }
         return probeOpened && !hasVideoStream

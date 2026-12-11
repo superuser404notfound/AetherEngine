@@ -117,6 +117,16 @@ final class SpatialAudioBridge: AudioTranscodingBridge, @unchecked Sendable {
         }
     }
 
+    /// Caller holds `opLock`. At the end of the source the processor still holds its last 5 ms in the
+    /// delay line; silence behind them pushes them out, as `AudioDecoder.drain` does for the PCM decode.
+    private func padNormalizationTail() {
+        guard encoderStartFrame != nil,
+              let lookahead = normalization.withLock({ $0.processor?.lookaheadFrames }), lookahead > 0 else { return }
+        output.ensureCapacity(pendingFrames + lookahead, keeping: pendingFrames)
+        for plane in output.planes { (plane + pendingFrames).update(repeating: 0, count: lookahead) }
+        pendingFrames += lookahead
+    }
+
     /// Caller holds `opLock`. The delay line holds audio from before the seek; the next chunk builds
     /// a fresh one.
     private func resetNormalization() {
@@ -424,6 +434,7 @@ final class SpatialAudioBridge: AudioTranscodingBridge, @unchecked Sendable {
         // Audio the decoder held back for metadata that never came plays as it is.
         renderHeldBlocks(into: &results)
         drainSplitter()
+        padNormalizationTail()
         encodePending()
         logLevels(levelMeter.restart())
         let finished = sink.finish()

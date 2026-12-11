@@ -63,6 +63,14 @@ struct SoftwareAudioProducerFactory {
                            category: .swPlayback)
             return try pcm()
         }
+        // Sodalite#242 on the audio-only host: no E-AC-3 Atmos route applies a loudness gain, and the PCM
+        // decode does. The JOC objects give way, as they do to a shaping that needs the PCM decode, and the
+        // track plays as the 5.1 core it did before AE#781.
+        if normalizationGainDB != nil, rendering != .off, !isLive, par.pointee.codec_id == AV_CODEC_ID_EAC3 {
+            EngineLog.emit("\(logPrefix) audio: Sodalite#242 loudness gain keeps E-AC-3 on the PCM decode",
+                           category: .swPlayback)
+            return try pcm()
+        }
         guard rendering != .off, !isLive else {
             if let note = SoftwarePlaybackHost.eac3PCMRouteNote(
                 codecID: par.pointee.codec_id, rendering: rendering, isLive: isLive,

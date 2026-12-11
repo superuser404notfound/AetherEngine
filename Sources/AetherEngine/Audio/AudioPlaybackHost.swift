@@ -211,20 +211,19 @@ final class AudioPlaybackHost {
             made.producer.close()
             return
         }
-        let sourceChannels = aStream.pointee.codecpar?.pointee.ch_layout.nb_channels ?? 0
         self.audioDecoder = made.producer
         self.audioRoute = made.route
         self.audioRouteTakesAtmosActivator = made.route.takesAtmosOutputActivator(
             decodesWidePCM: WidePCMLayout.decodesWide(aStream.pointee.codecpar, shaping: audioShaping, mode: audioBridgeMode))
-        self.audioShapingApplied = audioShaping.isActive(forSourceChannels: sourceChannels)
-            && made.route.carriesShaping(audioShaping)
         self.audioStreamIndex = resolvedAudioIdx
         self.audioOutput = AudioOutput()
         self.audioOutput?.volume = volume
 
         if let start = startPosition, start.isFinite, start > 0 {
-            // #254: same off-main, deadline-bounded reposition the transport seek uses. Also load()'s
-            // only suspension point, so the only place a stop() can land mid-load.
+            // #254: same off-main, deadline-bounded reposition the transport seek uses. One of several
+            // suspension points in load() (the producer's peeks and the primer wait are others), and a
+            // stop() during any of them closes the demuxer: nothing reads `dem` or `aStream` after one
+            // without the stop check.
             _ = await dem.seekBounded(to: start, timeout: Self.seekBudgetSeconds, on: seekQueue)
             guard !stopRequested else { return }
             initialClockTime = CMTime(seconds: start, preferredTimescale: 90000)
@@ -436,8 +435,6 @@ final class AudioPlaybackHost {
     private(set) var audioRoute: SoftwareAtmosRoute = .pcm
     /// The route needs `AtmosOutputActivator` on tvOS (`SoftwareAtmosRoute.takesAtmosOutputActivator`).
     private(set) var audioRouteTakesAtmosActivator = false
-    /// AE#923: whether `audioShaping` reaches the output on this session's route.
-    private(set) var audioShapingApplied = false
     /// `LiveTelemetry.objectAudio` for a rendered bed, nil on every other route.
     var objectAudioActivity: ObjectAudioActivity? { audioDecoder?.objectAudioActivity }
     /// How the host waits for the Atmos decoder registration. Replaced by tests.
@@ -465,8 +462,8 @@ final class AudioPlaybackHost {
         if let decoder = audioDecoder, !decoder.appliesNormalization {
             guard let requested = normalizationGainDB.map(NormalizationGainProcessor.clampedGainDB) else { return nil }
             return NormalizationGainReport(requestedDB: requested, appliedDB: 0, host: .ffmpeg, stage: .none,
-                                           note: "the E-AC-3 Atmos route hands the track to the system decoder, "
-                                               + "so no stage of the engine's sees its PCM")
+                                           note: "the gain arrived after the track took an E-AC-3 Atmos route, "
+                                               + "which no engine stage applies it on")
         }
         guard let requested = normalizationGainDB.map(NormalizationGainProcessor.clampedGainDB) else {
             // Cleared mid-session: the stage ran and stays at 0 dB.

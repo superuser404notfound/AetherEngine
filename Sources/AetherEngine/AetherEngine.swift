@@ -1162,8 +1162,9 @@ public final class AetherEngine: ObservableObject {
         (loopback: nativeVideoSession?.audioDelivery,
          software: softwareHost?.audioDelivery,
          // Neither audio-only host can reach video-only: AVPlayer owns the selection on the native
-         // one, and the software one throws out of its load when the decoder does not open.
-         audioOnly: audioAVPlayerActive ? .playerManaged : (audioHost != nil ? .decoded : nil))
+         // one, and the software one throws out of its load when the decoder does not open. The
+         // software one names its route like the software host (AE#781).
+         audioOnly: audioAVPlayerActive ? .playerManaged : audioHost?.audioRoute.audioDelivery)
     }
 
     /// Idempotent for the same reason as the route above. Logged on every change, including the drop
@@ -1207,8 +1208,7 @@ public final class AetherEngine: ObservableObject {
             return engineOwned(applied: softwareHost?.audioShapingApplied, delivery: softwareHost?.audioDelivery)
         case .audio:
             if audioAVPlayerActive { return false }
-            // A compressed E-AC-3 JOC route hands the track to the renderer undecoded (AE#781).
-            return audioHost.flatMap { $0.audioShaping.isActive ? $0.audioShapingApplied : nil }
+            return audioHost.flatMap { $0.audioShaping.isActive ? true : nil }
         }
     }
 
@@ -6489,7 +6489,8 @@ public final class AetherEngine: ObservableObject {
                     activeVideoDecoder = nil
                     activeAudioDecoder = Self.softwareAudioDecoderLabel(
                         audioTracks: probedAudioTracks,
-                        activeIndex: resolvedInitialAudio
+                        activeIndex: resolvedInitialAudio,
+                        route: audioHost?.audioRoute ?? .pcm
                     )
                     videoFormat = .sdr
                     // #124: a paused mount skips autostart; loadAudio's host.$isReady settles .paused.

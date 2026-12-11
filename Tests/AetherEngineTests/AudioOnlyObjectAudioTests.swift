@@ -11,9 +11,9 @@ import AetherLibavutil
 /// preference counts the audio-only path as one that renders, and a music session's loudness
 /// correction runs on the rendered bed.
 @Suite("AE#781 object audio on the audio-only path", .offCooperativePoolOneLane, .timeLimit(.minutes(3)))
-struct Issue781AudioOnlyObjectAudioTests {
+struct AudioOnlyObjectAudioTests {
 
-    @Test("the track preference prefers an object track on an audio-only VOD session, never live")
+    @Test("AE#781 the track preference prefers an object track on an audio-only VOD session, never live")
     func preferenceCoversAudioOnly() {
         guard ObjectAudioRendering.isAvailable else { return }
         var options = LoadOptions(audioOnly: true)
@@ -26,7 +26,7 @@ struct Issue781AudioOnlyObjectAudioTests {
         #expect(!AetherEngine.prefersObjectAudio(options))
     }
 
-    @Test("a PCM track stays on the PCM decode under any rendering option, with the gain on the decoder")
+    @Test("AE#781 a PCM track stays on the PCM decode under any rendering option, with the gain on the decoder")
     @MainActor
     func pcmTrackKeepsDecoderAndGain() async throws {
         let demuxer = Demuxer()
@@ -46,7 +46,7 @@ struct Issue781AudioOnlyObjectAudioTests {
         }
     }
 
-    @Test("an E-AC-3 producer says it cannot apply a gain, so the report can say so")
+    @Test("AE#781 an E-AC-3 producer says it cannot apply a gain, so the report can say so")
     func passthroughDoesNotClaimNormalization() {
         final class Passthrough: SoftwareAudioProducing, @unchecked Sendable {
             func decode(packet: UnsafeMutablePointer<AVPacket>) -> [CMSampleBuffer] { [] }
@@ -61,19 +61,21 @@ struct Issue781AudioOnlyObjectAudioTests {
     }
 
     #if TrueHDObjectAudio || DTSXObjectAudio
-    @Test("a gain on the bridge scales the rendered bed and counts its frames, across a seek")
+    @Test("AE#781 a gain on the bridge scales the rendered bed, counts its frames across a seek and keeps its tail")
     func bridgeAppliesGainOnTheBed() throws {
         guard #available(macOS 26.0, iOS 26.0, tvOS 26.0, visionOS 26.0, *) else { return }
-        func peak(gainDB: Double?) throws -> (peak: Int32, stats: NormalizationGainProcessor.Statistics?) {
+        func peak(gainDB: Double?) throws -> (peak: Int32, bytes: Int, stats: NormalizationGainProcessor.Statistics?) {
             let bridge = try SpatialAudioBridge(
                 srcTimeBase: AVRational(num: 1, den: 1000), layout: .l512,
                 decoder: SpatialAudioBridgeTests.SyntheticDecoder(skipAfterReset: 0), format: .lpcm)
             defer { bridge.close() }
             bridge.normalizationGainDB = gainDB
             var top: Int32 = 0
+            var total = 0
             func scan(_ packets: [UnsafeMutablePointer<AVPacket>]) {
                 for fp in packets {
                     let bytes = UnsafeBufferPointer(start: fp.pointee.data, count: Int(fp.pointee.size))
+                    total += bytes.count
                     var i = 0
                     while i + 2 < bytes.count {
                         var v = Int32(bytes[i]) | Int32(bytes[i + 1]) << 8 | Int32(bytes[i + 2]) << 16
@@ -99,7 +101,7 @@ struct Issue781AudioOnlyObjectAudioTests {
             bridge.startSegment()
             try feed(from: 10_000)
             scan(bridge.flush())
-            return (top, bridge.normalizationStatistics)
+            return (top, total, bridge.normalizationStatistics)
         }
         let plain = try peak(gainDB: nil)
         let cut = try peak(gainDB: -6)
@@ -107,6 +109,9 @@ struct Issue781AudioOnlyObjectAudioTests {
         #expect(plain.peak > 0)
         let ratio = Double(cut.peak) / Double(plain.peak)
         #expect(abs(ratio - 0.501) < 0.02, "a -6 dB gain left the bed at \(ratio) of its level")
+        // The limiter's 5 ms delay line is pushed out at the end, not cut: the track is that much longer.
+        let lookahead = Int((48_000 * NormalizationGainProcessor.lookaheadMilliseconds / 1000).rounded())
+        #expect(cut.bytes == plain.bytes + lookahead * SpatialSpeakerLayout.l512.channelCount * 3)
         // Both runs, the one before the seek carried over.
         let stats = try #require(cut.stats)
         #expect(stats.frames > 96_000)

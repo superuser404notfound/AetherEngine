@@ -108,6 +108,17 @@ enum SoftwareAtmosRoute: Equatable, Sendable {
         #endif
     }
 
+    /// How a track on this route reaches the renderer, in the loopback route's terms: the PCM decode is
+    /// `.decoded`, compressed E-AC-3 JOC arrives as authored (`.streamCopy`), and a bed rendered or
+    /// decoded by the system is `.bridged`, which is how the loopback route reports the same APAC.
+    var audioDelivery: AudioDelivery {
+        switch self {
+        case .pcm: return .decoded
+        case .compressedEAC3JOC: return .streamCopy
+        case .apac, .pcmBed, .binauralBed, .decodedEAC3JOC: return .bridged
+        }
+    }
+
     /// Whether the route needs the Atmos decoder registered first (`AtmosDecoderPrimer`).
     var needsAtmosDecoder: Bool {
         switch self {
