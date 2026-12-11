@@ -19,11 +19,10 @@ extension HLSVideoEngine {
 
     /// Whether the cue prewarm may run at all (AE#550).
     ///
-    /// The prewarm exists to make libavformat load a container index by seeking into the middle of the
-    /// file, and it is priced as "one or two byte-range reads, and a seek that fails fast where it
+    /// The prewarm exists to make libavformat load a container index by seeking, and it is priced as "one or two byte-range reads, and a seek that fails fast where it
     /// cannot". On a source the demuxer cannot reposition, the second half of that price is wrong:
     /// libavformat implements a forward seek on a non-seekable pb by READING and discarding, so the
-    /// prewarm walks to the middle of the source, and on an origin that answers exactly one unranged
+    /// prewarm walks to the index at the end of the source, and on an origin that answers exactly one unranged
     /// GET there is no second pass for the producer to read.
     ///
     /// Measured on a range-less HTTPS origin (a 30.9 MB MKV, `--sequential-origin`): the prewarm
@@ -48,12 +47,35 @@ extension HLSVideoEngine {
         !hasSegmentedReader && !isDASHSource && isSourceSeekable
     }
 
+    /// Containers whose demuxer reads its keyframe index on the first seek rather than at open:
+    /// Matroska and WebM (Cues stored after the clusters, `matroska_parse_cues`) and ASF (the simple
+    /// index object, `asf_build_simple_index`). Every other container either has its whole index after
+    /// the open (MP4 / MOV `stss`, AVI `idx1`, NUT) or none a seek could load (MPEG-TS, M2TS, MPEG-PS,
+    /// a disc title). There the seek bought nothing for the plan: on a remote MPEG-TS it was a byte-space
+    /// binary search that could run to the 10 s cap, and the index it left was too sparse to trust anyway.
+    static func cuePrewarmCanLoadIndex(containerFormatName: String?, isDiscSource: Bool) -> Bool {
+        guard !isDiscSource, let name = containerFormatName else { return false }
+        return AetherEngine.isMatroska(containerFormat: name)
+            || name.lowercased().split(separator: ",").contains { $0.hasPrefix("asf") }
+    }
+
+    /// True when the index the open read already covers the title, so the cue prewarm has nothing to
+    /// add (Matroska with its Cues before the clusters). Stricter at the tail than the plan's own check:
+    /// a short file whose stream-info scan happened to read most of it would pass the 60 s tail rule
+    /// with an index that stops short, and the prewarm is what would have filled it in.
+    static func keyframeIndexIsCompleteAtOpen(keyframes: [Int64], videoTimeBase: AVRational,
+                                              sourceDurationSeconds: Double) -> Bool {
+        keyframeIndexIsTrustworthy(
+            keyframes: keyframes, videoTimeBase: videoTimeBase, sourceDurationSeconds: sourceDurationSeconds,
+            maxTrailingGapSeconds: 2 * HLSVideoEngine.targetSegmentDuration)
+    }
+
     /// True when the indexed keyframe list is dense enough AND wide enough to trust for a keyframe-aligned plan (#64, #91).
     ///
     /// MPEG-TS / M2TS have no upfront keyframe table the way MKV Cues / MP4 stss do: the libavformat
-    /// index holds only what `avformat_find_stream_info` plus the mid-file cue-prewarm seek happened to
-    /// scan, so for a TS source it comes back sparse and clustered (e.g. one entry near the start, a
-    /// handful near the seek point). `buildKeyframeSegmentPlan` would then emit a single multi-thousand-
+    /// index holds only what `avformat_find_stream_info` and any seek happened to scan, so for a TS
+    /// source it comes back sparse and clustered (e.g. one entry near the start, a handful near a seek
+    /// point). `buildKeyframeSegmentPlan` would then emit a single multi-thousand-
     /// second first segment, and the `frag_custom` muxer buffers that whole span in libavformat's
     /// interleaver before its first flush, which on a 110 min Blu-ray climbed to ~13 GB of RAM and
     /// swapped until the device disk filled.

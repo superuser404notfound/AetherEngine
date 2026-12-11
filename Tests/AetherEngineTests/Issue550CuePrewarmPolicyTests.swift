@@ -1,4 +1,5 @@
 import Testing
+import AetherLibavutil
 @testable import AetherEngine
 
 @Suite("AE#550 (the cue prewarm may not run where a seek is a linear read)")
@@ -24,6 +25,43 @@ struct Issue550CuePrewarmPolicyTests {
     func segmentedReaderNeverPrewarms() {
         #expect(!HLSVideoEngine.cuePrewarmMayRun(hasSegmentedReader: true, isSourceSeekable: true))
         #expect(!HLSVideoEngine.cuePrewarmMayRun(hasSegmentedReader: true, isSourceSeekable: false))
+    }
+
+    @Test("only a container that reads its index on the first seek is prewarmed")
+    func prewarmOnlyWhereASeekLoadsTheIndex() {
+        #expect(HLSVideoEngine.cuePrewarmCanLoadIndex(containerFormatName: "matroska,webm", isDiscSource: false))
+        #expect(HLSVideoEngine.cuePrewarmCanLoadIndex(containerFormatName: "asf", isDiscSource: false))
+        // The stss is read at open; MPEG-TS has no index a seek could load.
+        #expect(!HLSVideoEngine.cuePrewarmCanLoadIndex(containerFormatName: "mov,mp4,m4a,3gp,3g2,mj2",
+                                                       isDiscSource: false))
+        #expect(!HLSVideoEngine.cuePrewarmCanLoadIndex(containerFormatName: "mpegts", isDiscSource: false))
+        #expect(!HLSVideoEngine.cuePrewarmCanLoadIndex(containerFormatName: nil, isDiscSource: false))
+        #expect(!HLSVideoEngine.cuePrewarmCanLoadIndex(containerFormatName: "matroska,webm", isDiscSource: true))
+    }
+
+    @Test("an index the open already read to the end skips the prewarm; one that stops short does not")
+    func prewarmSkippedOnlyForAnIndexCompleteAtOpen() {
+        let tb = AVRational(num: 1, den: 1000)
+        // Cues before the clusters: a keyframe every 2 s to the end of a 120 s title.
+        let full = stride(from: Int64(0), through: 118_000, by: 2000).map { $0 }
+        #expect(HLSVideoEngine.keyframeIndexIsCompleteAtOpen(
+            keyframes: full, videoTimeBase: tb, sourceDurationSeconds: 120))
+        // A 50 s title whose stream-info scan read the first 12 s. The plan's own check takes it
+        // (38 s short is inside its 60 s tail rule), so only the stricter rule keeps the prewarm.
+        let head = stride(from: Int64(0), through: 12_000, by: 2000).map { $0 }
+        #expect(HLSVideoEngine.keyframeIndexIsTrustworthy(
+            keyframes: head, videoTimeBase: tb, sourceDurationSeconds: 50))
+        #expect(!HLSVideoEngine.keyframeIndexIsCompleteAtOpen(
+            keyframes: head, videoTimeBase: tb, sourceDurationSeconds: 50))
+    }
+
+    @Test("cue prewarm aims just past the first indexed keyframe, or 1 ms when none is indexed")
+    func prewarmTargetAccountsForDelayedStart() {
+        let tb = AVRational(num: 1, den: 1000)
+        #expect(HLSVideoEngine.cuePrewarmTarget(openKeyframes: [], videoTimeBase: tb) == 0.001)
+        #expect(HLSVideoEngine.cuePrewarmTarget(openKeyframes: [0, 2000], videoTimeBase: tb) == 0.001)
+        #expect(HLSVideoEngine.cuePrewarmTarget(openKeyframes: [80, 2080], videoTimeBase: tb) == 0.081)
+        #expect(HLSVideoEngine.cuePrewarmTarget(openKeyframes: [10_000, 12_000], videoTimeBase: tb) == 10.001)
     }
 
     @Test("DASH random-access points thin to the minimum length, never off a declared SAP (AE#1075)")

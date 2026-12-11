@@ -188,6 +188,8 @@ extension AetherEngine {
         } == true
         let info = Self.reclassifiedForFabricatedRanges(info, caught: caught)
         errorInfo = info
+        // Nothing plays after a failure, whatever route is still mounted.
+        publishNoDynamicRange()
         state = .error(info.message)
     }
 

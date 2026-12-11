@@ -1,5 +1,6 @@
 // Shared CLI argument helpers for every aetherctl subcommand.
 
+import AetherEngine
 import Foundation
 import Network
 
@@ -95,5 +96,25 @@ func rejectStrayFlags(_ rest: [String], subcommand: String) {
         print("")
         printUsage()
         exit(64)
+    }
+}
+
+extension EWALanczosSettings {
+    /// `--ewa-lanczos`: libplacebo's filter name, then optionally `antiring=X` (0 to 1) and `sigmoid`,
+    /// comma-separated. nil for anything else.
+    init?(aetherctlSpec spec: String) {
+        let parts = spec.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        guard let name = parts.first,
+              let filter = Filter.allCases.first(where: { $0.libplaceboName == name }) else { return nil }
+        self.init(filter: filter)
+        for part in parts.dropFirst() {
+            if part == "sigmoid" {
+                sigmoid = true
+            } else if part.hasPrefix("antiring="), let v = Float(part.dropFirst(9)), (0...1).contains(v) {
+                antiringing = v
+            } else {
+                return nil
+            }
+        }
     }
 }

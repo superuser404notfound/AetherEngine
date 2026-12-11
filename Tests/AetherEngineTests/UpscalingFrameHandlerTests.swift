@@ -2,7 +2,6 @@ import Testing
 import Foundation
 import CoreMedia
 import CoreVideo
-import Synchronization
 import AetherLibavcodec
 @testable import AetherEngine
 

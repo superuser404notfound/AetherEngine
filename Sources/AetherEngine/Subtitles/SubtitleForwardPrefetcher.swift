@@ -95,7 +95,7 @@ enum SubtitleForwardPrefetcher {
     /// #240: an anchor change handed to a RUNNING prefetch session, in place of tearing it down.
     ///
     /// A playhead jump used to rebuild the whole session: a fresh demuxer open, the Matroska
-    /// cue-index prewarm (a seek to mid-file whose only purpose is to make libavformat parse the
+    /// cue-index prewarm (a seek whose only purpose is to make libavformat parse the
     /// index that lives at EOF) and the positioning seek. Since the bounded ranges of #220 every one
     /// of those seeks opens a fresh 32 MiB range and the origin delivers all of it, so a rebuild
     /// costs tens of megabytes of link before a single cue is harvested, once per jump, on exactly

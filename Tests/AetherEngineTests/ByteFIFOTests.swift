@@ -1,6 +1,5 @@
 import XCTest
 import Testing
-import Synchronization
 @testable import AetherEngine
 
 final class ByteFIFOTests: XCTestCase {

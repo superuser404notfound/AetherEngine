@@ -1070,6 +1070,13 @@ extension AetherEngine {
     ) async throws {
         // Sodalite#256: AVKit owns the channel preference from here, so a renderer's value goes back first.
         releaseRendererChannelPreference(reason: "native load")
+        // AE#923: E-AC-3 JOC under a shaping that runs on the bed is decoded by the system into the bed
+        // (`EAC3JOCBedBridge`), which iOS and macOS open only once the Atmos decoder is registered. `load`
+        // started the registration after its probe; the wait comes right before the session starts.
+        #if !os(tvOS)
+        let primesAtmosDecoder = needsAtmosDecoderBeforeLoad(audioStreamIndex: audioSourceStreamIndex, isLive: isLive)
+        if primesAtmosDecoder { AtmosDecoderPrimer.shared.begin() }
+        #endif
         // companionAudioReader is set by the reader's resolver before any main-stream byte flows, so it is
         // final by the time loadNative runs; nil means muxed audio.
         let liveIngest = customReader as? LiveIngestSourceInfo
@@ -1188,7 +1195,8 @@ extension AetherEngine {
             videoTranscode: videoTranscode
         )
         session.transcodeDeinterlace = DeinterlaceConfig(
-            mode: loadedOptions.deinterlaceMode, fieldRate: loadedOptions.deinterlaceFieldRate)
+            mode: loadedOptions.deinterlaceMode, fieldRate: loadedOptions.deinterlaceFieldRate,
+            decomb: loadedOptions.deinterlaceDecomb)
         sessionCacheStatusToken &+= 1
         let cacheStatusToken = sessionCacheStatusToken
         session.onSessionCacheStatusChanged = { [weak self] status in
@@ -1224,6 +1232,8 @@ extension AetherEngine {
         }
         // #260: an observer installed before load has to reach this session's producers too.
         session.setNativeVideoFrameTimeObserver(nativeVideoFrameTimeObserver)
+        session.stripsHDR10Plus = loadedOptions.hdr10PlusHandling == .strip
+        session.setVideoPacketMetadataObserver(videoPacketMetadataObserver)
         prepareDualLayerOutputRoute(session: session)
         // A load that fails or is superseded before the session is handed over stops only its own route: a
         // newer load may already have prepared the next one.
@@ -1240,6 +1250,9 @@ extension AetherEngine {
                 guard let self, self.dolbyVisionFoldState != state else { return }
                 self.dolbyVisionFoldState = state
             }
+        }
+        session.onAudioPipelineDescriptionChanged = { [weak self] label in
+            self?.hop(for: generation) { [weak self] in self?.activeAudioDecoder = label }
         }
         installPlaylistShiftRelay(on: session, generation: generation)
         session.onSeekStateChanged = { [weak self] inFlight, playlistTime in
@@ -1612,6 +1625,12 @@ extension AetherEngine {
                 category: .session)
         }
 
+        #if !os(tvOS)
+        if primesAtmosDecoder {
+            await AtmosDecoderPrimer.shared.ensurePrimed()
+            try checkLoadCurrent(generation)
+        }
+        #endif
         // session.start() opens its own Demuxer + prewarm seek (~1-3 s on slow CDN); detach so @MainActor doesn't block.
         var playbackURL: URL
         if let resolvePanelRouting {
@@ -1690,6 +1709,8 @@ extension AetherEngine {
         #if !DolbyVisionFelCurves
         if dolbyVisionConversion == .profile7ToProfile81 { dolbyVisionFoldState = .notBuilt }
         #endif
+        routeVideoFormat = mountedLoopbackRouteVideoFormat(
+            session: session, primaryMasterMounted: served.subtitleRenditionsServed)
         extractorYieldState.activate(session: session)
 
         // #15: the stores were created before start() (above) so the VideoSegmentProvider got the references at
@@ -2054,7 +2075,10 @@ extension AetherEngine {
                     // task BEFORE the post-reload rung below can run. The persistent gate spans
                     // stall events: reloads at the same frozen position exhaust it, then the only
                     // remaining move is the host's (fresh session against the server route).
-                    let reloadPosition = player2.currentTime().seconds
+                    // AE#422: the mirror, like stage 1 above. A sync `currentTime()` here is an XPC
+                    // round trip to the media server on the main actor, inside the very stall that
+                    // has the server not answering.
+                    let reloadPosition = self.renderedPositionMirror.get()
                     // #405: stage 2 replaces the CONSUMER's item, which is the wrong tool when the
                     // producer behind it has been starved by its origin: the fresh item refills the
                     // same frozen tail, parks again, and costs two more grace windows before the
@@ -2468,6 +2492,7 @@ extension AetherEngine {
         host.configuredDVProfile = sourceDVProfile
         host.dolbyVisionHandling = sessionDolbyVisionHandling
         host.preferDualLayerDolbyVision = loadedOptions.preferDualLayerDolbyVision
+        host.stripsHDR10Plus = loadedOptions.hdr10PlusHandling == .strip
         host.upscalePlan = upscaleRebuild.plan
         host.upscaleSizePolicy = UpscaleSizePolicy(loadedOptions)
         let processingRebuild = VideoProcessingRouteDecision.forRebuild(
@@ -2502,11 +2527,16 @@ extension AetherEngine {
         host.deinterlaceConfig = DeinterlaceConfig(
             mode: loadedOptions.deinterlaceMode,
             fieldRate: loadedOptions.deinterlaceFieldRate,
-            inverseTelecine: inverseTelecine
+            inverseTelecine: inverseTelecine,
+            decomb: loadedOptions.deinterlaceDecomb
         )
         host.prefersVideoToolbox = loadedOptions.softwarePathHardwareDecode
-        host.onFirstHDR10PlusDetected = { [weak self] in
-            Task { @MainActor in self?.handleHDR10PlusDetected() }
+        // A retired host's queued detection must not reach the next session's HDR10+ latch or route format.
+        host.onFirstHDR10PlusDetected = { [weak self, weak host] in
+            Task { @MainActor in
+                guard let self, let host, self.softwareHost === host else { return }
+                self.handleHDR10PlusDetected()
+            }
         }
         host.onDecodedVideoFormat = { [weak self, weak host] format in
             Task { @MainActor in
@@ -2687,6 +2717,7 @@ extension AetherEngine {
                     try dem.open(url: url, extraHeaders: sourceHTTPHeaders, profile: openProfile, isLive: isLive)
                 }
                 dem.onNetworkPhaseChanged = networkPhaseSink
+                if !isLive { dem.loadIndexForAmbiguousDuration() }
                 try await host.load(
                     demuxer: dem,
                     startPosition: startPosition,
@@ -2714,6 +2745,13 @@ extension AetherEngine {
             if self.softwareHost === host { self.softwareHost = nil }
             throw error
         }
+        // A rebuild keeps the session's HDR10+ evidence; a fresh load has none yet and takes it later.
+        let hostFormat = Self.softwareRouteDisplayFormat(
+            host.presentedVideoFormat,
+            displayCapabilities: (sessionObservedDisplayCaps ?? Self.displayCapabilities)
+                .assertingDolbyVision(loadedOptions.panelPresentsDolbyVision),
+            perModeCapabilitiesObservable: Self.perModeDisplayCapabilitiesObservable)
+        routeVideoFormat = sourceCarriesHDR10PlusMetadata ? Self.hdr10PlusUpgradedFormat(hostFormat) : hostFormat
         #if DEBUG
         softwareHostLoadedForTesting?(host)
         #endif
@@ -2799,6 +2837,7 @@ extension AetherEngine {
                     try dem.open(url: url, extraHeaders: sourceHTTPHeaders, profile: openProfile)
                 }
                 dem.onNetworkPhaseChanged = networkPhaseSink
+                dem.loadIndexForAmbiguousDuration()
                 try await host.load(
                     demuxer: dem,
                     startPosition: startPosition,
@@ -3264,6 +3303,17 @@ extension AetherEngine {
                 reopenedStartSeconds = pre.resolvedSourceStartOrigin
             }
         }
+        // A custom disc's title switch arrives here without a probe, and stopInternal keeps the outgoing
+        // title's source format: the clamp below would describe the previous title (an SDR title's clamp
+        // over the HDR10 title the new session serves). A background resume reopens the same title with
+        // `outgoingDiscTitleID` already cleared; it hands back its parked deinterlace decision, which a
+        // title switch never does (the verdict below reads the same signal), and keeps the cached inputs
+        // with their HDR10+ evidence.
+        if let inputs = Self.rebuildSourceInputs(
+            titleChanged: customPreopened != nil && restoredDeinterlaceWarmupDecision == nil && titleChanges,
+            reopenedVideoStream: customPreopened.flatMap { $0.stream(at: $0.videoStreamIndex) }) {
+            adoptRebuildSourceInputs(inputs)
+        }
 
         // A same-title custom reload passes its title ID too. Keep any decoded progressive
         // verdict for that title; only a different title invalidates the saved probe evidence.
@@ -3410,6 +3460,15 @@ extension AetherEngine {
                         + "hlg=\(displayCapsNow.supportsHLG) dv=\(displayCapsNow.supportsDolbyVision))",
                         category: .session)
                 }
+                // The route below is resolved from the options as they are now; a custom source's
+                // `dolbyVisionHandling` correction lands here without a probe, so the clamp the route
+                // format composes with is taken again from the same inputs.
+                sessionClampedVideoFormat = Self.rebuildClampedVideoFormat(
+                    sourceFormat: sourceVideoFormat,
+                    baseTransfer: sessionVideoBaseTransfer,
+                    dolbyVisionHandling: sessionDolbyVisionHandling,
+                    baseLayerPresentable: sourceDolbyVisionBaseLayerPresentable,
+                    capabilities: reloadDisplayCaps)
                 try await loadNative(
                     url: url,
                     sourceHTTPHeaders: loadedOptions.httpHeaders,
@@ -3423,7 +3482,8 @@ extension AetherEngine {
                     // preference turned on mid-session takes effect on this rebuild.
                     forcedDolbyVisionYieldsToHDR10Plus: ForcedDolbyVisionHDR10Plus.yieldsToHDR10Plus(
                         preferHDR10Plus: loadedOptions.preferHDR10PlusOverForcedDolbyVision,
-                        sourceCarriesHDR10Plus: sourceCarriesHDR10PlusMetadata),
+                        sourceCarriesHDR10Plus: sourceCarriesHDR10PlusMetadata,
+                        hdr10PlusHandling: loadedOptions.hdr10PlusHandling),
                     dolbyVisionHandling: sessionDolbyVisionHandling,
                     // AE#532: the verdict the load reached, not a second audit: the source has not
                     // changed and the probe that could answer it is gone.
@@ -3460,7 +3520,7 @@ extension AetherEngine {
                 activeVideoDecoder = Self.videoDecoderLabel(
                     codecID: preservedVideoCodec, isSoftware: false
                 )
-                activeAudioDecoder = nativeVideoSession?.audioPipelineDescription
+                activeAudioDecoder = nativeVideoSession?.servedAudioPipelineDescription
                 presentCurrentLayer()
                 // Wait for pending AVKit display-criteria handshake before resuming (first frame must not hit a mid-transition panel).
                 // #274: this reload preserved the criteria (resetDisplayCriteria: false) and re-applies none,
@@ -3650,6 +3710,9 @@ extension AetherEngine {
         if sourceVideoFormat == .hdr10 {
             sourceVideoFormat = .hdr10Plus
         }
+        // The route's own format moves whatever the panel clamp says, so an HDR10 master still waiting on
+        // a tvOS panel's answer reads `.unconfirmedSent(.hdr10Plus)`.
+        routeVideoFormat = Self.hdr10PlusUpgradedFormat(routeVideoFormat)
         guard videoFormat == .hdr10 else { return }
         EngineLog.emit("[AetherEngine] HDR10+ T.35 detected, upgrading videoFormat .hdr10 → .hdr10Plus", category: .engine)
         videoFormat = .hdr10Plus
@@ -3661,11 +3724,20 @@ extension AetherEngine {
     /// and better than a sample entry can.
     @MainActor
     private func applyDolbyVisionLabelUpgrade(itemFormat: VideoFormat) {
+        let servesComposableRecord = nativeVideoSession?.servesComposableDolbyVisionRecord ?? false
+        if !routeLeftPrimaryMaster, let routeUpgrade = Self.dolbyVisionLabelUpgrade(
+            publishedFormat: routeVideoFormat,
+            sourceFormat: sourceVideoFormat,
+            itemFormat: itemFormat,
+            servesComposableRecord: servesComposableRecord,
+            perModeCapabilitiesObservable: Self.perModeDisplayCapabilitiesObservable) {
+            routeVideoFormat = routeUpgrade
+        }
         guard let upgraded = Self.dolbyVisionLabelUpgrade(
             publishedFormat: videoFormat,
             sourceFormat: sourceVideoFormat,
             itemFormat: itemFormat,
-            servesComposableRecord: nativeVideoSession?.servesComposableDolbyVisionRecord ?? false,
+            servesComposableRecord: servesComposableRecord,
             perModeCapabilitiesObservable: Self.perModeDisplayCapabilitiesObservable
         ) else { return }
         let evidence = itemFormat == .dolbyVision
@@ -3838,5 +3910,27 @@ extension AetherEngine {
                 }
             }
         }
+    }
+}
+
+extension AetherEngine {
+    /// Whether a native load has to register the system's Atmos decoder before it starts its session: the
+    /// track that plays is E-AC-3, and the shaped JOC bed route would be taken for it
+    /// (`HLSVideoEngine.jocBedLayout`). An unknown track counts when any track is E-AC-3.
+    func needsAtmosDecoderBeforeLoad(audioStreamIndex: Int32?, isLive: Bool) -> Bool {
+        let index = audioStreamIndex.map(Int.init) ?? activeAudioTrackIndex
+        let codecs = index.flatMap { i in audioTracks.first { $0.id == i } }.map { [$0.codec] } ?? audioTracks.map(\.codec)
+        return Self.needsAtmosDecoderBeforeLoad(shaping: loadedOptions.audioShaping,
+                                                rendering: loadedOptions.objectAudioRendering, isLive: isLive,
+                                                audioCodecs: codecs)
+    }
+
+    nonisolated static func needsAtmosDecoderBeforeLoad(
+        shaping: AudioShaping, rendering: ObjectAudioRendering, isLive: Bool, audioCodecs: [String],
+        routeFormat: @autoclosure () -> SpatialBedFormat = SpatialBedFormat.forCurrentRoute()
+    ) -> Bool {
+        audioCodecs.contains("eac3")
+            && HLSVideoEngine.jocBedLayout(shaping: shaping, rendering: rendering, isLive: isLive,
+                                           routeFormat: routeFormat()) != nil
     }
 }

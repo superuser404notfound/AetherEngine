@@ -5,7 +5,9 @@ import CoreGraphics
 import CoreMedia
 import CoreVideo
 import Metal
-import MetalFX
+// Weak, because SDKs without a tvOS mark on MetalFX (27.0) otherwise make it a required load below
+// every #available(tvOS 27.2) guard (AE#1253). Must match the other import site, or the build fails.
+@_weakLinked import MetalFX
 import VideoToolbox
 
 /// The per-frame upscale stage (#846): optional VT low-latency super resolution, then MetalFX Spatial to
@@ -64,6 +66,14 @@ final class FrameUpscaler: @unchecked Sendable {
     /// about 15.6 ms at 60 fps), so a stricter fraction trips on the clock, not on a stage that falls behind.
     static let budgetFraction = 0.9
     static let maxConsecutiveFailures = 3
+    /// Frames after a pause, a seek or a stall that do not count against the budget. The GPU drops its
+    /// clock while nothing is drawn and takes a moment to raise it again: on an A15 the line-art stage that
+    /// had settled at 21 to 28 ms a frame read 48 to 57 ms for the first windows after a 35 s pause, and the
+    /// ladder fell back to Lanczos for the rest of the process. Two windows, about 4 s at 24 fps.
+    static let warmupFramesAfterGap = 2 * budgetWindow
+    /// Time between two frames entering `begin` longer than this is a pause, a seek or a stall. Well above
+    /// a frame period. A stage slow enough to hold a frame that long is over budget, and gets no warm-up.
+    static let maxIdleSeconds = 1.5
     /// PTS deltas the live frame interval is the median of.
     static let intervalWindow = 8
     /// A gap longer than this is a seek or a stall, not a frame period.
@@ -135,6 +145,10 @@ final class FrameUpscaler: @unchecked Sendable {
     private let sizePolicy: UpscaleSizePolicy?
     /// Set once a line-art overrun fell back: the fallback stays for every later size.
     private var fellBack = false
+    /// What a Lanczos plan runs at a new size: the option's EWA settings, nil once EWA overran. Taken from
+    /// the size policy, not the first plan, so a live channel that starts in SD (separable) runs EWA once it
+    /// moves to HD.
+    private var ewa: EWALanczosSettings?
     /// The last frame's sample depth; the automatic route takes 8-bit only.
     private var lastInputEightBit = true
     /// Whether the line-art stage runs its restore pass: the top rung, dropped first on an overrun.
@@ -146,6 +160,14 @@ final class FrameUpscaler: @unchecked Sendable {
     private var stage: Stage?
     private var lastPassThroughNote: String?
     private var recentTimes: [StageTimes] = []
+    /// When the last frame entered `begin`, for the idle check; nil before the first.
+    private var lastBeginStart: UInt64?
+    /// The clock the idle check reads; a test seam.
+    var uptimeNanoseconds: @Sendable () -> UInt64 = { DispatchTime.now().uptimeNanoseconds }
+    /// Frames still to pass after a gap before the budget counts again (`warmupFramesAfterGap`).
+    private var warmupFramesLeft = 0
+    /// Test seam.
+    var warmupFramesLeftForTesting: Int { processLock.lock(); defer { processLock.unlock() }; return warmupFramesLeft }
     private var degraded = false
     private var stageFrames = 0
     private var timingLines = 0
@@ -200,6 +222,7 @@ final class FrameUpscaler: @unchecked Sendable {
         self.initialPlan = plan
         self.buildQueue = buildQueue
         self.scaler = plan.scaler
+        self.ewa = sizePolicy?.ewa ?? plan.ewa
         self.configuredInterval = frameInterval
         self.frameInterval = frameInterval
         // Without MetalFX (tvOS before 27.2, or a GPU without it) the ML pass alone is the next best:
@@ -312,9 +335,11 @@ final class FrameUpscaler: @unchecked Sendable {
     func begin(_ input: CVPixelBuffer, pts: CMTime) -> PipelinedFrameStage.Begun {
         processLock.lock()
         defer { processLock.unlock() }
+        let now = uptimeNanoseconds()
         recordCompletions()
         guard !isDisabled else { return .passThrough }
         notePTS(pts)
+        noteIdle(now: now)
         guard let built = stage else {
             notePassThrough("stage still building")
             return .passThrough
@@ -507,12 +532,31 @@ final class FrameUpscaler: @unchecked Sendable {
         }
         let sar = Self.pixelAspectRatio(of: input)
         let display = CGSize(width: initialPlan.displayWidth, height: initialPlan.displayHeight)
-        guard let plan = UpscaleRouteDecision.makePlan(
+        guard var plan = UpscaleRouteDecision.makePlan(
                 source: SourceGeometry(width: width, height: height, sarNum: sar.0, sarDen: sar.1),
                 display: display, mlScaleFactors: Self.mlScaleFactors, scaler: scaler),
               plan.targetWidth > width || plan.targetHeight > height,
               plan.scaler != .lanczos || plan.scalesUpOnly else {
             notePassThrough("\(width)x\(height) is not smaller than the display")
+            return false
+        }
+        // A Lanczos stage a line-art overrun fell back to stays separable: it fell back for cost.
+        if plan.scaler == .lanczos, !fellBack, let settings = plan.ewaIfRepeating(ewa),
+           EWACostMemory.overrun(covering: plan, settings: settings, frameInterval: frameInterval) == nil {
+            plan.ewa = settings
+        }
+        // An EWA stage compiles its kernel the first time a ratio comes up (580 ms on an A15), so it is built
+        // off the decoder's thread while frames pass through, like the first stage.
+        if plan.ewa != nil, let buildQueue {
+            stage?.release()
+            stage = nil
+            buildGeneration += 1
+            firstFrameSent = false
+            stageFrames = 0
+            timingLines = 0
+            EngineLog.emit("[Upscale] input size changed: \(width)x\(height) -> \(plan.targetWidth)x\(plan.targetHeight), "
+                           + "building EWA Lanczos", category: .swPlayback)
+            buildAsync(plan, mlOnly: false, restores: lineArtRestores, on: buildQueue, generation: buildGeneration)
             return false
         }
         let rebuilt: Stage
@@ -574,12 +618,32 @@ final class FrameUpscaler: @unchecked Sendable {
 
     // MARK: - Accounting
 
+    /// A pause, seek or stall since the last frame: the next `warmupFramesAfterGap` frames do not count, so
+    /// the GPU's climb back to its clock is not read as a stage that cannot keep up. Only for a stage that
+    /// kept up before the gap: one that was already over budget, or whose own frames make the gaps, gets no
+    /// warm-up, or stalls it causes would keep it from ever being judged. With `processLock` held.
+    private func noteIdle(now: UInt64) {
+        defer { lastBeginStart = now }
+        guard let last = lastBeginStart, now > last else { return }
+        let idle = Double(now - last) / 1e9
+        guard idle > Self.maxIdleSeconds, !recentTimes.isEmpty,
+              StageTimes.mean(recentTimes).total <= Self.budgetFraction * frameInterval * 1000 else { return }
+        warmupFramesLeft = Self.warmupFramesAfterGap
+        EngineLog.emit(String(format: "[Upscale] %.1f s without a frame (pause, seek or stall): the next %d frames "
+                              + "do not count against the budget, while the GPU clock comes back",
+                              idle, Self.warmupFramesAfterGap), category: .swPlayback)
+    }
+
     private func recordSuccess(_ times: StageTimes, stage: Stage) {
         consecutiveFailures = 0
         if stage.plan.mlScale != nil { mlPassSucceeded = true }
         backgroundRefusalNoted = false
         totalMs += times.total
-        recentTimes.append(times)
+        if warmupFramesLeft > 0 {
+            warmupFramesLeft -= 1
+        } else {
+            recentTimes.append(times)
+        }
         if recentTimes.count > Self.budgetWindow { recentTimes.removeFirst() }
         let windowMean = StageTimes.mean(recentTimes)
         stateLock.lock()
@@ -611,6 +675,8 @@ final class FrameUpscaler: @unchecked Sendable {
                 dropLineArtRestore(over: over, window: windowMean, plan: stage.plan)
             } else if stage.plan.scaler == .lineArt {
                 fallBackFromLineArt(over: over, window: windowMean, plan: stage.plan)
+            } else if stage.plan.ewa != nil {
+                fallBackFromEWA(over: over, window: windowMean, plan: stage.plan)
             } else if !degraded, stage.plan.mlScale != nil, stage.plan.needsMetalFX {
                 degrade(over: over, window: windowMean, stage: stage)
             } else {
@@ -709,6 +775,47 @@ final class FrameUpscaler: @unchecked Sendable {
         let handler = _onEvent
         stateLock.unlock()
         handler?(.degraded(published, reason: "line art over budget, " + over, stats: stats))
+    }
+
+    /// EWA Lanczos overran: remember it for the process, and run the separable Lanczos-3 on the same
+    /// geometry, built off this thread while frames pass through, for the rest of the session.
+    private func fallBackFromEWA(over: String, window: StageTimes, plan: UpscalePlan) {
+        if let settings = plan.ewa {
+            EWACostMemory.record(plan: plan, settings: settings, frameInterval: frameInterval, meanMs: window.total)
+        }
+        var fallback = plan
+        fallback.ewa = nil
+        guard !UpscaleFailureMemory.contains(fallback, frameRate: 1 / frameInterval) else {
+            disable(reason: "over budget, " + over)
+            return
+        }
+        EngineLog.emit("[Upscale] degraded: EWA Lanczos over budget (\(over)), falling back to Lanczos",
+                       category: .swPlayback)
+        ewa = nil
+        stage?.release()
+        stage = nil
+        buildGeneration += 1
+        if let buildQueue {
+            buildAsync(fallback, mlOnly: false, on: buildQueue, generation: buildGeneration)
+        } else {
+            do {
+                stage = try Stage(plan: fallback, gpu: gpu)
+            } catch {
+                disable(reason: "over budget, " + over + "; fallback not built: \(error)")
+                return
+            }
+        }
+        firstFrameSent = true
+        recentTimes.removeAll()
+        stageFrames = 0
+        timingLines = 0
+        stateLock.lock()
+        _isDegraded = true
+        _deliveredPlan = fallback
+        let stats = _stats
+        let handler = _onEvent
+        stateLock.unlock()
+        handler?(.degraded(fallback, reason: "EWA Lanczos over budget, " + over, stats: stats))
     }
 
     /// The first rung of the overrun ladder: keep ML, drop MetalFX, start a fresh budget window.
@@ -909,6 +1016,11 @@ extension FrameUpscaler {
     static func resetMLRefusalMemoryForTesting() { MLRefusalMemory.reset() }
     static func resetMetalFXCostMemoryForTesting() { MetalFXCostMemory.reset() }
     static func resetLineArtCostMemoryForTesting() { LineArtCostMemory.reset() }
+    static func resetEWACostMemoryForTesting() { EWACostMemory.reset() }
+    static func recordEWAOverrunForTesting(_ plan: UpscalePlan, frameInterval: Double) {
+        EWACostMemory.record(plan: plan, settings: plan.ewa ?? EWALanczosSettings(), frameInterval: frameInterval,
+                             meanMs: 40)
+    }
 }
 
 // MARK: - GPU state shared across rebuilds
@@ -1003,6 +1115,8 @@ private final class Stage {
     private let chain: FrameChain?
     /// The `.lanczos` plan's whole processing; nil otherwise.
     private let lanczos: LanczosPlaneScaler?
+    /// The same for a `.lanczos` plan with EWA settings.
+    private let ewa: EWAPlaneScaler?
     /// The MetalFX spatial scaler, held untyped because the tvOS SDK has it only from 27.2.
     private var scaler: AnyObject?
     private var rgba: MTLTexture?
@@ -1015,8 +1129,33 @@ private final class Stage {
     /// `mlOnly` builds the degraded rung of `plan`: its ML pass, delivered at the ML output size. `restores`
     /// picks the line-art stage's top rung (restore pass and highlight clamp) for a `.lineArt` plan.
     init(plan: UpscalePlan, gpu: GPU, mlOnly: Bool = false, restores: Bool = true) throws {
-        self.plan = plan
         self.gpu = gpu
+        // EWA that cannot be built (a kernel past the device's thread or threadgroup-memory limits) runs the
+        // separable Lanczos-3 instead of costing the stage, and the plan says so, so nothing remembers the
+        // EWA plan as a failure.
+        var planned = plan
+        var built: EWAPlaneScaler?
+        if plan.scaler == .lanczos, let settings = plan.ewa {
+            do {
+                built = try EWAPlaneScaler(device: gpu.device, queue: gpu.queue,
+                                           sourceWidth: plan.sourceWidth, sourceHeight: plan.sourceHeight,
+                                           targetWidth: plan.targetWidth, targetHeight: plan.targetHeight,
+                                           settings: settings)
+            } catch {
+                EngineLog.emit("[Upscale] EWA Lanczos not built (\(error)), using Lanczos", category: .swPlayback)
+                planned.ewa = nil
+            }
+        }
+        self.plan = planned
+        if let built {
+            ml = nil
+            chain = nil
+            lanczos = nil
+            ewa = built
+            scaler = nil; rgba = nil; scaled = nil
+            return
+        }
+        ewa = nil
         if plan.scaler == .lanczos {
             ml = nil
             chain = nil
@@ -1141,6 +1280,12 @@ private final class Stage {
         if let chain {
             let t0 = DispatchTime.now().uptimeNanoseconds
             let (output, work) = try chain.encode(original, picture: picture)
+            times.metal = elapsedMs(since: t0)
+            return (attach(to: output, from: original, times: &times), work)
+        }
+        if let ewa {
+            let t0 = DispatchTime.now().uptimeNanoseconds
+            let (output, work) = try ewa.encode(original, picture: picture)
             times.metal = elapsedMs(since: t0)
             return (attach(to: output, from: original, times: &times), work)
         }

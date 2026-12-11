@@ -1,6 +1,8 @@
 import Foundation
 import CoreGraphics
 import Testing
+import AetherLibavcodec
+import AetherLibavutil
 @testable import AetherEngine
 
 /// #121: rapid forward-then-backward seeking duplicated embedded SRT cues in the retained store.
@@ -14,6 +16,7 @@ import Testing
 /// The session-wide invariants belong at the retained-store insert funnel, not the ephemeral decoder:
 /// `insertCueSorted(_:into:nextID:)` de-dupes a text cue already present with the same window+content
 /// and stamps every materialized cue with a session-monotonic id.
+@Suite(.timeLimit(.minutes(3)))
 struct Issue121SeekSubtitleDuplicationTests {
 
     private func textCue(id: Int, start: Double, end: Double, _ s: String) -> SubtitleCue {
@@ -90,6 +93,51 @@ struct Issue121SeekSubtitleDuplicationTests {
         AetherEngine.insertCueSorted(textCue(id: 0, start: 100, end: 110, "left"), into: &cues, nextID: &nextID)
         AetherEngine.insertCueSorted(textCue(id: 1, start: 100, end: 110, "right"), into: &cues, nextID: &nextID)
         #expect(cues.count == 2)
+    }
+
+    /// Stereo 3D ASS draws every line twice, once per eye: same window and text, two `\pos` anchors.
+    /// Both copies must survive, and a re-decode of either is still a duplicate.
+    @Test("the same line at two anchors is kept twice, and a re-decode of it is dropped")
+    func sameTextTwoAnchorsKept() {
+        var cues: [SubtitleCue] = []
+        var nextID = 0
+        let left = SubtitleTextPlacement(alignment: 2, position: CGPoint(x: 0.25, y: 0.96))
+        let right = SubtitleTextPlacement(alignment: 2, position: CGPoint(x: 0.75, y: 0.96))
+        for placement in [left, right, left] {
+            AetherEngine.insertCueSorted(SubtitleCue(id: 0, startTime: 100, endTime: 110, body: .text("line"),
+                                                     placement: placement),
+                                         into: &cues, nextID: &nextID)
+        }
+        #expect(cues.map(\.placement) == [left, right])
+    }
+
+    /// The decoder has its own dedupe (`seenKeys`) in front of the store, so both eyes must pass it too.
+    @Test("the decoder emits both eyes of a stereo 3D ASS line and still drops a re-emit")
+    func decoderKeepsBothAnchors() throws {
+        var parOpt = avcodec_parameters_alloc()
+        defer { avcodec_parameters_free(&parOpt) }
+        let par = try #require(parOpt)
+        par.pointee.codec_type = AVMEDIA_TYPE_SUBTITLE
+        par.pointee.codec_id = AV_CODEC_ID_ASS
+        let decoder = try #require(EmbeddedSubtitleDecoder(codecpar: par, sourceVideoWidth: 1920,
+                                                           sourceVideoHeight: 1080))
+
+        // Matroska ASS payload: ReadOrder,Layer,Style,Name,MarginL,MarginR,MarginV,Effect,Text.
+        func decode(_ event: String) throws -> EmbeddedSubtitleDecoder.SubtitleEvent? {
+            let bytes = Array(event.utf8)
+            var pktOpt = av_packet_alloc()
+            defer { av_packet_free(&pktOpt) }
+            let pkt = try #require(pktOpt)
+            #expect(av_new_packet(pkt, Int32(bytes.count)) == 0)
+            bytes.withUnsafeBytes { _ = memcpy(pkt.pointee.data, $0.baseAddress, bytes.count) }
+            pkt.pointee.pts = 1_000
+            pkt.pointee.duration = 3_000
+            return decoder.decode(packet: pkt, streamTimeBase: AVRational(num: 1, den: 1_000))
+        }
+
+        #expect(try decode("0,0,Default,,0,0,0,,{\\pos(96,270)}line") != nil)
+        #expect(try decode("1,0,Default,,0,0,0,,{\\pos(288,270)}line") != nil)
+        #expect(try decode("0,0,Default,,0,0,0,,{\\pos(96,270)}line") == nil)
     }
 
     /// A cue re-appearing at a NEW time (not a re-decode of the retained window) is a real new line

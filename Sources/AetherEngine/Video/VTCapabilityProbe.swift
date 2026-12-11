@@ -1,4 +1,5 @@
 import Foundation
+import os
 import VideoToolbox
 import CoreMedia
 import AetherLibavcodec
@@ -99,14 +100,75 @@ enum VTCapabilityProbe {
             )
             return fits
         }
-        return hardwareDecodeVerdict(codecpar: codecpar).keepsNativeRoute
+        return routingVerdict(codecpar: codecpar).keepsNativeRoute
     }
 
     /// Strict form of the gate for routes that need a PROVEN hardware session, such as the dual-layer path:
     /// `.unclassifiable` is false here, unlike `canHardwareDecode`, because `SoftwarePlaybackHost` would
     /// hand an unclassifiable stream to libavcodec.
     static func opensHardwareDecoder(codecpar: UnsafePointer<AVCodecParameters>) -> Bool {
-        hardwareDecodeVerdict(codecpar: codecpar).opensHardwareDecoder
+        routingVerdict(codecpar: codecpar).opensHardwareDecoder
+    }
+
+    /// What identifies a format to the probe: everything `hardwareDecodeVerdict` reads.
+    struct FormatKey: Hashable {
+        let codecID: UInt32
+        let profile: Int32
+        let level: Int32
+        let pixelFormat: Int32
+        let width: Int32
+        let height: Int32
+        let configRecord: [UInt8]
+
+        init(codecpar: UnsafePointer<AVCodecParameters>) {
+            let cp = codecpar.pointee
+            codecID = cp.codec_id.rawValue
+            profile = cp.profile
+            level = cp.level
+            pixelFormat = cp.format
+            width = cp.width
+            height = cp.height
+            configRecord = cp.extradata.map {
+                Array(UnsafeBufferPointer(start: $0, count: Int(max(0, cp.extradata_size))))
+            } ?? []
+        }
+    }
+
+    /// Formats a hardware session was already built for, in this process. Only `.supported` is kept.
+    /// A refusal can be passing (the session taken while the panel switches, AE#348, or while other
+    /// sessions hold the decoder), and the load asks again after the switch, so it must not stick.
+    /// Hardware that decoded a format once still decodes it.
+    private static let provenFormats = OSAllocatedUnfairLock(initialState: Set<FormatKey>())
+    /// A ceiling, not a working set: a process sees a handful of formats.
+    static let provenFormatMemory = 64
+
+    /// The routing gates' verdict. One load asks it up to four times for the same stream (the
+    /// dual-layer gate before and after the el_type probe, the routing policy, the undecodable-format
+    /// gate), and each probe is a `VTDecompressionSessionCreate` on the main actor. A proven format
+    /// answers from memory. `SoftwarePlaybackHost` keeps asking `hardwareDecodeVerdict` itself, because
+    /// it opens a decoder with no software fallback and must see a refusal of the moment.
+    static func routingVerdict(codecpar: UnsafePointer<AVCodecParameters>) -> HardwareDecodeVerdict {
+        let codecID = codecpar.pointee.codec_id
+        guard codecID == AV_CODEC_ID_H264 || codecID == AV_CODEC_ID_HEVC else {
+            return hardwareDecodeVerdict(codecpar: codecpar)
+        }
+        let key = FormatKey(codecpar: codecpar)
+        if provenFormats.withLock({ $0.contains(key) }) {
+            EngineLog.emit(
+                "[VTProbe] routingVerdict codec=\(codecID.rawValue) "
+                + "\(codecpar.pointee.width)x\(codecpar.pointee.height) -> supported (proven format, from memory)",
+                category: .engine
+            )
+            return .supported
+        }
+        let verdict = hardwareDecodeVerdict(codecpar: codecpar)
+        if verdict == .supported {
+            provenFormats.withLock { proven in
+                if proven.count >= provenFormatMemory { proven.removeAll() }
+                proven.insert(key)
+            }
+        }
+        return verdict
     }
 
     /// The throwaway session is invalidated immediately; the whole probe costs well under a millisecond and

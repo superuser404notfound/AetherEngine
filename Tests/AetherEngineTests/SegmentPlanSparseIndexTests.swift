@@ -1,8 +1,9 @@
 // Sparse / clustered keyframe-index detection for the VOD segment plan (#64).
 //
-// MPEG-TS / M2TS have no upfront keyframe table (unlike MKV Cues / MP4 stss). The libavformat index
-// holds only what avformat_find_stream_info plus the mid-file cue-prewarm seek happened to scan, so it
-// comes back sparse and clustered (one entry near the start, a handful near the seek point). Trusting
+// MPEG-TS / M2TS have no upfront keyframe table (unlike MKV Cues / MP4 stss). When #64 was
+// reported, the libavformat index held only what avformat_find_stream_info plus the old mid-file
+// cue-prewarm seek happened to scan, so it came back sparse and clustered (one entry near the start,
+// a handful near the seek point). Trusting
 // that as a complete plan yields a single multi-thousand-second first segment; the frag_custom muxer
 // then buffers that whole span in libavformat's interleaver before its first flush, which on a 110 min
 // Blu-ray grew to ~13 GB of RAM and swapped until the device disk filled. keyframeIndexIsTrustworthy

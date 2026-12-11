@@ -98,6 +98,8 @@ What decides now is where the reading came from: a run that overlaps nothing the
 
 Both placement lines name it: `AVPlayer holds it from item 30.557s (audio from 0.057s after the picture)`. `axisErr` stays at its value through this defect, because it compares the picture with AVPlayer's own item time and AVPlayer placed the segment correctly. Only `capErr`, which compares the picture with the engine's `sourceTime`, moves by the logged amount. On the FLAC clip at 20.5 s the `capErr` tail went from `+0.064`..`+0.164` to `+0.017`/`-0.025` (three runs each). A resume at 55 with seeks to 37, 24, 120, 15 and 95 now confirms every placement, where before it composed up to `+0.136`.
 
+**AE#1247: after an exact seek the first range opens at the seek target.** AVPlayer reports the run as held from where it was asked to go, and fills it in down to the segment's start later, on some landings never. On `tc-bframes.mkv` (seg24 at 99.500) a seek to 100.3 waited and read `99.521` (the segment plus its audio lead-in), while seeks to 99.7 and 100.0 read their first range at `99.700` and `100.000`. Those lay within `placementSeamToleranceSeconds` of the seam, so the reading published bases of -0.179 and -0.479 s, and `capErr` stayed at +0.204 and +0.496 for the stretch. A resume at 99.7 did the same. `NativeAVPlayerHost.lastSeekItemSeconds` records every seek target: the host's own seeks, the mount seek, and the jumps AVPlayer reports itself (`timeJumpedNotification`, for AVKit, Control Center and the lock screen). A target at item 0 is not recorded, since nothing lies below it to fill in. The placement sampler takes the value that stood when its placement was published, so a later seek does not change what it filters. A run that opens there (within 2 ms, the CMTime rounding) is left out of the placement reading and the #481 landing reading. The one exception is a target on the seam this session's axis predicts, where the target and the segment's start are the same number; on the playlist position of a timeline that carries an axis they are not, so the raw pass never makes it. A placement whose only run is that one counts as held, so it ends on `opened no run of its own to measure, but AVPlayer holds those bytes` and keeps the composed axis. After the change all five arms read `capErr` within one frame, and a clip whose video starts 83 ms after its audio keeps its 0.083 s axis.
+
 The host's audio delay (AE#464) is part of the lead-in, because it moves the audio inside the segment. Measured on the same clip at 33 s with `--audio-delay 300`: before, the map ran `+0.36` s behind the picture (`capErr`); with the delay counted, it stays inside one frame. At `--audio-delay -300` the audio starts before the picture, the lead-in is zero, and nothing changes.
 
 Round 4 also needs a fixture with B-FRAMES, and `Scripts/timecode-fixture.sh` now writes one (`tc-bframes.mkv`). `-preset ultrafast` disables them, so on `tc-drought.mkv` a segment's dts and pts are one number and the gate's offset is the same either way. On real content they are not: the gate opens on a random-access point in DECODE order, and taking the offset there put the axis `video_delay` frames under the truth on every epoch. The pair isolates exactly that.
@@ -715,6 +717,77 @@ Line art on the same box and source size reads 20 to 22 ms of GPU at 24 fps. The
 - On an M1 (2026-12-07, `aetherctl bench`), the GPU median went from 1.90 to 1.05 ms per frame and the wall time from 2.38 to 1.43 ms.
 - Exact at 1916x1036, 1920x800, 1440x1080, 1919x1079 and 1281x721 sources, and a 2560x1440 target, 8 and 10-bit. Not one sample differs. `LanczosFusedKernelTests` keeps that check in the suite, for the 32 x 64 tile and the 32 x 32 tile that A8 and A10X GPUs take (16 KB of threadgroup memory).
 - The saving is mostly memory traffic. The temp textures were 25 MB per frame written and read back at 3840 wide. An Apple TV has far less bandwidth than an M1 Max, so its gain may differ either way. Not measured there yet.
+
+### EWA Lanczos (`ewaLanczos`)
+
+Measured on 2026-12-06 (quality) and 2026-12-07 (cost, against the fused Lanczos-3 of AE#1225), Apple M1 Max, macOS 27.2.1. The answer first: **On the M1 Max EWA Lanczos costs the same GPU time as the separable Lanczos-3 at 2x and 3x, more at 4/3 and a cropped rip; on an Apple TV 4K (A15) about twice as much (below), and scores 0.2 to 1.3 VMAF NEG lower on every scene.** That made it an option beside `.lanczos`, not its replacement.
+
+Current rule: [api.md › ewaLanczos](api.md#ewalanczos).
+
+**Quality.** The 13 clips and method of [Lanczos for 1080p](#lanczos-for-1080p), one 4K frame each, brought to 1080p three ways and back to 4K. Luma, VMAF 4K NEG and PSNR-Y, means over the 13 scenes. The fused Lanczos-3 gives the same bytes as the two-pass one measured here (`LanczosFusedKernelTests`), so its column still holds.
+
+| Downscale to 1080p | Lanczos-3 | `ewa_lanczos` | `ewa_lanczossharp` | `ewa_lanczos4sharpest` | `ewa_lanczos`, sigmoid |
+|---|---|---|---|---|---|
+| Lanczos, VMAF NEG | 94.99 | 94.57 | 94.66 | 94.08 | 94.71 |
+| Bicubic, VMAF NEG | 94.26 | 93.88 | 93.98 | 93.12 | 94.01 |
+| Area, VMAF NEG | 92.61 | 92.35 | 92.41 | 90.81 | 92.46 |
+| Lanczos, PSNR-Y | 40.74 dB | 40.36 dB | 40.43 dB | 40.60 dB | 40.40 dB |
+
+- No EWA filter was ahead of Lanczos-3 in any of the 39 scene and downscale pairs, except sigmoid once (by 0.02).
+- The sigmoid raised `ewa_lanczos` in 38 of 39 pairs, by 0.12 on average.
+- VMAF does not score how evenly a scaler treats edge directions, which is what EWA changes. Nobody has compared the two on a TV.
+
+**Correctness.** The GPU planes match a double-precision reference of the same math within 1 code (at most 0.06% of samples off by one, 1080p frames of the same scenes, every filter, 8 and 10-bit), with the border of a snapped target exact. On luma they match libplacebo's own polar sampler (7.387.0) within 0.58 codes, the same code on 99.7% of samples.
+
+**Cost.** GPU time per frame, 10-bit, one frame per command buffer, median of 300, back to back, two runs that agreed within 0.01 ms. Lanczos-3 is the fused kernel of AE#1225 (32 x 64 tile):
+
+| Source to target | Kernel | Lanczos-3 | `ewa_lanczos` | `ewa_lanczos4sharpest` |
+|---|---|---|---|---|
+| 1920x1080 to 3840x2160 | repeating | 0.24 ms | 0.24 ms | 0.50 ms |
+| 1920x800 to 3840x1600 | repeating | 0.18 ms | 0.18 ms | 0.37 ms |
+| 1280x720 to 3840x2160 | repeating | 0.22 ms | 0.22 ms | 1.02 ms |
+| 1916x1036 to 3840x2076 | repeating, snapped | 0.23 ms | 0.25 ms | 0.49 ms |
+| 1920x1080 to 2560x1440 | repeating | 0.14 ms | 0.20 ms | 0.57 ms |
+| 1904x800 to 3840x1612 | any ratio | 0.18 ms | 2.22 ms | 4.13 ms |
+
+- Paced at 24 fps, where the GPU clocks down, Lanczos-3 and `ewa_lanczos` both read 0.50 ms and `ewa_lanczos4sharpest` 1.01 ms.
+- `aetherctl bench` (the whole stage) agrees. GPU median 243 us for Lanczos, 239 us for EWA at 1080p, 249 us for 1916x1036 and 2224 us for 1904x800.
+- `ewa_lanczossharp` and the sigmoid cost the same as `ewa_lanczos`. Anti-ringing (0.5) takes it to 0.41 ms at 2x.
+- 8-bit reads the same within 0.01 ms.
+- The repeating kernel is compiled per plan. That takes a few ms when Metal has it cached, and up to 250 ms the first time.
+- The any-ratio kernel spends its time in arithmetic. A threadgroup copy of the table, unrolled loops and row spans each left it at 2.75 to 2.9 ms. That is why the snap exists. 1916x1036 took 2.75 ms on that kernel and 0.24 ms snapped.
+- Every repeating plan in this table fits 16 KB of threadgroup memory (A8, A10X), on both planes and for every filter (`EWAKernelLimitsTests`).
+
+### Which scaler below 1080p (AE#1229)
+
+Measured on 2026-12-10, Apple M1 (7 GPU cores), macOS 27.2. **The answer first: at 720p Lanczos-3 and EWA Lanczos beat the super-resolution chain by 9 to 20 VMAF points and cost a tenth. At SD the super-resolution chain wins on compressed frames, by its ML pass alone.** That is why the automatic route splits at 1024x576 ([api.md › upscalesLowResolutionVideo](api.md#upscaleslowresolutionvideo)).
+
+**Method.** The 13 xiph.org scenes of [Lanczos for 1080p](#lanczos-for-1080p), frame 0 each, cropped to 3840x2160 and taken to 8-bit. Each was brought down with swscale's Lanczos to 1280x720 and to 720x480 (the anamorphic 16:9 DVD frame). Compressed variants: x264 CRF 20 (preset slow) for 720p, MPEG-2 intra at `-q:v 4` for SD (about 48 KB a frame, a DVD I-frame). Each input then ran through the engine's own stages to 3840x2160 (`UpscaleBenchmarkStage`, the stage playback builds), and VMAF NEG (`vmaf_v0.6.1neg`, luma) was taken against the 4K frame. Bilinear is what the Apple TV does without the stage.
+
+| Source | Bilinear | MetalFX alone | ML, then MetalFX (automatic) | ML, then Lanczos-3 | Lanczos-3 | `ewa_lanczos` | `ewa_lanczossharp` |
+|---|---|---|---|---|---|---|---|
+| 720p, clean | 71.04 | 82.28 | 63.66 | 66.07 | **83.62** | 82.47 | 82.77 |
+| 720p, CRF 20 | 59.24 | **68.08** | 57.97 | 59.25 | 67.32 | 66.83 | 67.00 |
+| 480p, clean | 43.91 | 61.54 | 55.97 | 56.97 | **64.06** | 61.40 | 62.12 |
+| 480p, MPEG-2 | 32.42 | 46.06 | **49.23** | 49.26 | 45.96 | 44.76 | 45.18 |
+
+- 720p: Lanczos-3 is ahead of the automatic chain in 13 of 13 scenes clean and 11 of 13 at CRF 20. The ML pass (1.5x) is what costs it: with ML first, the scaler after it hardly matters.
+- 480p MPEG-2: the automatic chain is ahead of Lanczos-3 in 12 of 13 scenes. ML then Lanczos-3 scores the same as ML then MetalFX (49.26 against 49.23), so after the ML pass MetalFX buys nothing but cost.
+- Clean SD frames favour Lanczos-3. Real SD is compressed, so the route follows the MPEG-2 row.
+- VT super resolution on macOS may not be the model tvOS ships. An Apple TV run would settle it.
+
+**On an Apple TV.** The same 52 inputs ran through the automatic stage on an Apple TV 4K (A15, tvOS 27.2.1). Its VMAF matched the Mac's to 0.01 in every row, so tvOS ships the same super-resolution model and the table holds there.
+
+**Cost**, `aetherctl bench` on the M1 and `runPerFrameBenchmarks` on the A15, wall time per frame back to back. M1 medians of two runs (GPU in brackets), then the A15:
+
+| Source to 3840x2160 | Automatic (ML, MetalFX) | MetalFX alone | Lanczos-3 | `ewa_lanczos` |
+|---|---|---|---|---|
+| 720x480 | 15.2 ms (8.1 ms) | | 1.3 ms (0.9 ms) | 14.3 ms (13.6 ms), any-ratio kernel |
+| 1280x720 | 19.9 ms (9.4 ms) | 5.0 ms (4.3 ms) | 1.3 ms (0.9 ms) | 1.6 ms (1.1 ms) |
+| 1920x1080 | | | 1.5 ms (1.0 ms) | 1.7 ms (1.2 ms) |
+| A15: 720x480 | 29.5 ms | | 5.1 ms | 20.3 ms, any-ratio kernel |
+| A15: 1280x720 | 33.9 ms | 16.7 ms | 2.5 ms | 5.3 ms |
+| A15: 1920x1080 | | | 2.8 ms | 6.0 ms |
 
 ### Bed regression in a Debug build (AE#1106)
 

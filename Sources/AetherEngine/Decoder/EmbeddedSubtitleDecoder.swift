@@ -318,7 +318,8 @@ final class EmbeddedSubtitleDecoder {
                     return "i:\(img.cgImage.width)x\(img.cgImage.height)@\(img.position)"
                 }
             }.joined(separator: "\u{1F}")
-            let key = "\(startTime)|\(endTime)|\(contentKey)"
+            // Two `\pos` anchors are two events: stereo 3D ASS draws each line once per eye.
+            let key = "\(startTime)|\(endTime)|\(contentKey)|\(String(describing: placement))"
             if seenKeys.contains(key) { return nil }
             seenKeys.insert(key)
         }

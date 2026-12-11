@@ -413,6 +413,7 @@ final class MP4SegmentMuxer {
         onStorageExhausted: (@Sendable () -> Void)? = nil,
         admitStagingBytes: (@Sendable (URL, Int) -> SegmentWriteAdmission)? = nil,
         discardStaging: (@Sendable (URL) -> Void)? = nil,
+        onStagingBytesWritten: (@Sendable () -> Void)? = nil,
         isOneShot: Bool = false,
         onInitCaptured: @escaping (Data) -> Void
     ) throws {
@@ -472,6 +473,7 @@ final class MP4SegmentMuxer {
         counter.admitStagingBytes = admitStagingBytes
         counter.discardStaging = discardStaging
         counter.onStorageExhausted = onStorageExhausted
+        counter.onBytesWritten = onStagingBytesWritten
         self.byteCounter = counter
 
         let sampleEntryOverride = audio?.soundSampleEntryOverride
@@ -540,6 +542,7 @@ final class MP4SegmentMuxer {
                 }
                 counter.bytesWrittenCurrentSegment += count
                 counter.noteFragmentBytes(count)
+                counter.onBytesWritten?()
             }
         )
 
@@ -1620,6 +1623,8 @@ private final class ByteCounter {
     var writeFailed: Bool = false
     /// Reports a staging write that hit a full volume to the session's cache.
     var onStorageExhausted: (@Sendable () -> Void)?
+    /// Tells a progressive reader of the staging file that it grew (`SegmentCache.noteStagingGrew`).
+    var onBytesWritten: (@Sendable () -> Void)?
 
     /// The two lifetime totals are read by the diagnostics heartbeat while the pump writes them (AE#966).
     private let diagnosticLock = NSLock()

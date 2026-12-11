@@ -285,7 +285,7 @@ enum HDR10PlusMetadataScan {
 
     // MARK: - Complete ST 2094-40 validation
 
-    private static func validT35(_ bytes: UnsafePointer<UInt8>, _ size: Int) -> Bool {
+    static func validT35(_ bytes: UnsafePointer<UInt8>, _ size: Int) -> Bool {
         guard size > t35Header.count, size - t35Header.count <= Int(AV_HDR_PLUS_MAX_PAYLOAD_SIZE),
               t35Header.indices.allSatisfy({ bytes[$0] == t35Header[$0] }),
               let metadata = av_dynamic_hdr_plus_alloc(nil) else { return false }

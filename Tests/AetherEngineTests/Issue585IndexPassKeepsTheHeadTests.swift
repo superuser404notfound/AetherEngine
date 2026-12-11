@@ -3,8 +3,8 @@ import Foundation
 @testable import AetherEngine
 
 /// AE#585: the open phase ends at `probeStreams`, and the very next thing the native path does is
-/// the cue prewarm, a bounded seek into the middle of the title so libavformat loads the container
-/// index. That read is outside the retained head, so #281's drop rule fired on it and threw the
+/// the cue prewarm, a bounded seek so libavformat loads the container index (for example Matroska
+/// Cues at EOF). That read is outside the retained head, so #281's drop rule fired on it and threw the
 /// head away. The cursor is then reset to zero and playback's first read re-fetched the same bytes:
 /// 8 MB re-downloaded per warmed session, the whole warm spent on nothing but the parse.
 ///

@@ -27,8 +27,11 @@ enum ForcedDolbyVisionHDR10Plus {
         dvProfile: Int?,
         dvBLCompatID: Int?,
         isLive: Bool,
-        isSourceSeekable: Bool
+        isSourceSeekable: Bool,
+        hdr10PlusHandling: HDR10PlusHandling
     ) -> Bool {
+        // A session that strips HDR10+ has none to yield to.
+        guard hdr10PlusHandling == .keep else { return false }
         guard forceDolbyVisionOnNonDVDisplay, preferHDR10Plus, !displayTakesDolbyVision,
               dolbyVisionHandling == .automatic, codecID == AV_CODEC_ID_HEVC,
               !isLive, isSourceSeekable else { return false }
@@ -44,8 +47,9 @@ enum ForcedDolbyVisionHDR10Plus {
     }
 
     /// Whether the forced route yields for this session.
-    static func yieldsToHDR10Plus(preferHDR10Plus: Bool, sourceCarriesHDR10Plus: Bool) -> Bool {
-        preferHDR10Plus && sourceCarriesHDR10Plus
+    static func yieldsToHDR10Plus(preferHDR10Plus: Bool, sourceCarriesHDR10Plus: Bool,
+                                  hdr10PlusHandling: HDR10PlusHandling) -> Bool {
+        preferHDR10Plus && sourceCarriesHDR10Plus && hdr10PlusHandling == .keep
     }
 
     /// Bounded walk over the head of `streamIndex`, true once one packet carries validated ST 2094-40.

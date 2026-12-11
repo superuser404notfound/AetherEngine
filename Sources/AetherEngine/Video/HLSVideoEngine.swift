@@ -427,6 +427,24 @@ public final class HLSVideoEngine: @unchecked Sendable {
         return _videoPacketTap
     }
 
+    /// `LoadOptions.hdr10PlusHandling == .strip`, handed to every producer the session builds.
+    var stripsHDR10Plus = false
+
+    /// Per-packet Dolby Vision RPU / HDR10+ observer. Lock-guarded like the frame time observer.
+    private let packetMetadataObserverLock = NSLock()
+    private var _videoPacketMetadataObserver: VideoPacketMetadataObserver?
+
+    func setVideoPacketMetadataObserver(_ observer: VideoPacketMetadataObserver?) {
+        packetMetadataObserverLock.lock()
+        _videoPacketMetadataObserver = observer
+        packetMetadataObserverLock.unlock()
+    }
+
+    private func videoPacketMetadataObserverSnapshot() -> VideoPacketMetadataObserver? {
+        packetMetadataObserverLock.lock(); defer { packetMetadataObserverLock.unlock() }
+        return _videoPacketMetadataObserver
+    }
+
     private func nativeVideoFrameTimeObserverSnapshot() -> NativeVideoFrameTimeObserver? {
         frameTimeObserverLock.lock(); defer { frameTimeObserverLock.unlock() }
         return _nativeVideoFrameTimeObserver
@@ -700,6 +718,20 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// `"Stream-copy (EAC3+JOC Atmos)"`, `"Stream-copy (<CODEC>)"`, `"<CODEC> → FLAC bridge"`.
     /// nil when no audio pipeline is live.
     public internal(set) var audioPipelineDescription: String?
+    /// The E-AC-3 JOC stream-copy session's object check (see `EAC3JOCObjectsProbe`); nil on every
+    /// other audio route. Set by the audio cascade, handed to every producer and to the provider.
+    var jocObjectsProbe: EAC3JOCObjectsProbe?
+
+    /// `audioPipelineDescription` as AVPlayer actually decodes it: a JOC track whose init went out
+    /// without the JOC extension plays its core, not Atmos.
+    var servedAudioPipelineDescription: String? {
+        if jocObjectsProbe?.servesCoreOnly == true { return Self.jocCoreOnlyPipelineDescription }
+        return audioPipelineDescription
+    }
+    static let jocCoreOnlyPipelineDescription = "Stream-copy (EAC3 5.1 core; Atmos objects decode silent)"
+    /// The label changed after load: the JOC probe sent the init without its extension, which happens
+    /// when AVPlayer first asks for it, after `activeAudioDecoder` was published.
+    var onAudioPipelineDescriptionChanged: (@Sendable (String) -> Void)?
 
     /// AE#462: the same cascade result as a typed fact, so a host can act on it. The label above is
     /// for a human and cannot separate the two ways of ending up with no pipeline: a source that has
@@ -1044,8 +1076,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
     var parksSegmentsAtStop = false
     /// A parked session this one matched on its key, until the segment plan decides.
     private var parkedCandidate: ParkedSegmentSession?
-    /// AE#1095: this session's file when its cue prewarm hit the cap (or was skipped on a parked
-    /// session's word) and the plan fell back to the uniform stride. Travels with a park.
+    /// AE#1095: this session's file when its cue prewarm left no usable index (or was skipped on a
+    /// parked session's word) and the plan fell back to the uniform stride. Travels with a park.
     private(set) var unindexedSource: ParkedSegmentSession.UnindexedSource?
     /// AE#1095: this session's first segments came from a parked session, so its first producer
     /// may position the demuxer on its own thread instead of inside `prepare()`.
@@ -1318,6 +1350,24 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// Cue-prewarm seek deadline. MKV Cues resolve in under 1 s; a missing/out-of-bounds index
     /// degrades into a multi-GB linear scan. Beyond this, abort and build a uniform-stride plan.
     static let cuePrewarmTimeout: TimeInterval = 10.0
+
+    /// Where the cue prewarm seeks past the first indexed keyframe (or past zero when none is
+    /// indexed yet). Any seek makes the demuxer load the index; landing just past the first keyframe
+    /// stays in the head the open already read without falling below entry 0 on delayed-start titles.
+    static let cuePrewarmTargetSeconds: Double = 0.001
+
+    /// Target timestamp for the cue prewarm seek. Adds `cuePrewarmTargetSeconds` to the earliest
+    /// keyframe already indexed at open when non-negative, so a file whose video starts past 1 ms
+    /// (for example 42 or 80 ms, or a broadcast cut with a nonzero start time) still hits entry 0
+    /// on a backward index search instead of scanning clusters forward.
+    static func cuePrewarmTarget(openKeyframes: [Int64], videoTimeBase: AVRational) -> Double {
+        guard let firstPTS = openKeyframes.min(), videoTimeBase.num > 0, videoTimeBase.den > 0 else {
+            return cuePrewarmTargetSeconds
+        }
+        let firstSeconds = Double(firstPTS) * Double(videoTimeBase.num) / Double(videoTimeBase.den)
+        guard firstSeconds.isFinite, firstSeconds >= 0 else { return cuePrewarmTargetSeconds }
+        return firstSeconds + cuePrewarmTargetSeconds
+    }
 
     struct SessionCacheBudgetResolution: Sendable, Equatable {
         let requestedBytes: Int?
@@ -1970,7 +2020,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         // encoder-side reorder artifact rather than an origin, so it clamps to 0.
         let formatStart = dem.formatStartTime
         sourceStartSeconds = formatStart == Int64.min ? 0 : max(0, Double(formatStart) / Double(AV_TIME_BASE))
-        let durationSeconds = dem.duration
+        var durationSeconds = dem.duration
         var plan: [Segment]
         var keyframeBytePositions: [Int64: Int64] = [:]
         planKeyframeAdvanceTicks = 0
@@ -2010,19 +2060,19 @@ public final class HLSVideoEngine: @unchecked Sendable {
             dem.decideCompositionOffsetRepair()
 
             // AE#585: everything from here to the cursor reset in step 6 is index work, and it ends
-            // where it began. Without this bracket the prewarm's seek to the middle reads as
+            // where it began. Without this bracket the prewarm's read of the index reads as
             // playback moving away, the retained head is released, and playback's first read at
             // offset zero re-fetches the bytes the open (or the warm) already paid for.
             dem.beginIndexPass()
 
-            // 2. Prewarm MKV Cues so libavformat's keyframe index is populated (1-2 byte-range reads).
-            //    Bounded: a missing/out-of-bounds Cues index degrades into a multi-GB linear scan;
-            //    abort past the deadline and fall back to the uniform-stride plan.
+            // 2. Prewarm Matroska Cues (or the ASF index) so libavformat's keyframe index is populated.
+            //    Bounded: an out-of-bounds Cues index can still degrade into a long scan; abort past the
+            //    deadline and fall back to the uniform-stride plan.
             //    #268: a segmented time-seekable source (HLS VOD ingest) has no index libavformat could
             //    load, and each reposition refetches a segment, so prewarming would buy the same
             //    uniform-stride plan for the price of two segment downloads at every session start.
-            // A lazily indexed fragmented MP4 is the DASH case here too. The seek would read
-            // one fragment at the midpoint and the plan comes from the mfra instead.
+            // A lazily indexed fragmented MP4 is the DASH case here too. The seek would index one
+            // fragment and nothing more, and the plan comes from the mfra instead.
             let lazyFragments = !dem.lazyFragmentRandomAccessStartsSeconds.isEmpty
             // Whether the plan below may record this file as one without a usable index.
             var prewarmFoundNoIndex = false
@@ -2032,7 +2082,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
                 // its size and duration is caught there and costs only this reuse.
                 prewarmFoundNoIndex = true
                 EngineLog.emit(
-                    "[HLSVideoEngine] cue prewarm: skipped, the parked session of this file hit the cap "
+                    "[HLSVideoEngine] cue prewarm: skipped, the parked session of this file found no usable index "
                     + "and fell back to the uniform stride (\(parked.byteSize) bytes, AE#1095)")
             } else if !Self.cuePrewarmMayRun(hasSegmentedReader: dem.timeSeekableReader != nil,
                                       isSourceSeekable: dem.isSourceSeekable,
@@ -2047,16 +2097,53 @@ public final class HLSVideoEngine: @unchecked Sendable {
                         : "[HLSVideoEngine] cue prewarm: skipped for a forward-only source (the seek would be a linear read, "
                           + "and the prefix it consumes is the producer's only pass)"
                 )
+            } else if !Self.cuePrewarmCanLoadIndex(containerFormatName: dem.containerFormatName,
+                                                   isDiscSource: dem.isDiscSource) {
+                EngineLog.emit(
+                    "[HLSVideoEngine] cue prewarm: skipped, a seek loads no index in "
+                    + (dem.isDiscSource ? "a disc title" : "\(dem.containerFormatName ?? "this container")")
+                    + " (it reads its index at open, or has none)")
             } else {
-                let prewarmStart = DispatchTime.now()
-                let prewarmOK = dem.seekBounded(to: durationSeconds * 0.5, timeout: Self.cuePrewarmTimeout)
-                let prewarmMs = Double(DispatchTime.now().uptimeNanoseconds - prewarmStart.uptimeNanoseconds) / 1_000_000
-                if prewarmOK {
-                    EngineLog.emit("[HLSVideoEngine] cue prewarm: seek to \(String(format: "%.1f", durationSeconds * 0.5))s took \(String(format: "%.1f", prewarmMs))ms")
+                let openKeyframes = dem.indexedKeyframeEntries(streamIndex: videoIndex).map(\.pts)
+                if Self.keyframeIndexIsCompleteAtOpen(
+                    keyframes: openKeyframes,
+                    videoTimeBase: videoTimeBase, sourceDurationSeconds: durationSeconds) {
+                    EngineLog.emit(
+                        "[HLSVideoEngine] cue prewarm: skipped, the index read at open already covers the title")
                 } else {
-                    prewarmFoundNoIndex = true
-                    EngineLog.emit("[HLSVideoEngine] cue prewarm: capped at \(String(format: "%.1f", prewarmMs))ms (no usable Cues index, index points past EOF or is absent); building plan from whatever keyframes were scanned")
+                    let prewarmStart = DispatchTime.now()
+                    // Near the start, not the middle: the demuxer loads its whole index on the first seek
+                    // wherever it lands, and a target in the middle cost a read there, or with no Cues a
+                    // linear scan up to the cap. Offset past the first indexed keyframe so a delayed-start
+                    // title still hits entry 0 on a backward index lookup. The cursor goes back to zero in step 6 either way.
+                    let targetSeconds = Self.cuePrewarmTarget(openKeyframes: openKeyframes, videoTimeBase: videoTimeBase)
+                    let prewarmOK = dem.seekBounded(to: targetSeconds, timeout: Self.cuePrewarmTimeout)
+                    let prewarmMs = Double(DispatchTime.now().uptimeNanoseconds - prewarmStart.uptimeNanoseconds) / 1_000_000
+                    // AE#1095: what the seek left behind decides the memo, not whether it ran out of time.
+                    // Without the midpoint scan a file with no Cues no longer hits the cap, so the cap
+                    // alone would never record it.
+                    // Against the duration the loaded Cues settle: an ffmpeg-written Matroska that declares
+                    // its end timestamp (AE#1236) would otherwise read as having no index.
+                    let loadedIndex = prewarmOK && Self.keyframeIndexIsTrustworthy(
+                        keyframes: dem.indexedKeyframeEntries(streamIndex: videoIndex).map(\.pts),
+                        videoTimeBase: videoTimeBase, sourceDurationSeconds: dem.duration)
+                    prewarmFoundNoIndex = !loadedIndex
+                    if prewarmOK {
+                        EngineLog.emit("[HLSVideoEngine] cue prewarm: seek took \(String(format: "%.1f", prewarmMs))ms, "
+                                       + (loadedIndex ? "index loaded" : "no usable index (no Cues, or they point past EOF)"))
+                    } else {
+                        EngineLog.emit("[HLSVideoEngine] cue prewarm: capped at \(String(format: "%.1f", prewarmMs))ms (no usable Cues index, index points past EOF or is absent); building plan from whatever keyframes were scanned")
+                    }
                 }
+            }
+
+            // AE#1236: the prewarm loaded the Cues, which is what tells an ffmpeg-written Matroska
+            // Duration (the end timestamp) from a span. Read it again before the plan uses it.
+            let indexedDuration = dem.duration
+            if indexedDuration != durationSeconds {
+                EngineLog.emit("[HLSVideoEngine] duration after the index load: "
+                    + "\(String(format: "%.3f", durationSeconds))s -> \(String(format: "%.3f", indexedDuration))s (AE#1236)")
+                durationSeconds = indexedDuration
             }
 
             // 3. Build the segment plan. Uses the same cut algorithm as libavformat's hls muxer
@@ -2203,8 +2290,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
                 if prewarmFoundNoIndex, let byteSize = dem.resolvedSourceByteSize {
                     unindexedSource = .init(byteSize: byteSize, durationSeconds: durationSeconds)
                 }
-                // A sparse/clustered index (MPEG-TS / M2TS: no Cues, only what find_stream_info + the
-                // mid-file seek scanned) would otherwise build a multi-thousand-second first segment that
+                // A sparse/clustered index (MPEG-TS / M2TS: no Cues, only what find_stream_info
+                // scanned) would otherwise build a multi-thousand-second first segment that
                 // the frag_custom muxer buffers whole in RAM (#64). A bunched index (remote MKV whose Cues
                 // tail read failed: only open-time keyframes, all within the first few seconds) would build
                 // a single whole-file segment AVPlayer loads zero tracks from (#91). Report both witnesses.
@@ -2350,7 +2437,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             videoExtradataOverride = nil
         }
 
-        // 6. Reset demuxer cursor to 0 (cue prewarm moved it mid-file). Skipped for live
+        // 6. Reset demuxer cursor to 0 (the cue prewarm moved it to the index). Skipped for live
         //    (no prewarm, forward-only feed), and for a forward-only VOD source: the prewarm did not
         //    run there, so the cursor never left the head, and a seek on a pb that cannot rewind
         //    drops the probe's buffered packets and leaves matroskadec resyncing from wherever the
@@ -2358,7 +2445,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         if !isLiveSession {
             if dem.isSourceSeekable { dem.seek(to: 0) }
             dem.endIndexPass()      // AE#585: the next read that lands outside a span is playback's
-            // The prewarm left the streaming connection mid-file, so playback's first miss past the
+            // The prewarm left the streaming connection at the index, so playback's first miss past the
             // retained head was a 4 MB detour block, which on a one-request origin waited its full
             // 4 s budget for the slot that connection held (first frame 11 s on a 1080p MKV). Playback
             // starts here: the first miss anchors the connection, as a restart's does (AE#782).
@@ -2926,6 +3013,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             audioLanguage: servedAudioLanguage,
             audioChannelCount: servedAudioChannels,
             audioIsAtmosStreamCopy: servedAudioIsAtmosStreamCopy,
+            jocObjectsProbe: servedAudioIsAtmosStreamCopy ? jocObjectsProbe : nil,
             audioMenuChoices: savedAudioConfig == nil ? [] : audioTrackChoicesForSession,
             servedAudioTrackID: Int(audioStreamIndex),
             videoLayout: stereoSignal != nil ? StereoVideoSignal.videoLayout : nil,
@@ -3188,6 +3276,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
             }
         }
         self.servedSourceIsHDR = videoRange != .sdr
+        self.servedVideoRange = videoRange
+        self.servedDolbyVisionNeedsMasterBrand = prov.masterSupplementalCodecs != nil
         self.servedDolbyVisionConversion = convertP7ToProfile81 ? .profile7ToProfile81 : nil
         EngineLog.emit("[HLSVideoEngine] serving on \(url.absoluteString) (dvModeAvailable=\(dvModeAvailable) effectiveDvMode=\(effectiveDvMode) panelIsHDR=\(panelIsInHDRMode) displaySupportsHDR=\(displaySupportsHDR) matchContent=\(matchContentEnabled) sourceIsHDR=\(videoRange != .sdr || effectiveDvMode) useMaster=\(useMasterPlaylist) videoRange=\(videoRange) dvVariant=\(dvVariant) audioLang=\(servedAudioLanguage ?? "none"))")
         return url
@@ -3297,6 +3387,19 @@ public final class HLSVideoEngine: @unchecked Sendable {
 
     /// The served video stream is H.264, read off this session's own codecpar after `start()`.
     private(set) var servedVideoIsH264: Bool = false
+
+    /// The range the mounted route serves (`CodecRoute.videoRange`), which is what reaches the display:
+    /// SDR for a Dolby Vision Profile 8.2 whose record the route strips, whatever the source's record
+    /// claims. Read after `start()`; feeds `AetherEngine.dynamicRangeState`.
+    private(set) var servedVideoRange: HLSVideoRange = .sdr
+
+    /// The served Dolby Vision reaches the display only through the primary master's SUPPLEMENTAL-CODECS
+    /// brand (`db1p` / `db4h`): a cross-compatible Profile 8.1, 8.4, a converted 7, or AV1 10.1 / 10.4,
+    /// whose sample entry is the base layer's own. The reduced master and the media playlist drop that
+    /// brand, and without it AVPlayer presents the HDR10 or HLG base (see `CodecRoutePolicy`). False for a
+    /// route that carries Dolby Vision in its sample entry (`dvh1` / `dav1`) and for one with none.
+    /// Read after `start()`; feeds `AetherEngine.dynamicRangeState`.
+    private(set) var servedDolbyVisionNeedsMasterBrand = false
 
     /// The Dolby Vision rewrite the producer applies to every served video packet, nil when it serves the
     /// source's own profile. Read after `start()`; published as `AetherEngine.dolbyVisionConversion`.
@@ -4337,7 +4440,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
             },
             cleanup: { custom?.reader.close() },
             convertP7ToProfile81: cfg.convertP7ToProfile81,
-            nalFraming: framing)
+            nalFraming: framing,
+            stripHDR10PlusCodec: stripsHDR10Plus ? cfg.codecpar.pointee.codec_id : nil)
         return IFrameRendition(
             entries: entries,
             cache: cache,
@@ -4499,6 +4603,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         // a gap where nobody claims the link.
         prod.sideReaderLinkGate = sideReaderLinkGate
         prod.playedMediaLedger = playedMediaLedger
+        prod.jocObjectsProbe = jocObjectsProbe
         prod.sourceAnnouncesDiscontinuities = liveSourceAnnouncesDiscontinuities
         prod.onFirstHDR10PlusDetected = { [weak self] in
             self?.notifyHDR10PlusOnce()
@@ -4561,6 +4666,10 @@ public final class HLSVideoEngine: @unchecked Sendable {
         }
         prod.videoPacketTapProvider = { [weak self] in
             self?.videoPacketTapSnapshot()
+        }
+        prod.stripsHDR10Plus = stripsHDR10Plus
+        prod.videoPacketMetadataObserverProvider = { [weak self] in
+            self?.videoPacketMetadataObserverSnapshot()
         }
         // Sodalite#32: build the tap routes lazily on the first producer that has stores + stream
         // indices (the host sets both before start()), then wire the tap onto every producer.
@@ -4975,6 +5084,10 @@ public final class HLSVideoEngine: @unchecked Sendable {
         guard let held = ranges.first(where: {
             $0.0.isFinite && $0.1.isFinite && $0.0 <= landingItemSeconds && landingItemSeconds <= $0.1
         }) else { return nil }
+        // AE#1247: a run that opens at the landing is the seek itself, not the segment's position.
+        // The sampler reads again once AVPlayer has filled it in below.
+        guard !runOpensAtSeekLanding(
+            held.0, seekLanding: landingItemSeconds, exemptSeam: nil) else { return nil }
         // AE#1211: where the picture of the run begins, which is the held start less the time its
         // opening segment's audio starts late.
         let holding = (held.0 - openingAudioLeadIn, held.1)
@@ -5117,20 +5230,53 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// that read -10.125. The same burst on the wide fixture adopted a run 41.667 s away by the
     /// disjoint-from-the-baseline test, for a segment whose bytes were nowhere near it.
     static func placementRunStart(
-        ranges: [(Double, Double)], predictedSeam: Double, rawSeam: Double? = nil
+        ranges: [(Double, Double)], predictedSeam: Double, rawSeam: Double? = nil,
+        seekLanding: Double? = nil
     ) -> (start: Double, source: ReadingSource)? {
-        if let own = runOpening(at: predictedSeam, in: ranges) { return (own, .ownRun) }
-        if let raw = rawSeam, let rebuilt = runOpening(at: raw, in: ranges) {
+        if let own = runOpening(
+            at: predictedSeam, in: ranges, seekLanding: seekLanding, landingOnSeamReads: true) {
+            return (own, .ownRun)
+        }
+        if let raw = rawSeam, let rebuilt = runOpening(
+            at: raw, in: ranges, seekLanding: seekLanding, landingOnSeamReads: false) {
             return (rebuilt, .rebuiltTimeline)
         }
         return nil
     }
 
-    private static func runOpening(at seam: Double, in ranges: [(Double, Double)]) -> Double? {
+    private static func runOpening(
+        at seam: Double, in ranges: [(Double, Double)], seekLanding: Double?, landingOnSeamReads: Bool
+    ) -> Double? {
         return ranges
-            .filter { $0.0.isFinite && abs($0.0 - seam) <= placementSeamToleranceSeconds }
+            .filter {
+                $0.0.isFinite && abs($0.0 - seam) <= placementSeamToleranceSeconds
+                    && !runOpensAtSeekLanding(
+                        $0.0, seekLanding: seekLanding, exemptSeam: landingOnSeamReads ? seam : nil)
+            }
             .min(by: { abs($0.0 - seam) < abs($1.0 - seam) })?.0
     }
+
+    /// AE#1247: after an exact seek AVPlayer first reports a run that opens at the seek target and
+    /// only later, on some landings never, fills it in down to where the segment starts. That first
+    /// run says where AVPlayer was asked to go, not where it put the bytes, so a reading has to wait
+    /// for the backfill. Measured on `tc-bframes.mkv` (seg24 at 99.500): a seek to 99.7 read a base of
+    /// -0.179 s and a seek to 100.0 one of -0.479 s, and `sourceTime` stayed that far behind the
+    /// picture for the whole stretch. A landing further than `placementSeamToleranceSeconds` into the
+    /// segment was never affected, because its first run was out of reach anyway.
+    ///
+    /// `exemptSeam` is the one seam where a landing still reads: the position this session's axis
+    /// predicts, where the target and the segment's start are the same number. On the playlist
+    /// position of a timeline that carries an axis they are not, so the raw pass and the #481 landing
+    /// reading never exempt anything.
+    static func runOpensAtSeekLanding(_ runStart: Double, seekLanding: Double?, exemptSeam: Double?) -> Bool {
+        guard let seekLanding, abs(runStart - seekLanding) <= seekLandingMatchSeconds else { return false }
+        guard let exemptSeam else { return true }
+        return abs(seekLanding - exemptSeam) > seekLandingMatchSeconds
+    }
+
+    /// The seek goes out as a CMTime at timescale 600, so a target can move by up to 1/1200 s on the
+    /// way. Two milliseconds covers that and stays below half a frame at 240 fps.
+    static let seekLandingMatchSeconds = 0.002
 
     /// How far from its predicted seam a run can open and still be this placement's.
     ///
@@ -5145,8 +5291,19 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// nobody holds never moved the axis. The reporter's run 1 kept a composition of -28.028 s for a
     /// placement whose producer was torn down with its segment discarded: unmeasurable, kept, and
     /// 4.5 s later the next measurable placement found the axis 33 ms from where it stood before it.
-    static func placementIsHeld(ranges: [(Double, Double)], seam: Double) -> Bool {
-        return ranges.contains { $0.0.isFinite && $0.1.isFinite && $0.0 <= seam && seam <= $0.1 }
+    static func placementIsHeld(
+        ranges: [(Double, Double)], seam: Double, seekLanding: Double? = nil
+    ) -> Bool {
+        return ranges.contains {
+            guard $0.0.isFinite, $0.1.isFinite else { return false }
+            if $0.0 <= seam && seam <= $0.1 { return true }
+            // AE#1247: a run AVPlayer opened at the seek target inside this segment holds its bytes
+            // from there on, and on some landings it never fills in below (seg24 at 99.500, seeks to
+            // 99.7 and 100.0). That is a placement nobody could measure, not one that never landed.
+            let above = $0.0 - seam
+            return above > seekLandingMatchSeconds && above <= placementSeamToleranceSeconds
+                && runOpensAtSeekLanding($0.0, seekLanding: seekLanding, exemptSeam: nil)
+        }
     }
 
     /// What a placement measured out of AVPlayer's own buffer says the axis is.

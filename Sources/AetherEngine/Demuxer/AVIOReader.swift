@@ -947,6 +947,15 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         return deliveryGapEnds
     }
 
+    /// How long each generation ended by the gap or trickle watchdog had run, newest last, on the
+    /// reader's own clock. A test that times replacements by the origin's request stamps measures the
+    /// origin's accept thread too, which a loaded runner delays for one connection and not the next.
+    var watchdogEndLifetimesForTesting: [Double] {
+        winCond.lock()
+        defer { winCond.unlock() }
+        return watchdogEndLifetimes
+    }
+
     /// The delivery gap the watchdog would judge right now. A test reads it to state the invariant
     /// the field case turns on: a stretch with no read outstanding does not accumulate against the
     /// read that follows it.
@@ -1069,6 +1078,14 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     private var forwardWaitActive = false
     private var trickleEnds = 0
     private var deliveryGapEnds = 0
+    private var watchdogEndLifetimes: [Double] = []
+
+    /// Caller holds `winCond`. Bounded, since it only feeds `watchdogEndLifetimesForTesting`.
+    private func recordWatchdogEndLocked() {
+        if watchdogEndLifetimes.count >= 64 { watchdogEndLifetimes.removeFirst() }
+        watchdogEndLifetimes.append(
+            Double(DispatchTime.now().uptimeNanoseconds - connStartedAt.uptimeNanoseconds) / 1_000_000_000)
+    }
 
     /// #309: earliest time the read loop may replace a FAULTED connection from the serve path.
     /// The failure ladder there cannot sleep (see `chargeFaultedRunwayRefill`), so its backoff is
@@ -2728,9 +2745,9 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             // and holding megabytes for a return that is not coming is just footprint.
             //
             // AE#585: unless the host is running its index pass, where neither half of that premise
-            // holds. The cue prewarm seeks to the middle for the container's index and the cursor is
-            // reset to zero straight after, so a drop here throws the head away one read before
-            // playback asks for exactly those bytes.
+            // holds. The cue prewarm seeks to load the container's index (for example Matroska Cues at
+            // EOF) and the cursor is reset to zero straight after, so a drop here throws the head away
+            // one read before playback asks for exactly those bytes.
             if !openPhaseActive, !indexPassActive, !headSpan.isEmpty,
                spanPos < 0 || spanPos >= Int64(headSpan.count) {
                 // AE#958: the read that drops the head is usually the one about to reconnect at its
@@ -4642,6 +4659,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         connEnded = true
         activeTransfer = nil
         deliveryGapEnds += 1
+        recordWatchdogEndLocked()
         let frontier = winStart + Int64(window.count)
         let ahead = window.count - max(0, Int(position - winStart))
         let sawData = connFirstDataSeen
@@ -4706,6 +4724,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         connEnded = true
         activeTransfer = nil
         trickleEnds += 1
+        recordWatchdogEndLocked()
         winCond.broadcast()
         winCond.unlock()
         transfer.cancelTransfer()

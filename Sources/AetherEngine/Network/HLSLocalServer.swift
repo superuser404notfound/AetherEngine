@@ -1068,6 +1068,12 @@ final class HLSLocalServer: @unchecked Sendable {
             var on: Int32 = 1
             _ = setsockopt(clientFd, SOL_SOCKET, SO_NOSIGPIPE, &on,
                            socklen_t(MemoryLayout<Int32>.size))
+            // A chunked serve is three sends per chunk (size line, bytes, CRLF). With Nagle on, the
+            // small ones wait for the ACK of the one before, which the client delays. No SO_SNDTIMEO
+            // here: `writeAll` treats every error but EINTR as fatal, and AVPlayer stops reading for
+            // as long as its buffer is full, so a send timeout would cut healthy paused connections.
+            _ = setsockopt(clientFd, IPPROTO_TCP, TCP_NODELAY, &on,
+                           socklen_t(MemoryLayout<Int32>.size))
             let acceptedAt = Self.uptimeSeconds()
 
             stateLock.lock()
@@ -1706,7 +1712,8 @@ final class HLSLocalServer: @unchecked Sendable {
         let provider = self.provider
         var sent = 0
         while true {
-            switch reader.next() {
+            // A client that left mid-segment ends the serve at once, not when the producer is done.
+            switch reader.next(isCancelled: { Self.peerHasClosed(fd) }) {
             case .bytes(let data):
                 guard writeAll(fd: fd, data: Self.chunkFrameHeader(size: data.count), path: "\(path) [chunk size]"),
                       writeAll(fd: fd, data: data, path: path),
@@ -1725,6 +1732,11 @@ final class HLSLocalServer: @unchecked Sendable {
                     "[HLSLocalServer] \(path): the producer abandoned this segment after \(sent) B sent; "
                     + "closing so AVPlayer asks for it again",
                     category: .hlsServer)
+                return false
+            case .cancelled:
+                EngineLog.emit(
+                    "[HLSLocalServer] \(path): the client closed the connection after \(sent) B sent",
+                    category: .hlsServer, level: .verbose)
                 return false
             }
         }

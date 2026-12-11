@@ -127,6 +127,47 @@ struct ProgressiveSegmentDeliveryTests {
         #expect(reader.next(pollInterval: 0.01, idleTimeout: 0.2) == .abandoned)
     }
 
+    private final class Outcome: @unchecked Sendable {
+        private let lock = NSLock()
+        private var next: ProgressiveSegmentReader.Next?
+        func set(_ value: ProgressiveSegmentReader.Next) { lock.lock(); next = value; lock.unlock() }
+        var value: ProgressiveSegmentReader.Next? { lock.lock(); defer { lock.unlock() }; return next }
+    }
+
+    @Test("a parked reader wakes when the producer reports a write, not at its fallback poll",
+          .timeLimit(.minutes(3)))
+    func parkedReaderWakesOnReportedWrite() async throws {
+        let cache = makeCache()
+        defer { cache.close() }
+        let (staging, handle) = try makeStaging(cache, index: 6)
+        defer { try? handle.close() }
+        cache.beginInProgress(index: 6, stagingPath: staging)
+        let reader = try #require(ProgressiveSegmentReader(cache: cache, index: 6, stagingPath: staging))
+        let outcome = Outcome()
+        // Fallback poll and idle limit both past the time limit: only the report can bring the bytes
+        // in time. The close in the defer releases the thread if it never does.
+        Thread.detachNewThread { outcome.set(reader.next(pollInterval: 600, idleTimeout: 600)) }
+        try await waitFor { cache.hasParkedProgressiveReader }
+        let body = bytes(2048, seed: 6)
+        handle.write(body)
+        cache.noteStagingGrew()
+        try await waitFor { outcome.value != nil }
+        #expect(outcome.value == .bytes(body))
+    }
+
+    @Test("a reader whose client has gone ends as cancelled instead of waiting for the producer",
+          .timeLimit(.minutes(3)))
+    func readerEndsWhenTheClientHasGone() throws {
+        let cache = makeCache()
+        defer { cache.close() }
+        let (staging, handle) = try makeStaging(cache, index: 8)
+        defer { try? handle.close() }
+        cache.beginInProgress(index: 8, stagingPath: staging)
+        let reader = try #require(ProgressiveSegmentReader(cache: cache, index: 8, stagingPath: staging))
+        // A short idle limit, so a reader that ignores the client fails here as `.abandoned`, not by hanging.
+        #expect(reader.next(pollInterval: 600, idleTimeout: 2, isCancelled: { true }) == .cancelled)
+    }
+
     @Test("with the option off, a segment being written is not served until its cut")
     func offWaitsForTheCut() throws {
         let cache = makeCache()

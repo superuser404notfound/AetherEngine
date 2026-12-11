@@ -39,7 +39,7 @@ AetherEngine is a video and audio player engine for iOS, tvOS, macOS and visionO
 - **Dolby Atmos:** E-AC-3 Atmos is passed through untouched, to HDMI receivers and to AirPods with spatial audio.
 - **Lossless height channels from TrueHD and DTS:X** (the overhead speakers of a Blu-ray Atmos or DTS:X mix), as an optional component.
 - **Audio shaping:** dialogue lift, night mode and a loudness target for quiet films, all opt-in.
-- **Upscaling:** low-resolution SDR video scaled up to the display, with a line-art scaler for animation, and Lanczos-3 for 1080p, opt-in.
+- **Upscaling:** low-resolution SDR video scaled up to the display, with a line-art scaler for animation, and Lanczos-3 (or libplacebo's EWA Lanczos) for 1080p, opt-in.
 - **Tone mapping:** HDR10 titles brighter than the display mapped down to its peak by the engine instead of the TV, opt-in.
 - **Subtitles of every kind:** text, ASS, PGS, DVB, DVD, teletext, closed captions, external files, and subtitles that survive Picture in Picture and AirPlay.
 - **Live TV:** the engine reads live HLS itself, with DVR timeshift (pause and rewind live TV), recording over the same connection, and recovery when a channel breaks.
@@ -51,7 +51,7 @@ AetherEngine is a video and audio player engine for iOS, tvOS, macOS and visionO
 Add the package:
 
 ```swift
-.package(url: "https://github.com/superuser404notfound/AetherEngine", from: "7.79.1")
+.package(url: "https://github.com/superuser404notfound/AetherEngine", from: "7.81.0")
 ```
 
 Play a video:
@@ -106,7 +106,7 @@ Also available as a searchable site: **[aetherengine.superuser404.de](https://ae
 
 ## Requirements
 
-iOS 18, tvOS 18, macOS 15 and visionOS 1, built with Xcode 27 (Swift 6.4). Toolchains, CI and older OS versions: [Installation › Requirements](docs/installation.md#requirements).
+iOS 17.4, tvOS 17.4, macOS 14.4 and visionOS 1, built with Xcode 27 (Swift 6.4). Toolchains, CI and older OS versions: [Installation › Requirements](docs/installation.md#requirements).
 
 ## Optional components
 

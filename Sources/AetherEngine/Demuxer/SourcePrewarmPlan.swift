@@ -10,8 +10,8 @@ import Foundation
 ///   was reported about, and
 /// - a Matroska whose SeekHead names a level-1 object that lies past the warm head. Its Cues are
 ///   the usual one, and `HLSVideoEngine`'s cue prewarm makes that read a certainty rather than a
-///   possibility: right after the open it seeks to the middle of the title so libavformat loads
-///   the index, which is priced in its own comment as "1-2 byte-range reads". `read_header` adds
+///   possibility: right after the open it seeks just past the first indexed keyframe so libavformat
+///   loads the index (AE#1239; before that it seeked to the middle). `read_header` adds
 ///   the same shape for every non-Cues object the SeekHead points at (Tags, Chapters,
 ///   Attachments), because `matroska_execute_seekhead` parses those on the spot and defers only
 ///   the Cues.

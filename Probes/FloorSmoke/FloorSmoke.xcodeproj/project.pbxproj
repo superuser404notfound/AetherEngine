@@ -1,0 +1,406 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		16EF48036928868628BD8824 /* FloorSmokeApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00E471531FBE915D803B4267 /* FloorSmokeApp.swift */; };
+		2BB998750C0622A17722CD9B /* AetherEngine in Frameworks */ = {isa = PBXBuildFile; productRef = 7F85D32F2E02E6035FCBA199 /* AetherEngine */; };
+		ED382A7DF302D061B04B82D4 /* FloorSmokeApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 00E471531FBE915D803B4267 /* FloorSmokeApp.swift */; };
+		FC69847D3EFBB6FDB7643189 /* AetherEngine in Frameworks */ = {isa = PBXBuildFile; productRef = EBA9C84017A4177717DED4AB /* AetherEngine */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		00E471531FBE915D803B4267 /* FloorSmokeApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FloorSmokeApp.swift; sourceTree = "<group>"; };
+		356528169B0482E497F10109 /* AetherEngine-floor-smoke */ = {isa = PBXFileReference; lastKnownFileType = folder; name = "AetherEngine-floor-smoke"; path = ../..; sourceTree = SOURCE_ROOT; };
+		4FE6F371F54516BF66100241 /* FloorSmoke-tvOS.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = "FloorSmoke-tvOS.app"; sourceTree = BUILT_PRODUCTS_DIR; };
+		58CCBE2CE1EE9F0F7BEACB47 /* FloorSmoke-iOS.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = "FloorSmoke-iOS.app"; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		D8D55CD0EC8B78DD2CA00585 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				FC69847D3EFBB6FDB7643189 /* AetherEngine in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		D9B437515A6B939B8A3EFDEA /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				2BB998750C0622A17722CD9B /* AetherEngine in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		0FD6413C70FF468FC8D820AB /* Packages */ = {
+			isa = PBXGroup;
+			children = (
+				356528169B0482E497F10109 /* AetherEngine-floor-smoke */,
+			);
+			name = Packages;
+			sourceTree = "<group>";
+		};
+		1FB6B630DA3872E0D89FDACD /* App */ = {
+			isa = PBXGroup;
+			children = (
+				00E471531FBE915D803B4267 /* FloorSmokeApp.swift */,
+			);
+			path = App;
+			sourceTree = "<group>";
+		};
+		205DA0FAE5E6455EBB4F4D97 = {
+			isa = PBXGroup;
+			children = (
+				1FB6B630DA3872E0D89FDACD /* App */,
+				0FD6413C70FF468FC8D820AB /* Packages */,
+				48EBC0F12079EE7BADC1CE97 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		48EBC0F12079EE7BADC1CE97 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				58CCBE2CE1EE9F0F7BEACB47 /* FloorSmoke-iOS.app */,
+				4FE6F371F54516BF66100241 /* FloorSmoke-tvOS.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		6114F3731B4E554334976C9B /* FloorSmoke-tvOS */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 5E256576A76B58606D82936A /* Build configuration list for PBXNativeTarget "FloorSmoke-tvOS" */;
+			buildPhases = (
+				76B924B34A25C3C09B73F680 /* Sources */,
+				D8D55CD0EC8B78DD2CA00585 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = "FloorSmoke-tvOS";
+			packageProductDependencies = (
+				EBA9C84017A4177717DED4AB /* AetherEngine */,
+			);
+			productName = "FloorSmoke-tvOS";
+			productReference = 4FE6F371F54516BF66100241 /* FloorSmoke-tvOS.app */;
+			productType = "com.apple.product-type.application";
+		};
+		8092420BF472777D7A9A29E4 /* FloorSmoke-iOS */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 727AFFFDD1267BD059EE77C2 /* Build configuration list for PBXNativeTarget "FloorSmoke-iOS" */;
+			buildPhases = (
+				AF7182DDCCFDF771D5A63671 /* Sources */,
+				D9B437515A6B939B8A3EFDEA /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = "FloorSmoke-iOS";
+			packageProductDependencies = (
+				7F85D32F2E02E6035FCBA199 /* AetherEngine */,
+			);
+			productName = "FloorSmoke-iOS";
+			productReference = 58CCBE2CE1EE9F0F7BEACB47 /* FloorSmoke-iOS.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		F2FA6F38D2FFEEF0A24E1B0C /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1430;
+				TargetAttributes = {
+				};
+			};
+			buildConfigurationList = 90EF5D526B656705DD9C3936 /* Build configuration list for PBXProject "FloorSmoke" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = 205DA0FAE5E6455EBB4F4D97;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				EAC3491164C9B4EAF9CB4853 /* XCLocalSwiftPackageReference "../.." */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 48EBC0F12079EE7BADC1CE97 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				8092420BF472777D7A9A29E4 /* FloorSmoke-iOS */,
+				6114F3731B4E554334976C9B /* FloorSmoke-tvOS */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXSourcesBuildPhase section */
+		76B924B34A25C3C09B73F680 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				16EF48036928868628BD8824 /* FloorSmokeApp.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AF7182DDCCFDF771D5A63671 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				ED382A7DF302D061B04B82D4 /* FloorSmokeApp.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		4F319009859C09DA69E0DB9C /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = "App Icon & Top Shelf Image";
+				ASSETCATALOG_COMPILER_LAUNCHIMAGE_NAME = LaunchImage;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				SDKROOT = appletvos;
+				TARGETED_DEVICE_FAMILY = 3;
+				TVOS_DEPLOYMENT_TARGET = 17.4;
+			};
+			name = Debug;
+		};
+		62710C0FFB23AA364EE4FFBA /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGNING_ALLOWED = NO;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.aetherengine.floorsmoke;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		6D581F95C7527C6F0D42D61B /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = "App Icon & Top Shelf Image";
+				ASSETCATALOG_COMPILER_LAUNCHIMAGE_NAME = LaunchImage;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				SDKROOT = appletvos;
+				TARGETED_DEVICE_FAMILY = 3;
+				TVOS_DEPLOYMENT_TARGET = 17.4;
+			};
+			name = Release;
+		};
+		AF533F246D47161CF42879E5 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				IPHONEOS_DEPLOYMENT_TARGET = 17.4;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		C6E47A1E0B43ECB9DE3B34C3 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				CODE_SIGNING_ALLOWED = NO;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.aetherengine.floorsmoke;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
+		CB5724AF676EBE8E7AB05807 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				IPHONEOS_DEPLOYMENT_TARGET = 17.4;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		5E256576A76B58606D82936A /* Build configuration list for PBXNativeTarget "FloorSmoke-tvOS" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				4F319009859C09DA69E0DB9C /* Debug */,
+				6D581F95C7527C6F0D42D61B /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		727AFFFDD1267BD059EE77C2 /* Build configuration list for PBXNativeTarget "FloorSmoke-iOS" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AF533F246D47161CF42879E5 /* Debug */,
+				CB5724AF676EBE8E7AB05807 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		90EF5D526B656705DD9C3936 /* Build configuration list for PBXProject "FloorSmoke" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				62710C0FFB23AA364EE4FFBA /* Debug */,
+				C6E47A1E0B43ECB9DE3B34C3 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		EAC3491164C9B4EAF9CB4853 /* XCLocalSwiftPackageReference "../.." */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ../..;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		7F85D32F2E02E6035FCBA199 /* AetherEngine */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = AetherEngine;
+		};
+		EBA9C84017A4177717DED4AB /* AetherEngine */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = AetherEngine;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = F2FA6F38D2FFEEF0A24E1B0C /* Project object */;
+}

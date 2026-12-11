@@ -311,4 +311,28 @@ final class HLSPlaylistTests: XCTestCase {
             "https://other.example.com/s.ts"
         )
     }
+
+    // AE#1249: a growing recording is only taken when it says EVENT.
+    private func mediaType(_ line: String?) throws -> HLSPlaylistType? {
+        let tag = line.map { "\($0)\n" } ?? ""
+        let text = "#EXTM3U\n#EXT-X-TARGETDURATION:6\n\(tag)#EXTINF:6,\na.ts\n"
+        guard case .media(let media) = try HLSPlaylistParser.parse(text) else {
+            XCTFail("expected media playlist")
+            return nil
+        }
+        return media.playlistType
+    }
+
+    func testPlaylistTypeEventIsParsed() throws {
+        XCTAssertEqual(try mediaType("#EXT-X-PLAYLIST-TYPE:EVENT"), .event)
+    }
+
+    func testPlaylistTypeVODIsParsed() throws {
+        XCTAssertEqual(try mediaType("#EXT-X-PLAYLIST-TYPE:VOD"), .vod)
+    }
+
+    func testPlaylistTypeAbsentOrUnknownIsNil() throws {
+        XCTAssertNil(try mediaType(nil))
+        XCTAssertNil(try mediaType("#EXT-X-PLAYLIST-TYPE:BOGUS"))
+    }
 }

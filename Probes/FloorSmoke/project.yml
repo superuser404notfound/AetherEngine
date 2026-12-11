@@ -1,0 +1,40 @@
+# Floor smoke test (README.md next to this file): an app that plays two clips through the engine and
+# exits 0 or 1, built at the package's floor (iOS / tvOS 17.4) so CI can run it on the oldest
+# simulator runtime the engine supports. Scripts/floor-smoke.sh builds, installs and judges it.
+#
+# Regenerate with `xcodegen generate --spec project.yml` from this directory. The generated project
+# is committed so that running the probe needs Xcode and nothing else.
+name: FloorSmoke
+options:
+  bundleIdPrefix: dev.aetherengine.floorsmoke
+  createIntermediateGroups: true
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    GENERATE_INFOPLIST_FILE: YES
+    PRODUCT_BUNDLE_IDENTIFIER: dev.aetherengine.floorsmoke
+    CODE_SIGNING_ALLOWED: NO
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+
+packages:
+  AetherEngine:
+    path: ../..
+
+targets:
+  FloorSmoke-iOS:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.4"
+    sources: [App]
+    dependencies:
+      - package: AetherEngine
+        product: AetherEngine
+  FloorSmoke-tvOS:
+    type: application
+    platform: tvOS
+    deploymentTarget: "17.4"
+    sources: [App]
+    dependencies:
+      - package: AetherEngine
+        product: AetherEngine

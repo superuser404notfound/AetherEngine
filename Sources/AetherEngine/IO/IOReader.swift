@@ -54,10 +54,20 @@ protocol TimeSeekableIOReader: IOReader {
     /// every advertised boundary is one the producer's keyframe gate can actually open (AE#268).
     /// Empty when the reader has no segment structure to report.
     var segmentStartTimesSeconds: [Double] { get }
+
+    /// AE#1249: the source is a recording that is still being written, so `mediaDuration` and
+    /// `segmentStartTimesSeconds` grow until it ends.
+    var sourceIsGrowing: Bool { get }
+
+    /// Called before the demuxer takes its lock for a reposition. A reader whose read can park
+    /// indefinitely (a recording's edge) lets that read return, so the seek is not held behind it.
+    func wakeForReposition()
 }
 
 extension TimeSeekableIOReader {
     var segmentStartTimesSeconds: [Double] { [] }
+    var sourceIsGrowing: Bool { false }
+    func wakeForReposition() {}
 }
 
 public extension IOReader {

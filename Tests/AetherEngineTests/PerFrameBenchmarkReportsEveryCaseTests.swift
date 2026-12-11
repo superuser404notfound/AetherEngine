@@ -26,9 +26,16 @@ struct PerFrameBenchmarkReportsEveryCaseTests {
             "upscale: 480p to 2160p, automatic, wall time",
             "upscale: 720p to 2160p, automatic, wall time",
             "upscale: 720p to 2160p, MetalFX only, wall time",
+            "upscale: 480p to 2160p, Lanczos, wall time",
+            "upscale: 480p to 2160p, EWA Lanczos, wall time",
+            "upscale: 720p to 2160p, Lanczos, wall time",
+            "upscale: 720p to 2160p, EWA Lanczos, wall time",
             "upscale: 1080p to 2160p, line art, wall time",
             "upscale: 1080p to 2160p, line art with restore, wall time",
             "upscale: 1080p to 2160p, Lanczos, wall time",
+            "upscale: 1080p to 2160p, EWA Lanczos, wall time",
+            "upscale: 1916x1036 to 2160p, EWA Lanczos, wall time",
+            "upscale: 1904x800 to 2160p, EWA Lanczos, wall time",
         ])
         // A case either ran with ordered numbers or was skipped with a reason.
         let consistent = report.results.allSatisfy { result in
@@ -67,6 +74,9 @@ struct PerFrameBenchmarkReportsEveryCaseTests {
                 == "1920x1080 -> line art 3840x2160")
         #expect(PerFrameBenchmark.describe(try plan(.lanczos1080, factors: []))
                 == "1920x1080 -> Lanczos 3840x2160")
+        var ewa = try plan(.ewaLanczosCropped, factors: [])
+        ewa.ewa = Case.ewaLanczosCropped.ewa
+        #expect(PerFrameBenchmark.describe(ewa) == "1916x1036 -> EWA Lanczos (ewa_lanczos) 3840x2076")
         #expect(Case.allCases.allSatisfy { $0.rawValue.hasPrefix("upscale: ") })
     }
 

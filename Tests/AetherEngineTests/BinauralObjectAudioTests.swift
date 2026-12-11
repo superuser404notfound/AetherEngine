@@ -16,9 +16,11 @@ struct BinauralObjectAudioTests {
         let route = SoftwareAtmosRoute.binauralBed(.l714)
         #expect(!route.takesAtmosOutputActivator)
         #expect(!route.needsAtmosDecoder)
-        #expect(route.carriesShaping)
-        #expect(SoftwareAtmosRoute.pcm.carriesShaping)
-        #expect(!SoftwareAtmosRoute.pcmBed(.l714).carriesShaping)
+        #expect(route.carriesShaping(AudioShaping(binaural: true)))
+        #expect(SoftwareAtmosRoute.pcm.carriesShaping(AudioShaping(compressor: .night)))
+        #expect(!SoftwareAtmosRoute.pcmBed(.l714).carriesShaping(AudioShaping(maxChannels: 6, compressor: .night)))
+        #expect(SoftwareAtmosRoute.pcmBed(.l714).carriesShaping(AudioShaping(compressor: .night)))
+        #expect(!SoftwareAtmosRoute.compressedEAC3JOC.carriesShaping(AudioShaping(compressor: .night)))
         #expect(SoftwarePlaybackHost.audioDelivery(resolvedAudioIndex: 1, decoderOpened: true,
                                                    sourceCarriesAudio: true, route: route) == .bridged)
         #expect(AetherEngine.softwareAudioDecoderLabel(
