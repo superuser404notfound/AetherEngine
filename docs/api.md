@@ -1999,7 +1999,7 @@ If you need it, say so on the tracker instead of working around it.
 | Symbol | Notes |
 | --- | --- |
 | `videoGravity` | Fill mode of whichever layer is mounted (`AVPlayerLayer` or the software display layer). Settable; this is the aspect-fit / aspect-fill control. |
-| `setFillPictureArea(_:animated:)`, `fillPictureArea` | Zooms the picture so a part of it covers the bound view: the fill for a film whose black bars are painted into the frame. See [Filling past bars in the picture](#filling-past-bars-in-the-picture). |
+| `setFillPictureArea(_:scaling:animated:)`, `fillPictureArea`, `fillPictureScaling` | Zooms the picture so a part of it covers (or fits) the bound view: the fill for a film whose black bars are painted into the frame. See [Filling past bars in the picture](#filling-past-bars-in-the-picture). |
 | `PictureFillGeometry` | The zoom as plain math, for a host that renders through AVKit or lays overlays out against the zoomed picture. Same section. |
 | `AetherStillView`, `bindStillView(_:)`, `unbindStillView(_:)` | Holds the outgoing picture across the item swap of an audio switch, for a host that renders the native path through AVKit rather than `AetherPlayerView`. See [Held pictures across an audio switch](#held-pictures-across-an-audio-switch). An `AetherStillView` is also the surface for `holdOutgoingPicture(on:)`. |
 | `heldPictureFrameWaitSeconds` | The longest a native audio switch waits for the outgoing frame it holds. Default 0.5 s. See [Held pictures across an audio switch](#held-pictures-across-an-audio-switch). |
@@ -2027,9 +2027,10 @@ If you need it, say so on the tracker instead of working around it.
 
 ### Filling past bars in the picture
 
-`setFillPictureArea(_:animated:)` makes a chosen part of the picture cover the bound `AetherPlayerView`. Use it for a 2.39 film delivered as a 16:9 file with the bars painted in. `.resizeAspectFill` finds nothing to crop there, because the raster already matches the screen. nil turns it off and `videoGravity` applies again.
+`setFillPictureArea(_:scaling:animated:)` makes a chosen part of the picture cover the bound `AetherPlayerView`. Use it for a 2.39 film delivered as a 16:9 file with the bars painted in. `.resizeAspectFill` finds nothing to crop there, because the raster already matches the screen. nil turns it off and `videoGravity` applies again.
 
 - **The area** is normalized to the frame, 0...1 with the origin top-left. It is usually a `PictureArea.rect` from [Finding the picture area](#finding-the-picture-area). The full frame `(0, 0, 1, 1)` gives exactly what aspect fill gives.
+- **`scaling`** picks how far it zooms. `.cover` (the default) zooms until the area covers the view on both axes and crops what sticks out. `.fit` zooms only until the area touches the view on one axis, so nothing of it is cut off and bars stay on the other axis. That is the mode for a 2.39 band on a phone, which is narrower than 2.39: `.cover` cuts its sides, `.fit` keeps the full width. The full frame with `.fit` is plain aspect fit.
 - **How it draws.** While an area is set, the engine's layers lay out aspect-fit and the view zooms them with one sublayer transform. That moves the video, the Dolby Vision FEL overlay and a held still together. The view clips the overflow. The native plane is read off `AVPlayerLayer.videoRect`, the software one off `softwareDisplaySize`, and both are followed as they change.
 - **Picture in Picture** turns the zoom off while a PiP fit shapes the layer, because the system window copies the layer's own geometry.
 - **`animated: true`** eases the change over 0.35 s. Use it when a result arrives mid-playback and nothing should jump.
@@ -2038,16 +2039,17 @@ If you need it, say so on the tracker instead of working around it.
 
 `PictureFillGeometry` is the same zoom as plain functions, all top-left based:
 
-- `coverTransform(presentationSize:area:bounds:)` and `coverTransform(plane:area:bounds:)` give the scale about the centre of `bounds` that makes the area cover it.
-- `planeRect(presentationSize:area:bounds:)` says where the whole picture lands afterwards. A host lays bitmap subtitles out against it.
-- `changesPicture(presentationSize:area:bounds:)` is false when the area already covers the screen, so a host can grey out its control.
+- `transform(presentationSize:area:bounds:scaling:)` and `transform(plane:area:bounds:scaling:)` give the scale about the centre of `bounds` that makes the area cover or fit it. `coverTransform(...)` is the same with `.cover`.
+- `planeRect(presentationSize:area:bounds:scaling:)` says where the whole picture lands afterwards. A host lays bitmap subtitles out against it.
+- `changesPicture(presentationSize:area:bounds:scaling:)` is false when the zoom would change nothing (the area already covers, or already fits, the screen), so a host can grey out its control. `scaling` defaults to `.cover` in both.
 - `sublayerTransform(_:bounds:anchorPoint:yUp:)` re-expresses the transform for a layer with another anchor, or a y-up macOS backing layer.
 
-A host that renders the native path through `AVPlayerViewController` applies `coverTransform` to AVKit's own `AVPlayerLayer`. The engine's property does not reach that layer.
+A host that renders the native path through `AVPlayerViewController` applies `transform(plane:area:bounds:scaling:)` to AVKit's own `AVPlayerLayer`. The engine's property does not reach that layer.
 
 ```swift
-engine.setFillPictureArea(area.rect, animated: true)   // zoom past the bars
-engine.setFillPictureArea(nil)                          // back to videoGravity
+engine.setFillPictureArea(area.rect, animated: true)                 // zoom past the bars
+engine.setFillPictureArea(area.rect, scaling: .fit, animated: true) // keep the whole area visible
+engine.setFillPictureArea(nil)                                        // back to videoGravity
 ```
 
 ### Held pictures across an audio switch

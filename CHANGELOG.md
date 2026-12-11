@@ -12,6 +12,11 @@ the public-API contract.
 
 ### Added
 
+- **`setFillPictureArea(_:scaling:animated:)` can fit the area instead of covering the view (Sodalite#271).**
+  `.cover` stays the default. `.fit` zooms past bars painted into the frame only until the picture touches
+  the view on one axis, so a 2.39 film in a 16:9 file fills an iPhone's width without losing its sides.
+  `PictureFillGeometry.transform(...)`, `planeRect` and `changesPicture` take the same `scaling`.
+
 - **`LoadOptions.ewaLanczos` runs libplacebo's EWA Lanczos where the ratio repeats (AE#1229).** The separable
   Lanczos-3 scales rows, then columns, so diagonal edges step more than level ones. `EWALanczosSettings` picks
   `ewa_lanczos` (the default), `ewa_lanczossharp` or `ewa_lanczos4sharpest`, with libplacebo's radius, blur,

@@ -72,6 +72,39 @@ struct PictureFillGeometryTests {
         #expect(PictureFillGeometry.changesPicture(presentationSize: wide, area: scope, bounds: wide))
     }
 
+    @Test("fit keeps a 2.39 band whole on a phone and leaves bars top and bottom (Sodalite#271)", .timeLimit(.minutes(3)))
+    func fitKeepsTheWholeWidth() {
+        let size = CGSize(width: 1920, height: 1080), phone = CGSize(width: 2556, height: 1179)
+        let plane = PictureFillGeometry.planeRect(presentationSize: size, area: scope, bounds: phone, scaling: .fit)
+        let band = CGRect(x: plane.minX + scope.minX * plane.width, y: plane.minY + scope.minY * plane.height,
+                          width: scope.width * plane.width, height: scope.height * plane.height)
+        #expect(abs(band.minX) <= 0.5 && abs(band.maxX - phone.width) <= 0.5)
+        #expect(band.minY > 50 && band.maxY < phone.height - 50)
+        // Cover on the same screen crops the sides: the band runs past both edges.
+        let covered = PictureFillGeometry.planeRect(presentationSize: size, area: scope, bounds: phone)
+        #expect(covered.minX + scope.minX * covered.width < -50)
+    }
+
+    @Test("fit on a picture that already fits changes nothing (Sodalite#271)", .timeLimit(.minutes(3)))
+    func fitWithoutBarsIsIdentity() {
+        let scopeFile = CGSize(width: 1920, height: 804), phone = CGSize(width: 2556, height: 1179)
+        #expect(!PictureFillGeometry.changesPicture(presentationSize: scopeFile, area: full, bounds: phone, scaling: .fit))
+        #expect(PictureFillGeometry.changesPicture(presentationSize: scopeFile, area: full, bounds: phone))
+        let wide = CGSize(width: 1920, height: 1080)
+        #expect(PictureFillGeometry.changesPicture(presentationSize: wide, area: scope, bounds: phone, scaling: .fit))
+    }
+
+    @Test("fit scales a pillarboxed 4:3 picture on a 16:9 screen to its height (Sodalite#271)", .timeLimit(.minutes(3)))
+    func fitPillarUsesHeight() {
+        let size = CGSize(width: 1920, height: 1080)
+        let boxed = CGRect(x: 0.125, y: 0.125, width: 0.75, height: 0.75)
+        let t = PictureFillGeometry.transform(presentationSize: size, area: boxed, bounds: size, scaling: .fit)
+        #expect(abs(t.a - 1.0 / 0.75) <= 0.001)
+        let c = PictureFillGeometry.transform(presentationSize: size, area: SyntheticFrame.centred(ratio: 4.0 / 3.0),
+                                              bounds: size, scaling: .fit)
+        #expect(abs(c.a - 1) <= 0.001)
+    }
+
     @Test("an unknown size or empty bounds gives the identity (Sodalite#118)", .timeLimit(.minutes(3)))
     func degenerateInputsAreIdentity() {
         #expect(PictureFillGeometry.coverTransform(presentationSize: .zero, area: scope,
@@ -127,6 +160,24 @@ struct EngineFillAreaTests {
         #expect(abs(t.a - 1.3444) <= 0.001)
         engine.setFillPictureArea(nil)
         #expect(CATransform3DIsIdentity(host.sublayerTransform))
+        engine.unbind(view: view)
+    }
+
+    @MainActor
+    @Test("the engine switches the same area between cover and fit (Sodalite#271)", .timeLimit(.minutes(3)))
+    func engineAppliesFitScaling() throws {
+        let engine = try AetherEngine()
+        let view = AetherPlayerView(frame: CGRect(x: 0, y: 0, width: 2556, height: 1179))
+        engine.bind(view: view)
+        engine.softwareDisplaySize = CGSize(width: 1920, height: 1080)
+        let scope = SyntheticFrame.centred(ratio: 2.39)
+        engine.setFillPictureArea(scope)
+        let cover = CATransform3DGetAffineTransform(try hostLayer(view).sublayerTransform).a
+        engine.setFillPictureArea(scope, scaling: .fit)
+        #expect(engine.fillPictureScaling == .fit)
+        let fit = CATransform3DGetAffineTransform(try hostLayer(view).sublayerTransform).a
+        #expect(abs(fit - 2556.0 / 2096.0) <= 0.002)
+        #expect(cover > fit + 0.05)
         engine.unbind(view: view)
     }
 
