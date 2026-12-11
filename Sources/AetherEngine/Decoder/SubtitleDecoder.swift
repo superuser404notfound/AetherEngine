@@ -196,6 +196,7 @@ enum SubtitleDecoder {
         /// Indices of image cues still "open" (PGS-style: ended by the next composition event).
         var pendingImageCueIndices: [Int] = []
         var lastPktPTS: Double = 0  // PTS anchor for flush events that have no packet of their own
+        private var loggedZeroLengthDrop = false
 
         /// `languageHint` is the host's language for a file that declares none (a plain `.srt` never does).
         init(streamIndex: Int32, stream: UnsafeMutablePointer<AVStream>, preserveASSMarkup: Bool, preparationPolicy: ExternalSubtitlePreparationPolicy? = nil, languageHint: String? = nil) throws {
@@ -311,13 +312,17 @@ enum SubtitleDecoder {
                 : Double(pkt.pointee.pts) * tbSec
             lastPktPTS = pktPTS
             let startOffset = Double(sub.start_display_time) / 1000.0
-            let endOffset: Double
-            if sub.end_display_time > 0 {
-                endOffset = Double(sub.end_display_time) / 1000.0
-            } else if pkt.pointee.duration > 0 {
-                endOffset = Double(pkt.pointee.duration) * tbSec
-            } else {
-                endOffset = 5.0
+            let endOffset = SubtitleEventEnd.offset(endDisplayTimeMs: sub.end_display_time,
+                                                    packetDuration: pkt.pointee.duration,
+                                                    timeBaseSeconds: tbSec,
+                                                    startOffset: startOffset,
+                                                    codecID: codecCtx.pointee.codec_id)
+            if !loggedZeroLengthDrop,
+               SubtitleEventEnd.isZeroLengthEvent(endDisplayTimeMs: sub.end_display_time,
+                                                  packetDuration: pkt.pointee.duration,
+                                                  codecID: codecCtx.pointee.codec_id) {
+                loggedZeroLengthDrop = true
+                SubtitleEventEnd.logFirstDrop(at: pktPTS + startOffset, path: "sidecar")
             }
             let startTime = pktPTS + startOffset
             let endTime = pktPTS + endOffset
@@ -408,7 +413,7 @@ enum SubtitleDecoder {
                 let startOffset = Double(flushSub.start_display_time) / 1000.0
                 let endOffset = flushSub.end_display_time > 0
                     ? Double(flushSub.end_display_time) / 1000.0
-                    : startOffset + 5.0
+                    : startOffset + SubtitleEventEnd.openEndedFallbackSeconds
                 var lines: [String] = []
                 if flushSub.num_rects > 0, let rects = flushSub.rects {
                     for i in 0..<Int(flushSub.num_rects) {

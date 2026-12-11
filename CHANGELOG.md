@@ -29,6 +29,10 @@ the public-API contract.
 
 ### Fixed
 
+- **A zero-length ASS event no longer shows for 5 s (AE#1254).** An ASS or SSA packet with no duration (Matroska's
+  `BlockDuration` 0, which mkvmerge writes for an event whose Start equals its End) now yields no cue, as libass and
+  VLC show nothing for it. Karaoke templates leave hundreds of these, and each one sat over the next lines for 5 s.
+  The 5 s fallback stays for bitmap subtitles and every other codec whose events can be open-ended.
 - **Clearer subtitle names in AVKit's menu (AE#1252).** A plain and an SDH track in one language read "English"
   and "English SDH" instead of "English" and "English 2 SDH". The two `NAME`s stay apart through a zero-width
   space, since AVFoundation folds equal names into one option even with different characteristics. A title that

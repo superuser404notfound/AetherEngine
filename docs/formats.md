@@ -1495,6 +1495,14 @@ The engine now lifts those lines out of the header when the track is opened:
 
 `aetherctl play --subs ass <file>` shows the `CUE` lines arriving.
 
+#### Zero-length ASS events (AE#1254)
+
+An ASS or SSA event lasts exactly as long as its packet. A packet with a duration of 0 therefore yields no cue. Matroska writes such a packet as `BlockDuration` 0 (mkvmerge, for an event whose Start equals its End) or as a block without a duration (FFmpeg's muxer, for the same event).
+
+libass never draws such an event, and neither does VLC. Karaoke templates leave hundreds of them as hidden copies of each line. Before, the engine gave each one the 5 s fallback that other codecs get for an event with no end, so the copies covered the following lines.
+
+The rule applies with and without `preserveASSMarkup`, embedded and in a Matroska sidecar. Bitmap subtitles and the other text codecs keep the 5 s fallback. The first dropped event of a decoder writes one `AE#1254` log line, so a file whose blocks all lost their duration does not lose its subtitles without a trace.
+
 #### Sidecar fetch (AE#984)
 
 Sidecars are fetched once. A text sidecar over HTTP (SRT, WebVTT, ASS/SSA, by extension or `formatHint`) is one plain GET for the whole body. The engine waits up to 120 s without a byte for it, then decodes it locally. So a server that extracts the stream before it answers still delivers. Container and `.sup` sidecars stay on the source reader.

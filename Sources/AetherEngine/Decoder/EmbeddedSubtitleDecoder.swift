@@ -34,6 +34,7 @@ final class EmbeddedSubtitleDecoder {
     private var codecContext: UnsafeMutablePointer<AVCodecContext>?
     private var nextCueID: Int = 0
     private var seenKeys: Set<String> = []
+    private var loggedZeroLengthDrop = false
 
     /// #112: composition_state of the most recent PCS seen, carried until the display set's END emits the cue. In a
     /// split M2TS the PCS and the emitting END arrive in different packets, so the state must be remembered across
@@ -191,13 +192,17 @@ final class EmbeddedSubtitleDecoder {
         let rawPTS = packet.pointee.pts
         let pktPTS = (rawPTS == Int64.min) ? 0 : Double(rawPTS) * tbSec
         let startOffset = Double(sub.start_display_time) / 1000.0
-        var endOffset: Double
-        if sub.end_display_time > 0 {
-            endOffset = Double(sub.end_display_time) / 1000.0
-        } else if packet.pointee.duration > 0 {
-            endOffset = Double(packet.pointee.duration) * tbSec
-        } else {
-            endOffset = 5.0
+        var endOffset = SubtitleEventEnd.offset(endDisplayTimeMs: sub.end_display_time,
+                                                packetDuration: packet.pointee.duration,
+                                                timeBaseSeconds: tbSec,
+                                                startOffset: startOffset,
+                                                codecID: ctx.pointee.codec_id)
+        if !loggedZeroLengthDrop,
+           SubtitleEventEnd.isZeroLengthEvent(endDisplayTimeMs: sub.end_display_time,
+                                              packetDuration: packet.pointee.duration,
+                                              codecID: ctx.pointee.codec_id) {
+            loggedZeroLengthDrop = true
+            SubtitleEventEnd.logFirstDrop(at: pktPTS + startOffset, path: "embedded")
         }
         // #107: libzvbi emits page content open-ended (end_display_time = u32 max, "until
         // replaced"); textTrimAt closes the window at the next page event or erase. The cap
