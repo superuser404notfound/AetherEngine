@@ -114,7 +114,7 @@ public struct DiscStreamInfo: Sendable, Equatable {
 /// that stores a disc's titles can then tell a playlist the engine dropped by rule from one it never
 /// read, and `isComplete` says whether the scan reached every entry.
 public struct DiscPlaylistInventory: Sendable, Equatable {
-    /// Playlists that are not titles, sorted by file name.
+    /// Playlists that are not titles, sorted by file name. After a scan stop, at most 4,000 of them.
     public let excluded: [ExcludedDiscPlaylist]
     /// Why the scan ended before the last entry, nil when it looked at all of them.
     public let scanStop: ScanStop?
@@ -131,6 +131,9 @@ public struct DiscPlaylistInventory: Sendable, Equatable {
         case playItemLimit
         /// 16 unreadable playlists in a row, which means the source went away.
         case unreadableRun
+        /// The PLAYLIST directory itself could be read only in part, so playlists may be missing from
+        /// it without a name.
+        case directoryIncomplete
         /// A disc folder opened with `preferredPlaylist` reads that one playlist and no other.
         case preferredPlaylistOnly
     }
@@ -150,7 +153,8 @@ public struct ExcludedDiscPlaylist: Sendable, Equatable {
     public enum Reason: String, Sendable, Equatable {
         /// Parsed, but shorter than 10 s (menus, warnings, logos).
         case tooShort
-        /// Parsed, but one clip repeated over and over makes up most of its PlayItems: an anti-rip decoy.
+        /// Parsed, but one clip repeated over and over makes up most of its PlayItems. Anti-rip discs pad
+        /// their playlists with these.
         case repeatedClipDecoy
         /// Its bytes could not be read in full, or it has none.
         case unreadable
@@ -158,7 +162,8 @@ public struct ExcludedDiscPlaylist: Sendable, Equatable {
         case unparsable
         /// It declares more than 8 MB, far beyond any real playlist, so it is not read.
         case tooLarge
-        /// The scan stopped before it was kept (see `DiscPlaylistInventory.scanStop`).
+        /// The scan stopped before it kept this one (see `DiscPlaylistInventory.scanStop`). Usually it
+        /// was never read. The one playlist that crossed the PlayItem bound was read, and is dropped too.
         case notScanned
     }
 

@@ -4,8 +4,8 @@ import Testing
 
 /// AE#1255: every `.mpls` of a Blu-ray is either a title or named in `discPlaylistInventory` with the
 /// reason, and the inventory says whether the scan read the whole PLAYLIST directory.
-@Suite("Blu-ray playlist inventory", .serialized, .timeLimit(.minutes(3)))
-struct Issue1255DiscPlaylistInventoryTests {
+@Suite("Blu-ray playlist inventory (AE#1255)", .serialized, .timeLimit(.minutes(3)))
+struct DiscPlaylistInventoryTests {
 
     typealias Folder = BluRayFolderTests.MemoryFolder
     private typealias Excluded = ExcludedDiscPlaylist
@@ -112,6 +112,26 @@ struct Issue1255DiscPlaylistInventoryTests {
         let blank = DataIOReader(data: Data(repeating: 0, count: 600 * 1024))
         let hit = try #require(try DiscReader.wrap(blank, cacheKey: "ae1255://image"))
         #expect(hit.playlistInventory == read)
+    }
+
+    @Test("a PLAYLIST directory read only in part is never reported complete")
+    func partlyReadDirectoryIsIncomplete() throws {
+        // A descriptor that is no file identifier, where the next playlist's identifier would be.
+        let broken = try #require(try DiscReader.wrap(DataIOReader(data: UDFFixture.blurayImage(
+            playlistDirTrailer: [0x07, 0x00] + [UInt8](repeating: 0xAB, count: 46)))))
+        #expect(broken.titles.map(\.bdPlaylist) == ["00000.mpls"])
+        #expect(broken.playlistInventory?.scanStop == .directoryIncomplete)
+        // Zeros after the last identifier are padding, not a lost entry.
+        let padded = try #require(try DiscReader.wrap(DataIOReader(data: UDFFixture.blurayImage(
+            playlistDirTrailer: [UInt8](repeating: 0, count: 48)))))
+        #expect(padded.playlistInventory?.isComplete == true)
+    }
+
+    @Test("after a scan stop the notScanned list ends at the file bound")
+    func notScannedIsBounded() {
+        var scan = DiscReader.PlaylistScan()
+        scan.notScanned((0..<(DiscReader.maxPlaylistFiles * 3)).lazy.map { String(format: "%06d.mpls", $0) })
+        #expect(scan.excluded.count == DiscReader.maxPlaylistFiles)
     }
 
     @Test("a DVD has no playlists, so it has no inventory")

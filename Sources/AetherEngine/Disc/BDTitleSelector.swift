@@ -39,8 +39,8 @@ enum BDTitleSelector {
         makeTitles(titlePool(playlists))
     }
 
-    /// Why a parsed playlist is not a title, nil when it is one. Matches `enumerateTitles`, fallback
-    /// included: when the rules would leave nothing, nothing is excluded.
+    /// Why the rules drop a parsed playlist, nil when they keep it. The fallback is not applied here.
+    /// When every playlist gets a reason, they all become titles anyway (`titlePool`).
     static func exclusionReason(_ playlist: MPLSPlaylist) -> ExcludedDiscPlaylist.Reason? {
         if playlist.durationTicks < UInt64(minTitleSeconds * discTickRate) { return .tooShort }
         if isRepeatedClipDecoy(playlist) { return .repeatedClipDecoy }
@@ -48,22 +48,29 @@ enum BDTitleSelector {
     }
 
     private static func titlePool(_ playlists: [MPLSPlaylist]) -> [MPLSPlaylist] {
-        let real = playlists.filter { exclusionReason($0) == nil }
-        return real.isEmpty ? playlists : real
+        titlePool(playlists, reasons: playlists.map(exclusionReason)).pool
+    }
+
+    /// The playlists that become titles, and the ones the rules drop with their reasons. Each reason is
+    /// worked out once, since decoy detection walks every PlayItem.
+    private static func titlePool(_ playlists: [MPLSPlaylist], reasons: [ExcludedDiscPlaylist.Reason?])
+        -> (pool: [MPLSPlaylist], dropped: [(MPLSPlaylist, ExcludedDiscPlaylist.Reason)]) {
+        let pairs = zip(playlists, reasons)
+        let real = pairs.filter { $0.1 == nil }.map(\.0)
+        guard !real.isEmpty else { return (playlists, []) }
+        return (real, pairs.compactMap { playlist, reason in reason.map { (playlist, $0) } })
     }
 
     /// The disc's titles plus every playlist the scan saw that is not one of them (AE#1255).
     static func titlesAndInventory(_ scan: DiscReader.PlaylistScan, forcedStop: DiscPlaylistInventory.ScanStop? = nil)
         -> (titles: [DiscTitle], inventory: DiscPlaylistInventory) {
-        let pool = titlePool(scan.parsed)
+        let (pool, dropped) = titlePool(scan.parsed, reasons: scan.parsed.map(exclusionReason))
         var excluded = scan.excluded
-        if pool.count < scan.parsed.count {
-            for playlist in scan.parsed {
-                guard let reason = exclusionReason(playlist), let name = playlist.fileName else { continue }
-                excluded.append(ExcludedDiscPlaylist(playlist: name, reason: reason))
-            }
+        for (playlist, reason) in dropped {
+            guard let name = playlist.fileName else { continue }
+            excluded.append(ExcludedDiscPlaylist(playlist: name, reason: reason))
         }
-        excluded.sort { $0.playlist.localizedStandardCompare($1.playlist) == .orderedAscending }
+        excluded.sort { $0.playlist < $1.playlist }
         return (makeTitles(pool), DiscPlaylistInventory(excluded: excluded, scanStop: forcedStop ?? scan.stop))
     }
 

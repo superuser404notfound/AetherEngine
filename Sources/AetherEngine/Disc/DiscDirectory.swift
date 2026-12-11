@@ -373,10 +373,9 @@ extension DiscReader {
         if onlyPreferred {
             // The other playlists were never read, so the inventory names them and says it is partial.
             let read = Set(playlists.map { $0.path.uppercased() })
-            for entry in listed where !read.contains(entry.path.uppercased()) && entry.path.lowercased().hasSuffix(".mpls") {
-                let name = entry.path.split(separator: "/").last.map(String.init) ?? entry.path
-                scan.excluded.append(ExcludedDiscPlaylist(playlist: name, reason: .notScanned))
-            }
+            scan.notScanned(listed.lazy
+                .filter { !read.contains($0.path.uppercased()) && isPlaylistFile($0.path) }
+                .map { playlistFileName($0.path) })
         }
         let (titles, inventory) = BDTitleSelector.titlesAndInventory(
             scan, forcedStop: onlyPreferred ? .preferredPlaylistOnly : nil)

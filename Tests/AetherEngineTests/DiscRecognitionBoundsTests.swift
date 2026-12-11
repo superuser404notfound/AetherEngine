@@ -58,9 +58,9 @@ struct DiscRecognitionBoundsTests {
             self.declaredLength = declaredLength ?? Int64(bytes.count)
         }
         func scan(_ list: [UDFEntry]) -> [MPLSPlaylist] {
-            DiscReader.scanPlaylists(list,
-                                     extents: { _ in self.extentCalls += 1; return [(offset: 0, length: self.declaredLength)] },
-                                     read: { _ in self.readCalls += 1; return self.bytes })
+            DiscReader.scanPlaylistDirectory(list, name: \.name,
+                                             extents: { _ in self.extentCalls += 1; return [(offset: 0, length: self.declaredLength)] },
+                                             read: { _, _ in self.readCalls += 1; return self.bytes }).parsed
         }
     }
 
@@ -109,7 +109,8 @@ struct DiscRecognitionBoundsTests {
     func oversizedPlaylistIsNotRead() {
         var reads = 0
         let huge: Extents = [(offset: 0, length: 64 * 1024 * 1024)]
-        let parsed = DiscReader.scanPlaylists(entries(10), extents: { _ in huge }, read: { _ in reads += 1; return [] })
+        let parsed = DiscReader.scanPlaylistDirectory(entries(10), name: \.name, extents: { _ in huge },
+                                                      read: { _, _ in reads += 1; return [] }).parsed
         #expect(parsed.isEmpty)
         #expect(reads == 0)
     }

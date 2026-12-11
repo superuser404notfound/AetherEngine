@@ -50,11 +50,16 @@ enum DiscReader {
             EngineLog.emit("[disc] no BDMV directory in UDF root (entries: \(names)); not a Blu-ray", category: .demux)
             return nil
         }
-        let playlistDir = (try? udf.list(path: ["BDMV", "PLAYLIST"])) ?? []
+        let listing = (try? udf.listing(path: ["BDMV", "PLAYLIST"])) ?? (entries: [], complete: true)
+        let playlistDir = listing.entries
         let scan = scanPlaylistDirectory(playlistDir, name: \.name,
                                          extents: { (try? udf.extents(of: $0)) ?? [] },
                                          read: { readAll(reader, $1) })
-        let (titles, inventory) = BDTitleSelector.titlesAndInventory(scan)
+        if !listing.complete {
+            EngineLog.emit("[disc] BDMV/PLAYLIST directory read only in part (\(playlistDir.count) entries)", category: .demux)
+        }
+        let (titles, inventory) = BDTitleSelector.titlesAndInventory(
+            scan, forcedStop: listing.complete ? nil : .directoryIncomplete)
         guard !titles.isEmpty else {
             EngineLog.emit("[disc] BDMV present but no parseable .mpls (\(playlistDir.count) PLAYLIST entries, \(scan.parsed.count) parsed); cannot select a title", category: .demux)
             return nil
@@ -143,36 +148,35 @@ enum DiscReader {
     /// `readAll`'s ceiling.
     static let maxSmallFileBytes: Int64 = 8 * 1024 * 1024
 
-    /// Reads and parses the `.mpls` entries of a PLAYLIST directory under the bounds above. Stops at the
-    /// first bound that trips and keeps what was parsed before it.
-    static func scanPlaylists(
-        _ entries: [UDFEntry],
-        extents: (UDFEntry) -> [(offset: Int64, length: Int64)],
-        read: ([(offset: Int64, length: Int64)]) -> [UInt8]
-    ) -> [MPLSPlaylist] {
-        scanPlaylists(entries, name: \.name, extents: extents, read: { _, exts in read(exts) })
-    }
-
-    /// The same scan over any directory listing: a UDF directory, or the files of a disc folder
-    /// (`DiscDirectoryReader`), where each playlist is one whole file rather than a set of extents.
-    static func scanPlaylists<Entry>(
-        _ entries: [Entry],
-        name: (Entry) -> String,
-        extents: (Entry) -> [(offset: Int64, length: Int64)],
-        read: (Entry, [(offset: Int64, length: Int64)]) -> [UInt8]
-    ) -> [MPLSPlaylist] {
-        scanPlaylistDirectory(entries, name: name, extents: extents, read: read).parsed
-    }
-
     /// What a PLAYLIST scan kept, what it left out before parsing, and whether it reached the end (AE#1255).
     struct PlaylistScan {
         var parsed: [MPLSPlaylist] = []
         /// Playlists dropped while reading: unreadable, unparsable, too large, or behind a bound.
         var excluded: [ExcludedDiscPlaylist] = []
         var stop: DiscPlaylistInventory.ScanStop?
+
+        /// Names playlists the scan never kept. The list stops at `maxPlaylistFiles`, so a directory of
+        /// a hundred thousand names costs no more than the scan itself; the inventory is incomplete then
+        /// anyway.
+        mutating func notScanned(_ names: some Sequence<String>) {
+            for name in names {
+                guard excluded.count < DiscReader.maxPlaylistFiles else { return }
+                excluded.append(ExcludedDiscPlaylist(playlist: name, reason: .notScanned))
+            }
+        }
     }
 
-    /// The scan, with every `.mpls` it does not keep named and given a reason.
+    /// A playlist's name in the inventory and in `TitleInfo.playlist`: the last path component.
+    static func playlistFileName(_ path: String) -> String {
+        path.split(separator: "/").last.map(String.init) ?? path
+    }
+
+    static func isPlaylistFile(_ path: String) -> Bool { path.lowercased().hasSuffix(".mpls") }
+
+    /// Reads and parses the `.mpls` entries of a PLAYLIST directory under the bounds above, naming every
+    /// one it does not keep with a reason. Stops at the first bound that trips and keeps what was parsed
+    /// before it. Works over a UDF directory or the files of a disc folder (`DiscDirectoryReader`), where
+    /// each playlist is one whole file rather than a set of extents.
     static func scanPlaylistDirectory<Entry>(
         _ entries: [Entry],
         name: (Entry) -> String,
@@ -180,24 +184,22 @@ enum DiscReader {
         read: (Entry, [(offset: Int64, length: Int64)]) -> [UInt8]
     ) -> PlaylistScan {
         var scan = PlaylistScan()
-        var examined = 0
         var bytesRead: Int64 = 0
         var items = 0
         var shortReads = 0
-        let playlists = entries.filter { name($0).lowercased().hasSuffix(".mpls") }
-        func fileName(_ e: Entry) -> String { name(e).split(separator: "/").last.map(String.init) ?? name(e) }
+        let playlists = entries.filter { isPlaylistFile(name($0)) }
         func exclude(_ e: Entry, _ reason: ExcludedDiscPlaylist.Reason) {
-            scan.excluded.append(ExcludedDiscPlaylist(playlist: fileName(e), reason: reason))
+            scan.excluded.append(ExcludedDiscPlaylist(playlist: playlistFileName(name(e)), reason: reason))
         }
-        func stop(_ reason: DiscPlaylistInventory.ScanStop, at index: Int, message: String) {
+        func stop(_ reason: DiscPlaylistInventory.ScanStop, from index: Int, message: String) {
             EngineLog.emit("[disc] \(message)", category: .demux)
             scan.stop = reason
-            playlists[index...].forEach { exclude($0, .notScanned) }
+            let room = max(0, maxPlaylistFiles - scan.excluded.count)
+            scan.notScanned(playlists[index...].prefix(room).map { playlistFileName(name($0)) })
         }
         for (index, e) in playlists.enumerated() {
-            examined += 1
-            guard examined <= maxPlaylistFiles else {
-                stop(.fileLimit, at: index, message: "PLAYLIST scan stopped at \(maxPlaylistFiles) .mpls entries")
+            guard index < maxPlaylistFiles else {
+                stop(.fileLimit, from: index, message: "PLAYLIST scan stopped at \(maxPlaylistFiles) .mpls entries")
                 break
             }
             let exts = extents(e)
@@ -207,7 +209,7 @@ enum DiscReader {
             guard declared <= maxSmallFileBytes else { exclude(e, .tooLarge); continue }
             bytesRead += declared
             guard bytesRead <= maxPlaylistBytes else {
-                stop(.byteLimit, at: index, message: "PLAYLIST scan stopped after \(maxPlaylistBytes) bytes of playlists")
+                stop(.byteLimit, from: index, message: "PLAYLIST scan stopped after \(maxPlaylistBytes) bytes of playlists")
                 break
             }
             let bytes = read(e, exts)
@@ -216,7 +218,7 @@ enum DiscReader {
                 shortReads += 1
                 if shortReads >= maxConsecutiveShortReads {
                     exclude(e, .unreadable)
-                    stop(.unreadableRun, at: index + 1,
+                    stop(.unreadableRun, from: index + 1,
                          message: "PLAYLIST scan stopped, \(shortReads) unreadable playlists in a row")
                     break
                 }
@@ -227,10 +229,11 @@ enum DiscReader {
                 exclude(e, shortRead ? .unreadable : .unparsable)
                 continue
             }
-            pl.fileName = fileName(e)
+            pl.fileName = playlistFileName(name(e))
             items += pl.clipIDs.count
             guard items <= maxPlaylistItems else {
-                stop(.playItemLimit, at: index, message: "PLAYLIST scan stopped after \(maxPlaylistItems) PlayItems")
+                // This one was read, but the bound drops it with the rest.
+                stop(.playItemLimit, from: index, message: "PLAYLIST scan stopped after \(maxPlaylistItems) PlayItems")
                 break
             }
             scan.parsed.append(pl)
