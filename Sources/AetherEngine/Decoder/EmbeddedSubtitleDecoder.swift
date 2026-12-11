@@ -34,6 +34,7 @@ final class EmbeddedSubtitleDecoder {
     private var codecContext: UnsafeMutablePointer<AVCodecContext>?
     private var nextCueID: Int = 0
     private var seenKeys: Set<String> = []
+    private var loggedZeroLengthDrop = false
 
     /// #112: composition_state of the most recent PCS seen, carried until the display set's END emits the cue. In a
     /// split M2TS the PCS and the emitting END arrive in different packets, so the state must be remembered across
@@ -196,6 +197,13 @@ final class EmbeddedSubtitleDecoder {
                                                 timeBaseSeconds: tbSec,
                                                 startOffset: startOffset,
                                                 codecID: ctx.pointee.codec_id)
+        if !loggedZeroLengthDrop,
+           SubtitleEventEnd.isZeroLengthEvent(endDisplayTimeMs: sub.end_display_time,
+                                              packetDuration: packet.pointee.duration,
+                                              codecID: ctx.pointee.codec_id) {
+            loggedZeroLengthDrop = true
+            SubtitleEventEnd.logFirstDrop(at: pktPTS + startOffset, path: "embedded")
+        }
         // #107: libzvbi emits page content open-ended (end_display_time = u32 max, "until
         // replaced"); textTrimAt closes the window at the next page event or erase. The cap
         // only bounds a ghost line if transmission stops without either; teletext re-transmits

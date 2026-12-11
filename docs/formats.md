@@ -1495,6 +1495,14 @@ The engine now lifts those lines out of the header when the track is opened:
 
 `aetherctl play --subs ass <file>` shows the `CUE` lines arriving.
 
+#### Zero-length ASS events (AE#1254)
+
+An ASS or SSA event lasts exactly as long as its packet. A packet with a duration of 0 therefore yields no cue. Matroska writes such a packet as `BlockDuration` 0 (mkvmerge, for an event whose Start equals its End) or as a block without a duration (FFmpeg's muxer, for the same event).
+
+libass never draws such an event, and neither does VLC. Karaoke templates leave hundreds of them as hidden copies of each line. Before, the engine gave each one the 5 s fallback that other codecs get for an event with no end, so the copies covered the following lines.
+
+The rule applies with and without `preserveASSMarkup`, embedded and in a Matroska sidecar. Bitmap subtitles and the other text codecs keep the 5 s fallback. The first dropped event of a decoder writes one `AE#1254` log line, so a file whose blocks all lost their duration does not lose its subtitles without a trace.
+
 #### Sidecar fetch (AE#984)
 
 Sidecars are fetched once. A text sidecar over HTTP (SRT, WebVTT, ASS/SSA, by extension or `formatHint`) is one plain GET for the whole body. The engine waits up to 120 s without a byte for it, then decodes it locally. So a server that extracts the stream before it answers still delivers. Container and `.sup` sidecars stay on the source reader.
@@ -1991,8 +1999,6 @@ Measured on a 970 MB MKV with 14 fonts and about 5 Mbit/s of video and audio, ov
 `ASSScriptBuilder` reassembles raw event cues + header into a complete script for whole-file renderers such as swift-ass-renderer's `loadTrack(content:)`. It is hardened against real-world Matroska tracks: it synthesizes an `[Events]` section, strips NULs, and dedupes by content, since real files hardcode `ReadOrder: 0`.
 
 **ASS and SSA only (AE#587).** The flag reaches ASS and SSA tracks only, on the embedded and the sidecar path alike. libavcodec normalises SubRip, WebVTT and mov_text into event lines of the same shape (through `ff_ass_add_rect`). So those rects carry an ASS payload the engine could emit, and it deliberately never does. No header is surfaced for them (`TrackInfo.assHeader` is ASS/SSA-only), which would leave a host stripping the nine leading fields by hand. A session that mixes an ASS track with a SubRip one therefore needs no reload to switch between them, and `aetherctl play --preserve-ass-markup --subs <track>` shows which of the two a given track is.
-
-**A zero-length event yields no cue (AE#1254).** An ASS or SSA event lasts as long as its packet, so a packet with a duration of 0 (Matroska `BlockDuration` 0, written for Start equal to End) is an event that lasts no time, and libass never draws one. The engine drops it instead of giving it the 5 s fallback that other codecs get for an event with no end. Karaoke templates leave hundreds of these copies, and at 5 s each they covered the following lines.
 
 **Where the header arrives (AetherEngine#48).**
 
