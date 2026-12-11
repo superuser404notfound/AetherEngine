@@ -178,6 +178,9 @@ struct EngineFillAreaTests {
         let fit = CATransform3DGetAffineTransform(try hostLayer(view).sublayerTransform).a
         #expect(abs(fit - 2556.0 / 2096.0) <= 0.002)
         #expect(cover > fit + 0.05)
+        engine.setFillPictureArea(nil, scaling: .fit)
+        #expect(engine.fillPictureScaling == .cover)
+        #expect(CATransform3DIsIdentity(try hostLayer(view).sublayerTransform))
         engine.unbind(view: view)
     }
 
@@ -228,7 +231,8 @@ struct EngineFillAreaTests {
         let view = AetherPlayerView(frame: CGRect(x: 0, y: 0, width: 1920, height: 1080))
         let host = try hostLayer(view)
         host.masksToBounds = false
-        view.setFill(area: SyntheticFrame.centred(ratio: 2.39), softwarePresentationSize: nil, animated: false)
+        view.setFill(area: SyntheticFrame.centred(ratio: 2.39), scaling: .cover, softwarePresentationSize: nil,
+                     animated: false)
         #expect(host.masksToBounds)
         view.detach()
         #expect(!host.masksToBounds)

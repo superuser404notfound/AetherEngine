@@ -2282,7 +2282,9 @@ public final class AetherEngine: ObservableObject {
     /// and leaves bars on one axis (Sodalite#271).
     public private(set) var fillPictureScaling: PictureScaling = .cover
 
+    /// `scaling` left out means `.cover`. With no area there is no zoom, so the scaling reads `.cover`.
     public func setFillPictureArea(_ area: CGRect?, scaling: PictureScaling = .cover, animated: Bool = false) {
+        let scaling = area == nil ? .cover : scaling
         guard area != fillPictureArea || scaling != fillPictureScaling else { return }
         fillPictureArea = area
         fillPictureScaling = scaling

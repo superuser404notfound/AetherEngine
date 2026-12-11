@@ -1,18 +1,20 @@
 import CoreGraphics
 import Foundation
 
-/// How the area meets the view: `cover` zooms until it covers the view on both axes and crops the
-/// rest (a host's "Fill"), `fit` zooms only until it touches the view on one axis, so none of the
-/// area is cut off and bars stay on the other axis (Sodalite#271: a 2.39 band on a 2.17 phone).
+/// How the area meets the view. `cover` zooms until it covers the view on both axes and crops the
+/// rest (a host's "Fill"). `fit` zooms only until it touches the view on one axis, so none of the
+/// area is cut off. On the other axis the view shows whatever lies past the area in the frame, which
+/// for a detected area is the painted bars (Sodalite#271, a 2.39 band on a 2.17 phone).
 public enum PictureScaling: String, Sendable, Hashable {
     case cover, fit
 }
 
-/// The zoom behind a host's "Fill" when the picture does not fill its own raster (Sodalite#118).
+/// The zoom behind a host's "Fill" (and "Fit") when the picture does not fill its own raster
+/// (Sodalite#118, #271).
 ///
 /// The layer showing the video fills `bounds` and lays its content out `.resizeAspect`; `area` is the
-/// part of the picture that should cover `bounds` (a `PictureArea.rect`, or the full frame for a plain
-/// aspect fill). The transform scales about the centre of `bounds` and moves the area's centre there.
+/// part of the picture that should cover or fit `bounds` (a `PictureArea.rect`, or the full frame for a
+/// plain aspect fill). The transform scales about the centre of `bounds` and moves the area's centre there.
 /// Coordinates are top-left based; `sublayerTransform(_:bounds:anchorPoint:yUp:)` adapts the result
 /// to a layer with another anchor or a y-up geometry (a macOS view's backing layer).
 public enum PictureFillGeometry {
