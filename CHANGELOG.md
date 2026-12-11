@@ -31,6 +31,11 @@ the public-API contract.
 
 ### Fixed
 
+- **The audio tap on a live remote-HLS channel stays with the playhead.** The reader used to start at
+  the oldest segment in the live playlist and stamp it with the current playhead, so a consumer such as
+  live captions ran 10 to 30 s behind the speech. It now starts at the segment covering the playhead,
+  measured against AVPlayer's live edge, and re-anchors with a discontinuity after a seek, a segment
+  rollover it fell behind on, or Jump to Live.
 - **A Matroska clip that keeps its source timestamps plays to its end (AE#1236).** ffmpeg writes such a
   file's Duration as the end timestamp, so a 15.8 s clip cut at 3904.5 s reported 1:05:20. The plan then
   listed 523 segments for three, playback stalled in a reload loop about 1 s before the real end, and a
