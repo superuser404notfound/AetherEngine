@@ -2030,7 +2030,10 @@ extension AetherEngine {
                     // task BEFORE the post-reload rung below can run. The persistent gate spans
                     // stall events: reloads at the same frozen position exhaust it, then the only
                     // remaining move is the host's (fresh session against the server route).
-                    let reloadPosition = player2.currentTime().seconds
+                    // AE#422: the mirror, like stage 1 above. A sync `currentTime()` here is an XPC
+                    // round trip to the media server on the main actor, inside the very stall that
+                    // has the server not answering.
+                    let reloadPosition = self.renderedPositionMirror.get()
                     // #405: stage 2 replaces the CONSUMER's item, which is the wrong tool when the
                     // producer behind it has been starved by its origin: the fresh item refills the
                     // same frozen tail, parks again, and costs two more grace windows before the
