@@ -656,6 +656,7 @@ Other lines `play` prints:
 | `--upscale` | `LoadOptions.upscalesLowResolutionVideo` (#846). | off |
 | `--line-art` | `LoadOptions.upscaleScaler = .lineArt` (AE#1039); implies `--upscale`. | off |
 | `--upscale-fullhd` | `LoadOptions.upscalesFullHDVideo`: Lanczos-3 for SDR 1080p sources. | off |
+| `--ewa-lanczos SPEC` | Sets `LoadOptions.ewaLanczos`, EWA Lanczos for every Lanczos plan whose ratio repeats: 1080p under `--upscale-fullhd`, and 720p under `--upscale` (AE#1229). `SPEC` is libplacebo's filter name (`ewa_lanczos`, `ewa_lanczossharp`, `ewa_lanczos4sharpest`), then optionally `,antiring=X` (0 to 1) and `,sigmoid`. | off |
 | `--tone-map <nits>` | `LoadOptions.videoProcessing` with this `targetPeakNits` (#957). | off |
 | `--deinterlace-field-rate field\|frame` | `LoadOptions.deinterlaceFieldRate` (AE#492). | `field` |
 | `--deinterlace-decomb` | `LoadOptions.deinterlaceDecomb` (AE#1230): `bwdecomb_videotoolbox` in `bwdif_videotoolbox`'s place. | off |
@@ -1077,6 +1078,8 @@ See [dolby-vision-fel.md](dolby-vision-fel.md).
 `--line-art` runs the line-art scaler instead (`LoadOptions.upscaleScaler = .lineArt`, AE#1039) and implies `--upscale`. It also takes 1080p and 10-bit SDR. The `UPSCALE` line then ends in `scaler=lineArt`, and the `[Upscale] timing` lines show the chain's GPU time under `metal`.
 
 `--upscale-fullhd` opts in to Lanczos-3 for SDR 1080p sources (`LoadOptions.upscalesFullHDVideo`). It combines with `--upscale`; the source's size picks the scaler. The `UPSCALE` line then ends in `scaler=lanczos`.
+
+`--ewa-lanczos ewa_lanczos` runs those Lanczos plans as EWA Lanczos (`LoadOptions.ewaLanczos`); `--ewa-lanczos ewa_lanczos4sharpest,antiring=0.5,sigmoid` sets all three settings. The `UPSCALE` line then ends in `scaler=lanczos ewa=ewa_lanczos`.
 
 ### Tone map (`--tone-map`)
 
@@ -2410,9 +2413,16 @@ swift run -c release aetherctl bench --baseline /tmp/base.json
 | `upscale: 480p to 2160p, automatic, wall time` | The `upscalesLowResolutionVideo` stage on a 16:9 DVD frame (720x480) for a 3840x2160 display: VT super resolution at the largest factor the device offers, then MetalFX. |
 | `upscale: 720p to 2160p, automatic, wall time` | The same stage on a 1280x720 frame. |
 | `upscale: 720p to 2160p, MetalFX only, wall time` | MetalFX alone on the 720p frame, the rung the stage drops to without an ML pass. |
+| `upscale: 480p to 2160p, Lanczos, wall time` | The separable Lanczos-3 (`upscaleScaler = .lanczos`) on the DVD frame. |
+| `upscale: 480p to 2160p, EWA Lanczos, wall time` | The same with `ewaLanczos`, forced onto the any-ratio kernel. Playback never runs EWA at this ratio (16/3 across); the case shows why. |
+| `upscale: 720p to 2160p, Lanczos, wall time` | The separable Lanczos-3 on the 720p frame. |
+| `upscale: 720p to 2160p, EWA Lanczos, wall time` | The same with `ewaLanczos`, on the kernel generated for 3x. |
 | `upscale: 1080p to 2160p, line art, wall time` | `upscaleScaler = .lineArt` on a 1920x1080 frame, upscale network only (its lower rung). |
 | `upscale: 1080p to 2160p, line art with restore, wall time` | The same with the restore pass and the highlight clamp, the stage's top rung. |
 | `upscale: 1080p to 2160p, Lanczos, wall time` | `upscalesFullHDVideo` (`.lanczos`) on a 1920x1080 frame. |
+| `upscale: 1080p to 2160p, EWA Lanczos, wall time` | The same with `ewaLanczos` (libplacebo's `ewa_lanczos`), on the kernel generated for 2x. |
+| `upscale: 1916x1036 to 2160p, EWA Lanczos, wall time` | A cropped rip a few samples off 2x, on the 2x kernel, centered in 3840x2076 with a border. |
+| `upscale: 1904x800 to 2160p, EWA Lanczos, wall time` | A crop 32 samples off 2x, on the any-ratio kernel. |
 
 The upscale cases build the stage playback builds for that plan, with its VT session and MetalFX scaler, and wait for each frame's ML pass. Their note names the plan's steps (for example `1280x720 -> ML 2x 2560x1440 -> MetalFX 3840x2160`) and the median ML and GPU time. A case is skipped with the reason when the device cannot build it: MetalFX needs tvOS 27.2, and every upscale case needs OS 26 and real hardware. The display size is fixed, so `--iterations` is the only flag that changes them.
 

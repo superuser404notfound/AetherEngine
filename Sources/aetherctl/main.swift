@@ -72,7 +72,7 @@ func printUsage() {
       aetherctl swdecode [--frames N] <url>
       aetherctl bench [--iterations N] [--json out.json] [--baseline base.json] [--tolerance PCT]
       aetherctl bench --compare <base.json> <new.json> [--tolerance PCT]
-      aetherctl play [--fel [--fel-output]] [--upscale [--line-art]] [--tone-map NITS] [--surface | --window] [--cycle-el SECONDS] [--dv-pin SPEC] [--seconds N] [--live] [--no-sw-escalation] [--standard-join] [--live-start-immediately] [--live-rebuffer-resume SECONDS] [--live-cushion SECONDS] [--live-join-at-start] [--dvr-window N] [--subs <codec-or-lang>]
+      aetherctl play [--fel [--fel-output]] [--upscale [--line-art]] [--upscale-fullhd] [--ewa-lanczos SPEC] [--tone-map NITS] [--surface | --window] [--cycle-el SECONDS] [--dv-pin SPEC] [--seconds N] [--live] [--no-sw-escalation] [--standard-join] [--live-start-immediately] [--live-rebuffer-resume SECONDS] [--live-cushion SECONDS] [--live-join-at-start] [--dvr-window N] [--subs <codec-or-lang>]
                  [--assert-dv] [--dv-base-layer | --dv-base-layer-p7]
                  [--start-position S] [--switch-audio <index>[@ms]] [--live-reopen-param NAME]
                  [--teletext-page N] [--switch-teletext-page <page|auto>[@ms]]
@@ -91,6 +91,10 @@ func printUsage() {
                       upscaling sub-1080p SDR video to the display (#846),
                       --line-art with the line-art scaler for animation, which
                       also takes 1080p and 10-bit SDR (AE#1039);
+                      --upscale-fullhd runs Lanczos-3 on SDR 1080p, and
+                      --ewa-lanczos ewa_lanczos[,antiring=X][,sigmoid] runs
+                      Lanczos plans (1080p, and 720p under --upscale) as
+                      libplacebo's EWA Lanczos;
                       --tone-map NITS opts into the picture processing,
                       tone mapping HDR10 brighter than NITS to it (#957);
                       --surface (or --window) presents
@@ -983,6 +987,17 @@ if first == "play" {
     let playUpscale = takeFlag("--upscale", from: &rest) || playLineArt
     // `LoadOptions.upscalesFullHDVideo`: Lanczos for 1080p sources, off by default as in the engine.
     let playUpscaleFullHD = takeFlag("--upscale-fullhd", from: &rest)
+    // `LoadOptions.ewaLanczos`: EWA in place of the separable Lanczos-3, as
+    // `FILTER[,antiring=X][,sigmoid]` with libplacebo's filter names.
+    var playEWALanczos: EWALanczosSettings?
+    if let spec = takeStringFlag("--ewa-lanczos", from: &rest) {
+        guard let settings = EWALanczosSettings(aetherctlSpec: spec) else {
+            print("ERROR: --ewa-lanczos takes ewa_lanczos, ewa_lanczossharp or ewa_lanczos4sharpest, then "
+                  + "optionally ,antiring=0..1 and ,sigmoid; got '\(spec)'")
+            exit(64)
+        }
+        playEWALanczos = settings
+    }
     // #957: `LoadOptions.videoProcessing` with this target peak; off by default as in the engine.
     var playVideoProcessing: VideoProcessingOptions?
     if let spec = takeStringFlag("--tone-map", from: &rest) {
@@ -1436,6 +1451,7 @@ if first == "play" {
                  upscalesLowResolutionVideo: playUpscale,
                  upscaleScaler: playLineArt ? .lineArt : .automatic,
                  upscalesFullHDVideo: playUpscaleFullHD,
+                 ewaLanczos: playEWALanczos,
                  videoProcessing: playVideoProcessing,
                  attachSurface: playAttachSurface,
                  record: playRecord,

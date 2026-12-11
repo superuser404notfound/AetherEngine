@@ -52,7 +52,7 @@ struct LineArtUpscaleRouteTests {
 
     @Test func tenBitIsTakenOnlyByLineArt() {
         #expect(decide(eightBit: false, tenBit: true).plan != nil)
-        #expect(decide(scaler: .automatic, source: geo(1280, 720), eightBit: false, tenBit: true)
+        #expect(decide(scaler: .automatic, source: geo(960, 540), eightBit: false, tenBit: true)
                 == .notTaken(.notEightBit420))
         #expect(decide(eightBit: false, tenBit: false) == .notTaken(.notFourTwoZero))
     }
@@ -65,7 +65,7 @@ struct LineArtUpscaleRouteTests {
 
     @Test func lineArtNeedsNoMetalFX() {
         #expect(decide(metalFX: false).plan != nil)
-        #expect(decide(scaler: .automatic, metalFX: false, source: geo(1280, 720)).plan?.mlScale != nil)
+        #expect(decide(scaler: .automatic, metalFX: false, source: geo(960, 540)).plan?.mlScale != nil)
     }
 
     @Test func hdrAndDolbyVisionKeepTheirRoute() {
@@ -100,11 +100,14 @@ struct LineArtUpscaleRouteTests {
 
     /// What line art falls back to: the automatic plan below 1080p when it has an ML pass, else Lanczos.
     @Test func lineArtFallsBackToTheAutomaticPlanBelow1080p() throws {
+        let sd = try #require(decide(source: geo(960, 540)).plan)
+        let fallback = try #require(UpscaleRouteDecision.lineArtFallback(for: sd, mlScaleFactors: { _, _ in [2] }))
+        #expect(fallback.scaler == .automatic && fallback.mlScale == 2)
+        #expect(fallback.targetWidth == sd.targetWidth && fallback.targetHeight == sd.targetHeight)
+        #expect(UpscaleRouteDecision.lineArtFallback(for: sd, mlScaleFactors: { _, _ in [] })?.scaler == .lanczos)
+        // Above SD the automatic route itself is Lanczos (AE#1229), so line art falls to it there.
         let hd = try #require(decide(source: geo(1280, 720)).plan)
-        let fallback = try #require(UpscaleRouteDecision.lineArtFallback(for: hd, mlScaleFactors: { _, _ in [1.5] }))
-        #expect(fallback.scaler == .automatic && fallback.mlScale == 1.5)
-        #expect(fallback.targetWidth == hd.targetWidth && fallback.targetHeight == hd.targetHeight)
-        #expect(UpscaleRouteDecision.lineArtFallback(for: hd, mlScaleFactors: { _, _ in [] })?.scaler == .lanczos)
+        #expect(UpscaleRouteDecision.lineArtFallback(for: hd, mlScaleFactors: { _, _ in [1.5] })?.scaler == .lanczos)
 
         let fullHD = try #require(decide().plan)
         #expect(UpscaleRouteDecision.lineArtFallback(for: fullHD, mlScaleFactors: { _, _ in [2] })?.scaler == .lanczos)

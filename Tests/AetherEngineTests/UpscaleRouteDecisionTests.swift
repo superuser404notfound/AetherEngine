@@ -10,7 +10,7 @@ struct UpscaleRouteDecisionTests {
 
     private func decide(
         preference: Bool = true, os: Bool = true, metalFX: Bool = true,
-        source: SourceGeometry = SourceGeometry(width: 1280, height: 720, sarNum: 1, sarDen: 1),
+        source: SourceGeometry = SourceGeometry(width: 960, height: 540, sarNum: 1, sarDen: 1),
         sdr: Bool = true, dv: Bool = false, eightBit: Bool = true,
         display: CGSize = CGSize(width: 3840, height: 2160),
         airPlay: Bool = false, demuxedLive: Bool = false,
@@ -47,15 +47,29 @@ struct UpscaleRouteDecisionTests {
         #expect(plan.targetWidth == 3840 && plan.targetHeight == 2160)
     }
 
-    @Test func hd720Gets1_5xThenMetalFX() throws {
+    @Test func qhdGets2xThenMetalFX() throws {
         let plan = try #require(decide().plan)
-        #expect(plan.mlScale == 1.5)
+        #expect(plan.mlScale == 2)
         #expect(plan.mlOutputWidth == 1920 && plan.mlOutputHeight == 1080)
         #expect(plan.targetWidth == 3840 && plan.targetHeight == 2160)
         #expect(plan.displayWidth == 3840 && plan.displayHeight == 2160)
     }
 
-    @Test func hd720OnA1080pDisplayIsMLOnly() throws {
+    /// AE#1229: above SD the automatic route scales with Lanczos, no ML pass and no MetalFX. 720p scored
+    /// 20 VMAF NEG above the ML chain on clean frames and 9 above at CRF 20, at a tenth of the cost.
+    @Test func hd720GetsLanczos() throws {
+        for s in [geo(1280, 720), geo(1280, 536), geo(1024, 578), geo(1025, 576)] {
+            let plan = try #require(decide(source: s).plan)
+            #expect(plan.scaler == .lanczos && plan.mlScale == nil && !plan.needsMetalFX)
+        }
+        // Without MetalFX too: Lanczos needs neither.
+        #expect(decide(metalFX: false, source: geo(1280, 720), factors: { _, _ in [] }).plan?.scaler == .lanczos)
+        for s in [geo(1024, 576), geo(720, 576, 64, 45), geo(720, 480, 32, 27)] {
+            #expect(decide(source: s).plan?.scaler == .automatic)
+        }
+    }
+
+    @Test func qhdOnA1080pDisplayIsMLOnly() throws {
         let plan = try #require(decide(display: CGSize(width: 1920, height: 1080)).plan)
         #expect(plan.mlOutputWidth == 1920 && plan.mlOutputHeight == 1080)
         #expect(plan.targetWidth == 1920 && plan.targetHeight == 1080)
@@ -65,7 +79,7 @@ struct UpscaleRouteDecisionTests {
     @Test func noMLFactorFallsBackToMetalFXOnly() throws {
         let plan = try #require(decide(factors: { _, _ in [] }).plan)
         #expect(plan.mlScale == nil)
-        #expect(plan.mlOutputWidth == 1280 && plan.mlOutputHeight == 720)
+        #expect(plan.mlOutputWidth == 960 && plan.mlOutputHeight == 540)
         #expect(plan.needsMetalFX)
     }
 
@@ -119,7 +133,7 @@ struct UpscaleRouteDecisionTests {
     }
 
     @Test func displayNotLargerIsRefused() {
-        #expect(decide(display: CGSize(width: 1280, height: 720)) == .notTaken(.displayNotLarger))
+        #expect(decide(display: CGSize(width: 960, height: 540)) == .notTaken(.displayNotLarger))
     }
 
     @Test func exitsInOrder() {
@@ -135,7 +149,7 @@ struct UpscaleRouteDecisionTests {
     /// Only a plan that would need MetalFX and has no ML pass is refused.
     @Test func withoutMetalFXTheMLPassStillRuns() throws {
         let plan = try #require(decide(metalFX: false).plan)
-        #expect(plan.mlScale == 1.5 && plan.needsMetalFX)
+        #expect(plan.mlScale == 2 && plan.needsMetalFX)
         #if !targetEnvironment(simulator)
         if #available(macOS 26, iOS 26, tvOS 26, visionOS 26, *) {
             #expect(FrameUpscaler.startsMLOnly(plan, metalFXAvailable: false))
@@ -152,7 +166,7 @@ struct UpscaleRouteDecisionTests {
     }
 
     @Test func zeroSARCountsAsSquare() throws {
-        let a = try #require(decide(source: geo(1280, 720, 0, 0)).plan)
+        let a = try #require(decide(source: geo(960, 540, 0, 0)).plan)
         let b = try #require(decide().plan)
         #expect(a == b)
     }
@@ -224,8 +238,8 @@ struct UpscaleRouteDecisionTests {
 
     @Test func logLineNamesThePlan() {
         let line = decide().logLine
-        #expect(line?.contains("1280x720") == true)
-        #expect(line?.contains("ML 1.5x") == true)
+        #expect(line?.contains("960x540") == true)
+        #expect(line?.contains("ML 2x") == true)
         #expect(line?.contains("MetalFX") == true)
         #expect(line?.contains("3840x2160") == true)
         #expect(line?.hasPrefix("[Upscale]") == true)
