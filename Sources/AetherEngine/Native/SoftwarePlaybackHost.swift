@@ -48,6 +48,12 @@ final class SoftwarePlaybackHost {
             // duration fails the sample-clock admission instead of inheriting the initial size.
             guard p.frame_size > 1 else { return nil }
             samples = p.frame_size
+        case AV_CODEC_ID_FLAC:
+            // AE#1246: STREAMINFO with min == max block size is a fixed-blocksize stream, every
+            // frame but the last. Without it a FLAC 4096 at 48 kHz in Matroska (85.33 ms in 1 ms
+            // ticks) split the coverage at each rounding gap, and the buffer position stalled.
+            guard let blockSize = flacFixedBlockSize(p) else { return nil }
+            samples = blockSize
         case AV_CODEC_ID_WMAV1, AV_CODEC_ID_WMAV2:
             let flagOffset = p.codec_id == AV_CODEC_ID_WMAV1 ? 2 : 4
             guard p.sample_rate <= 50_000, p.ch_layout.nb_channels > 0,
@@ -71,6 +77,24 @@ final class SoftwarePlaybackHost {
                          layout: .pcm(bytesPerSampleFrame: Int(bits / 8) * Int(p.ch_layout.nb_channels)))
         }
         return .init(sampleRate: p.sample_rate, layout: .fixed(samples: samples, packetBytes: nil))
+    }
+
+    /// The block size STREAMINFO declares when its minimum and maximum agree, nil otherwise. Takes
+    /// both extradata shapes FFmpeg's FLAC decoder takes: the bare 34-byte block, or `fLaC` with
+    /// its metadata block header in front (Matroska's CodecPrivate).
+    nonisolated static func flacFixedBlockSize(_ p: AVCodecParameters) -> Int32? {
+        guard let data = p.extradata, p.extradata_size >= 34 else { return nil }
+        let start: Int
+        if data[0] == 0x66, data[1] == 0x4C, data[2] == 0x61, data[3] == 0x43 {
+            guard p.extradata_size >= 42, data[4] & 0x7F == 0 else { return nil }
+            start = 8
+        } else {
+            start = 0
+        }
+        let minimum = Int32(data[start]) << 8 | Int32(data[start + 1])
+        let maximum = Int32(data[start + 2]) << 8 | Int32(data[start + 3])
+        guard minimum == maximum, minimum >= 16 else { return nil }
+        return minimum
     }
 
     /// Bounds of the memory store wherever it runs, by platform default or `.memory` (#827).

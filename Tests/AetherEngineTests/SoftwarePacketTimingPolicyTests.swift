@@ -77,3 +77,36 @@ extension SoftwarePacketTimingPolicyTests {
         #expect(SoftwarePlaybackHost.audioPacketTiming(p) == nil)
     }
 }
+
+extension SoftwarePacketTimingPolicyTests {
+    /// AE#1246: FLAC is admitted only when STREAMINFO says every block has one size.
+    @Test func flacFixedBlockSizeFromStreamInfo() throws {
+        var allocated = avcodec_parameters_alloc()
+        let p = try #require(allocated)
+        defer { avcodec_parameters_free(&allocated) }
+        p.pointee.codec_id = AV_CODEC_ID_FLAC
+        p.pointee.sample_rate = 48000
+        #expect(SoftwarePlaybackHost.audioPacketTiming(p) == nil)
+        func streamInfo(min: UInt16, max: UInt16) -> [UInt8] {
+            [UInt8(min >> 8), UInt8(min & 0xFF), UInt8(max >> 8), UInt8(max & 0xFF)] + [UInt8](repeating: 0, count: 30)
+        }
+        let matroska: [UInt8] = [0x66, 0x4C, 0x61, 0x43, 0x80, 0, 0, 34]
+        let cases: [([UInt8], Int64?)] = [
+            (streamInfo(min: 4096, max: 4096), 4096),
+            (matroska + streamInfo(min: 4096, max: 4096), 4096),
+            (matroska + streamInfo(min: 1152, max: 4608), nil),
+            (streamInfo(min: 16, max: 4096), nil),
+            ([0x66, 0x4C, 0x61, 0x43, 0x84, 0, 0, 34] + streamInfo(min: 4096, max: 4096), nil),
+            (Array(streamInfo(min: 4096, max: 4096).prefix(33)), nil),
+        ]
+        for (bytes, expected) in cases {
+            var extra = bytes
+            extra.withUnsafeMutableBufferPointer { buffer in
+                p.pointee.extradata = buffer.baseAddress
+                p.pointee.extradata_size = Int32(buffer.count)
+                defer { p.pointee.extradata = nil; p.pointee.extradata_size = 0 }
+                #expect(SoftwarePlaybackHost.audioPacketTiming(p)?.samples(byteCount: 9000) == expected)
+            }
+        }
+    }
+}

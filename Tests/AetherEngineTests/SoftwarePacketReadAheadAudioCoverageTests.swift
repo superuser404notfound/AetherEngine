@@ -311,6 +311,23 @@ struct AudioTimestampJitterFrontierTests {
         #expect((frontier(jumped, at: gapStart, bridges: true) ?? 0) > 92)
     }
 
+    @Test("AE#1246: FLAC 4096 at 48 kHz with millisecond timestamps walks across its rounding gaps")
+    func flacRoundingGaps() {
+        // pts rounded from the sample clock, every duration 85 ticks for an 85.33 ms block: a 1 ms
+        // gap about every third packet, the shape of the reporter's file A.
+        func run(_ timing: SoftwareAudioPacketTiming?) -> SoftwareAudioPacketCoverage {
+            var model = SoftwareAudioPacketCoverage(timeBaseNumerator: 1, timeBaseDenominator: 1000, timing: timing)
+            for i: Int64 in 0..<704 {
+                model.insert(pts: (i * 4096 * 1000 + 24000) / 48000, duration: 85, byteCount: 9000)
+            }
+            return model
+        }
+        let flac = SoftwareAudioPacketTiming(sampleRate: 48000, layout: .fixed(samples: 4096, packetBytes: nil))
+        #expect((frontier(run(nil), at: 0.1, bridges: true) ?? 0) < 1)
+        #expect((frontier(run(flac), at: 0.1, bridges: false) ?? 0) > 59)
+        #expect((frontier(run(flac), at: 0.1, bridges: true) ?? 0) > 59)
+    }
+
     @Test("a frame size that overstates the packets does not bridge a missing packet")
     func overstatedFrameSize() {
         // codecpar says 4096 samples (a 42-tick tolerance); the packets hold 1024 and are 21 ticks long.

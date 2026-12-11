@@ -738,6 +738,7 @@ This changes engine cache semantics, not host app UI.
 
 - Software `bufferedPosition` and `LiveTelemetry.cachedBytes` describe compressed coverage and residency.
 - `bufferedPosition` joins an audio gap shorter than half a frame (AE#1202). The audio coverage keeps a second, published copy of its ranges where each packet may join the range that ends just before it. Matroska millisecond timestamps jump by a tick or two, and the strict coverage splits there. A cached seek still uses the strict coverage, so it never trusts such a gap; only the published position does. Without that walk, a 43 s read-ahead was reported as 10 s and stopped moving at the first jump.
+- That needs the codec's sample geometry: AC-3, MPEG audio, AAC and E-AC-3 with a frame size, the WMA layouts, PCM, and since AE#1246 FLAC whose STREAMINFO declares one block size (min equal to max). FLAC 4096 at 48 kHz is 85.33 ms per block, so its millisecond timestamps leave a 1 ms gap every few packets; without the geometry `bufferedPosition` stopped at the first one. A codec without geometry (Opus, Vorbis, DTS, TrueHD, variable-block FLAC) stays strict in both copies.
 - `forwardBufferSeconds` stays the native player's loaded-range metric.
 - `displayCushionSeconds` still describes the small decoded queue.
 - Native HLS `residentRanges` and live DVR are not repurposed.
