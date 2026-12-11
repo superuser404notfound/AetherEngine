@@ -37,9 +37,15 @@ final class UDFReader {
     // MARK: public API
 
     func list(path: [String]) throws -> [UDFEntry] {
+        try listing(path: path).entries
+    }
+
+    /// The directory's entries, and whether its identifiers were read to the end. A descriptor that is
+    /// not a file identifier ends the parse early, and the entries after it are lost (AE#1255).
+    func listing(path: [String]) throws -> (entries: [UDFEntry], complete: Bool) {
         var (block, partRef) = (rootBlock, rootPartRef)
         for name in path {
-            let entries = try readDirectory(block: block, partRef: partRef)
+            let entries = try readDirectory(block: block, partRef: partRef).entries
             guard let next = entries.first(where: { $0.isDir && $0.name == name }) else {
                 throw DiscError.directoryNotFound(name)
             }
@@ -242,7 +248,7 @@ final class UDFReader {
 
     // MARK: directory parsing
 
-    private func readDirectory(block: Int, partRef: Int) throws -> [UDFEntry] {
+    private func readDirectory(block: Int, partRef: Int) throws -> (entries: [UDFEntry], complete: Bool) {
         let fe = try readFileEntry(block: block, partRef: partRef)
         let maxDirBytes = 8 * 1024 * 1024
         var data = [UInt8]()
@@ -261,9 +267,12 @@ final class UDFReader {
         dbg("readDirectory block=\(block) partRef=\(partRef): \(data.count) bytes, first16=\(data.prefix(16).map { String(format: "%02x", $0) }.joined(separator: " "))")
         var out: [UDFEntry] = []
         var p = 0
+        var complete = true
         while p + 38 <= data.count {
             guard tagID(Array(data[p..<min(p+16, data.count)])) == 257 else {
                 dbg("  FID parse stop at off=\(p): tag=\(tagID(Array(data[p..<min(p+16, data.count)]))) (expected 257)")
+                // Zeros after the last identifier are padding; anything else is an identifier we could not read.
+                complete = data[p...].allSatisfy { $0 == 0 }
                 break
             }
             let chars = Int(data[p+18])
@@ -288,7 +297,7 @@ final class UDFReader {
             if fidLen <= 0 { break }
             p += fidLen
         }
-        return out
+        return (out, complete)
     }
 
     private func utf16be(_ b: [UInt8]) -> [UInt16] {

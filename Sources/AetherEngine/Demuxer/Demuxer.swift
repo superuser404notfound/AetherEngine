@@ -671,6 +671,8 @@ public final class Demuxer: @unchecked Sendable {
 
     private(set) var discTitles: [DiscTitle] = []
     private(set) var selectedDiscTitleIndex: Int = 0
+    /// Blu-ray: the playlists the title list leaves out, and why (AE#1255). Nil for DVD and non-disc sources.
+    private(set) var discPlaylistInventory: DiscPlaylistInventory?
 
     /// Language codes the selected disc title declares for its elementary streams, keyed by `AVStream.id`
     /// (MPEG-TS PID on Blu-ray, MPEG-PS stream / substream id on DVD). Neither disc format repeats the
@@ -738,6 +740,7 @@ public final class Demuxer: @unchecked Sendable {
     private func adoptDiscInfo(_ info: DiscInfo) {
         discTitles = info.titles
         selectedDiscTitleIndex = info.selectedTitleIndex
+        discPlaylistInventory = info.playlistInventory
         discStreamLanguages = info.selectedTitle?.streamLanguages ?? [:]
         discSubpictureStreamIDs = info.selectedTitle?.dvdSubpictureStreamIDs
         clipTimeline = info.clipTimeline

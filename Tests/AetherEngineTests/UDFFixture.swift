@@ -87,8 +87,9 @@ enum UDFFixture {
     /// `clpiBytes`: add `BDMV/CLIPINF/00001.clpi` (vblocks 14-17, one sector of data). A CLPI fixture
     /// carries a real stream whose EP map points into it, so the m2ts is then written whole rather than
     /// a sector per extent; each half has to fit the 10 blocks between the two extents.
+    /// `playlistDirTrailer`: bytes after the PLAYLIST directory's identifiers, inside its recorded length.
     static func make(mplsBytes: [UInt8], m2tsBytes: [UInt8], m2tsViaAED: Bool = false,
-                     clpiBytes: [UInt8]? = nil) -> Data {
+                     clpiBytes: [UInt8]? = nil, playlistDirTrailer: [UInt8] = []) -> Data {
         let partStart = 270
         // metadata partition extent = physical blocks 2.. of partition 0.
         // virtual block V -> physical sector partStart + 2 + V.
@@ -151,6 +152,7 @@ enum UDFFixture {
         // PLAYLIST dir data (vblock 7): FID "00000.mpls" -> mpls EFE (vblock 10)
         let plData = fid(location: 7, name: "", isDir: true, childBlock: 4, childPartRef: 1)
                    + fid(location: 7, name: "00000.mpls", isDir: false, childBlock: 10, childPartRef: 1)
+                   + playlistDirTrailer
         putV(padTo(plData, ss), vblock: 7)
         putV(efe(location: 6, fileType: 4, partRefOfSelf: 1, adType: 1, infoLen: plData.count,
                  ads: longAD(lenBytes: ss, block: 7, partRef: 1)), vblock: 6)
@@ -197,7 +199,7 @@ enum UDFFixture {
     }
 
     /// A Blu-ray image with one playlist (`00000.mpls`) over one 400-packet clip.
-    static func blurayImage() -> Data {
+    static func blurayImage(playlistDirTrailer: [UInt8] = []) -> Data {
         func be16(_ v: Int) -> [UInt8] { [UInt8((v>>8)&0xff), UInt8(v&0xff)] }
         func be32(_ v: Int) -> [UInt8] { [UInt8((v>>24)&0xff),UInt8((v>>16)&0xff),UInt8((v>>8)&0xff),UInt8(v&0xff)] }
         // Build with incremental += (not one long + chain) so the Swift type
@@ -214,7 +216,7 @@ enum UDFFixture {
         mpls += [UInt8](repeating: 0, count: 40 - mpls.count); mpls += playlist
         var m2ts: [UInt8] = []
         for _ in 0..<400 { m2ts += [0x00, 0x00, 0x00, 0x00, 0x47]; m2ts += [UInt8](repeating: 0x10, count: 187) }
-        return UDFFixture.make(mplsBytes: mpls, m2tsBytes: m2ts)
+        return UDFFixture.make(mplsBytes: mpls, m2tsBytes: m2ts, playlistDirTrailer: playlistDirTrailer)
     }
 
     /// A DVD-Video image with no ISO9660 bridge: UDF only, `VIDEO_TS` holding `files` in order. Directories

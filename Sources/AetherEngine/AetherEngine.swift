@@ -928,6 +928,9 @@ public final class AetherEngine: ObservableObject {
     /// Selectable titles on the loaded disc image (Blu-ray playlists / DVD titles), longest first so
     /// id 0 is the main feature. Empty for non-disc sources. Populated from the probe demuxer at load.
     @Published public internal(set) var discTitles: [TitleInfo] = []
+    /// Blu-ray: the playlists `discTitles` leaves out, with the reason, and whether the scan read the
+    /// whole PLAYLIST directory (AE#1255). Nil for a DVD and for a source that is no disc.
+    @Published public internal(set) var discPlaylistInventory: DiscPlaylistInventory?
     /// The disc title currently playing, or nil for a non-disc source. Updated on `selectTitle` reload.
     @Published public internal(set) var selectedDiscTitle: TitleInfo?
     /// Chapters of the selected title. Empty until Blu-ray chapter parsing ships (Phase 2); declared
@@ -5816,6 +5819,7 @@ public final class AetherEngine: ObservableObject {
         nativeSubtitleTracks = []
         nativeSubtitleReaderParams = nil
         discTitles = []
+        discPlaylistInventory = nil
         selectedDiscTitle = nil
         discChapters = []
         softwareClockSessionZero = nil
@@ -6326,6 +6330,7 @@ public final class AetherEngine: ObservableObject {
         // a title picker. selectedDiscTitleID reflects what DiscReader.wrap actually selected (discTitleID
         // clamped to an in-range id); non-disc sources report empty/nil (#67).
         discTitles = probeOpened ? probe.discTitleInfos() : []
+        discPlaylistInventory = probeOpened ? probe.discPlaylistInventory : nil
         discChapters = probeOpened ? probe.discChapterInfos() : []
         containerChapterSource = (probeOpened && discTitles.isEmpty) ? probe.containerChapterSource() : nil
         republishMediaChapters()
@@ -10954,6 +10959,7 @@ public final class AetherEngine: ObservableObject {
         // Disc title state. activeDiscTitleID is plain state the reload paths snapshot BEFORE this runs, so
         // clearing it here can't strip a title carried across an audio switch / background-resume reopen (#67).
         discTitles = []
+        discPlaylistInventory = nil
         selectedDiscTitle = nil
         discChapters = []
         activeDiscTitleID = nil

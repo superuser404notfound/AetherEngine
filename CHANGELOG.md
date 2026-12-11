@@ -12,6 +12,11 @@ the public-API contract.
 
 ### Added
 
+- **A Blu-ray says which playlists are not titles, and why (AE#1255).** `discPlaylistInventory`, on the session and on
+  `SourceProbe`, lists every `.mpls` the title list leaves out with its reason (too short, repeated-clip decoy,
+  unreadable, unparsable, too large, not scanned) and says whether the scan read the whole `PLAYLIST` directory. A
+  library can then tell a playlist dropped by rule from one that was never read. `aetherctl probe` prints it.
+
 - **TrueHD Atmos and DTS:X keep their heights without a picture (AE#781).** An audio-only file on the FFmpeg host,
   such as a Blu-ray audio rip in an `.mka`, now renders into the speaker bed `objectAudioRendering` names, as a
   video file does, instead of playing its 7.1 presentation. E-AC-3 JOC in Matroska reaches the system's Atmos

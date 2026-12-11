@@ -244,7 +244,7 @@ Opens the demuxer, prints what it finds, then exits. No HLS server is started. I
 
 - the container format and the duration,
 - the video track: codec, resolution, frame rate, pixel format, bit depth and profile (`pixels:`), primaries, transfer, matrix and range (`colour:`), and for Dolby Vision the profile and `blCompatID` (#1032),
-- for a disc image, the titles with chapter count, `playlist=` and `titleSet=` (#1032, #1034), the title the probe opened marked `(probed)`, and under each Blu-ray title its play items (`clip`, `in=`, `out=`, `stc=`, `cc=`) and STN streams (`stream`, `pid=`, `coding=`, `codec=`, `lang=`), then the probed title's chapters (AE#1172),
+- for a disc image, the titles with chapter count, `playlist=` and `titleSet=` (#1032, #1034), the title the probe opened marked `(probed)`, and under each Blu-ray title its play items (`clip`, `in=`, `out=`, `stc=`, `cc=`) and STN streams (`stream`, `pid=`, `coding=`, `codec=`, `lang=`), then the probed title's chapters (AE#1172), and for a Blu-ray the `playlist scan:` line (complete, or where it stopped) with the playlists that are not titles, grouped by reason (AE#1255),
 - the audio track list: codec, channels, language, Atmos flag, `(default)`, `(audio description)`, `(commentary)`, then sample rate, bit depth, sample format, channel layout, profile and the track title,
 - the subtitle track list with language, `(default)` and title,
 - the parsed container metadata (`MediaMetadata`): title, artist, album, and the size of embedded cover art (`artwork: N bytes`).

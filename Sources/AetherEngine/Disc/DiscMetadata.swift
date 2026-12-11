@@ -108,6 +108,71 @@ public struct DiscStreamInfo: Sendable, Equatable {
     }
 }
 
+/// What a Blu-ray's title list leaves out of `BDMV/PLAYLIST`, and why (AE#1255).
+///
+/// Every `.mpls` in the directory is either a title in `discTitles` or an entry in `excluded`. A host
+/// that stores a disc's titles can then tell a playlist the engine dropped by rule from one it never
+/// read, and `isComplete` says whether the scan reached every entry.
+public struct DiscPlaylistInventory: Sendable, Equatable {
+    /// Playlists that are not titles, sorted by file name. After a scan stop, at most 4,000 of them.
+    public let excluded: [ExcludedDiscPlaylist]
+    /// Why the scan ended before the last entry, nil when it looked at all of them.
+    public let scanStop: ScanStop?
+
+    /// The scan looked at every playlist, so a playlist missing from `discTitles` is missing by rule.
+    public var isComplete: Bool { scanStop == nil }
+
+    public enum ScanStop: String, Sendable, Equatable {
+        /// More than 4,000 `.mpls` entries.
+        case fileLimit
+        /// More than 32 MB of playlist data in total.
+        case byteLimit
+        /// More than 500,000 PlayItems across the playlists kept.
+        case playItemLimit
+        /// 16 unreadable playlists in a row, which means the source went away.
+        case unreadableRun
+        /// The PLAYLIST directory itself could be read only in part, so playlists may be missing from
+        /// it without a name.
+        case directoryIncomplete
+        /// A disc folder opened with `preferredPlaylist` reads that one playlist and no other.
+        case preferredPlaylistOnly
+    }
+
+    public init(excluded: [ExcludedDiscPlaylist], scanStop: ScanStop?) {
+        self.excluded = excluded
+        self.scanStop = scanStop
+    }
+}
+
+/// One playlist the title list leaves out (AE#1255).
+public struct ExcludedDiscPlaylist: Sendable, Equatable {
+    /// The file name as the disc lists it ("00802.mpls").
+    public let playlist: String
+    public let reason: Reason
+
+    public enum Reason: String, Sendable, Equatable {
+        /// Parsed, but shorter than 10 s (menus, warnings, logos).
+        case tooShort
+        /// Parsed, but one clip repeated over and over makes up most of its PlayItems. Anti-rip discs pad
+        /// their playlists with these.
+        case repeatedClipDecoy
+        /// Its bytes could not be read in full, or it has none.
+        case unreadable
+        /// Read in full, but not a valid `.mpls`.
+        case unparsable
+        /// It declares more than 8 MB, far beyond any real playlist, so it is not read.
+        case tooLarge
+        /// The scan stopped before it kept this one (see `DiscPlaylistInventory.scanStop`). Usually it
+        /// was never read. The one playlist that crossed the PlayItem bound was read, and is dropped too.
+        case notScanned
+    }
+
+    public init(playlist: String, reason: Reason) {
+        self.playlist = playlist
+        self.reason = reason
+    }
+}
+
 /// A chapter of the loaded source. Two publishers use this shape and their time axes differ:
 /// `discChapters` are title-relative (0-based, offset from the selected title's start) and are seeked
 /// through `selectChapter(id:)`, which adds the backend's content-start base. `mediaChapters` are
@@ -325,9 +390,13 @@ struct DiscInfo: Sendable {
     let seekTable: DiscSeekTable?
     /// The selected DVD title's time map (VTS_TMAPT); nil for Blu-ray and for a disc without one.
     let dvdTimeMap: DVDTimeMap?
+    /// Blu-ray: the playlists that are not titles, and why (AE#1255). Nil for a DVD.
+    let playlistInventory: DiscPlaylistInventory?
 
     init(reader: IOReader, formatHint: String, titles: [DiscTitle], selectedTitleIndex: Int,
-         clipTimeline: [ClipSpan] = [], seekTable: DiscSeekTable? = nil, dvdTimeMap: DVDTimeMap? = nil) {
+         clipTimeline: [ClipSpan] = [], seekTable: DiscSeekTable? = nil, dvdTimeMap: DVDTimeMap? = nil,
+         playlistInventory: DiscPlaylistInventory? = nil) {
+        self.playlistInventory = playlistInventory
         self.seekTable = seekTable
         self.dvdTimeMap = dvdTimeMap
         self.reader = reader

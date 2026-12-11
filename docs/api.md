@@ -1409,6 +1409,7 @@ It is per engine instance, so several engines at once can be told apart without 
 | `$activeVideoDecoder`, `$activeAudioDecoder` | The decoder names actually in use, for a stats overlay. This is the honest answer to "what is decoding this"; `playbackBackend` is not. See note 4. |
 | `$metadata` | `MediaMetadata` parsed at load (title / artist / album / cover). |
 | `$mediaChapters`, `$discChapters`, `$discTitles`, `$selectedDiscTitle` | Container chapters, and disc titles / chapters for DVD and Blu-ray ISO sources. |
+| `$discPlaylistInventory` | Blu-ray: the playlists `discTitles` leaves out, with the reason, and whether the scan read them all (AE#1255). |
 | `AetherEngine.displayCapabilities` | `static DisplayCapabilities`: `supportsHDR`, `supportsDolbyVision`, `supportsHDR10`, `supportsHLG` for the current display. See [Display capabilities](#display-capabilities). |
 
 1. **`.profile7ToProfile81`** is a Profile 7 source played on a display presenting Dolby Vision. `$videoFormat` reads `.dolbyVision` and `$sourceDVProfile` keeps 7, so a label can say "P7 -> P8.1". The conversion drops the enhancement layer.
@@ -3716,7 +3717,7 @@ So correcting it through `reloadAtCurrentPosition(applying:)` does nothing. Call
 
 | Type | Carries |
 | --- | --- |
-| `SourceProbe` | `url`, `durationSeconds`, `containerFormat`, `videoFormat`, `videoCodecID` / `videoCodecName`, `videoWidth` / `videoHeight`, `videoFrameRate`, `isDolbyVision`, `dvProfile`, `dvBLCompatID`, `carriesHDR10PlusMetadata`, `carriesHDRVividMetadata`, `dolbyVisionEnhancementLayer`, `discTitles`, `selectedDiscTitleID`, `discChapters`, `audioTracks`, `subtitleTracks`, `metadata`, `isLive`, `videoStreamFormat` (the same `VideoStreamFormat` a session publishes as `$sourceVideoStreamFormat`). See below. |
+| `SourceProbe` | `url`, `durationSeconds`, `containerFormat`, `videoFormat`, `videoCodecID` / `videoCodecName`, `videoWidth` / `videoHeight`, `videoFrameRate`, `isDolbyVision`, `dvProfile`, `dvBLCompatID`, `carriesHDR10PlusMetadata`, `carriesHDRVividMetadata`, `dolbyVisionEnhancementLayer`, `discTitles`, `selectedDiscTitleID`, `discChapters`, `discPlaylistInventory`, `audioTracks`, `subtitleTracks`, `metadata`, `isLive`, `videoStreamFormat` (the same `VideoStreamFormat` a session publishes as `$sourceVideoStreamFormat`). See below. |
 | `DolbyVisionEnhancementLayer` | `.fel` (the residual changes the picture; only the dual-layer route shows it) or `.mel` (the residual is empty; the base layer and RPU are the picture). Returned by `probeDolbyVisionEnhancementLayer`, and in `SourceProbe.dolbyVisionEnhancementLayer` by a probe asked for `.dolbyVisionEnhancementLayer`. |
 | `TrackInfo` | See [`TrackInfo`](#trackinfo). |
 | `MediaMetadata` | `title`, `artist`, `album`, `artworkData`, `hasDisplayMetadata`. There is no separate album-artist field: a container's album artist is a fallback the parser folds into `artist`. |
@@ -3733,6 +3734,8 @@ So correcting it through `reloadAtCurrentPosition(applying:)` does nothing. Call
 | `RecordingEndReason` | `.stoppedByHost`, `.sourceReset`, `.sessionEnded`. Why a recording stopped without failing; the file is closed and playable in every case. |
 | `RecordingFailure` | `.unsupportedRoute(VideoRoute)`, `.notLive`, `.alreadyRecording(URL)`, `.cannotCreateFile(String)`, `.noStreamsToCopy`, `.diskFull(bytesWritten:)`, `.writeFailed(String)`, `.writeTooSlow(bytesWritten:queuedBytesDropped:)`. The first five are thrown out of `startRecording(to:)`; the last three arrive through `$recordingState`. |
 | `TitleInfo` | `id` (0-based, longest first; id 0 is the main feature and the key for `selectTitle`), `name`, `durationSeconds`, `chapterCount`, `playlist` (Blu-ray: the `.mpls` file name, e.g. "00800.mpls"), `titleSet` (DVD: the `NN` of `VTS_NN`), `clips` and `streams` (Blu-ray, AE#1172). See note 1. |
+| `DiscPlaylistInventory` | Blu-ray: `excluded` (every `.mpls` that is not a title, sorted by name), `scanStop` (a `DiscPlaylistInventory.ScanStop`: `.fileLimit`, `.byteLimit`, `.playItemLimit`, `.unreadableRun`, `.directoryIncomplete`, `.preferredPlaylistOnly`, nil when the scan read every playlist) and `isComplete`. Published as `$discPlaylistInventory` and on `SourceProbe`; nil on a DVD and for a source that is no disc (AE#1255). See note 1. |
+| `ExcludedDiscPlaylist` | `playlist` ("00802.mpls") and `reason`: `.tooShort`, `.repeatedClipDecoy`, `.unreadable`, `.unparsable`, `.tooLarge`, `.notScanned`. |
 | `DiscClipInfo` | One PlayItem of a Blu-ray playlist: `clipID` ("00001"), `inTicks` / `outTicks` (`IN_time` / `OUT_time` on the clip's clock, 45 kHz), `stcID`, `connectionCondition` (1 a plain cut, 5 and 6 seamless), and `durationSeconds`. |
 | `DiscStreamInfo` | One STN stream: `kind` (`.video`, `.audio`, `.subtitle`, `.interactiveGraphics`), `pid`, `codingType` (the STN `stream_coding_type`), `codec` (the libavcodec name `TrackInfo.codec` uses, nil for IG and MVC), `language` (ISO 639-2, nil when unset or "und"). |
 | `ChapterInfo` | `id`, `name`, `startSeconds`, `durationSeconds`. The two publishers use different time axes. See note 2. |
@@ -3765,6 +3768,7 @@ So correcting it through `reloadAtCurrentPosition(applying:)` does nothing. Call
    - The title a probe or load opened reports the duration and chapters of the cut parts, the others the playlist's. So the same title can read a slightly different `durationSeconds` in two probes. `clips` never changes.
    - `streams` merges every PlayItem's STN table by PID: primary video, primary audio, PG and text subtitles (PiP PG among them), IG. Secondary audio and video are left out.
    - Playlists under 10 s and repeated-clip decoys are not titles, so they are not in `discTitles` either.
+   - `discPlaylistInventory` names each of them with the reason, and also the playlists that could not be read or parsed, so every `.mpls` is a title or an entry there (AE#1255). With `isComplete` false the scan stopped early and the rest are `.notScanned` (at most 4,000). A host should not treat a missing title as gone then. A folder read for its `preferredPlaylist` is never complete; `discPlaylist` reads every playlist and is.
 2. **`ChapterInfo`.** `discChapters` are relative to the title and reached through `selectChapter(id:)`. `mediaChapters` are on the 0-based `currentTime` / `seek(to:)` axis (the container start already subtracted): a host passes `startSeconds` straight to `seek(to:)`, and `selectChapter` does nothing for them.
 3. **`UpscaleStatus.degraded`** is true when the stage runs below its top step. Either a sustained overrun or missing MetalFX made it deliver the VideoToolbox output at its own size (which `targetSize` then is, with the source's pixel aspect ratio), a failing VideoToolbox pass left MetalFX alone at the same `targetSize` (`mlScale` nil), or a line-art overrun fell back to the automatic scaler. It stays true when the stage later switches itself off.
 
@@ -3780,6 +3784,7 @@ So correcting it through `reloadAtCurrentPosition(applying:)` does nothing. Call
 - `containerFormat` is the libavformat name (`"matroska,webm"`, `"mov,mp4,m4a,3gp,3g2,mj2"`, `"mpegts"`), the same string as `sourceContainerFormat`. It names what the bytes are: an MP4 renamed to `.mkv` reads `"mov,mp4,..."`.
 - `dvBLCompatID` is the base-layer signal compatibility id from the `dvcC` / `dvvC` record, the same value as `sourceDVBLCompatID` (1 HDR10, 2 SDR, 4 HLG, 6 Blu-ray HDR10, 0 none; nil without a record). So Profile 8.1 / 8.2 / 8.4 need no guess from the transfer.
 - `discTitles` is the same list as the session's `discTitles`, longest first, empty for a source that is not a disc. An id from it is valid for `load(..., discTitleID:)`.
+- `discPlaylistInventory` is the same value as the session's: the Blu-ray playlists that are not titles, and whether the scan read them all (AE#1255).
 - `selectedDiscTitleID` is the title the probe opened, and `discChapters` its chapters, title-relative like the session's `discChapters` (AE#1172). Probe with `discTitleID` to read another title's tracks and chapters. Both are nil and empty for a source that is not a disc.
 
 ### `TrackInfo`

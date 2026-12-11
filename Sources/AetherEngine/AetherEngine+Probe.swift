@@ -452,6 +452,7 @@ extension AetherEngine {
             discTitles: demuxer.discTitleInfos(),
             selectedDiscTitleID: demuxer.selectedDiscTitleID,
             discChapters: demuxer.discChapterInfos(),
+            discPlaylistInventory: demuxer.discPlaylistInventory,
             audioTracks: demuxer.audioTrackInfos(),
             subtitleTracks: demuxer.subtitleTrackInfos(),
             metadata: demuxer.mediaMetadata(),

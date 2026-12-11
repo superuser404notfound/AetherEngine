@@ -350,26 +350,37 @@ extension DiscReader {
         let byPath = Dictionary(files.map { ($0.path.uppercased(), $0) }, uniquingKeysWith: { first, _ in first })
         func file(_ path: String) -> (path: String, size: Int64)? { byPath[path.uppercased()] }
 
-        var playlists = files.filter { $0.path.uppercased().hasPrefix("BDMV/PLAYLIST/") }
+        let listed = files.filter { $0.path.uppercased().hasPrefix("BDMV/PLAYLIST/") }
+        var playlists = listed
+        var onlyPreferred = false
         if let preferred = folder.preferredPlaylist,
            selectPlaylist.map({ DiscPlaylistName.matches($0, preferred) }) ?? true {
             if let hit = file("BDMV/PLAYLIST/\(preferred)") {
                 playlists = [hit]
+                onlyPreferred = true
             } else {
                 EngineLog.emit("[disc] BDMV folder: preferred playlist \(preferred) is not in the listing; scanning all", category: .demux)
             }
         }
-        let parsed = scanPlaylists(playlists,
-                                   name: { $0.path },
-                                   extents: { [(offset: 0, length: $0.size)] },
-                                   read: { entry, extents in
-                                       guard let reader = folder.openDiscFile(entry.path) else { return [] }
-                                       defer { reader.close() }
-                                       return readAll(reader, extents)
-                                   })
-        let titles = BDTitleSelector.enumerateTitles(parsed)
+        var scan = scanPlaylistDirectory(playlists,
+                                         name: { $0.path },
+                                         extents: { [(offset: 0, length: $0.size)] },
+                                         read: { entry, extents in
+                                             guard let reader = folder.openDiscFile(entry.path) else { return [] }
+                                             defer { reader.close() }
+                                             return readAll(reader, extents)
+                                         })
+        if onlyPreferred {
+            // The other playlists were never read, so the inventory names them and says it is partial.
+            let read = Set(playlists.map { $0.path.uppercased() })
+            scan.notScanned(listed.lazy
+                .filter { !read.contains($0.path.uppercased()) && isPlaylistFile($0.path) }
+                .map { playlistFileName($0.path) })
+        }
+        let (titles, inventory) = BDTitleSelector.titlesAndInventory(
+            scan, forcedStop: onlyPreferred ? .preferredPlaylistOnly : nil)
         guard !titles.isEmpty else {
-            EngineLog.emit("[disc] BDMV folder: no parseable .mpls (\(playlists.count) PLAYLIST entries, \(parsed.count) parsed)", category: .demux)
+            EngineLog.emit("[disc] BDMV folder: no parseable .mpls (\(playlists.count) PLAYLIST entries, \(scan.parsed.count) parsed)", category: .demux)
             return nil
         }
         let selectedIndex = selectedTitleIndex(titles, selectTitleID: selectTitleID, selectPlaylist: selectPlaylist)
@@ -407,13 +418,13 @@ extension DiscReader {
             clipTimeline = []
         }
         let totalBytes = segments.reduce(Int64(0)) { $0 + $1.size }
-        EngineLog.emit("[disc] Blu-ray folder recognized: \(titles.count) title(s), selected \(selectedIndex) playlist=\(selected.bdPlaylist ?? "-") clips=\(selected.bdClipIDs ?? []) files=\(segments.count) bytes=\(totalBytes) clipSpans=\(clipTimeline.count) cutItems=\(plan.cutCount) preferred=\(folder.preferredPlaylist ?? "-")", category: .demux)
+        EngineLog.emit("[disc] Blu-ray folder recognized: \(titles.count) title(s), selected \(selectedIndex) playlist=\(selected.bdPlaylist ?? "-") clips=\(selected.bdClipIDs ?? []) files=\(segments.count) bytes=\(totalBytes) clipSpans=\(clipTimeline.count) cutItems=\(plan.cutCount) excludedPlaylists=\(inventory.excluded.count) scanStop=\(inventory.scanStop?.rawValue ?? "-") preferred=\(folder.preferredPlaylist ?? "-")", category: .demux)
         let seekTable = buildSeekTable(title: selected, plan: plan, resolved: assembled.resolved, entriesOf: entriesOf)
         // The selected title's duration and chapters as its cut parts play (AE#1169).
         var published = titles
         published[selectedIndex] = plan.retimed(selected)
         return DiscInfo(reader: MultiFileConcatIOReader(segments: segments, opener: { folder.openDiscFile($0) }),
                         formatHint: "mpegts", titles: published, selectedTitleIndex: selectedIndex,
-                        clipTimeline: clipTimeline, seekTable: seekTable)
+                        clipTimeline: clipTimeline, seekTable: seekTable, playlistInventory: inventory)
     }
 }
