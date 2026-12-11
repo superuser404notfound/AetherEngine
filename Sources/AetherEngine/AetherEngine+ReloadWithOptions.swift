@@ -577,9 +577,9 @@ enum SessionOptionCorrection {
             || (proposed.upscalesFullHDVideo && !current.upscalesFullHDVideo)
         let switchesScaler = current.upscalesLowResolutionVideo && proposed.upscalesLowResolutionVideo
             && current.upscaleScaler != proposed.upscaleScaler
-        // The plan carries the EWA settings, and the rebuild keeps the plan.
+        // The plan carries the EWA settings, and the rebuild keeps the plan. `.automatic` runs Lanczos above SD.
         let runsLanczos = proposed.upscalesFullHDVideo
-            || (proposed.upscalesLowResolutionVideo && proposed.upscaleScaler == .lanczos)
+            || (proposed.upscalesLowResolutionVideo && proposed.upscaleScaler != .lineArt)
         let switchesEWA = runsLanczos && current.ewaLanczos != proposed.ewaLanczos
         guard turnsOn || switchesScaler || switchesEWA else { return nil }
         return .upscaleRouteNeedsFreshLoad

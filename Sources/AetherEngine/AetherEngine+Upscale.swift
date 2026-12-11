@@ -70,8 +70,9 @@ extension AetherEngine {
         }
         var decision = decide(options.upscaleScaler)
         // EWA that overran here before starts on the separable Lanczos-3, as its overrun falls back to.
-        if let plan = decision.plan, plan.ewa != nil,
-           let overrun = EWACostMemory.overrun(covering: plan, frameInterval: frameRate.map { 1 / $0 }) {
+        if let plan = decision.plan, let settings = plan.ewa,
+           let overrun = EWACostMemory.overrun(covering: plan, settings: settings,
+                                               frameInterval: frameRate.map { 1 / $0 }) {
             EngineLog.emit(String(format: "[Upscale] EWA Lanczos overran on this device earlier (%.1f ms at %.1f ms), "
                                   + "using Lanczos", overrun.meanMs, overrun.frameInterval * 1000), category: .engine)
             decision = decide(options.upscaleScaler, ewa: nil)
@@ -109,6 +110,11 @@ extension AetherEngine {
                     self.activeUpscale = UpscaleStatus.afterFirstFrame(
                         framePlan, degraded: degraded, current: self.activeUpscale)
                 case let .degraded(framePlan, reason: _, stats: _):
+                    // EWA that fell back stays separable for the session: a later host (an audio switch, a
+                    // rebind) builds from `sourceUpscalePlan` and would start EWA, and overrun, again.
+                    if framePlan.scaler == .lanczos, framePlan.ewa == nil, self.sourceUpscalePlan?.ewa != nil {
+                        self.sourceUpscalePlan?.ewa = nil
+                    }
                     self.activeUpscale = UpscaleStatus.afterFirstFrame(
                         framePlan, degraded: true, current: self.activeUpscale)
                 case let .disabled(reason: reason, stats: _):

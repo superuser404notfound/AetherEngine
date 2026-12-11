@@ -737,9 +737,9 @@ struct EWAUpscalerTests {
         for _ in 0..<47 { _ = up.upscale(input, pts: .invalid) }
         #expect(up.isDisabled)
         // One overrun costs this stage only; a second one is remembered for later plans.
-        #expect(EWACostMemory.overrun(covering: p, frameInterval: 0.0001) == nil)
+        #expect(EWACostMemory.overrun(covering: p, settings: EWALanczosSettings(), frameInterval: 0.0001) == nil)
         FrameUpscaler.recordEWAOverrunForTesting(p, frameInterval: 0.0001)
-        #expect(EWACostMemory.overrun(covering: p, frameInterval: 0.0001) != nil)
+        #expect(EWACostMemory.overrun(covering: p, settings: EWALanczosSettings(), frameInterval: 0.0001) != nil)
     }
 
     /// A size change keeps EWA for the new Lanczos plan, and the 2x stage delivers the target size.
@@ -754,6 +754,24 @@ struct EWAUpscalerTests {
         let cropped = try #require(up.upscale(try ChainFrames.gradient(1916, 1036, tenBit: false), pts: .invalid))
         #expect(CVPixelBufferGetWidth(cropped) == 3840 && CVPixelBufferGetHeight(cropped) == 2076)
         #expect(up.plan.ewa == EWALanczosSettings() && up.plan.sourceWidth == 1916)
+    }
+
+    /// With a build queue, a size change that needs EWA builds it there (its kernel compiles at runtime), and
+    /// frames pass through until it is in.
+    @Test
+    @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
+    func aSizeChangeBuildsEWAOffTheDecoderThread() throws {
+        let queue = DispatchQueue(label: "test.ewa.build")
+        let up = try #require(FrameUpscaler(plan: try ewaPlan(1920, 1080), frameInterval: 1.0 / 24, buildQueue: queue,
+                                            sizePolicy: UpscaleSizePolicy(lowResolution: false, requested: .automatic,
+                                                                          fullHD: true, ewa: EWALanczosSettings())))
+        queue.sync {}
+        _ = try #require(up.upscale(try ChainFrames.gradient(1920, 1080, tenBit: false), pts: .invalid))
+        let crop = try ChainFrames.gradient(1916, 1036, tenBit: false)
+        #expect(up.upscale(crop, pts: .invalid) == nil, "the frame passes through while EWA builds")
+        queue.sync {}
+        let cropped = try #require(up.upscale(crop, pts: .invalid))
+        #expect(CVPixelBufferGetWidth(cropped) == 3840 && up.plan.ewa == EWALanczosSettings())
     }
 
     /// A live channel that starts on an SD subchannel runs the separable stage there and EWA once it moves

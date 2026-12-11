@@ -470,10 +470,15 @@ enum LineArtCostMemory {
     static func record(_ overrun: Overrun, rung: Rung) {
         lock.lock(); defer { lock.unlock() }
         var list = overruns[rung] ?? []
+        record(overrun, into: &list)
+        overruns[rung] = list
+    }
+
+    /// The strike rule every overrun ledger shares (this one and `EWACostMemory`).
+    static func record(_ overrun: Overrun, into list: inout [Overrun]) {
         // One already standing for this one (as light and as slow, or lighter and slower) takes the strike.
         if let i = list.firstIndex(where: { $0.pixels <= overrun.pixels && $0.frameInterval >= overrun.frameInterval }) {
             list[i].strikes += 1
-            overruns[rung] = list
             return
         }
         // Entries this one stands for give it their strikes.
@@ -483,19 +488,24 @@ enum LineArtCostMemory {
         var entry = overrun
         entry.strikes = max(overrun.strikes, 1) + carried
         list.append(entry)
-        overruns[rung] = list
+    }
+
+    /// The remembered entry of `list` covering `pixels` at `frameInterval` (unknown counts as covered by any
+    /// rate, like `UpscaleFailureMemory`).
+    static func remembered(in list: [Overrun], pixels: Int, frameInterval: Double?) -> Overrun? {
+        list.first { o in
+            guard o.strikes >= strikesToRemember else { return false }
+            guard let frameInterval else { return pixels >= o.pixels }
+            return o.covers(pixels: pixels, frameInterval: frameInterval)
+        }
     }
 
     /// The overrun of `rung` covering a line-art plan for this source at `frameInterval` (unknown counts as
     /// covered by any rate, like `UpscaleFailureMemory`).
     static func overrun(covering plan: UpscalePlan, frameInterval: Double?, rung: Rung) -> Overrun? {
         lock.lock(); defer { lock.unlock() }
-        let pixels = plan.sourceWidth * plan.sourceHeight
-        return (overruns[rung] ?? []).first { o in
-            guard o.strikes >= strikesToRemember else { return false }
-            guard let frameInterval else { return pixels >= o.pixels }
-            return o.covers(pixels: pixels, frameInterval: frameInterval)
-        }
+        return remembered(in: overruns[rung] ?? [], pixels: plan.sourceWidth * plan.sourceHeight,
+                          frameInterval: frameInterval)
     }
 
     static func reset() {
@@ -516,36 +526,37 @@ enum UpscaleCostMemories {
     }
 }
 
-/// EWA Lanczos overruns seen in this process: a later Lanczos plan for a source at least as large, at a
+/// EWA Lanczos overruns seen in this process: a later Lanczos plan with at least as much EWA work, at a
 /// frame interval no longer, starts on the separable Lanczos-3 instead. Counted like `LineArtCostMemory`:
 /// one overrun costs the stage it happened in, a second one covering the same plan is remembered, so a
 /// GPU clock that dropped during a pause does not cost EWA for the rest of the process.
+///
+/// The work is output samples times the filter's footprint, not source pixels: EWA reads the same window
+/// for every output sample, so 720p and 1080p to 4K cost about the same (5.3 and 6.0 ms on an A15), and a
+/// wider filter costs more at the same size.
 enum EWACostMemory {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var overruns: [LineArtCostMemory.Overrun] = []
 
-    static func record(_ overrun: LineArtCostMemory.Overrun) {
-        lock.lock(); defer { lock.unlock() }
-        if let i = overruns.firstIndex(where: { $0.pixels <= overrun.pixels && $0.frameInterval >= overrun.frameInterval }) {
-            overruns[i].strikes += 1
-            return
-        }
-        let carried = overruns.filter { $0.pixels >= overrun.pixels && $0.frameInterval <= overrun.frameInterval }
-            .reduce(0) { $0 + $1.strikes }
-        overruns.removeAll { $0.pixels >= overrun.pixels && $0.frameInterval <= overrun.frameInterval }
-        var entry = overrun
-        entry.strikes = max(overrun.strikes, 1) + carried
-        overruns.append(entry)
+    /// Output samples times the filter's radius squared (in hundredths), which the taps per sample follow.
+    static func work(of plan: UpscalePlan, settings: EWALanczosSettings) -> Int {
+        let radius = EWATaps(settings).cutRadius
+        return plan.targetWidth * plan.targetHeight * Int((radius * radius * 100).rounded())
     }
 
-    static func overrun(covering plan: UpscalePlan, frameInterval: Double?) -> LineArtCostMemory.Overrun? {
+    static func record(plan: UpscalePlan, settings: EWALanczosSettings, frameInterval: Double, meanMs: Double) {
         lock.lock(); defer { lock.unlock() }
-        let pixels = plan.sourceWidth * plan.sourceHeight
-        return overruns.first { o in
-            guard o.strikes >= LineArtCostMemory.strikesToRemember else { return false }
-            guard let frameInterval else { return pixels >= o.pixels }
-            return o.covers(pixels: pixels, frameInterval: frameInterval)
-        }
+        // `pixels` stands for the work here: width carries it, height is 1.
+        LineArtCostMemory.record(LineArtCostMemory.Overrun(width: work(of: plan, settings: settings), height: 1,
+                                                           frameInterval: frameInterval, meanMs: meanMs),
+                                 into: &overruns)
+    }
+
+    static func overrun(covering plan: UpscalePlan, settings: EWALanczosSettings,
+                        frameInterval: Double?) -> LineArtCostMemory.Overrun? {
+        lock.lock(); defer { lock.unlock() }
+        return LineArtCostMemory.remembered(in: overruns, pixels: work(of: plan, settings: settings),
+                                            frameInterval: frameInterval)
     }
 
     static func reset() {

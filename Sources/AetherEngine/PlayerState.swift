@@ -701,10 +701,12 @@ public struct LoadOptions: Sendable, Equatable {
     public var foldsDolbyVisionFEL: Bool = true
 
     /// Opt in to upscaling SDR video below 1080p (coded width under 1920 and height under 1080) to the
-    /// display's native pixel size (#846). Such a source routes through `SoftwarePlaybackHost`, where every
-    /// decoded frame runs VideoToolbox low-latency super resolution where the device and frame size allow
-    /// it, then MetalFX spatial scaling to the display aspect. Needs tvOS / iOS / macOS 26 and a GPU that
-    /// supports MetalFX spatial scaling. HDR (PQ, HLG), Dolby Vision, a display no larger than the source,
+    /// display's native pixel size (#846). Such a source routes through `SoftwarePlaybackHost`. What scales
+    /// it depends on its size under the default `.automatic` scaler. SD (at most 1024x576) runs VideoToolbox
+    /// low-latency super resolution where the device and frame size allow it, then MetalFX spatial scaling
+    /// to the display aspect; that needs 8-bit 4:2:0 and a GPU with MetalFX spatial scaling. Anything larger
+    /// (720p) runs Lanczos-3, or EWA Lanczos with `ewaLanczos`, straight to the display, 8 or 10-bit, no
+    /// MetalFX needed (AE#1229). Needs tvOS / iOS / macOS 26. HDR (PQ, HLG), Dolby Vision, a display no larger than the source,
     /// an AirPlay receiver showing the video and a demuxed-audio live stream keep their usual route; the
     /// load logs one `[Upscale]` line saying which. The stage never stops playback: a frame it cannot
     /// process is delivered as decoded, and repeated failures or a sustained overrun of the frame budget
@@ -735,7 +737,8 @@ public struct LoadOptions: Sendable, Equatable {
     /// Default false. A tuning field like `upscalesLowResolutionVideo`.
     public var upscalesFullHDVideo: Bool = false
 
-    /// Runs a Lanczos plan (`upscalesFullHDVideo`, and `upscaleScaler` `.lanczos`) as libplacebo's EWA
+    /// Runs a Lanczos plan (`upscalesFullHDVideo`, `upscaleScaler` `.lanczos`, and 720p under the default
+    /// `.automatic` scaler) as libplacebo's EWA
     /// Lanczos instead of the separable Lanczos-3: one radial (polar) pass per plane, with the filter,
     /// anti-ringing and sigmoid these settings name. Only where the ratio repeats (1080p and 720p to 4K);
     /// SD and every other ratio keep the separable stage, where EWA costs 10 to 15 times as much. nil (the
@@ -2512,8 +2515,9 @@ func makeResamplerOutputLayout(_ channels: Int32, into layout: inout AVChannelLa
 
 /// The scaler the upscale stage runs (`LoadOptions.upscaleScaler`, AE#1039).
 public enum UpscaleScaler: Sendable, Hashable {
-    /// VideoToolbox low-latency super resolution where the device and frame size allow it, then MetalFX
-    /// spatial scaling to the target. SDR 8-bit below 1080p.
+    /// Below 1080p, by size: SD (at most 1024x576) gets VideoToolbox low-latency super resolution where the
+    /// device and frame size allow it, then MetalFX spatial scaling to the target (SDR 8-bit); anything
+    /// larger gets `.lanczos` (SDR 8 or 10-bit, AE#1229). `UpscaleStatus.scaler` names the one that runs.
     case automatic
     /// A 2x line-art network for animation (Anime4K Upscale CNN S, half precision), then a bilinear
     /// resample to the target where 2x does not land on it. SDR 8 or 10-bit 4:2:0 up to 1920x1080.

@@ -542,8 +542,22 @@ final class FrameUpscaler: @unchecked Sendable {
         }
         // A Lanczos stage a line-art overrun fell back to stays separable: it fell back for cost.
         if plan.scaler == .lanczos, !fellBack, let settings = plan.ewaIfRepeating(ewa),
-           EWACostMemory.overrun(covering: plan, frameInterval: frameInterval) == nil {
+           EWACostMemory.overrun(covering: plan, settings: settings, frameInterval: frameInterval) == nil {
             plan.ewa = settings
+        }
+        // An EWA stage compiles its kernel the first time a ratio comes up (580 ms on an A15), so it is built
+        // off the decoder's thread while frames pass through, like the first stage.
+        if plan.ewa != nil, let buildQueue {
+            stage?.release()
+            stage = nil
+            buildGeneration += 1
+            firstFrameSent = false
+            stageFrames = 0
+            timingLines = 0
+            EngineLog.emit("[Upscale] input size changed: \(width)x\(height) -> \(plan.targetWidth)x\(plan.targetHeight), "
+                           + "building EWA Lanczos", category: .swPlayback)
+            buildAsync(plan, mlOnly: false, restores: lineArtRestores, on: buildQueue, generation: buildGeneration)
+            return false
         }
         let rebuilt: Stage
         do {
@@ -766,8 +780,9 @@ final class FrameUpscaler: @unchecked Sendable {
     /// EWA Lanczos overran: remember it for the process, and run the separable Lanczos-3 on the same
     /// geometry, built off this thread while frames pass through, for the rest of the session.
     private func fallBackFromEWA(over: String, window: StageTimes, plan: UpscalePlan) {
-        EWACostMemory.record(LineArtCostMemory.Overrun(
-            width: plan.sourceWidth, height: plan.sourceHeight, frameInterval: frameInterval, meanMs: window.total))
+        if let settings = plan.ewa {
+            EWACostMemory.record(plan: plan, settings: settings, frameInterval: frameInterval, meanMs: window.total)
+        }
         var fallback = plan
         fallback.ewa = nil
         guard !UpscaleFailureMemory.contains(fallback, frameRate: 1 / frameInterval) else {
@@ -1003,8 +1018,8 @@ extension FrameUpscaler {
     static func resetLineArtCostMemoryForTesting() { LineArtCostMemory.reset() }
     static func resetEWACostMemoryForTesting() { EWACostMemory.reset() }
     static func recordEWAOverrunForTesting(_ plan: UpscalePlan, frameInterval: Double) {
-        EWACostMemory.record(LineArtCostMemory.Overrun(width: plan.sourceWidth, height: plan.sourceHeight,
-                                                       frameInterval: frameInterval, meanMs: 40))
+        EWACostMemory.record(plan: plan, settings: plan.ewa ?? EWALanczosSettings(), frameInterval: frameInterval,
+                             meanMs: 40)
     }
 }
 
@@ -1114,15 +1129,29 @@ private final class Stage {
     /// `mlOnly` builds the degraded rung of `plan`: its ML pass, delivered at the ML output size. `restores`
     /// picks the line-art stage's top rung (restore pass and highlight clamp) for a `.lineArt` plan.
     init(plan: UpscalePlan, gpu: GPU, mlOnly: Bool = false, restores: Bool = true) throws {
-        self.plan = plan
         self.gpu = gpu
+        // EWA that cannot be built (a kernel past the device's thread or threadgroup-memory limits) runs the
+        // separable Lanczos-3 instead of costing the stage, and the plan says so, so nothing remembers the
+        // EWA plan as a failure.
+        var planned = plan
+        var built: EWAPlaneScaler?
         if plan.scaler == .lanczos, let settings = plan.ewa {
+            do {
+                built = try EWAPlaneScaler(device: gpu.device, queue: gpu.queue,
+                                           sourceWidth: plan.sourceWidth, sourceHeight: plan.sourceHeight,
+                                           targetWidth: plan.targetWidth, targetHeight: plan.targetHeight,
+                                           settings: settings)
+            } catch {
+                EngineLog.emit("[Upscale] EWA Lanczos not built (\(error)), using Lanczos", category: .swPlayback)
+                planned.ewa = nil
+            }
+        }
+        self.plan = planned
+        if let built {
             ml = nil
             chain = nil
             lanczos = nil
-            ewa = try EWAPlaneScaler(device: gpu.device, queue: gpu.queue,
-                                     sourceWidth: plan.sourceWidth, sourceHeight: plan.sourceHeight,
-                                     targetWidth: plan.targetWidth, targetHeight: plan.targetHeight, settings: settings)
+            ewa = built
             scaler = nil; rgba = nil; scaled = nil
             return
         }

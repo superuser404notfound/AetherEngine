@@ -494,7 +494,7 @@ Both refusals are thrown BEFORE any teardown, so a refused correction leaves the
 | `AetherEngineError.sessionNotReloadable(_:)` | there is no session, or the source is a custom `IOReader` that reported itself non-seekable and cannot be reopened at the current position. Its `SessionReloadRefusal` says which (`.noActiveSession` / `.customSourceNotSeekable`); a correction can also throw the cases below. |
 | `AetherEngineError.sessionNotReloadable(.softwarePathCannotRepresentSource)` | the correction moves a native session onto the software path, and the source's only signal is IPT-PQ-c2 (Dolby Vision HEVC Profile 5 or 20, AV1 Profile 10.0). The software decoders pass that on as YCbCr, so the picture would render green/purple. |
 | `AetherEngineError.sessionNotReloadable(.dualLayerRouteNeedsFreshLoad)` | the correction changes `preferDualLayerDolbyVision` (or `dolbyVisionHandling` or `dualLayerRoute` while the preference is on) on a custom `IOReader` Profile 7 session. The in-place rebuild keeps the route the session was loaded with; call `load()` again with the new option. |
-| `AetherEngineError.sessionNotReloadable(.upscaleRouteNeedsFreshLoad)` | the correction turns `upscalesLowResolutionVideo` or `upscalesFullHDVideo` on, or changes `upscaleScaler` while the former is on (AE#1039), for a custom `IOReader` session. Call `load()` again with the new option. See note 2. |
+| `AetherEngineError.sessionNotReloadable(.upscaleRouteNeedsFreshLoad)` | the correction turns `upscalesLowResolutionVideo` or `upscalesFullHDVideo` on, or changes `upscaleScaler` while the former is on (AE#1039), or changes `ewaLanczos` while a Lanczos plan can run (AE#1229), for a custom `IOReader` session. Call `load()` again with the new option. See note 2. |
 | `AetherEngineError.sessionNotReloadable(.videoProcessingRouteNeedsFreshLoad)` | the correction turns `videoProcessing` on, or changes its target while it is on, for a custom `IOReader` session (#957). Call `load()` again with the new option. See note 2. |
 | `AetherEngineError.sessionNotReloadable(.untaggedVideoColorNeedsFreshLoad)` | the correction changes `untaggedVideoColor` for a custom `IOReader` session (AE#1103). Call `load()` again with the new option. See note 2. |
 | `AetherEngineError.sessionNotReloadable(.demuxedAudioLiveIsNativeOnly)` | the correction moves a demuxed-audio live session onto the software path. The side-audio merge does not exist there, so it would play silent. |
@@ -3475,7 +3475,7 @@ Opt in to upscaling SDR video below 1080p (coded width under 1920 and height und
 
 Why the split: measured on 13 scenes, one 4K frame each, brought down and scaled back to 4K, VMAF NEG on an M1 ([measurements › Which scaler below 1080p](measurements.md#which-scaler-below-1080p-ae1229)). At 720p the super-resolution chain scored far below Lanczos-3 (63.7 against 83.6 clean, 58.0 against 67.3 after x264 CRF 20), because its 1.5x pass sharpens past the picture and leaves halos, and it costs ten times as much. At SD it is the other way round on real material: on MPEG-2 compressed DVD frames it scored 49.2 against 46.0, since it smooths the compression damage that Lanczos keeps.
 
-Without MetalFX spatial scaling (tvOS before 27.2, or a GPU without it), the stage starts on its VideoToolbox-only step, and the display scales the rest. This is logged as `[Upscale] MetalFX unavailable on this device, starting ML only` and published with `degraded` true. A plan with no VideoToolbox pass is then not taken.
+Without MetalFX spatial scaling (tvOS before 27.2, or a GPU without it), the stage starts on its VideoToolbox-only step, and the display scales the rest. This is logged as `[Upscale] MetalFX unavailable on this device, starting ML only` and published with `degraded` true. A plan with no VideoToolbox pass is then not taken. This is SD only: above SD the Lanczos stage needs no MetalFX.
 
 **Not taken** for these; they keep their usual route:
 
@@ -3486,7 +3486,7 @@ Without MetalFX spatial scaling (tvOS before 27.2, or a GPU without it), the sta
 - an OS before 26
 - a source whose coded size is unknown
 - a plan the stage switched itself off for earlier in the process (see below)
-- under the default `.automatic` scaler, a source that is not 8-bit 4:2:0, 10-bit SDR included (see [`upscaleScaler`](#upscalescaler))
+- under the default `.automatic` scaler, an SD source that is not 8-bit 4:2:0, 10-bit SDR included (see [`upscaleScaler`](#upscalescaler)). Above SD the Lanczos stage takes 10-bit too.
 
 The load logs one `[Upscale] taken: <source> -> <target> (<stages>)` / `[Upscale] not taken (<reason>)` line either way.
 
@@ -3533,7 +3533,7 @@ Opt in to upscaling SDR 1080p video to the display's native pixel size, with Lan
 
 #### `ewaLanczos`
 
-Runs a Lanczos plan (`upscalesFullHDVideo`, and `upscaleScaler = .lanczos`) as libplacebo's EWA Lanczos instead of the separable Lanczos-3, where the ratio repeats. nil, the default, keeps the separable one.
+Runs a Lanczos plan (`upscalesFullHDVideo`, `upscaleScaler = .lanczos`, and a source above SD under the default `.automatic` scaler) as libplacebo's EWA Lanczos instead of the separable Lanczos-3, where the ratio repeats. nil, the default, keeps the separable one.
 
 **Where it runs.** Only where EWA runs its fast kernel: a ratio that repeats every 4 outputs or fewer (2x, 3x, 4x, 3/2, 4/3), or a target a snap reaches (below). That covers 1080p and 720p to a 4K display, their scope crops, and 720p to 1080p. Every other plan runs the separable Lanczos-3 from the start, with the option set: SD (720x480, 704x480, 640x480, 720x576), 1440x1080 HDV and any other ratio. EWA there needs the any-ratio kernel, 20 ms a frame for 480p on an Apple TV 4K (A15), past a 60 fps budget, and it scored below Lanczos-3 there (`EWATaps.repeats`). The engine picks again at every size change, so a live channel that moves between an SD subchannel and HD switches with it.
 
@@ -3591,8 +3591,10 @@ Every kernel dispatches whole threadgroups, so none needs non-uniform threadgrou
 **How it behaves.**
 
 - Same route, sizes and bit depths as `.lanczos`. The load logs `[Upscale] taken: 1920x1080 -> 3840x2160 (EWA Lanczos: ewa_lanczos)`, and `UpscaleStatus.ewaLanczos` carries the settings.
-- **An overrun falls back to the separable Lanczos-3** on the same geometry for the rest of the session: `[Upscale] degraded: EWA Lanczos over budget (...), falling back to Lanczos`. `UpscaleStatus.ewaLanczos` is then nil and `degraded` true. A separable stage that overruns as well switches off.
-- A second overrun is remembered for the process (`EWACostMemory`, counted like line art's, so a GPU clock that dropped during a pause costs one session, not every later one). A later Lanczos plan for a source at least as large, at a frame rate at least as high, then starts on the separable stage and logs why.
+- **An overrun falls back to the separable Lanczos-3** on the same geometry for the rest of the session: `[Upscale] degraded: EWA Lanczos over budget (...), falling back to Lanczos`. `UpscaleStatus.ewaLanczos` is then nil and `degraded` true. A host rebuilt in the session (an audio switch, a rebind) starts on the separable stage too. A separable stage that overruns as well switches off.
+- A second overrun is remembered for the process (`EWACostMemory`, counted like line art's, so a GPU clock that dropped during a pause costs one session, not every later one). It counts the work, output samples times the filter's footprint, not the source size: 720p and 1080p to 4K cost about the same, and a wider filter more. A later plan with at least as much work, at a frame rate at least as high, then starts on the separable stage and logs why.
+- **A kernel the device cannot build** (past its thread or threadgroup-memory limits) runs the separable Lanczos-3 instead: `[Upscale] EWA Lanczos not built (...), using Lanczos`. The stage stays on and nothing is remembered as a failure.
+- **A size change mid-stream** that needs a new EWA kernel builds it off the decoder's thread. The kernel compiles the first time a ratio comes up (580 ms on an A15); frames pass through untouched meanwhile.
 - A line-art stage that falls back to Lanczos takes the separable one, since it fell back for cost.
 - A mid-stream size change picks again by the same rule: EWA for a repeating ratio, the separable stage for any other, and the separable stage for the rest of the session once EWA fell back.
 
@@ -3617,7 +3619,7 @@ Which scaler the upscale stage runs while `upscalesLowResolutionVideo` is on (AE
 
 | Value | What it does | Takes |
 | --- | --- | --- |
-| `.automatic` (default) | VideoToolbox super resolution, then MetalFX, as described above | SDR, 8-bit 4:2:0, below 1080p |
+| `.automatic` (default) | By size, as described above: SD gets VideoToolbox super resolution, then MetalFX; above SD gets Lanczos-3 (or EWA Lanczos) | SD: SDR 8-bit 4:2:0. Above SD, below 1080p: SDR 8 or 10-bit 4:2:0 |
 | `.lineArt` | A 2x line-art network, then a bilinear resample to the display box where 2x does not land on it | SDR, 8 or 10-bit 4:2:0, up to 1920x1080 |
 | `.lanczos` | Lanczos-3 straight to the display box, on the Y'CbCr planes (see [`upscalesFullHDVideo`](#upscalesfullhdvideo)) | SDR, 8 or 10-bit 4:2:0, up to 1920x1080 |
 

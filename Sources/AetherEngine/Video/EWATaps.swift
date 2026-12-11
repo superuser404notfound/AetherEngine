@@ -175,8 +175,9 @@ struct EWATaps {
         -> (width: Int, height: Int)? {
         func axis(_ input: Int, _ output: Int) -> Int? {
             var best: Int?
-            for q in 1...maxPeriod {
-                for p in 1...q where (input * q) % p == 0 {
+            // p < q: a snap to the source's own size would be a 1:1 pass, which blurs and adds a border.
+            for q in 2...maxPeriod {
+                for p in 1..<q where (input * q) % p == 0 {
                     let size = input * q / p
                     guard size % 2 == 0, size <= output, output - size <= snapBorder else { continue }
                     best = max(best ?? 0, size)
@@ -204,6 +205,7 @@ struct EWATaps {
         func both(_ w: Int, _ h: Int, _ ow: Int, _ oh: Int) -> Bool {
             period(inputCount: w, outputCount: ow) != nil && period(inputCount: h, outputCount: oh) != nil
         }
+        guard picture.width > sourceWidth, picture.height > sourceHeight else { return false }
         return both(sourceWidth, sourceHeight, picture.width, picture.height)
             && both((sourceWidth + 1) / 2, (sourceHeight + 1) / 2, picture.width / 2, picture.height / 2)
     }

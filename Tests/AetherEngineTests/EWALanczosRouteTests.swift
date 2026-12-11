@@ -116,21 +116,71 @@ struct EWALanczosRouteTests {
         #expect(UpscaleSizePolicy(proposed).ewa == EWALanczosSettings())
     }
 
-    @Test func aRememberedOverrunCoversLargerSourcesAtFasterRates() {
-        EWACostMemory.reset()
-        defer { EWACostMemory.reset() }
-        EWACostMemory.record(.init(width: 1920, height: 800, frameInterval: 1.0 / 24, meanMs: 40))
-        let plan0 = UpscalePlan(sourceWidth: 1920, sourceHeight: 800, mlScale: nil, mlOutputWidth: 3840,
-                                mlOutputHeight: 1600, targetWidth: 3840, targetHeight: 1600, displayWidth: 3840,
-                                displayHeight: 2160, scaler: .lanczos, ewa: EWALanczosSettings())
+    private func lanczosPlan(_ w: Int, _ h: Int, to tw: Int, _ th: Int) -> UpscalePlan {
+        UpscalePlan(sourceWidth: w, sourceHeight: h, mlScale: nil, mlOutputWidth: tw, mlOutputHeight: th,
+                    targetWidth: tw, targetHeight: th, displayWidth: 3840, displayHeight: 2160, scaler: .lanczos,
+                    ewa: EWALanczosSettings())
+    }
+
+    /// A ledger like `EWACostMemory`'s, kept local: the process-wide one is shared with the frame chain
+    /// tests, which run in parallel with this suite.
+    private struct Ledger {
+        var list: [LineArtCostMemory.Overrun] = []
+        mutating func record(_ plan: UpscalePlan, _ settings: EWALanczosSettings, at interval: Double) {
+            LineArtCostMemory.record(.init(width: EWACostMemory.work(of: plan, settings: settings), height: 1,
+                                           frameInterval: interval, meanMs: 40), into: &list)
+        }
+        func covers(_ plan: UpscalePlan, _ settings: EWALanczosSettings, at interval: Double) -> Bool {
+            LineArtCostMemory.remembered(in: list, pixels: EWACostMemory.work(of: plan, settings: settings),
+                                         frameInterval: interval) != nil
+        }
+    }
+
+    /// EWA reads the same window for every output sample, so the memory counts output samples times the
+    /// filter's footprint: 720p to 4K is as heavy as 1080p to 4K, a wider filter heavier than a narrow one.
+    @Test func aRememberedOverrunCoversAsMuchWorkAtFasterRates() {
+        let settings = EWALanczosSettings()
+        let uhd = lanczosPlan(1920, 1080, to: 3840, 2160)
+        var ledger = Ledger()
+        ledger.record(uhd, settings, at: 1.0 / 24)
         // One overrun (a GPU clock low after a pause) is not remembered; a second one is.
-        #expect(EWACostMemory.overrun(covering: plan0, frameInterval: 1.0 / 24) == nil)
-        EWACostMemory.record(.init(width: 1920, height: 1080, frameInterval: 1.0 / 24, meanMs: 40))
-        let plan = UpscalePlan(sourceWidth: 1920, sourceHeight: 1080, mlScale: nil, mlOutputWidth: 3840,
-                               mlOutputHeight: 2160, targetWidth: 3840, targetHeight: 2160, displayWidth: 3840,
-                               displayHeight: 2160, scaler: .lanczos, ewa: EWALanczosSettings())
-        #expect(EWACostMemory.overrun(covering: plan, frameInterval: 1.0 / 60) != nil)
-        #expect(EWACostMemory.overrun(covering: plan, frameInterval: 1.0 / 12) == nil)
+        #expect(!ledger.covers(uhd, settings, at: 1.0 / 24))
+        ledger.record(uhd, settings, at: 1.0 / 24)
+        #expect(ledger.covers(uhd, settings, at: 1.0 / 60))
+        #expect(!ledger.covers(uhd, settings, at: 1.0 / 12))
+        #expect(ledger.covers(lanczosPlan(1280, 720, to: 3840, 2160), settings, at: 1.0 / 24))
+        #expect(!ledger.covers(lanczosPlan(1280, 720, to: 1920, 1080), settings, at: 1.0 / 24))
+    }
+
+    @Test func aWideFilterOverrunDoesNotCostANarrowOne() {
+        let wide = EWALanczosSettings(filter: .ewaLanczos4Sharpest)
+        let plan = lanczosPlan(1920, 1080, to: 3840, 2160)
+        var ledger = Ledger()
+        for _ in 0..<2 { ledger.record(plan, wide, at: 1.0 / 24) }
+        #expect(ledger.covers(plan, wide, at: 1.0 / 24))
+        #expect(!ledger.covers(plan, EWALanczosSettings(), at: 1.0 / 24))
+    }
+
+    /// A target a few samples off the source's own size is no snap: a 1:1 EWA pass blurs and adds a border.
+    @Test func aNearlyOneToOneTargetRunsNoEWA() {
+        #expect(EWATaps.snappedSize(inputWidth: 1916, inputHeight: 1036, outputWidth: 1920, outputHeight: 1038) == nil)
+        #expect(!EWATaps.repeats(sourceWidth: 1916, sourceHeight: 1036, targetWidth: 1920, targetHeight: 1038))
+        #expect(EWATaps.repeats(sourceWidth: 1916, sourceHeight: 1036, targetWidth: 3840, targetHeight: 2076))
+    }
+
+    /// 720p under the default `.automatic` scaler runs a Lanczos plan, so an EWA change needs a fresh load
+    /// on a custom source too; a line-art plan carries no EWA.
+    @Test func anEWAChangeUnderTheAutomaticScalerNeedsAFreshLoad() {
+        var current = LoadOptions()
+        current.upscalesLowResolutionVideo = true
+        var proposed = current
+        proposed.ewaLanczos = EWALanczosSettings()
+        #expect(SessionOptionCorrection.upscaleRouteRefusal(isCustomSource: true, current: current, proposed: proposed)
+                == .upscaleRouteNeedsFreshLoad)
+        current.upscaleScaler = .lineArt
+        proposed.upscaleScaler = .lineArt
+        #expect(SessionOptionCorrection.upscaleRouteRefusal(isCustomSource: true, current: current, proposed: proposed)
+                == nil)
     }
 
     @Test func theStatusNamesTheSettings() {

@@ -28,6 +28,9 @@ final class DocumentedConstantsTests: XCTestCase {
         XCTAssertEqual(EWATaps.sigmoidSlope, 6.5)
         XCTAssertEqual(EWATaps.tableCount, 1024)
         XCTAssertEqual(EWATaps.snapAspect, 0.003)
+        // docs/api.md and architecture-software.md: "at most 1024 wide and 576 tall" is SD (AE#1229).
+        XCTAssertEqual(UpscaleRouteDecision.sdMaxWidth, 1024)
+        XCTAssertEqual(UpscaleRouteDecision.sdMaxHeight, 576)
         assertDocumented("A ratio that repeats every 4 outputs or fewer", docs)
         assertDocumented("at most 8 samples smaller on an axis, both sizes even, the aspect within 0.3%", docs)
         assertDocumented("cut where it falls below 1e-3", docs)

@@ -20,7 +20,9 @@ the public-API contract.
   budget. It has about half the jaggies and a third of the aliasing on diagonals, at 0.1 to 0.5 VMAF NEG
   below. SD, HDV and every other ratio keep Lanczos-3, since EWA there needs a slower kernel (20 ms for 480p on
   the A15) and scored lower. A 1080p cropped a few samples is scaled 2x and centered with a border of
-  up to 8 samples. An overrun falls back to Lanczos-3 for the session, and a second one for the process.
+  up to 8 samples. An overrun falls back to Lanczos-3 for the session, and a second one for the process. A
+  kernel the device cannot build runs Lanczos-3 as well, and a new one mid-stream is built off the decoder's
+  thread.
   `UpscaleStatus.ewaLanczos` says what runs, and `aetherctl play --ewa-lanczos ewa_lanczos` sets it. Port and
   measurements by classicjazz.
 
