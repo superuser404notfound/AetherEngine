@@ -10,6 +10,14 @@ the public-API contract.
 
 ## [Unreleased]
 
+### Changed
+
+- **FFmpegBuild 4.1.1 (FFmpegBuild#16, #1243).** Three aarch64 FFmpeg files with a GPL-2.0-or-later header were
+  compiled into the arm64 slices without `--enable-gpl`. The two ac3dsp files are now left out, so the E-AC-3
+  surround bridge encodes with FFmpeg's C functions (about 5% more encoder time, far from real time). `crc.S`
+  carries the LGPL header FFmpeg relicensed it to. `fieldmatch_videotoolbox` and `decimate_videotoolbox` also take
+  about a third less time with the same output.
+
 ### Fixed
 
 - **The package builds for Mac Catalyst again (AE#1250).** `NormalizationTap` and `BinauralRenderer` use
