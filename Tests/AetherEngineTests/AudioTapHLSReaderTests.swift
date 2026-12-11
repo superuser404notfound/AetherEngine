@@ -240,4 +240,47 @@ final class AudioTapHLSReaderTests: XCTestCase {
         XCTAssertFalse(jumpBuffers.isEmpty)
         XCTAssertTrue(jumpBuffers.first?.discontinuity ?? false)
     }
+
+    func testLiveStepKeepsAlignmentWhenPlaylistAdvancesBeforeLiveEdge() async {
+        // The tap's own playlist fetch can see a new segment before AVPlayer reloads and moves
+        // seekableEnd. Aligning that fetch against the stale edge would shift every start back one
+        // segment and trip the drift re-anchor; the reader extends its mapping by EXTINF instead.
+        let playhead = Box<Double>(100.0)
+        let liveEdge = Box<Double>(112.0)
+        let playlist = Box<HLSMediaPlaylist>(livePlaylist(mediaSequence: 100, count: 6, segmentDuration: 6))
+        let fetchedSeq = Box<[Int]>([])
+        let emitted = Box<[AudioTapBuffer]>([])
+        let seg = wav(seconds: 6)
+        let deps = AudioTapHLSReader.Dependencies(
+            playhead: { playhead.value },
+            liveEdge: { liveEdge.value },
+            mediaURL: URL(string: "https://h/live.m3u8")!,
+            fetchPlaylist: { _ in playlist.value },
+            fetchSegment: { uri, _ in
+                let seq = Int(uri.dropFirst(1).replacingOccurrences(of: ".ts", with: "")) ?? -1
+                fetchedSeq.value.append(seq)
+                return seg
+            },
+            decodeSegment: { AudioTapSegmentDecoder().decode(selfContainedSegment: $0) },
+            emit: { emitted.value.append($0) }
+        )
+        let reader = AudioTapHLSReader(deps: deps)
+
+        // Join: seq 104 (100..106), then seq 105 (106..112).
+        _ = await reader.stepLive()
+        _ = await reader.stepLive()
+        XCTAssertEqual(fetchedSeq.value, [104, 105])
+
+        // Play on and drain the held buffers; the playlist gains seq 106 while the edge stays at 112.
+        playhead.value = 103.0
+        playlist.value = livePlaylist(mediaSequence: 101, count: 6, segmentDuration: 6)
+        var steps: [AudioTapHLSReader.StepResult] = []
+        for _ in 0..<3 { steps.append(await reader.stepLive()) }
+
+        XCTAssertFalse(steps.contains(.reanchored))
+        XCTAssertEqual(fetchedSeq.value, [104, 105, 106])
+        let seq106 = emitted.value.filter { $0.sourceTime >= 111.9 }
+        XCTAssertEqual(seq106.first?.sourceTime ?? -1, 112.0, accuracy: 0.05)
+        XCTAssertEqual(emitted.value.filter(\.discontinuity).count, 1)
+    }
 }

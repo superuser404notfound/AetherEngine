@@ -146,28 +146,15 @@ extension AetherEngine {
             httpHeaders: loadedOptions.httpHeaders, credentialOrigin: masterURL)
         let decoder = AudioTapSegmentDecoder(channels: channels)
         let base = AudioTapBaseBox(masterURL)
-        // Optional mirrors so cold-start stays nil until AVPlayer's first tick (instead of
-        // latching renderedPositionMirror's 0.0 default) and live mode can align against AVPlayer's
-        // live edge / seekableEnd.
-        let playheadMirror = AtomicOptionalDouble(nil)
+        // The live edge stays nil until AVPlayer reports one, so live mode falls back to a
+        // holdback estimate instead of aligning against 0.
         let liveEdgeMirror = AtomicOptionalDouble(nil)
-        let initialPlayhead = renderedPositionMirror.get()
-        if initialPlayhead.isFinite, initialPlayhead > 0 {
-            playheadMirror.set(initialPlayhead)
-        }
         let initialEdge = max(nativeHost?.seekableEnd ?? 0, clock.liveEdgeTime)
         if initialEdge.isFinite, initialEdge > 0 {
             liveEdgeMirror.set(initialEdge)
         }
         let cancellables = AudioTapCancellablesBox()
         if let host = nativeHost {
-            cancellables.store(
-                host.$renderedTime.sink { value in
-                    if value.isFinite, value > 0 {
-                        playheadMirror.set(value)
-                    }
-                }
-            )
             cancellables.store(
                 host.$seekableEnd.sink { value in
                     if value.isFinite, value > 0 {
@@ -184,10 +171,10 @@ extension AetherEngine {
             }
         )
         let deps = AudioTapHLSReader.Dependencies(
-            playhead: { [playheadMirror, mirror = renderedPositionMirror] in
-                if let p = playheadMirror.get() { return p }
-                let fallback = mirror.get()
-                return (fallback.isFinite && fallback > 0) ? fallback : nil
+            // nil until AVPlayer's first tick, so cold start never latches the mirror's 0 default.
+            playhead: { [mirror = renderedPositionMirror] in
+                let p = mirror.get()
+                return (p.isFinite && p > 0) ? p : nil
             },
             liveEdge: { [liveEdgeMirror] in liveEdgeMirror.get() },
             mediaURL: masterURL,
