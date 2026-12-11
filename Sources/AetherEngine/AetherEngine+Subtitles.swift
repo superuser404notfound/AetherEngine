@@ -1176,11 +1176,15 @@ extension AetherEngine {
         let pacing = demuxer.prefetchPacingStreamIndex()
         demuxer.discardAllStreamsExcept(streams, pacing: pacing)
 
-        // Prewarm MKV cue index (lives at EOF), then bounded positioning with the verified
-        // byte-estimate fallback, both budgeted (#112 round 10). Skip prewarm for disc (#76).
-        let duration = demuxer.duration
-        if duration > 0, !demuxer.isDiscSource {
-            demuxer.seekBounded(to: duration * 0.5, timeout: Self.sideReaderSeekBudgetSeconds)
+        // Prewarm the index a seek loads (Matroska Cues at EOF, ASF), then bounded positioning with the
+        // verified byte-estimate fallback, both budgeted (#112 round 10). `reposition` reads the index
+        // before it seeks (AE#1142), so the Cues have to be in first. Only where a seek loads one, and
+        // near the start (AE#1239): MP4 and AVI have theirs from the open, MPEG-TS and disc titles (#76)
+        // have none, and a seek to the middle cost a read there or a scan up to the budget.
+        if demuxer.duration > 0,
+           HLSVideoEngine.cuePrewarmCanLoadIndex(containerFormatName: demuxer.containerFormatName,
+                                                 isDiscSource: demuxer.isDiscSource) {
+            demuxer.seekBounded(to: demuxer.indexPrewarmTargetSeconds, timeout: Self.sideReaderSeekBudgetSeconds)
         }
         // #234: anchor the positioning on the subtitle axis explicitly. A -1 seek lets libavformat
         // pick the reference stream by score, and `discard != AVDISCARD_ALL` is worth +200 there:

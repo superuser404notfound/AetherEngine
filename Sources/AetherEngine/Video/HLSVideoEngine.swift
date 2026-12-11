@@ -1076,8 +1076,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
     var parksSegmentsAtStop = false
     /// A parked session this one matched on its key, until the segment plan decides.
     private var parkedCandidate: ParkedSegmentSession?
-    /// AE#1095: this session's file when its cue prewarm hit the cap (or was skipped on a parked
-    /// session's word) and the plan fell back to the uniform stride. Travels with a park.
+    /// AE#1095: this session's file when its cue prewarm left no usable index (or was skipped on a
+    /// parked session's word) and the plan fell back to the uniform stride. Travels with a park.
     private(set) var unindexedSource: ParkedSegmentSession.UnindexedSource?
     /// AE#1095: this session's first segments came from a parked session, so its first producer
     /// may position the demuxer on its own thread instead of inside `prepare()`.
@@ -1356,12 +1356,12 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// stays in the head the open already read without falling below entry 0 on delayed-start titles.
     static let cuePrewarmTargetSeconds: Double = 0.001
 
-    /// Target timestamp for the cue prewarm seek. Adds `cuePrewarmTargetSeconds` to the first
+    /// Target timestamp for the cue prewarm seek. Adds `cuePrewarmTargetSeconds` to the earliest
     /// keyframe already indexed at open when non-negative, so a file whose video starts past 1 ms
     /// (for example 42 or 80 ms, or a broadcast cut with a nonzero start time) still hits entry 0
     /// on a backward index search instead of scanning clusters forward.
     static func cuePrewarmTarget(openKeyframes: [Int64], videoTimeBase: AVRational) -> Double {
-        guard let firstPTS = openKeyframes.first, videoTimeBase.num > 0, videoTimeBase.den > 0 else {
+        guard let firstPTS = openKeyframes.min(), videoTimeBase.num > 0, videoTimeBase.den > 0 else {
             return cuePrewarmTargetSeconds
         }
         let firstSeconds = Double(firstPTS) * Double(videoTimeBase.num) / Double(videoTimeBase.den)
@@ -2065,14 +2065,14 @@ public final class HLSVideoEngine: @unchecked Sendable {
             // offset zero re-fetches the bytes the open (or the warm) already paid for.
             dem.beginIndexPass()
 
-            // 2. Prewarm MKV Cues so libavformat's keyframe index is populated (1-2 byte-range reads).
-            //    Bounded: a missing/out-of-bounds Cues index degrades into a multi-GB linear scan;
-            //    abort past the deadline and fall back to the uniform-stride plan.
+            // 2. Prewarm Matroska Cues (or the ASF index) so libavformat's keyframe index is populated.
+            //    Bounded: an out-of-bounds Cues index can still degrade into a long scan; abort past the
+            //    deadline and fall back to the uniform-stride plan.
             //    #268: a segmented time-seekable source (HLS VOD ingest) has no index libavformat could
             //    load, and each reposition refetches a segment, so prewarming would buy the same
             //    uniform-stride plan for the price of two segment downloads at every session start.
-            // A lazily indexed fragmented MP4 is the DASH case here too. The seek would read
-            // one fragment at the midpoint and the plan comes from the mfra instead.
+            // A lazily indexed fragmented MP4 is the DASH case here too. The seek would index one
+            // fragment and nothing more, and the plan comes from the mfra instead.
             let lazyFragments = !dem.lazyFragmentRandomAccessStartsSeconds.isEmpty
             // Whether the plan below may record this file as one without a usable index.
             var prewarmFoundNoIndex = false
@@ -2082,7 +2082,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
                 // its size and duration is caught there and costs only this reuse.
                 prewarmFoundNoIndex = true
                 EngineLog.emit(
-                    "[HLSVideoEngine] cue prewarm: skipped, the parked session of this file hit the cap "
+                    "[HLSVideoEngine] cue prewarm: skipped, the parked session of this file found no usable index "
                     + "and fell back to the uniform stride (\(parked.byteSize) bytes, AE#1095)")
             } else if !Self.cuePrewarmMayRun(hasSegmentedReader: dem.timeSeekableReader != nil,
                                       isSourceSeekable: dem.isSourceSeekable,
@@ -2122,9 +2122,11 @@ public final class HLSVideoEngine: @unchecked Sendable {
                     // AE#1095: what the seek left behind decides the memo, not whether it ran out of time.
                     // Without the midpoint scan a file with no Cues no longer hits the cap, so the cap
                     // alone would never record it.
+                    // Against the duration the loaded Cues settle: an ffmpeg-written Matroska that declares
+                    // its end timestamp (AE#1236) would otherwise read as having no index.
                     let loadedIndex = prewarmOK && Self.keyframeIndexIsTrustworthy(
                         keyframes: dem.indexedKeyframeEntries(streamIndex: videoIndex).map(\.pts),
-                        videoTimeBase: videoTimeBase, sourceDurationSeconds: durationSeconds)
+                        videoTimeBase: videoTimeBase, sourceDurationSeconds: dem.duration)
                     prewarmFoundNoIndex = !loadedIndex
                     if prewarmOK {
                         EngineLog.emit("[HLSVideoEngine] cue prewarm: seek took \(String(format: "%.1f", prewarmMs))ms, "

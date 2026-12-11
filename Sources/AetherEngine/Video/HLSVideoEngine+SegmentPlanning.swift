@@ -55,8 +55,8 @@ extension HLSVideoEngine {
     /// binary search that could run to the 10 s cap, and the index it left was too sparse to trust anyway.
     static func cuePrewarmCanLoadIndex(containerFormatName: String?, isDiscSource: Bool) -> Bool {
         guard !isDiscSource, let name = containerFormatName else { return false }
-        let names = name.split(separator: ",")
-        return names.contains("matroska") || names.contains("webm") || names.contains("asf")
+        return AetherEngine.isMatroska(containerFormat: name)
+            || name.lowercased().split(separator: ",").contains { $0.hasPrefix("asf") }
     }
 
     /// True when the index the open read already covers the title, so the cue prewarm has nothing to

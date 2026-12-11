@@ -155,7 +155,8 @@ struct ProgressiveSegmentDeliveryTests {
         #expect(outcome.value == .bytes(body))
     }
 
-    @Test("a reader whose client has gone ends as cancelled instead of waiting for the producer")
+    @Test("a reader whose client has gone ends as cancelled instead of waiting for the producer",
+          .timeLimit(.minutes(3)))
     func readerEndsWhenTheClientHasGone() throws {
         let cache = makeCache()
         defer { cache.close() }
@@ -163,7 +164,8 @@ struct ProgressiveSegmentDeliveryTests {
         defer { try? handle.close() }
         cache.beginInProgress(index: 8, stagingPath: staging)
         let reader = try #require(ProgressiveSegmentReader(cache: cache, index: 8, stagingPath: staging))
-        #expect(reader.next(pollInterval: 600, idleTimeout: 600, isCancelled: { true }) == .cancelled)
+        // A short idle limit, so a reader that ignores the client fails here as `.abandoned`, not by hanging.
+        #expect(reader.next(pollInterval: 600, idleTimeout: 2, isCancelled: { true }) == .cancelled)
     }
 
     @Test("with the option off, a segment being written is not served until its cut")

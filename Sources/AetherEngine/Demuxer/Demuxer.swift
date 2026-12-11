@@ -2586,6 +2586,16 @@ public final class Demuxer: @unchecked Sendable {
                        category: .demux)
     }
 
+    /// Where a cue prewarm on this demuxer seeks: `HLSVideoEngine.cuePrewarmTargetSeconds` past the earliest
+    /// keyframe the open already indexed, or past zero when none is. The demuxer loads its whole index on any
+    /// seek, and this one stays in the head the open read without falling below index entry 0.
+    var indexPrewarmTargetSeconds: Double {
+        accessLock.lock()
+        defer { accessLock.unlock() }
+        let first = formatContext.flatMap { Self.indexedKeyframeExtent($0)?.first } ?? 0
+        return (first.isFinite && first > 0 ? first : 0) + HLSVideoEngine.cuePrewarmTargetSeconds
+    }
+
     /// First and last keyframe the container's own index names, and the largest gap between two of them, in seconds
     /// on the source axis. Taken from the best video stream, else the first stream that has an index.
     private static func indexedKeyframeExtent(
