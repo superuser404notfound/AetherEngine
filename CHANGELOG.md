@@ -34,6 +34,20 @@ the public-API contract.
 
 ### Fixed
 
+- **A resumed server transcode on `nativeRemoteHLS` starts the transcode once without sidecars too
+  (AE#1122).** The resume warm from 7.75.0 only ran when the session declared text sidecar subtitles,
+  because it lives in the stand-in that carries them. A resume without them (a movie whose only
+  subtitles are PGS, say) still had AVPlayer ask for the init first, and Jellyfin started ffmpeg at
+  0:00, then killed it and started it again at the resume point. Measured on Jellyfin 12.4 from an
+  iPad, resuming a 4K title: the first job was killed 1.8 s after it started. A VOD resume with no
+  sidecars now mounts the stand-in whenever its one variant can be served. Its master injects nothing,
+  the fetched variant is served locally, so AVPlayer never fetches the playlists a second time, and the
+  warm runs where it can (`EXT-X-MAP`, a start past the first segment, no byte ranges). A master with
+  several variants, or a variant that sets a cookie, mounts nothing, as before. The trade-off: on iOS a
+  session with the stand-in reloads at every wireless AirPlay edge, as a sidecar session already did,
+  and each reload fetches the playlists again. A session started from the head gets there too after
+  any rebuild at its position (a background return, `reloadAtCurrentPosition()`).
+
 - **A sweep that finds no spool folder no longer reports a failure (AE#1148).** The sweep at load logged
   `failures=1` on every device that never wrote a disk spool, because a missing `aether-software-packets/` counted
   as a failed listing. A base folder that does not exist now means nothing to sweep.
@@ -142,20 +156,6 @@ the public-API contract.
   still renders from the full bed.
 
 - **A stereo 3D ASS track keeps both copies of each line.** Such a track draws every line twice, once per eye: same timing and text, two `\pos` anchors. The subtitle dedupe compared only time and text, so it dropped the second copy and the host got the line for one eye only. That hit embedded tracks, and external tracks whose overlay is backfilled from the native rendition store. Placement now counts too. A re-decode after a seek is still dropped, and the WebVTT rendition still serves the line once, since it carries no placement. See [Formats › How the cue list stays correct across seeks](docs/formats.md#how-the-cue-list-stays-correct-across-seeks) and [Formats › Native subtitle renditions](docs/formats.md#native-subtitle-renditions-webvtt-for-pip-airplay-and-external-display).
-
-- **A resumed server transcode on `nativeRemoteHLS` starts the transcode once without sidecars too
-  (AE#1122).** The resume warm from 7.75.0 only ran when the session declared text sidecar subtitles,
-  because it lives in the stand-in that carries them. A resume without them (a movie whose only
-  subtitles are PGS, say) still had AVPlayer ask for the init first, and Jellyfin started ffmpeg at
-  0:00, then killed it and started it again at the resume point. Measured on Jellyfin 12.4 from an
-  iPad, resuming a 4K title: the first job was killed 1.8 s after it started. A VOD resume with no
-  sidecars now mounts the stand-in whenever its one variant can be served. Its master injects nothing,
-  the fetched variant is served locally, so AVPlayer never fetches the playlists a second time, and the
-  warm runs where it can (`EXT-X-MAP`, a start past the first segment, no byte ranges). A master with
-  several variants, or a variant that sets a cookie, mounts nothing, as before. The trade-off: on iOS a
-  session with the stand-in reloads at every wireless AirPlay edge, as a sidecar session already did,
-  and each reload fetches the playlists again. A session started from the head gets there too after
-  any rebuild at its position (a background return, `reloadAtCurrentPosition()`).
 
 - **MetalFX is a weak load on tvOS (AE#1253).** Built with the tvOS 27.0 SDK (Xcode 27.1), whose
   MetalFX headers carry no tvOS mark, the engine linked MetalFX as a required library, although every
