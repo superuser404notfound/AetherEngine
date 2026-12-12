@@ -50,6 +50,15 @@ final class LiveRecordingWriter: LiveRecordingSink, @unchecked Sendable {
     /// A run of rejected packets this long is a broken muxer, not a bad timestamp.
     private static let maxConsecutiveRejections = 64
 
+    /// AE#1257: set by `finish`, read by the replay between packets, so a stop does not wait for a
+    /// long lookback to be copied first.
+    private var stopReplay = false
+    /// A stop cut the replay short, so the live packets queued behind it would follow a hole. They
+    /// are dropped instead: the file ends where the replay stopped.
+    private var replayCutShort = false
+    private var replayFirstVideoPts: Int64?
+    private var replayLastVideoEnd: Int64?
+
     private let url: URL
     private let onFailure: @Sendable (RecordingFailure) -> Void
 
@@ -63,9 +72,19 @@ final class LiveRecordingWriter: LiveRecordingSink, @unchecked Sendable {
     #endif
     var droppedBytes: Int64 { queue.droppedBytes }
 
+    /// The video span the lookback replay has written so far, in seconds (AE#1257).
+    var replayedMediaSeconds: Double {
+        ctxLock.lock()
+        defer { ctxLock.unlock() }
+        guard let first = replayFirstVideoPts, let end = replayLastVideoEnd,
+              let video = videoSourceStreamIndex, let tb = mapping[video]?.inTb, tb.den != 0 else { return 0 }
+        return Double(end - first) * Double(tb.num) / Double(tb.den)
+    }
+
     init(url: URL,
          streams: [RecordingStreamDescriptor],
          ceilingBytes: Int,
+         replay: RecordingLookbackCursor? = nil,
          onFailure: @escaping @Sendable (RecordingFailure) -> Void) throws {
         self.url = url
         self.onFailure = onFailure
@@ -148,6 +167,12 @@ final class LiveRecordingWriter: LiveRecordingSink, @unchecked Sendable {
         self.queue = LiveRecordingQueue(ceilingBytes: ceilingBytes) { [weak self] item in
             self?.write(item)
         }
+        if let replay {
+            // The cursor opens on a start point, so the file is armed from its first packet. The
+            // replay is queued before the sink is installed, so it runs ahead of every live packet.
+            sawFirstKeyframe = true
+            queue.runBeforeDrain { [self] in self.runReplay(replay) }
+        }
     }
 
     // MARK: - LiveRecordingSink (demux thread, must not block)
@@ -200,7 +225,7 @@ final class LiveRecordingWriter: LiveRecordingSink, @unchecked Sendable {
         // gating the write here would discard everything still queued at the moment of a stop, up
         // to the full ceiling. The context staying alive until after the drain is what makes the
         // tail of a recording survive.
-        guard let context = ctx, let map = mapping[item.sourceStreamIndex] else {
+        guard let context = ctx, let map = mapping[item.sourceStreamIndex], !replayCutShort else {
             ctxLock.unlock()
             return
         }
@@ -253,6 +278,29 @@ final class LiveRecordingWriter: LiveRecordingSink, @unchecked Sendable {
         ctxLock.lock()
         _bytesWritten += Int64(item.bytes.count)
         ctxLock.unlock()
+    }
+
+    /// AE#1257: copies the lookback cursor through the same write path the live packets take.
+    private func runReplay(_ cursor: RecordingLookbackCursor) {
+        defer { cursor.release() }
+        while true {
+            ctxLock.lock()
+            let stop = stopReplay
+            ctxLock.unlock()
+            guard let packet = cursor.next() else { return }
+            if stop {
+                ctxLock.lock()
+                replayCutShort = true
+                ctxLock.unlock()
+                return
+            }
+            write(packet)
+            guard packet.sourceStreamIndex == videoSourceStreamIndex, packet.pts != Int64.min else { continue }
+            ctxLock.lock()
+            if replayFirstVideoPts == nil { replayFirstVideoPts = packet.pts }
+            replayLastVideoEnd = max(replayLastVideoEnd ?? Int64.min, packet.pts + max(0, packet.duration))
+            ctxLock.unlock()
+        }
     }
 
     /// Lifts a dts that does not rise past the stream's previous one to `previous + 1`, and keeps
@@ -313,6 +361,7 @@ final class LiveRecordingWriter: LiveRecordingSink, @unchecked Sendable {
         ctxLock.lock()
         guard !closed else { ctxLock.unlock(); return }
         closed = true
+        stopReplay = true
         ctxLock.unlock()
 
         queue.finish()
