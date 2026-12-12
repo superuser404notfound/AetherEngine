@@ -3,19 +3,19 @@ import CoreGraphics
 import AetherLibavutil
 @testable import AetherEngine
 
-/// AE#1039: what `.lineArt` changes about the upscale route. It takes 1080p and 10-bit SDR, needs no
-/// MetalFX, and plans one 2x pass followed by a bilinear resample to the display box.
+/// AE#1039: what `.lineArt` changes about the upscale route. It takes 1080p and 10-bit SDR, and plans one
+/// 2x pass followed by a bilinear resample to the display box.
 @Suite("Line-art upscale route", .timeLimit(.minutes(3)))
 struct LineArtUpscaleRouteTests {
 
     private func decide(
-        scaler: UpscaleScaler = .lineArt, metalFX: Bool = true,
+        scaler: UpscaleScaler = .lineArt,
         source: SourceGeometry = SourceGeometry(width: 1920, height: 1080, sarNum: 1, sarDen: 1),
         sdr: Bool = true, dv: Bool = false, eightBit: Bool = true, tenBit: Bool = false,
         display: CGSize = CGSize(width: 3840, height: 2160)
     ) -> UpscaleRouteDecision {
         UpscaleRouteDecision.decide(
-            preference: true, osSupportsStage: true, metalFXSupported: metalFX,
+            preference: true, osSupportsStage: true,
             source: source, isSDR: sdr, isDolbyVision: dv, isEightBit420: eightBit, display: display,
             wirelessAirPlayRoute: false, demuxedAudioLive: false, mlScaleFactors: { _, _ in [1.5, 2] },
             scaler: scaler, isTenBit420: tenBit)
@@ -31,7 +31,7 @@ struct LineArtUpscaleRouteTests {
         #expect(plan.scaler == .lineArt && plan.mlScale == nil)
         #expect(plan.mlOutputWidth == 3840 && plan.mlOutputHeight == 2160)
         #expect(plan.targetWidth == 3840 && plan.targetHeight == 2160)
-        #expect(!plan.needsMetalFX)
+        #expect(!plan.needsFinalScale)
         #expect(decision.logLine == "[Upscale] taken: 1920x1080 -> 3840x2160 (line art 2x to 3840x2160)")
     }
 
@@ -40,7 +40,7 @@ struct LineArtUpscaleRouteTests {
         let plan = try #require(decision.plan)
         #expect(plan.mlOutputWidth == 2560 && plan.mlOutputHeight == 1440)
         #expect(plan.targetWidth == 3840 && plan.targetHeight == 2160)
-        #expect(!plan.needsMetalFX)
+        #expect(!plan.needsFinalScale)
         #expect(decision.logLine?.hasSuffix("(line art 2x to 2560x1440, then bilinear)") == true)
     }
 
@@ -63,9 +63,8 @@ struct LineArtUpscaleRouteTests {
         #expect(decide(source: geo(1920, 1088)) == .notTaken(.largerThan1080p))
     }
 
-    @Test func lineArtNeedsNoMetalFX() {
-        #expect(decide(metalFX: false).plan != nil)
-        #expect(decide(scaler: .automatic, metalFX: false, source: geo(960, 540)).plan?.mlScale != nil)
+    @Test func theAutomaticScalerBelow1080pKeepsItsMLPass() {
+        #expect(decide(scaler: .automatic, source: geo(960, 540)).plan?.mlScale != nil)
     }
 
     @Test func hdrAndDolbyVisionKeepTheirRoute() {

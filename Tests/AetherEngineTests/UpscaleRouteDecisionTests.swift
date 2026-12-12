@@ -9,7 +9,7 @@ struct UpscaleRouteDecisionTests {
     private static func defaultFactors(_ w: Int, _ h: Int) -> [Float] { w <= 960 ? [1.5, 2] : (w <= 1280 ? [1.5] : []) }
 
     private func decide(
-        preference: Bool = true, os: Bool = true, metalFX: Bool = true,
+        preference: Bool = true, os: Bool = true,
         source: SourceGeometry = SourceGeometry(width: 960, height: 540, sarNum: 1, sarDen: 1),
         sdr: Bool = true, dv: Bool = false, eightBit: Bool = true,
         display: CGSize = CGSize(width: 3840, height: 2160),
@@ -18,7 +18,7 @@ struct UpscaleRouteDecisionTests {
         failedEarlier: (UpscalePlan) -> Bool = { _ in false }
     ) -> UpscaleRouteDecision {
         UpscaleRouteDecision.decide(
-            preference: preference, osSupportsStage: os, metalFXSupported: metalFX,
+            preference: preference, osSupportsStage: os,
             source: source, isSDR: sdr, isDolbyVision: dv, isEightBit420: eightBit, display: display,
             wirelessAirPlayRoute: airPlay, demuxedAudioLive: demuxedLive, mlScaleFactors: factors,
             stageFailedEarlier: failedEarlier)
@@ -34,12 +34,14 @@ struct UpscaleRouteDecisionTests {
         #expect(d.logLine == nil)
     }
 
-    @Test func ntscDVDGets2xThenMetalFX() throws {
-        let plan = try #require(decide(source: geo(720, 480, 8, 9)).plan)
-        #expect(plan.mlScale == 2)
+    @Test func ntscDVDGets2xThenLanczos() throws {
+        let decision = decide(source: geo(720, 480, 8, 9))
+        let plan = try #require(decision.plan)
+        #expect(plan.scaler == .automatic && plan.mlScale == 2)
         #expect(plan.mlOutputWidth == 1440 && plan.mlOutputHeight == 960)
         #expect(plan.targetWidth == 2880 && plan.targetHeight == 2160)
-        #expect(plan.needsMetalFX)
+        #expect(plan.needsFinalScale)
+        #expect(decision.logLine == "[Upscale] taken: 720x480 -> 2880x2160 (ML 2x to 1440x960, then Lanczos)")
     }
 
     @Test func palDVDWideKeepsDisplayAspect() throws {
@@ -47,7 +49,7 @@ struct UpscaleRouteDecisionTests {
         #expect(plan.targetWidth == 3840 && plan.targetHeight == 2160)
     }
 
-    @Test func qhdGets2xThenMetalFX() throws {
+    @Test func qhdGets2xThenLanczos() throws {
         let plan = try #require(decide().plan)
         #expect(plan.mlScale == 2)
         #expect(plan.mlOutputWidth == 1920 && plan.mlOutputHeight == 1080)
@@ -55,15 +57,14 @@ struct UpscaleRouteDecisionTests {
         #expect(plan.displayWidth == 3840 && plan.displayHeight == 2160)
     }
 
-    /// AE#1229: above SD the automatic route scales with Lanczos, no ML pass and no MetalFX. 720p scored
+    /// AE#1229: above SD the automatic route scales with Lanczos, no ML pass. 720p scored
     /// 20 VMAF NEG above the ML chain on clean frames and 9 above at CRF 20, at a tenth of the cost.
     @Test func hd720GetsLanczos() throws {
         for s in [geo(1280, 720), geo(1280, 536), geo(1024, 578), geo(1025, 576)] {
             let plan = try #require(decide(source: s).plan)
-            #expect(plan.scaler == .lanczos && plan.mlScale == nil && !plan.needsMetalFX)
+            #expect(plan.scaler == .lanczos && plan.mlScale == nil && !plan.needsFinalScale)
         }
-        // Without MetalFX too: Lanczos needs neither.
-        #expect(decide(metalFX: false, source: geo(1280, 720), factors: { _, _ in [] }).plan?.scaler == .lanczos)
+        #expect(decide(source: geo(1280, 720), factors: { _, _ in [] }).plan?.scaler == .lanczos)
         for s in [geo(1024, 576), geo(720, 576, 64, 45), geo(720, 480, 32, 27)] {
             #expect(decide(source: s).plan?.scaler == .automatic)
         }
@@ -73,21 +74,44 @@ struct UpscaleRouteDecisionTests {
         let plan = try #require(decide(display: CGSize(width: 1920, height: 1080)).plan)
         #expect(plan.mlOutputWidth == 1920 && plan.mlOutputHeight == 1080)
         #expect(plan.targetWidth == 1920 && plan.targetHeight == 1080)
-        #expect(!plan.needsMetalFX)
+        #expect(!plan.needsFinalScale)
     }
 
-    @Test func noMLFactorFallsBackToMetalFXOnly() throws {
-        let plan = try #require(decide(factors: { _, _ in [] }).plan)
-        #expect(plan.mlScale == nil)
-        #expect(plan.mlOutputWidth == 960 && plan.mlOutputHeight == 540)
-        #expect(plan.needsMetalFX)
+    /// Without an ML factor (an A12, or VT refused here before) SD runs Lanczos alone: after the ML pass
+    /// the route finishes with Lanczos anyway, and on its own Lanczos scored what MetalFX did (46.0
+    /// against 46.1 VMAF NEG on MPEG-2 DVD frames) at a quarter of the cost.
+    @Test func noMLFactorRunsLanczosAlone() throws {
+        let decision = decide(source: geo(720, 480, 8, 9), factors: { _, _ in [] })
+        let plan = try #require(decision.plan)
+        #expect(plan.scaler == .lanczos && plan.mlScale == nil && plan.ewa == nil)
+        #expect(plan.mlOutputWidth == 2880 && plan.mlOutputHeight == 2160)
+        #expect(plan.targetWidth == 2880 && plan.targetHeight == 2160)
+        #expect(decision.logLine == "[Upscale] taken: 720x480 -> 2880x2160 (Lanczos)")
+        // EWA follows the same rule as at 720p: only where the ratio repeats.
+        let ewa = UpscaleRouteDecision.decide(
+            preference: true, osSupportsStage: true, source: geo(960, 540), isSDR: true, isDolbyVision: false,
+            isEightBit420: true, display: CGSize(width: 3840, height: 2160), wirelessAirPlayRoute: false,
+            demuxedAudioLive: false, mlScaleFactors: { _, _ in [] }, ewa: EWALanczosSettings())
+        #expect(ewa.plan?.scaler == .lanczos && ewa.plan?.ewa != nil)
     }
 
     @Test func mlNeverOvershootsTarget() throws {
         let plan = try #require(decide(source: geo(960, 540), display: CGSize(width: 1280, height: 720)).plan)
-        #expect(plan.mlScale == nil)
-        #expect(plan.mlOutputWidth == 960 && plan.mlOutputHeight == 540)
-        #expect(plan.needsMetalFX)
+        #expect(plan.mlScale == nil && plan.scaler == .lanczos)
+        #expect(plan.targetWidth == 1280 && plan.targetHeight == 720)
+    }
+
+    /// The plan an automatic stage falls back to when its ML pass overran or kept failing.
+    @Test func withoutMLPassIsLanczosToTheSameTarget() throws {
+        let plan = try #require(decide(source: geo(720, 480, 8, 9)).plan)
+        let fallback = plan.withoutMLPass
+        #expect(fallback.scaler == .lanczos && fallback.mlScale == nil && fallback.ewa == nil)
+        #expect(fallback.sourceWidth == 720 && fallback.sourceHeight == 480)
+        #expect(fallback.targetWidth == 2880 && fallback.targetHeight == 2160)
+        #expect(fallback.mlOutputWidth == 2880 && fallback.mlOutputHeight == 2160)
+        // A rebuild keeps it while the options still ask for the automatic scaler at that size.
+        #expect(UpscaleSizePolicy(lowResolution: true, requested: .automatic, fullHD: false).covers(fallback))
+        #expect(!UpscaleSizePolicy(lowResolution: false, requested: .automatic, fullHD: true).covers(fallback))
     }
 
     @Test func fullHDIsNeverTouched() {
@@ -138,27 +162,11 @@ struct UpscaleRouteDecisionTests {
 
     @Test func exitsInOrder() {
         #expect(decide(os: false, sdr: false) == .notTaken(.unsupportedOS))
-        #expect(decide(metalFX: false, sdr: false) == .notTaken(.hdrOrDolbyVision))
-        #expect(decide(metalFX: false, airPlay: true, factors: { _, _ in [] }) == .notTaken(.metalFXUnsupported))
+        #expect(decide(sdr: false) == .notTaken(.hdrOrDolbyVision))
+        #expect(decide(airPlay: true, factors: { _, _ in [] }) == .notTaken(.wirelessAirPlayRoute))
         #expect(decide(source: geo(0, 0), sdr: false) == .notTaken(.hdrOrDolbyVision))
         #expect(decide(source: geo(0, 0), airPlay: true) == .notTaken(.geometryUnknown))
         #expect(decide(source: geo(1920, 1080), display: CGSize(width: 100, height: 100)) == .notTaken(.notBelow1080p))
-    }
-
-    /// Without MetalFX the ML pass is the next best: the route is taken and the stage starts ML only.
-    /// Only a plan that would need MetalFX and has no ML pass is refused.
-    @Test func withoutMetalFXTheMLPassStillRuns() throws {
-        let plan = try #require(decide(metalFX: false).plan)
-        #expect(plan.mlScale == 2 && plan.needsMetalFX)
-        #if !targetEnvironment(simulator)
-        if #available(macOS 26, iOS 26, tvOS 26, visionOS 26, *) {
-            #expect(FrameUpscaler.startsMLOnly(plan, metalFXAvailable: false))
-            #expect(!FrameUpscaler.startsMLOnly(plan, metalFXAvailable: true))
-        }
-        #endif
-        #expect(decide(metalFX: false, factors: { _, _ in [] }) == .notTaken(.metalFXUnsupported))
-        // ML landing on the target needs no MetalFX at all.
-        #expect(decide(metalFX: false, display: CGSize(width: 1920, height: 1080)).plan != nil)
     }
 
     @Test func zeroGeometryIsUnknown() {
@@ -248,7 +256,7 @@ struct UpscaleRouteDecisionTests {
         let line = decide().logLine
         #expect(line?.contains("960x540") == true)
         #expect(line?.contains("ML 2x") == true)
-        #expect(line?.contains("MetalFX") == true)
+        #expect(line?.contains("then Lanczos") == true && line?.contains("MetalFX") == false)
         #expect(line?.contains("3840x2160") == true)
         #expect(line?.hasPrefix("[Upscale]") == true)
     }

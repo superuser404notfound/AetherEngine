@@ -5,18 +5,16 @@ import CoreGraphics
 import CoreMedia
 import CoreVideo
 import Metal
-// Weak, because SDKs without a tvOS mark on MetalFX (27.0) otherwise make it a required load below
-// every #available(tvOS 27.2) guard (AE#1253). Must match the other import site, or the build fails.
-@_weakLinked import MetalFX
 import VideoToolbox
 
-/// The per-frame upscale stage (#846): optional VT low-latency super resolution, then MetalFX Spatial to
-/// the plan's target size. Synchronous; `upscale` returns nil whenever the caller should deliver the
-/// original frame. A sustained overrun of an ML + MetalFX stage first drops MetalFX (ML output at its own
-/// size); failures and any further overrun disable it for good, each logged once. A MetalFX overrun is
-/// remembered for the process (`MetalFXCostMemory`), so a later stage at least as heavy and as fast starts
-/// without MetalFX. Built on `buildQueue` when one is given: starting the VT session loads the model on the
-/// Neural Engine through a synchronous XPC (~4 s cold on Apple TV), so frames pass through until it is ready.
+/// The per-frame upscale stage (#846): the automatic scaler runs VT low-latency super resolution, then
+/// Lanczos-3 to the plan's target size; line art and Lanczos are plans of their own. `upscale` returns nil
+/// whenever the caller should deliver the original frame. A sustained overrun of an automatic stage first
+/// drops the ML pass (Lanczos alone to the same target); failures and any further overrun disable it for
+/// good, each logged once. An ML overrun is remembered for the process (`MLCostMemory`), so a later stage
+/// at least as heavy and as fast starts without it. Built on `buildQueue` when one is given: starting the
+/// VT session loads the model on the Neural Engine through a synchronous XPC (~4 s cold on Apple TV), so
+/// frames pass through until it is ready.
 @available(tvOS 26, iOS 26, macOS 26, visionOS 26, *)
 final class FrameUpscaler: @unchecked Sendable {
 
@@ -53,7 +51,8 @@ final class FrameUpscaler: @unchecked Sendable {
 
     enum Event: Sendable {
         case firstFrame(UpscalePlan, degraded: Bool)
-        /// The overrun ladder dropped MetalFX: frames now go out at the plan's (ML output) size.
+        /// The stage dropped a rung (the ML pass, the line-art restore pass, line art, EWA): `plan` is what
+        /// runs now.
         case degraded(UpscalePlan, reason: String, stats: Stats)
         case disabled(reason: String, stats: Stats)
     }
@@ -111,13 +110,13 @@ final class FrameUpscaler: @unchecked Sendable {
     var deliveredPlan: UpscalePlan? { stateLock.lock(); defer { stateLock.unlock() }; return _deliveredPlan }
     private var _deliveredPlan: UpscalePlan?
 
-    /// `deliveredPlan` with whether it is the degraded (ML only) rung, read together.
+    /// `deliveredPlan` with whether a rung was dropped, read together.
     var delivered: (plan: UpscalePlan, degraded: Bool)? {
         stateLock.lock(); defer { stateLock.unlock() }
         return _deliveredPlan.map { ($0, _isDegraded) }
     }
 
-    /// True once the overrun ladder dropped MetalFX; a rebuild for another size stays ML only.
+    /// True once the stage dropped a rung.
     var isDegraded: Bool { stateLock.lock(); defer { stateLock.unlock() }; return _isDegraded }
 
     var plan: UpscalePlan { processLock.lock(); defer { processLock.unlock() }; return stage?.plan ?? initialPlan }
@@ -140,10 +139,11 @@ final class FrameUpscaler: @unchecked Sendable {
     private let gpu: GPU
     private let initialPlan: UpscalePlan
     private let buildQueue: DispatchQueue?
-    /// The scaler the stage runs now: the plan's, until a line-art overrun falls back to another.
+    /// The scaler the stage runs now: the plan's, until an overrun falls back to another (line art to the
+    /// automatic route or Lanczos, the automatic route to Lanczos alone).
     private var scaler: UpscaleScaler
     private let sizePolicy: UpscaleSizePolicy?
-    /// Set once a line-art overrun fell back: the fallback stays for every later size.
+    /// Set once an overrun fell back: the fallback stays for every later size.
     private var fellBack = false
     /// What a Lanczos plan runs at a new size: the option's EWA settings, nil once EWA overran. Taken from
     /// the size policy, not the first plan, so a live channel that starts in SD (separable) runs EWA once it
@@ -215,19 +215,27 @@ final class FrameUpscaler: @unchecked Sendable {
           sizePolicy: UpscaleSizePolicy? = nil) {
         self.sizePolicy = sizePolicy
         guard let gpu = GPU() else {
-            EngineLog.emit("[Upscale] stage unavailable: no Metal device or kernels", category: .swPlayback)
+            EngineLog.emit("[Upscale] stage unavailable: no Metal device", category: .swPlayback)
             return nil
         }
         self.gpu = gpu
-        self.initialPlan = plan
         self.buildQueue = buildQueue
-        self.scaler = plan.scaler
         self.ewa = sizePolicy?.ewa ?? plan.ewa
         self.configuredInterval = frameInterval
         self.frameInterval = frameInterval
-        // Without MetalFX (tvOS before 27.2, or a GPU without it) the ML pass alone is the next best:
-        // its output goes out at its own size and the display scales the rest.
-        let mlOnly = Self.startsMLOnly(plan, metalFXAvailable: gpu.metalFXAvailable)
+        var plan = plan
+        // An ML pass that overran here before is not tried again at this size and rate.
+        if plan.scaler == .automatic, let overrun = MLCostMemory.overrun(covering: plan, frameInterval: frameInterval) {
+            plan = plan.withoutMLPass
+            fellBack = true
+            degraded = true
+            _isDegraded = true
+            EngineLog.emit(String(format: "[Upscale] starting with Lanczos alone: the ML pass to %dx%d overran on this "
+                                  + "device earlier (%.1f ms at %.1f ms)", overrun.width, overrun.height,
+                                  overrun.meanMs, overrun.frameInterval * 1000), category: .swPlayback)
+        }
+        self.initialPlan = plan
+        self.scaler = plan.scaler
         if plan.scaler == .lineArt,
            let overrun = LineArtCostMemory.overrun(covering: plan, frameInterval: frameInterval, rung: .restore) {
             lineArtRestores = false
@@ -236,38 +244,27 @@ final class FrameUpscaler: @unchecked Sendable {
                            category: .swPlayback)
         }
         let restores = lineArtRestores
-        if mlOnly {
-            degraded = true
-            _isDegraded = true
-            EngineLog.emit("[Upscale] MetalFX unavailable on this device, starting ML only", category: .swPlayback)
-        }
         guard let buildQueue else {
             do {
-                stage = try Stage(plan: plan, gpu: gpu, mlOnly: mlOnly, restores: restores)
+                stage = try Stage(plan: plan, gpu: gpu, restores: restores)
             } catch {
                 EngineLog.emit("[Upscale] stage unavailable: \(error)", category: .swPlayback)
                 return nil
             }
             return
         }
-        buildAsync(plan, mlOnly: mlOnly, restores: restores, on: buildQueue, generation: 0)
-    }
-
-    /// An `.automatic` plan that needs MetalFX starts on its ML-only rung when MetalFX is not there.
-    static func startsMLOnly(_ plan: UpscalePlan, metalFXAvailable: Bool) -> Bool {
-        plan.scaler == .automatic && plan.needsMetalFX && plan.mlScale != nil && !metalFXAvailable
+        buildAsync(plan, restores: restores, on: buildQueue, generation: 0)
     }
 
     /// Bumped by every switch of stage, so a build that finishes after a newer one was started is dropped.
     private var buildGeneration = 0
 
-    private func buildAsync(_ plan: UpscalePlan, mlOnly: Bool, restores: Bool = true, on queue: DispatchQueue,
-                            generation: Int) {
+    private func buildAsync(_ plan: UpscalePlan, restores: Bool = true, on queue: DispatchQueue, generation: Int) {
         let gpuBox = UncheckedSendable(gpu)
         queue.async { [weak self] in
             let start = DispatchTime.now().uptimeNanoseconds
             let built = Result {
-                UncheckedSendable(try Stage(plan: plan, gpu: gpuBox.value, mlOnly: mlOnly, restores: restores))
+                UncheckedSendable(try Stage(plan: plan, gpu: gpuBox.value, restores: restores))
             }
             self?.install(built, ms: elapsedMs(since: start), generation: generation)
         }
@@ -397,9 +394,9 @@ final class FrameUpscaler: @unchecked Sendable {
     }
 
     /// AE#957: an ML plan's frame, with `processLock` held. The crop happens here; the ML pass starts in
-    /// `.later`, after `begin` let go of the lock, and `afterML` encodes MetalFX from its callback. So the
+    /// `.later`, after `begin` let go of the lock, and `afterML` encodes Lanczos from its callback. So the
     /// decoder's thread waits only for the pass before this one, and the next frame's pass overlaps this
-    /// frame's MetalFX work on the GPU.
+    /// frame's Lanczos work on the GPU.
     private func beginOffThread(_ original: CVPixelBuffer, picture: PictureRegion, stage: Stage, start: UInt64,
                                 times: StageTimes) -> PipelinedFrameStage.Begun {
         var times = times
@@ -417,17 +414,17 @@ final class FrameUpscaler: @unchecked Sendable {
             guard let self else { resume(.passThrough); return }
             ran.value.startML(frames.value.1, original: frames.value.0, frameIndex: index, timeout: timeout,
                               submit: submit, times: startTimes) { [weak self] result, times in
-                resume(self?.afterML(result, stage: ran.value, original: frames.value.0, input: frames.value.1,
-                                     times: times, start: start) ?? .passThrough)
+                resume(self?.afterML(result, stage: ran.value, original: frames.value.0, times: times,
+                                     start: start) ?? .passThrough)
             }
         }
     }
 
-    /// The ML pass answered (or timed out), on its finish queue: MetalFX encoded for the pipeline to commit,
-    /// the ML output on the ML-only rung, or the original frame. The result is counted at the next `begin`.
+    /// The ML pass answered (or timed out), on its finish queue: Lanczos encoded for the pipeline to commit,
+    /// the ML output where it is already the target, or the original frame. The result is counted at the
+    /// next `begin`.
     private func afterML(_ result: Result<UncheckedSendable<CVPixelBuffer>, Error>, stage ran: Stage,
-                         original: CVPixelBuffer, input: CVPixelBuffer, times: StageTimes,
-                         start: UInt64) -> PipelinedFrameStage.Begun {
+                         original: CVPixelBuffer, times: StageTimes, start: UInt64) -> PipelinedFrameStage.Begun {
         processLock.lock()
         defer { processLock.unlock() }
         // A stage replaced while the pass ran (a fallback, a rebuild) is not the one to encode on.
@@ -435,7 +432,7 @@ final class FrameUpscaler: @unchecked Sendable {
         var times = times
         do {
             let mlOut = try result.get().value
-            let encoded = try ran.encodeAfterML(original, input: input, mlOut: mlOut, times: &times)
+            let encoded = try ran.encodeAfterML(original, mlOut: mlOut, times: &times)
             guard let work = encoded.work else {
                 times.total = elapsedMs(since: start)
                 queueCompletion(Completion(stage: ran, times: times, error: nil))
@@ -540,7 +537,11 @@ final class FrameUpscaler: @unchecked Sendable {
             notePassThrough("\(width)x\(height) is not smaller than the display")
             return false
         }
-        // A Lanczos stage a line-art overrun fell back to stays separable: it fell back for cost.
+        // An ML pass that overran here before is not tried again at this size and rate.
+        if plan.scaler == .automatic, MLCostMemory.overrun(covering: plan, frameInterval: frameInterval) != nil {
+            plan = plan.withoutMLPass
+        }
+        // A Lanczos stage an overrun fell back to stays separable: it fell back for cost.
         if plan.scaler == .lanczos, !fellBack, let settings = plan.ewaIfRepeating(ewa),
            EWACostMemory.overrun(covering: plan, settings: settings, frameInterval: frameInterval) == nil {
             plan.ewa = settings
@@ -556,14 +557,12 @@ final class FrameUpscaler: @unchecked Sendable {
             timingLines = 0
             EngineLog.emit("[Upscale] input size changed: \(width)x\(height) -> \(plan.targetWidth)x\(plan.targetHeight), "
                            + "building EWA Lanczos", category: .swPlayback)
-            buildAsync(plan, mlOnly: false, restores: lineArtRestores, on: buildQueue, generation: buildGeneration)
+            buildAsync(plan, restores: lineArtRestores, on: buildQueue, generation: buildGeneration)
             return false
         }
         let rebuilt: Stage
         do {
-            let mlOnly = (degraded && plan.mlScale != nil)
-                || Self.startsMLOnly(plan, metalFXAvailable: gpu.metalFXAvailable)
-            rebuilt = try Stage(plan: plan, gpu: gpu, mlOnly: mlOnly, restores: lineArtRestores)
+            rebuilt = try Stage(plan: plan, gpu: gpu, restores: lineArtRestores)
         } catch {
             disable(reason: "rebuild for \(width)x\(height) failed: \(error)")
             return false
@@ -575,8 +574,8 @@ final class FrameUpscaler: @unchecked Sendable {
         timingLines = 0
         let built = rebuilt.plan
         EngineLog.emit("[Upscale] input size changed: \(width)x\(height) -> \(built.targetWidth)x\(built.targetHeight)"
-                       + (built.mlScale.map { " (ML \(String(format: "%g", $0))x)" } ?? "")
-                       + (degraded && !built.needsMetalFX ? ", ML only (degraded)" : ""), category: .swPlayback)
+                       + (built.mlScale.map { " (ML \(String(format: "%g", $0))x" + (built.needsFinalScale ? ", then Lanczos)" : ")") }
+                          ?? (built.scaler == .lanczos ? " (Lanczos)" : "")), category: .swPlayback)
         return true
     }
 
@@ -677,8 +676,8 @@ final class FrameUpscaler: @unchecked Sendable {
                 fallBackFromLineArt(over: over, window: windowMean, plan: stage.plan)
             } else if stage.plan.ewa != nil {
                 fallBackFromEWA(over: over, window: windowMean, plan: stage.plan)
-            } else if !degraded, stage.plan.mlScale != nil, stage.plan.needsMetalFX {
-                degrade(over: over, window: windowMean, stage: stage)
+            } else if stage.plan.scaler == .automatic, stage.plan.mlScale != nil {
+                dropMLPass(over: over, window: windowMean, plan: stage.plan)
             } else {
                 disable(reason: "over budget, " + over)
             }
@@ -716,29 +715,29 @@ final class FrameUpscaler: @unchecked Sendable {
     }
 
     /// The line-art rung overran: remember it for the process, then hand a source below 1080p to the
-    /// automatic route (VT super resolution, with MetalFX where it is there), and anything else to Lanczos
+    /// automatic route (VT super resolution, then Lanczos), and anything else to Lanczos
     /// (`UpscaleRouteDecision.lineArtFallback`), built off this thread while frames pass through.
     private func fallBackFromLineArt(over: String, window: StageTimes, plan: UpscalePlan) {
         LineArtCostMemory.record(LineArtCostMemory.Overrun(
             width: plan.sourceWidth, height: plan.sourceHeight, frameInterval: frameInterval, meanMs: window.total),
             rung: .upscale)
         // Not a plan that already switched itself off here.
-        guard let fallback = UpscaleRouteDecision.lineArtFallback(for: plan, eightBit: lastInputEightBit,
+        guard var fallback = UpscaleRouteDecision.lineArtFallback(for: plan, eightBit: lastInputEightBit,
                                                                   mlScaleFactors: Self.mlScaleFactors),
               !UpscaleFailureMemory.contains(fallback, frameRate: 1 / frameInterval) else {
             disable(reason: "over budget, " + over)
             return
         }
-        let mlOnly = fallback.scaler == .automatic
-            && (Self.startsMLOnly(fallback, metalFXAvailable: gpu.metalFXAvailable)
-                || MetalFXCostMemory.overrun(covering: fallback, frameInterval: frameInterval) != nil)
+        if fallback.scaler == .automatic, MLCostMemory.overrun(covering: fallback, frameInterval: frameInterval) != nil {
+            fallback = fallback.withoutMLPass
+        }
         if fallback.scaler == .lanczos {
             EngineLog.emit("[Upscale] degraded: line art over budget (\(over)), falling back to Lanczos",
                            category: .swPlayback)
         } else {
             EngineLog.emit("[Upscale] degraded: line art over budget (\(over)), falling back to the automatic scaler"
                            + (fallback.mlScale.map { ", ML \(String(format: "%g", $0))x" } ?? "")
-                           + (mlOnly ? " only" : " + MetalFX"), category: .swPlayback)
+                           + (fallback.needsFinalScale ? ", then Lanczos" : ""), category: .swPlayback)
         }
         scaler = fallback.scaler
         fellBack = true
@@ -747,14 +746,10 @@ final class FrameUpscaler: @unchecked Sendable {
         buildGeneration += 1
         var published = fallback
         if let buildQueue {
-            buildAsync(fallback, mlOnly: mlOnly, on: buildQueue, generation: buildGeneration)
-            if mlOnly {
-                published.targetWidth = fallback.mlOutputWidth
-                published.targetHeight = fallback.mlOutputHeight
-            }
+            buildAsync(fallback, on: buildQueue, generation: buildGeneration)
         } else {
             do {
-                let built = try Stage(plan: fallback, gpu: gpu, mlOnly: mlOnly)
+                let built = try Stage(plan: fallback, gpu: gpu)
                 stage = built
                 published = built.plan
             } catch {
@@ -762,8 +757,7 @@ final class FrameUpscaler: @unchecked Sendable {
                 return
             }
         }
-        // MetalFX can still be dropped from the fallback later, so it is degraded only without it.
-        degraded = mlOnly
+        degraded = true
         firstFrameSent = true
         recentTimes.removeAll()
         stageFrames = 0
@@ -796,7 +790,7 @@ final class FrameUpscaler: @unchecked Sendable {
         stage = nil
         buildGeneration += 1
         if let buildQueue {
-            buildAsync(fallback, mlOnly: false, on: buildQueue, generation: buildGeneration)
+            buildAsync(fallback, on: buildQueue, generation: buildGeneration)
         } else {
             do {
                 stage = try Stage(plan: fallback, gpu: gpu)
@@ -805,6 +799,7 @@ final class FrameUpscaler: @unchecked Sendable {
                 return
             }
         }
+        degraded = true
         firstFrameSent = true
         recentTimes.removeAll()
         stageFrames = 0
@@ -818,52 +813,66 @@ final class FrameUpscaler: @unchecked Sendable {
         handler?(.degraded(fallback, reason: "EWA Lanczos over budget, " + over, stats: stats))
     }
 
-    /// The first rung of the overrun ladder: keep ML, drop MetalFX, start a fresh budget window.
-    private func degrade(over: String, window: StageTimes, stage: Stage) {
-        let full = stage.plan
-        guard let plan = stage.dropMetalFX() else {
+    /// The first rung of an automatic stage's overrun ladder: the ML pass is what costs, so it goes, and
+    /// Lanczos takes the source to the same target for the rest of the session. Remembered for the process.
+    private func dropMLPass(over: String, window: StageTimes, plan: UpscalePlan) {
+        MLCostMemory.record(MLCostMemory.Overrun(
+            width: plan.mlOutputWidth, height: plan.mlOutputHeight, frameInterval: frameInterval, meanMs: window.total))
+        let fallback = plan.withoutMLPass
+        guard !UpscaleFailureMemory.contains(fallback, frameRate: 1 / frameInterval) else {
             disable(reason: "over budget, " + over)
             return
         }
-        MetalFXCostMemory.record(MetalFXCostMemory.Overrun(
-            width: full.targetWidth, height: full.targetHeight, frameInterval: frameInterval, meanMs: window.total))
-        EngineLog.emit("[Upscale] degraded: over budget (\(over)), dropping MetalFX, ML only to "
-                       + "\(plan.targetWidth)x\(plan.targetHeight) (\(window.breakdown))", category: .swPlayback)
-        enterDegraded(plan, reason: "over budget, " + over)
+        EngineLog.emit("[Upscale] degraded: over budget (\(over)), dropping the ML pass, Lanczos alone to "
+                       + "\(fallback.targetWidth)x\(fallback.targetHeight) (\(window.breakdown))", category: .swPlayback)
+        switchWithoutML(to: fallback, reason: "over budget, " + over)
     }
 
-    private func enterDegraded(_ plan: UpscalePlan, reason: String) {
+    /// An automatic stage whose ML pass an earlier overrun in this process covers (the live frame interval
+    /// can turn out shorter than the stream declared) continues with Lanczos alone.
+    private func applyRememberedOverrun() {
+        guard let stage, stage.plan.scaler == .automatic,
+              let overrun = MLCostMemory.overrun(covering: stage.plan, frameInterval: frameInterval) else { return }
+        let reason = String(format: "the ML pass to %dx%d overran on this device earlier (%.1f ms at %.1f ms)",
+                            overrun.width, overrun.height, overrun.meanMs, overrun.frameInterval * 1000)
+        if !rememberedOverrunNoted {
+            rememberedOverrunNoted = true
+            EngineLog.emit("[Upscale] continuing with Lanczos alone: " + reason, category: .swPlayback)
+        }
+        switchWithoutML(to: stage.plan.withoutMLPass, reason: reason)
+    }
+
+    /// Runs `fallback` (an automatic plan without its ML pass) for the rest of the session, built off this
+    /// thread while frames pass through when there is a build queue. Publishes it as degraded.
+    private func switchWithoutML(to fallback: UpscalePlan, reason: String) {
+        scaler = fallback.scaler
+        fellBack = true
+        stage?.release()
+        stage = nil
+        buildGeneration += 1
+        if let buildQueue {
+            buildAsync(fallback, on: buildQueue, generation: buildGeneration)
+        } else {
+            do {
+                stage = try Stage(plan: fallback, gpu: gpu)
+            } catch {
+                disable(reason: reason + "; Lanczos not built: \(error)")
+                return
+            }
+        }
         degraded = true
+        // The published plan changes here; the next frame is not a new first frame.
+        firstFrameSent = true
         recentTimes.removeAll()
         stageFrames = 0
         timingLines = 0
         stateLock.lock()
         _isDegraded = true
-        _deliveredPlan = plan
+        _deliveredPlan = fallback
         let stats = _stats
         let handler = _onEvent
         stateLock.unlock()
-        handler?(.degraded(plan, reason: reason, stats: stats))
-    }
-
-    /// A MetalFX stage that an earlier overrun in this process covers drops MetalFX before running, or
-    /// switches off when it has no ML pass to keep.
-    private func applyRememberedOverrun() {
-        guard !degraded, let stage, stage.plan.needsMetalFX,
-              let overrun = MetalFXCostMemory.overrun(covering: stage.plan, frameInterval: frameInterval) else { return }
-        let full = stage.plan
-        let size = "\(full.targetWidth)x\(full.targetHeight)"
-        guard full.mlScale != nil, let plan = stage.dropMetalFX() else {
-            disable(reason: "MetalFX too slow on this device at \(size)")
-            return
-        }
-        let reason = String(format: "MetalFX to %@ overran on this device earlier (%.1f ms at %.1f ms)",
-                            size, overrun.meanMs, overrun.frameInterval * 1000)
-        if !rememberedOverrunNoted {
-            rememberedOverrunNoted = true
-            EngineLog.emit("[Upscale] starting ML only: " + reason, category: .swPlayback)
-        }
-        enterDegraded(plan, reason: reason)
+        handler?(.degraded(fallback, reason: reason, stats: stats))
     }
 
     private func recordFailure(_ error: Error) {
@@ -890,59 +899,22 @@ final class FrameUpscaler: @unchecked Sendable {
         }
     }
 
-    /// The ML pass failed `maxConsecutiveFailures` times in a row: run the same plan without it, MetalFX
+    /// The ML pass failed `maxConsecutiveFailures` times in a row: run the same plan without it, Lanczos
     /// from the source to the target, instead of switching the stage off. VT super resolution can report
     /// support and refuse every pass (an A12 Apple TV on tvOS 27.2, GitHub's macOS VMs); when it never
-    /// delivered a frame here, the process stops offering ML factors (`MLRefusalMemory`). False when there
-    /// is no MetalFX to fall back to, or it overran here before.
+    /// delivered a frame here, the process stops offering ML factors (`MLRefusalMemory`).
     private func fallBackFromMLFailure(_ error: Error) -> Bool {
-        guard let stage, stage.plan.scaler == .automatic, stage.plan.mlScale != nil, !degraded,
-              gpu.metalFXAvailable else { return false }
-        let plan = Self.metalFXOnlyPlan(stage.plan)
-        guard plan.needsMetalFX, MetalFXCostMemory.overrun(covering: plan, frameInterval: frameInterval) == nil
-        else { return false }
+        guard let stage, stage.plan.scaler == .automatic, stage.plan.mlScale != nil else { return false }
+        let plan = stage.plan.withoutMLPass
         let neverWorked = !mlPassSucceeded
         if neverWorked { MLRefusalMemory.record() }
         let reason = "ML pass failed \(consecutiveFailures) times in a row (last: \(error))"
-        EngineLog.emit("[Upscale] degraded: \(reason), continuing with MetalFX only to "
+        EngineLog.emit("[Upscale] degraded: \(reason), continuing with Lanczos alone to "
                        + "\(plan.targetWidth)x\(plan.targetHeight)"
                        + (neverWorked ? "; VT super resolution is off for this process" : ""), category: .swPlayback)
-        stage.release()
-        self.stage = nil
-        buildGeneration += 1
-        if let buildQueue {
-            buildAsync(plan, mlOnly: false, on: buildQueue, generation: buildGeneration)
-        } else {
-            do {
-                self.stage = try Stage(plan: plan, gpu: gpu)
-            } catch {
-                disable(reason: reason + "; MetalFX only not built: \(error)")
-                return true
-            }
-        }
         consecutiveFailures = 0
-        // The published plan changes here; the next frame is not a new first frame.
-        firstFrameSent = true
-        recentTimes.removeAll()
-        stageFrames = 0
-        timingLines = 0
-        stateLock.lock()
-        _isDegraded = true
-        _deliveredPlan = plan
-        let stats = _stats
-        let handler = _onEvent
-        stateLock.unlock()
-        handler?(.degraded(plan, reason: reason, stats: stats))
+        switchWithoutML(to: plan, reason: reason)
         return true
-    }
-
-    /// `plan` with its ML pass removed: MetalFX takes the source straight to the target.
-    static func metalFXOnlyPlan(_ plan: UpscalePlan) -> UpscalePlan {
-        var p = plan
-        p.mlScale = nil
-        p.mlOutputWidth = plan.sourceWidth
-        p.mlOutputHeight = plan.sourceHeight
-        return p
     }
 
     private func disable(reason: String) {
@@ -962,12 +934,13 @@ final class FrameUpscaler: @unchecked Sendable {
     }
 }
 
-// MARK: - Process-wide MetalFX cost
+// MARK: - Process-wide ML cost
 
-/// MetalFX overruns seen in this process: a stage whose MetalFX output is at least as large as a recorded
-/// one, at a frame interval no longer, would overrun again, so it starts without MetalFX.
-enum MetalFXCostMemory {
+/// ML pass overruns seen in this process: a stage whose ML output is at least as large as a recorded one,
+/// at a frame interval no longer, would overrun again, so it starts with Lanczos alone.
+enum MLCostMemory {
     struct Overrun: Equatable, Sendable {
+        /// The ML pass's output size, which its cost follows.
         var width: Int, height: Int
         var frameInterval: Double
         var meanMs: Double
@@ -990,9 +963,11 @@ enum MetalFXCostMemory {
         overruns.append(overrun)
     }
 
+    /// The overrun covering `plan`'s ML pass, nil for a plan without one.
     static func overrun(covering plan: UpscalePlan, frameInterval: Double) -> Overrun? {
+        guard plan.mlScale != nil else { return nil }
         lock.lock(); defer { lock.unlock() }
-        return overruns.first { $0.covers(pixels: plan.targetWidth * plan.targetHeight, frameInterval: frameInterval) }
+        return overruns.first { $0.covers(pixels: plan.mlOutputWidth * plan.mlOutputHeight, frameInterval: frameInterval) }
     }
 
     static func reset() {
@@ -1014,7 +989,7 @@ enum MLRefusalMemory {
 @available(tvOS 26, iOS 26, macOS 26, visionOS 26, *)
 extension FrameUpscaler {
     static func resetMLRefusalMemoryForTesting() { MLRefusalMemory.reset() }
-    static func resetMetalFXCostMemoryForTesting() { MetalFXCostMemory.reset() }
+    static func resetMLCostMemoryForTesting() { MLCostMemory.reset() }
     static func resetLineArtCostMemoryForTesting() { LineArtCostMemory.reset() }
     static func resetEWACostMemoryForTesting() { EWACostMemory.reset() }
     static func recordEWAOverrunForTesting(_ plan: UpscalePlan, frameInterval: Double) {
@@ -1035,72 +1010,19 @@ private struct UpscaleError: GPUStageFailure, CustomStringConvertible {
     }
 }
 
-/// The colour kernels, compiled once per process and device rather than per stage.
-@available(tvOS 26, iOS 26, macOS 26, visionOS 26, *)
-final class UpscaleKernels: @unchecked Sendable {
-    let toRGBA: MTLComputePipelineState
-    let toNV12: MTLComputePipelineState
-
-    private static let cache = MetalPipelineCache<UpscaleKernels>()
-
-    private init(toRGBA: MTLComputePipelineState, toNV12: MTLComputePipelineState) {
-        self.toRGBA = toRGBA
-        self.toNV12 = toNV12
-    }
-
-    /// nil when they did not build; that is kept for a minute, so a later stage does not compile them again.
-    static func shared(for device: MTLDevice) -> UpscaleKernels? {
-        try? cache.resolve(device: device) {
-            let library = try device.makeLibrary(source: UpscaleShaderSource.source, options: nil)
-            guard let f1 = library.makeFunction(name: "nv12ToRGBA"), let f2 = library.makeFunction(name: "rgbaToNV12")
-            else { throw UpscaleError("upscale kernels missing") }
-            return UpscaleKernels(toRGBA: try device.makeComputePipelineState(function: f1),
-                                  toNV12: try device.makeComputePipelineState(function: f2))
-        }
-    }
-}
-
 @available(tvOS 26, iOS 26, macOS 26, visionOS 26, *)
 private final class GPU {
     let device: MTLDevice
     let queue: MTLCommandQueue
-    let toRGBA: MTLComputePipelineState
-    let toNV12: MTLComputePipelineState
     let io: MetalFrameIO
-    let metalFXAvailable: Bool
 
     init?() {
         guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue(),
-              let kernels = UpscaleKernels.shared(for: device), let io = MetalFrameIO(device: device)
+              let io = MetalFrameIO(device: device)
         else { return nil }
         self.device = device
         self.queue = queue
-        self.toRGBA = kernels.toRGBA
-        self.toNV12 = kernels.toNV12
         self.io = io
-        if #available(tvOS 27.2, *) {
-            metalFXAvailable = MTLFXSpatialScalerDescriptor.supportsDevice(device)
-        } else {
-            metalFXAvailable = false
-        }
-    }
-
-    func planeTexture(_ buffer: CVPixelBuffer, plane: Int, format: MTLPixelFormat,
-                      in lease: MetalTextureLease) throws -> MTLTexture {
-        guard let texture = io.texture(buffer, plane: plane, format: format, in: lease)
-        else { throw UpscaleError("no Metal texture for plane \(plane)") }
-        return texture
-    }
-
-    func dispatch(_ encoder: MTLComputeCommandEncoder, _ pipeline: MTLComputePipelineState,
-                  textures: [MTLTexture], color: UpscaleColorParams, grid: (Int, Int)) {
-        encoder.setComputePipelineState(pipeline)
-        for (i, t) in textures.enumerated() { encoder.setTexture(t, index: i) }
-        var params = color
-        encoder.setBytes(&params, length: MemoryLayout<UpscaleColorParams>.size, index: 0)
-        let w = pipeline.threadExecutionWidth
-        let h = max(1, pipeline.maxTotalThreadsPerThreadgroup / w)
-        io.dispatch(encoder, grid: grid, threadgroup: MTLSize(width: w, height: h, depth: 1))
     }
 }
 
@@ -1117,19 +1039,18 @@ private final class Stage {
     private let lanczos: LanczosPlaneScaler?
     /// The same for a `.lanczos` plan with EWA settings.
     private let ewa: EWAPlaneScaler?
-    /// The MetalFX spatial scaler, held untyped because the tvOS SDK has it only from 27.2.
-    private var scaler: AnyObject?
-    private var rgba: MTLTexture?
-    private var scaled: MTLTexture?
-    /// Set on the ML-only rung: the output is the coded picture times the ML factor, not square.
-    private var sourcePAR: (Int, Int)?
+    /// An `.automatic` plan's rest of the way, ML output to target; nil when the ML output is the target.
+    private let afterMLScaler: LanczosPlaneScaler?
     private var outputPools: [OSType: CVPixelBufferPool] = [:]
     private var cropPools: [OSType: CVPixelBufferPool] = [:]
+    /// The ML output in the decoder's format, where VT hands back another one.
+    private var mlFormatPools: [OSType: CVPixelBufferPool] = [:]
 
-    /// `mlOnly` builds the degraded rung of `plan`: its ML pass, delivered at the ML output size. `restores`
-    /// picks the line-art stage's top rung (restore pass and highlight clamp) for a `.lineArt` plan.
-    init(plan: UpscalePlan, gpu: GPU, mlOnly: Bool = false, restores: Bool = true) throws {
+    /// `restores` picks the line-art stage's top rung (restore pass and highlight clamp) for a `.lineArt`
+    /// plan. An `.automatic` plan without an ML pass runs as its `withoutMLPass` Lanczos plan.
+    init(plan: UpscalePlan, gpu: GPU, restores: Bool = true) throws {
         self.gpu = gpu
+        let plan = plan.scaler == .automatic && plan.mlScale == nil ? plan.withoutMLPass : plan
         // EWA that cannot be built (a kernel past the device's thread or threadgroup-memory limits) runs the
         // separable Lanczos-3 instead of costing the stage, and the plan says so, so nothing remembers the
         // EWA plan as a failure.
@@ -1152,7 +1073,7 @@ private final class Stage {
             chain = nil
             lanczos = nil
             ewa = built
-            scaler = nil; rgba = nil; scaled = nil
+            afterMLScaler = nil
             return
         }
         ewa = nil
@@ -1162,7 +1083,7 @@ private final class Stage {
             lanczos = try LanczosPlaneScaler(device: gpu.device, queue: gpu.queue,
                                              sourceWidth: plan.sourceWidth, sourceHeight: plan.sourceHeight,
                                              targetWidth: plan.targetWidth, targetHeight: plan.targetHeight)
-            scaler = nil; rgba = nil; scaled = nil
+            afterMLScaler = nil
             return
         }
         lanczos = nil
@@ -1172,56 +1093,22 @@ private final class Stage {
                                    sourceWidth: plan.sourceWidth, sourceHeight: plan.sourceHeight,
                                    targetWidth: plan.targetWidth, targetHeight: plan.targetHeight,
                                    stages: [LineArtStage(restores: restores)])
-            scaler = nil; rgba = nil; scaled = nil
+            afterMLScaler = nil
             return
         }
         chain = nil
-        ml = try plan.mlScale.map { try MLScaler(width: plan.sourceWidth, height: plan.sourceHeight, scale: $0) }
-        if mlOnly, let ml {
-            self.plan = Self.mlOnlyPlan(plan, ml: ml)
-            sourcePAR = Self.pixelAspect(of: plan)
-            scaler = nil; rgba = nil; scaled = nil
-            return
+        guard let mlScale = plan.mlScale else { throw UpscaleError("automatic plan without an ML pass") }
+        let ml = try MLScaler(width: plan.sourceWidth, height: plan.sourceHeight, scale: mlScale)
+        self.ml = ml
+        // VT's output size can differ from the plan's estimate by its own rounding; Lanczos starts from it.
+        if ml.outputWidth != plan.targetWidth || ml.outputHeight != plan.targetHeight {
+            afterMLScaler = try LanczosPlaneScaler(device: gpu.device, queue: gpu.queue,
+                                                   sourceWidth: ml.outputWidth, sourceHeight: ml.outputHeight,
+                                                   targetWidth: plan.targetWidth, targetHeight: plan.targetHeight,
+                                                   io: gpu.io)
+        } else {
+            afterMLScaler = nil
         }
-
-        let inW = ml?.outputWidth ?? plan.sourceWidth
-        let inH = ml?.outputHeight ?? plan.sourceHeight
-        guard inW != plan.targetWidth || inH != plan.targetHeight else {
-            guard ml != nil else { throw UpscaleError("plan scales nothing") }
-            scaler = nil; rgba = nil; scaled = nil
-            return
-        }
-        guard #available(tvOS 27.2, *), MTLFXSpatialScalerDescriptor.supportsDevice(gpu.device) else {
-            throw UpscaleError("MetalFX spatial scaling unsupported")
-        }
-        let d = MTLFXSpatialScalerDescriptor()
-        d.colorTextureFormat = .rgba8Unorm
-        d.outputTextureFormat = .rgba8Unorm
-        d.inputWidth = inW
-        d.inputHeight = inH
-        d.outputWidth = plan.targetWidth
-        d.outputHeight = plan.targetHeight
-        d.colorProcessingMode = .perceptual
-        guard let scaler = d.makeSpatialScaler(device: gpu.device) else {
-            throw UpscaleError("MetalFX scaler \(inW)x\(inH) -> \(plan.targetWidth)x\(plan.targetHeight) not built")
-        }
-        let td = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: inW, height: inH, mipmapped: false)
-        td.usage = scaler.colorTextureUsage.union(.shaderWrite)
-        td.storageMode = .private
-        let od = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: .rgba8Unorm, width: plan.targetWidth, height: plan.targetHeight, mipmapped: false)
-        od.usage = scaler.outputTextureUsage.union(.shaderRead)
-        od.storageMode = .private
-        guard let rgba = gpu.device.makeTexture(descriptor: td), let scaled = gpu.device.makeTexture(descriptor: od) else {
-            throw UpscaleError("intermediate textures not allocated")
-        }
-        scaler.colorTexture = rgba
-        scaler.outputTexture = scaled
-        scaler.inputContentWidth = inW
-        scaler.inputContentHeight = inH
-        self.scaler = scaler
-        self.rgba = rgba
-        self.scaled = scaled
     }
 
     deinit { release() }
@@ -1229,34 +1116,6 @@ private final class Stage {
     func release() { ml?.end() }
 
     var abandonedMLPasses: Int { ml?.abandonedCount ?? 0 }
-
-    /// Switches this stage to its ML-only rung between two frames; nil when it has no ML or no MetalFX.
-    func dropMetalFX() -> UpscalePlan? {
-        guard let ml, scaler != nil else { return nil }
-        sourcePAR = Self.pixelAspect(of: plan)
-        plan = Self.mlOnlyPlan(plan, ml: ml)
-        scaler = nil; rgba = nil; scaled = nil
-        outputPools.removeAll()
-        return plan
-    }
-
-    private static func mlOnlyPlan(_ plan: UpscalePlan, ml: MLScaler) -> UpscalePlan {
-        var p = plan
-        p.mlOutputWidth = ml.outputWidth
-        p.mlOutputHeight = ml.outputHeight
-        p.targetWidth = ml.outputWidth
-        p.targetHeight = ml.outputHeight
-        return p
-    }
-
-    /// The pixel aspect the full plan's target implies for the coded source (8:9 for 720x480 -> 2880x2160).
-    private static func pixelAspect(of plan: UpscalePlan) -> (Int, Int) {
-        let num = plan.targetWidth * plan.sourceHeight, den = plan.targetHeight * plan.sourceWidth
-        guard num > 0, den > 0 else { return (1, 1) }
-        var a = num, b = den
-        while b != 0 { (a, b) = (b, a % b) }
-        return (num / a, den / a)
-    }
 
     func process(_ original: CVPixelBuffer, picture: FrameUpscaler.PictureRegion, frameIndex: Int64,
                  mlTimeout: Double, submit: FrameUpscaler.MLSubmit?,
@@ -1272,8 +1131,9 @@ private final class Stage {
     }
 
     /// One frame up to its GPU work, encoded and not committed (AE#957): `PipelinedFrameStage` commits it
-    /// and delivers `output` when it completed. `work` is nil when nothing runs on the GPU (the ML-only
-    /// rung). The output's attachments are already set; they do not depend on the pixels.
+    /// and delivers `output` when it completed. `work` is nil when nothing runs on the GPU (an ML output
+    /// that is already the target). The output's attachments are already set; they do not depend on the
+    /// pixels.
     func encode(_ original: CVPixelBuffer, picture: FrameUpscaler.PictureRegion, frameIndex: Int64,
                 mlTimeout: Double, submit: FrameUpscaler.MLSubmit?,
                 times: inout FrameUpscaler.StageTimes) throws -> (output: CVPixelBuffer, work: EncodedGPUWork?) {
@@ -1295,12 +1155,13 @@ private final class Stage {
             times.metal = elapsedMs(since: t0)
             return (attach(to: output, from: original, times: &times), work)
         }
+        guard let ml else { throw UpscaleError("plan has no stage") }
         let input = try cropInput(original, picture: picture, times: &times)
-        let mlOut = try ml?.process(input, frameIndex: frameIndex, timeout: mlTimeout, submit: submit, times: &times)
-        return try encodeAfterML(original, input: input, mlOut: mlOut, times: &times)
+        let mlOut = try ml.process(input, frameIndex: frameIndex, timeout: mlTimeout, submit: submit, times: &times)
+        return try encodeAfterML(original, mlOut: mlOut, times: &times)
     }
 
-    /// AE#957: an automatic plan with an ML pass runs it off the decoder's thread (`startML`, then
+    /// AE#957: an automatic plan runs its ML pass off the decoder's thread (`startML`, then
     /// `encodeAfterML` from its callback).
     var runsMLOffThread: Bool { ml != nil }
 
@@ -1329,59 +1190,45 @@ private final class Stage {
                  times: times, done: done)
     }
 
-    /// Everything after the ML pass: MetalFX encoded and not committed, or the ML output itself on the
-    /// ML-only rung. `mlOut` nil runs MetalFX on `input`.
-    func encodeAfterML(_ original: CVPixelBuffer, input: CVPixelBuffer, mlOut: CVPixelBuffer?,
+    /// Everything after the ML pass: Lanczos to the target encoded and not committed, or the ML output
+    /// itself where it is the target already.
+    func encodeAfterML(_ original: CVPixelBuffer, mlOut: CVPixelBuffer,
                        times: inout FrameUpscaler.StageTimes) throws -> (output: CVPixelBuffer, work: EncodedGPUWork?) {
+        // The ML pass carries sample values through unchanged, so a different buffer format would only
+        // misname the range. Copy into the decoder's format first, as the output keeps it.
         let format = CVPixelBufferGetPixelFormatType(original)
-        let color = UpscaleColorParams(videoRange: format == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
-                                       matrix: UpscaleMatrix.of(original), siting: ChromaSiting.of(original))
-        if #available(tvOS 27.2, *), let scaler = scaler as? any MTLFXSpatialScaler, let rgba, let scaled {
+        var source = mlOut
+        if CVPixelBufferGetPixelFormatType(mlOut) != format {
             let t0 = DispatchTime.now().uptimeNanoseconds
-            // On the encoding thread only; a texture an earlier frame still uses stays alive in its work.
-            gpu.io.flush()
-            let output = try makeOutput(format: format, width: plan.targetWidth, height: plan.targetHeight)
-            let source = mlOut ?? input
-            let lease = gpu.io.lease()
-            // The ML pass carries sample values through unchanged, so its output keeps the input's range.
-            let sy = try gpu.planeTexture(source, plane: 0, format: .r8Unorm, in: lease)
-            let sc = try gpu.planeTexture(source, plane: 1, format: .rg8Unorm, in: lease)
-            let oy = try gpu.planeTexture(output, plane: 0, format: .r8Unorm, in: lease)
-            let oc = try gpu.planeTexture(output, plane: 1, format: .rg8Unorm, in: lease)
-            guard let cb = gpu.queue.makeCommandBuffer() else { throw UpscaleError("no command buffer") }
-            guard let enc = cb.makeComputeCommandEncoder() else { throw UpscaleError("no encoder") }
-            // `rgba` and `scaled` are shared by the frames in flight: Metal's hazard tracking orders their
-            // use across command buffers on this queue.
-            gpu.dispatch(enc, gpu.toRGBA, textures: [sy, sc, rgba], color: color,
-                         grid: (rgba.width, rgba.height))
-            enc.endEncoding()
-            scaler.encode(commandBuffer: cb)
-            guard let enc2 = cb.makeComputeCommandEncoder() else { throw UpscaleError("no encoder") }
-            gpu.dispatch(enc2, gpu.toNV12, textures: [scaled, oy, oc], color: color,
-                         grid: (scaled.width / 2, scaled.height / 2))
-            enc2.endEncoding()
-            times.metal = elapsedMs(since: t0)
-            // The source buffer (the ML output among them) lives as long as the work.
-            lease.hold(source)
-            let work = EncodedGPUWork(commandBuffer: cb, textures: lease) { status, error in
-                UpscaleError("command buffer \(status.rawValue): \(error.map { "\($0)" } ?? "no error")",
-                             underlying: error)
-            }
-            return (attach(to: output, from: original, times: &times), work)
-        } else if let mlOut {
-            let output: CVPixelBuffer
-            if CVPixelBufferGetPixelFormatType(mlOut) == format {
-                output = mlOut
+            let w = CVPixelBufferGetWidth(mlOut), h = CVPixelBufferGetHeight(mlOut)
+            if afterMLScaler == nil {
+                source = try makeOutput(format: format, width: w, height: h)
             } else {
-                let t0 = DispatchTime.now().uptimeNanoseconds
-                output = try makeOutput(format: format, width: CVPixelBufferGetWidth(mlOut), height: CVPixelBufferGetHeight(mlOut))
-                try copyPlanes(from: mlOut, to: output)
-                times.copy += elapsedMs(since: t0)
+                if mlFormatPools[format] == nil { mlFormatPools[format] = try makePool(width: w, height: h, format: format) }
+                source = try pooledBuffer(mlFormatPools[format]!)
             }
-            return (attach(to: output, from: original, times: &times), nil)
-        } else {
-            throw UpscaleError("plan has no stage")
+            try copyPlanes(from: mlOut, to: source)
+            times.copy += elapsedMs(since: t0)
         }
+        guard let afterMLScaler else {
+            return (attach(to: source, from: original, times: &times), nil)
+        }
+        // Lanczos places the chroma by the buffer's siting tag, and VT's output may carry none.
+        for key in [kCVImageBufferChromaLocationTopFieldKey, kCVImageBufferChromaLocationBottomFieldKey] {
+            if let tag = CVBufferCopyAttachment(original, key, nil) {
+                CVBufferSetAttachment(source, key, tag, .shouldNotPropagate)
+            } else {
+                CVBufferRemoveAttachment(source, key)
+            }
+        }
+        let t0 = DispatchTime.now().uptimeNanoseconds
+        let picture = FrameUpscaler.PictureRegion(x: 0, y: 0, width: CVPixelBufferGetWidth(source),
+                                                  height: CVPixelBufferGetHeight(source))
+        let (output, work) = try afterMLScaler.encode(source, picture: picture)
+        // The ML output lives as long as the work that reads it.
+        work.textures?.hold(source)
+        times.metal = elapsedMs(since: t0)
+        return (attach(to: output, from: original, times: &times), work)
     }
 
     private func attach(to output: CVPixelBuffer, from original: CVPixelBuffer,
@@ -1389,17 +1236,9 @@ private final class Stage {
         let t0 = DispatchTime.now().uptimeNanoseconds
         // The chain's stages may declare a new colour volume; the other paths keep the source's.
         FrameChainOutputAttachments.carry(from: original, to: output, volume: chain?.outputColorVolume ?? .unchanged)
-        if let sourcePAR {
-            // The ML-only rung keeps the source's pixel shape: the decoder's tag, else the plan's.
-            let par = CVBufferCopyAttachment(original, kCVImageBufferPixelAspectRatioKey, nil)
-                ?? ([kCVImageBufferPixelAspectRatioHorizontalSpacingKey as String: sourcePAR.0,
-                     kCVImageBufferPixelAspectRatioVerticalSpacingKey as String: sourcePAR.1] as CFDictionary)
-            CVBufferSetAttachment(output, kCVImageBufferPixelAspectRatioKey, par, .shouldPropagate)
-        } else {
-            let square: [String: Int] = [kCVImageBufferPixelAspectRatioHorizontalSpacingKey as String: 1,
-                                         kCVImageBufferPixelAspectRatioVerticalSpacingKey as String: 1]
-            CVBufferSetAttachment(output, kCVImageBufferPixelAspectRatioKey, square as CFDictionary, .shouldPropagate)
-        }
+        let square: [String: Int] = [kCVImageBufferPixelAspectRatioHorizontalSpacingKey as String: 1,
+                                     kCVImageBufferPixelAspectRatioVerticalSpacingKey as String: 1]
+        CVBufferSetAttachment(output, kCVImageBufferPixelAspectRatioKey, square as CFDictionary, .shouldPropagate)
         times.attach = elapsedMs(since: t0)
         return output
     }
@@ -1432,7 +1271,7 @@ private final class MLScaler: @unchecked Sendable {
     private var ended = false
     private let abandoned = AbandonedPasses()
     /// AE#957: one pass at a time off the decoder's thread. The low-latency scaler numbers its frames, and
-    /// the next frame's MetalFX work must be committed after this one's. Held from `start` until the
+    /// the next frame's Lanczos work must be committed after this one's. Held from `start` until the
     /// callback has handed its frame on (or the pass timed out).
     private let passGate = DispatchSemaphore(value: 1)
     /// Where a pass's callback does its CPU work (crop, edges) and hands the frame on.
@@ -1837,7 +1676,7 @@ private final class AbandonedPasses: @unchecked Sendable {
 
 @available(tvOS 26, iOS 26, macOS 26, visionOS 26, *)
 /// VT's ML pass returned an error (not a timeout, not a background refusal): three in a row fall back
-/// to MetalFX only (`fallBackFromMLFailure`).
+/// to Lanczos alone (`fallBackFromMLFailure`).
 private struct MLPassFailure: Error, CustomStringConvertible {
     let underlying: Error
     var description: String { "ML pass failed: \(underlying)" }
@@ -1949,17 +1788,17 @@ private func copyPlanes(from src: CVPixelBuffer, to dst: CVPixelBuffer, mirrorin
 
 // MARK: - Benchmark
 
-/// One plan's stage built as playback builds it (VT session, MetalFX scaler, line-art chain), for
+/// One plan's stage built as playback builds it (VT session, Lanczos, line-art chain), for
 /// `PerFrameBenchmark`: the bench times what a frame really costs, not a copy of the stage.
 @available(tvOS 26, iOS 26, macOS 26, visionOS 26, *)
 final class UpscaleBenchmarkStage {
-    /// The plan the stage runs, as built (an ML-only rung keeps the ML output size).
+    /// The plan the stage runs, as built (an automatic plan without an ML pass runs as Lanczos).
     let plan: UpscalePlan
     private let stage: Stage
     private var frameIndex: Int64 = 0
 
     init(plan: UpscalePlan, restores: Bool = true) throws {
-        guard let gpu = GPU() else { throw UpscaleError("no Metal device or upscale kernels") }
+        guard let gpu = GPU() else { throw UpscaleError("no Metal device") }
         stage = try Stage(plan: plan, gpu: gpu, restores: restores)
         self.plan = stage.plan
     }

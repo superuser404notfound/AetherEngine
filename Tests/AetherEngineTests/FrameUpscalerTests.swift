@@ -14,7 +14,7 @@ private enum UpscalerGate {
         return MTLCreateSystemDefaultDevice() != nil
     }
 
-    /// AE#957: the A12's plan (720p, VT 1.5x, then MetalFX to 2160p) builds: a VT session and MetalFX.
+    /// AE#957: an ML plan (720p, VT 1.5x, then Lanczos to 2160p) builds: a VT session and Lanczos.
     /// Enough for the tests that fake or fail every ML pass. GitHub's runner VMs report support and still
     /// refuse some sessions ("Fail to create effect configuration" for 2x at 720p), so building decides.
     static let mlStageBuilds: Bool = {
@@ -56,7 +56,7 @@ struct FrameUpscalerTests {
 
     init() {
         if #available(macOS 26, iOS 26, tvOS 26, visionOS 26, *) {
-            FrameUpscaler.resetMetalFXCostMemoryForTesting()
+            FrameUpscaler.resetMLCostMemoryForTesting()
             FrameUpscaler.resetMLRefusalMemoryForTesting()
         }
     }
@@ -74,9 +74,9 @@ struct FrameUpscalerTests {
 
     @Test(.enabled(if: UpscalerGate.mlAvailable))
     @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
-    func sd2xPlusMetalFXDeliversTargetSize() throws {
+    func sd2xThenLanczosDeliversTargetSize() throws {
         let p = try plan(720, 480, sar: (8, 9), ml: [2])
-        #expect(p.mlScale == 2 && p.targetWidth == 2880 && p.targetHeight == 2160 && p.needsMetalFX)
+        #expect(p.mlScale == 2 && p.targetWidth == 2880 && p.targetHeight == 2160 && p.needsFinalScale)
         let up = try upscaler(p)
         let input = try TestFrames.nv12(720, 480, par: (8, 9))
         for _ in 0..<10 {
@@ -86,7 +86,7 @@ struct FrameUpscalerTests {
         }
         let s = up.stats
         #expect(s.framesUpscaled == 10 && s.failures == 0)
-        print(String(format: "[FrameUpscalerTests] 720x480 ML 2x + MetalFX -> 2880x2160: mean %.2f ms, max %.2f ms", s.meanMs, s.maxMs))
+        print(String(format: "[FrameUpscalerTests] 720x480 ML 2x + Lanczos -> 2880x2160: mean %.2f ms, max %.2f ms", s.meanMs, s.maxMs))
     }
 
     @Test(.enabled(if: UpscalerGate.mlAvailable))
@@ -107,9 +107,9 @@ struct FrameUpscalerTests {
 
     @Test(.enabled(if: UpscalerGate.mlAvailable))
     @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
-    func mlOnlyPlanSkipsMetalFX() throws {
+    func mlLandingOnTheTargetNeedsNoLanczos() throws {
         let p = try plan(1280, 720, display: CGSize(width: 1920, height: 1080), ml: [1.5])
-        #expect(p.mlScale == 1.5 && !p.needsMetalFX)
+        #expect(p.mlScale == 1.5 && !p.needsFinalScale)
         let up = try upscaler(p)
         let out = try #require(up.upscale(try TestFrames.nv12(1280, 720)))
         #expect(CVPixelBufferGetWidth(out) == 1920 && CVPixelBufferGetHeight(out) == 1080)
@@ -118,16 +118,17 @@ struct FrameUpscalerTests {
 
     @Test
     @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
-    func metalFXOnlyPlanSkipsML() throws {
+    func sdWithoutMLRunsLanczosAlone() throws {
         let p = try plan(720, 480, sar: (8, 9), ml: [])
-        #expect(p.mlScale == nil && p.needsMetalFX)
+        #expect(p.mlScale == nil && p.scaler == .lanczos)
         let up = try upscaler(p)
         let input = try TestFrames.nv12(720, 480, par: (8, 9))
         for _ in 0..<5 {
             let out = try #require(up.upscale(input))
             #expect(CVPixelBufferGetWidth(out) == 2880 && CVPixelBufferGetHeight(out) == 2160)
         }
-        print(String(format: "[FrameUpscalerTests] 720x480 MetalFX -> 2880x2160: mean %.2f ms", up.stats.meanMs))
+        #expect(up.plan.scaler == .lanczos)
+        print(String(format: "[FrameUpscalerTests] 720x480 Lanczos -> 2880x2160: mean %.2f ms", up.stats.meanMs))
     }
 
     /// A stage built on a queue passes frames through until it is ready (a cold VT session start hung the
@@ -152,8 +153,10 @@ struct FrameUpscalerTests {
     @Test
     @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
     func backgroundBuildFailureDisables() throws {
-        let p = UpscalePlan(sourceWidth: 1280, sourceHeight: 720, mlScale: nil, mlOutputWidth: 1280, mlOutputHeight: 720,
-                            targetWidth: 1280, targetHeight: 720, displayWidth: 1920, displayHeight: 1080)
+        // A Lanczos plan that shrinks: LanczosTaps refuses it, so the stage cannot be built.
+        let p = UpscalePlan(sourceWidth: 1280, sourceHeight: 720, mlScale: nil, mlOutputWidth: 640, mlOutputHeight: 360,
+                            targetWidth: 640, targetHeight: 360, displayWidth: 1920, displayHeight: 1080,
+                            scaler: .lanczos)
         #expect(FrameUpscaler(plan: p, frameInterval: 1.0 / 24) == nil)
         let queue = DispatchQueue(label: "test.upscale.build")
         queue.suspend()
@@ -163,26 +166,26 @@ struct FrameUpscalerTests {
         queue.resume()
         queue.sync {}
         #expect(up.isDisabled)
-        #expect(up.disabledReason?.contains("plan scales nothing") == true, "\(String(describing: up.disabledReason))")
+        #expect(up.disabledReason?.contains("is not an upscale") == true, "\(String(describing: up.disabledReason))")
         if case .disabled = events.all.last {} else { Issue.record("last event \(String(describing: events.all.last))") }
         #expect(up.upscale(try TestFrames.nv12(1280, 720)) == nil)
     }
 
-    /// MetalFX alone keeps every sample. VT's ML pass carries a +-1 texture (MetalFX sharpening lifts it a
-    /// little) and its edge ringing falls in a cropped margin, so the ML paths get +-4 with no border exemption.
+    /// Lanczos alone keeps every sample. VT's ML pass carries a +-1 texture and its edge ringing falls in a
+    /// cropped margin, so the ML paths get +-4 with no border exemption.
     @Test
     @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
     func flatGreyStaysFlatGrey() throws {
         let grey = try TestFrames.nv12(720, 480, y: 126, c: 128)
-        let mfx = try #require(try upscaler(try plan(720, 480, sar: (8, 9), ml: [])).upscale(grey))
-        let all = TestFrames.planeRange(mfx)
-        #expect(all.y.lowerBound >= 124 && all.y.upperBound <= 128, "MetalFX Y \(all.y)")
-        #expect(all.c.lowerBound >= 126 && all.c.upperBound <= 130, "MetalFX C \(all.c)")
+        let lanczos = try #require(try upscaler(try plan(720, 480, sar: (8, 9), ml: [])).upscale(grey))
+        let all = TestFrames.planeRange(lanczos)
+        #expect(all.y.lowerBound >= 124 && all.y.upperBound <= 128, "Lanczos Y \(all.y)")
+        #expect(all.c.lowerBound >= 126 && all.c.upperBound <= 130, "Lanczos C \(all.c)")
 
         guard UpscalerGate.mlAvailable else { return }
         let mlOnly = try upscaler(try plan(720, 480, display: CGSize(width: 1440, height: 960), ml: [2]))
         let both = try upscaler(try plan(720, 480, sar: (8, 9), ml: [2]))
-        for (name, up) in [("ML", mlOnly), ("ML+MetalFX", both)] {
+        for (name, up) in [("ML", mlOnly), ("ML+Lanczos", both)] {
             let out = try #require(up.upscale(grey))
             let r = TestFrames.planeRange(out)
             #expect(r.y.lowerBound >= 122 && r.y.upperBound <= 130, "\(name) Y \(r.y)")
@@ -380,21 +383,31 @@ struct FrameUpscalerTests {
         #expect(hung.count == 2)
     }
 
+    /// The ML pass takes 8-bit 4:2:0 only, so 10-bit passes an ML stage by. Lanczos takes 10-bit, and
+    /// anything that is not 4:2:0 passes it by.
     @Test
     @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
     func unsupportedFormatPassesThrough() throws {
-        let up = try upscaler(try plan(720, 480, ml: []))
+        let lanczos = try upscaler(try plan(720, 480, ml: []))
+        let fourTwoTwo = try TestFrames.buffer(720, 480, format: kCVPixelFormatType_422YpCbCr8BiPlanarVideoRange)
+        #expect(lanczos.upscale(fourTwoTwo) == nil)
+        #expect(!lanczos.isDisabled)
         let tenBit = try TestFrames.buffer(720, 480, format: kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange)
-        #expect(up.upscale(tenBit) == nil)
-        #expect(!up.isDisabled)
-        #expect(up.upscale(try TestFrames.nv12(720, 480)) != nil)
+        #expect(lanczos.upscale(tenBit) != nil)
+        #expect(lanczos.upscale(try TestFrames.nv12(720, 480)) != nil)
+
+        guard UpscalerGate.mlAvailable else { return }
+        let ml = try upscaler(try plan(720, 480, ml: [2]))
+        #expect(ml.upscale(tenBit) == nil)
+        #expect(!ml.isDisabled)
+        #expect(ml.upscale(try TestFrames.nv12(720, 480)) != nil)
     }
 
-    /// The ladder: an over-budget ML + MetalFX stage first drops MetalFX and delivers the ML output
-    /// at its own size with the source's pixel aspect; only the ML-only stage tripping again disables.
+    /// The ladder: an over-budget ML + Lanczos stage first drops the ML pass, the part that costs, and
+    /// carries on with Lanczos alone to the same target; only that stage tripping again disables.
     @Test(.enabled(if: UpscalerGate.mlAvailable))
     @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
-    func ladderDropsMetalFXBeforeDisabling() throws {
+    func ladderDropsTheMLPassBeforeDisabling() throws {
         let up = try upscaler(try plan(720, 480, sar: (8, 9), ml: [2]), frameInterval: 0.0001)
         let events = EventLog()
         up.onEvent = { events.add($0) }
@@ -404,18 +417,16 @@ struct FrameUpscalerTests {
             #expect(CVPixelBufferGetWidth(out) == 2880 && CVPixelBufferGetHeight(out) == 2160)
         }
         #expect(!up.isDisabled && up.isDegraded)
-        #expect(up.plan.targetWidth == 1440 && up.plan.targetHeight == 960 && !up.plan.needsMetalFX)
-        let degraded = events.all.compactMap { e -> UpscalePlan? in
-            if case let .degraded(p, _, _) = e { return p }; return nil
-        }
-        #expect(degraded.map(\.targetWidth) == [1440] && degraded.map(\.targetHeight) == [960])
+        #expect(up.plan.scaler == .lanczos && up.plan.mlScale == nil)
+        #expect(up.plan.targetWidth == 2880 && up.plan.targetHeight == 2160)
+        #expect(events.degradedPlans.map(\.scaler) == [.lanczos])
 
         for i in 0..<(FrameUpscaler.budgetWindow - 1) {
             let out = try #require(up.upscale(input), "frame \(i)")
-            #expect(CVPixelBufferGetWidth(out) == 1440 && CVPixelBufferGetHeight(out) == 960)
+            #expect(CVPixelBufferGetWidth(out) == 2880 && CVPixelBufferGetHeight(out) == 2160)
             let par = try #require(CVBufferCopyAttachment(out, kCVImageBufferPixelAspectRatioKey, nil) as? [String: Any])
-            #expect(par[kCVImageBufferPixelAspectRatioHorizontalSpacingKey as String] as? Int == 8)
-            #expect(par[kCVImageBufferPixelAspectRatioVerticalSpacingKey as String] as? Int == 9)
+            #expect(par[kCVImageBufferPixelAspectRatioHorizontalSpacingKey as String] as? Int == 1)
+            #expect(par[kCVImageBufferPixelAspectRatioVerticalSpacingKey as String] as? Int == 1)
             #expect(!up.isDisabled)
         }
         _ = up.upscale(input)
@@ -424,32 +435,30 @@ struct FrameUpscalerTests {
         if case .disabled = events.all.last {} else { Issue.record("last event \(String(describing: events.all.last))") }
     }
 
-    /// A degraded stage stays ML only when another input size rebuilds it, and republishes as degraded.
+    /// A stage that dropped its ML pass stays on Lanczos when another input size rebuilds it, and
+    /// republishes as degraded.
     @Test(.enabled(if: UpscalerGate.mlAvailable))
     @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
-    func degradedStageStaysMLOnlyAcrossARebuild() throws {
+    func aDroppedMLPassStaysDroppedAcrossARebuild() throws {
         let up = try upscaler(try plan(720, 480, sar: (8, 9), ml: [2]), frameInterval: 0.0001)
         let events = EventLog()
         up.onEvent = { events.add($0) }
         let sd = try TestFrames.nv12(720, 480, par: (8, 9))
         for _ in 0..<FrameUpscaler.budgetWindow { _ = up.upscale(sd) }
         try #require(up.isDegraded && !up.isDisabled)
-        let other = try TestFrames.nv12(640, 360)
-        guard FrameUpscaler.mlScaleFactors(640, 360).contains(where: { $0 > 1 }) else { return }
-        let out = try #require(up.upscale(other))
-        #expect(!up.plan.needsMetalFX && up.plan.sourceWidth == 640)
+        let out = try #require(up.upscale(try TestFrames.nv12(640, 360)))
+        #expect(up.plan.scaler == .lanczos && up.plan.mlScale == nil && up.plan.sourceWidth == 640)
         #expect(CVPixelBufferGetWidth(out) == up.plan.targetWidth && CVPixelBufferGetHeight(out) == up.plan.targetHeight)
-        #expect(CVPixelBufferGetWidth(out) < 3840)
         if case let .firstFrame(p, degraded) = events.all.last {
-            #expect(degraded && p.sourceWidth == 640)
+            #expect(degraded && p.sourceWidth == 640 && p.scaler == .lanczos)
         } else { Issue.record("last event \(String(describing: events.all.last))") }
     }
 
-    /// A degrade is remembered for the process: a fresh stage with the same plan and interval (a host
-    /// rebuild) starts ML only instead of paying for another overrun window.
+    /// An ML overrun is remembered for the process: a fresh stage with the same plan and interval (a host
+    /// rebuild) starts with Lanczos alone instead of paying for another overrun window.
     @Test(.enabled(if: UpscalerGate.mlAvailable))
     @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
-    func degradeIsRememberedForTheProcess() throws {
+    func anMLOverrunIsRememberedForTheProcess() throws {
         let p = try plan(720, 480, sar: (8, 9), ml: [2])
         let input = try TestFrames.nv12(720, 480, par: (8, 9))
         let first = try upscaler(p, frameInterval: 0.0001)
@@ -460,46 +469,30 @@ struct FrameUpscalerTests {
         let events = EventLog()
         up.onEvent = { events.add($0) }
         let out = try #require(up.upscale(input))
-        #expect(CVPixelBufferGetWidth(out) == 1440 && CVPixelBufferGetHeight(out) == 960)
-        #expect(up.isDegraded && !up.isDisabled)
-        let all = events.all
-        try #require(all.count == 2)
-        if case let .degraded(dp, reason, _) = all[0] {
-            #expect(dp.targetWidth == 1440 && dp.targetHeight == 960)
-            #expect(reason.contains("MetalFX to 2880x2160 overran on this device earlier"), "\(reason)")
-        } else { Issue.record("first event \(all[0])") }
-        if case let .firstFrame(fp, degraded) = all[1] { #expect(degraded && fp.targetWidth == 1440) } else {
-            Issue.record("second event \(all[1])")
-        }
+        #expect(CVPixelBufferGetWidth(out) == 2880 && CVPixelBufferGetHeight(out) == 2160)
+        #expect(up.isDegraded && !up.isDisabled && up.plan.scaler == .lanczos)
+        if case let .firstFrame(fp, degraded) = events.all.first {
+            #expect(degraded && fp.scaler == .lanczos && fp.targetWidth == 2880)
+        } else { Issue.record("first event \(String(describing: events.all.first))") }
+    }
+
+    /// The memory covers an ML pass at least as large at a rate no slower, and nothing without an ML pass.
+    @Test
+    @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
+    func theMLCostMemoryCoversOnlyHeavierAndFasterPasses() throws {
+        MLCostMemory.record(.init(width: 1440, height: 960, frameInterval: 1.0 / 60, meanMs: 20))
+        let heavy = try plan(720, 480, sar: (8, 9), ml: [2])
+        #expect(MLCostMemory.overrun(covering: heavy, frameInterval: 1.0 / 60) != nil)
+        #expect(MLCostMemory.overrun(covering: heavy, frameInterval: 1.0 / 24) == nil, "slower")
+        let lighter = try plan(720, 480, sar: (8, 9), ml: [1.5])
+        #expect(MLCostMemory.overrun(covering: lighter, frameInterval: 1.0 / 60) == nil, "lighter")
+        let lanczos = try plan(720, 480, sar: (8, 9), ml: [])
+        #expect(MLCostMemory.overrun(covering: lanczos, frameInterval: 1.0 / 60) == nil, "no ML pass")
     }
 
     @Test
     @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
-    func lighterOrSlowerPlansAreNotAffected() throws {
-        MetalFXCostMemory.record(.init(width: 2880, height: 2160, frameInterval: 1.0 / 60, meanMs: 20))
-        let input = try TestFrames.nv12(720, 480, par: (8, 9))
-        let lighter = try upscaler(try plan(720, 480, sar: (8, 9), display: CGSize(width: 1920, height: 1080), ml: []),
-                                   frameInterval: 1.0 / 60)
-        let a = try #require(lighter.upscale(input))
-        #expect(CVPixelBufferGetWidth(a) == 1440 && CVPixelBufferGetHeight(a) == 1080 && !lighter.isDisabled)
-        let slower = try upscaler(try plan(720, 480, sar: (8, 9), ml: []), frameInterval: 1.0 / 24)
-        let b = try #require(slower.upscale(input))
-        #expect(CVPixelBufferGetWidth(b) == 2880 && CVPixelBufferGetHeight(b) == 2160 && !slower.isDisabled)
-    }
-
-    @Test
-    @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
-    func metalFXOnlyPlanStartsDisabledWhenRemembered() throws {
-        MetalFXCostMemory.record(.init(width: 2880, height: 2160, frameInterval: 1.0 / 24, meanMs: 40))
-        let up = try upscaler(try plan(720, 480, sar: (8, 9), ml: []), frameInterval: 1.0 / 24)
-        #expect(up.upscale(try TestFrames.nv12(720, 480, par: (8, 9))) == nil)
-        #expect(up.isDisabled && !up.isDegraded)
-        #expect(up.disabledReason == "MetalFX too slow on this device at 2880x2160", "\(String(describing: up.disabledReason))")
-    }
-
-    @Test
-    @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
-    func metalFXOnlyStillDisablesDirectly() throws {
+    func lanczosAloneDisablesDirectly() throws {
         let up = try upscaler(try plan(720, 480, sar: (8, 9), ml: []), frameInterval: 0.0001)
         let input = try TestFrames.nv12(720, 480, par: (8, 9))
         for _ in 0..<FrameUpscaler.budgetWindow { _ = up.upscale(input) }
@@ -670,7 +663,7 @@ struct FrameUpscalerTests {
         up.mlSubmitOverride = nil
         #expect(up.upscale(input) != nil)
 
-        // Any other ML error, three in a row, drops the ML pass (AE#957): MetalFX alone to the target.
+        // Any other ML error, three in a row, drops the ML pass (AE#957): Lanczos alone to the target.
         // The pass worked before, so the device is not marked as refusing it.
         up.mlSubmitOverride = { _, done in done(NSError(domain: NSCocoaErrorDomain, code: 1)) }
         for _ in 0..<3 { #expect(up.upscale(input) == nil) }
@@ -679,14 +672,14 @@ struct FrameUpscalerTests {
     }
 
     /// AE#957: an A12 Apple TV on tvOS 27.2 reports VT super resolution and fails every pass. Three
-    /// failures switch the stage to MetalFX alone, from the source to the same target, and the process
+    /// failures switch the stage to Lanczos alone, from the source to the same target, and the process
     /// stops offering ML factors, so the next plan starts without the pass.
     @Test(.enabled(if: UpscalerGate.mlStageBuilds))
     @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
-    func issue957RefusedMLPassFallsBackToMetalFXOnly() throws {
+    func issue957RefusedMLPassFallsBackToLanczosAlone() throws {
         defer { FrameUpscaler.resetMLRefusalMemoryForTesting() }
         let p = try plan(1280, 720, ml: [1.5])
-        #expect(p.mlScale == 1.5 && p.needsMetalFX)
+        #expect(p.mlScale == 1.5 && p.needsFinalScale)
         let up = try upscaler(p)
         let events = EventLog()
         up.onEvent = { events.add($0) }
@@ -695,11 +688,11 @@ struct FrameUpscalerTests {
         up.mlSubmitOverride = { _, done in done(refused) }
         for _ in 0..<FrameUpscaler.maxConsecutiveFailures { #expect(up.upscale(input) == nil) }
         #expect(!up.isDisabled && up.isDegraded)
-        #expect(up.plan == FrameUpscaler.metalFXOnlyPlan(p))
+        #expect(up.plan == p.withoutMLPass && up.plan.scaler == .lanczos)
         #expect(up.plan.mlScale == nil && up.plan.targetWidth == 3840 && up.plan.targetHeight == 2160)
         #expect(MLRefusalMemory.refused)
         #expect(FrameUpscaler.mlScaleFactors(1280, 720).isEmpty)
-        #expect(events.degradedPlans == [FrameUpscaler.metalFXOnlyPlan(p)])
+        #expect(events.degradedPlans == [p.withoutMLPass])
         for _ in 0..<5 {
             let out = try #require(up.upscale(input))
             #expect(CVPixelBufferGetWidth(out) == 3840 && CVPixelBufferGetHeight(out) == 2160)
@@ -707,19 +700,18 @@ struct FrameUpscalerTests {
         #expect(up.stats.failures == FrameUpscaler.maxConsecutiveFailures && up.stats.framesUpscaled == 5)
     }
 
-    /// A stage already on its ML-only rung, because MetalFX overran here before, has nothing to fall back
-    /// to: failing ML passes still switch it off.
-    @Test(.enabled(if: UpscalerGate.mlStageBuilds))
+    /// A plan whose ML pass overran here before starts on Lanczos and never asks VT for a pass.
+    @Test
     @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
-    func issue957RefusedMLPassDisablesWhenMetalFXOverranBefore() throws {
-        defer { FrameUpscaler.resetMLRefusalMemoryForTesting() }
-        MetalFXCostMemory.record(.init(width: 3840, height: 2160, frameInterval: 1.0 / 24, meanMs: 40))
+    func aRememberedMLOverrunNeverStartsThePass() throws {
+        MLCostMemory.record(.init(width: 1920, height: 1080, frameInterval: 1.0 / 24, meanMs: 40))
         let up = try upscaler(try plan(1280, 720, ml: [1.5]), frameInterval: 1.0 / 24)
-        up.mlSubmitOverride = { _, done in done(NSError(domain: "com.apple.VideoProcessing", code: -1)) }
-        let input = try TestFrames.nv12(1280, 720)
-        for _ in 0..<FrameUpscaler.maxConsecutiveFailures { _ = up.upscale(input) }
-        #expect(up.isDisabled && up.isDegraded)
-        #expect(!MLRefusalMemory.refused)
+        let asked = LockedFlag()
+        up.mlSubmitOverride = { _, done in asked.set(); done(nil) }
+        let out = try #require(up.upscale(try TestFrames.nv12(1280, 720)))
+        #expect(CVPixelBufferGetWidth(out) == 3840 && CVPixelBufferGetHeight(out) == 2160)
+        #expect(up.plan.scaler == .lanczos && up.isDegraded && !up.isDisabled)
+        #expect(!asked.value)
     }
     /// AE#957: through the pipeline the ML pass runs off the decoder's thread. `submit` returns before the
     /// pass answers, the next frame's pass starts after it, and the frames leave upscaled and in order.
@@ -781,16 +773,6 @@ struct FrameUpscalerTests {
         }
         #expect(up.disabledReason?.contains("too many ML timeouts") == true, "\(String(describing: up.disabledReason))")
     }
-    @Test
-    @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
-    func kernelsCompileOncePerDevice() throws {
-        let device = try #require(MTLCreateSystemDefaultDevice())
-        let a = try #require(UpscaleKernels.shared(for: device))
-        let b = try #require(UpscaleKernels.shared(for: device))
-        #expect(a === b)
-        _ = try upscaler(try plan(720, 480, ml: []))
-        #expect(UpscaleKernels.shared(for: device) === a)
-    }
 
     /// Another size mid-stream republishes: the engine replaces `activeUpscale` with the new plan.
     @Test(.enabled(if: UpscalerGate.mlAvailable))
@@ -845,6 +827,13 @@ private final class BufferLog: @unchecked Sendable {
     func add(_ b: CVPixelBuffer) { lock.lock(); buffers.append(b); lock.unlock() }
     func contains(_ b: CVPixelBuffer) -> Bool { lock.lock(); defer { lock.unlock() }; return buffers.contains { $0 === b } }
     var count: Int { lock.lock(); defer { lock.unlock() }; return buffers.count }
+}
+
+private final class LockedFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var flag = false
+    func set() { lock.lock(); flag = true; lock.unlock() }
+    var value: Bool { lock.lock(); defer { lock.unlock() }; return flag }
 }
 
 @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)

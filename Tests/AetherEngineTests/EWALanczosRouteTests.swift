@@ -13,7 +13,7 @@ struct EWALanczosRouteTests {
                         source: SourceGeometry = SourceGeometry(width: 1920, height: 1080, sarNum: 1, sarDen: 1))
         -> UpscaleRouteDecision {
         UpscaleRouteDecision.decide(
-            preference: lowRes, osSupportsStage: true, metalFXSupported: true, source: source, isSDR: true,
+            preference: lowRes, osSupportsStage: true, source: source, isSDR: true,
             isDolbyVision: false, isEightBit420: true, display: CGSize(width: 3840, height: 2160),
             wirelessAirPlayRoute: false, demuxedAudioLive: false, mlScaleFactors: { _, _ in [2] },
             scaler: scaler, fullHD: fullHD, ewa: ewa)

@@ -817,6 +817,14 @@ Measured on 2026-12-10, Apple M1 (7 GPU cores), macOS 27.2. **The answer first: 
 | A15: 1280x720 | 33.9 ms | 16.7 ms | 2.5 ms | 5.3 ms |
 | A15: 1920x1080 | | | 2.8 ms | 6.0 ms |
 
+**Lanczos finishes the SD plan since 2026-12-12.** The table above already holds the answer, so no new run was made:
+
+- After the ML pass the final scaler does not matter: on the 480p MPEG-2 frames ML then Lanczos-3 scored 49.26 and ML then MetalFX 49.23.
+- Without the ML pass Lanczos-3 matches MetalFX: 45.96 against 46.06 on MPEG-2, and 64.06 against 61.54 on clean 480p.
+- Lanczos-3 costs a fraction of MetalFX: 1.3 ms against 5.0 ms at 720p on the M1, 2.5 ms against 16.7 ms on the A15.
+
+So the automatic stage runs the ML pass, then Lanczos-3, and Lanczos-3 alone where the device offers no ML factor. It no longer needs MetalFX or tvOS 27.2. The A15 wall times of the automatic column were taken with MetalFX after the ML pass; the ML pass is most of them.
+
 ### Bed regression in a Debug build (AE#1106)
 
 Measured on an M1 on 2026-11-21. **With per-bin Swift loops the bed regression ran at 0.2x real time in an unoptimised build, so a host's Debug build stalled TrueHD Atmos on every segment. Through Accelerate it runs at 11x there, and twice as fast optimised.** An Apple TV has not been measured since the change.

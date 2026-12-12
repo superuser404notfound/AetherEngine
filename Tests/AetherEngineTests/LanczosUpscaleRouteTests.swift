@@ -11,11 +11,11 @@ struct LanczosUpscaleRouteTests {
     private func decide(
         lowRes: Bool = false, fullHD: Bool = true, scaler: UpscaleScaler = .automatic,
         source: SourceGeometry = SourceGeometry(width: 1920, height: 1080, sarNum: 1, sarDen: 1),
-        sdr: Bool = true, dv: Bool = false, eightBit: Bool = true, tenBit: Bool = false, metalFX: Bool = true,
+        sdr: Bool = true, dv: Bool = false, eightBit: Bool = true, tenBit: Bool = false,
         display: CGSize = CGSize(width: 3840, height: 2160), airPlay: Bool = false
     ) -> UpscaleRouteDecision {
         UpscaleRouteDecision.decide(
-            preference: lowRes, osSupportsStage: true, metalFXSupported: metalFX,
+            preference: lowRes, osSupportsStage: true,
             source: source, isSDR: sdr, isDolbyVision: dv, isEightBit420: eightBit, display: display,
             wirelessAirPlayRoute: airPlay, demuxedAudioLive: false, mlScaleFactors: { _, _ in [1.5, 2] },
             scaler: scaler, isTenBit420: tenBit, fullHD: fullHD)
@@ -28,7 +28,7 @@ struct LanczosUpscaleRouteTests {
     @Test func fullHDOnUHDIsOneLanczosPassToTheTarget() throws {
         let decision = decide()
         let plan = try #require(decision.plan)
-        #expect(plan.scaler == .lanczos && plan.mlScale == nil && !plan.needsMetalFX)
+        #expect(plan.scaler == .lanczos && plan.mlScale == nil && !plan.needsFinalScale)
         #expect(plan.mlOutputWidth == 3840 && plan.mlOutputHeight == 2160)
         #expect(plan.targetWidth == 3840 && plan.targetHeight == 2160)
         #expect(decision.logLine == "[Upscale] taken: 1920x1080 -> 3840x2160 (Lanczos)")
@@ -77,8 +77,7 @@ struct LanczosUpscaleRouteTests {
         #expect(decide(dv: true) == .notTaken(.hdrOrDolbyVision))
     }
 
-    @Test func noMetalFXNeededAndAirPlayKeepsItsRoute() {
-        #expect(decide(metalFX: false).plan != nil)
+    @Test func airPlayAndASmallDisplayKeepTheirRoute() {
         #expect(decide(airPlay: true) == .notTaken(.wirelessAirPlayRoute))
         #expect(decide(display: CGSize(width: 1920, height: 1080)) == .notTaken(.displayNotLarger))
     }
@@ -107,7 +106,7 @@ struct LanczosUpscaleRouteTests {
             #expect(decide(source: geo(w, h)).plan?.scaler == .lanczos, "\(w)x\(h)")
         }
         #expect(decide(source: geo(1280, 720)) == .notTaken(.belowFullHD))
-        // With both on, Lanczos takes them from the automatic scaler (which would run MetalFX there).
+        // With both on, Lanczos takes them.
         #expect(decide(lowRes: true, source: geo(1916, 1036)).plan?.scaler == .lanczos)
         // The automatic route takes them with Lanczos as well, since they are above SD (AE#1229).
         #expect(decide(lowRes: true, fullHD: false, source: geo(1916, 1036)).plan?.scaler == .lanczos)
