@@ -1399,6 +1399,7 @@ It is per engine instance, so several engines at once can be told apart without 
 | `$sourceDVProfile`, `$sourceVideoFrameRate`, `$sourceVideoBitrate` | Source detail for an info panel. |
 | `$sourceVideoScan` | A `VideoScan` (AE#983): `.progressive`, `.interlaced(VideoFieldOrder)` or `.unknown`. See [Scan type](#scan-type). |
 | `$sourceVideoStereoLayout` | A `VideoStereoLayout?`: the 3D layout the source declares, such as `.sideBySide(rightViewFirst:)` or `.multiview`. nil when it declares none. See [Stereo layout](#stereo-layout). |
+| `$sourceVideoProjection` | A `VideoProjection?`: the projection the source declares, such as `.equirectangular` (360°) or `.rectilinear` (flat). nil when it declares none. See [Projection](#projection). |
 | `sourceDVBLCompatID`, `sourceDolbyVisionBaseLayerPresentable` | Read-only source capability snapshot on the main actor (not publishers). See [Dolby Vision base layer](#dolby-vision-base-layer). |
 | `$dolbyVisionConversion` | A `DolbyVisionConversion?`: the Dolby Vision profile rewrite applied to the served stream. nil when the session serves the source's own profile, or no Dolby Vision. Set when the loopback session starts, cleared on stop. See note 1. |
 | `$dolbyVisionFoldState` | A `DolbyVisionFoldState?` (AE#1158): what the FEL curve fold does in this session, `.active`, `.paused(_)`, `.off(_)` with its reason, `.notApplicable` (MEL), `.failed` or `.notBuilt`. nil without a Profile 7 conversion and until the fold is decided; `.off` is decided before the source is read, so a MEL reads it too. See [Dolby Vision FEL › Curve fold](dolby-vision-fel.md#7-curve-fold-on-the-native-route). |
@@ -1454,6 +1455,30 @@ It is per engine instance, so several engines at once can be told apart without 
 - nil before load, without video, when the source declares nothing, and on the probe-free remote-HLS bypass.
 - Only the container's declaration counts. A frame packing SEI in the H.264 or HEVC bitstream, a Matroska anaglyph `StereoMode` (FFmpeg reports no layout for it) and a 3D Blu-ray played from its BDMV folder or ISO all read nil.
 - Kept across reloads, reset on stop. A disc title switch does not re-read it, since a disc's MPEG-TS or PS declares no stereo.
+
+#### Projection
+
+`$sourceVideoProjection` is the projection the source declares, read at load, one case per projection FFmpeg reports. A host that maps 180° or 360° video onto a sphere itself reads it instead of guessing from the file name. It is the declaration, not the presentation: the engine itself maps nothing onto a sphere.
+
+| Value | The source declares |
+| --- | --- |
+| `.equirectangular` | The whole sphere, equirectangular (360°) |
+| `.halfEquirectangular` | The front half of the sphere, equirectangular (180°): APMP `hequ`, or an equirectangular tile that keeps the middle half of the width and the full height (VR180) |
+| `.equirectangularTile(left:top:right:bottom:)` | Another part of the sphere, equirectangular. Each bound is the fraction of the whole sphere's width or height the picture leaves out on that side |
+| `.cubemap(padding:)` | The sphere on the six faces of a cube, each face padded by `padding` pixels at its edges |
+| `.fisheye` | Apple's fisheye projection |
+| `.parametricImmersive` | Apple's parametric immersive projection |
+| `.rectilinear` | A flat picture (APMP `rect`) |
+| `.other` | A projection a later FFmpeg reports that this list does not name yet |
+
+- **Sources of evidence:** the video stream's `AV_PKT_DATA_SPHERICAL` side data (an MP4's `sv3d`, APMP's `vexu { proj }`, Matroska `Projection`).
+- A VR180 tile may split the left-out half unevenly. Up to 1% of the width either way still reads `.halfEquirectangular`.
+- Some VR180 files declare the whole sphere with no tile and read `.equirectangular`. The frame size tells them apart: each view is about square for 180°, 2:1 for 360°.
+- The view orientation a source may also declare (yaw, pitch, roll) is not read.
+- `.fisheye` and `.parametricImmersive` come without lens parameters: the side data carries none.
+- The two eyes of a 3D source are in `$sourceVideoStereoLayout`.
+- nil before load, without video, when the source declares none, and on the probe-free remote-HLS bypass.
+- Kept across reloads, reset on stop. A disc title reads nil, since a disc's MPEG-TS or PS declares no projection.
 
 #### Dolby Vision base layer
 
