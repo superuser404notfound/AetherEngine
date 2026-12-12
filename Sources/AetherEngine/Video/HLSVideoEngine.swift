@@ -1494,6 +1494,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         liveStartupGraceSeconds: TimeInterval? = nil,
         liveStartupSingleSegmentMinimumSeconds: TimeInterval? = nil,
         liveEdgeCushionSeconds: Double? = nil,
+        recordingLookbackSeconds: Double = 0,
         liveCutTargetSeconds: Double? = nil,
         blockingReloadOverride: Bool? = nil,
         liveCadenceObservation: (@Sendable () -> Double?)? = nil,
@@ -1582,6 +1583,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         self.liveStartupGraceSeconds = liveStartupGraceSeconds
         self.liveStartupSingleSegmentMinimumSeconds = liveStartupSingleSegmentMinimumSeconds
         self.liveEdgeCushionSeconds = LiveEdgePolicy.edgeCushion(liveEdgeCushionSeconds)
+        self.recordingLookbackSeconds = recordingLookbackSeconds
         // An explicit cut target keeps precedence for direct callers. Otherwise resolve the profile.
         let resolvedLiveCutTarget = liveCutTargetSeconds
             ?? Self.liveCutTargetSeconds(for: liveJoinProfile)
@@ -1663,6 +1665,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
     private let liveStartupSingleSegmentMinimumSeconds: TimeInterval?
     /// `LoadOptions.liveEdgeCushionSeconds`, validated.
     private let liveEdgeCushionSeconds: Double?
+    /// `LoadOptions.recordingLookbackSeconds` (AE#1257). Every live producer keeps its own ring.
+    private let recordingLookbackSeconds: Double
 
     /// Live segment cut target for this session, resolved from the host's `LiveJoinProfile` (AE#195).
     /// Drives the producer's keyframe cut, `LiveWindowSizing`, and (via the served TARGETDURATION floor)
@@ -4605,6 +4609,12 @@ public final class HLSVideoEngine: @unchecked Sendable {
         // below. The side readers read one gate for the whole session, so a restart must not leave
         // a gap where nobody claims the link.
         prod.sideReaderLinkGate = sideReaderLinkGate
+        // AE#1257: a restarted or reopened producer starts an empty ring; the source may resume
+        // elsewhere, and a carried ring would put a hole into a recording from the past.
+        if isLiveSession, recordingLookbackSeconds > 0 {
+            prod.recordingTap.enableLookback(seconds: recordingLookbackSeconds,
+                                             descriptors: prod.makeRecordingDescriptors())
+        }
         prod.playedMediaLedger = playedMediaLedger
         prod.jocObjectsProbe = jocObjectsProbe
         prod.sourceAnnouncesDiscontinuities = liveSourceAnnouncesDiscontinuities

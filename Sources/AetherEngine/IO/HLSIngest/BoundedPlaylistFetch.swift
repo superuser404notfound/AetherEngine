@@ -128,6 +128,11 @@ enum BoundedFetch {
     }
 }
 
+/// The most a declared Content-Length may reserve up front (AE#1257).
+enum BoundedFetchReserve {
+    static let ceiling = 256 * 1024
+}
+
 private final class BoundedBodyDelegate: EngineTLS.RedirectScrubbingDelegate, URLSessionDataDelegate,
     @unchecked Sendable
 {
@@ -212,7 +217,10 @@ private final class BoundedBodyDelegate: EngineTLS.RedirectScrubbingDelegate, UR
             completionHandler(.cancel)
             return
         }
-        if declared > 0 { buffer.reserveCapacity(Int(min(declared, 8 * 1024 * 1024))) }
+        // AE#1257: the declared length is the server's word, not bytes on hand. Reserving up to 8 MB
+        // from it trapped in reserveCapacity on an IPTV playlist that declared about 8 MB, so only a
+        // small head start is taken and the buffer grows with what actually arrives.
+        if declared > 0 { buffer.reserveCapacity(Int(min(declared, Int64(BoundedFetchReserve.ceiling)))) }
         completionHandler(.allow)
     }
 

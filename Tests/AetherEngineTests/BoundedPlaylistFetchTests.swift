@@ -31,6 +31,16 @@ struct BoundedPlaylistFetchTests {
         }
     }
 
+    // AE#1257: a declared length reserved only a small head start, so a body larger than that
+    // still arrives whole by growing the buffer.
+    @Test("A declared body past the reserve ceiling arrives whole")
+    func declaredPastReserveCeiling() async throws {
+        let bytes = BoundedFetchReserve.ceiling * 4
+        let (data, _) = try await fetch(.init(chunks: 64, chunkBytes: bytes / 64, declaresLength: true),
+                                        limit: bytes * 2)
+        #expect(data.count == bytes)
+    }
+
     @Test("A refusal comes back with its status and no body")
     func refusalKeepsItsStatus() async throws {
         let (data, response) = try await fetch(.init(chunks: 64, chunkBytes: 1000, declaresLength: false, status: 404))
@@ -38,7 +48,8 @@ struct BoundedPlaylistFetchTests {
         #expect(data.isEmpty)
     }
 
-    private func fetch(_ shape: StreamingPlaylistProtocol.Shape) async throws -> (Data, URLResponse) {
+    private func fetch(_ shape: StreamingPlaylistProtocol.Shape,
+                       limit: Int = Self.limit) async throws -> (Data, URLResponse) {
         StreamingPlaylistProtocol.shape = shape
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [StreamingPlaylistProtocol.self]
@@ -46,7 +57,7 @@ struct BoundedPlaylistFetchTests {
         defer { session.invalidateAndCancel() }
         return try await BoundedPlaylistFetch.data(
             for: URLRequest(url: URL(string: "https://origin.test/live.m3u8")!), session: session,
-            limit: Self.limit)
+            limit: limit)
     }
 }
 

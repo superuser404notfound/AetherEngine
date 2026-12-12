@@ -778,7 +778,7 @@ final class FrameDecodeContext: @unchecked Sendable {
         guard w > 0, h > 0, let src = frame.pointee.data.0 else { return nil }
         let srcStride = Int(frame.pointee.linesize.0)
         let dstStride = w * 4
-        var rgba = [UInt8](repeating: 0, count: dstStride * h)
+        var rgba = Data(count: dstStride * h)
         rgba.withUnsafeMutableBytes { dst in
             for row in 0..<h {
                 memcpy(dst.baseAddress!.advanced(by: row * dstStride),
@@ -786,8 +786,7 @@ final class FrameDecodeContext: @unchecked Sendable {
                        dstStride)
             }
         }
-        let data = Data(rgba)
-        guard let provider = CGDataProvider(data: data as CFData),
+        guard let provider = CGDataProvider(data: rgba as CFData),
               let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
         let bitmapInfo = CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue)
         return CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32,
@@ -868,12 +867,15 @@ final class FrameDecodeContext: @unchecked Sendable {
             coefficients, 1, 0, 1 << 16, 1 << 16)
 
         let bytesPerRow = dstW * 4
-        var rgba = [UInt8](repeating: 0, count: bytesPerRow * dstH)
+        // AE#1257: sws writes into the Data the image keeps. An array copied into Data afterwards
+        // held the still twice, and a 4K live session under memory pressure trapped on that copy.
+        var rgba = Data(count: bytesPerRow * dstH)
 
-        let ok: Bool = rgba.withUnsafeMutableBufferPointer { dstBuf -> Bool in
+        let ok: Bool = rgba.withUnsafeMutableBytes { raw -> Bool in
+            let dstBase = raw.bindMemory(to: UInt8.self).baseAddress
             var dstData: (UnsafeMutablePointer<UInt8>?, UnsafeMutablePointer<UInt8>?, UnsafeMutablePointer<UInt8>?, UnsafeMutablePointer<UInt8>?,
                           UnsafeMutablePointer<UInt8>?, UnsafeMutablePointer<UInt8>?, UnsafeMutablePointer<UInt8>?, UnsafeMutablePointer<UInt8>?)
-                = (dstBuf.baseAddress, nil, nil, nil, nil, nil, nil, nil)
+                = (dstBase, nil, nil, nil, nil, nil, nil, nil)
             var dstLinesize: (Int32, Int32, Int32, Int32, Int32, Int32, Int32, Int32)
                 = (Int32(bytesPerRow), 0, 0, 0, 0, 0, 0, 0)
 
@@ -901,8 +903,7 @@ final class FrameDecodeContext: @unchecked Sendable {
         }
         guard ok else { return nil }
 
-        let data = Data(rgba)
-        guard let provider = CGDataProvider(data: data as CFData),
+        guard let provider = CGDataProvider(data: rgba as CFData),
               let colorSpace = ColorAttachments.colorSpace(for: ColorAttachments.presented(description))
                 ?? CGColorSpace(name: CGColorSpace.sRGB) else {
             return nil

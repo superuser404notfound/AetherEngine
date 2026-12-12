@@ -61,6 +61,12 @@ final class LiveRecordingQueue: @unchecked Sendable {
         return true
     }
 
+    /// Runs `work` on the write queue ahead of every packet offered after this call (AE#1257: the
+    /// lookback replay, which has to land before the live packets queued behind it).
+    func runBeforeDrain(_ work: @escaping @Sendable () -> Void) {
+        queue.async(execute: work)
+    }
+
     /// Drains what is queued and stops accepting. Blocks the CALLER, never the demux thread: only
     /// the writer's teardown calls it, and never from the main actor.
     func finish() {

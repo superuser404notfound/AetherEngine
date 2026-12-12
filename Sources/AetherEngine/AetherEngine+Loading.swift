@@ -1162,6 +1162,7 @@ extension AetherEngine {
             liveStartupGraceSeconds: loadedOptions.liveStartupGraceSeconds,
             liveStartupSingleSegmentMinimumSeconds: loadedOptions.liveStartupSingleSegmentMinimumSeconds,
             liveEdgeCushionSeconds: loadedOptions.liveEdgeCushionSeconds,
+            recordingLookbackSeconds: loadedOptions.recordingLookbackSeconds,
             blockingReloadOverride: loadedOptions.liveBlockingReload,
             liveCadenceObservation: liveCadenceObservation,
             liveClosedCadenceObservation: liveClosedCadenceObservation,
@@ -2484,7 +2485,10 @@ extension AetherEngine {
         host.setAudioDelay(loadedOptions.audioDelaySeconds)   // AE#464: before the decoder opens
         host.audioShaping = loadedOptions.audioShaping        // AE#923: likewise
         host.audioBridgeMode = loadedOptions.audioBridgeMode
-        if isLive { host.liveEdgeCushionSeconds = loadedOptions.liveEdgeCushionSeconds }
+        if isLive {
+            host.liveEdgeCushionSeconds = loadedOptions.liveEdgeCushionSeconds
+            host.recordingLookbackSeconds = loadedOptions.recordingLookbackSeconds
+        }
         // AE#813: a live ingest delivers whole segments, and the host's holdback follows their length.
         if isLive, let ingest = customReader as? LiveIngestSourceInfo {
             host.liveDeliveryUnit = { [weak ingest] in

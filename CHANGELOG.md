@@ -12,6 +12,14 @@ the public-API contract.
 
 ### Added
 
+- **A recording can start behind the live edge (AE#1257).** `startRecording(to:from:)` starts the file at the keyframe at
+  or before `from`, a point on the session axis, and then continues live with no gap and no repeated packet. A viewer
+  who rewinds 20 seconds after a goal and presses Record now gets the goal. It needs the new
+  `LoadOptions.recordingLookbackSeconds` (default 0), which keeps that many seconds of source packets on disk, written
+  off the read loop. The lookback starts empty at every load, reopen and timestamp seam. A `from` it no longer holds
+  throws `RecordingFailure.lookbackUnavailable` with the earliest point it does. `aetherctl play --record-behind N`
+  drives it.
+
 - **A Blu-ray says which playlists are not titles, and why (AE#1255).** `discPlaylistInventory`, on the session and on
   `SourceProbe`, lists every `.mpls` the title list leaves out with its reason (too short, repeated-clip decoy,
   unreadable, unparsable, too large, not scanned) and says whether the scan read the whole `PLAYLIST` directory. A
@@ -33,6 +41,14 @@ the public-API contract.
   about a third less time with the same output.
 
 ### Fixed
+
+- **A playlist that declares a large body no longer reserves it up front (AE#1257).** The bounded fetch took the
+  server's Content-Length as a reason to reserve up to 8 MB before a byte arrived, and an IPTV playlist that
+  declared about 8 MB trapped there on iOS 27.3. It now reserves at most 256 KB and grows with what arrives. The
+  size cap is unchanged.
+
+- **A still holds its pixels once (AE#1257).** The RGBA conversion wrote into an array and then copied it into the
+  image's data, so every still briefly held its pixels twice. It now writes straight into the data the image keeps.
 
 - **A resumed server transcode on `nativeRemoteHLS` starts the transcode once without sidecars too
   (AE#1122).** The resume warm from 7.75.0 only ran when the session declared text sidecar subtitles,

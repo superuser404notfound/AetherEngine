@@ -605,6 +605,7 @@ That is the point of it. IPTV plans often allow only 1 to 3 simultaneous connect
 - It copies the source packets unchanged, taken before any audio conversion. A TrueHD or DTS channel records its original audio while playback uses the converted version.
 - A file cut short by a crash still plays up to the cut.
 - Recording follows the source, not the playhead. Pausing or scrubbing back inside the DVR window does not interrupt it.
+- `startRecording(to:from:)` starts the file behind the edge, for a viewer who rewound and then pressed Record. It needs `LoadOptions.recordingLookbackSeconds`, which keeps that much of the source on disk. A `from` older than that throws `.lookbackUnavailable` with the earliest point still held.
 - A `liveSourceReset` ends it cleanly, instead of writing past a seam the codecs may not survive.
 - It cannot record on `nativeRemoteHLS` (`.remoteBypass`). There AVFoundation holds the connection and the engine never sees a byte. `startRecording` throws `.unsupportedRoute` there instead of writing an empty file.
 

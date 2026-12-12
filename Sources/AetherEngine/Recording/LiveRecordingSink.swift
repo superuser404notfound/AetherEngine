@@ -28,6 +28,24 @@ protocol LiveRecordingSink: AnyObject, Sendable {
                 sourceStreamIndex: Int32,
                 pts: Int64, dts: Int64, duration: Int64,
                 isKeyframe: Bool)
+
+    /// The same, with the sequence number the lookback ring gave the packet (nil when there is no
+    /// ring, or it refused the packet). A sink that replays the ring uses it to skip what it already
+    /// wrote (AE#1257).
+    func accept(packetBytes: UnsafeRawBufferPointer,
+                sourceStreamIndex: Int32,
+                pts: Int64, dts: Int64, duration: Int64,
+                isKeyframe: Bool, ringSeq: UInt64?)
+}
+
+extension LiveRecordingSink {
+    func accept(packetBytes: UnsafeRawBufferPointer,
+                sourceStreamIndex: Int32,
+                pts: Int64, dts: Int64, duration: Int64,
+                isKeyframe: Bool, ringSeq: UInt64?) {
+        accept(packetBytes: packetBytes, sourceStreamIndex: sourceStreamIndex,
+               pts: pts, dts: dts, duration: duration, isKeyframe: isKeyframe)
+    }
 }
 
 /// What a route that owns a demux loop implements, so the engine can start a recording on it
@@ -44,4 +62,8 @@ protocol LiveRecordingHost: AnyObject {
     /// Installs (or, with nil, removes) the sink the demux tap feeds. Called off the demux thread;
     /// the implementation publishes the sink under whatever lock its tap reads it under.
     func setRecordingSink(_ sink: LiveRecordingSink?)
+
+    /// The tap this route's read loop feeds. It serves the running recording and, when the session asked
+    /// for one, the lookback ring a recording from the past replays (AE#1257).
+    nonisolated var recordingTap: LiveRecordingTap { get }
 }
