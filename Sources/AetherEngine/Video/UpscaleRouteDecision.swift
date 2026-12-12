@@ -234,14 +234,21 @@ enum UpscaleRouteDecision: Equatable {
         num /= a; den /= a
         let source = SourceGeometry(width: plan.sourceWidth, height: plan.sourceHeight, sarNum: num, sarDen: den)
         let display = CGSize(width: plan.displayWidth, height: plan.displayHeight)
-        if eightBit, sizeAllowed(width: plan.sourceWidth, height: plan.sourceHeight, scaler: .automatic),
-           !isAboveSD(width: plan.sourceWidth, height: plan.sourceHeight),
+        if lineArtFallbackScaler(width: plan.sourceWidth, height: plan.sourceHeight, eightBit: eightBit) == .automatic,
            let automatic = makePlan(source: source, display: display, mlScaleFactors: mlScaleFactors, scaler: .automatic),
            automatic.mlScale != nil {
             return automatic
         }
         return makePlan(source: source, display: display, mlScaleFactors: mlScaleFactors, scaler: .lanczos)
             .flatMap { $0.scalesUpOnly ? $0 : nil }
+    }
+
+    /// The scaler a stage that fell back from line art runs at a size: the automatic route (VT super
+    /// resolution, then Lanczos) for 8-bit SD, Lanczos for everything else, 720p included (AE#1229). The
+    /// fallback itself and every later size change of that session use it.
+    static func lineArtFallbackScaler(width: Int, height: Int, eightBit: Bool) -> UpscaleScaler {
+        eightBit && sizeAllowed(width: width, height: height, scaler: .automatic) && !isAboveSD(width: width, height: height)
+            ? .automatic : .lanczos
     }
 
     /// Below 1080p for `.automatic` (VT super resolution does not take 1080p); up to and including 1080p for

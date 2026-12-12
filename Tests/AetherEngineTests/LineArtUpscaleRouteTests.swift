@@ -63,6 +63,15 @@ struct LineArtUpscaleRouteTests {
         #expect(decide(source: geo(1920, 1088)) == .notTaken(.largerThan1080p))
     }
 
+    /// The scaler a line-art fallback runs at a size, at the fallback and at every later size change.
+    @Test func theLineArtFallbackScalerIsAutomaticOnlyFor8BitSD() {
+        #expect(UpscaleRouteDecision.lineArtFallbackScaler(width: 720, height: 480, eightBit: true) == .automatic)
+        #expect(UpscaleRouteDecision.lineArtFallbackScaler(width: 960, height: 540, eightBit: true) == .automatic)
+        #expect(UpscaleRouteDecision.lineArtFallbackScaler(width: 720, height: 480, eightBit: false) == .lanczos)
+        #expect(UpscaleRouteDecision.lineArtFallbackScaler(width: 1280, height: 720, eightBit: true) == .lanczos)
+        #expect(UpscaleRouteDecision.lineArtFallbackScaler(width: 1920, height: 1080, eightBit: true) == .lanczos)
+    }
+
     @Test func theAutomaticScalerBelow1080pKeepsItsMLPass() {
         #expect(decide(scaler: .automatic, source: geo(960, 540)).plan?.mlScale != nil)
     }
