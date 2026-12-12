@@ -57,4 +57,9 @@ public enum RecordingFailure: Sendable, Equatable, Error {
     case writeTooSlow(bytesWritten: Int64, queuedBytesDropped: Int64)
     /// Nothing in the source can be stream-copied.
     case noStreamsToCopy
+    /// `startRecording(to:from:)` was asked for a point the engine no longer holds (AE#1257).
+    /// `earliestSessionSeconds` is the earliest point a recording can start from now, on the same
+    /// axis as `from`; nil when the session keeps no lookback (`LoadOptions.recordingLookbackSeconds`
+    /// is 0) or has nothing in it yet.
+    case lookbackUnavailable(earliestSessionSeconds: Double?)
 }

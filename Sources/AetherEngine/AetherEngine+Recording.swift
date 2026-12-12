@@ -22,6 +22,28 @@ public extension AetherEngine {
     /// or a path that cannot be created. Anything that can only be discovered while writing arrives
     /// through `$recordingState` as `.failed`, never through both.
     func startRecording(to url: URL) async throws {
+        try await startRecording(to: url, replayFrom: nil)
+    }
+
+    /// Records the live stream to `url` from `from`, a point behind the live edge on the session
+    /// axis (`currentTime`, `seekableLiveRange`), and then on live (AE#1257).
+    ///
+    /// The file starts at the video keyframe at or before `from` (any packet on an audio-only
+    /// channel) and continues live with no gap and no repeated packet. Everything else is the
+    /// contract of `startRecording(to:)`: a stream copy of the source packets into MPEG-TS.
+    ///
+    /// It needs `LoadOptions.recordingLookbackSeconds`, which keeps that much of the source on disk.
+    /// A `from` the lookback no longer holds throws `RecordingFailure.lookbackUnavailable` with the
+    /// earliest point it does hold. A `from` at or past the newest packet starts like
+    /// `startRecording(to:)`.
+    func startRecording(to url: URL, from: Double) async throws {
+        try await startRecording(to: url, replayFrom: from)
+    }
+}
+
+extension AetherEngine {
+
+    private func startRecording(to url: URL, replayFrom from: Double?) async throws {
         // The previous file is still being finalized off the main actor; it may be this path. The wait
         // suspends, so a stop or a new load can run inside it (audit FEA-106): either one retires this
         // start, which would otherwise install a writer the host had already stopped, or one on the
@@ -46,12 +68,19 @@ public extension AetherEngine {
         }
 
         let descriptors = host.recordingStreamDescriptors()
-        let writer = try LiveRecordingWriter(
-            url: url,
-            streams: descriptors,
-            ceilingBytes: Self.recordingQueueCeilingBytes,
-            onFailure: makeRecordingFailureHandler()
-        )
+        let onFailure = makeRecordingFailureHandler()
+        let sink: LiveRecordingSink
+        do {
+            sink = try host.recordingTap.install({ cursor in
+                try LiveRecordingWriter(url: url, streams: descriptors,
+                                        ceilingBytes: Self.recordingQueueCeilingBytes,
+                                        replay: cursor, onFailure: onFailure)
+            }, replayFromSourceSeconds: from.map { recordingSourceSeconds(forSession: $0) })
+        } catch let miss as LiveRecordingTap.LookbackMiss {
+            throw RecordingFailure.lookbackUnavailable(
+                earliestSessionSeconds: miss.earliestSourceSeconds.map { recordingSessionSeconds(forSource: $0) })
+        }
+        guard let writer = sink as? LiveRecordingWriter else { throw RecordingFailure.writeFailed("no writer") }
 
         activeRecording = writer
         activeRecordingHost = host
@@ -64,13 +93,14 @@ public extension AetherEngine {
 
         EngineLog.emit(
             "[Recording] started route=\(route.rawValue) streams=\(descriptors.count) "
+            + (from.map { String(format: "from=%.3f ", $0) } ?? "")
             + "url=\(url.lastPathComponent)",
             category: .session
         )
     }
 
     /// Ends the recording and closes the file. Idempotent, and a no-op when nothing is recording.
-    func stopRecording() async {
+    public func stopRecording() async {
         recordingStopSerial &+= 1
         endRecordingIfRunning(reason: .stoppedByHost)
         await recordingFinish?.value
@@ -97,6 +127,9 @@ extension AetherEngine {
     /// `.remoteBypass` has neither, which is the whole reason `startRecording` refuses it: there is
     /// no engine-owned byte path to tap.
     func currentRecordingHost() -> LiveRecordingHost? {
+        #if DEBUG
+        if let override = _testRecordingHostOverride { return override }
+        #endif
         if let producer = nativeVideoSession?.producer {
             return producer
         }
@@ -179,13 +212,29 @@ extension AetherEngine {
         recordingProgressTimer = nil
     }
 
-    private func publishRecordingProgress() {
+    /// AE#1257: the session axis `startRecording(to:from:)` takes, as the source pts the tap sees.
+    /// Loopback shows `source - playlistShift + liveSessionShift`; the software route has its own
+    /// anchor. The lookback ring clears at every seam, so one mapping holds for all of it.
+    func recordingSourceSeconds(forSession seconds: Double) -> Double {
+        if videoRoute == .software, let host = softwareHost { return host.sourceSeconds(forSession: seconds) }
+        return seconds - liveSessionShiftSeconds + playlistShiftSeconds
+    }
+
+    func recordingSessionSeconds(forSource seconds: Double) -> Double {
+        if videoRoute == .software, let host = softwareHost {
+            return host.liveSessionSeconds(forSource: seconds) ?? seconds
+        }
+        return seconds - playlistShiftSeconds + liveSessionShiftSeconds
+    }
+
+    func publishRecordingProgress() {
         guard let writer = activeRecording,
               case .recording(let previous) = recordingState else { return }
         let next = RecordingProgress(url: previous.url,
                                      startedAt: previous.startedAt,
                                      bytesWritten: writer.bytesWritten,
-                                     durationSeconds: Date().timeIntervalSince(previous.startedAt))
+                                     durationSeconds: Date().timeIntervalSince(previous.startedAt)
+                                        + writer.replayedMediaSeconds)
         // Assign only on a real change, so an idle recording does not churn Combine.
         guard next != previous else { return }
         recordingState = .recording(next)

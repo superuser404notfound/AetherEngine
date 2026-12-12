@@ -2165,6 +2165,10 @@ public final class AetherEngine: ObservableObject {
     /// The route component feeding `activeRecording`, so the sink can be removed on stop. Weak: the
     /// producer or software host is owned by its session and may be torn down under us.
     weak var activeRecordingHost: AnyObject?
+    #if DEBUG
+    /// Test-only: the route component `startRecording` records from, in place of a real one.
+    var _testRecordingHostOverride: LiveRecordingHost?
+    #endif
 
     /// Which recording a writer failure belongs to (audit CORE-5). Bumped once per writer.
     var recordingGeneration: UInt64 = 0
