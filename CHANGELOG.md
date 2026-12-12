@@ -12,6 +12,14 @@ the public-API contract.
 
 ### Added
 
+- **Hosts can read the projection a 180° or 360° source declares.** `sourceVideoProjection` publishes a
+  `VideoProjection` at load, one case per projection FFmpeg reports: the whole sphere (`.equirectangular`),
+  its front half (`.halfEquirectangular`, from APMP `hequ` or a VR180 tile), another tile, a cube map, a
+  fisheye, Apple's parametric immersive, or a flat picture (`.rectilinear`). It is read from the stream's
+  spherical side data (an MP4's `sv3d`, APMP's `vexu { proj }`, Matroska `Projection`). Before, a host
+  could only guess it from the file name. The engine itself still maps nothing onto a sphere. See
+  [API › Projection](docs/api.md#projection).
+
 - **A recording can start behind the live edge (AE#1257).** `startRecording(to:from:)` starts the file at the keyframe at
   or before `from`, a point on the session axis, and then continues live with no gap and no repeated packet. A viewer
   who rewinds 20 seconds after a goal and presses Record now gets the goal. It needs the new
@@ -273,14 +281,6 @@ the public-API contract.
   `.notApplicable`, `.pending`, `.finished(fonts:bytes:)` or `.failed`, and a read at open is `.finished`
   when `load()` returns. `aetherctl play` prints an `ATTACHMENTS` line per change. See
   [API › `readsContainerAttachmentsAtOpen`](docs/api.md#readscontainerattachmentsatopen).
-
-- **Hosts can read the projection a 180° or 360° source declares.** `sourceVideoProjection` publishes a
-  `VideoProjection` at load, one case per projection FFmpeg reports: the whole sphere (`.equirectangular`),
-  its front half (`.halfEquirectangular`, from APMP `hequ` or a VR180 tile), another tile, a cube map, a
-  fisheye, Apple's parametric immersive, or a flat picture (`.rectilinear`). It is read from the stream's
-  spherical side data (an MP4's `sv3d`, APMP's `vexu { proj }`, Matroska `Projection`). Before, a host
-  could only guess it from the file name. The engine itself still maps nothing onto a sphere. See
-  [API › Projection](docs/api.md#projection).
 
 ### Fixed
 
