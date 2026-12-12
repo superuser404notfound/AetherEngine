@@ -34,6 +34,10 @@ the public-API contract.
 
 ### Fixed
 
+- **A sweep that finds no spool folder no longer reports a failure (AE#1148).** The sweep at load logged
+  `failures=1` on every device that never wrote a disk spool, because a missing `aether-software-packets/` counted
+  as a failed listing. A base folder that does not exist now means nothing to sweep.
+
 - **A zero-length ASS event no longer shows for 5 s (AE#1254).** An ASS or SSA packet with no duration (Matroska's
   `BlockDuration` 0, which mkvmerge writes for an event whose Start equals its End) now yields no cue, as libass and
   VLC show nothing for it. Karaoke templates leave hundreds of these, and each one sat over the next lines for 5 s.
