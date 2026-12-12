@@ -12,6 +12,14 @@ the public-API contract.
 
 ### Added
 
+- **A recording can start behind the live edge (AE#1257).** `startRecording(to:from:)` starts the file at the keyframe at
+  or before `from`, a point on the session axis, and then continues live with no gap and no repeated packet. A viewer
+  who rewinds 20 seconds after a goal and presses Record now gets the goal. It needs the new
+  `LoadOptions.recordingLookbackSeconds` (default 0), which keeps that many seconds of source packets on disk, written
+  off the read loop. The lookback starts empty at every load, reopen and timestamp seam. A `from` it no longer holds
+  throws `RecordingFailure.lookbackUnavailable` with the earliest point it does. `aetherctl play --record-behind N`
+  drives it.
+
 - **A Blu-ray says which playlists are not titles, and why (AE#1255).** `discPlaylistInventory`, on the session and on
   `SourceProbe`, lists every `.mpls` the title list leaves out with its reason (too short, repeated-clip decoy,
   unreadable, unparsable, too large, not scanned) and says whether the scan read the whole `PLAYLIST` directory. A

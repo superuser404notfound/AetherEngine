@@ -72,7 +72,7 @@ struct LiveRecordingLookbackTapTests {
             let feeding = Flag(true)
             let fed = DispatchGroup()
             fed.enter()
-            DispatchQueue.global().async {
+            Thread.detachNewThread {
                 var n = 250
                 while feeding.value { Self.tap(frame: n, into: tap); n += 1 }
                 fed.leave()

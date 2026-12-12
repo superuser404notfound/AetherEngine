@@ -1944,6 +1944,7 @@ The playlist has to list the whole recording. A DVR serves that for a recording 
 | Symbol | Notes |
 | --- | --- |
 | `startRecording(to:)` | `async throws`. Records the live source to a file, fed from the connection the session already holds. |
+| `startRecording(to:from:)` | `async throws`. The same, but the file starts at `from`, a point behind the live edge on the session axis. Needs `LoadOptions.recordingLookbackSeconds`. See [Recording from behind the edge](#recording-from-behind-the-edge-ae1257). |
 | `stopRecording()` | `async`. Ends the recording and closes the file. Idempotent, and a no-op when nothing is recording. |
 | `$recordingState` | A `RecordingState`: `.idle`, `.recording(RecordingProgress)`, `.ended(RecordingEndReason)`, `.failed(RecordingFailure)`. Progress republishes at 1 Hz, not per packet. |
 
@@ -1953,8 +1954,8 @@ The playlist has to list the whole recording. A DVR serves that for a recording 
 
 - A TrueHD or DTS channel records its original audio, while playback listens to the bridged FLAC rendition.
 - A file cut short by a crash or a kill is still playable up to where it stops. That is why the container is MPEG-TS and not fragmented MP4.
-- The file starts at the first video keyframe after the call, so it begins on a decodable picture, not mid-GOP.
-- It follows the source, not the playhead. Pausing, or scrubbing back inside the DVR window, does not interrupt it.
+- The file starts at the first video keyframe after the call, so it begins on a decodable picture, not mid-GOP. With `from` it starts at the keyframe at or before that point instead.
+- It follows the source, not the playhead. Pausing, or scrubbing back inside the DVR window, does not interrupt it. The source is read ahead of the playhead, so a stopped file runs a few seconds past the picture the viewer saw last.
 
 **Which routes can record.** Only the two where the engine owns the byte path:
 
@@ -1970,7 +1971,7 @@ The way out is the one under [Where the token rotates](#live-the-retune-request)
 
 **The two reporting channels are separate.** One failure is never reported through both.
 
-- Thrown from `startRecording(to:)`: conditions a host can act on before anything is written. `.notLive`, `.unsupportedRoute`, `.alreadyRecording`, `.cannotCreateFile`, `.noStreamsToCopy`.
+- Thrown from `startRecording(to:)` and `startRecording(to:from:)`: conditions a host can act on before anything is written. `.notLive`, `.unsupportedRoute`, `.alreadyRecording`, `.cannotCreateFile`, `.noStreamsToCopy`, and `.lookbackUnavailable` for a `from` the engine no longer holds.
 - Published through `$recordingState` as `.failed`: conditions that only show up while writing, long after the call returned. `.diskFull`, `.writeFailed`, `.writeTooSlow`.
 
 **`.writeTooSlow`: the engine drops the recording, not the picture.** Writes go into a bounded queue that is drained off the demux thread. When that queue fills, the recording ends and says so. Otherwise the demux thread would wait on a slow disk and stall playback, and the engine does not make that trade.
@@ -1989,12 +1990,32 @@ The way out is the one under [Where the token rotates](#live-the-retune-request)
 - A `startRecording(to:)` issued in that moment waits for it first. If a `stopRecording()` or a new `load()` overtakes that wait, the start throws `CancellationError` and records nothing.
 - A stop that lands while the writer is already tearing itself down after a failure (`.writeTooSlow`, `.diskFull`, `.writeFailed`) waits for that teardown and publishes the failure, not `.ended`.
 
-**Not implemented: recording from the start of what is already buffered.** A recording begins at the call, not at the back of the DVR window.
+### Recording from behind the edge (AE#1257)
 
-- On `.loopback` the retained media is remuxed fMP4 with **bridged** audio, not source packets. Prepending it would give one file whose audio codec changes in the middle.
-- On `.software` the packet ring does hold source packets. But one API that works on one route and not the other is worse than not offering it.
+`startRecording(to:from:)` starts the file at a point the viewer has already seen. A viewer rewinds 20 seconds after a goal, presses Record, and the goal is in the file.
 
-If you need it, say so on the tracker instead of working around it.
+```swift
+// at load
+var options = LoadOptions(isLive: true)
+options.recordingLookbackSeconds = 120
+
+// when Record is pressed
+try await engine.startRecording(to: fileURL, from: engine.currentTime)
+```
+
+`from` is on the session axis, the one `currentTime`, `seekableLiveRange` and `seek(to:)` use. The file starts at the video keyframe at or before it (any packet on an audio-only channel). It then continues live with no gap and no repeated packet. It is still a stream copy of the source packets, so the original audio stays.
+
+**It needs `LoadOptions.recordingLookbackSeconds`.** The DVR buffers cannot serve this: on `.loopback` they hold remuxed fMP4 with bridged audio, not source packets. So the engine keeps a separate lookback of source packets, fed by the same tap the recording uses.
+
+- The cost is a second write of every source packet, into a ring of files in the temp directory: disk writes at the channel's bitrate and about `recordingLookbackSeconds` of it on disk. With 0, the default, nothing is kept and nothing is written.
+- The tap only copies a packet into memory. The ring writes to disk on its own queue, so playback never waits on it. If the disk falls far behind, the ring throws its history away and logs a `[Recording] lookback cleared` line.
+- The lookback starts empty at the load, at every source reopen (`liveSourceReset`, `reloadAtCurrentPosition`, a background return) and at every timestamp seam (a program boundary, a PTS rollback). So a file never spans a jump. After an SSAI ad break, for example, it reaches back only to the end of the break.
+
+**A `from` the lookback no longer holds throws `.lookbackUnavailable(earliestSessionSeconds:)`** before anything is written. The value is the earliest point a recording can start from now, on the same axis as `from`, so a host can offer it or retry with it. It is nil when the lookback is off or still empty.
+
+**A `from` at or past the newest packet** starts like `startRecording(to:)`, at the next keyframe.
+
+**A stop right after the start** may come while the writer is still copying the lookback. The copy stops there and the live packets queued behind it are dropped, so the file ends where the copy stopped instead of jumping over a hole.
 
 ## Picture, layers and PiP
 
@@ -2899,6 +2920,7 @@ A "tuning field" is one that `reloadAtCurrentPosition(applying:)` can correct on
 | `softwareDVRRetention` | nil | Opts the software live spool into `SoftwareDVRRetentionOptions` (`startupMaximumBytes`, `playbackCushionBytes`, `playbackCushionSeconds`), and with that into `setSoftwareLiveDVRLimits`. nil keeps the default spool. |
 | `clampsLiveResumeToWindow` | true | Whether `play()` may move a behind-live playhead by itself: a snap to the edge on a live-only source more than 45 s behind, or a landing above the retained floor when a DVR window has slid past it. `false` hands the whole decision to the host, which then also owns the eviction case. |
 | `liveEdgeCushionSeconds` | nil | How far behind the live edge a live session plays, in seconds. See [`liveEdgeCushionSeconds`](#liveedgecushionseconds). |
+| `recordingLookbackSeconds` | 0 | Seconds of source packets kept so `startRecording(to:from:)` can start behind the edge. 0 keeps nothing. See [Recording from behind the edge](#recording-from-behind-the-edge-ae1257). |
 | `liveJoinsAtPlaylistStart` | false | Joins a live HLS ingest at the oldest segment its playlist lists instead of near the edge, for "start from the beginning" on a recording in progress. See [Starting a recording in progress from its beginning](#starting-a-recording-in-progress-from-its-beginning). |
 | `liveJoinStartsImmediately` | true | Cuts AVPlayer's stall-avoidance wait short once at the live join, on an item that has reached `readyToPlay`, over a buffer that is non-empty and at least 1.5 s deep (AE#684). No host can reach this join wait otherwise. See [The tail after the first serve](#the-tail-after-the-first-serve-and-which-signal-survives-it). |
 | `liveRebufferResumeSeconds` | nil | Ends a mid-stream rebuffer of a live session on the AVPlayer paths with `playImmediately` once this many seconds stand buffered ahead, and publishes the value as `rebufferProgress.targetSeconds` (AE#1168). Never for the join, a seek or a pause. Ignored for VOD and on the software path. Lowered to 1 s under the forward buffer when it would not fit. A resume on a thinner cushion can stall again sooner. See [Rebuffer progress](#rebuffer-progress). |

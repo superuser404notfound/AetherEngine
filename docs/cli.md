@@ -607,6 +607,7 @@ Other lines `play` prints:
 | `--trust-any-certificate` | Answers `EngineTLS.serverTrustEvaluator` for every origin (AE#495). | off |
 | `--socks5 HOST:PORT` | Sets `EngineNetwork.proxyConfigurations` to one SOCKS5 proxy for every origin (AE#1196). | off |
 | `--record <path>` | Records the live source to a file (AE#560). | off |
+| `--record-behind N` | With `--record`: plays `N + 5` s, then records from `N` s behind the playhead through `startRecording(to:from:)`, with `recordingLookbackSeconds` at `max(60, 2N)` (AE#1257). | off |
 
 **Subtitles**
 
@@ -1279,6 +1280,23 @@ ffprobe -v error -show_streams -select_streams a /tmp/rec.ts | grep codec_name  
 ```
 
 Only `.loopback` and `.software` can record. On the remote-HLS bypass AVFoundation holds the source connection and the engine never sees a byte. The run then prints `RECORD refused: unsupportedRoute(remoteBypass)` and exits 3 instead of producing an empty file.
+
+**Recording from behind the playhead (`--record-behind N`, AE#1257).** The run plays `N + 5` seconds, then calls `startRecording(to:from: currentTime - N)` and prints `RECORD started from=<s> (currentTime <s>)`. Against a `testsrc` fixture the counter in the first frame says where the file starts, and the video dts must rise in one step per frame across the seam between the replayed and the live part:
+
+```bash
+ffmpeg -f lavfi -i testsrc=size=1280x720:rate=25 -f lavfi -i sine=frequency=440 -t 600 \
+  -c:v libx264 -preset ultrafast -g 50 -sc_threshold 0 -pix_fmt yuv420p -c:a aac -f mpegts in.ts
+ffmpeg -i in.ts -c copy -f hls -hls_time 4 -hls_list_size 0 -hls_flags independent_segments \
+  -hls_segment_filename segs/seg%d.ts out.m3u8
+aetherctl hlsfixture --segments-dir segs --port 8131 &
+sleep 30
+aetherctl play --live --seconds 30 --record /tmp/rec.ts --record-behind 20 http://127.0.0.1:8131/media.m3u8
+ffmpeg -i /tmp/rec.ts -frames:v 1 first.png        # the counter: the keyframe at or before `from`
+ffprobe -v error -select_streams v -show_entries packet=dts -of csv=p=0 /tmp/rec.ts \
+  | awk 'NR>1 && $1-p!=3600 {bad++} {p=$1} END {print bad+0, "steps off"}'
+```
+
+Measured on both routes (add `--sw` for the software one): the first frame showed the keyframe right before `from`, and 0 steps were off.
 
 A requested recording that produces no bytes, or that ends `.failed`, is also exit 3. So a capability the flag asked for and did not get fails the run, instead of hiding in a green run's log.
 

@@ -973,6 +973,8 @@ if first == "play" {
         ? .baseLayerOnly : (playDVBaseLayerP7 ? .baseLayerOnlyForProfile7 : .automatic)
     // AE#560: record the live source to a file from the session's existing connection.
     let playRecord = takeStringFlag("--record", from: &rest).map { URL(fileURLWithPath: $0) }
+    // AE#1257: with --record, start the recording this many seconds behind the playhead.
+    let playRecordBehind = takeStringFlag("--record-behind", from: &rest).flatMap(Double.init)
     // Dolby Vision Profile 7 FEL dual-layer decoding, opt-in like the engine's own
     // `preferDualLayerDolbyVision` (default false): `--fel` turns it on, so a plain `play` runs the
     // route a host gets by default.
@@ -1455,6 +1457,7 @@ if first == "play" {
                  videoProcessing: playVideoProcessing,
                  attachSurface: playAttachSurface,
                  record: playRecord,
+                 recordBehind: playRecordBehind,
                  readinessBudget: readinessBudget, timelineOrigin: timelineOrigin))
 }
 

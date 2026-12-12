@@ -506,6 +506,8 @@ Live recording (AE#560): `AetherEngine+Recording.swift` starts it; these files c
 | `LiveRecordingSink.swift` | The sink and host protocols, and the per-stream descriptor a recording copies from. |
 | `LiveRecordingQueue.swift` | Bounded, non-blocking, byte-budgeted handoff from the demux thread to the writer. |
 | `LiveRecordingWriter.swift` | Stream-copies packets into MPEG-TS, so a file cut short by a crash still plays. |
+| `LiveRecordingTap.swift` | The tap both live routes feed: lookback ring plus running recording, pinned and installed as one step (AE#1257). |
+| `RecordingLookbackRing.swift` | Keeps the last N seconds of source packets in chunk files, so a recording can start behind the edge (AE#1257). |
 
 ## `Renderer/`
 
