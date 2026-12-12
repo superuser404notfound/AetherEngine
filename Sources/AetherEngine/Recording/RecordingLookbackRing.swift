@@ -17,6 +17,8 @@ import AetherLibavutil
 /// bytes itself, so eviction and clears go on underneath it and a replay never loses a packet.
 final class RecordingLookbackRing: @unchecked Sendable {
 
+    static let persistQueueLabel = "de.superuser404.aether.recording.lookback"
+
     /// A jump bigger than this between two packets of the seam stream is a new axis, not a gap.
     static let seamSeconds = 10.0
 
@@ -35,7 +37,17 @@ final class RecordingLookbackRing: @unchecked Sendable {
             guard fd >= 0 else { throw CocoaError(.fileWriteUnknown) }
         }
 
+        #if DEBUG
+        /// Test-only: told the label of the queue each file is deleted on.
+        nonisolated(unsafe) static var deleteObserverForTesting: ((String) -> Void)?
+        #endif
+
         deinit {
+            #if DEBUG
+            if let observe = Self.deleteObserverForTesting {
+                observe(String(cString: __dispatch_queue_get_label(nil)))
+            }
+            #endif
             Darwin.close(fd)
             unlink(url.path)
         }
@@ -80,7 +92,10 @@ final class RecordingLookbackRing: @unchecked Sendable {
     private var _clearCount = 0
     private var _pinnedCount = 0
     private var closed = false
-    private let persistQueue = DispatchQueue(label: "de.superuser404.aether.recording.lookback", qos: .utility)
+    /// Chunk files the ring let go of. Dropped on the persist queue, so an unlink never runs on the
+    /// read loop that appended (review finding 3).
+    private var releasing: [ChunkFile] = []
+    private let persistQueue = DispatchQueue(label: RecordingLookbackRing.persistQueueLabel, qos: .utility)
 
     #if DEBUG
     /// Test-only: runs at the start of every persist pass, so a test can stall the disk.
@@ -141,7 +156,9 @@ final class RecordingLookbackRing: @unchecked Sendable {
         }
         if _stagedBytes + bytes.count > stagingCeilingBytes {
             clearLocked(reason: "staging overflow, the disk is behind")
+            let released = takeReleasesLocked()
             lock.unlock()
+            dropOffThread(released)
             return
         }
         let seq = nextSeq
@@ -155,7 +172,9 @@ final class RecordingLookbackRing: @unchecked Sendable {
         evictLocked()
         let schedule = !persistScheduled
         persistScheduled = true
+        let released = takeReleasesLocked()
         lock.unlock()
+        dropOffThread(released)
         if schedule { persistQueue.async { [weak self] in self?.persist() } }
     }
 
@@ -163,6 +182,16 @@ final class RecordingLookbackRing: @unchecked Sendable {
 
     /// Snapshots the packets from the start point at or before `from` up to the newest one appended.
     /// nil when the ring holds no start point at or before `from`.
+    /// Every packet appended after `seq`, for a replay that catches up with the ring (review
+    /// finding 1). nil when nothing newer is there.
+    func pin(afterSeq seq: UInt64) -> RecordingLookbackCursor? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let start = entries[head...].firstIndex(where: { $0.seq > seq }) else { return nil }
+        _pinnedCount += 1
+        return RecordingLookbackCursor(entries: Array(entries[start...]), ring: self)
+    }
+
     func pin(fromSourceSeconds from: Double) -> RecordingLookbackCursor? {
         lock.lock()
         defer { lock.unlock() }
@@ -183,7 +212,11 @@ final class RecordingLookbackRing: @unchecked Sendable {
 
     /// Throws the history away, for example at a seam the caller knows about.
     func clear(reason: String) {
-        lock.withLock { clearLocked(reason: reason) }
+        let released = lock.withLock { () -> [ChunkFile] in
+            clearLocked(reason: reason)
+            return takeReleasesLocked()
+        }
+        dropOffThread(released)
     }
 
     /// Stops taking packets and deletes the directory. Files a cursor still reads stay until it
@@ -192,13 +225,16 @@ final class RecordingLookbackRing: @unchecked Sendable {
         lock.lock()
         let wasClosed = closed
         closed = true
+        releasing.append(contentsOf: chunks)
         entries.removeAll()
         head = 0
         chunks.removeAll()
         pendingPersist.removeAll()
         storedBytes = 0
         _stagedBytes = 0
+        let released = takeReleasesLocked()
         lock.unlock()
+        dropOffThread(released)
         guard !wasClosed else { return }
         persistQueue.async { [directory] in try? FileManager.default.removeItem(at: directory) }
     }
@@ -214,7 +250,19 @@ final class RecordingLookbackRing: @unchecked Sendable {
         videoStreamIndex == nil || entry.streamIndex == videoStreamIndex
     }
 
+    private func takeReleasesLocked() -> [ChunkFile] {
+        let taken = releasing
+        releasing = []
+        return taken
+    }
+
+    private func dropOffThread(_ released: [ChunkFile]) {
+        guard !released.isEmpty else { return }
+        persistQueue.async { withExtendedLifetime(released) {} }
+    }
+
     private func clearLocked(reason: String) {
+        releasing.append(contentsOf: chunks)
         entries.removeAll()
         head = 0
         chunks.removeAll()
@@ -241,14 +289,21 @@ final class RecordingLookbackRing: @unchecked Sendable {
             if let next = entries[from...].firstIndex(where: \.isStart) { cut = next }
         }
         guard let cut else { return }
-        for dropped in entries[head..<cut] {
+        // An evicted entry lets go of its bytes and its chunk at once, not at compaction (review
+        // finding 2); the chunk itself is dropped off the read loop (finding 3).
+        for index in head..<cut {
+            let dropped = entries[index]
             storedBytes -= dropped.length
-            if case .staged = dropped.location { _stagedBytes -= dropped.length }
+            switch dropped.location {
+            case .staged: _stagedBytes -= dropped.length
+            case .disk(let chunk, _, _): releasing.append(chunk)
+            }
+            entries[index].location = .staged(Data())
         }
         head = cut
         // Chunks are in sequence order: one whose successor starts at or before the head is spent.
         let firstSeq = entries[head].seq
-        while chunks.count > 1, chunks[1].firstSeq <= firstSeq { chunks.removeFirst() }
+        while chunks.count > 1, chunks[1].firstSeq <= firstSeq { releasing.append(chunks.removeFirst()) }
         if head > 4096, head * 2 > entries.count {
             entries.removeFirst(head)
             head = 0
@@ -310,12 +365,17 @@ final class RecordingLookbackRing: @unchecked Sendable {
 final class RecordingLookbackCursor: @unchecked Sendable {
     private var entries: [RecordingLookbackRing.Entry]
     private var position = 0
+    /// The sequence number of the first packet in the snapshot.
+    let firstSeq: UInt64?
+    /// The sequence number of the last packet `next()` handed out.
+    private(set) var lastSeq: UInt64?
     private weak var ring: RecordingLookbackRing?
     private let lock = NSLock()
     private var released = false
 
     fileprivate init(entries: [RecordingLookbackRing.Entry], ring: RecordingLookbackRing) {
         self.entries = entries
+        self.firstSeq = entries.first?.seq
         self.ring = ring
     }
 
@@ -329,6 +389,7 @@ final class RecordingLookbackCursor: @unchecked Sendable {
         while position < entries.count {
             let entry = entries[position]
             position += 1
+            lastSeq = entry.seq
             let bytes: Data
             switch entry.location {
             case .staged(let data):
@@ -336,7 +397,11 @@ final class RecordingLookbackCursor: @unchecked Sendable {
             case .disk(let chunk, let offset, let length):
                 var data = Data(count: length)
                 let read = data.withUnsafeMutableBytes { pread(chunk.fd, $0.baseAddress, length, off_t(offset)) }
-                guard read == length else { continue }
+                guard read == length else {
+                    EngineLog.emit("[Recording] lookback packet \(entry.seq) could not be read back, skipped",
+                                   category: .session)
+                    continue
+                }
                 bytes = data
             }
             return LiveRecordingQueue.QueuedPacket(bytes: bytes, sourceStreamIndex: entry.streamIndex,

@@ -13,6 +13,18 @@ import AetherLibavutil
 /// The writer never decodes and never encodes. Packets arrive already demuxed, from a tap that sits
 /// before the audio bridge, so the file keeps the source's own video and audio codecs even while
 /// playback is listening to a bridged FLAC rendition.
+/// What a recording from the past replays (AE#1257): a cursor over the lookback ring, and how to get
+/// the packets the ring took in meanwhile.
+///
+/// `chase(after, caughtUp)` answers a cursor over everything appended after sequence `after`, or
+/// calls `caughtUp` and answers nil when there is nothing newer. The tap runs both under its own lock,
+/// so the packet after the last replayed one is always either in the next cursor or handed to the
+/// writer live once `caughtUp` has run. Without `chase`, live packets queue behind the replay.
+struct RecordingReplay: @unchecked Sendable {
+    let cursor: RecordingLookbackCursor
+    var chase: (@Sendable (_ after: UInt64, _ caughtUp: () -> Void) -> RecordingLookbackCursor?)?
+}
+
 final class LiveRecordingWriter: LiveRecordingSink, @unchecked Sendable {
 
     /// source stream index -> output stream index plus the two time bases the rescale needs.
@@ -56,6 +68,12 @@ final class LiveRecordingWriter: LiveRecordingSink, @unchecked Sendable {
     /// A stop cut the replay short, so the live packets queued behind it would follow a hole. They
     /// are dropped instead: the file ends where the replay stopped.
     private var replayCutShort = false
+    /// The replay is still running (`isReplaying`).
+    private var replayRunning = false
+    /// Live packets are dropped at `accept` because the replay takes them from the ring (review
+    /// finding 1: queued, a long replay filled the bounded queue and ended the recording).
+    private var liveComesFromRing = false
+    private var loggedReplayHole = false
     private var replayFirstVideoPts: Int64?
     private var replayLastVideoEnd: Int64?
 
@@ -72,6 +90,9 @@ final class LiveRecordingWriter: LiveRecordingSink, @unchecked Sendable {
     #endif
     var droppedBytes: Int64 { queue.droppedBytes }
 
+    /// True while the writer still takes its packets from the lookback rather than from the tap.
+    var isReplaying: Bool { ctxLock.lock(); defer { ctxLock.unlock() }; return replayRunning }
+
     /// The video span the lookback replay has written so far, in seconds (AE#1257).
     var replayedMediaSeconds: Double {
         ctxLock.lock()
@@ -84,7 +105,7 @@ final class LiveRecordingWriter: LiveRecordingSink, @unchecked Sendable {
     init(url: URL,
          streams: [RecordingStreamDescriptor],
          ceilingBytes: Int,
-         replay: RecordingLookbackCursor? = nil,
+         replay: RecordingReplay? = nil,
          onFailure: @escaping @Sendable (RecordingFailure) -> Void) throws {
         self.url = url
         self.onFailure = onFailure
@@ -171,6 +192,8 @@ final class LiveRecordingWriter: LiveRecordingSink, @unchecked Sendable {
             // The cursor opens on a start point, so the file is armed from its first packet. The
             // replay is queued before the sink is installed, so it runs ahead of every live packet.
             sawFirstKeyframe = true
+            replayRunning = true
+            liveComesFromRing = replay.chase != nil
             queue.runBeforeDrain { [self] in self.runReplay(replay) }
         }
     }
@@ -195,9 +218,10 @@ final class LiveRecordingWriter: LiveRecordingSink, @unchecked Sendable {
             sawFirstKeyframe = true
         }
         let armed = sawFirstKeyframe
+        let fromRing = liveComesFromRing
         ctxLock.unlock()
 
-        guard known, !isClosed, armed, packetBytes.count > 0 else { return }
+        guard known, !isClosed, armed, !fromRing, packetBytes.count > 0 else { return }
 
         let item = LiveRecordingQueue.QueuedPacket(
             bytes: Data(packetBytes),
@@ -281,18 +305,48 @@ final class LiveRecordingWriter: LiveRecordingSink, @unchecked Sendable {
     }
 
     /// AE#1257: copies the lookback cursor through the same write path the live packets take.
-    private func runReplay(_ cursor: RecordingLookbackCursor) {
-        defer { cursor.release() }
+    /// With a chase it keeps asking the tap for what the ring took in meanwhile, until the tap says
+    /// it has caught up and hands the packets after that to `accept`.
+    private func runReplay(_ replay: RecordingReplay) {
+        defer {
+            ctxLock.lock()
+            replayRunning = false
+            ctxLock.unlock()
+        }
+        var cursor = replay.cursor
+        var last: UInt64?
+        while true {
+            let finished = drain(cursor)
+            last = cursor.lastSeq ?? last
+            cursor.release()
+            guard finished, let chase = replay.chase, let after = last else { return }
+            guard let next = chase(after, { [self] in
+                ctxLock.lock()
+                liveComesFromRing = false
+                ctxLock.unlock()
+            }) else { return }
+            if let first = next.firstSeq, first != after &+ 1, !loggedReplayHole {
+                loggedReplayHole = true
+                EngineLog.emit("[Recording] the lookback lost \(first &- after &- 1) packets while the replay "
+                               + "caught up (a seam or a stalled disk); the file has a gap there "
+                               + "(url=\(url.lastPathComponent))", category: .session)
+            }
+            cursor = next
+        }
+    }
+
+    /// Writes one cursor. False when a stop cut it short.
+    private func drain(_ cursor: RecordingLookbackCursor) -> Bool {
         while true {
             ctxLock.lock()
             let stop = stopReplay
             ctxLock.unlock()
-            guard let packet = cursor.next() else { return }
+            guard let packet = cursor.next() else { return true }
             if stop {
                 ctxLock.lock()
                 replayCutShort = true
                 ctxLock.unlock()
-                return
+                return false
             }
             write(packet)
             guard packet.sourceStreamIndex == videoSourceStreamIndex, packet.pts != Int64.min else { continue }

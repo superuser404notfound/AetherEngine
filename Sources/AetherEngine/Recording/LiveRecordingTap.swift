@@ -78,7 +78,7 @@ final class LiveRecordingTap: @unchecked Sendable {
     /// The sink is built under the tap's lock: that is what makes the pin and the install one
     /// step. It costs the read loop the time it takes to open the file.
     @discardableResult
-    func install(_ makeSink: (RecordingLookbackCursor?) throws -> LiveRecordingSink,
+    func install(_ makeSink: (RecordingReplay?) throws -> LiveRecordingSink,
                  replayFromSourceSeconds from: Double?) throws -> LiveRecordingSink {
         lock.lock()
         defer { lock.unlock() }
@@ -92,8 +92,18 @@ final class LiveRecordingTap: @unchecked Sendable {
                 cursor = pinned
             }
         }
+        let replay = cursor.map { pinned in
+            RecordingReplay(cursor: pinned, chase: { [weak self] after, caughtUp in
+                guard let self else { caughtUp(); return nil }
+                self.lock.lock()
+                defer { self.lock.unlock() }
+                if let next = self.ring?.pin(afterSeq: after) { return next }
+                caughtUp()
+                return nil
+            })
+        }
         do {
-            let made = try makeSink(cursor)
+            let made = try makeSink(replay)
             sink = made
             return made
         } catch {

@@ -71,10 +71,10 @@ extension AetherEngine {
         let onFailure = makeRecordingFailureHandler()
         let sink: LiveRecordingSink
         do {
-            sink = try host.recordingTap.install({ cursor in
+            sink = try host.recordingTap.install({ replay in
                 try LiveRecordingWriter(url: url, streams: descriptors,
                                         ceilingBytes: Self.recordingQueueCeilingBytes,
-                                        replay: cursor, onFailure: onFailure)
+                                        replay: replay, onFailure: onFailure)
             }, replayFromSourceSeconds: from.map { recordingSourceSeconds(forSession: $0) })
         } catch let miss as LiveRecordingTap.LookbackMiss {
             throw RecordingFailure.lookbackUnavailable(
@@ -217,14 +217,25 @@ extension AetherEngine {
     /// anchor. The lookback ring clears at every seam, so one mapping holds for all of it.
     func recordingSourceSeconds(forSession seconds: Double) -> Double {
         if videoRoute == .software, let host = softwareHost { return host.sourceSeconds(forSession: seconds) }
-        return seconds - liveSessionShiftSeconds + playlistShiftSeconds
+        return seconds - liveSessionShiftSeconds + recordingProducerShiftSeconds
     }
 
     func recordingSessionSeconds(forSource seconds: Double) -> Double {
         if videoRoute == .software, let host = softwareHost {
             return host.liveSessionSeconds(forSource: seconds) ?? seconds
         }
-        return seconds - playlistShiftSeconds + liveSessionShiftSeconds
+        return seconds - recordingProducerShiftSeconds + liveSessionShiftSeconds
+    }
+
+    /// The running producer's shift (review finding 4). `playlistShiftSeconds` follows the playhead
+    /// and lags behind a seam the producer already crossed, while the ring always holds the
+    /// producer's newest axis. Through the lagging shift, a `from` before that seam mapped past the
+    /// ring's newest packet and silently started at the edge instead of throwing.
+    private var recordingProducerShiftSeconds: Double {
+        #if DEBUG
+        if let override = _testProducerShiftOverride { return override }
+        #endif
+        return nativeVideoSession?.playlistShiftSeconds ?? playlistShiftSeconds
     }
 
     func publishRecordingProgress() {

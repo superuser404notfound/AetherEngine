@@ -2010,6 +2010,8 @@ try await engine.startRecording(to: fileURL, from: engine.currentTime)
 - The cost is a second write of every source packet, into a ring of files in the temp directory: disk writes at the channel's bitrate and about `recordingLookbackSeconds` of it on disk. With 0, the default, nothing is kept and nothing is written.
 - The tap only copies a packet into memory. The ring writes to disk on its own queue, so playback never waits on it. If the disk falls far behind, the ring throws its history away and logs a `[Recording] lookback cleared` line.
 - The lookback starts empty at the load, at every source reopen (`liveSourceReset`, `reloadAtCurrentPosition`, a background return) and at every timestamp seam (a program boundary, a PTS rollback). So a file never spans a jump. After an SSAI ad break, for example, it reaches back only to the end of the break.
+- A timestamp that jumps more than 10 s ahead counts as a seam too. A network outage after which the source's clock simply ran on therefore empties the lookback as well.
+- The writer copies the lookback first and then catches up with the packets that arrived meanwhile, from the same ring, before it takes live packets directly. A long lookback on a high-bitrate channel therefore never fills the live queue and never ends the recording as `.writeTooSlow`.
 
 **A `from` the lookback no longer holds throws `.lookbackUnavailable(earliestSessionSeconds:)`** before anything is written. The value is the earliest point a recording can start from now, on the same axis as `from`, so a host can offer it or retry with it. It is nil when the lookback is off or still empty.
 

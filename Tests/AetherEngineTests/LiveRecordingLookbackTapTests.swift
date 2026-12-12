@@ -29,7 +29,7 @@ struct LiveRecordingLookbackTapTests {
     }
 
     static func writerFactory(url: URL, params: UnsafeMutablePointer<AVCodecParameters>)
-        -> (RecordingLookbackCursor?) throws -> LiveRecordingSink {
+        -> (RecordingReplay?) throws -> LiveRecordingSink {
         { cursor in
             try LiveRecordingWriter(
                 url: url,
@@ -119,6 +119,42 @@ struct LiveRecordingLookbackTapTests {
         }
     }
 
+    // Review finding 1: live packets that arrive while a long replay runs must not pile up in the
+    // writer's bounded queue, or a high-bitrate channel ends the recording as writeTooSlow.
+    @Test("a replay slower than live arrival chases the ring instead of failing")
+    func slowReplayChasesTheRing() throws {
+        try Self.withParams { params in
+            let url = Self.tempTS()
+            defer { try? FileManager.default.removeItem(at: url) }
+            let tap = LiveRecordingTap()
+            tap.enableLookback(seconds: 60, videoStreamIndex: 0, timeBases: Self.timeBases)
+            defer { tap.close() }
+            for n in 0..<250 { Self.tap(frame: n, into: tap) }
+            let failures = FailureLog()
+            let sink = try tap.install({ replay in
+                let writer = try LiveRecordingWriter(
+                    url: url,
+                    streams: [RecordingStreamDescriptor(sourceStreamIndex: 0, timeBaseNum: 1, timeBaseDen: 90_000,
+                                                        codecParameters: params, isVideo: true)],
+                    ceilingBytes: 64 * 1024, replay: replay, onFailure: { failures.add($0) })
+                writer.beforeWriteForTesting = { usleep(300) }
+                return writer
+            }, replayFromSourceSeconds: 4.5)
+            let writer = sink as! LiveRecordingWriter
+            for n in 250..<450 { Self.tap(frame: n, into: tap) }   // 200 KB of live during the replay
+            let deadline = Date().addingTimeInterval(20)
+            while writer.isReplaying, Date() < deadline { usleep(1000) }
+            writer.beforeWriteForTesting = nil
+            for n in 450..<500 { Self.tap(frame: n, into: tap) }
+            tap.setSink(nil)
+            writer.finish(reason: .stoppedByHost)
+            #expect(failures.all.isEmpty)
+            let dts = try LiveRecordingReplayTests.videoDTS(in: url)
+            #expect(dts.count == 400)
+            #expect(zip(dts, dts.dropFirst()).allSatisfy { $1 - $0 == 3600 })
+        }
+    }
+
     @Test("without a lookback the tap keeps no ring and refuses a start in the past")
     func offWritesNothing() throws {
         let tap = LiveRecordingTap()
@@ -133,6 +169,13 @@ struct LiveRecordingLookbackTapTests {
             }
         }
     }
+}
+
+private final class FailureLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var failures: [RecordingFailure] = []
+    func add(_ f: RecordingFailure) { lock.withLock { failures.append(f) } }
+    var all: [RecordingFailure] { lock.withLock { failures } }
 }
 
 /// A lock-guarded flag the feeder thread polls.

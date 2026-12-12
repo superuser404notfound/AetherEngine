@@ -57,7 +57,7 @@ struct LiveRecordingReplayTests {
             url: url,
             streams: [RecordingStreamDescriptor(sourceStreamIndex: 0, timeBaseNum: 1, timeBaseDen: 90_000,
                                                 codecParameters: params, isVideo: true)],
-            ceilingBytes: 16 << 20, replay: replay, onFailure: { _ in })
+            ceilingBytes: 16 << 20, replay: replay.map { RecordingReplay(cursor: $0) }, onFailure: { _ in })
     }
 
     /// Every video dts the TS file holds, in file order.

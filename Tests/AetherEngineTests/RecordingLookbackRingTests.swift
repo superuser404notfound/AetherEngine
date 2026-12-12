@@ -46,6 +46,13 @@ struct RecordingLookbackRingTests {
         }
     }
 
+    final class LabelLog: @unchecked Sendable {
+        private let lock = NSLock()
+        private var labels: [String] = []
+        func add(_ l: String) { lock.withLock { labels.append(l) } }
+        var all: [String] { lock.withLock { labels } }
+    }
+
     static func seq(of packet: LiveRecordingQueue.QueuedPacket) -> UInt32 {
         packet.bytes.prefix(4).reduce(0) { ($0 << 8) | UInt32($1) }
     }
@@ -182,6 +189,40 @@ struct RecordingLookbackRingTests {
         ring.waitPersisted()
         #expect(ring.clearCount >= 1)
         #expect(ring.stagedBytes == 0)
+    }
+
+    // Review finding 2: an evicted packet must let go of its chunk file at once, not at compaction.
+    @Test("evicted chunk files leave the disk")
+    func evictedChunksLeaveTheDisk() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lookback-evict-\(UUID().uuidString)", isDirectory: true)
+        let ring = try RecordingLookbackRing(directory: dir, lookbackSeconds: 10, videoStreamIndex: 0,
+                                             timeBases: [0: AVRational(num: 1, den: 90_000)],
+                                             chunkBytes: 256 * 1024)
+        defer { ring.close() }
+        var feed = Feed(audio: false)
+        feed.append(seconds: 60, to: ring)                     // ~1.5 MB, 6 chunks; the window holds ~250 KB
+        ring.waitPersisted()
+        let files = try FileManager.default.contentsOfDirectory(atPath: dir.path)
+        #expect(files.count <= 3)
+    }
+
+    // Review finding 3: a chunk file is deleted on the ring's own queue, never on the read loop.
+    @Test("chunk files are deleted on the ring's queue")
+    func chunkDeletesLeaveTheReadLoop() throws {
+        let labels = LabelLog()
+        RecordingLookbackRing.ChunkFile.deleteObserverForTesting = { labels.add($0) }
+        defer { RecordingLookbackRing.ChunkFile.deleteObserverForTesting = nil }
+        let ring = try Self.makeRing(lookback: 10)
+        defer { ring.close() }
+        var feed = Feed(audio: false)
+        feed.append(seconds: 30, to: ring)
+        ring.waitPersisted()
+        feed.append(seconds: 30, to: ring)                     // evicts from the appending thread
+        ring.clear(reason: "test")
+        ring.waitPersisted()
+        #expect(!labels.all.isEmpty)
+        #expect(labels.all.allSatisfy { $0 == RecordingLookbackRing.persistQueueLabel })
     }
 
     @Test("an audio-only ring starts at any packet")

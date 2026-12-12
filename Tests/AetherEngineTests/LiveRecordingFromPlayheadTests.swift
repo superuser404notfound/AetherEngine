@@ -95,4 +95,17 @@ struct LiveRecordingFromPlayheadTests {
         #expect(engine.recordingSourceSeconds(forSession: 30) == 90)
         #expect(engine.recordingSessionSeconds(forSource: 90) == 30)
     }
+
+    // Review finding 4: the ring holds the producer's newest axis, so the mapping must use the
+    // producer's shift, not the one at the playhead, which lags behind a seam.
+    @Test("the loopback mapping follows the producer's shift past a seam")
+    func loopbackMappingUsesTheProducerShift() throws {
+        let engine = try AetherEngine()
+        engine._testSetLiveRoute(isLive: true, route: .loopback)
+        engine.playlistShiftSeconds = 100
+        engine.liveDisplayShiftSeconds = 100
+        engine._testProducerShiftOverride = 160
+        #expect(engine.recordingSourceSeconds(forSession: 30) == 90)
+        #expect(engine.recordingSessionSeconds(forSource: 90) == 30)
+    }
 }

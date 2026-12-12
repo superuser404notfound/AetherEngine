@@ -2168,6 +2168,8 @@ public final class AetherEngine: ObservableObject {
     #if DEBUG
     /// Test-only: the route component `startRecording` records from, in place of a real one.
     var _testRecordingHostOverride: LiveRecordingHost?
+    /// Test-only: the producer shift `recordingSourceSeconds` maps through.
+    var _testProducerShiftOverride: Double?
     #endif
 
     /// Which recording a writer failure belongs to (audit CORE-5). Bumped once per writer.
