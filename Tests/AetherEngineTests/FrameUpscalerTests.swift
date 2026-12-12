@@ -457,6 +457,26 @@ struct FrameUpscalerTests {
         } else { Issue.record("last event \(String(describing: events.all.last))") }
     }
 
+    /// A cost drop is per size: a lighter size whose ML pass the memory does not cover runs it again, and the
+    /// stage is no longer published as degraded.
+    @Test(.enabled(if: UpscalerGate.mlAvailable))
+    @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
+    func aLighterSizeAfterAnMLOverrunRunsTheMLPassAgainUndegraded() throws {
+        let up = try upscaler(try plan(720, 480, sar: (8, 9), ml: [2]), frameInterval: 0.0001)
+        let events = EventLog()
+        up.onEvent = { events.add($0) }
+        for _ in 0..<FrameUpscaler.budgetWindow { _ = up.upscale(try TestFrames.nv12(720, 480, par: (8, 9))) }
+        try #require(up.isDegraded && up.plan.scaler == .lanczos)
+        let lighter = try plan(640, 360, ml: FrameUpscaler.mlScaleFactors(640, 360))
+        guard lighter.mlScale != nil, lighter.mlOutputWidth * lighter.mlOutputHeight < 1440 * 960 else { return }
+        _ = try #require(up.upscale(try TestFrames.nv12(640, 360)))
+        #expect(up.plan.scaler == .automatic && up.plan.mlScale != nil)
+        #expect(!up.isDegraded)
+        if case let .firstFrame(p, degraded) = events.all.last {
+            #expect(!degraded && p.scaler == .automatic && p.mlScale != nil)
+        } else { Issue.record("last event \(String(describing: events.all.last))") }
+    }
+
     /// Dropping the ML pass is no line-art style fallback: a later size still follows the options, so a
     /// live channel that moves from SD to 1080p with `upscalesFullHDVideo` off passes through.
     @Test(.enabled(if: UpscalerGate.mlAvailable))

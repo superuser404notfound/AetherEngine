@@ -407,6 +407,50 @@ struct LineArtUpscalerTests {
         #expect(up.upscale(input, pts: .invalid) != nil, "the fallback stage delivers frames")
     }
 
+    /// After a line-art fallback a later size picks by the fallback's own rule: 720p runs Lanczos, not the
+    /// automatic route with an ML pass (AE#1229).
+    @Test(.enabled(if: LineArtGate.mlAvailable))
+    @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
+    func aSizeAfterALineArtFallbackFollowsTheFallbacksRule() throws {
+        FrameUpscaler.resetLineArtCostMemoryForTesting()
+        defer { FrameUpscaler.resetLineArtCostMemoryForTesting() }
+        let up = try #require(FrameUpscaler(plan: try plan(960, 540), frameInterval: 0.0001))
+        let input = try ChainFrames.gradient(960, 540, tenBit: false)
+        for _ in 0..<96 { _ = up.upscale(input, pts: .invalid) }
+        try #require(!up.isDisabled && up.plan.scaler == .automatic)
+        _ = up.upscale(try ChainFrames.gradient(1280, 720, tenBit: false), pts: .invalid)
+        #expect(up.plan.scaler == .lanczos && up.plan.mlScale == nil && up.plan.sourceWidth == 1280)
+    }
+
+    /// An async switch publishes the plan it asked for. When the stage builds another one (an ML output
+    /// past the target runs Lanczos alone), the install corrects the published plan.
+    @Test(.enabled(if: LineArtGate.mlAvailable))
+    @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
+    func anAsyncSwitchPublishesThePlanItsStageBuilt() throws {
+        FrameUpscaler.resetLineArtCostMemoryForTesting()
+        FrameUpscaler.mlOutputSizeForTesting = { plan, _, _ in
+            plan.sourceWidth == 944 && plan.sourceHeight == 528 ? (plan.targetWidth + 2, plan.targetHeight) : nil
+        }
+        defer {
+            FrameUpscaler.mlOutputSizeForTesting = nil
+            FrameUpscaler.resetLineArtCostMemoryForTesting()
+        }
+        let lineArt = try plan(944, 528)
+        // The path under test: the fallback asks for the automatic route with an ML pass.
+        try #require(UpscaleRouteDecision.lineArtFallback(for: lineArt, mlScaleFactors: FrameUpscaler.mlScaleFactors)?
+            .mlScale != nil)
+        let queue = DispatchQueue(label: "test.upscale.switch")
+        let up = try #require(FrameUpscaler(plan: lineArt, frameInterval: 0.0001, buildQueue: queue))
+        let degraded = LockedPlan()
+        up.onEvent = { if case let .degraded(plan, _, _) = $0 { degraded.set(plan) } }
+        let input = try ChainFrames.gradient(944, 528, tenBit: false)
+        queue.sync {}
+        for _ in 0..<96 { _ = up.upscale(input, pts: .invalid); queue.sync {} }
+        try #require(!up.isDisabled)
+        #expect(up.delivered?.plan.scaler == .lanczos && up.delivered?.plan.mlScale == nil)
+        #expect(degraded.value?.scaler == .lanczos)
+    }
+
     @Test
     @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
     func aSizeChangeRebuildsUpToFullHD() throws {

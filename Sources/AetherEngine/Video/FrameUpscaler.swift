@@ -172,6 +172,10 @@ final class FrameUpscaler: @unchecked Sendable {
     /// Test seam.
     var warmupFramesLeftForTesting: Int { processLock.lock(); defer { processLock.unlock() }; return warmupFramesLeft }
     private var degraded = false
+    /// Set once a rung dropped for the rest of the session (the line-art restore pass, line art, EWA, a
+    /// failing ML pass). An ML pass dropped for cost is per size: a later size whose pass the cost memory
+    /// does not cover runs it again and is not degraded.
+    private var sessionDegraded = false
     private var stageFrames = 0
     private var timingLines = 0
     private var totalMs = 0.0
@@ -257,6 +261,8 @@ final class FrameUpscaler: @unchecked Sendable {
 
     /// Bumped by every switch of stage, so a build that finishes after a newer one was started is dropped.
     private var buildGeneration = 0
+    /// The plan and reason an async `switchStage` published, until its stage is installed.
+    private var pendingSwitch: (plan: UpscalePlan, reason: String)?
 
     private func buildAsync(_ plan: UpscalePlan, restores: Bool = true, on queue: DispatchQueue, generation: Int) {
         let gpuBox = UncheckedSendable(gpu)
@@ -281,6 +287,17 @@ final class FrameUpscaler: @unchecked Sendable {
             guard !isDisabled else { box.value.release(); return }
             stage = box.value
             EngineLog.emit(String(format: "[Upscale] stage built in %.0f ms", ms), category: .swPlayback)
+            // An async switch published the plan it asked for. The stage can build another one (an ML output
+            // past the target runs Lanczos alone), and the next frame is no first frame, so correct it here.
+            if let switched = pendingSwitch, box.value.plan != switched.plan {
+                stateLock.lock()
+                _deliveredPlan = box.value.plan
+                let stats = _stats
+                let handler = _onEvent
+                stateLock.unlock()
+                handler?(.degraded(box.value.plan, reason: switched.reason, stats: stats))
+            }
+            pendingSwitch = nil
         case let .failure(error):
             disable(reason: "stage not built: \(error)")
         }
@@ -515,7 +532,10 @@ final class FrameUpscaler: @unchecked Sendable {
 
     private func rebuild(for input: CVPixelBuffer, width: Int, height: Int) -> Bool {
         // The options decide the scaler for the new size, unless an overrun already moved the stage down.
-        if let sizePolicy, !fellBack {
+        if fellBack {
+            // A line-art fallback picks per size by the fallback's own rule, so a later 720p size runs Lanczos.
+            scaler = UpscaleRouteDecision.lineArtFallbackScaler(width: width, height: height, eightBit: lastInputEightBit)
+        } else if let sizePolicy {
             guard let next = sizePolicy.scaler(width: width, height: height) else {
                 notePassThrough("no upscale option takes \(width)x\(height)")
                 return false
@@ -539,10 +559,9 @@ final class FrameUpscaler: @unchecked Sendable {
         let costed = Self.planAfterMLCost(plan, mlDropped: mlDropped, frameInterval: frameInterval)
         let withoutML = costed.plan.scaler != plan.scaler
         plan = costed.plan
-        if withoutML {
-            degraded = true
-            stateLock.lock(); _isDegraded = true; stateLock.unlock()
-        }
+        // Degraded follows the plan built for this size: a cost drop holds only where the memory covers it.
+        degraded = sessionDegraded || withoutML
+        stateLock.lock(); _isDegraded = degraded; stateLock.unlock()
         // A Lanczos stage an overrun fell back to (line art, or an ML pass dropped) stays separable: it fell
         // back for cost. SD stays separable too (`ewaAboveSD`).
         if !fellBack, !withoutML, let settings = plan.ewaAboveSD(ewa),
@@ -701,6 +720,7 @@ final class FrameUpscaler: @unchecked Sendable {
             return
         }
         lineArtRestores = false
+        sessionDegraded = true
         stage?.release()
         stage = rebuilt
         EngineLog.emit("[Upscale] degraded: line art over budget (\(over)), dropping the restore pass "
@@ -733,6 +753,7 @@ final class FrameUpscaler: @unchecked Sendable {
         }
         scaler = fallback.scaler
         fellBack = true
+        sessionDegraded = true
         let run = Self.planAfterMLCost(fallback, mlDropped: mlDropped, frameInterval: frameInterval).plan
         if run.scaler == .lanczos {
             EngineLog.emit("[Upscale] degraded: line art over budget (\(over)), falling back to Lanczos",
@@ -760,6 +781,7 @@ final class FrameUpscaler: @unchecked Sendable {
         EngineLog.emit("[Upscale] degraded: EWA Lanczos over budget (\(over)), falling back to Lanczos",
                        category: .swPlayback)
         ewa = nil
+        sessionDegraded = true
         switchStage(to: fallback, reason: "EWA Lanczos over budget, " + over)
     }
 
@@ -823,6 +845,7 @@ final class FrameUpscaler: @unchecked Sendable {
         buildGeneration += 1
         var published = plan
         if let buildQueue {
+            pendingSwitch = (plan, reason)
             buildAsync(plan, on: buildQueue, generation: buildGeneration)
         } else {
             do {
@@ -885,6 +908,7 @@ final class FrameUpscaler: @unchecked Sendable {
         let neverWorked = !mlPassSucceeded
         if neverWorked { MLRefusalMemory.record() }
         mlDropped = true
+        sessionDegraded = true
         let reason = "ML pass failed \(consecutiveFailures) times in a row (last: \(error))"
         EngineLog.emit("[Upscale] degraded: \(reason), continuing with Lanczos alone to "
                        + "\(plan.targetWidth)x\(plan.targetHeight)"
@@ -967,6 +991,10 @@ enum MLRefusalMemory {
 extension FrameUpscaler {
     static func resetMLRefusalMemoryForTesting() { MLRefusalMemory.reset() }
     static func resetMLCostMemoryForTesting() { MLCostMemory.reset() }
+    /// Test seam: stands in for the ML output size the fit check sees, so a test can make VT's output
+    /// overshoot the target without a device that rounds that way. nil keeps VT's size for that plan, so a
+    /// test keys it to a source size no other test uses.
+    nonisolated(unsafe) static var mlOutputSizeForTesting: ((UpscalePlan, Int, Int) -> (Int, Int)?)?
     static func resetLineArtCostMemoryForTesting() { LineArtCostMemory.reset() }
     static func resetEWACostMemoryForTesting() { EWACostMemory.reset() }
     static func recordEWAOverrunForTesting(_ plan: UpscalePlan, frameInterval: Double) {
@@ -1076,10 +1104,12 @@ private final class Stage {
         let ml = try MLScaler(width: plan.sourceWidth, height: plan.sourceHeight, scale: mlScale)
         // VT's output size can differ from the plan's estimate by its own rounding. Lanczos only scales up,
         // so an output past the target on an axis would fail the whole stage; Lanczos alone runs instead.
-        guard plan.fitsTarget(mlOutputWidth: ml.outputWidth, height: ml.outputHeight) else {
+        let fitted = FrameUpscaler.mlOutputSizeForTesting?(plan, ml.outputWidth, ml.outputHeight)
+            ?? (ml.outputWidth, ml.outputHeight)
+        guard plan.fitsTarget(mlOutputWidth: fitted.0, height: fitted.1) else {
             ml.end()
             let fallback = plan.withoutMLPass
-            EngineLog.emit("[Upscale] ML output \(ml.outputWidth)x\(ml.outputHeight) exceeds the target "
+            EngineLog.emit("[Upscale] ML output \(fitted.0)x\(fitted.1) exceeds the target "
                            + "\(plan.targetWidth)x\(plan.targetHeight), running Lanczos alone", category: .swPlayback)
             self.plan = fallback
             self.ml = nil
