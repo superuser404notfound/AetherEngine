@@ -227,6 +227,14 @@ struct UpscaleRouteDecisionTests {
         #expect(!AetherEngine.upscaleDisableReturnsToNative(softwareOnlyForUpscale: true, isCustomSource: false, isLive: true))
     }
 
+    @Test func softwarePathDecodesInVideoToolboxWhenAStageAloneMovedTheSession() {
+        let pick = AetherEngine.softwarePathPrefersVideoToolbox
+        #expect(!pick(false, false, false))
+        #expect(pick(true, false, false))
+        #expect(pick(false, true, false))
+        #expect(pick(false, false, true))
+    }
+
     @Test func makePlanIsExposed() throws {
         let plan = try #require(UpscaleRouteDecision.makePlan(
             source: geo(1280, 720), display: CGSize(width: 3840, height: 2160),

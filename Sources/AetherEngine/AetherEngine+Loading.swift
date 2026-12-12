@@ -2514,7 +2514,10 @@ extension AetherEngine {
             inverseTelecine: inverseTelecine,
             decomb: loadedOptions.deinterlaceDecomb
         )
-        host.prefersVideoToolbox = loadedOptions.softwarePathHardwareDecode
+        host.prefersVideoToolbox = Self.softwarePathPrefersVideoToolbox(
+            option: loadedOptions.softwarePathHardwareDecode,
+            softwareOnlyForUpscale: sourceSoftwareOnlyForUpscale,
+            softwareOnlyForVideoProcessing: sourceSoftwareOnlyForVideoProcessing)
         // A retired host's queued detection must not reach the next session's HDR10+ latch or route format.
         host.onFirstHDR10PlusDetected = { [weak self, weak host] in
             Task { @MainActor in
