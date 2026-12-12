@@ -63,7 +63,7 @@ The same goes for a helper the test parks itself. A waiter on a background threa
 
 Some facts latch only when they are read, such as `HLSLiveIngestReader.joinIsSpent`. In the app the engine reads it while it serves the live playlist. A test with no client has to read it itself from the moment the session starts, on a thread of its own. The producer's no-cut watchdog (`HLSSegmentProducer.liveSourceStarvationTimeoutSeconds`, 35 s) ends a load that long after its last segment, and a fact read after that never comes true.
 
-Every suite needs a `.timeLimit`, on the suite or on each test. Without one, a hang is not reported as a failing test: the job runs into the 10 minute watchdog of `Scripts/ci-hang-watchdog.sh`, and only its stack sample names the test.
+Every suite needs a `.timeLimit`, on the suite or on each test. Without one, a hang is not reported as a failing test: the job runs into the 15 minute watchdog of `Scripts/ci-hang-watchdog.sh`, and only its stack sample names the test.
 
 ## Where playback bugs get fixed
 

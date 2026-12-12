@@ -38,14 +38,15 @@ final class RecordingLookbackRing: @unchecked Sendable {
         }
 
         #if DEBUG
-        /// Test-only: told the label of the queue each file is deleted on.
-        nonisolated(unsafe) static var deleteObserverForTesting: ((String) -> Void)?
+        /// Test-only: told each deleted file and the label of the queue it is deleted on. Process-wide, so a
+        /// test filters by its own ring's directory: other rings release their chunks at the same time.
+        nonisolated(unsafe) static var deleteObserverForTesting: ((URL, String) -> Void)?
         #endif
 
         deinit {
             #if DEBUG
             if let observe = Self.deleteObserverForTesting {
-                observe(String(cString: __dispatch_queue_get_label(nil)))
+                observe(url, String(cString: __dispatch_queue_get_label(nil)))
             }
             #endif
             Darwin.close(fd)

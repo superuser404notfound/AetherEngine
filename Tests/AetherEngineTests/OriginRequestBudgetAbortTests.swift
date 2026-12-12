@@ -444,6 +444,9 @@ struct OriginRequestBudgetAbortTests {
             }
         }
 
+        // The waiters' timeouts only bound a real starvation: the barging loops keep running until the
+        // waiter is served, so a starved waiter still fails at its timeout. At 0.5 and 0.6 s a loaded CI
+        // runner ran past them between steps and failed a fair grant (CI, 2026-12-12).
         let budget = OriginRequestBudget()
         let portal = URL(string: "https://portal.fair.example/master.m3u8")!
         let cdn = URL(string: "https://cdn.fair.example/seg.ts")!
@@ -457,7 +460,7 @@ struct OriginRequestBudgetAbortTests {
         let playlistDone = FlagBox(false)
         Thread.detachNewThread {
             playlistTicketsBox.value = budget.acquireAll(
-                for: portal, parents: [portal], label: "playlist", timeout: 0.5, overcommit: .pacerOnly)
+                for: portal, parents: [portal], label: "playlist", timeout: 5, overcommit: .pacerOnly)
             playlistDone.value = true
         }
         try await waitFor { budget.snapshot(for: portal)?.waiting == 1 }
@@ -493,7 +496,7 @@ struct OriginRequestBudgetAbortTests {
         let multiDone = FlagBox(false)
         Thread.detachNewThread {
             multiResultBox.value = budget.acquireAll(
-                for: cdn, parents: [portal], label: "multi", timeout: 0.6, overcommit: .pacerOnly)
+                for: cdn, parents: [portal], label: "multi", timeout: 5, overcommit: .pacerOnly)
             multiDone.value = true
         }
         try await waitFor { budget.snapshot(for: cdn)?.waiting == 1 }

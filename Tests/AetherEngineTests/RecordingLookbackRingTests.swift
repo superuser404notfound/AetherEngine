@@ -58,8 +58,8 @@ struct RecordingLookbackRingTests {
     }
 
     static func makeRing(lookback: Double = 120, video: Bool = true,
-                         staging: Int = 32 << 20) throws -> RecordingLookbackRing {
-        let dir = FileManager.default.temporaryDirectory
+                         staging: Int = 32 << 20, directory: URL? = nil) throws -> RecordingLookbackRing {
+        let dir = directory ?? FileManager.default.temporaryDirectory
             .appendingPathComponent("lookback-test-\(UUID().uuidString)", isDirectory: true)
         var timeBases: [Int32: AVRational] = [1: AVRational(num: 1, den: 48_000)]
         if video { timeBases[0] = AVRational(num: 1, den: 90_000) }
@@ -210,10 +210,16 @@ struct RecordingLookbackRingTests {
     // Review finding 3: a chunk file is deleted on the ring's own queue, never on the read loop.
     @Test("chunk files are deleted on the ring's queue")
     func chunkDeletesLeaveTheReadLoop() throws {
+        // Only this ring's files: the observer is process-wide, and a ring from another test can release
+        // its chunks on its own thread while this one runs (CI, 2026-12-12).
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lookback-test-\(UUID().uuidString)", isDirectory: true)
         let labels = LabelLog()
-        RecordingLookbackRing.ChunkFile.deleteObserverForTesting = { labels.add($0) }
+        RecordingLookbackRing.ChunkFile.deleteObserverForTesting = { url, label in
+            if url.path.hasPrefix(dir.path) { labels.add(label) }
+        }
         defer { RecordingLookbackRing.ChunkFile.deleteObserverForTesting = nil }
-        let ring = try Self.makeRing(lookback: 10)
+        let ring = try Self.makeRing(lookback: 10, directory: dir)
         defer { ring.close() }
         var feed = Feed(audio: false)
         feed.append(seconds: 30, to: ring)
