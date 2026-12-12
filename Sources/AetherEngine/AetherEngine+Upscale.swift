@@ -35,6 +35,11 @@ extension AetherEngine {
         }
 
         var osSupportsStage = false
+        #if targetEnvironment(simulator)
+        let buildsAutomaticStage = false
+        #else
+        let buildsAutomaticStage = true
+        #endif
         var mlScaleFactors: (Int, Int) -> [Float] = { _, _ in [] }
         if #available(tvOS 26, iOS 26, macOS 26, visionOS 26, *) {
             osSupportsStage = true
@@ -50,7 +55,7 @@ extension AetherEngine {
                     fullHD: Bool = options.upscalesFullHDVideo,
                     ewa: EWALanczosSettings? = options.ewaLanczos) -> UpscaleRouteDecision {
             UpscaleRouteDecision.decide(
-                preference: preference, osSupportsStage: osSupportsStage,
+                preference: preference, osSupportsStage: osSupportsStage, buildsAutomaticStage: buildsAutomaticStage,
                 source: source, isSDR: isSDR, isDolbyVision: dvProfile != nil, isEightBit420: isEightBit420,
                 display: display,
                 wirelessAirPlayRoute: wirelessAirPlayRoute, demuxedAudioLive: demuxedAudioLive,

@@ -435,23 +435,59 @@ struct FrameUpscalerTests {
         if case .disabled = events.all.last {} else { Issue.record("last event \(String(describing: events.all.last))") }
     }
 
-    /// A stage that dropped its ML pass stays on Lanczos when another input size rebuilds it, and
-    /// republishes as degraded.
+    /// After an ML overrun a rebuild follows the cost memory per size: an SD size whose ML pass is at least
+    /// as heavy runs Lanczos alone, published as degraded.
     @Test(.enabled(if: UpscalerGate.mlAvailable))
     @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
-    func aDroppedMLPassStaysDroppedAcrossARebuild() throws {
+    func aRebuildAfterAnMLOverrunFollowsTheCostMemory() throws {
         let up = try upscaler(try plan(720, 480, sar: (8, 9), ml: [2]), frameInterval: 0.0001)
         let events = EventLog()
         up.onEvent = { events.add($0) }
         let sd = try TestFrames.nv12(720, 480, par: (8, 9))
         for _ in 0..<FrameUpscaler.budgetWindow { _ = up.upscale(sd) }
-        try #require(up.isDegraded && !up.isDisabled)
-        let out = try #require(up.upscale(try TestFrames.nv12(640, 360)))
-        #expect(up.plan.scaler == .lanczos && up.plan.mlScale == nil && up.plan.sourceWidth == 640)
+        try #require(up.isDegraded && !up.isDisabled && up.plan.scaler == .lanczos)
+        let heavier = try plan(720, 576, ml: FrameUpscaler.mlScaleFactors(720, 576))
+        guard heavier.mlScale != nil, heavier.mlOutputWidth * heavier.mlOutputHeight >= 1440 * 960 else { return }
+        let out = try #require(up.upscale(try TestFrames.nv12(720, 576)))
+        #expect(up.plan.scaler == .lanczos && up.plan.sourceWidth == 720 && up.plan.sourceHeight == 576)
+        #expect(up.plan.ewa == nil)
         #expect(CVPixelBufferGetWidth(out) == up.plan.targetWidth && CVPixelBufferGetHeight(out) == up.plan.targetHeight)
         if case let .firstFrame(p, degraded) = events.all.last {
-            #expect(degraded && p.sourceWidth == 640 && p.scaler == .lanczos)
+            #expect(degraded && p.sourceHeight == 576 && p.scaler == .lanczos)
         } else { Issue.record("last event \(String(describing: events.all.last))") }
+    }
+
+    /// Dropping the ML pass is no line-art style fallback: a later size still follows the options, so a
+    /// live channel that moves from SD to 1080p with `upscalesFullHDVideo` off passes through.
+    @Test(.enabled(if: UpscalerGate.mlAvailable))
+    @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
+    func aDroppedMLPassKeepsFollowingTheOptions() throws {
+        let policy = UpscaleSizePolicy(lowResolution: true, requested: .automatic, fullHD: false)
+        let up = try #require(FrameUpscaler(plan: try plan(720, 480, sar: (8, 9), ml: [2]), frameInterval: 0.0001,
+                                            sizePolicy: policy))
+        let sd = try TestFrames.nv12(720, 480, par: (8, 9))
+        for _ in 0..<FrameUpscaler.budgetWindow { _ = up.upscale(sd) }
+        try #require(up.isDegraded && !up.isDisabled && up.plan.scaler == .lanczos)
+        #expect(up.upscale(try TestFrames.nv12(1920, 1080)) == nil)
+        #expect(!up.isDisabled)
+    }
+
+    /// Every path that builds a stage asks the same helper: a failed pass drops ML at every size, an overrun
+    /// only where the cost memory covers the pass, and a plan without an ML pass is left alone.
+    @Test
+    @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
+    func planAfterMLCostDropsThePassOnlyWhereItShould() throws {
+        let p = try plan(720, 480, sar: (8, 9), ml: [2])
+        let free = FrameUpscaler.planAfterMLCost(p, mlDropped: false, frameInterval: 1.0 / 24)
+        #expect(free.plan == p && free.remembered == nil)
+        let failed = FrameUpscaler.planAfterMLCost(p, mlDropped: true, frameInterval: 1.0 / 24)
+        #expect(failed.plan == p.withoutMLPass && failed.remembered == nil)
+        MLCostMemory.record(.init(width: 1440, height: 960, frameInterval: 1.0 / 24, meanMs: 40))
+        let covered = FrameUpscaler.planAfterMLCost(p, mlDropped: false, frameInterval: 1.0 / 24)
+        #expect(covered.plan == p.withoutMLPass && covered.remembered != nil)
+        #expect(FrameUpscaler.planAfterMLCost(p, mlDropped: false, frameInterval: 1.0 / 12).remembered == nil, "slower")
+        let lanczos = try plan(720, 480, sar: (8, 9), ml: [])
+        #expect(FrameUpscaler.planAfterMLCost(lanczos, mlDropped: true, frameInterval: 1.0 / 24).plan == lanczos)
     }
 
     /// An ML overrun is remembered for the process: a fresh stage with the same plan and interval (a host

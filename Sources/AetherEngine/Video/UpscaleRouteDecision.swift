@@ -45,6 +45,20 @@ struct UpscalePlan: Hashable, Sendable {
         return settings
     }
 
+    /// The EWA settings a `.lanczos` plan runs: `ewaIfRepeating` above SD, nil at SD. An SD source runs
+    /// Lanczos only where the automatic route has no ML pass, and that stays the separable Lanczos-3.
+    func ewaAboveSD(_ settings: EWALanczosSettings?) -> EWALanczosSettings? {
+        guard scaler == .lanczos, UpscaleRouteDecision.isAboveSD(width: sourceWidth, height: sourceHeight)
+        else { return nil }
+        return ewaIfRepeating(settings)
+    }
+
+    /// Whether an ML output of this size can be taken the rest of the way to the target. Lanczos only scales
+    /// up, and VT can round its output past the plan's estimate on an axis.
+    func fitsTarget(mlOutputWidth width: Int, height: Int) -> Bool {
+        width <= targetWidth && height <= targetHeight
+    }
+
     /// An `.automatic` plan whose ML output is not the target yet: Lanczos takes it the rest of the way.
     var needsFinalScale: Bool {
         scaler == .automatic && (mlOutputWidth != targetWidth || mlOutputHeight != targetHeight)
@@ -121,6 +135,9 @@ enum UpscaleRouteDecision: Equatable {
     enum Reason: Equatable {
         case preferenceOff
         case unsupportedOS
+        /// The simulator builds no stage. The automatic route is refused there, as it was while it needed
+        /// MetalFX, which the simulator lacks.
+        case stageNotBuilt
         case hdrOrDolbyVision
         case notEightBit420
         /// `.lineArt` and `.lanczos`: neither 8 nor 10-bit 4:2:0.
@@ -138,7 +155,7 @@ enum UpscaleRouteDecision: Equatable {
     }
 
     static func decide(
-        preference: Bool, osSupportsStage: Bool,
+        preference: Bool, osSupportsStage: Bool, buildsAutomaticStage: Bool = true,
         source: SourceGeometry, isSDR: Bool, isDolbyVision: Bool, isEightBit420: Bool,
         display: CGSize, wirelessAirPlayRoute: Bool, demuxedAudioLive: Bool,
         mlScaleFactors: (Int, Int) -> [Float],
@@ -163,7 +180,8 @@ enum UpscaleRouteDecision: Equatable {
               plan.targetWidth > source.width || plan.targetHeight > source.height,
               plan.scaler != .lanczos || plan.scalesUpOnly
         else { return .notTaken(.displayNotLarger) }
-        if plan.scaler == .lanczos { plan.ewa = plan.ewaIfRepeating(ewa) }
+        plan.ewa = plan.ewaAboveSD(ewa)
+        guard scaler != .automatic || buildsAutomaticStage else { return .notTaken(.stageNotBuilt) }
         // Any wireless AirPlay route, not only a receiver that shows video: the stage moves a session the
         // native path would play onto the software path, and there the sound goes to the speakers alone.
         guard !wirelessAirPlayRoute else { return .notTaken(.wirelessAirPlayRoute) }
@@ -397,6 +415,7 @@ extension UpscaleRouteDecision.Reason {
         switch self {
         case .preferenceOff: return "upscalesLowResolutionVideo and upscalesFullHDVideo are off"
         case .unsupportedOS: return "needs OS 26"
+        case .stageNotBuilt: return "the upscale stage is not built for the simulator"
         case .hdrOrDolbyVision: return "HDR or Dolby Vision source"
         case .notEightBit420: return "source is not 8-bit 4:2:0"
         case .notFourTwoZero: return "source is not 8 or 10-bit 4:2:0"

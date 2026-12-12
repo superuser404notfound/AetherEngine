@@ -110,10 +110,12 @@ struct EWALanczosRouteTests {
     }
 
     /// The rule: EWA where the ratio repeats or snaps to one (1080p and 720p to 4K, a cropped 1080p), the
-    /// separable Lanczos-3 for SD, HDV and every other ratio, where EWA would cost 10 to 15 times as much.
+    /// separable Lanczos-3 for HDV and every other ratio, where EWA would cost 10 to 15 times as much. SD
+    /// stays separable even where its ratio repeats (960x540 to 4K is 4x): SD runs Lanczos only where the
+    /// automatic route has no ML pass, as a fallback.
     @Test(arguments: [
         (1920, 1080, 1, 1, true), (1920, 800, 1, 1, true), (1920, 804, 1, 1, true), (1280, 720, 1, 1, true),
-        (1280, 536, 1, 1, true), (960, 540, 1, 1, true), (1916, 1036, 1, 1, true),
+        (1280, 536, 1, 1, true), (960, 540, 1, 1, false), (1916, 1036, 1, 1, true),
         (720, 480, 32, 27, false), (704, 480, 40, 33, false), (720, 480, 8, 9, false), (640, 480, 1, 1, false),
         (720, 576, 64, 45, false), (1440, 1080, 4, 3, false), (1904, 800, 1, 1, false),
     ])

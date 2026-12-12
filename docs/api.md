@@ -3563,6 +3563,7 @@ Why the split: measured on 13 scenes, one 4K frame each, brought down and scaled
 - any wireless AirPlay route, whether a receiver shows the video or AirPlay speakers play the sound: the software path sends only the sound there
 - a demuxed-audio live stream
 - an OS before 26
+- the simulator, for the automatic route only: it builds no stage (`[Upscale] not taken (the upscale stage is not built for the simulator)`)
 - a source whose coded size is unknown
 - a plan the stage switched itself off for earlier in the process (see below)
 - under the default `.automatic` scaler, an SD source that is not 8-bit 4:2:0, 10-bit SDR included (see [`upscaleScaler`](#upscalescaler)). Above SD the Lanczos stage takes 10-bit too.
@@ -3614,7 +3615,7 @@ Opt in to upscaling SDR 1080p video to the display's native pixel size, with Lan
 
 Runs a Lanczos plan (`upscalesFullHDVideo`, `upscaleScaler = .lanczos`, and a source above SD under the default `.automatic` scaler) as libplacebo's EWA Lanczos instead of the separable Lanczos-3, where the ratio repeats. nil, the default, keeps the separable one.
 
-**Where it runs.** Only where EWA runs its fast kernel: a ratio that repeats every 4 outputs or fewer (2x, 3x, 4x, 3/2, 4/3), or a target a snap reaches (below). That covers 1080p and 720p to a 4K display, their scope crops, and 720p to 1080p. Every other plan runs the separable Lanczos-3 from the start, with the option set: SD (720x480, 704x480, 640x480, 720x576), 1440x1080 HDV and any other ratio. EWA there needs the any-ratio kernel, 20 ms a frame for 480p on an Apple TV 4K (A15), past a 60 fps budget, and it scored below Lanczos-3 there (`EWATaps.repeats`). The engine picks again at every size change, so a live channel that moves between an SD subchannel and HD switches with it.
+**Where it runs.** Only where EWA runs its fast kernel: a ratio that repeats every 4 outputs or fewer (2x, 3x, 4x, 3/2, 4/3), or a target a snap reaches (below). That covers 1080p and 720p to a 4K display, their scope crops, and 720p to 1080p. Every other plan runs the separable Lanczos-3 from the start, with the option set: every SD source (720x480, 704x480, 640x480, 720x576, and 960x540 although 4x repeats), 1440x1080 HDV and any other ratio. SD reaches Lanczos only where the automatic route has no ML pass, as a fallback (`UpscalePlan.ewaAboveSD`). EWA there needs the any-ratio kernel, 20 ms a frame for 480p on an Apple TV 4K (A15), past a 60 fps budget, and it scored below Lanczos-3 there (`EWATaps.repeats`). The engine picks again at every size change, so a live channel that moves between an SD subchannel and HD switches with it.
 
 ```swift
 LoadOptions(upscalesFullHDVideo: true, ewaLanczos: EWALanczosSettings())        // libplacebo's ewa_lanczos

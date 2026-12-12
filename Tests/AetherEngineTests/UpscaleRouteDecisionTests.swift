@@ -87,12 +87,43 @@ struct UpscaleRouteDecisionTests {
         #expect(plan.mlOutputWidth == 2880 && plan.mlOutputHeight == 2160)
         #expect(plan.targetWidth == 2880 && plan.targetHeight == 2160)
         #expect(decision.logLine == "[Upscale] taken: 720x480 -> 2880x2160 (Lanczos)")
-        // EWA follows the same rule as at 720p: only where the ratio repeats.
+        // SD stays separable even where the ratio repeats (960x540 to 4K is 4x); EWA is for 720p and up.
         let ewa = UpscaleRouteDecision.decide(
             preference: true, osSupportsStage: true, source: geo(960, 540), isSDR: true, isDolbyVision: false,
             isEightBit420: true, display: CGSize(width: 3840, height: 2160), wirelessAirPlayRoute: false,
             demuxedAudioLive: false, mlScaleFactors: { _, _ in [] }, ewa: EWALanczosSettings())
-        #expect(ewa.plan?.scaler == .lanczos && ewa.plan?.ewa != nil)
+        #expect(ewa.plan?.scaler == .lanczos && ewa.plan?.ewa == nil)
+    }
+
+    /// The simulator builds no stage. The automatic route is refused there, as it was while it needed
+    /// MetalFX; Lanczos and line art keep the route they had there.
+    @Test func theSimulatorRefusesOnlyTheAutomaticRoute() {
+        let sd = UpscaleRouteDecision.decide(
+            preference: true, osSupportsStage: true, buildsAutomaticStage: false, source: geo(720, 480, 8, 9),
+            isSDR: true, isDolbyVision: false, isEightBit420: true, display: CGSize(width: 3840, height: 2160),
+            wirelessAirPlayRoute: false, demuxedAudioLive: false, mlScaleFactors: { _, _ in [] })
+        #expect(sd == .notTaken(.stageNotBuilt))
+        #expect(sd.logLine == "[Upscale] not taken (the upscale stage is not built for the simulator)")
+        let hd = UpscaleRouteDecision.decide(
+            preference: true, osSupportsStage: true, buildsAutomaticStage: false, source: geo(1280, 720),
+            isSDR: true, isDolbyVision: false, isEightBit420: true, display: CGSize(width: 3840, height: 2160),
+            wirelessAirPlayRoute: false, demuxedAudioLive: false, mlScaleFactors: { _, _ in [] })
+        #expect(hd.plan?.scaler == .lanczos)
+        let lineArt = UpscaleRouteDecision.decide(
+            preference: true, osSupportsStage: true, buildsAutomaticStage: false, source: geo(960, 540),
+            isSDR: true, isDolbyVision: false, isEightBit420: true, display: CGSize(width: 3840, height: 2160),
+            wirelessAirPlayRoute: false, demuxedAudioLive: false, mlScaleFactors: { _, _ in [] }, scaler: .lineArt)
+        #expect(lineArt.plan?.scaler == .lineArt)
+    }
+
+    /// VT can round its output past the plan's estimate; Lanczos only scales up, so such an ML output runs
+    /// the plan without its ML pass instead of failing the stage.
+    @Test func anMLOutputPastTheTargetDoesNotFit() throws {
+        let plan = try #require(decide(source: geo(720, 480, 8, 9)).plan)
+        #expect(plan.fitsTarget(mlOutputWidth: 1440, height: 960))
+        #expect(plan.fitsTarget(mlOutputWidth: 2880, height: 2160))
+        #expect(!plan.fitsTarget(mlOutputWidth: 2882, height: 960))
+        #expect(!plan.fitsTarget(mlOutputWidth: 1440, height: 2162))
     }
 
     @Test func mlNeverOvershootsTarget() throws {
