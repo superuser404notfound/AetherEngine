@@ -39,7 +39,7 @@ struct RecordingLookbackRingTests {
             var bytes = [UInt8](repeating: 0x47, count: payload)
             withUnsafeBytes(of: seq.bigEndian) { tag in for i in 0..<4 { bytes[i] = tag[i] } }
             seq += 1
-            bytes.withUnsafeBytes {
+            _ = bytes.withUnsafeBytes {
                 ring.append(packetBytes: $0, sourceStreamIndex: stream, pts: ts, dts: ts,
                             duration: duration, isKeyframe: key)
             }
@@ -223,6 +223,59 @@ struct RecordingLookbackRingTests {
         ring.waitPersisted()
         #expect(!labels.all.isEmpty)
         #expect(labels.all.allSatisfy { $0 == RecordingLookbackRing.persistQueueLabel })
+    }
+
+    // Code review: audio sent ahead of the video ended the scan before a keyframe at `from`.
+    @Test("audio sent ahead of the picture does not hide a keyframe from the pin")
+    func pinLooksPastAudioThatLeads() throws {
+        let ring = try Self.makeRing()
+        defer { ring.close() }
+        let tb90 = Int64(90_000)
+        func push(_ stream: Int32, _ ts: Int64, key: Bool) {
+            _ = [UInt8](repeating: 1, count: 100).withUnsafeBytes {
+                ring.append(packetBytes: $0, sourceStreamIndex: stream, pts: ts, dts: ts, duration: 0, isKeyframe: key)
+            }
+        }
+        // Audio for 10.5 s arrives before the keyframe at 10.0 s.
+        push(1, 48_000 * 10 + 24_000, key: true)
+        push(0, 10 * tb90, key: true)
+        push(0, 10 * tb90 + 3600, key: false)
+        let cursor = try #require(ring.pin(fromSourceSeconds: 10.2))
+        cursor.release()
+        #expect(cursor.firstSeq == 1)
+    }
+
+    // Code review: a packet the staging ceiling refused took no sequence number, so a replay could
+    // not see the gap it left.
+    @Test("a packet the ring refused still uses up its sequence number")
+    func refusedPacketLeavesAVisibleGap() throws {
+        let ring = try Self.makeRing(staging: 4096)
+        defer { ring.close() }
+        let hold = DispatchSemaphore(value: 0)
+        ring.persistHoldForTesting = { hold.wait() }
+        func push(_ n: Int64) -> UInt64? {
+            [UInt8](repeating: 1, count: 3000).withUnsafeBytes {
+                ring.append(packetBytes: $0, sourceStreamIndex: 0, pts: n * 3600, dts: n * 3600,
+                            duration: 3600, isKeyframe: true)
+            }
+        }
+        let first = try #require(push(0))
+        #expect(push(1) == nil)                                 // over the staging ceiling
+        ring.persistHoldForTesting = nil
+        hold.signal()
+        ring.waitPersisted()
+        #expect(push(2) == first + 2)
+    }
+
+    @Test("a cursor knows the span it covers, audio-only too")
+    func cursorSpan() throws {
+        let ring = try Self.makeRing(video: false)
+        defer { ring.close() }
+        var feed = Feed(video: false)
+        feed.append(seconds: 20, to: ring)
+        let cursor = try #require(ring.pin(fromSourceSeconds: 12.0))
+        cursor.release()
+        #expect(abs(cursor.spanSeconds - 8.0) < 0.001)
     }
 
     @Test("an audio-only ring starts at any packet")

@@ -29,13 +29,13 @@ struct LiveRecordingLookbackTapTests {
     }
 
     static func writerFactory(url: URL, params: UnsafeMutablePointer<AVCodecParameters>)
-        -> (RecordingReplay?) throws -> LiveRecordingSink {
-        { cursor in
+        -> () throws -> LiveRecordingWriter {
+        {
             try LiveRecordingWriter(
                 url: url,
                 streams: [RecordingStreamDescriptor(sourceStreamIndex: 0, timeBaseNum: 1, timeBaseDen: 90_000,
                                                     codecParameters: params, isVideo: true)],
-                ceilingBytes: 16 << 20, replay: cursor, onFailure: { _ in })
+                ceilingBytes: 16 << 20, onFailure: { _ in })
         }
     }
 
@@ -79,7 +79,7 @@ struct LiveRecordingLookbackTapTests {
             }
             usleep(2_000)
             let writer = try tap.install(Self.writerFactory(url: url, params: params),
-                                         replayFromSourceSeconds: 4.5) as! LiveRecordingWriter
+                                         replayFromSourceSeconds: 4.5)
             Self.waitForReplay(writer, seconds: 6)
             usleep(20_000)
             feeding.value = false
@@ -103,12 +103,12 @@ struct LiveRecordingLookbackTapTests {
             defer { tap.close() }
             for n in 0..<250 { Self.tap(frame: n, into: tap) }
             let a = try tap.install(Self.writerFactory(url: first, params: params),
-                                    replayFromSourceSeconds: 4.5) as! LiveRecordingWriter
+                                    replayFromSourceSeconds: 4.5)
             tap.setSink(nil)
             Self.waitForReplay(a, seconds: 6)
             a.finish(reason: .stoppedByHost)
             let b = try tap.install(Self.writerFactory(url: second, params: params),
-                                    replayFromSourceSeconds: 4.5) as! LiveRecordingWriter
+                                    replayFromSourceSeconds: 4.5)
             tap.setSink(nil)
             Self.waitForReplay(b, seconds: 6)
             b.finish(reason: .stoppedByHost)
@@ -131,16 +131,15 @@ struct LiveRecordingLookbackTapTests {
             defer { tap.close() }
             for n in 0..<250 { Self.tap(frame: n, into: tap) }
             let failures = FailureLog()
-            let sink = try tap.install({ replay in
+            let writer = try tap.install({
                 let writer = try LiveRecordingWriter(
                     url: url,
                     streams: [RecordingStreamDescriptor(sourceStreamIndex: 0, timeBaseNum: 1, timeBaseDen: 90_000,
                                                         codecParameters: params, isVideo: true)],
-                    ceilingBytes: 64 * 1024, replay: replay, onFailure: { failures.add($0) })
+                    ceilingBytes: 64 * 1024, onFailure: { failures.add($0) })
                 writer.beforeWriteForTesting = { usleep(300) }
                 return writer
             }, replayFromSourceSeconds: 4.5)
-            let writer = sink as! LiveRecordingWriter
             for n in 250..<450 { Self.tap(frame: n, into: tap) }   // 200 KB of live during the replay
             let deadline = Date().addingTimeInterval(20)
             while writer.isReplaying, Date() < deadline { usleep(1000) }
@@ -149,10 +148,103 @@ struct LiveRecordingLookbackTapTests {
             tap.setSink(nil)
             writer.finish(reason: .stoppedByHost)
             #expect(failures.all.isEmpty)
+            // Code review: the progress counts the lookback span once, not the chased live part.
+            #expect(abs(writer.lookbackSpanSeconds - 6.0) < 0.001)
             let dts = try LiveRecordingReplayTests.videoDTS(in: url)
             #expect(dts.count == 400)
             #expect(zip(dts, dts.dropFirst()).allSatisfy { $1 - $0 == 3600 })
         }
+    }
+
+    // Code review: a packet appended to the ring before the chase caught up, but handed to accept
+    // after it, was written twice.
+    @Test("a packet caught between the ring and accept is written once")
+    func caughtUpRaceWritesOnce() throws {
+        try Self.withParams { params in
+            let url = Self.tempTS()
+            defer { try? FileManager.default.removeItem(at: url) }
+            let tap = LiveRecordingTap()
+            tap.enableLookback(seconds: 60, videoStreamIndex: 0, timeBases: Self.timeBases)
+            defer { tap.close() }
+            for n in 0..<250 { Self.tap(frame: n, into: tap) }
+            let writer = try tap.install(Self.writerFactory(url: url, params: params),
+                                         replayFromSourceSeconds: 4.5)
+            // Frame 250 lands in the ring, then its accept waits until the chase has caught up.
+            tap.afterAppendForTesting = {
+                let deadline = Date().addingTimeInterval(10)
+                while writer.isReplaying, Date() < deadline { usleep(1000) }
+            }
+            Self.tap(frame: 250, into: tap)
+            tap.afterAppendForTesting = nil
+            for n in 251..<300 { Self.tap(frame: n, into: tap) }
+            tap.setSink(nil)
+            writer.finish(reason: .stoppedByHost)
+            let dts = try LiveRecordingReplayTests.videoDTS(in: url)
+            #expect(dts.count == 200)
+            #expect(zip(dts, dts.dropFirst()).allSatisfy { $1 - $0 == 3600 })
+        }
+    }
+
+    @Test("a lookback that holds nothing yet refuses a start in the past")
+    func emptyRingRefuses() throws {
+        let tap = LiveRecordingTap()
+        tap.enableLookback(seconds: 60, videoStreamIndex: 0, timeBases: Self.timeBases)
+        defer { tap.close() }
+        let url = Self.tempTS()
+        defer { try? FileManager.default.removeItem(at: url) }
+        #expect(throws: LiveRecordingTap.LookbackMiss(earliestSourceSeconds: nil)) {
+            try Self.withParams { params in
+                _ = try tap.install(Self.writerFactory(url: url, params: params), replayFromSourceSeconds: 1)
+            }
+        }
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+    }
+
+    // Code review: opening the file under the tap lock stalled the read loop for every recording.
+    @Test("building the writer does not hold up the read loop")
+    func slowFileOpenDoesNotBlockTheTap() throws {
+        try Self.withParams { params in
+            let url = Self.tempTS()
+            defer { try? FileManager.default.removeItem(at: url) }
+            let tap = LiveRecordingTap()
+            tap.enableLookback(seconds: 60, videoStreamIndex: 0, timeBases: Self.timeBases)
+            defer { tap.close() }
+            for n in 0..<50 { Self.tap(frame: n, into: tap) }
+            let tapTook = Flag(false)
+            let done = DispatchGroup()
+            done.enter()
+            Thread.detachNewThread {
+                usleep(50_000)
+                let start = Date()
+                Self.tap(frame: 50, into: tap)
+                tapTook.value = Date().timeIntervalSince(start) > 0.1
+                done.leave()
+            }
+            let factory = Self.writerFactory(url: url, params: params)
+            let writer = try tap.install({
+                usleep(300_000)
+                return try factory()
+            }, replayFromSourceSeconds: nil)
+            done.wait()
+            tap.setSink(nil)
+            writer.finish(reason: .stoppedByHost)
+            #expect(tapTook.value == false)
+        }
+    }
+
+    @Test("a stale ring directory of a dead process goes, a live one stays")
+    func staleDirectoriesOfDeadProcessesOnly() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lookback-root-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let mine = root.appendingPathComponent("\(getpid())-\(UUID().uuidString)")
+        let dead = root.appendingPathComponent("2147483000-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: mine, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: dead, withIntermediateDirectories: true)
+        LiveRecordingTap.removeStaleDirectories(in: root)
+        #expect(FileManager.default.fileExists(atPath: mine.path))
+        #expect(!FileManager.default.fileExists(atPath: dead.path))
+        #expect(LiveRecordingTap.makeDirectory().lastPathComponent.hasPrefix("\(getpid())-"))
     }
 
     @Test("without a lookback the tap keeps no ring and refuses a start in the past")

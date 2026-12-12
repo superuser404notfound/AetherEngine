@@ -2005,9 +2005,9 @@ try await engine.startRecording(to: fileURL, from: engine.currentTime)
 
 `from` is on the session axis, the one `currentTime`, `seekableLiveRange` and `seek(to:)` use. The file starts at the video keyframe at or before it (any packet on an audio-only channel). It then continues live with no gap and no repeated packet. It is still a stream copy of the source packets, so the original audio stays.
 
-**It needs `LoadOptions.recordingLookbackSeconds`.** The DVR buffers cannot serve this: on `.loopback` they hold remuxed fMP4 with bridged audio, not source packets. So the engine keeps a separate lookback of source packets, fed by the same tap the recording uses.
+**It needs `LoadOptions.recordingLookbackSeconds`.** The DVR buffers cannot serve this. On `.loopback` they hold remuxed fMP4 with bridged audio, not source packets. So the engine keeps a separate lookback of source packets, fed by the same tap the recording uses.
 
-- The cost is a second write of every source packet, into a ring of files in the temp directory: disk writes at the channel's bitrate and about `recordingLookbackSeconds` of it on disk. With 0, the default, nothing is kept and nothing is written.
+- The cost is a second write of every source packet, into a ring of files in the temp directory. That costs disk writes at the channel's bitrate and about `recordingLookbackSeconds` of it on disk. With 0, the default, nothing is kept and nothing is written.
 - The tap only copies a packet into memory. The ring writes to disk on its own queue, so playback never waits on it. If the disk falls far behind, the ring throws its history away and logs a `[Recording] lookback cleared` line.
 - The lookback starts empty at the load, at every source reopen (`liveSourceReset`, `reloadAtCurrentPosition`, a background return) and at every timestamp seam (a program boundary, a PTS rollback). So a file never spans a jump. After an SSAI ad break, for example, it reaches back only to the end of the break.
 - A timestamp that jumps more than 10 s ahead counts as a seam too. A network outage after which the source's clock simply ran on therefore empties the lookback as well.

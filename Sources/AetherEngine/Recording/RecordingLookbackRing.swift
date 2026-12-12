@@ -7,12 +7,12 @@ import AetherLibavutil
 /// The recording tap hands every packet it sees to `append` as well. That call only copies the bytes
 /// into memory; a serial queue of the ring's own writes them into chunk files, so the pump thread
 /// never waits on the disk. When the disk falls behind by more than `stagingCeilingBytes`, the ring
-/// throws its history away rather than grow memory: the reach shrinks, playback never waits.
+/// throws its history away rather than grow memory. The reach shrinks, playback never waits.
 ///
 /// The ring holds one continuous timestamp axis. A timestamp that goes back, or jumps ahead by more
 /// than `seamSeconds`, clears it first, so one session-to-source mapping places every packet in it.
 ///
-/// A recording takes a `RecordingLookbackCursor`: a snapshot of the packets from the start point at
+/// A recording takes a `RecordingLookbackCursor`, a snapshot of the packets from the start point at
 /// or before its `from` up to the newest one appended. The snapshot holds its chunk files and staged
 /// bytes itself, so eviction and clears go on underneath it and a replay never loses a packet.
 final class RecordingLookbackRing: @unchecked Sendable {
@@ -67,6 +67,8 @@ final class RecordingLookbackRing: @unchecked Sendable {
         let isKeyframe: Bool
         let seconds: Double
         let isStart: Bool
+        /// `seconds` plus the packet's own duration, so where the media it carries ends.
+        let endSeconds: Double
         let length: Int
         var location: Location
     }
@@ -85,7 +87,10 @@ final class RecordingLookbackRing: @unchecked Sendable {
     private var nextSeq: UInt64 = 0
     private var storedBytes = 0
     private var _stagedBytes = 0
+    /// Sequence numbers waiting for the disk, read from `pendingHead` on. An index rather than
+    /// `removeFirst`, which shifted the whole backlog per packet under the lock the read loop takes.
     private var pendingPersist: [UInt64] = []
+    private var pendingHead = 0
     private var persistScheduled = false
     private var chunks: [ChunkFile] = []
     private var lastSeamSeconds: [Int32: Double] = [:]
@@ -104,8 +109,9 @@ final class RecordingLookbackRing: @unchecked Sendable {
 
     init(directory: URL, lookbackSeconds: Double, videoStreamIndex: Int32?,
          timeBases: [Int32: AVRational], ceilingBytes: Int = 512 << 20,
-         stagingCeilingBytes: Int = 32 << 20, chunkBytes: Int = 8 << 20) throws {
+         stagingCeilingBytes: Int = 32 << 20, chunkBytes: Int = 8 << 20, firstSeq: UInt64 = 0) throws {
         self.directory = directory
+        self.nextSeq = firstSeq
         self.lookbackSeconds = lookbackSeconds
         self.videoStreamIndex = videoStreamIndex
         self.timeBases = timeBases
@@ -118,10 +124,12 @@ final class RecordingLookbackRing: @unchecked Sendable {
     deinit { close() }
 
     var clearCount: Int { lock.withLock { _clearCount } }
+    /// The number the next appended packet gets.
+    var nextSequence: UInt64 { lock.withLock { nextSeq } }
     var stagedBytes: Int { lock.withLock { _stagedBytes } }
     var pinnedCount: Int { lock.withLock { _pinnedCount } }
 
-    /// Where the earliest replay could start: a video keyframe, or any packet without video.
+    /// Where the earliest replay could start. That is a video keyframe, or any packet without video.
     var earliestStartSourceSeconds: Double? {
         lock.withLock { entries[head...].first(where: \.isStart)?.seconds }
     }
@@ -133,20 +141,22 @@ final class RecordingLookbackRing: @unchecked Sendable {
 
     // MARK: - Tap side (pump / demux thread, never blocks)
 
+    @discardableResult
     func append(packetBytes: UnsafeRawBufferPointer, sourceStreamIndex: Int32,
-                pts: Int64, dts: Int64, duration: Int64, isKeyframe: Bool) {
-        guard packetBytes.count > 0, let tb = timeBases[sourceStreamIndex], tb.den != 0 else { return }
+                pts: Int64, dts: Int64, duration: Int64, isKeyframe: Bool) -> UInt64? {
+        guard packetBytes.count > 0, let tb = timeBases[sourceStreamIndex], tb.den != 0 else { return nil }
         let ts = pts != Int64.min ? pts : dts
-        guard ts != Int64.min else { return }
+        guard ts != Int64.min else { return nil }
         let seconds = Double(ts) * Double(tb.num) / Double(tb.den)
         let order = dts != Int64.min ? dts : pts
         let orderSeconds = Double(order) * Double(tb.num) / Double(tb.den)
         let isVideo = sourceStreamIndex == videoStreamIndex
         let isStart = videoStreamIndex == nil || (isVideo && isKeyframe)
+        let endSeconds = seconds + Double(max(0, duration)) * Double(tb.num) / Double(tb.den)
         let bytes = Data(packetBytes)
 
         lock.lock()
-        guard !closed else { lock.unlock(); return }
+        guard !closed else { lock.unlock(); return nil }
         if videoStreamIndex == nil || isVideo {
             if let last = lastSeamSeconds[sourceStreamIndex],
                orderSeconds < last || orderSeconds - last > Self.seamSeconds {
@@ -156,16 +166,19 @@ final class RecordingLookbackRing: @unchecked Sendable {
         }
         if _stagedBytes + bytes.count > stagingCeilingBytes {
             clearLocked(reason: "staging overflow, the disk is behind")
+            // The refused packet still uses up a number, so a replay sees the gap it leaves.
+            nextSeq += 1
             let released = takeReleasesLocked()
             lock.unlock()
             dropOffThread(released)
-            return
+            return nil
         }
         let seq = nextSeq
         nextSeq += 1
         entries.append(Entry(seq: seq, streamIndex: sourceStreamIndex, pts: pts, dts: dts,
                              duration: duration, isKeyframe: isKeyframe, seconds: seconds,
-                             isStart: isStart, length: bytes.count, location: .staged(bytes)))
+                             isStart: isStart, endSeconds: endSeconds, length: bytes.count,
+                             location: .staged(bytes)))
         storedBytes += bytes.count
         _stagedBytes += bytes.count
         pendingPersist.append(seq)
@@ -176,6 +189,7 @@ final class RecordingLookbackRing: @unchecked Sendable {
         lock.unlock()
         dropOffThread(released)
         if schedule { persistQueue.async { [weak self] in self?.persist() } }
+        return seq
     }
 
     // MARK: - Recording side
@@ -195,11 +209,12 @@ final class RecordingLookbackRing: @unchecked Sendable {
     func pin(fromSourceSeconds from: Double) -> RecordingLookbackCursor? {
         lock.lock()
         defer { lock.unlock() }
+        // The whole window, not up to the first later pts. Packets arrive in decode order across
+        // streams, and audio sent ahead of the picture would end the scan before a keyframe that
+        // is still at or before `from`.
         var startIndex: Int?
-        var index = head
-        while index < entries.count, entries[index].seconds <= from + 1e-6 {
-            if entries[index].isStart { startIndex = index }
-            index += 1
+        for index in head..<entries.count where entries[index].isStart && entries[index].seconds <= from + 1e-6 {
+            startIndex = index
         }
         guard let startIndex else { return nil }
         _pinnedCount += 1
@@ -230,6 +245,7 @@ final class RecordingLookbackRing: @unchecked Sendable {
         head = 0
         chunks.removeAll()
         pendingPersist.removeAll()
+        pendingHead = 0
         storedBytes = 0
         _stagedBytes = 0
         let released = takeReleasesLocked()
@@ -267,6 +283,7 @@ final class RecordingLookbackRing: @unchecked Sendable {
         head = 0
         chunks.removeAll()
         pendingPersist.removeAll()
+        pendingHead = 0
         storedBytes = 0
         _stagedBytes = 0
         lastSeamSeconds = [:]
@@ -296,12 +313,12 @@ final class RecordingLookbackRing: @unchecked Sendable {
             storedBytes -= dropped.length
             switch dropped.location {
             case .staged: _stagedBytes -= dropped.length
-            case .disk(let chunk, _, _): releasing.append(chunk)
+            case .disk: break   // the chunk still sits in `chunks` and leaves through it below
             }
             entries[index].location = .staged(Data())
         }
         head = cut
-        // Chunks are in sequence order: one whose successor starts at or before the head is spent.
+        // Chunks are in sequence order, so one whose successor starts at or before the head is spent.
         let firstSeq = entries[head].seq
         while chunks.count > 1, chunks[1].firstSeq <= firstSeq { releasing.append(chunks.removeFirst()) }
         if head > 4096, head * 2 > entries.count {
@@ -322,12 +339,15 @@ final class RecordingLookbackRing: @unchecked Sendable {
         #endif
         while true {
             lock.lock()
-            guard !pendingPersist.isEmpty else {
+            guard pendingHead < pendingPersist.count else {
+                pendingPersist.removeAll(keepingCapacity: true)
+                pendingHead = 0
                 persistScheduled = false
                 lock.unlock()
                 return
             }
-            let seq = pendingPersist.removeFirst()
+            let seq = pendingPersist[pendingHead]
+            pendingHead += 1
             guard let index = entryIndex(seq: seq), case .staged(let bytes) = entries[index].location else {
                 lock.unlock()
                 continue
@@ -365,6 +385,9 @@ final class RecordingLookbackRing: @unchecked Sendable {
 final class RecordingLookbackCursor: @unchecked Sendable {
     private var entries: [RecordingLookbackRing.Entry]
     private var position = 0
+    /// How much media the snapshot covers, from its first packet to the end of its last.
+    let spanSeconds: Double
+
     /// The sequence number of the first packet in the snapshot.
     let firstSeq: UInt64?
     /// The sequence number of the last packet `next()` handed out.
@@ -376,6 +399,7 @@ final class RecordingLookbackCursor: @unchecked Sendable {
     fileprivate init(entries: [RecordingLookbackRing.Entry], ring: RecordingLookbackRing) {
         self.entries = entries
         self.firstSeq = entries.first?.seq
+        self.spanSeconds = (entries.map(\.endSeconds).max() ?? 0) - (entries.first?.seconds ?? 0)
         self.ring = ring
     }
 

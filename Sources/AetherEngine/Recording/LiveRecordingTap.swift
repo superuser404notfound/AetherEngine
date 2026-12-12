@@ -5,10 +5,10 @@ import AetherLibavutil
 /// The recording tap both live routes share (AE#560, AE#1257).
 ///
 /// The route's read loop hands every source packet to `tap`. The tap feeds the lookback ring when
-/// the session asked for one, then the running recording, if any. Both happen under one lock, and
-/// `install` pins the ring and installs the new recording under the same lock, so every packet is
-/// either in the cursor the recording replays or goes to the recording live, never both and never
-/// neither.
+/// the session asked for one, then the running recording, if any. The packet keeps the sequence
+/// number the ring gave it, and a recording that replays the ring drops every packet whose number
+/// it already replayed. `install` pins the ring and installs the recording under the tap's lock. So
+/// every packet reaches the file exactly once, either from the ring or live.
 final class LiveRecordingTap: @unchecked Sendable {
 
     /// `from` is older than anything the ring can replay from. `earliestSourceSeconds` is where it
@@ -16,6 +16,11 @@ final class LiveRecordingTap: @unchecked Sendable {
     struct LookbackMiss: Error, Equatable {
         let earliestSourceSeconds: Double?
     }
+
+    #if DEBUG
+    /// Test-only: runs on the read loop between the ring append and the hand-off to the sink.
+    nonisolated(unsafe) var afterAppendForTesting: (() -> Void)?
+    #endif
 
     private let lock = NSLock()
     private var sink: LiveRecordingSink?
@@ -27,9 +32,13 @@ final class LiveRecordingTap: @unchecked Sendable {
     /// its read loop runs. A ring that cannot be created leaves the lookback off and says so.
     func enableLookback(seconds: Double, videoStreamIndex: Int32?, timeBases: [Int32: AVRational]) {
         guard seconds > 0 else { return }
+        // A replacement ring numbers on from the old one, so a replay that spans the swap sees the
+        // break as a gap rather than resuming at a reused number.
+        let firstSeq = lock.withLock { ring?.nextSequence ?? 0 }
         do {
             let made = try RecordingLookbackRing(directory: Self.makeDirectory(), lookbackSeconds: seconds,
-                                                 videoStreamIndex: videoStreamIndex, timeBases: timeBases)
+                                                 videoStreamIndex: videoStreamIndex, timeBases: timeBases,
+                                                 firstSeq: firstSeq)
             let old = lock.withLock { () -> RecordingLookbackRing? in
                 let old = ring
                 ring = made
@@ -58,56 +67,57 @@ final class LiveRecordingTap: @unchecked Sendable {
         let pts = packet.pointee.pts, dts = packet.pointee.dts, duration = packet.pointee.duration
         let key = (packet.pointee.flags & AV_PKT_FLAG_KEY) != 0
         lock.lock()
-        ring?.append(packetBytes: bytes, sourceStreamIndex: index, pts: pts, dts: dts,
-                     duration: duration, isKeyframe: key)
+        let seq = ring?.append(packetBytes: bytes, sourceStreamIndex: index, pts: pts, dts: dts,
+                               duration: duration, isKeyframe: key)
         let current = sink
         lock.unlock()
+        #if DEBUG
+        afterAppendForTesting?()
+        #endif
         current?.accept(packetBytes: bytes, sourceStreamIndex: index, pts: pts, dts: dts,
-                        duration: duration, isKeyframe: key)
+                        duration: duration, isKeyframe: key, ringSeq: seq)
     }
 
     func setSink(_ new: LiveRecordingSink?) {
         lock.withLock { sink = new }
     }
 
-    /// Installs the sink `makeSink` builds. With `from`, the sink first gets a cursor over the ring
-    /// from the start point at or before it; a `from` at or past the newest packet gets no cursor
-    /// and starts at the next keyframe like a plain recording. Throws `LookbackMiss` when the ring
-    /// cannot reach `from`, or whatever `makeSink` throws.
+    /// Installs the writer `makeWriter` builds. With `from`, the writer first replays the ring from
+    /// the start point at or before it. A `from` at or past the newest packet replays nothing and
+    /// starts at the next keyframe like a plain recording. Throws `LookbackMiss` when the ring cannot
+    /// reach `from` (the half-made file is removed), or whatever `makeWriter` throws.
     ///
-    /// The sink is built under the tap's lock: that is what makes the pin and the install one
-    /// step. It costs the read loop the time it takes to open the file.
+    /// The writer, and with it the file, is built before the lock is taken, so the read loop never
+    /// waits for a file open. Only the pin and the install share the lock.
     @discardableResult
-    func install(_ makeSink: (RecordingReplay?) throws -> LiveRecordingSink,
-                 replayFromSourceSeconds from: Double?) throws -> LiveRecordingSink {
+    func install(_ makeWriter: () throws -> LiveRecordingWriter,
+                 replayFromSourceSeconds from: Double?) throws -> LiveRecordingWriter {
+        let writer = try makeWriter()
         lock.lock()
-        defer { lock.unlock() }
-        var cursor: RecordingLookbackCursor?
-        if let from {
-            guard let ring else { throw LookbackMiss(earliestSourceSeconds: nil) }
-            if let newest = ring.newestSourceSeconds, from < newest {
-                guard let pinned = ring.pin(fromSourceSeconds: from) else {
-                    throw LookbackMiss(earliestSourceSeconds: ring.earliestStartSourceSeconds)
-                }
-                cursor = pinned
-            }
-        }
-        let replay = cursor.map { pinned in
-            RecordingReplay(cursor: pinned, chase: { [weak self] after, caughtUp in
-                guard let self else { caughtUp(); return nil }
-                self.lock.lock()
-                defer { self.lock.unlock() }
-                if let next = self.ring?.pin(afterSeq: after) { return next }
-                caughtUp()
-                return nil
-            })
-        }
         do {
-            let made = try makeSink(replay)
-            sink = made
-            return made
+            if let from {
+                guard let ring else { throw LookbackMiss(earliestSourceSeconds: nil) }
+                guard let newest = ring.newestSourceSeconds else { throw LookbackMiss(earliestSourceSeconds: nil) }
+                if from < newest {
+                    guard let cursor = ring.pin(fromSourceSeconds: from) else {
+                        throw LookbackMiss(earliestSourceSeconds: ring.earliestStartSourceSeconds)
+                    }
+                    writer.attachReplay(RecordingReplay(cursor: cursor, chase: { [weak self] after, caughtUp in
+                        guard let self else { caughtUp(); return nil }
+                        self.lock.lock()
+                        defer { self.lock.unlock() }
+                        if let next = self.ring?.pin(afterSeq: after) { return next }
+                        caughtUp()
+                        return nil
+                    }))
+                }
+            }
+            sink = writer
+            lock.unlock()
+            return writer
         } catch {
-            cursor?.release()
+            lock.unlock()
+            writer.discard()
             throw error
         }
     }
@@ -128,17 +138,33 @@ final class LiveRecordingTap: @unchecked Sendable {
     private static let cleanup = NSLock()
     nonisolated(unsafe) private static var cleanedStale = false
 
-    /// A fresh directory per ring under `AetherRecordingLookback`. The first ring of a process
-    /// removes what a crashed run left there.
-    static func makeDirectory() -> URL {
-        let root = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+    static var directoryRoot: URL {
+        URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
             .appendingPathComponent("AetherRecordingLookback", isDirectory: true)
-        cleanup.withLock {
-            if !cleanedStale {
-                cleanedStale = true
-                try? FileManager.default.removeItem(at: root)
-            }
+    }
+
+    /// A fresh directory per ring, named `<pid>-<uuid>`. The first ring of a process sweeps, off the
+    /// calling thread, what crashed processes left behind.
+    static func makeDirectory() -> URL {
+        let root = directoryRoot
+        let sweep = cleanup.withLock { () -> Bool in
+            defer { cleanedStale = true }
+            return !cleanedStale
         }
-        return root.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        if sweep {
+            DispatchQueue.global(qos: .utility).async { removeStaleDirectories(in: root) }
+        }
+        return root.appendingPathComponent("\(getpid())-\(UUID().uuidString)", isDirectory: true)
+    }
+
+    /// Removes the ring directories whose process is gone. A process that still runs (another
+    /// engine on the same temp directory) keeps its own.
+    static func removeStaleDirectories(in root: URL) {
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: root.path) else { return }
+        for name in names {
+            let pidText = name.split(separator: "-", maxSplits: 1).first.map(String.init) ?? ""
+            if let pid = pid_t(pidText), pid > 0, kill(pid, 0) == 0 || errno == EPERM { continue }
+            try? FileManager.default.removeItem(at: root.appendingPathComponent(name))
+        }
     }
 }

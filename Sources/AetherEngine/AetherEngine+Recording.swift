@@ -30,7 +30,7 @@ public extension AetherEngine {
     ///
     /// The file starts at the video keyframe at or before `from` (any packet on an audio-only
     /// channel) and continues live with no gap and no repeated packet. Everything else is the
-    /// contract of `startRecording(to:)`: a stream copy of the source packets into MPEG-TS.
+    /// contract of `startRecording(to:)`. It is a stream copy of the source packets into MPEG-TS.
     ///
     /// It needs `LoadOptions.recordingLookbackSeconds`, which keeps that much of the source on disk.
     /// A `from` the lookback no longer holds throws `RecordingFailure.lookbackUnavailable` with the
@@ -69,18 +69,17 @@ extension AetherEngine {
 
         let descriptors = host.recordingStreamDescriptors()
         let onFailure = makeRecordingFailureHandler()
-        let sink: LiveRecordingSink
+        let writer: LiveRecordingWriter
         do {
-            sink = try host.recordingTap.install({ replay in
+            writer = try host.recordingTap.install({
                 try LiveRecordingWriter(url: url, streams: descriptors,
                                         ceilingBytes: Self.recordingQueueCeilingBytes,
-                                        replay: replay, onFailure: onFailure)
+                                        onFailure: onFailure)
             }, replayFromSourceSeconds: from.map { recordingSourceSeconds(forSession: $0) })
         } catch let miss as LiveRecordingTap.LookbackMiss {
             throw RecordingFailure.lookbackUnavailable(
                 earliestSessionSeconds: miss.earliestSourceSeconds.map { recordingSessionSeconds(forSource: $0) })
         }
-        guard let writer = sink as? LiveRecordingWriter else { throw RecordingFailure.writeFailed("no writer") }
 
         activeRecording = writer
         activeRecordingHost = host
@@ -245,7 +244,7 @@ extension AetherEngine {
                                      startedAt: previous.startedAt,
                                      bytesWritten: writer.bytesWritten,
                                      durationSeconds: Date().timeIntervalSince(previous.startedAt)
-                                        + writer.replayedMediaSeconds)
+                                        + writer.lookbackSpanSeconds)
         // Assign only on a real change, so an idle recording does not churn Combine.
         guard next != previous else { return }
         recordingState = .recording(next)

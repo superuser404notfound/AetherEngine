@@ -5867,7 +5867,7 @@ extension HLSSegmentProducer: LiveRecordingHost {
         makeRecordingDescriptors()
     }
 
-    /// The body of `recordingStreamDescriptors`, callable off the main actor: the demuxers are
+    /// The body of `recordingStreamDescriptors`, callable off the main actor. The demuxers are
     /// `let`s, so the lookback can be set up wherever the producer is built.
     nonisolated func makeRecordingDescriptors() -> [RecordingStreamDescriptor] {
         var out: [RecordingStreamDescriptor] = []

@@ -1291,12 +1291,12 @@ ffmpeg -i in.ts -c copy -f hls -hls_time 4 -hls_list_size 0 -hls_flags independe
 aetherctl hlsfixture --segments-dir segs --port 8131 &
 sleep 30
 aetherctl play --live --seconds 30 --record /tmp/rec.ts --record-behind 20 http://127.0.0.1:8131/media.m3u8
-ffmpeg -i /tmp/rec.ts -frames:v 1 first.png        # the counter: the keyframe at or before `from`
+ffmpeg -i /tmp/rec.ts -frames:v 1 first.png        # the counter shows the keyframe at or before `from`
 ffprobe -v error -select_streams v -show_entries packet=dts -of csv=p=0 /tmp/rec.ts \
   | awk 'NR>1 && $1-p!=3600 {bad++} {p=$1} END {print bad+0, "steps off"}'
 ```
 
-Measured on both routes (add `--sw` for the software one): the first frame showed the keyframe right before `from`, and 0 steps were off.
+Measured on both routes (add `--sw` for the software one). The first frame showed the keyframe right before `from`, and 0 steps were off.
 
 A requested recording that produces no bytes, or that ends `.failed`, is also exit 3. So a capability the flag asked for and did not get fails the run, instead of hiding in a green run's log.
 

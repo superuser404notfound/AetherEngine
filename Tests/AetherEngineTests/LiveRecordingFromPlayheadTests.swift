@@ -29,7 +29,7 @@ struct LiveRecordingFromPlayheadTests {
     }
 
     private func writer(of engine: AetherEngine) throws -> LiveRecordingWriter {
-        try #require(engine.activeRecording as? LiveRecordingWriter)
+        try #require(engine.activeRecording)
     }
 
     @Test("a point behind the edge starts the file at the keyframe at or before it")
