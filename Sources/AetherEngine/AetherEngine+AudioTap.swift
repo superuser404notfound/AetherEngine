@@ -146,15 +146,14 @@ extension AetherEngine {
             httpHeaders: loadedOptions.httpHeaders, credentialOrigin: masterURL)
         let decoder = AudioTapSegmentDecoder(channels: channels)
         let base = AudioTapBaseBox(masterURL)
-        // The live edge stays nil until AVPlayer reports one, so live mode falls back to a
-        // holdback estimate instead of aligning against 0.
+        // AVPlayer's seekable end, on the item axis like the playhead below. It stays nil until
+        // AVPlayer reports one, so live mode falls back to a holdback estimate instead of 0.
         let liveEdgeMirror = AtomicOptionalDouble(nil)
-        let initialEdge = max(nativeHost?.seekableEnd ?? 0, clock.liveEdgeTime)
-        if initialEdge.isFinite, initialEdge > 0 {
-            liveEdgeMirror.set(initialEdge)
-        }
         let cancellables = AudioTapCancellablesBox()
         if let host = nativeHost {
+            if host.seekableEnd.isFinite, host.seekableEnd > 0 {
+                liveEdgeMirror.set(host.seekableEnd)
+            }
             cancellables.store(
                 host.$seekableEnd.sink { value in
                     if value.isFinite, value > 0 {
@@ -163,13 +162,6 @@ extension AetherEngine {
                 }
             )
         }
-        cancellables.store(
-            clock.$liveEdgeTime.sink { value in
-                if value.isFinite, value > 0 {
-                    liveEdgeMirror.set(value)
-                }
-            }
-        )
         let deps = AudioTapHLSReader.Dependencies(
             // nil until AVPlayer's first tick, so cold start never latches the mirror's 0 default.
             playhead: { [mirror = renderedPositionMirror] in

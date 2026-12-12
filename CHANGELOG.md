@@ -42,11 +42,13 @@ the public-API contract.
 
 ### Fixed
 
-- **The audio tap on a live remote-HLS channel stays with the playhead.** The reader used to start at
-  the oldest segment in the live playlist and stamp it with the current playhead, so a consumer such as
-  live captions ran 10 to 30 s behind the speech. It now starts at the segment covering the playhead,
-  measured against AVPlayer's live edge, keeps that placement as the playlist moves on, and re-anchors with a discontinuity after a seek, a segment
-  rollover it fell behind on, or Jump to Live.
+- **The audio tap on a live remote-HLS channel stays with the playhead (PR #1258).** The reader used to
+  start at the oldest segment in the live playlist and stamp it with the current playhead, so a consumer
+  such as live captions ran 10 to 30 s behind the speech. It now starts at the segment under the playhead
+  and stamps it where AVPlayer plays it, placed against AVPlayer's seekable end plus its holdback. Measured
+  with `aetherctl play --live --native-hls --audio-stats` on a 6 s segment origin: the tap fetches the
+  segment AVPlayer joins on, holds a steady 10 s lead with no gaps over 90 s, and asks for the playlist
+  once per segment instead of four times a second. A seek or Jump to Live re-anchors with a discontinuity.
 
 - **A playlist that declares a large body no longer reserves it up front (AE#1257).** The bounded fetch took the
   server's Content-Length as a reason to reserve up to 8 MB before a byte arrived, and an IPTV playlist that

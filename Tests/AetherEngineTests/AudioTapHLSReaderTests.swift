@@ -118,68 +118,63 @@ final class AudioTapHLSReaderTests: XCTestCase {
         )
     }
 
-    func testLiveStepAlignsToPlayheadAndLiveEdgeInsteadOfStaleBacklog() async {
-        // 6 x 6s = 36s live window (seq 100..105). AVPlayer playhead=100, liveEdge=112:
-        // seq 100..103 end <= 100 (stale backlog); seq 104 is 100..106, seq 105 is 106..112.
-        let playhead = Box<Double>(100.0)
-        let liveEdge = Box<Double>(112.0)
-        let fetchedSeq = Box<[Int]>([])
-        let emitted = Box<[AudioTapBuffer]>([])
-        let pl = livePlaylist(mediaSequence: 100, count: 6, segmentDuration: 6)
+    /// A live reader over boxes the test moves. `liveEdge` is AVPlayer's seekable end, which sits
+    /// three target durations before the end of AVPlayer's playlist (measured on macOS 27.2: 18.0
+    /// with a 6 x 6 s window loaded to 36). In these windows that puts segment n at
+    /// `edge + 18 - 6 * (newest - n + 1)`.
+    private func liveReader(playhead: Box<Double?>, liveEdge: Box<Double?>, playlist: Box<HLSMediaPlaylist>,
+                            fetchedSeq: Box<[Int]>, emitted: Box<[AudioTapBuffer]>,
+                            failing: Set<Int> = []) -> AudioTapHLSReader {
+        struct FetchFailed: Error {}
         let seg = wav(seconds: 6)
-        let deps = AudioTapHLSReader.Dependencies(
+        return AudioTapHLSReader(deps: AudioTapHLSReader.Dependencies(
             playhead: { playhead.value },
             liveEdge: { liveEdge.value },
             mediaURL: URL(string: "https://h/live.m3u8")!,
-            fetchPlaylist: { _ in pl },
+            fetchPlaylist: { _ in playlist.value },
             fetchSegment: { uri, _ in
                 let seq = Int(uri.dropFirst(1).replacingOccurrences(of: ".ts", with: "")) ?? -1
                 fetchedSeq.value.append(seq)
+                if failing.contains(seq) { throw FetchFailed() }
                 return seg
             },
             decodeSegment: { AudioTapSegmentDecoder().decode(selfContainedSegment: $0) },
             emit: { emitted.value.append($0) }
-        )
-        let reader = AudioTapHLSReader(deps: deps)
+        ))
+    }
+
+    func testPR1258LiveJoinStartsAtTheSegmentUnderThePlayheadNotTheNewest() async {
+        // Window seq 100..105, AVPlayer at its holdback point: playhead 100, seekable end 100, so
+        // the playlist ends at 118 and seq 103 is 100..106. The newest, seq 105, plays at 112.
+        let playhead = Box<Double?>(100.0)
+        let liveEdge = Box<Double?>(100.0)
+        let playlist = Box(livePlaylist(mediaSequence: 100))
+        let fetchedSeq = Box<[Int]>([])
+        let emitted = Box<[AudioTapBuffer]>([])
+        let reader = liveReader(playhead: playhead, liveEdge: liveEdge, playlist: playlist,
+                                fetchedSeq: fetchedSeq, emitted: emitted)
 
         let step1 = await reader.stepLive()
         XCTAssertEqual(step1, .decoded)
-        XCTAssertEqual(fetchedSeq.value, [104])
+        XCTAssertEqual(fetchedSeq.value, [103])
         XCTAssertTrue(emitted.value.first?.discontinuity ?? false)
         XCTAssertEqual(emitted.value.first?.sourceTime ?? -1, 100.0, accuracy: 0.05)
 
-        // Second step decodes seq 105 (106..112) and paces held buffers at playhead + lead (110s).
         let step2 = await reader.stepLive()
         XCTAssertEqual(step2, .decoded)
-        XCTAssertEqual(fetchedSeq.value, [104, 105])
-        XCTAssertLessThan(emitted.value.count, AudioTapController.streamCapacity)
+        XCTAssertEqual(fetchedSeq.value, [103, 104])
         let maxEmittedStart = emitted.value.map(\.sourceTime).max() ?? 0
-        XCTAssertLessThan(maxEmittedStart, playhead.value + AudioTapDefaults.leadSeconds)
+        XCTAssertLessThan(maxEmittedStart, 100.0 + AudioTapDefaults.leadSeconds)
     }
 
-    func testLiveStepWaitsForValidPlayheadAndAdvancesPastFailedSegment() async {
-        struct FetchFailed: Error {}
+    func testPR1258LiveWaitsForAPlayheadAndStepsPastAFailedSegment() async {
         let playhead = Box<Double?>(nil)
-        let liveEdge = Box<Double>(62.0)
+        let liveEdge = Box<Double?>(50.0)
+        let playlist = Box(livePlaylist(mediaSequence: 200))
         let fetchedSeq = Box<[Int]>([])
         let emitted = Box<[AudioTapBuffer]>([])
-        let pl = livePlaylist(mediaSequence: 200, count: 6, segmentDuration: 6)
-        let seg = wav(seconds: 6)
-        let deps = AudioTapHLSReader.Dependencies(
-            playhead: { playhead.value },
-            liveEdge: { liveEdge.value },
-            mediaURL: URL(string: "https://h/live.m3u8")!,
-            fetchPlaylist: { _ in pl },
-            fetchSegment: { uri, _ in
-                let seq = Int(uri.dropFirst(1).replacingOccurrences(of: ".ts", with: "")) ?? -1
-                fetchedSeq.value.append(seq)
-                if seq == 204 { throw FetchFailed() }
-                return seg
-            },
-            decodeSegment: { AudioTapSegmentDecoder().decode(selfContainedSegment: $0) },
-            emit: { emitted.value.append($0) }
-        )
-        let reader = AudioTapHLSReader(deps: deps)
+        let reader = liveReader(playhead: playhead, liveEdge: liveEdge, playlist: playlist,
+                                fetchedSeq: fetchedSeq, emitted: emitted, failing: [203])
 
         // Cold-start nil and 0.0 must not anchor or fetch.
         let coldNil = await reader.stepLive()
@@ -189,46 +184,33 @@ final class AudioTapHLSReaderTests: XCTestCase {
         XCTAssertEqual(coldZero, .slept)
         XCTAssertTrue(fetchedSeq.value.isEmpty)
 
-        // Playhead=50, liveEdge=62 -> seq 204 (50..56) fails with 404, cursor advances to seq 205 (56..62).
+        // Playhead 50, edge 50: seq 203 (50..56) fails, the cursor moves on to seq 204 (56..62).
         playhead.value = 50.0
         let failedStep = await reader.stepLive()
         XCTAssertEqual(failedStep, .slept)
-        XCTAssertEqual(fetchedSeq.value, [204])
+        XCTAssertEqual(fetchedSeq.value, [203])
 
         let recoveredStep = await reader.stepLive()
         XCTAssertEqual(recoveredStep, .decoded)
-        XCTAssertEqual(fetchedSeq.value, [204, 205])
+        XCTAssertEqual(fetchedSeq.value, [203, 204])
         XCTAssertTrue(emitted.value.first?.discontinuity ?? false)
         XCTAssertEqual(emitted.value.first?.sourceTime ?? -1, 56.0, accuracy: 0.05)
     }
 
-    func testLiveStepReanchorsOnJumpToLive() async {
-        let playhead = Box<Double>(100.0)
-        let liveEdge = Box<Double>(118.0)
+    func testPR1258LiveReanchorsOnJumpToLive() async {
+        let playhead = Box<Double?>(100.0)
+        let liveEdge = Box<Double?>(100.0)
+        let playlist = Box(livePlaylist(mediaSequence: 300))
         let fetchedSeq = Box<[Int]>([])
         let emitted = Box<[AudioTapBuffer]>([])
-        let pl = livePlaylist(mediaSequence: 300, count: 6, segmentDuration: 6)
-        let seg = wav(seconds: 6)
-        let deps = AudioTapHLSReader.Dependencies(
-            playhead: { playhead.value },
-            liveEdge: { liveEdge.value },
-            mediaURL: URL(string: "https://h/live.m3u8")!,
-            fetchPlaylist: { _ in pl },
-            fetchSegment: { uri, _ in
-                let seq = Int(uri.dropFirst(1).replacingOccurrences(of: ".ts", with: "")) ?? -1
-                fetchedSeq.value.append(seq)
-                return seg
-            },
-            decodeSegment: { AudioTapSegmentDecoder().decode(selfContainedSegment: $0) },
-            emit: { emitted.value.append($0) }
-        )
-        let reader = AudioTapHLSReader(deps: deps)
+        let reader = liveReader(playhead: playhead, liveEdge: liveEdge, playlist: playlist,
+                                fetchedSeq: fetchedSeq, emitted: emitted)
 
-        // Initial join at playhead=100, liveEdge=118 -> seq 303 (100..106).
+        // Join at playhead 100 -> seq 303 (100..106).
         _ = await reader.stepLive()
         XCTAssertEqual(fetchedSeq.value, [303])
 
-        // Jump to Live: playhead advances to 114 (beyond lastEmittedEndPTS + tolerance).
+        // Jump to Live: the playhead lands at 114, past what the tap emitted.
         playhead.value = 114.0
         let reanchor = await reader.stepLive()
         XCTAssertEqual(reanchor, .reanchored)
@@ -237,50 +219,106 @@ final class AudioTapHLSReaderTests: XCTestCase {
         XCTAssertEqual(afterJump, .decoded)
         XCTAssertEqual(fetchedSeq.value, [303, 305])
         let jumpBuffers = emitted.value.filter { $0.sourceTime >= 112.0 }
-        XCTAssertFalse(jumpBuffers.isEmpty)
+        XCTAssertEqual(jumpBuffers.first?.sourceTime ?? -1, 112.0, accuracy: 0.05)
         XCTAssertTrue(jumpBuffers.first?.discontinuity ?? false)
     }
 
-    func testLiveStepKeepsAlignmentWhenPlaylistAdvancesBeforeLiveEdge() async {
-        // The tap's own playlist fetch can see a new segment before AVPlayer reloads and moves
-        // seekableEnd. Aligning that fetch against the stale edge would shift every start back one
-        // segment and trip the drift re-anchor; the reader extends its mapping by EXTINF instead.
-        let playhead = Box<Double>(100.0)
-        let liveEdge = Box<Double>(112.0)
-        let playlist = Box<HLSMediaPlaylist>(livePlaylist(mediaSequence: 100, count: 6, segmentDuration: 6))
+    func testPR1258LiveKeepsItsPlacementWhenThePlaylistAdvancesBeforeTheEdge() async {
+        // The tap's own fetch can list a segment AVPlayer has not reloaded yet. Measured against
+        // that stale edge it would land a segment early; the placement must not move back.
+        let playhead = Box<Double?>(100.0)
+        let liveEdge = Box<Double?>(100.0)
+        let playlist = Box(livePlaylist(mediaSequence: 100))
         let fetchedSeq = Box<[Int]>([])
         let emitted = Box<[AudioTapBuffer]>([])
-        let seg = wav(seconds: 6)
-        let deps = AudioTapHLSReader.Dependencies(
-            playhead: { playhead.value },
-            liveEdge: { liveEdge.value },
-            mediaURL: URL(string: "https://h/live.m3u8")!,
-            fetchPlaylist: { _ in playlist.value },
-            fetchSegment: { uri, _ in
-                let seq = Int(uri.dropFirst(1).replacingOccurrences(of: ".ts", with: "")) ?? -1
-                fetchedSeq.value.append(seq)
-                return seg
-            },
-            decodeSegment: { AudioTapSegmentDecoder().decode(selfContainedSegment: $0) },
-            emit: { emitted.value.append($0) }
-        )
-        let reader = AudioTapHLSReader(deps: deps)
+        let reader = liveReader(playhead: playhead, liveEdge: liveEdge, playlist: playlist,
+                                fetchedSeq: fetchedSeq, emitted: emitted)
 
-        // Join: seq 104 (100..106), then seq 105 (106..112).
+        // Join: seq 103 (100..106), 104 (106..112).
         _ = await reader.stepLive()
         _ = await reader.stepLive()
-        XCTAssertEqual(fetchedSeq.value, [104, 105])
+        XCTAssertEqual(fetchedSeq.value, [103, 104])
 
-        // Play on and drain the held buffers; the playlist gains seq 106 while the edge stays at 112.
-        playhead.value = 103.0
-        playlist.value = livePlaylist(mediaSequence: 101, count: 6, segmentDuration: 6)
+        // Play on. The playlist gains seq 106 while the edge stays at 100.
+        playhead.value = 110.0
+        playlist.value = livePlaylist(mediaSequence: 101)
         var steps: [AudioTapHLSReader.StepResult] = []
-        for _ in 0..<3 { steps.append(await reader.stepLive()) }
+        for _ in 0..<6 { steps.append(await reader.stepLive()) }
 
         XCTAssertFalse(steps.contains(.reanchored))
-        XCTAssertEqual(fetchedSeq.value, [104, 105, 106])
-        let seq106 = emitted.value.filter { $0.sourceTime >= 111.9 }
-        XCTAssertEqual(seq106.first?.sourceTime ?? -1, 112.0, accuracy: 0.05)
+        XCTAssertEqual(fetchedSeq.value, [103, 104, 105, 106])
+        let seq106 = emitted.value.filter { $0.sourceTime >= 117.9 }
+        XCTAssertEqual(seq106.first?.sourceTime ?? -1, 118.0, accuracy: 0.05)
         XCTAssertEqual(emitted.value.filter(\.discontinuity).count, 1)
+    }
+
+    func testPR1258LiveJoinOnANewerPlaylistIsCorrectedByTheNextMeasurement() async {
+        // AVPlayer holds seq 100..105 (seq n at 82 + 6 * (n - 100)), seekable end 100. The tap's
+        // first fetch already lists seq 106, so it measures every segment 6 s early.
+        let playhead = Box<Double?>(100.0)
+        let liveEdge = Box<Double?>(100.0)
+        let playlist = Box(livePlaylist(mediaSequence: 101))
+        let fetchedSeq = Box<[Int]>([])
+        let emitted = Box<[AudioTapBuffer]>([])
+        let reader = liveReader(playhead: playhead, liveEdge: liveEdge, playlist: playlist,
+                                fetchedSeq: fetchedSeq, emitted: emitted)
+
+        _ = await reader.stepLive()
+        XCTAssertEqual(fetchedSeq.value, [104])  // one early: seq 104 truly plays at 106
+
+        // AVPlayer catches up and the tap's next fetch sees the same playlist: seq 102..107,
+        // seekable end 112, so seq 107 truly ends at 130.
+        playlist.value = livePlaylist(mediaSequence: 102)
+        liveEdge.value = 112.0
+        var steps: [AudioTapHLSReader.StepResult] = []
+        for second in 0..<20 {
+            playhead.value = 101.0 + Double(second)
+            steps.append(await reader.stepLive())
+            if steps.last == .reanchored { break }
+        }
+        XCTAssertEqual(steps.filter { $0 == .reanchored }.count, 1)
+
+        // From here the true placement holds: the next segment is the one under the playhead,
+        // stamped where AVPlayer plays it.
+        let now = playhead.value ?? 0
+        let trueSeq = 100 + Int((now - 82) / 6)
+        emitted.value = []
+        fetchedSeq.value = []
+        _ = await reader.stepLive()
+        XCTAssertEqual(fetchedSeq.value, [trueSeq])
+        XCTAssertTrue(emitted.value.first?.discontinuity ?? false)
+        // Buffers already behind the playhead are dropped, so the first one may start inside the
+        // segment. A wrong placement would put it a whole segment off.
+        let trueStart = 82 + 6 * Double(trueSeq - 100)
+        let first = emitted.value.first?.sourceTime ?? -1
+        XCTAssertGreaterThanOrEqual(first, trueStart - 0.05)
+        XCTAssertLessThan(first, trueStart + 6)
+    }
+
+    func testPR1258LiveSeekBackKeepsThePlacementOnAPlaylistNewerThanTheEdge() async {
+        // Placement measured at join (seq 103 at 100). After a seek back to 90 the tap fetches a
+        // playlist with seq 106 that AVPlayer has not loaded yet. Measuring afresh against the old
+        // edge would put seq 101 at 82; it truly plays at 88.
+        let playhead = Box<Double?>(100.0)
+        let liveEdge = Box<Double?>(100.0)
+        let playlist = Box(livePlaylist(mediaSequence: 100))
+        let fetchedSeq = Box<[Int]>([])
+        let emitted = Box<[AudioTapBuffer]>([])
+        let reader = liveReader(playhead: playhead, liveEdge: liveEdge, playlist: playlist,
+                                fetchedSeq: fetchedSeq, emitted: emitted)
+
+        _ = await reader.stepLive()
+        XCTAssertEqual(fetchedSeq.value, [103])
+
+        playhead.value = 90.0
+        playlist.value = livePlaylist(mediaSequence: 101)
+        let reanchor = await reader.stepLive()
+        XCTAssertEqual(reanchor, .reanchored)
+
+        emitted.value = []
+        let afterSeek = await reader.stepLive()
+        XCTAssertEqual(afterSeek, .decoded)
+        XCTAssertEqual(fetchedSeq.value, [103, 101])
+        XCTAssertEqual(emitted.value.first?.sourceTime ?? -1, 88.0, accuracy: 0.05)
     }
 }

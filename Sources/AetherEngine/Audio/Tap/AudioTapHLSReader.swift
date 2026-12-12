@@ -58,9 +58,12 @@ final class AudioTapHLSReader: @unchecked Sendable {
     private var liveAlignedStarts: [Double] = []
     private var liveAlignedEnds: [Double] = []
     /// Aligned start per media sequence from the last alignment. A refetched playlist that overlaps
-    /// it is extended by EXTINF instead of re-aligned against AVPlayer's edge: the tap often sees a
-    /// new segment before AVPlayer reloads, and the stale edge would shift every start back a segment.
+    /// it is extended by EXTINF, and a new measurement against AVPlayer's edge can only move it
+    /// forward: the tap often sees a new segment before AVPlayer reloads, and that stale edge would
+    /// shift every start back a segment.
     private var liveStartBySequence: [Int: Double] = [:]
+    /// The mapping came from the holdback estimate before AVPlayer reported an edge.
+    private var liveMappingIsEstimate = false
     private var lastDecodedEndPTS: Double?          // end of the reader's cumulative clock
     private var lastEmittedEndPTS: Double?          // pacing input: what the consumer has
     private var previousPlayhead: Double?
@@ -299,7 +302,8 @@ final class AudioTapHLSReader: @unchecked Sendable {
         held.clear()
         pendingDiscontinuity = true
         liveSequenceRegressionCount = 0
-        liveStartBySequence = [:]
+        // The mapping stays: a seek or Jump to Live moves the playhead, not where a segment sits on
+        // the item's timeline. A reload replaces the whole tap.
     }
 
     private func computeLiveAlignment(for media: HLSMediaPlaylist, playhead: Double) {
@@ -312,25 +316,32 @@ final class AudioTapHLSReader: @unchecked Sendable {
             trailing += media.segments[i].duration
             startBehindEdge[i] = trailing
         }
+        // AVPlayer's seekable end on a live item is its holdback point, not the end of the playlist.
+        // Measured on macOS 27.2 with a 6 x 6 s window: seekableEnd 18.0 while 36 s were loaded, and
+        // the playhead started at 18.2. Without HOLD-BACK it holds back three target durations
+        // (RFC 8216bis), at most the whole window. seekableEnd alone, never the playhead: it only
+        // moves on a playlist reload, and the playhead runs up to a segment past it in between.
+        let holdback = min(trailing, 3.0 * media.targetDuration)
+        let measuredEdge = deps.liveEdge().flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+        let measuredEnd = (measuredEdge ?? playhead) + holdback
+        var playlistEnd = measuredEnd
         if let overlap = (0..<count).first(where: { liveStartBySequence[media.mediaSequence &+ $0] != nil }),
            let base = liveStartBySequence[media.mediaSequence &+ overlap] {
-            // Extend the existing mapping: segment i starts where the overlapping one did, plus
-            // the EXTINF durations between them.
-            let offset = base - (trailing - startBehindEdge[overlap])
-            liveAlignedStarts = startBehindEdge.map { max(0, offset + trailing - $0) }
-            liveAlignedEnds = endBehindEdge.map { max(0, offset + trailing - $0) }
-        } else {
-            let edge: Double
-            if let rawEdge = deps.liveEdge(), rawEdge.isFinite, rawEdge > 0 {
-                edge = max(rawEdge, playhead)
+            let extendedEnd = base + startBehindEdge[overlap]
+            // The tap's fetch can list a segment AVPlayer has not reloaded yet, and that fetch
+            // measures one segment early. The later measurement is the right one, so the mapping
+            // only moves forward. An estimate without AVPlayer's edge never moves a measured one.
+            if measuredEdge == nil, !liveMappingIsEstimate {
+                playlistEnd = extendedEnd
+            } else if liveMappingIsEstimate, measuredEdge != nil {
+                playlistEnd = measuredEnd
             } else {
-                // Fallback estimate: AVPlayer holds back about three target durations from the edge.
-                let defaultHoldback = min(trailing, 3.0 * media.targetDuration)
-                edge = playhead + defaultHoldback
+                playlistEnd = max(extendedEnd, measuredEnd)
             }
-            liveAlignedStarts = startBehindEdge.map { max(0, edge - $0) }
-            liveAlignedEnds = endBehindEdge.map { max(0, edge - $0) }
         }
+        liveMappingIsEstimate = measuredEdge == nil
+        liveAlignedStarts = startBehindEdge.map { max(0, playlistEnd - $0) }
+        liveAlignedEnds = endBehindEdge.map { max(0, playlistEnd - $0) }
         var bySequence: [Int: Double] = [:]
         for i in 0..<count { bySequence[media.mediaSequence &+ i] = liveAlignedStarts[i] }
         liveStartBySequence = bySequence
