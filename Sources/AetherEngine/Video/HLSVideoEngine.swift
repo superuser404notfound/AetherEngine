@@ -85,9 +85,10 @@ public final class HLSVideoEngine: @unchecked Sendable {
     let declaredPictureArea: CGRect?
 
     /// The aperture this session's inits declare, normalized to the frame, or nil when they declare
-    /// none (nothing asked, or `MP4SegmentMuxer.declaredApertureCrop` refused it). Set with the video
-    /// configuration, before the first init is written.
-    private(set) var declaredCleanAperture: CGRect?
+    /// none (nothing asked, live, or `MP4SegmentMuxer.declaredApertureCrop` refused it). Written with
+    /// the video configuration, read by the engine on the main actor.
+    var declaredCleanAperture: CGRect? { declaredCleanApertureBox.withLock { $0 } }
+    private let declaredCleanApertureBox = OSAllocatedUnfairLock<CGRect?>(initialState: nil)
 
     /// Diagnostic lever for `aetherctl serve --stereo`: resolve the stereo signal as visionOS does on a
     /// system that presents 2D, so a Mac can serve a visionOS simulator or device what it would get.
@@ -1826,6 +1827,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
             codecpar: config.codecpar, timeBase: config.timeBase,
             codecTagOverride: config.codecTagOverride, doviConfig: config.doviConfig,
             colorOverride: config.colorOverride, extradataOverride: config.extradataOverride,
+            // The producer builds its muxer config with the default too (HLSSegmentProducer.allocateMuxer).
+            clearsUHDPaddingCrop: MP4SegmentMuxer.VideoConfig.clearsUHDPaddingCropByDefault,
             declaredPictureArea: config.declaredPictureArea)
         let width = Int(config.codecpar.pointee.width), height = Int(config.codecpar.pointee.height)
         guard let crop = MP4SegmentMuxer.declaredApertureCrop(for: muxerConfig) else {
@@ -2658,14 +2661,17 @@ public final class HLSVideoEngine: @unchecked Sendable {
             convertsAnnexBSamples: framingNormalization.convertsAnnexBSamples,
             nalFramingLatch: NALFramingLatch(confirmed: framingMeasuredLengthPrefixed),
             stereo: stereo.signal,
-            declaredPictureArea: declaredPictureArea,
+            // VOD only: a live init can be rebuilt mid-session from bare parameter sets (#133, a
+            // same-PID SPS change) that carry no colour or crop, so the HDR gate could not hold there.
+            declaredPictureArea: isLiveSession ? nil : declaredPictureArea,
             frameGrid: frameGrid,
             pulldownLatch: transcoder != nil ? nil : pulldownLatch,
             transcoder: transcoder
         )
         self.videoStreamIndex = videoIndex
         self.savedVideoConfig = videoConfig
-        declaredCleanAperture = Self.declaredCleanAperture(for: videoConfig)
+        let aperture = Self.declaredCleanAperture(for: videoConfig)
+        declaredCleanApertureBox.withLock { $0 = aperture }
         // Fold degenerate sub-frame segments (keyframe clusters make buildKeyframeSegmentPlan emit
         // ~40 ms segments the producer cannot cut, wedging the near-EOF resume; the plan and producer
         // share these boundaries, so the merge fixes both at once).

@@ -884,7 +884,8 @@ public struct LoadOptions: Sendable, Equatable {
     /// thinner of its two bars on both sides), rounded down to even lines, and an axis whose bars are under
     /// 1% stays whole. It is ignored on PQ, HLG and Dolby Vision tracks, where AVFoundation squeezes the
     /// frame into the aperture instead of cropping (AE#1094); when the source carries a crop of its own;
-    /// on the 3840x2176 padding route; on the software path and `nativeRemoteHLS`, which mux nothing.
+    /// on the 3840x2176 padding route; on live sessions; on the software path and `nativeRemoteHLS`,
+    /// which mux nothing.
     /// `AetherEngine.declaredCleanAperture` says what was declared. Every init of the session carries
     /// the same box, so the presentation size never changes mid-session. nil (default) changes nothing.
     /// A tuning field: `reloadAtCurrentPosition(applying:)` carries a change.

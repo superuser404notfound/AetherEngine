@@ -2123,9 +2123,10 @@ let shown = engine.declaredCleanAperture  // nil: the engine declared nothing fo
 - **Even lines, no slivers.** Each bar is rounded down to an even count, and an axis whose bars are under 1% stays whole. An area under 25% of an axis is read as a bad measurement and declares nothing.
 - **SDR only.** PQ, HLG and Dolby Vision get no box, because AVFoundation squeezes the whole frame into an HDR aperture instead of cropping (AE#1094).
 - **The source wins.** A source with a crop of its own (an MP4 `clap`, an exported conformance window) keeps it, and the 3840x2176 padding route on newer Apple TVs keeps its 2160 crop.
-- **Every init of the session carries the same box**: segments after a seek, the I-frame rendition, a same-program parameter change. An ad creative gets none.
+- **Every init of the session carries the same box**: segments after a seek and the I-frame rendition. Scrub previews keep the full frame.
+- **VOD only.** A live init can be rebuilt mid-session from bare parameter sets that carry no colour or crop, so the HDR rule could not hold there.
 - **Not on the software path or `nativeRemoteHLS`**, which mux nothing. `declaredCleanAperture` reads nil there.
-- **`declaredCleanAperture`** is the box that was written, normalized to the coded frame, readable once `load` returned. The log names it: `AE#1260 clap declares 1920x816 of 1920x1080`.
+- **`$declaredCleanAperture`** publishes the box that was written, normalized to the coded frame. It is set when a native session is installed and cleared when it goes, so a host that zooms AVKit's layer can follow it across reloads. The log names it: `AE#1260 clap declares 1920x816 of 1920x1080`.
 - **With `setFillPictureArea`.** The host keeps giving its fill area in full-frame coordinates. Under a declared box the engine moves it into the presented picture before zooming its own view, so nothing is cropped twice. A host that applies `PictureFillGeometry` to AVKit's layer itself does the same move: AVKit's `videoRect` now describes only the aperture.
 
 ### Held pictures across an audio switch

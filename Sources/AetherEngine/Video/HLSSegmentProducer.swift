@@ -2548,9 +2548,9 @@ final class HLSSegmentProducer: @unchecked Sendable {
             convertsAnnexBSamples: isAdCreative ? false : videoConfig.convertsAnnexBSamples,
             nalFramingLatch: isAdCreative ? nil : videoConfig.nalFramingLatch,
             stereo: isAdCreative ? nil : videoConfig.stereo,
-            // A same-PID parameter-set change keeps the program's aperture, so its inits agree; an ad
-            // creative is other picture and gets none.
-            declaredPictureArea: isAdCreative ? nil : videoConfig.declaredPictureArea
+            // A reconstructed init (live only: SSAI, a #133 join, a same-PID SPS change) has no colour or
+            // crop to gate on, so it never declares one; the engine passes no area to a live session anyway.
+            declaredPictureArea: reconstructedVideoConfig != nil ? nil : videoConfig.declaredPictureArea
         )
         let muxerAudio: MP4SegmentMuxer.AudioConfig? = audioConfig.map { a in
             MP4SegmentMuxer.AudioConfig(codecpar: a.codecpar, timeBase: a.inputTimeBase,
