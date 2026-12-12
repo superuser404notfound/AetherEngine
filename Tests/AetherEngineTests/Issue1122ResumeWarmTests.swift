@@ -411,6 +411,23 @@ struct Issue1122ResumeWarmTests {
         }
     }
 
+    @Test("A master that set a cookie keeps a resume on the origin, because AVPlayer would never get the cookie")
+    @MainActor
+    func cookieMasterMountsNothing() async throws {
+        let engine = try AetherEngine()
+        defer { Self.release(engine) }
+        let server = try Self.origin()
+        defer { server.stop() }
+        server.route("/master.m3u8", .header(
+            "Set-Cookie", "edge=abc; Path=/",
+            .body(Self.originMaster, contentType: "application/vnd.apple.mpegurl")))
+
+        let played = try await Self.standIn(engine, origin: server, startPosition: 13, isLive: false)
+        #expect(played == nil)
+        #expect(engine.remoteHLSStandIn == nil)
+        #expect(server.requests.allSatisfy { !$0.path.hasSuffix(".mp4") })
+    }
+
     @Test("A media-playlist origin is wrapped, served and warmed end to end")
     @MainActor
     func mediaPlaylistOriginWarmsEndToEnd() async throws {

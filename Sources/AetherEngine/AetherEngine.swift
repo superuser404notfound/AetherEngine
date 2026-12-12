@@ -1631,7 +1631,7 @@ public final class AetherEngine: ObservableObject {
     /// invalidated every audio and video object this process holds, so the host that would be
     /// preserved is precisely the object that can no longer work, and reusing it is how a session
     /// spends its whole recovery ladder reloading onto a dead AVPlayer.
-    /// AE#597 defect 3: may the background teardown release the remote-HLS subtitle proxy?
+    /// AE#597 defect 3: may the background teardown release the remote-HLS stand-in (`RemoteHLSStandIn`)?
     ///
     /// `Prepared` owns an `HLSLocalServer` bound on `0.0.0.0` with an accept thread and up to 32
     /// connection threads, plus an optional `HLSOriginRelay`. It is released in `load(source:)`'s
@@ -1647,7 +1647,7 @@ public final class AetherEngine: ObservableObject {
     /// `loadRemoteHLS`, so dropping it there would take the injected renditions with it for the
     /// rest of the session. A socket held for an hour is the smaller cost than subtitles that
     /// never come back.
-    nonisolated static func shouldReleaseSubtitleProxyForBackground(
+    nonisolated static func shouldReleaseRemoteHLSStandInForBackground(
         hasProxy: Bool, isCustomSource: Bool) -> Bool {
         hasProxy && !isCustomSource
     }

@@ -253,7 +253,7 @@ enum RedirectHeaderPolicy {
 /// URL (a playlist named it, a redirect landed there) and being granted the host's credentials are
 /// separate decisions: only the URLs the host itself passed in are anchors, and every other target
 /// gets the same headers minus the credentials, the rule a redirect follows. One type so the relay,
-/// the subtitle proxy, the audio tap and the live rendition fetch cannot each decide differently.
+/// the remote-HLS stand-in, the audio tap and the live rendition fetch cannot each decide differently.
 struct CredentialScope: Sendable {
     let headers: [String: String]
     let anchors: [URL]

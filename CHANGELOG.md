@@ -43,7 +43,7 @@ the public-API contract.
   sidecars now mounts the stand-in whenever its one variant can be served. Its master injects nothing,
   the fetched variant is served locally, so AVPlayer never fetches the playlists a second time, and the
   warm runs where it can (`EXT-X-MAP`, a start past the first segment, no byte ranges). A master with
-  several variants, or a variant that sets a cookie, mounts nothing, as before. The trade-off: on iOS a
+  several variants, or a master or variant that sets a cookie, mounts nothing, as before. The trade-off: on iOS a
   session with the stand-in reloads at every wireless AirPlay edge, as a sidecar session already did,
   and each reload fetches the playlists again. A session started from the head gets there too after
   any rebuild at its position (a background return, `reloadAtCurrentPosition()`).

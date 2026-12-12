@@ -3006,7 +3006,7 @@ Neither live startup option (`liveStartupGraceSeconds`, `liveStartupSingleSegmen
 #### `httpHeaders` scoping
 
 - **On the plain `nativeRemoteHLS` bypass**, AVFoundation itself sends the headers to every host the playlists name (variants on other hosts, segments and `EXT-X-KEY` URIs), and carries them across 302 redirects. So credential headers there reach every such host, and the engine cannot narrow that. A credential that must not reach every host a playlist names should not go in `httpHeaders` on the bypass.
-- **On the routes the engine fetches itself**, the per-origin credential scoping described for `HLSLiveIngestReader` applies: the ingest, the disc reader, the origin relay, the subtitle proxy, the audio tap and the live subtitle renditions.
+- **On the routes the engine fetches itself**, the per-origin credential scoping described for `HLSLiveIngestReader` applies: the ingest, the disc reader, the origin relay, the remote-HLS stand-in, the audio tap and the live subtitle renditions.
 
 #### `maxConcurrentSourceRequests`
 

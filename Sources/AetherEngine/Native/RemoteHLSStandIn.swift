@@ -208,8 +208,8 @@ enum RemoteHLSStandIn {
         // AE#1122: AVPlayer gets the variant this build already holds instead of fetching it again.
         // Not behind a relay: the relay writes its playlists per request, for the address the player
         // asked from, and a body frozen here would carry one address for every player. Not when the
-        // variant answer set a cookie either: this session is ephemeral and keeps it, so AVPlayer
-        // would ask for the segments without what the origin wanted it to hold.
+        // master or variant answer set a cookie either: this session is ephemeral and keeps it, so
+        // AVPlayer would ask for the segments without what the origin wanted it to hold.
         let servedVariant = needsRelay || program.setsCookie
             ? nil
             : RemoteHLSMasterRewrite.ServedVariant(
@@ -349,7 +349,8 @@ enum RemoteHLSStandIn {
         let namedURL: URL
         /// Variants the master declares; 1 for a media playlist.
         let variantCount: Int
-        /// The response that carried `body` set a cookie.
+        /// The response that carried `body` set a cookie, or the master's did. This session is
+        /// ephemeral, so a cookie from the master reaches the variant GET here but never AVPlayer.
         let setsCookie: Bool
     }
 
@@ -378,7 +379,8 @@ enum RemoteHLSStandIn {
             }
             guard media.hasEndList else { throw Refusal.notVOD }
             return Program(playlist: media, body: variantBody, url: finalURL, namedURL: variantURL,
-                           variantCount: master.variants.count, setsCookie: fetchedVariant.setsCookie)
+                           variantCount: master.variants.count,
+                           setsCookie: fetched.setsCookie || fetchedVariant.setsCookie)
         }
     }
 

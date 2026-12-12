@@ -1,6 +1,7 @@
 import Foundation
 
-/// #316: serves the sidecar renditions the remote-HLS subtitle proxy injects into the origin master.
+/// #316: serves what the remote-HLS stand-in writes, the sidecar renditions it injects into the origin
+/// master and, for AE#1122, the variant it already fetched.
 ///
 /// It is an `HLSSegmentProvider` that owns no media at all. Every segment, init and key URI points
 /// straight at the origin, so AVPlayer never asks this server for media. It fetches `/master.m3u8`

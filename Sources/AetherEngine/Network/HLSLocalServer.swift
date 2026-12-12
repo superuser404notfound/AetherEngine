@@ -79,7 +79,7 @@ protocol HLSSegmentProvider: AnyObject {
     func liveTargetDurationSeconds(maxSegmentDuration: Double, generation: Int) -> Int
 
     /// #316: a master to serve VERBATIM instead of building one from the metadata below. The remote-HLS
-    /// subtitle proxy fills this with the origin's own master, rewritten to absolute URIs plus the
+    /// stand-in fills this with the origin's own master, rewritten to absolute URIs plus the
     /// injected SUBTITLES renditions: its variants live at the origin, so there is nothing here to
     /// describe them with. Nil on every producer-backed provider, which builds its master as before.
     var staticMasterPlaylistBody: String? { get }
@@ -503,8 +503,8 @@ final class HLSLocalServer: @unchecked Sendable {
     /// reclaims the sockets of an app it suspends, and the loop then exits on EBADF while `port` and
     /// every URL still describe a live server. `ensureListening()` binds the same port again.
     private var listenerLost = false
-    /// Every running server checks its own listener when the app comes back, the subtitle proxy and the
-    /// origin relay included, which no engine hook reaches (AE#1217 review).
+    /// Every running server checks its own listener when the app comes back, the remote-HLS stand-in
+    /// and the origin relay included, which no engine hook reaches (AE#1217 review).
     private var foregroundObserver: NSObjectProtocol?
     private var clientFds = Set<Int32>()
 

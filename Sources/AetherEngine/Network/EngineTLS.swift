@@ -33,7 +33,7 @@ public enum EngineTLS {
 
     /// Session-level delegate for the owned sessions that otherwise run
     /// without one (disc reader, HLS ingest readers, audio tap fetcher,
-    /// carriage probe, subtitle proxy, live rendition fetch) and the fallback
+    /// carriage probe, remote-HLS stand-in, live rendition fetch) and the fallback
     /// for tasks that missed a per-task delegate.
     static let sessionDelegate = SessionTrustDelegate()
 

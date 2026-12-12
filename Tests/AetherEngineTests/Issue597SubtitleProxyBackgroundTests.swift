@@ -19,21 +19,21 @@ struct Issue597SubtitleProxyBackgroundTests {
 
     @Test("a URL session releases the proxy, because its return rebuilds it")
     func urlSessionReleases() {
-        #expect(AetherEngine.shouldReleaseSubtitleProxyForBackground(
+        #expect(AetherEngine.shouldReleaseRemoteHLSStandInForBackground(
             hasProxy: true, isCustomSource: false))
     }
 
     @Test("a custom source keeps it, because its return never reaches loadRemoteHLS")
     func customSourceKeepsIt() {
-        #expect(!AetherEngine.shouldReleaseSubtitleProxyForBackground(
+        #expect(!AetherEngine.shouldReleaseRemoteHLSStandInForBackground(
             hasProxy: true, isCustomSource: true))
     }
 
     @Test("a session with no proxy has nothing to release")
     func noProxyIsNotAnEvent() {
-        #expect(!AetherEngine.shouldReleaseSubtitleProxyForBackground(
+        #expect(!AetherEngine.shouldReleaseRemoteHLSStandInForBackground(
             hasProxy: false, isCustomSource: false))
-        #expect(!AetherEngine.shouldReleaseSubtitleProxyForBackground(
+        #expect(!AetherEngine.shouldReleaseRemoteHLSStandInForBackground(
             hasProxy: false, isCustomSource: true))
     }
 }
