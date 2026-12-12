@@ -34,6 +34,14 @@ the public-API contract.
 
 ### Fixed
 
+- **A playlist that declares a large body no longer reserves it up front (AE#1257).** The bounded fetch took the
+  server's Content-Length as a reason to reserve up to 8 MB before a byte arrived, and an IPTV playlist that
+  declared about 8 MB trapped there on iOS 27.3. It now reserves at most 256 KB and grows with what arrives. The
+  size cap is unchanged.
+
+- **A still holds its pixels once (AE#1257).** The RGBA conversion wrote into an array and then copied it into the
+  image's data, so every still briefly held its pixels twice. It now writes straight into the data the image keeps.
+
 - **A resumed server transcode on `nativeRemoteHLS` starts the transcode once without sidecars too
   (AE#1122).** The resume warm from 7.75.0 only ran when the session declared text sidecar subtitles,
   because it lives in the stand-in that carries them. A resume without them (a movie whose only
