@@ -1,10 +1,4 @@
 import Foundation
-#if !targetEnvironment(simulator)
-import Metal
-// Weak, because SDKs without a tvOS mark on MetalFX (27.0) otherwise make it a required load below
-// every #available(tvOS 27.2) guard (AE#1253). Must match the other import site, or the build fails.
-@_weakLinked import MetalFX
-#endif
 import AetherLibavformat
 import AetherLibavutil
 
@@ -18,7 +12,7 @@ extension AetherEngine {
         options: LoadOptions, videoStream: UnsafeMutablePointer<AVStream>?, dvProfile: Int?,
         wirelessAirPlayRoute: Bool, demuxedAudioLive: Bool, outputFrameRate: Double? = nil
     ) -> UpscaleRouteDecision {
-        // Spares the off case the Metal device and the display read below.
+        // Spares the off case the display read below.
         guard options.upscalesLowResolutionVideo || options.upscalesFullHDVideo else { return .notTaken(.preferenceOff) }
 
         var source = SourceGeometry(width: 0, height: 0, sarNum: 0, sarDen: 0)
@@ -41,16 +35,16 @@ extension AetherEngine {
         }
 
         var osSupportsStage = false
-        var metalFXSupported = false
+        #if targetEnvironment(simulator)
+        let buildsAutomaticStage = false
+        #else
+        let buildsAutomaticStage = true
+        #endif
         var mlScaleFactors: (Int, Int) -> [Float] = { _, _ in [] }
         if #available(tvOS 26, iOS 26, macOS 26, visionOS 26, *) {
             osSupportsStage = true
             // The stage is not built for the simulator, which therefore counts as a device without it.
             #if !targetEnvironment(simulator)
-            if #available(tvOS 27.2, *) {
-                metalFXSupported = MTLCreateSystemDefaultDevice().map { MTLFXSpatialScalerDescriptor.supportsDevice($0) }
-                    ?? false
-            }
             mlScaleFactors = FrameUpscaler.mlScaleFactors
             #endif
         }
@@ -61,7 +55,7 @@ extension AetherEngine {
                     fullHD: Bool = options.upscalesFullHDVideo,
                     ewa: EWALanczosSettings? = options.ewaLanczos) -> UpscaleRouteDecision {
             UpscaleRouteDecision.decide(
-                preference: preference, osSupportsStage: osSupportsStage, metalFXSupported: metalFXSupported,
+                preference: preference, osSupportsStage: osSupportsStage, buildsAutomaticStage: buildsAutomaticStage,
                 source: source, isSDR: isSDR, isDolbyVision: dvProfile != nil, isEightBit420: isEightBit420,
                 display: display,
                 wirelessAirPlayRoute: wirelessAirPlayRoute, demuxedAudioLive: demuxedAudioLive,

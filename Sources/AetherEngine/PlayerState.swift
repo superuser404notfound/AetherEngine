@@ -702,11 +702,11 @@ public struct LoadOptions: Sendable, Equatable {
 
     /// Opt in to upscaling SDR video below 1080p (coded width under 1920 and height under 1080) to the
     /// display's native pixel size (#846). Such a source routes through `SoftwarePlaybackHost`. What scales
-    /// it depends on its size under the default `.automatic` scaler. SD (at most 1024x576) runs VideoToolbox
-    /// low-latency super resolution where the device and frame size allow it, then MetalFX spatial scaling
-    /// to the display aspect; that needs 8-bit 4:2:0 and a GPU with MetalFX spatial scaling. Anything larger
-    /// (720p) runs Lanczos-3, or EWA Lanczos with `ewaLanczos`, straight to the display, 8 or 10-bit, no
-    /// MetalFX needed (AE#1229). Needs tvOS / iOS / macOS 26. HDR (PQ, HLG), Dolby Vision, a display no larger than the source,
+    /// it depends on its size under the default `.automatic` scaler. SD (at most 1024x576, 8-bit 4:2:0) runs
+    /// VideoToolbox low-latency super resolution where the device and frame size allow it, then Lanczos-3
+    /// to the display aspect; without a super-resolution factor it runs Lanczos alone. Anything larger
+    /// (720p) runs Lanczos-3, or EWA Lanczos with `ewaLanczos`, straight to the display, 8 or 10-bit
+    /// (AE#1229). Needs tvOS / iOS / macOS 26. HDR (PQ, HLG), Dolby Vision, a display no larger than the source,
     /// an AirPlay receiver showing the video and a demuxed-audio live stream keep their usual route; the
     /// load logs one `[Upscale]` line saying which. The stage never stops playback: a frame it cannot
     /// process is delivered as decoded, and repeated failures or a sustained overrun of the frame budget
@@ -728,8 +728,7 @@ public struct LoadOptions: Sendable, Equatable {
     /// cropped rips such as 1916x1036 count) to the display with `UpscaleScaler.lanczos`. An Apple TV
     /// scales such a picture to a 4K display bilinearly on both playback paths (measured on an A15, tvOS
     /// 27.2); Lanczos-3 keeps clearly more detail at about 8 ms of GPU per frame there. With
-    /// `upscalesLowResolutionVideo` also on it takes these sizes from the automatic scaler, which would
-    /// run MetalFX on a cropped 1080p source. Like the low-resolution stage it moves the session to
+    /// `upscalesLowResolutionVideo` also on, a cropped 1080p source runs the same Lanczos either way. Like the low-resolution stage it moves the session to
     /// `SoftwarePlaybackHost`, with the same exceptions (HDR, Dolby Vision, a display no larger than the
     /// source, a wireless AirPlay route, a demuxed-audio live stream). Separate from
     /// `upscalesLowResolutionVideo` because 1080p is most of a library, and the software path has costs a
@@ -2555,8 +2554,9 @@ func makeResamplerOutputLayout(_ channels: Int32, into layout: inout AVChannelLa
 /// The scaler the upscale stage runs (`LoadOptions.upscaleScaler`, AE#1039).
 public enum UpscaleScaler: Sendable, Hashable {
     /// Below 1080p, by size: SD (at most 1024x576) gets VideoToolbox low-latency super resolution where the
-    /// device and frame size allow it, then MetalFX spatial scaling to the target (SDR 8-bit); anything
-    /// larger gets `.lanczos` (SDR 8 or 10-bit, AE#1229). `UpscaleStatus.scaler` names the one that runs.
+    /// device and frame size allow it, then Lanczos-3 to the target (SDR 8-bit), and `.lanczos` alone where
+    /// no super-resolution factor fits; anything larger gets `.lanczos` (SDR 8 or 10-bit, AE#1229).
+    /// `UpscaleStatus.scaler` names the one that runs.
     case automatic
     /// A 2x line-art network for animation (Anime4K Upscale CNN S, half precision), then a bilinear
     /// resample to the target where 2x does not land on it. SDR 8 or 10-bit 4:2:0 up to 1920x1080.
@@ -2602,17 +2602,17 @@ public struct EWALanczosSettings: Sendable, Hashable {
 public struct UpscaleStatus: Sendable, Equatable {
     /// The decoded (coded) size the stage receives.
     public let sourceSize: CGSize
-    /// The VideoToolbox super-resolution factor, nil when no VideoToolbox pass runs (MetalFX alone, line
-    /// art, Lanczos; `scaler` says which).
+    /// The VideoToolbox super-resolution factor, nil when no VideoToolbox pass runs (line art, Lanczos;
+    /// `scaler` says which).
     public let mlScale: Float?
     /// The size the stage delivers: the source's display aspect fitted into the display.
     public let targetSize: CGSize
     /// Set when the stage switched itself off mid-session (repeated failures or a sustained overrun of
     /// the frame budget); frames are then delivered as decoded.
     public let disabledReason: String?
-    /// True once the stage dropped a step: MetalFX after a sustained overrun (the VideoToolbox output then
-    /// goes out at its own size, `targetSize`, with the source's pixel aspect), the VideoToolbox pass after
-    /// it kept failing (MetalFX alone, `mlScale` nil), or a line-art rung. Kept when it later disables.
+    /// True once the stage dropped a step: the VideoToolbox pass after a sustained overrun or after it kept
+    /// failing (Lanczos alone to the same target, `scaler` `.lanczos`, `mlScale` nil), a line-art rung, or
+    /// EWA. Kept when it later disables.
     public let degraded: Bool
     /// The scaler the stage runs (`LoadOptions.upscaleScaler`).
     public let scaler: UpscaleScaler

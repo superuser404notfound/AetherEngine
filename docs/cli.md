@@ -2433,9 +2433,8 @@ swift run -c release aetherctl bench --baseline /tmp/base.json
 | `chain: tone map, one kernel, wall time` | The frame chain with the BT.2390 tone-map stage, a 1000 nit master to a 600 nit target, run inside the one round-trip kernel. The real kernel, which costs the same on any picture. |
 | `chain: tone map, two passes, wall time` | The same tone map as its own pass between the two passes through RGB, as when it shares a chain with a stage that needs the texture. |
 | `sei: HDR10 scan of a 250 KB key frame` | The in-band scan for the HDR10 SEI. |
-| `upscale: 480p to 2160p, automatic, wall time` | The `upscalesLowResolutionVideo` stage on a 16:9 DVD frame (720x480) for a 3840x2160 display: VT super resolution at the largest factor the device offers, then MetalFX. |
-| `upscale: 720p to 2160p, automatic, wall time` | The same stage on a 1280x720 frame. |
-| `upscale: 720p to 2160p, MetalFX only, wall time` | MetalFX alone on the 720p frame, the rung the stage drops to without an ML pass. |
+| `upscale: 480p to 2160p, automatic, wall time` | The `upscalesLowResolutionVideo` stage on a 16:9 DVD frame (720x480) for a 3840x2160 display: VT super resolution at the largest factor the device offers, then Lanczos-3. Without a factor, Lanczos-3 alone. |
+| `upscale: 720p to 2160p, automatic, wall time` | The same stage on a 1280x720 frame. Playback runs Lanczos-3 alone at 720p (AE#1229); the case shows what the ML pass would cost there. |
 | `upscale: 480p to 2160p, Lanczos, wall time` | The separable Lanczos-3 (`upscaleScaler = .lanczos`) on the DVD frame. |
 | `upscale: 480p to 2160p, EWA Lanczos, wall time` | The same with `ewaLanczos`, forced onto the any-ratio kernel. Playback never runs EWA at this ratio (16/3 across); the case shows why. |
 | `upscale: 720p to 2160p, Lanczos, wall time` | The separable Lanczos-3 on the 720p frame. |
@@ -2447,7 +2446,7 @@ swift run -c release aetherctl bench --baseline /tmp/base.json
 | `upscale: 1916x1036 to 2160p, EWA Lanczos, wall time` | A cropped rip a few samples off 2x, on the 2x kernel, centered in 3840x2076 with a border. |
 | `upscale: 1904x800 to 2160p, EWA Lanczos, wall time` | A crop 32 samples off 2x, on the any-ratio kernel. |
 
-The upscale cases build the stage playback builds for that plan, with its VT session and MetalFX scaler, and wait for each frame's ML pass. Their note names the plan's steps (for example `1280x720 -> ML 2x 2560x1440 -> MetalFX 3840x2160`) and the median ML and GPU time. A case is skipped with the reason when the device cannot build it: MetalFX needs tvOS 27.2, and every upscale case needs OS 26 and real hardware. The display size is fixed, so `--iterations` is the only flag that changes them.
+The upscale cases build the stage playback builds for that plan, with its VT session and Lanczos scaler, and wait for each frame's ML pass. Their note names the plan's steps (for example `1280x720 -> ML 2x 2560x1440 -> Lanczos 3840x2160`) and the median ML and GPU time. A case is skipped with the reason when the device cannot build it: every upscale case needs OS 26 and real hardware. The display size is fixed, so `--iterations` is the only flag that changes them.
 
 **Verdict.** A case regresses when:
 

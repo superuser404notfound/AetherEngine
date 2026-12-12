@@ -390,7 +390,7 @@ struct LineArtUpscalerTests {
         #expect(CVPixelBufferGetPixelFormatType(out) == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange)
     }
 
-    /// Below 1080p the next best is the automatic route: VT super resolution, MetalFX where it is there.
+    /// Below 1080p the next best is the automatic route: VT super resolution, then Lanczos.
     @Test(.enabled(if: LineArtGate.mlAvailable))
     @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
     func overrunBelow1080pFallsBackToTheAutomaticScaler() throws {

@@ -595,7 +595,7 @@ Measured on an Apple TV 4K (A12, tvOS 27.2.1) on 2026-11-15 with `AetherEngine.r
 
 - The stage's budget is 90% of the frame interval: 37.5 ms at 23.976, 15.0 ms at 59.94. All three cases that ran fit 23.976; none fits 59.94.
 - VT super resolution reports support on the A12 (it offers 1.5x and 2x at 720p), then fails every pass with `VCPFrameSuperResolutionProcessor failed`, also after 10 s of retries. GitHub's macOS runner VMs behave the same way (`FrameUpscalerTests` gates its ML tests on a real pass).
-- Before the fix, playback of a 720p SDR clip with `upscalesLowResolutionVideo` failed three frames, switched the stage off and reloaded on the native path: no upscaling at all. Now the stage drops the ML pass and carries on with MetalFX alone ([architecture-software.md › Low-resolution upscaling](architecture-software.md#low-resolution-upscaling)). The same 20 s clip at 23.976 fps then played upscaled to the end, 0 dropped frames, at 28.9 to 30.3 ms per frame (26.2 to 27.6 ms GPU) over 48-frame windows.
+- Before the fix, playback of a 720p SDR clip with `upscalesLowResolutionVideo` failed three frames, switched the stage off and reloaded on the native path: no upscaling at all. The stage then dropped the ML pass and carried on with MetalFX alone, the scaler the automatic stage ran at the time; since 2026-12-12 it carries on with Lanczos-3 alone ([architecture-software.md › Low-resolution upscaling](architecture-software.md#low-resolution-upscaling)). The same 20 s clip at 23.976 fps then played upscaled to the end, 0 dropped frames, at 28.9 to 30.3 ms per frame (26.2 to 27.6 ms GPU) over 48-frame windows.
 - Playback costs half again what the bench measures (29.5 against 19.6 ms): the GPU lowers its clock under a regular load that leaves it idle part of each frame, as `FrameUpscaler.budgetFraction` describes.
 - The frame chain cases in the same run matched the earlier A12 numbers within 3%.
 
@@ -816,6 +816,14 @@ Measured on 2026-12-10, Apple M1 (7 GPU cores), macOS 27.2. **The answer first: 
 | A15: 720x480 | 29.5 ms | | 5.1 ms | 20.3 ms, any-ratio kernel |
 | A15: 1280x720 | 33.9 ms | 16.7 ms | 2.5 ms | 5.3 ms |
 | A15: 1920x1080 | | | 2.8 ms | 6.0 ms |
+
+**Lanczos finishes the SD plan since 2026-12-12.** The table above already holds the answer, so no new run was made:
+
+- After the ML pass the final scaler does not matter: on the 480p MPEG-2 frames ML then Lanczos-3 scored 49.26 and ML then MetalFX 49.23.
+- Without the ML pass Lanczos-3 matches MetalFX: 45.96 against 46.06 on MPEG-2, and 64.06 against 61.54 on clean 480p.
+- Lanczos-3 costs a fraction of MetalFX: 1.3 ms against 5.0 ms at 720p on the M1, 2.5 ms against 16.7 ms on the A15.
+
+So the automatic stage runs the ML pass, then Lanczos-3, and Lanczos-3 alone where the device offers no ML factor. It no longer needs MetalFX or tvOS 27.2. The A15 wall times of the automatic column were taken with MetalFX after the ML pass; the ML pass is most of them.
 
 ### Bed regression in a Debug build (AE#1106)
 

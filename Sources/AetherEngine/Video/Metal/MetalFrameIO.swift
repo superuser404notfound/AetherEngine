@@ -5,7 +5,7 @@ import Metal
 /// The Metal plumbing the GPU frame stages share (audit GPU-R201): plane textures from one texture cache,
 /// a compute dispatch that also works on GPUs without non-uniform threadgroups, and the lease that keeps
 /// one frame's textures and their cache alive until its command buffer is done. `FrameChain`, the
-/// upscaler's MetalFX path, the FEL composer and `GPUFrameConverter` all go through it.
+/// upscaler's Lanczos and EWA scalers, the FEL composer and `GPUFrameConverter` all go through it.
 final class MetalFrameIO: @unchecked Sendable {
     let device: MTLDevice
     let textureCache: CVMetalTextureCache

@@ -47,6 +47,10 @@ final class LanczosPlaneScaler {
 
     static let supportedFormats = FrameChain.supportedFormats
 
+    private static func isTenBit(_ format: OSType) -> Bool {
+        format == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange || format == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
+    }
+
     init(device: MTLDevice, queue: MTLCommandQueue, sourceWidth: Int, sourceHeight: Int,
          targetWidth: Int, targetHeight: Int, io: MetalFrameIO? = nil, tileHeight: Int? = nil) throws {
         guard targetWidth % 2 == 0, targetHeight % 2 == 0 else { throw Failure("odd target size") }
@@ -102,9 +106,11 @@ final class LanczosPlaneScaler {
         return taps
     }
 
-    /// One frame's work, encoded and not committed: the output buffer (input's format, target size, no
-    /// attachments yet) holds the picture once it completed. `picture` is the region of `input` to scale.
-    func encode(_ input: CVPixelBuffer, picture: FrameUpscaler.PictureRegion) throws
+    /// One frame's work, encoded and not committed: the output buffer (input's format unless `outputFormat`
+    /// names another of the same depth, target size, no attachments yet) holds the picture once it completed.
+    /// `picture` is the region of `input` to scale. The kernels copy codes, so writing 420v from 420f planes
+    /// only changes the label, which is how the ML output gets the decoder's format back without a copy.
+    func encode(_ input: CVPixelBuffer, picture: FrameUpscaler.PictureRegion, outputFormat: OSType? = nil) throws
         -> (output: CVPixelBuffer, work: EncodedGPUWork) {
         // Only on the encoding thread; a texture an earlier frame still uses stays alive in its lease.
         io.flush()
@@ -113,10 +119,13 @@ final class LanczosPlaneScaler {
         guard picture.width == sourceWidth, picture.height == sourceHeight else {
             throw Failure("picture \(picture.width)x\(picture.height) is not the scaler's \(sourceWidth)x\(sourceHeight)")
         }
-        let tenBit = format == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
-            || format == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
+        let tenBit = Self.isTenBit(format)
+        let outFormat = outputFormat ?? format
+        guard Self.supportedFormats.contains(outFormat), Self.isTenBit(outFormat) == tenBit else {
+            throw Failure("output format \(outFormat) does not match the input's depth")
+        }
         let chromaTaps = try chromaTaps(for: ChromaSiting.of(input))
-        let output = try makeOutput(format: format)
+        let output = try makeOutput(format: outFormat)
         let lease = io.lease()
         let iy = try planeTexture(input, plane: 0, format: tenBit ? .r16Unorm : .r8Unorm, lease)
         let ic = try planeTexture(input, plane: 1, format: tenBit ? .rg16Unorm : .rg8Unorm, lease)

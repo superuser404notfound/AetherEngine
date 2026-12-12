@@ -17,12 +17,13 @@ struct SourceGeometry: Equatable {
 
 /// What the upscale stage does for one source: a first pass (the ML pass, coded size times `mlScale`, or the
 /// line-art 2x), then the rest of the way to the target, which is the display aspect fitted into the display
-/// box: MetalFX after an ML pass (or alone), a bilinear resample after the line-art pass. A `.lanczos` plan is
-/// one pass straight to the target.
+/// box: Lanczos-3 after the ML pass, a bilinear resample after the line-art pass. A `.lanczos` plan is one
+/// pass straight to the target. An `.automatic` plan always has its ML pass; without one it is a `.lanczos`
+/// plan (`makePlan`, `withoutMLPass`).
 struct UpscalePlan: Hashable, Sendable {
     var sourceWidth: Int
     var sourceHeight: Int
-    /// nil = MetalFX only.
+    /// The VT super-resolution factor of an `.automatic` plan, nil for every other scaler.
     var mlScale: Float?
     /// The first pass's output: the ML output, twice the source for `.lineArt`, the target for `.lanczos`,
     /// else the source size.
@@ -44,8 +45,35 @@ struct UpscalePlan: Hashable, Sendable {
         return settings
     }
 
-    var needsMetalFX: Bool {
+    /// The EWA settings a `.lanczos` plan runs: `ewaIfRepeating` above SD, nil at SD. An SD source runs
+    /// Lanczos only where the automatic route has no ML pass, and that stays the separable Lanczos-3.
+    func ewaAboveSD(_ settings: EWALanczosSettings?) -> EWALanczosSettings? {
+        guard scaler == .lanczos, UpscaleRouteDecision.isAboveSD(width: sourceWidth, height: sourceHeight)
+        else { return nil }
+        return ewaIfRepeating(settings)
+    }
+
+    /// Whether an ML output of this size can be taken the rest of the way to the target. Lanczos only scales
+    /// up, and VT can round its output past the plan's estimate on an axis.
+    func fitsTarget(mlOutputWidth width: Int, height: Int) -> Bool {
+        width <= targetWidth && height <= targetHeight
+    }
+
+    /// An `.automatic` plan whose ML output is not the target yet: Lanczos takes it the rest of the way.
+    var needsFinalScale: Bool {
         scaler == .automatic && (mlOutputWidth != targetWidth || mlOutputHeight != targetHeight)
+    }
+
+    /// The same source and target with Lanczos-3 straight there: what an `.automatic` plan runs without its
+    /// ML pass (no factor on this device, a refused pass, an ML overrun). Separable, since it is a fallback.
+    var withoutMLPass: UpscalePlan {
+        var p = self
+        p.scaler = .lanczos
+        p.mlScale = nil
+        p.mlOutputWidth = targetWidth
+        p.mlOutputHeight = targetHeight
+        p.ewa = nil
+        return p
     }
 
     /// No axis shrinks. Lanczos is built for upscaling only (`LanczosTaps`), and a stage that cannot be
@@ -75,7 +103,7 @@ struct UpscaleSizePolicy: Equatable, Sendable {
     }
 
     /// Line art where it is asked for and the size allows; else Lanczos for a 1080p source under
-    /// `upscalesFullHDVideo` (it beats MetalFX on cropped 1080p the automatic route would also take); else
+    /// `upscalesFullHDVideo` (it beats the ML pass on cropped 1080p the automatic route would also take); else
     /// Lanczos for an automatic source above SD (AE#1229); else the requested scaler where
     /// `upscalesLowResolutionVideo` covers the size; else nil. An unknown size counts as covered, the
     /// geometry check refuses it.
@@ -88,10 +116,11 @@ struct UpscaleSizePolicy: Equatable, Sendable {
     }
 
     /// Whether the options still ask for `plan`'s scaler on its source, for an in-session rebuild. A
-    /// Lanczos plan a line-art stage fell back to counts as line art's.
+    /// Lanczos plan counts as line art's (its overrun fallback) and as the automatic route's (SD without
+    /// an ML pass).
     func covers(_ plan: UpscalePlan) -> Bool {
         let wanted = scaler(width: plan.sourceWidth, height: plan.sourceHeight)
-        return wanted == plan.scaler || (plan.scaler == .lanczos && wanted == .lineArt)
+        return wanted == plan.scaler || (plan.scaler == .lanczos && (wanted == .lineArt || wanted == .automatic))
     }
 }
 
@@ -106,7 +135,9 @@ enum UpscaleRouteDecision: Equatable {
     enum Reason: Equatable {
         case preferenceOff
         case unsupportedOS
-        case metalFXUnsupported
+        /// The simulator builds no stage. The automatic route is refused there, as it was while it needed
+        /// MetalFX, which the simulator lacks.
+        case stageNotBuilt
         case hdrOrDolbyVision
         case notEightBit420
         /// `.lineArt` and `.lanczos`: neither 8 nor 10-bit 4:2:0.
@@ -124,7 +155,7 @@ enum UpscaleRouteDecision: Equatable {
     }
 
     static func decide(
-        preference: Bool, osSupportsStage: Bool, metalFXSupported: Bool,
+        preference: Bool, osSupportsStage: Bool, buildsAutomaticStage: Bool = true,
         source: SourceGeometry, isSDR: Bool, isDolbyVision: Bool, isEightBit420: Bool,
         display: CGSize, wirelessAirPlayRoute: Bool, demuxedAudioLive: Bool,
         mlScaleFactors: (Int, Int) -> [Float],
@@ -147,14 +178,10 @@ enum UpscaleRouteDecision: Equatable {
         }
         guard var plan = makePlan(source: source, display: display, mlScaleFactors: mlScaleFactors, scaler: scaler),
               plan.targetWidth > source.width || plan.targetHeight > source.height,
-              scaler != .lanczos || plan.scalesUpOnly
+              plan.scaler != .lanczos || plan.scalesUpOnly
         else { return .notTaken(.displayNotLarger) }
-        if scaler == .lanczos { plan.ewa = plan.ewaIfRepeating(ewa) }
-        // Without MetalFX an automatic plan needs its ML pass, which then runs alone (the display scales the
-        // rest). The line-art stage is plain Metal compute.
-        if scaler == .automatic, !metalFXSupported, plan.needsMetalFX, plan.mlScale == nil {
-            return .notTaken(.metalFXUnsupported)
-        }
+        plan.ewa = plan.ewaAboveSD(ewa)
+        guard scaler != .automatic || buildsAutomaticStage else { return .notTaken(.stageNotBuilt) }
         // Any wireless AirPlay route, not only a receiver that shows video: the stage moves a session the
         // native path would play onto the software path, and there the sound goes to the speakers alone.
         guard !wirelessAirPlayRoute else { return .notTaken(.wirelessAirPlayRoute) }
@@ -183,7 +210,7 @@ enum UpscaleRouteDecision: Equatable {
     static let sdMaxHeight = 576
 
     /// Wider than 1024 or taller than 576: 720p and the like. The automatic route scales these with
-    /// Lanczos (EWA where `ewaLanczos` asks), not VT super resolution then MetalFX (AE#1229). Measured on 13
+    /// Lanczos (EWA where `ewaLanczos` asks), without the VT super-resolution pass (AE#1229). Measured on 13
     /// scenes, 720p to 2160p, VMAF NEG on an M1: the ML chain 63.7 clean and 58.0 at x264 CRF 20, Lanczos-3
     /// 83.6 and 67.3, EWA 82.5 and 66.8. The ML pass sharpens past the truth and halos at 1.5x, and costs
     /// ten times as much. SD keeps it: on MPEG-2 compressed DVD frames it scored 49.2 against 46.0, because
@@ -193,8 +220,8 @@ enum UpscaleRouteDecision: Equatable {
     }
 
     /// What a line-art plan falls back to when it overruns (AE#1039): the automatic plan for the same
-    /// source and display where it has a VT super-resolution pass (below 1080p; MetalFX alone costs about
-    /// what line art does), else Lanczos straight to the target, which costs about a third of line art.
+    /// source and display where it has a VT super-resolution pass (below 1080p), else Lanczos straight to
+    /// the target, which costs about a third of line art.
     /// The automatic route takes 8-bit only, so `eightBit` false goes to Lanczos at every size. The pixel
     /// aspect comes from the plan's own target.
     static func lineArtFallback(for plan: UpscalePlan, eightBit: Bool = true,
@@ -227,7 +254,10 @@ enum UpscaleRouteDecision: Equatable {
     }
 
     /// The plan for `source` on `display`, or nil when either size is not positive. Also used to rebuild
-    /// the plan when the decoded size changes mid-stream.
+    /// the plan when the decoded size changes mid-stream. An `.automatic` source with no ML factor that
+    /// fits gets the `.lanczos` plan: after the ML pass the automatic route finishes with Lanczos anyway,
+    /// and without it Lanczos scores what MetalFX did at a quarter of the cost (`docs/measurements.md`,
+    /// Which scaler below 1080p).
     static func makePlan(
         source: SourceGeometry, display: CGSize, mlScaleFactors: (Int, Int) -> [Float],
         scaler: UpscaleScaler = .automatic
@@ -276,10 +306,11 @@ enum UpscaleRouteDecision: Equatable {
                 break
             }
         }
-        return UpscalePlan(
+        let plan = UpscalePlan(
             sourceWidth: source.width, sourceHeight: source.height, mlScale: mlScale,
             mlOutputWidth: mlW, mlOutputHeight: mlH, targetWidth: targetW, targetHeight: targetH,
             displayWidth: displayW, displayHeight: displayH)
+        return mlScale == nil ? plan.withoutMLPass : plan
     }
 
     private static func even(_ value: Int) -> Int { value & ~1 }
@@ -347,7 +378,7 @@ enum UpscaleRouteDecision: Equatable {
             let ml = plan.mlScale.map {
                 "ML \(String(format: "%g", $0))x to \(plan.mlOutputWidth)x\(plan.mlOutputHeight)"
             }
-            let stages = [ml, plan.needsMetalFX ? "MetalFX" : nil].compactMap { $0 }.joined(separator: ", then ")
+            let stages = [ml, plan.needsFinalScale ? "Lanczos" : nil].compactMap { $0 }.joined(separator: ", then ")
             return "[Upscale] taken: \(plan.sourceWidth)x\(plan.sourceHeight) -> "
                 + "\(plan.targetWidth)x\(plan.targetHeight) (\(stages))"
         case let .notTaken(reason):
@@ -384,7 +415,7 @@ extension UpscaleRouteDecision.Reason {
         switch self {
         case .preferenceOff: return "upscalesLowResolutionVideo and upscalesFullHDVideo are off"
         case .unsupportedOS: return "needs OS 26"
-        case .metalFXUnsupported: return "MetalFX spatial scaling unsupported on this device"
+        case .stageNotBuilt: return "the upscale stage is not built for the simulator"
         case .hdrOrDolbyVision: return "HDR or Dolby Vision source"
         case .notEightBit420: return "source is not 8-bit 4:2:0"
         case .notFourTwoZero: return "source is not 8 or 10-bit 4:2:0"
@@ -402,7 +433,7 @@ extension UpscaleRouteDecision.Reason {
 
 /// The plans whose stage disabled itself, remembered for the process so a reload or a later title with the
 /// same geometry stays on the route it would have taken without the stage. Keyed with the frame rate, like
-/// `MetalFXCostMemory`: a stage that gave up at one rate blocks the same plan at that rate or faster, not
+/// `MLCostMemory`: a stage that gave up at one rate blocks the same plan at that rate or faster, not
 /// a slower title it might have kept up with. An unknown rate on either side counts as a match.
 enum UpscaleFailureMemory {
     private struct Entry: Hashable {
@@ -520,7 +551,7 @@ enum UpscaleCostMemories {
         UpscaleFailureMemory.reset()
         LineArtCostMemory.reset()
         #if !targetEnvironment(simulator)
-        MetalFXCostMemory.reset()
+        MLCostMemory.reset()
         #endif
         EWACostMemory.reset()
     }

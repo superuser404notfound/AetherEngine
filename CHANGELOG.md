@@ -50,6 +50,14 @@ the public-API contract.
 
 ### Changed
 
+- **SD upscaling finishes with Lanczos-3 instead of MetalFX, and runs without MetalFX at all.** The automatic scaler ran
+  VideoToolbox super resolution, then MetalFX, and needed MetalFX and tvOS 27.2 for SD. Now the ML pass is followed by
+  Lanczos-3, and a device without an ML factor (an A12 Apple TV) gets Lanczos-3 alone. The quality is the same (49.26
+  against 49.23 VMAF NEG on MPEG-2 DVD frames after the ML pass, 45.96 against 46.06 without it) at a fraction of the
+  GPU time. An overrun now drops the ML pass, the expensive part, and keeps Lanczos to the same target, instead of
+  dropping MetalFX and sending the ML output at its own size. See
+  [measurements › Which scaler below 1080p](docs/measurements.md#which-scaler-below-1080p-ae1229).
+
 - **A session the upscaler or the picture processing moved to the software path decodes H.264 and HEVC in VideoToolbox (Sodalite#276, asked for by @classicjazz).**
   Natively VideoToolbox would have decoded those streams, so the software host now does too, without
   `softwarePathHardwareDecode`. On an A15 Apple TV a 1080p H.264 film under Lanczos took 17% of a core

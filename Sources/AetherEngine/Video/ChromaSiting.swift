@@ -50,8 +50,7 @@ struct ChromaSiting: Hashable, Sendable {
             && CVPixelBufferGetHeightOfPlane(buffer, 1) < CVPixelBufferGetHeightOfPlane(buffer, 0)
     }
 
-    /// Metal functions both shader libraries include, so the frame chain and the MetalFX conversion agree on
-    /// the arithmetic. `siting` is (x, y).
+    /// Metal functions the frame chain's shader library includes. `siting` is (x, y).
     ///
     /// `chromaSitingSamplePos` is where luma sample `luma` reads the chroma plane, in its pixel coordinates.
     /// `chromaSitingWeight` is how much sample `k` of a 2x2 block (x = k & 1, y = k >> 1) counts in the
