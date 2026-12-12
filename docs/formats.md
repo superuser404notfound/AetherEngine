@@ -429,7 +429,8 @@ SDR 1080p has its own opt-in, `LoadOptions.upscalesFullHDVideo`, which scales wi
 The engine itself maps no 180° or 360° source onto a sphere. It publishes the projection the source declares as `$sourceVideoProjection`, for a host that does ([api › Projection](api.md#projection)).
 
 - The declaration comes from an MP4's `sv3d`, APMP's `vexu { proj }` or Matroska `Projection`.
-- It does not change the route: the source plays on the path its codec takes.
+- It does not change the route. The source plays on the path its codec takes.
+- On the native route the served fMP4 keeps the source's spherical side data, so AVKit may read the projection itself ([api › Projection](api.md#projection)).
 
 ### Files with broken timestamps or bitstreams
 

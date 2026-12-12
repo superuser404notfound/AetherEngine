@@ -2,8 +2,8 @@ import AetherLibavcodec
 import AetherLibavutil
 
 /// The projection the source video declares: `AetherEngine.sourceVideoProjection`, one case per projection
-/// FFmpeg reports. It is the declaration: the engine itself maps nothing onto a sphere, and a host that maps
-/// 180° or 360° video onto one reads this instead of guessing from the file name.
+/// FFmpeg reports. It is only the declaration. The engine itself maps nothing onto a sphere, and a host
+/// that maps 180° or 360° video onto one reads this instead of guessing from the file name.
 public enum VideoProjection: Sendable, Equatable {
     /// The whole sphere, equirectangular (360°).
     case equirectangular
@@ -34,10 +34,11 @@ extension VideoProjection {
                                                  codecpar.pointee.nb_coded_side_data, AV_PKT_DATA_SPHERICAL),
               let raw = item.pointee.data, item.pointee.size >= MemoryLayout<AVSphericalMapping>.size
         else { return nil }
-        return resolve(raw.withMemoryRebound(to: AVSphericalMapping.self, capacity: 1) { $0.pointee })
+        return resolve(UnsafeRawPointer(raw).loadUnaligned(as: AVSphericalMapping.self))
     }
 
-    /// How far each side bound of a VR180 tile may stray from a quarter of the width, as a fraction of it.
+    /// How far each bound of a VR180 tile may stray, as a fraction of the sphere's width or height: left and
+    /// right from a quarter, top and bottom from 0.
     /// Writers do not always split the left-out half evenly: a VR180 WebM declares 1921 and 1919 of 7680 pixels.
     static let frontHalfBoundTolerance = 0.01
 
@@ -52,7 +53,7 @@ extension VideoProjection {
             let right = fraction(mapping.bound_right), bottom = fraction(mapping.bound_bottom)
             // VR180 leaves out a quarter on the left and on the right.
             let isFrontHalf = abs(left - 0.25) <= frontHalfBoundTolerance && abs(right - 0.25) <= frontHalfBoundTolerance
-                && top == 0 && bottom == 0
+                && top <= frontHalfBoundTolerance && bottom <= frontHalfBoundTolerance
             return isFrontHalf
                 ? .halfEquirectangular
                 : .equirectangularTile(left: left, top: top, right: right, bottom: bottom)

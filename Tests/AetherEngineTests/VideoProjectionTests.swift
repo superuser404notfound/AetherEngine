@@ -7,7 +7,7 @@ import AetherLibavutil
 @Suite("Video projection", .timeLimit(.minutes(3)))
 struct VideoProjectionTests {
 
-    @Test("the declared projection reads as the source says, a VR180 tile as the front half")
+    @Test("PR #1248: the declared projection reads as the source says, a VR180 tile as the front half")
     func declaredProjection() {
         let quarter = UInt32(1) << 30
         func projection(_ type: AVSphericalProjection, bounds: (UInt32, UInt32, UInt32, UInt32) = (0, 0, 0, 0),
@@ -27,6 +27,10 @@ struct VideoProjectionTests {
                 == .halfEquirectangular)
         #expect(projection(AV_SPHERICAL_EQUIRECTANGULAR_TILE, bounds: (quarter + beyond, 0, quarter - beyond, 0))
                 == .equirectangularTile(left: 0.265625, top: 0, right: 0.234375, bottom: 0))
+        // A rounding-level top or bottom bound is still the front half, a real one is a tile.
+        #expect(projection(AV_SPHERICAL_EQUIRECTANGULAR_TILE, bounds: (quarter, 1, quarter, 1)) == .halfEquirectangular)
+        #expect(projection(AV_SPHERICAL_EQUIRECTANGULAR_TILE, bounds: (quarter, beyond, quarter, 0))
+                == .equirectangularTile(left: 0.25, top: 0.015625, right: 0.25, bottom: 0))
         // Any other part of the sphere is a tile, with the fraction left out on each side.
         #expect(projection(AV_SPHERICAL_EQUIRECTANGULAR_TILE, bounds: (quarter * 2, 0, 0, 0))
                 == .equirectangularTile(left: 0.5, top: 0, right: 0, bottom: 0))
@@ -40,7 +44,7 @@ struct VideoProjectionTests {
         #expect(projection(AVSphericalProjection(rawValue: 99)) == .other)
     }
 
-    @Test("a load publishes the declared projection, a reload keeps it, stop clears it")
+    @Test("PR #1248: a load publishes the declared projection, a reload keeps it, stop clears it")
     @MainActor
     func loadPublishesProjection() async throws {
         let bytes = try #require(Data(base64Encoded: Self.vr180Base64, options: .ignoreUnknownCharacters))

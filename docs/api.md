@@ -1458,7 +1458,7 @@ It is per engine instance, so several engines at once can be told apart without 
 
 #### Projection
 
-`$sourceVideoProjection` is the projection the source declares, read at load, one case per projection FFmpeg reports. A host that maps 180° or 360° video onto a sphere itself reads it instead of guessing from the file name. It is the declaration, not the presentation: the engine itself maps nothing onto a sphere.
+`$sourceVideoProjection` is the projection the source declares, read at load, one case per projection FFmpeg reports. A host that maps 180° or 360° video onto a sphere itself reads it instead of guessing from the file name. It is the declaration, not the presentation. The engine itself maps nothing onto a sphere.
 
 | Value | The source declares |
 | --- | --- |
@@ -1468,15 +1468,16 @@ It is per engine instance, so several engines at once can be told apart without 
 | `.cubemap(padding:)` | The sphere on the six faces of a cube, each face padded by `padding` pixels at its edges |
 | `.fisheye` | Apple's fisheye projection |
 | `.parametricImmersive` | Apple's parametric immersive projection |
-| `.rectilinear` | A flat picture (APMP `rect`) |
+| `.rectilinear` | A flat picture, such as APMP `rect` |
 | `.other` | A projection a later FFmpeg reports that this list does not name yet |
 
 - **Sources of evidence:** the video stream's `AV_PKT_DATA_SPHERICAL` side data (an MP4's `sv3d`, APMP's `vexu { proj }`, Matroska `Projection`).
-- A VR180 tile may split the left-out half unevenly. Up to 1% of the width either way still reads `.halfEquirectangular`.
+- A VR180 tile may split the left-out half unevenly. Up to 1% of the width either way still reads `.halfEquirectangular`, and so does a top or bottom bound of up to 1% of the height.
 - Some VR180 files declare the whole sphere with no tile and read `.equirectangular`. The frame size tells them apart: each view is about square for 180°, 2:1 for 360°.
 - The view orientation a source may also declare (yaw, pitch, roll) is not read.
-- `.fisheye` and `.parametricImmersive` come without lens parameters: the side data carries none.
+- `.fisheye` and `.parametricImmersive` come without lens parameters, since the side data carries none.
 - The two eyes of a 3D source are in `$sourceVideoStereoLayout`.
+- The native route passes the declaration on. The fMP4 it serves AVPlayer keeps the source's spherical side data, which movenc writes as `sv3d`, so AVKit may read the projection itself. Not checked on a Vision Pro.
 - nil before load, without video, when the source declares none, and on the probe-free remote-HLS bypass.
 - Kept across reloads, reset on stop. A disc title reads nil, since a disc's MPEG-TS or PS declares no projection.
 

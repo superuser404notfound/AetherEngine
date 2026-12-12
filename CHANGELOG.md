@@ -12,7 +12,7 @@ the public-API contract.
 
 ### Added
 
-- **Hosts can read the projection a 180° or 360° source declares.** `sourceVideoProjection` publishes a
+- **Hosts can read the projection a 180° or 360° source declares (PR #1248 by @RockJohnson503).** `sourceVideoProjection` publishes a
   `VideoProjection` at load, one case per projection FFmpeg reports: the whole sphere (`.equirectangular`),
   its front half (`.halfEquirectangular`, from APMP `hequ` or a VR180 tile), another tile, a cube map, a
   fisheye, Apple's parametric immersive, or a flat picture (`.rectilinear`). It is read from the stream's
