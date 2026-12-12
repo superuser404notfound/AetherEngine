@@ -50,6 +50,12 @@ the public-API contract.
 
 ### Changed
 
+- **A session the upscaler or the picture processing moved to the software path decodes H.264 and HEVC in VideoToolbox (Sodalite#276, asked for by @classicjazz).**
+  Natively VideoToolbox would have decoded those streams, so the software host now does too, without
+  `softwarePathHardwareDecode`. On an A15 Apple TV a 1080p H.264 film under Lanczos took 17% of a core
+  instead of 72%. Sources on the software path for their own reasons still follow the option. See
+  [Software path › Hardware decode for H.264 and HEVC](docs/architecture-software.md#hardware-decode-for-h264-and-hevc).
+
 - **FFmpegBuild 4.1.2 (FFmpegBuild#16, #1243).** Three aarch64 FFmpeg files with a GPL-2.0-or-later header were
   compiled into the arm64 slices without `--enable-gpl`. FFmpeg has since relicensed all three to LGPL-2.1-or-later
   (`crc.S` in `2f2d6f21eb`, the two ac3dsp files in `6fa44faf5d`), and FFmpegBuild applies those header commits, so

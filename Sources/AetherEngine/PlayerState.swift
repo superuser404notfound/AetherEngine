@@ -1496,6 +1496,8 @@ public struct LoadOptions: Sendable, Equatable {
     /// H.264 and HEVC that play on the software path decode through libavcodec's VideoToolbox hwaccel
     /// instead of on the CPU. libavcodec keeps parsing the stream, so A53 captions, timestamps and the
     /// deinterlacer work as before; a stream VideoToolbox refuses is decoded in software. Default false.
+    /// A session that only the upscaler or the picture processing moved to the software path decodes
+    /// through VideoToolbox without it (Sodalite#276).
     public var softwarePathHardwareDecode: Bool = false
 
     /// AE#461: which decode path this session runs on when the host needs to overrule the engine's

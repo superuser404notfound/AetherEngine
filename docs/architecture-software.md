@@ -129,6 +129,8 @@ H.264, and HEVC whose `hvcC` does not open a `HardwareVideoDecoder` session (in-
 
 The option is off by default: it trades a CPU decode the device can keep up with for one more session on the hardware decoder. A 2160p50 HEVC live channel on an A10X Apple TV is the case it is for: libavcodec reaches 35 to 38 fps there.
 
+**A session only a stage moved here decodes in VideoToolbox anyway** (Sodalite#276). When the upscaler or the picture processing took a source that would otherwise have played natively (`sourceSoftwareOnlyForUpscale`, `sourceSoftwareOnlyForVideoProcessing`), the host takes the hwaccel without the option (`softwarePathPrefersVideoToolbox`). Natively VideoToolbox would have decoded that stream, so the trade above does not apply, and the CPU it saves is headroom for the stage. On an A15 Apple TV, 1080p25 H.264 under Lanczos took 72% of a core decoded on the CPU and 17% through VideoToolbox ([measurements.md](measurements.md#hardware-decode-under-the-upscaler-sodalite276)). A source that was on the software path for its own reasons (interlaced H.264, live MPEG-TS, a format AVPlayer refuses) still follows the option.
+
 ### VideoToolbox output metadata
 
 A VideoToolbox decode callback can keep its output image buffer as a reference picture for later frames. So the engine must not change that buffer carelessly when it fixes colour or pixel-aspect attachments. The hardware video decoder passes the callback's `imageBufferModifiable` flag into `VideoToolboxOutputMetadataNormalizer`, which decides:
@@ -321,7 +323,7 @@ With `LoadOptions.upscalesLowResolutionVideo` (#846, AE#1039), `load()` asks `Up
 
 `upscaleScaler = .lineArt` also takes 10-bit and 1080p. `upscalesFullHDVideo` takes sources larger than 1280x720 up to 1920x1080 (8 or 10-bit) for `.lanczos`; with both options on, the source's size picks the scaler (`UpscaleSizePolicy`), at load and on a mid-stream size change. A plan whose stage gave up earlier in this process (`UpscaleFailureMemory`) is not taken again at that rate or a faster one.
 
-**Where it runs.** A taken route moves the session to the software host, also when it would otherwise have played natively (`sourceSoftwareOnlyForUpscale`). The host wraps its decoder's frame handler (`UpscalingFrameHandler`), and `FrameUpscaler` runs on every decoded frame:
+**Where it runs.** A taken route moves the session to the software host, also when it would otherwise have played natively (`sourceSoftwareOnlyForUpscale`). Such a session decodes H.264 and HEVC in VideoToolbox, as it would have natively ([Hardware decode for H.264 and HEVC](#hardware-decode-for-h264-and-hevc)). The host wraps its decoder's frame handler (`UpscalingFrameHandler`), and `FrameUpscaler` runs on every decoded frame:
 
 - `.automatic`: for SD (at most 1024x576), VideoToolbox low-latency super resolution on the Neural Engine where the device offers a scale factor, then MetalFX Spatial to the target size. Above SD the size policy hands the source to `.lanczos` instead (`UpscaleRouteDecision.isAboveSD`, AE#1229).
 - `.lineArt`: Anime4K's 2x upscale and restore networks as Metal compute kernels (`LineArtShaderSource`), then a bilinear resample.

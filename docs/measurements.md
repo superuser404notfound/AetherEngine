@@ -599,6 +599,21 @@ Measured on an Apple TV 4K (A12, tvOS 27.2.1) on 2026-11-15 with `AetherEngine.r
 - Playback costs half again what the bench measures (29.5 against 19.6 ms): the GPU lowers its clock under a regular load that leaves it idle part of each frame, as `FrameUpscaler.budgetFraction` describes.
 - The frame chain cases in the same run matched the earlier A12 numbers within 3%.
 
+### Hardware decode under the upscaler (Sodalite#276)
+
+Measured on an Apple TV 4K (A15, tvOS 27.2.1) on 2026-12-12 with Sodalite's Release build: a 1080p25 H.264 High film (12 Mbit/s, Matroska over the LAN) upscaled to 3840x2160 with Lanczos, 3.5 minutes per run, the engine's `cpuprobe` every 30 s. **Through VideoToolbox the app used 16 to 17% of one core, on libavcodec 69 to 73%.**
+
+| | libavcodec (5 threads) | VideoToolbox hwaccel |
+|---|---|---|
+| Whole app, share of one core | 69 to 73% | 16 to 17% |
+| H.264 decoder threads | 60 to 65% | none |
+| Upscale stage on the decoder's thread, per frame | 3.0 ms | 0.5 ms |
+| Upscale stage GPU time, per frame | 7.8 ms | 5.1 ms |
+
+- Both runs played without a dropped frame or a disabled stage. The budget at 25 fps is 36 ms, so on the A15 the CPU decode costs heat and power, not frames.
+- The upscaler's budget does not count the decode itself: `PipelinedFrameStage` starts its clock when the decoder hands the frame over. The decode still shares the decoder's thread with the stage, so it is the margin left for both together that grows.
+- Not measured: an A10X or A12, 50 or 60 fps, 2160p H.264. Those are where the CPU decode would run out first.
+
 ### Two frames in flight on the A12 (AE#957)
 
 Measured on an Apple TV 4K (A12, tvOS 27.2.1) on 2026-11-15, in playback through the HDR10 probe host. The answer first: **with two frames in flight, the upscaler holds the decoder's thread a third as long, and the GPU time per frame does not change.**

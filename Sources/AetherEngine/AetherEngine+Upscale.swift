@@ -156,6 +156,17 @@ extension AetherEngine {
         softwareOnlyForUpscale && !isCustomSource && !isLive
     }
 
+    /// Whether the software host decodes H.264 and HEVC through VideoToolbox (Sodalite#276). The host's
+    /// option asks for it, and so does a session that only the upscaler or the picture processing moved
+    /// off the native path: natively VideoToolbox would have decoded it, so the hwaccel costs no extra
+    /// hardware session there, and the CPU stays free for the stage. Measured on an A15 Apple TV with
+    /// 1080p25 H.264 under Lanczos: 72% of a core on libavcodec, 17% through VideoToolbox.
+    nonisolated static func softwarePathPrefersVideoToolbox(
+        option: Bool, softwareOnlyForUpscale: Bool, softwareOnlyForVideoProcessing: Bool
+    ) -> Bool {
+        option || softwareOnlyForUpscale || softwareOnlyForVideoProcessing
+    }
+
     /// Runs the owed return once no load is in flight and the session is playing or paused; called again
     /// from the load's own exit and from every state change, so a disable during a seek is not lost.
     func settleOwedUpscaleNativeReturn() {
