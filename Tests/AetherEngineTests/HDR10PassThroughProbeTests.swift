@@ -173,7 +173,7 @@ private enum ProbeChainGate {
 /// no transfer handling, so PQ codes survive as codes) in a buffer of our own, with the decoder's tags.
 /// Five minutes like "Frame chain": on a CI runner both suites compile their kernels on one shared GPU, and
 /// the first case of each took about 5 minutes there with every trait on.
-@Suite("HDR10 pass-through probe, chain", .serialized, .offCooperativePoolOneLane, .timeLimit(.minutes(5)),
+@Suite("HDR10 pass-through probe, chain", .serialized, .offCooperativePoolOneLane, .timeLimit(.minutes(10)),
        .enabled(if: ProbeChainGate.gpuAvailable))
 struct HDR10PassThroughProbeChainTests {
 

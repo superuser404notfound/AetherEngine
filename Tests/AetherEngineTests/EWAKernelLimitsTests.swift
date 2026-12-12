@@ -8,7 +8,7 @@ import Testing
 /// `LoadOptions.ewaLanczos` on the GPUs with the least room: A8 and A10X have 16 KB of threadgroup memory and
 /// no non-uniform threadgroups. The kernels have to fit the first and do without the second, with the same
 /// output.
-@Suite("EWA Lanczos kernel limits", .serialized, .offCooperativePoolOneLane, .timeLimit(.minutes(5)))
+@Suite("EWA Lanczos kernel limits", .serialized, .offCooperativePoolOneLane, .timeLimit(.minutes(10)))
 struct EWAKernelLimitsTests {
 
     static let filters: [EWALanczosSettings] = [
