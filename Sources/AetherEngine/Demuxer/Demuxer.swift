@@ -369,7 +369,7 @@ struct DemuxerOpenProfile: Sendable {
 /// `readPacket()` and `seek()` serialized via `accessLock` for thread safety.
 public final class Demuxer: @unchecked Sendable {
     private var formatContext: UnsafeMutablePointer<AVFormatContext>? {
-        didSet { spanLatchLock.withLock { containerSpanLatch = nil } }
+        didSet { spanLatchLock.withLock { containerSpanLatch = nil; tailSpanRead = false } }
     }
 
     // Serializes formatContext access between readPacket() and seek();
@@ -379,6 +379,8 @@ public final class Demuxer: @unchecked Sendable {
     /// cleared whenever the context changes. Its own lock, because `duration` must not wait on `accessLock`.
     private let spanLatchLock = NSLock()
     private var containerSpanLatch: Double?
+    /// Whether this context's tail was read for the span already, decided or not, so it is read once.
+    private var tailSpanRead = false
 
     /// Audit DMX-11: `markClosed()` is the lock-free cross-thread abort, so it loads this reference
     /// while the demux thread may be clearing it in `close()` or a failed open. A leaf lock of its
@@ -2582,11 +2584,215 @@ public final class Demuxer: @unchecked Sendable {
         accessLock.unlock()
         guard let startSeconds, isSourceSeekable else { return }
         beginIndexPass()
-        let loaded = seekBounded(to: startSeconds, timeout: timeout)
+        // The tail read first: it settles one-GOP and Cue-less files too, and when it does the Cues are
+        // not needed. A tail read that could not put the position back is followed by the seek anyway.
+        let positionIntact = settleAmbiguousDurationFromTail(timeout: timeout)
+        let settled = spanLatchLock.withLock { containerSpanLatch != nil }
+        let loaded = settled && positionIntact ? true : seekBounded(to: startSeconds, timeout: timeout)
         endIndexPass()
         EngineLog.emit("[Demuxer] AE#1236 index load for an ambiguous Matroska duration: "
                        + (loaded ? "done" : "capped") + ", duration=\(String(format: "%.3f", duration))s",
                        category: .demux)
+    }
+
+    /// AE#1236: settles an ambiguous Matroska duration from the last cluster in the file. The Cues need two
+    /// keyframes a span apart, and a short clip with one GOP has one keyframe, a file muxed to a pipe has
+    /// no Cues at all. The last Cluster's timestamp is on the source axis, so it lands just before
+    /// `declared` for the end-timestamp writer and near `start + declared` for the span one. Reads at most
+    /// `tailScanLimit` bytes from the end under a read deadline, once per opened context, and puts the read
+    /// position back without a flush, so packets a caller holds stay valid. Every other file costs nothing.
+    /// Call it where no read is in flight (inside an index pass). Answers false only when the position
+    /// could not be put back; the caller then has to reposition before the next read.
+    @discardableResult
+    func settleAmbiguousDurationFromTail(timeout: TimeInterval = 10) -> Bool {
+        accessLock.lock()
+        defer { accessLock.unlock() }
+        guard let ctx = formatContext, timeSeekableReader == nil, isSourceSeekable,
+              let shape = Self.ambiguousSpanShape(ctx),
+              spanLatchLock.withLock({ containerSpanLatch == nil && !tailSpanRead }),
+              containerSpanSecondsLocked(ctx) == shape.declared else { return true }
+        spanLatchLock.withLock { tailSpanRead = true }
+        // A keyframe past the declared value already says span; there is nothing left to settle.
+        if let index = Self.indexedKeyframeExtent(ctx), index.last > shape.declared { return true }
+        guard probeControl?.isStopped != true, !isCloseRequested,
+              let pb = ctx.pointee.pb, let scale = Self.matroskaTimestampScale(ctx) else { return true }
+        let size = avio_size(pb)
+        guard size > 0 else { return true }
+        let resume = avio_tell(pb)
+        avioProvider?.beginReadDeadline(secondsFromNow: timeout)
+        let found = Self.scanTailForLastCluster(size: size) { offset, count in
+            clearLatchedReadStateLocked(ctx)
+            guard avio_seek(pb, offset, SEEK_SET) == offset else { return nil }
+            var chunk = [UInt8](repeating: 0, count: count)
+            let got = chunk.withUnsafeMutableBufferPointer { avio_read(pb, $0.baseAddress, Int32(count)) }
+            return got == Int32(count) && avioProvider?.readDeadlineFired != true ? chunk : nil
+        }
+        avioProvider?.endReadDeadline()
+        clearLatchedReadStateLocked(ctx)
+        let restored = avio_seek(pb, resume, SEEK_SET) == resume
+        if !restored {
+            finishByteSpaceRepositionLocked(ctx)
+            EngineLog.emit("[Demuxer] AE#1236 tail read could not restore the read position; the caller repositions",
+                           category: .demux)
+        }
+        let last = found.ticks.map { Double($0) * scale }
+        let settled = last.flatMap { Self.tailSpanSeconds(declared: shape.declared, start: shape.start, lastTimestamp: $0) }
+        EngineLog.emit(
+            "[Demuxer] AE#1236 tail read for an ambiguous Matroska duration (\(found.bytesRead) bytes): last cluster at "
+            + (last.map { String(format: "%.3f", $0) + "s" } ?? "none found")
+            + ", declared=\(String(format: "%.3f", shape.declared))s start=\(String(format: "%.3f", shape.start))s -> "
+            + (settled.map { String(format: "%.3f", $0) + "s" } ?? "undecided, declared value kept"),
+            category: .demux)
+        if let settled { spanLatchLock.withLock { containerSpanLatch = settled } }
+        return restored
+    }
+
+    /// The first tail chunk matches the suffix the reader fetches at open, so a small file costs no request.
+    nonisolated static let tailScanFirstChunk: Int64 = 64 << 10
+    nonisolated static let tailScanChunk: Int64 = 1 << 20
+    /// ffmpeg closes a cluster at 5 MiB or 5 s, mkvmerge earlier, so the last cluster starts inside this.
+    nonisolated static let tailScanLimit: Int64 = 8 << 20
+
+    /// Fills one buffer backwards from the end of the file, chunk by chunk, and scans only what each
+    /// chunk added (plus the bytes a Cluster header straddling the seam needs). `read` answers the bytes
+    /// at an offset, or nil to stop.
+    nonisolated static func scanTailForLastCluster(
+        size: Int64, read: (_ offset: Int64, _ count: Int) -> [UInt8]?
+    ) -> (ticks: Int64?, bytesRead: Int) {
+        let total = Int(min(size, tailScanLimit))
+        var buffer = [UInt8](repeating: 0, count: total)
+        var floor = total
+        while floor > 0 {
+            let step = floor == total ? tailScanFirstChunk : tailScanChunk
+            let count = min(Int(step), floor)
+            guard let chunk = read(size - Int64(total - floor) - Int64(count), count), chunk.count == count else { break }
+            buffer.replaceSubrange((floor - count)..<floor, with: chunk)
+            let previousFloor = floor
+            floor -= count
+            let ceiling = previousFloor == total ? total : previousFloor + 8
+            if let ticks = lastMatroskaClusterTicks(in: buffer, scanFrom: floor, scanCeiling: ceiling) {
+                return (ticks, total - floor)
+            }
+        }
+        return (nil, total - floor)
+    }
+
+    /// Seconds per Matroska timestamp tick. libavformat gives a Matroska track the segment's TimestampScale
+    /// times its own TrackTimestampScale as its time base, and a Cluster's timestamp counts in the segment
+    /// scale alone. They agree when every track shares one time base; otherwise nil, since that is a
+    /// file with a track scale and the cluster unit cannot be read off the streams.
+    private static func matroskaTimestampScale(_ ctx: UnsafeMutablePointer<AVFormatContext>) -> Double? {
+        var shared: AVRational?
+        for i in 0..<Int(ctx.pointee.nb_streams) {
+            guard let tb = ctx.pointee.streams[i]?.pointee.time_base, tb.num > 0, tb.den > 0 else { return nil }
+            if let s = shared, av_cmp_q(s, tb) != 0 { return nil }
+            shared = tb
+        }
+        return shared.map { Double($0.num) / Double($0.den) }
+    }
+
+    /// The largest distance before `declared` at which the last block still reads as the end-timestamp
+    /// writer's last packet. ffmpeg's Duration is that packet's end, so it trails by a frame or a subtitle
+    /// cue; a span-writer file whose own end lies this close to `declared` would have to be truncated.
+    nonisolated static let tailEndTolerance: Double = 10
+
+    /// AE#1236: decides an ambiguous duration from the source time of the last block. At most
+    /// `tailEndTolerance` before `declared` and no more than half a second past it is the end-timestamp
+    /// writer and answers `declared - start`; further past `declared` is the span writer and answers
+    /// `declared`. Anything else (a block before the start, or far short of both ends) answers nil.
+    nonisolated static func tailSpanSeconds(declared: Double, start: Double, lastTimestamp: Double) -> Double? {
+        guard declared > start, start > spanMinimumTolerance, lastTimestamp >= start else { return nil }
+        if lastTimestamp > declared + 0.5 { return declared }
+        guard declared - lastTimestamp <= tailEndTolerance else { return nil }
+        return declared - start
+    }
+
+    /// The source time, in Matroska ticks, of the last block in the last whole Cluster header found in
+    /// `bytes`: the Cluster's Timestamp plus the largest relative timestamp of the blocks that follow it
+    /// inside `bytes`. nil when no Cluster header with a Timestamp is found.
+    nonisolated static func lastMatroskaClusterTicks(
+        in bytes: [UInt8], scanFrom floor: Int = 0, scanCeiling: Int? = nil
+    ) -> Int64? {
+        guard bytes.count >= 8 else { return nil }
+        var i = min(scanCeiling ?? bytes.count, bytes.count) - 4
+        while i >= floor {
+            defer { i -= 1 }
+            guard bytes[i] == 0x1F, bytes[i + 1] == 0x43, bytes[i + 2] == 0xB6, bytes[i + 3] == 0x75,
+                  let size = ebmlVarint(bytes, at: i + 4) else { continue }
+            var p = i + 4 + size.length
+            let clusterEnd = size.isUnknown ? bytes.count : min(bytes.count, p + Int(clamping: size.value))
+            // ffmpeg writes a CRC-32 element first; the Timestamp follows.
+            if p + 6 <= bytes.count, bytes[p] == 0xBF, bytes[p + 1] == 0x84 { p += 6 }
+            guard p + 2 <= bytes.count, bytes[p] == 0xE7, let tsSize = ebmlVarint(bytes, at: p + 1),
+                  !tsSize.isUnknown, (1...8).contains(tsSize.value),
+                  p + 1 + tsSize.length + Int(tsSize.value) <= bytes.count else { continue }
+            var ticks: UInt64 = 0
+            let tsStart = p + 1 + tsSize.length
+            for b in bytes[tsStart..<(tsStart + Int(tsSize.value))] { ticks = (ticks << 8) | UInt64(b) }
+            // A Cluster ID inside block payload can pass the checks above; its "timestamp" is garbage.
+            // 2^53 ticks is far past any real file, and keeps the sum below from overflowing.
+            guard ticks < 1 << 53 else { continue }
+            return Int64(ticks) + maxRelativeBlockTicks(bytes, from: tsStart + Int(tsSize.value), to: clusterEnd)
+        }
+        return nil
+    }
+
+    /// The largest relative timestamp of the SimpleBlocks and BlockGroups between `from` and `to`,
+    /// or 0. Stops at the first element that does not read or runs past `to`.
+    private nonisolated static func maxRelativeBlockTicks(_ bytes: [UInt8], from: Int, to end: Int) -> Int64 {
+        var p = from
+        var best: Int64 = 0
+        while p < end {
+            guard let id = ebmlID(bytes, at: p), let size = ebmlVarint(bytes, at: p + id.length),
+                  !size.isUnknown else { break }
+            let body = p + id.length + size.length
+            let next = body + Int(clamping: size.value)
+            switch id.value {
+            case 0xA3: // SimpleBlock
+                if let rel = blockRelativeTicks(bytes, at: body, end: min(next, end)) { best = max(best, rel) }
+            case 0xA0: // BlockGroup: the Block inside it
+                var q = body
+                while q < min(next, end), let inner = ebmlID(bytes, at: q),
+                      let innerSize = ebmlVarint(bytes, at: q + inner.length), !innerSize.isUnknown {
+                    let innerBody = q + inner.length + innerSize.length
+                    if inner.value == 0xA1,
+                       let rel = blockRelativeTicks(bytes, at: innerBody, end: min(next, end)) { best = max(best, rel) }
+                    q = innerBody + Int(clamping: innerSize.value)
+                }
+            default: break
+            }
+            guard next > p else { break }
+            p = next
+        }
+        return best
+    }
+
+    private nonisolated static func blockRelativeTicks(_ bytes: [UInt8], at p: Int, end: Int) -> Int64? {
+        guard let track = ebmlVarint(bytes, at: p) else { return nil }
+        let q = p + track.length
+        guard q + 2 <= min(end, bytes.count) else { return nil }
+        return Int64(Int16(bitPattern: UInt16(bytes[q]) << 8 | UInt16(bytes[q + 1])))
+    }
+
+    /// An EBML size: its byte length, value, and whether all value bits are set (unknown size).
+    private nonisolated static func ebmlVarint(_ bytes: [UInt8], at p: Int) -> (length: Int, value: UInt64, isUnknown: Bool)? {
+        guard p < bytes.count, bytes[p] != 0 else { return nil }
+        let length = bytes[p].leadingZeroBitCount + 1
+        guard p + length <= bytes.count else { return nil }
+        var value = UInt64(bytes[p] & (0xFF >> length))
+        for b in bytes[(p + 1)..<(p + length)] { value = (value << 8) | UInt64(b) }
+        let allOnes = (UInt64(1) << (7 * length)) - 1
+        return (length, value, value == allOnes)
+    }
+
+    /// An EBML element ID with its marker bits kept, up to four bytes.
+    private nonisolated static func ebmlID(_ bytes: [UInt8], at p: Int) -> (length: Int, value: UInt32)? {
+        guard p < bytes.count, bytes[p] != 0 else { return nil }
+        let length = bytes[p].leadingZeroBitCount + 1
+        guard length <= 4, p + length <= bytes.count else { return nil }
+        var value: UInt32 = 0
+        for b in bytes[p..<(p + length)] { value = (value << 8) | UInt32(b) }
+        return (length, value)
     }
 
     /// Where a cue prewarm on this demuxer seeks: `HLSVideoEngine.cuePrewarmTargetSeconds` past the earliest
