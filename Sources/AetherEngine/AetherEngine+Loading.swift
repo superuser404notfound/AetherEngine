@@ -1149,6 +1149,7 @@ extension AetherEngine {
             foldsDolbyVisionFEL: loadedOptions.foldsDolbyVisionFEL,
             panelPresentsHDR: panelPresentsHDR,
             stereoPresentation: loadedOptions.stereoPresentation,
+            declaredPictureArea: loadedOptions.declaredPictureArea,
             isLiveSession: isLive,
             dvrWindowSeconds: dvrWindowSeconds,
             // AE#195/#208: the session resolves the cut target and enables the bounded first-manifest
@@ -1669,6 +1670,9 @@ extension AetherEngine {
             throw Self.hostFacingLoadError(failure)
         }
         self.nativeVideoSession = session
+        // AE#1260: a fill area set before the load is relative to the full frame; under a declared
+        // aperture it has to move into the presented picture now.
+        if fillPictureArea != nil, session.declaredCleanAperture != nil { refreshFillTransform() }
         self.videoTranscode = session.videoTranscodeStatus
         outputRouteHandedOver = true
         if let event = session.pendingVODVideoConfigurationMismatch {

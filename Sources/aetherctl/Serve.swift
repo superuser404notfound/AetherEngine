@@ -8,7 +8,8 @@ func runServe(url: URL, dvModeAvailable: Bool, forceDVWithoutDisplay: Bool = fal
               nativeSubsIndex: Int? = nil, startPosition: Double? = nil,
               audioDelayMs: Int = 0, iFrames: Bool = false,
               objectAudioRendering: ObjectAudioRendering = .off, audioStreamIndex: Int32? = nil,
-              stereo: StereoPresentation? = nil, untaggedColor: UntaggedVideoColor = .standard) -> Never {
+              stereo: StereoPresentation? = nil, untaggedColor: UntaggedVideoColor = .standard,
+              pictureArea: CGRect? = nil) -> Never {
     EngineLog.handler = { line in
         let timestamp = ISO8601DateFormatter.string(
             from: Date(),
@@ -34,6 +35,7 @@ func runServe(url: URL, dvModeAvailable: Bool, forceDVWithoutDisplay: Bool = fal
     if let audioStreamIndex { flagSuffix += " [--audio-index \(audioStreamIndex)]" }
     if let stereo { flagSuffix += " [--stereo \(stereo)]" }
     if untaggedColor != .standard { flagSuffix += " [--untagged-color \(untaggedColor)]" }
+    if let pictureArea { flagSuffix += " [--picture-area \(pictureArea)]" }
     print(EngineLog.redacted("aetherctl serve: \(url.absoluteString)\(flagSuffix)"))
     print("")
 
@@ -49,6 +51,7 @@ func runServe(url: URL, dvModeAvailable: Bool, forceDVWithoutDisplay: Bool = fal
         objectAudioRendering: objectAudioRendering,
         // nil (no flag) is the session as this system gets it; a flag resolves it as visionOS would.
         stereoPresentation: stereo ?? .automatic,
+        declaredPictureArea: pictureArea,
         stereoOnAnySystem: stereo != nil,
         untaggedVideoColor: untaggedColor
     )

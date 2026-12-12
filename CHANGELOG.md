@@ -12,6 +12,14 @@ the public-API contract.
 
 ### Added
 
+- **A host can declare the picture area, so AVKit's own zoom works on letterboxed remuxes (AE#1260, asked for by @hp561).**
+  A Blu-ray remux often stores a 2.39:1 film in 1920x1080 with the bars encoded into the image. AVPlayer saw a 16:9
+  picture there, so the tvOS double-tap and `.resizeAspectFill` changed nothing. `LoadOptions.declaredPictureArea`
+  now goes into the native route's init segment as a centred clean aperture (`clap`), and AVPlayer presents
+  1920x816. SDR only, never over a crop the source carries, and the same box in every init of the session.
+  `declaredCleanAperture` says what was written. See
+  [API › Declaring the picture area to AVKit](docs/api.md#declaring-the-picture-area-to-avkit).
+
 - **Hosts can read the projection a 180° or 360° source declares (PR #1248 by @RockJohnson503).** `sourceVideoProjection` publishes a
   `VideoProjection` at load, one case per projection FFmpeg reports: the whole sphere (`.equirectangular`),
   its front half (`.halfEquirectangular`, from APMP `hequ` or a VR180 tile), another tile, a cube map, a

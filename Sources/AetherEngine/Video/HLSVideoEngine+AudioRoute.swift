@@ -276,7 +276,8 @@ extension HLSVideoEngine {
                 colorOverride: vcfg.colorOverride,
                 extradataOverride: vcfg.extradataOverride,
                 convertsAnnexBSamples: vcfg.convertsAnnexBSamples,
-                stereo: vcfg.stereo
+                stereo: vcfg.stereo,
+                declaredPictureArea: vcfg.declaredPictureArea
             )
             let probeAudio = MP4SegmentMuxer.AudioConfig(
                 codecpar: cfg.codecpar,

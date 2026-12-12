@@ -874,6 +874,22 @@ public struct LoadOptions: Sendable, Equatable {
     /// field: `reloadAtCurrentPosition(applying:)` carries a change (a viewer's per-title 2D / 3D choice).
     public var stereoPresentation: StereoPresentation = .automatic
 
+    /// The part of the frame that is picture, normalized like `PictureArea.rect` (0...1, origin top-left),
+    /// for a film whose bars are painted into the frame (AE#1260). On the native route the init segment
+    /// then declares it as a clean aperture (`clap`), so AVPlayer presents the picture at its real size
+    /// (`presentationSize` 1920x816 for a 2.39:1 film in 1920x1080) and AVKit's own zoom, the tvOS
+    /// double-tap and `.resizeAspectFill` have bars to remove.
+    ///
+    /// The engine declares less than asked rather than more: the crop is centred (each axis keeps the
+    /// thinner of its two bars on both sides), rounded down to even lines, and an axis whose bars are under
+    /// 1% stays whole. It is ignored on PQ, HLG and Dolby Vision tracks, where AVFoundation squeezes the
+    /// frame into the aperture instead of cropping (AE#1094); when the source carries a crop of its own;
+    /// on the 3840x2176 padding route; on the software path and `nativeRemoteHLS`, which mux nothing.
+    /// `AetherEngine.declaredCleanAperture` says what was declared. Every init of the session carries
+    /// the same box, so the presentation size never changes mid-session. nil (default) changes nothing.
+    /// A tuning field: `reloadAtCurrentPosition(applying:)` carries a change.
+    public var declaredPictureArea: CGRect? = nil
+
     /// Treat the source as a live stream. `seek(to:)` becomes a no-op; `isLive` surface reflects this for host UIs. Set explicitly: auto-detection from `probe.durationSeconds == 0` is too noisy (VOD MKVs with broken duration headers). Default `false`.
     public var isLive: Bool
 
@@ -1607,6 +1623,7 @@ public struct LoadOptions: Sendable, Equatable {
         objectAudioRendering: ObjectAudioRendering = .off,
         rendersDTSXObjectAudio: Bool = true,
         stereoPresentation: StereoPresentation = .automatic,
+        declaredPictureArea: CGRect? = nil,
         isLive: Bool = false,
         audioOnly: Bool = false,
         dvrWindowSeconds: Double? = nil,
@@ -1699,6 +1716,7 @@ public struct LoadOptions: Sendable, Equatable {
         self.objectAudioRendering = objectAudioRendering
         self.rendersDTSXObjectAudio = rendersDTSXObjectAudio
         self.stereoPresentation = stereoPresentation
+        self.declaredPictureArea = declaredPictureArea
         self.isLive = isLive
         self.audioOnly = audioOnly
         self.dvrWindowSeconds = dvrWindowSeconds

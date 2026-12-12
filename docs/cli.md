@@ -371,6 +371,7 @@ open 'http://127.0.0.1:<port>/<token>/master.m3u8'   # macOS QuickTime
 | `--native-subs <index>` | Turns on the native WebVTT subtitle renditions. `<index>` is ignored. | off |
 | `--iframes` | Lists an I-frame rendition in the master (AE#682). | off |
 | `--stereo auto\|mono\|sbs\|ou` | `LoadOptions.stereoPresentation` for a 3D source. Any other value means `auto`. | what this system gets |
+| `--picture-area x,y,w,h` | `LoadOptions.declaredPictureArea`, normalized to the frame with the origin top-left. On SDR the init declares it as a centred `clap`. | no `clap` |
 | `--no-dv`, `--force-dv`, `--dv-base-layer` | Dolby Vision route. See [Shared flags](#shared-flags). | off |
 | `--start-position S`, `--throttle-kbps N` | See [Shared flags](#shared-flags). | none, no cap |
 | `--atmos-bed <layout>`, `--bed-format apac\|lpcm\|auto`, `--audio-index <n>` | Object-audio bed and audio stream. See [Shared flags](#shared-flags). | off, `apac`, engine choice |
@@ -408,6 +409,10 @@ The master then carries `#EXT-X-I-FRAME-STREAM-INF`, and the server answers `ifr
 - HDR and Dolby Vision: a tone-mapped Motion JPEG (`CODECS="mjpg"`).
 
 The log line says which it was: `[HLSVideoEngine] i-frame rendition: served segments=<n> format=keyframes|jpeg`, or `absent reason=<reason>`. `curl` the playlist and a fragment next to the printed playback URL to look at them.
+
+### Picture area (`--picture-area`)
+
+`--picture-area x,y,w,h` serves the session with `LoadOptions.declaredPictureArea` set (AE#1260). For a 2.39:1 film painted into 1920x1080 with 132 lines of bars top and bottom that is `--picture-area 0,0.1222,1,0.7556`. The log's `AE#1260 clap declares 1920x816 of 1920x1080` line names the box, or `picture area not declared` says it was refused (HDR, Dolby Vision, a source crop, bars under 1%). Open the printed URL in QuickTime Player or Safari and the window takes the aperture's shape.
 
 ### Stereo 3D (`--stereo`)
 

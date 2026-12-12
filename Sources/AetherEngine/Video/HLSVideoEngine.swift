@@ -81,6 +81,14 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// From `LoadOptions.stereoPresentation`: how a 3D source is presented (`StereoVideoSignal.resolve`).
     let stereoPresentation: StereoPresentation
 
+    /// From `LoadOptions.declaredPictureArea` (AE#1260): what the host asked the inits to declare.
+    let declaredPictureArea: CGRect?
+
+    /// The aperture this session's inits declare, normalized to the frame, or nil when they declare
+    /// none (nothing asked, or `MP4SegmentMuxer.declaredApertureCrop` refused it). Set with the video
+    /// configuration, before the first init is written.
+    private(set) var declaredCleanAperture: CGRect?
+
     /// Diagnostic lever for `aetherctl serve --stereo`: resolve the stereo signal as visionOS does on a
     /// system that presents 2D, so a Mac can serve a visionOS simulator or device what it would get.
     let stereoOnAnySystem: Bool
@@ -1482,6 +1490,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         foldsDolbyVisionFEL: Bool = true,
         panelPresentsHDR: Bool = false,
         stereoPresentation: StereoPresentation = .automatic,
+        declaredPictureArea: CGRect? = nil,
         stereoOnAnySystem: Bool = false,
         isLiveSession: Bool = false,
         dvrWindowSeconds: Double? = nil,
@@ -1576,6 +1585,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         self.foldsDolbyVisionFEL = foldsDolbyVisionFEL
         self.panelPresentsHDRFlag = OSAllocatedUnfairLock(initialState: panelPresentsHDR)
         self.stereoPresentation = stereoPresentation
+        self.declaredPictureArea = declaredPictureArea
         self.stereoOnAnySystem = stereoOnAnySystem
         self.isLiveSession = isLiveSession
         self.dvrWindowSeconds = dvrWindowSeconds
@@ -1806,6 +1816,28 @@ public final class HLSVideoEngine: @unchecked Sendable {
     nonisolated static func felFoldIsUnseen(isTVOS: Bool, effectiveDvMode: Bool, servesAsProfile5: Bool,
                                            panelPresentsHDR: Bool) -> Bool {
         isTVOS && !effectiveDvMode && !servesAsProfile5 && panelPresentsHDR
+    }
+
+    /// AE#1260: the aperture the muxer will declare for `config`, normalized to the frame. Runs the
+    /// muxer's own rule on the same configuration, so the engine never reports a box the init lacks.
+    nonisolated static func declaredCleanAperture(for config: HLSSegmentProducer.StreamConfig) -> CGRect? {
+        guard config.declaredPictureArea != nil else { return nil }
+        let muxerConfig = MP4SegmentMuxer.VideoConfig(
+            codecpar: config.codecpar, timeBase: config.timeBase,
+            codecTagOverride: config.codecTagOverride, doviConfig: config.doviConfig,
+            colorOverride: config.colorOverride, extradataOverride: config.extradataOverride,
+            declaredPictureArea: config.declaredPictureArea)
+        let width = Int(config.codecpar.pointee.width), height = Int(config.codecpar.pointee.height)
+        guard let crop = MP4SegmentMuxer.declaredApertureCrop(for: muxerConfig) else {
+            EngineLog.emit("[HLSVideoEngine] AE#1260 picture area not declared: HDR, Dolby Vision, a source "
+                           + "crop, the padding route or bars under 1% (\(width)x\(height))", category: .session)
+            return nil
+        }
+        EngineLog.emit("[HLSVideoEngine] AE#1260 clap declares \(width - crop.left - crop.right)x"
+                       + "\(height - crop.top - crop.bottom) of \(width)x\(height) "
+                       + "(bars \(crop.top)+\(crop.bottom) lines, \(crop.left)+\(crop.right) columns)",
+                       category: .session)
+        return crop.normalizedRect(width: width, height: height)
     }
 
     /// Sodalite#268: the HEVC grades whose record reaches the sample entry and whose RPU AVFoundation
@@ -2626,12 +2658,14 @@ public final class HLSVideoEngine: @unchecked Sendable {
             convertsAnnexBSamples: framingNormalization.convertsAnnexBSamples,
             nalFramingLatch: NALFramingLatch(confirmed: framingMeasuredLengthPrefixed),
             stereo: stereo.signal,
+            declaredPictureArea: declaredPictureArea,
             frameGrid: frameGrid,
             pulldownLatch: transcoder != nil ? nil : pulldownLatch,
             transcoder: transcoder
         )
         self.videoStreamIndex = videoIndex
         self.savedVideoConfig = videoConfig
+        declaredCleanAperture = Self.declaredCleanAperture(for: videoConfig)
         // Fold degenerate sub-frame segments (keyframe clusters make buildKeyframeSegmentPlan emit
         // ~40 ms segments the producer cannot cut, wedging the near-EOF resume; the plan and producer
         // share these boundaries, so the merge fixes both at once).
@@ -4382,7 +4416,9 @@ public final class HLSVideoEngine: @unchecked Sendable {
                 codecTagOverride: cfg.codecTagOverride, doviConfig: cfg.doviConfig,
                 colorOverride: cfg.colorOverride, extradataOverride: cfg.extradataOverride,
                 convertsAnnexBSamples: cfg.convertsAnnexBSamples,
-                nalFramingLatch: cfg.nalFramingLatch, stereo: cfg.stereo),
+                nalFramingLatch: cfg.nalFramingLatch, stereo: cfg.stereo,
+                // The I-frame rendition presents at the main rendition's size, or trick play jumps.
+                declaredPictureArea: cfg.declaredPictureArea),
             stagingDir: staging)
         let format: IFrameRenditionFormat
         let buildFragment: (Data, Int, IFrameRendition.Entry) -> IFrameFragmentBuilder.Output?

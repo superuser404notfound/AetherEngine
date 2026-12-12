@@ -2325,7 +2325,24 @@ public final class AetherEngine: ObservableObject {
     }
 
     func refreshFillTransform(animated: Bool = false) {
-        boundView?.setFill(area: fillPictureArea, scaling: fillPictureScaling, softwarePresentationSize: softwareDisplaySize, animated: animated)
+        boundView?.setFill(area: presentedFillArea, scaling: fillPictureScaling, softwarePresentationSize: softwareDisplaySize, animated: animated)
+    }
+
+    /// The clean aperture the native route's init segments declare for `LoadOptions.declaredPictureArea`,
+    /// normalized to the coded frame like `PictureArea.rect`, or nil when none was declared (no area asked,
+    /// or the engine refused it: HDR, Dolby Vision, a source crop, the software path, `nativeRemoteHLS`).
+    /// AVPlayer presents only this part of the frame. Valid once the load returned (AE#1260).
+    public var declaredCleanAperture: CGRect? {
+        guard softwareHost == nil else { return nil }
+        return nativeVideoSession?.declaredCleanAperture
+    }
+
+    /// `fillPictureArea` in the coordinates of the picture the bound view presents. Under a declared
+    /// clean aperture AVPlayer already shows only that part, so the host's full-frame area is moved
+    /// into it instead of cropping twice.
+    var presentedFillArea: CGRect? {
+        guard let area = fillPictureArea, let aperture = declaredCleanAperture else { return fillPictureArea }
+        return DeclaredPictureArea.remap(area, into: aperture)
     }
 
     // MARK: - Capabilities
