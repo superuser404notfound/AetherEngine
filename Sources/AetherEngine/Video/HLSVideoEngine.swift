@@ -2069,6 +2069,12 @@ public final class HLSVideoEngine: @unchecked Sendable {
             // offset zero re-fetches the bytes the open (or the warm) already paid for.
             dem.beginIndexPass()
 
+            // AE#1236: a Matroska file that keeps a longer source's timestamps can declare its end
+            // timestamp as its Duration. The last cluster settles which, before the parked-plan check and
+            // the index verdict below compare against the duration. The cursor is reset in step 6 anyway.
+            dem.settleAmbiguousDurationFromTail()
+            durationSeconds = dem.duration
+
             // 2. Prewarm Matroska Cues (or the ASF index) so libavformat's keyframe index is populated.
             //    Bounded: an out-of-bounds Cues index can still degrade into a long scan; abort past the
             //    deadline and fall back to the uniform-stride plan.
@@ -2141,10 +2147,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
                 }
             }
 
-            // AE#1236: the prewarm loaded the Cues, which is what tells an ffmpeg-written Matroska
-            // Duration (the end timestamp) from a span. Where they cannot (one keyframe, or no Cues),
-            // the last cluster does. Read it again before the plan uses it.
-            dem.settleAmbiguousDurationFromTail()
+            // AE#1236: where the tail left it open, the loaded Cues can still tell an ffmpeg-written
+            // Matroska Duration (the end timestamp) from a span. Read it again before the plan uses it.
             let indexedDuration = dem.duration
             if indexedDuration != durationSeconds {
                 EngineLog.emit("[HLSVideoEngine] duration after the index load: "

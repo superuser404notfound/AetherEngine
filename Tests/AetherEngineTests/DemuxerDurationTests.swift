@@ -88,6 +88,35 @@ final class DemuxerDurationTests: XCTestCase {
         XCTAssertNil(Demuxer.tailSpanSeconds(declared: 7200, start: 100, lastTimestamp: 3000))
         XCTAssertNil(Demuxer.tailSpanSeconds(declared: 7200, start: 100, lastTimestamp: 50))
         XCTAssertNil(Demuxer.tailSpanSeconds(declared: 7200, start: 20, lastTimestamp: 7199))
+        // A span-writer file cut 20 s before its declared value is not read as the end timestamp.
+        XCTAssertNil(Demuxer.tailSpanSeconds(declared: 7200, start: 40, lastTimestamp: 7180))
+    }
+
+    func test_tailScanFindsAClusterAcrossChunkSeams() {
+        // A 3 MiB file whose only Cluster header straddles the seam between the second and third chunk.
+        let size = 3 << 20
+        var file = [UInt8](repeating: 0x55, count: size)
+        let seam = size - (64 << 10) - (1 << 20)
+        let header: [UInt8] = [0x1F, 0x43, 0xB6, 0x75, 0x84, 0xE7, 0x82, 0x01, 0x02]
+        file.replaceSubrange((seam - 2)..<(seam - 2 + header.count), with: header)
+        var reads: [(Int64, Int)] = []
+        let found = Demuxer.scanTailForLastCluster(size: Int64(size)) { offset, count in
+            reads.append((offset, count))
+            return Array(file[Int(offset)..<(Int(offset) + count)])
+        }
+        XCTAssertEqual(found.ticks, 0x0102)
+        XCTAssertEqual(reads.map(\.0), [Int64(size - (64 << 10)), Int64(seam), Int64(seam - (1 << 20))])
+        // Nothing found: stops at the limit, and a refused read stops at once.
+        let none = Demuxer.scanTailForLastCluster(size: 64 << 20) { _, count in [UInt8](repeating: 0, count: count) }
+        XCTAssertNil(none.ticks)
+        XCTAssertEqual(none.bytesRead, Int(Demuxer.tailScanLimit))
+        XCTAssertEqual(Demuxer.scanTailForLastCluster(size: 64 << 20) { _, _ in nil }.bytesRead, 0)
+    }
+
+    func test_garbageClusterTimestampIsSkipped() {
+        // An 8-byte "timestamp" near Int64.max is block payload that looked like a Cluster.
+        let bytes: [UInt8] = [0x1F, 0x43, 0xB6, 0x75, 0x8A, 0xE7, 0x88, 0x7F, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF]
+        XCTAssertNil(Demuxer.lastMatroskaClusterTicks(in: bytes))
     }
 
     func test_lastClusterTicksReadsTimestampAndBlocks() {
