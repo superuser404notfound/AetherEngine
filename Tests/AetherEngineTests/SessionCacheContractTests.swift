@@ -319,11 +319,28 @@ extension SessionCacheLifecycleContractTests {
 
     @Test func sweepEnumerationFailureIsReported() throws {
         let root = try makeRoot()
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: root.path)
+            try? FileManager.default.removeItem(at: root)
+        }
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: root.path)
+        let result = SegmentCache.sweepStaleSessionDirs(baseDir: root, currentSession: "unused")
+        #expect(result.failureCount > 0)
+        #expect(result.removedCount == 0)
+    }
+
+    /// AE#1148: a base that does not exist yet is nothing to sweep, not a failure.
+    @Test func sweepOfMissingBaseIsNoFailure() throws {
+        let root = try makeRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let missing = root.appendingPathComponent("missing")
         let result = SegmentCache.sweepStaleSessionDirs(baseDir: missing, currentSession: "unused")
-        #expect(result.failureCount > 0)
+        #expect(result.failureCount == 0)
         #expect(result.removedCount == 0)
+        let atLoad = SessionDirectoryLiveness.sweepCrashRemnants(
+            segmentsBase: missing, packetSpoolParent: root.appendingPathComponent("also-missing"))
+        #expect(atLoad.segments.failureCount == 0)
+        #expect(atLoad.packetSpool.failureCount == 0)
     }
 }
 

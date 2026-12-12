@@ -90,6 +90,12 @@ enum SessionDirectoryLiveness {
         guard maxEntries > 0, maxRemovals > 0 else {
             return SweepResult(inspectedCount: 0, removedCount: 0, failureCount: 0)
         }
+        // AE#1148: a base nobody created yet (no spool on this device) has nothing to sweep. Counting it
+        // as a failure made every sweep at load log "failures=1" on a clean temporary directory.
+        var baseInfo = stat()
+        if lstat(base.path, &baseInfo) != 0, errno == ENOENT {
+            return SweepResult(inspectedCount: 0, removedCount: 0, failureCount: 0)
+        }
         var failures = 0
         guard let entries = FileManager.default.enumerator(
             at: base, includingPropertiesForKeys: nil,
