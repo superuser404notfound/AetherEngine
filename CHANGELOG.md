@@ -54,6 +54,12 @@ the public-API contract.
 
 ### Fixed
 
+- **The EWA Lanczos radii are computed from the kernel's math (AE#1259).** `EWATaps.Filter.radii()` used to follow
+  libplacebo's `filter_cutoffs()` step for step, close enough to its code that the LGPL-2.1 notice would have had to
+  travel with it. It now places the last 1e-3 crossing by bisection and follows the kernel's tangent from there to
+  zero, and takes the first zero as `z1 * blur`. The cutoffs move by at most 1.5e-3 and take in the same samples at
+  2x, 3x and 4/3, so the picture does not change. Thanks to @samimt55 for the careful read.
+
 - **A Matroska clip with one GOP or no Cues also plays to its end (AE#1236).** The 7.82.0 fix read the end
   from the Cues, which cannot decide when the clip has one keyframe or the file was muxed to a pipe. The
   demuxer now reads the last Cluster's timestamp from the end of the file in that case. A 10 s clip cut at

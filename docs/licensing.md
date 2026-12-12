@@ -65,6 +65,10 @@ Earlier releases linked LibDTSX instead. The engine no longer does, because its 
 
 The line-art scaler (`LoadOptions.upscaleScaler = .lineArt`) runs [Anime4K](https://github.com/bloc97/Anime4K)'s Upscale CNN x2 (S), Copyright (c) 2019-2021 bloc97, MIT. Its weights are compiled into the engine as Metal source, whether or not a host uses the option. That file (`Sources/AetherEngine/Video/Metal/LineArtShaderSource.swift`) carries the full notice. MIT requires the copyright notice to travel with the binary, so **bloc97's notice** belongs on your acknowledgements screen.
 
+## libplacebo (method only)
+
+The EWA Lanczos scaler (`LoadOptions.ewaLanczos`) uses libplacebo's filters, parameters and polar sampling, credited by name in `Sources/AetherEngine/Video/EWATaps.swift`. The code is written from the published math and contains no libplacebo code, so there is no libplacebo notice or license text to ship. Up to 7.82.0 one function (`EWATaps.Filter.radii()`) followed libplacebo's `filter_cutoffs()` closely; it was rewritten for AE#1259. A host that ships 7.82.0 or earlier with EWA can carry libplacebo's LGPL-2.1 notice for that function.
+
 ## Linking the engine statically
 
 An SPM library product links statically by default, and for the engine that is the intended setup on the App Store path.

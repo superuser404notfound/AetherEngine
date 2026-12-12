@@ -19,17 +19,43 @@ struct EWALanczosRouteTests {
             scaler: scaler, fullHD: fullHD, ewa: ewa)
     }
 
-    /// Cutoff and first-zero radii as libplacebo 7.387 computes them (`pl_filter_generate`, read on a Mac).
+    /// The radii stay close to libplacebo 7.387's (`pl_filter_generate`, read on a Mac), and the first
+    /// zero is the kernel's own.
     @Test(arguments: [
         (EWALanczosSettings.Filter.ewaLanczos, 3.159482, 1.219675, 0.0),
         (.ewaLanczosSharp, 3.099147, 1.196839, 0.0),
         (.ewaLanczos4Sharpest, 3.653877, 1.078830, 0.8),
     ])
-    func theRadiiAreLibplacebos(filter: EWALanczosSettings.Filter, cut: Double, zero: Double, antiringing: Double) {
+    func theRadiiStayNearLibplacebos(filter: EWALanczosSettings.Filter, cut: Double, zero: Double, antiringing: Double) {
         let taps = EWATaps(EWALanczosSettings(filter: filter))
-        #expect(abs(taps.cutRadius - cut) < 1e-6 && abs(taps.zeroRadius - zero) < 1e-6)
+        #expect(abs(taps.cutRadius - cut) < 2e-3 && abs(taps.zeroRadius - zero) < 5e-5)
+        #expect(abs(taps.filter.value(taps.zeroRadius)) < 1e-12)
         #expect(taps.antiringing == antiringing && taps.half == 4)
         #expect(EWATaps(EWALanczosSettings(filter: filter, antiringing: 0)).antiringing == 0)
+    }
+
+    /// At the repeating ratios (2x, 3x, 4/3) the cutoff takes in exactly the samples libplacebo's does.
+    @Test(arguments: [
+        (EWALanczosSettings.Filter.ewaLanczos, 3.159482),
+        (.ewaLanczosSharp, 3.099147),
+        (.ewaLanczos4Sharpest, 3.653877),
+    ])
+    func theCutoffKeepsLibplacebosTaps(filter: EWALanczosSettings.Filter, libplaceboCut: Double) {
+        let taps = EWATaps(EWALanczosSettings(filter: filter))
+        var fracs: [Double] = []
+        for (p, q) in [(1, 2), (1, 3), (3, 4)] {
+            for o in 0..<q { fracs.append(EWATaps.position(o, inputCount: p, outputCount: q, offset: 0).frac) }
+        }
+        for fx in fracs {
+            for fy in fracs {
+                for dy in -5...6 {
+                    for dx in -5...6 {
+                        let d = hypot(Double(dx) - fx, Double(dy) - fy)
+                        #expect((d < taps.cutRadius) == (d < libplaceboCut))
+                    }
+                }
+            }
+        }
     }
 
     /// Every output's weights sum to 1 and sit inside the cutoff; at 2x every phase has the same count.

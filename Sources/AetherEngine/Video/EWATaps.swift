@@ -68,27 +68,41 @@ struct EWATaps {
             return EWATaps.jinc(x / blur) * EWATaps.jinc(x / bound * EWATaps.jincZero1)
         }
 
-        /// The cutoff radius (the last place `|value|` crosses 1e-3) and the first zero, found as libplacebo
-        /// finds them: 32-bit float steps of 0.01 from 0, each crossing placed by linear interpolation. The
-        /// float stepping is kept so the radii are libplacebo's to the last bit.
+        /// The kernel's slope at distance `d >= 0`, inside the bound.
+        func slope(_ d: Double) -> Double {
+            let k = EWATaps.jincZero1 / bound
+            return EWATaps.jincSlope(d / blur) / blur * EWATaps.jinc(d * k)
+                + EWATaps.jinc(d / blur) * EWATaps.jincSlope(d * k) * k
+        }
+
+        /// The cutoff radius and the first zero.
+        ///
+        /// The first zero is the inner jinc's, `z1 * blur` (the window's first zero is the bound, further out).
+        /// The cutoff starts from the last distance where `|value|` falls to 1e-3: a scan in 1/256 steps
+        /// brackets each fall and bisection places the last one. From there the kernel's tangent is followed
+        /// to zero, so the cut lands near where the tail dies out rather than on a value of 1e-3. That is
+        /// what libplacebo's stepped search approximates; the result is within 2e-3 of its radii (pinned
+        /// in the tests), which moves no tap at the repeating ratios.
         func radii() -> (cut: Double, zero: Double) {
-            let bound = Float(self.bound), step: Float = 0.01
-            var prev: Float = 0, fprev = Float(value(0))
-            var cut: Float?, zero: Float?
-            var x: Float = 0
-            while x < bound + step {
-                let fx = Float(value(Double(x)))
-                if (Double(fprev) > EWATaps.cutoff && Double(fx) <= EWATaps.cutoff)
-                    || (Double(fprev) < -EWATaps.cutoff && Double(fx) >= -EWATaps.cutoff) {
-                    let root = min(x - fx * (x - prev) / (fx - fprev), bound)
-                    cut = root
-                    if zero == nil { zero = root }
-                }
-                prev = x
-                fprev = fx
-                x += step
+            let zero = min(EWATaps.jincZero1 * blur, bound)
+            func above(_ x: Double) -> Bool { abs(value(x)) > EWATaps.cutoff }
+            let steps = Int((bound * 256).rounded(.up))
+            var fall: (lo: Double, hi: Double)?
+            var wasAbove = above(0)
+            for i in 1...steps {
+                let x = bound * Double(i) / Double(steps)
+                let isAbove = above(x)
+                if wasAbove && !isAbove { fall = (bound * Double(i - 1) / Double(steps), x) }
+                wasAbove = isAbove
             }
-            return (Double(cut ?? bound), Double(zero ?? bound))
+            guard var (lo, hi) = fall else { return (bound, zero) }
+            while hi - lo > 1e-12 {
+                let mid = (lo + hi) / 2
+                if above(mid) { lo = mid } else { hi = mid }
+            }
+            let s = slope(hi)
+            guard s != 0 else { return (hi, zero) }
+            return (min(max(hi - value(hi) / s, hi), bound), zero)
         }
     }
 
@@ -97,6 +111,12 @@ struct EWATaps {
         guard x >= 1e-8 else { return 1 }
         let px = Double.pi * x
         return 2 * j1(px) / px
+    }
+
+    /// The slope of jinc: -2 J2(pi x) / x, 0 at 0.
+    static func jincSlope(_ x: Double) -> Double {
+        guard x >= 1e-8 else { return 0 }
+        return -2 * jn(2, Double.pi * x) / x
     }
 
     /// One weight of one output: the source sample at `(dx, dy)` from the output's base sample.
