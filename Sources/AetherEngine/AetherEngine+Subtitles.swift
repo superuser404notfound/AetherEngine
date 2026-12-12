@@ -3617,7 +3617,7 @@ extension AetherEngine {
         isLoadingSubtitles = false
         injectedRenditionSelectGeneration &+= 1
         let generation = injectedRenditionSelectGeneration
-        let provider = remoteHLSSubtitleProxy?.provider
+        let provider = remoteHLSStandIn?.provider
         let ordinal = provider?.ordinal(forExternalID: id)
         if let provider, let ordinal { provider.prioritizeFill(ordinal: ordinal) }
         Task { @MainActor in
@@ -3644,7 +3644,7 @@ extension AetherEngine {
                 generation == self.injectedRenditionSelectGeneration
                     && self.activeSubtitleTrackIndex == id
                     && self.currentAVPlayer?.currentItem === item
-                    && self.remoteHLSSubtitleProxy?.provider === provider
+                    && self.remoteHLSStandIn?.provider === provider
             }
             guard isCurrent() else { return }
             var waited = false

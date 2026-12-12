@@ -44,8 +44,8 @@ enum RemoteHLSMasterRewrite {
         case notAPlaylist
         /// A master whose `EXT-X-STREAM-INF` tags have no URI line after them.
         case masterWithoutVariants
-        /// Nothing to inject.
-        case noRenditions
+        /// No rendition to inject and no variant to serve.
+        case nothingToServe
     }
 
     /// Rewrite `originPlaylist` into a master that can be served from the loopback origin.
@@ -90,12 +90,17 @@ enum RemoteHLSMasterRewrite {
     /// selects an injected rendition by that NAME and hides it from the legible list by it, so it has
     /// to key on what the master says, not on the name it asked for (audit NAT-2): a sidecar that
     /// repeats another's name, or the origin's, is written with a disambiguator.
+    ///
+    /// AE#1122: `renditions` may be empty when there is a `servedVariant`. The master then only moves
+    /// that variant onto the loopback origin, and declares no subtitles group the origin did not.
     static func rewriteDeclaringNames(originPlaylist: String,
                                       originURL: URL,
                                       renditions: [Rendition],
                                       mediaPlaylistBandwidth: Int = 5_000_000,
                                       servedVariant: ServedVariant? = nil) throws -> Rewritten {
-        guard !renditions.isEmpty else { throw Refusal.noRenditions }
+        guard !renditions.isEmpty || servedVariant != nil else { throw Refusal.nothingToServe }
+        // The group variants without one are pointed at; none when there is nothing to inject.
+        let ownGroup: String? = renditions.isEmpty ? nil : injectedGroupID
         let lines = originPlaylist.components(separatedBy: .newlines)
         guard lines.contains(where: { $0.trimmingCharacters(in: .whitespaces).hasPrefix("#EXTM3U") }) else {
             throw Refusal.notAPlaylist
@@ -104,13 +109,13 @@ enum RemoteHLSMasterRewrite {
             let names = declaredNames(for: renditions, taken: [])
             let variantLine = variantURI(originURL.absoluteString, servedVariant: servedVariant)
             return Rewritten(
-                master: wrapMediaPlaylist(renditions: renditions, names: names,
+                master: wrapMediaPlaylist(renditions: renditions, names: names, ownGroup: ownGroup,
                                           bandwidth: mediaPlaylistBandwidth, variantLine: variantLine),
                 renditionNames: names,
                 servesVariant: variantLine != originURL.absoluteString)
         }
         return try rewriteMaster(lines: lines, originURL: originURL, renditions: renditions,
-                                 servedVariant: servedVariant)
+                                 ownGroup: ownGroup, servedVariant: servedVariant)
     }
 
     // MARK: - Master
@@ -118,6 +123,7 @@ enum RemoteHLSMasterRewrite {
     private static func rewriteMaster(lines: [String],
                                       originURL: URL,
                                       renditions: [Rendition],
+                                      ownGroup: String?,
                                       servedVariant: ServedVariant?) throws -> Rewritten {
         // Which groups the injected renditions have to join: every SUBTITLES group the origin declares
         // (a variant references exactly one, and different variants may reference different ones), plus
@@ -135,8 +141,8 @@ enum RemoteHLSMasterRewrite {
             $0.hasPrefix("#EXT-X-STREAM-INF:") && HLSPlaylistParser.attribute("SUBTITLES", in: $0) == nil
         }
         var targetGroups = originGroups
-        if variantsWithoutGroup || targetGroups.isEmpty {
-            if !targetGroups.contains(injectedGroupID) { targetGroups.append(injectedGroupID) }
+        if let ownGroup, variantsWithoutGroup || targetGroups.isEmpty, !targetGroups.contains(ownGroup) {
+            targetGroups.append(ownGroup)
         }
 
         var out: [String] = []
@@ -163,7 +169,7 @@ enum RemoteHLSMasterRewrite {
                                                      groups: targetGroups))
                     injected = true
                 }
-                out.append(withSubtitlesGroup(trimmed))
+                out.append(withSubtitlesGroup(trimmed, ownGroup: ownGroup))
                 expectVariantURI = true
                 continue
             }
@@ -175,23 +181,25 @@ enum RemoteHLSMasterRewrite {
     }
 
     /// A variant that already names a SUBTITLES group keeps it (the injected renditions joined that
-    /// group); one that names none is pointed at ours.
-    private static func withSubtitlesGroup(_ streamInf: String) -> String {
-        guard HLSPlaylistParser.attribute("SUBTITLES", in: streamInf) == nil else { return streamInf }
-        return streamInf + ",SUBTITLES=\"\(injectedGroupID)\""
+    /// group); one that names none is pointed at ours, if there is one.
+    private static func withSubtitlesGroup(_ streamInf: String, ownGroup: String?) -> String {
+        guard let ownGroup, HLSPlaylistParser.attribute("SUBTITLES", in: streamInf) == nil else {
+            return streamInf
+        }
+        return streamInf + ",SUBTITLES=\"\(ownGroup)\""
     }
 
     // MARK: - Media playlist wrap
 
     private static func wrapMediaPlaylist(renditions: [Rendition],
                                           names: [String],
+                                          ownGroup: String?,
                                           bandwidth: Int,
                                           variantLine: String) -> String {
         var lines = ["#EXTM3U", "#EXT-X-INDEPENDENT-SEGMENTS"]
-        lines.append(contentsOf: mediaTags(renditions: renditions,
-                                           names: names,
-                                           groups: [injectedGroupID]))
-        lines.append("#EXT-X-STREAM-INF:BANDWIDTH=\(bandwidth),SUBTITLES=\"\(injectedGroupID)\"")
+        let groups = ownGroup.map { [$0] } ?? []
+        lines.append(contentsOf: mediaTags(renditions: renditions, names: names, groups: groups))
+        lines.append(withSubtitlesGroup("#EXT-X-STREAM-INF:BANDWIDTH=\(bandwidth)", ownGroup: ownGroup))
         lines.append(variantLine)
         return lines.joined(separator: "\n") + "\n"
     }

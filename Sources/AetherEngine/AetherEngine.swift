@@ -3482,17 +3482,16 @@ public final class AetherEngine: ObservableObject {
     var nativeLegibleDeselectPinGroup: AVMediaSelectionGroup? = nil
     var nativeLegibleDeselectPinBurst = NativeLegibleDeselectPin()
 
-    /// #316: the loopback origin standing in front of a remote HLS master to carry the host's declared
-    /// sidecars as legible renditions. Nil whenever the bypass plays the origin URL directly, which is
-    /// every live source, every source without declared sidecars, and every refused rewrite.
-    var remoteHLSSubtitleProxy: RemoteHLSSubtitleProxy.Prepared?
+    /// The loopback origin standing in front of a remote HLS master (`RemoteHLSStandIn.Purpose`).
+    /// Nil whenever the bypass plays the origin URL directly.
+    var remoteHLSStandIn: RemoteHLSStandIn.Prepared?
 
     /// AE#984 R2: moves with every pick of an injected rendition, so a pick still waiting for its
     /// sidecar sees that a newer one took over and never selects.
     var injectedRenditionSelectGeneration: UInt64 = 0
 
     /// AE#616: measures how far AVPlayer's item time leads the presented frame on the bypass, off the
-    /// injected renditions. Nil whenever `remoteHLSSubtitleProxy` serves none.
+    /// injected renditions. Nil whenever `remoteHLSStandIn` serves none.
     var remoteHLSCueClock: RemoteHLSCueClockObserver?
     /// `LoadOptions.timelineOrigin`: reports jumps into the gap the engine did not make.
     var timelineGapObserver: TimelineGapObserver?
@@ -4965,10 +4964,10 @@ public final class AetherEngine: ObservableObject {
     /// itself, and how long it may stand without one. Only tests change them.
     var outgoingPictureGraceSeconds: Double = AetherEngine.heldPictureTimeoutSeconds
     var outgoingPictureCapSeconds: Double = AetherEngine.outgoingPictureCapSecondsDefault
-    /// The stand-in's playlist budget (`RemoteHLSSubtitleProxy.budgetSeconds`). Only tests change it:
+    /// The stand-in's playlist budget (`RemoteHLSStandIn.budgetSeconds`). Only tests change it:
     /// a test that holds the origin and stops the load mid-fetch races this clock, and on a loaded CI
     /// runner the fetch timed out first and the load mounted the origin instead.
-    var remoteHLSStandInBudgetSeconds: TimeInterval = RemoteHLSSubtitleProxy.budgetSeconds
+    var remoteHLSStandInBudgetSeconds: TimeInterval = RemoteHLSStandIn.budgetSeconds
     /// PR #1082 follow-up: the last native read came back empty after its full wait, so the next one
     /// only probes. See `heldPictureFrameWait(seconds:afterMiss:)`.
     var heldPictureNativeReadMissed = false
@@ -8832,8 +8831,8 @@ public final class AetherEngine: ObservableObject {
         cancelNativeLegibleDeselectPin()   // Sodalite#65: the pin belongs to the item being replaced
         // #316: the proxy serves exactly one session's master; a standing socket outliving it would keep a
         // port and a decode task alive for a source nobody plays any more.
-        remoteHLSSubtitleProxy?.tearDown()
-        remoteHLSSubtitleProxy = nil
+        remoteHLSStandIn?.tearDown()
+        remoteHLSStandIn = nil
         injectedSubtitleRenditionNames = [:]
         detachRemoteHLSCueClock()   // AE#616
         detachTimelineGapObserver()
@@ -9513,15 +9512,15 @@ public final class AetherEngine: ObservableObject {
         applyAirPlayImpliedNativeRendering(wirelessActive: wantAirPlay)
         // Reload so the load path rebuilds the playback URL on the LAN IP (active) or back on 127.0.0.1
         // (inactive). The remote-HLS bypass is exempt only while it plays the origin URL, which a receiver
-        // reaches by itself; with a #316 subtitle proxy mounted it stands on the engine's own loopback
+        // reaches by itself; with a `RemoteHLSStandIn` mounted it stands on the engine's own loopback
         // origin and needs the swap exactly like the loopback path. See AirPlayPlaylistDecision.
         guard playbackBackend == .native, loadedURL != nil,
               AirPlayPlaylistDecision.routeChangeNeedsReload(
                 isRemoteHLSBypass: loadedOptions.nativeRemoteHLS,
-                bypassServesLoopbackOrigin: remoteHLSSubtitleProxy != nil) else { return }
+                bypassServesLoopbackOrigin: remoteHLSStandIn != nil) else { return }
         if swapsItemForAirPlayEdge() { return }
         EngineLog.emit("[AirPlay] external playback \(wantAirPlay ? "active (wireless) -> LAN reload" : "ended -> loopback reload")"
-                       + (loadedOptions.nativeRemoteHLS ? " (remote-HLS bypass on its #316 subtitle origin)" : ""),
+                       + (loadedOptions.nativeRemoteHLS ? " (remote-HLS bypass on its stand-in origin)" : ""),
                        category: .engine)
         Task { try? await reloadAtCurrentPosition() }
     }

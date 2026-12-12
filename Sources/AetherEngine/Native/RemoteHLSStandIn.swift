@@ -1,39 +1,64 @@
 import Foundation
 
-/// Stands a loopback origin in front of a remote HLS master, for either of two reasons.
+/// Stands a loopback origin in front of a remote HLS master, for these reasons (`Purpose`):
 ///
-/// #316: host-declared sidecars can only be declared as legible renditions through a playlist, so the
-/// engine writes a master of its own, without moving a single media byte off the origin.
+/// - #316: declare host sidecars as legible renditions, which only a playlist can do.
+/// - AE#495 / AE#1196: relay the media through a session the engine owns (`HLSOriginRelay`).
+/// - AE#1122: on a resume, serve AVPlayer the variant already fetched, and hold it until the origin
+///   was asked for the resume segment where that helps (`RemoteHLSResumeWarm`).
 ///
-/// AE#495: a host has answered `EngineTLS.serverTrustEvaluator`, and AVPlayer asks no delegate about a
-/// certificate inside its own networking, so the media has to move onto a session the engine owns. An
-/// `HLSOriginRelay` mounted on the same server does that.
-///
-/// They compose. With both, the master carries the injected renditions AND its variants come back
-/// through the relay, so a self-signed origin with sidecars gets both rather than choosing. With only
-/// the relay there are no tracks and no provider, and the player is pointed straight at the relay.
-///
-/// The #316 sequence is deliberately cheap and entirely optional. Two playlist GETs (the master, then
-/// one variant for the program duration and the VOD verdict), a rewrite, a socket. Anything that does
-/// not line up, and the sidecars stay overlay-only exactly as before. A load is never failed over a
-/// subtitle feature. A refusal with a relay wanted still stands the relay up on its own, because the
-/// media has nowhere else to go.
-///
-/// AE#1122: the variant it fetched is served to AVPlayer from here too, so AVPlayer does not fetch it a
-/// second time (0.8 to 1.8 s per fetch on a Jellyfin transcode). And on a resume, the first answer for
-/// that variant waits until the origin has been asked for the resume segment (`RemoteHLSResumeWarm`).
-enum RemoteHLSSubtitleProxy {
+/// Sidecars and the relay compose. The served variant and the warm also run under sidecars; a resume
+/// mounts a stand-in of its own only when neither applies. The fetches are two playlist GETs; anything
+/// that does not line up leaves AVPlayer on the origin (or on the relay alone, when one is needed).
+/// A load is never failed over a subtitle feature.
+enum RemoteHLSStandIn {
+
+    /// Why a stand-in mounts. Empty means AVPlayer opens the origin.
+    struct Purpose: OptionSet, Sendable {
+        let rawValue: Int
+        init(rawValue: Int) { self.rawValue = rawValue }
+
+        static let sidecars = Purpose(rawValue: 1 << 0)
+        static let relay = Purpose(rawValue: 1 << 1)
+        /// Serve the fetched variant for a resume, with the warm where it finds a segment. Only ever
+        /// alone: sidecars serve the variant anyway, and a relay serves none.
+        static let resume = Purpose(rawValue: 1 << 2)
+
+        /// `resumeAt` is nil for a live load.
+        init(hasSidecars: Bool, needsRelay: Bool, resumeAt: Double?) {
+            var purpose: Purpose = []
+            if hasSidecars { purpose.insert(.sidecars) }
+            if needsRelay { purpose.insert(.relay) }
+            if purpose.isEmpty, RemoteHLSResumeWarm.mayApply(startPosition: resumeAt, variantCount: nil) {
+                purpose = .resume
+            }
+            self = purpose
+        }
+
+        /// A master of the stand-in's own, rather than the relay's address for the origin.
+        var writesMaster: Bool { !isDisjoint(with: [.sidecars, .resume]) }
+    }
+
+    /// Whether a load could need a stand-in, asked before the relay handshake decides `needsRelay`,
+    /// so a load with nothing to stand in for never asks the origin anything.
+    static func mayMount(hasSidecars: Bool, mayNeedRelay: Bool, resumeAt: Double?) -> Bool {
+        !Purpose(hasSidecars: hasSidecars, needsRelay: mayNeedRelay, resumeAt: resumeAt).isEmpty
+    }
 
     /// A standing stand-in: the caller plays `masterURL` and owns the teardown.
     struct Prepared {
         let server: HLSLocalServer
         let provider: RemoteHLSSubtitleProvider?
         let masterURL: URL
+        /// What this stand-in actually serves, which is `.relay` alone when the rewrite was refused.
+        let purpose: Purpose
         /// The NAME the served master declares for each injected track, in track order (audit NAT-2).
         var renditionNames: [String] = []
 
-        /// False when the relay stands alone and nothing was injected.
-        var servesSubtitleRenditions: Bool { provider != nil }
+        var servesSubtitleRenditions: Bool { purpose.contains(.sidecars) }
+
+        /// The provider of the injected renditions, nil when nothing was injected.
+        var renditionProvider: RemoteHLSSubtitleProvider? { servesSubtitleRenditions ? provider : nil }
 
         func tearDown() {
             provider?.cancelFill()
@@ -49,6 +74,8 @@ enum RemoteHLSSubtitleProxy {
         case notVOD
         case unusablePlaylist(String)
         case serverUnavailable(String)
+        /// AE#1122: a stand-in for a resume alone, and the variant cannot be served from it.
+        case variantNotServed(String)
     }
 
     /// Whole-operation budget. A slow origin must not add itself to time-to-first-frame; the fetches
@@ -64,30 +91,42 @@ enum RemoteHLSSubtitleProxy {
                         budgetSeconds: TimeInterval = budgetSeconds,
                         resumeWarmWaitSeconds: TimeInterval = RemoteHLSResumeWarm.waitSeconds,
                         proxied: Bool = false) async -> Prepared? {
-        guard !tracks.isEmpty || needsRelay else { return nil }
-        if !tracks.isEmpty {
+        let purpose = Purpose(hasSidecars: !tracks.isEmpty, needsRelay: needsRelay, resumeAt: startPosition)
+        guard !purpose.isEmpty else { return nil }
+        if purpose.writesMaster {
             do {
                 let prepared = try await build(
                     originURL: originURL, tracks: tracks, httpHeaders: httpHeaders,
-                    needsRelay: needsRelay, timelineOrigin: timelineOrigin,
+                    purpose: purpose, timelineOrigin: timelineOrigin,
                     startPosition: startPosition, budgetSeconds: budgetSeconds,
                     resumeWarmWaitSeconds: resumeWarmWaitSeconds)
-                EngineLog.emit(
-                    "[AetherEngine] #316: serving \(tracks.count) external subtitle rendition(s) over a "
-                    + "rewritten master at \(prepared.masterURL.absoluteString), media "
-                    + (needsRelay ? "comes back through the AE#495 relay" : "stays at the origin"),
-                    category: .engine)
+                EngineLog.emit(mountedLine(purpose, sidecars: tracks.count, at: prepared.masterURL),
+                               category: .engine)
                 return prepared
             } catch {
-                EngineLog.emit(
-                    "[AetherEngine] #316: no subtitle renditions on this remote-HLS source (\(reason(error))), "
-                    + "the declared sidecars stay host-overlay only",
-                    category: .engine)
+                EngineLog.emit(refusedLine(purpose, reason: reason(error)), category: .engine)
             }
         }
-        guard needsRelay else { return nil }
+        guard purpose.contains(.relay) else { return nil }
         return relayOnly(originURL: originURL, httpHeaders: httpHeaders, timelineOrigin: timelineOrigin,
                          proxied: proxied)
+    }
+
+    private static func mountedLine(_ purpose: Purpose, sidecars: Int, at masterURL: URL) -> String {
+        if purpose == .resume {
+            return "[AetherEngine] AE#1122: no sidecars, serving the variant for this resume over a "
+                + "rewritten master at \(masterURL.absoluteString), media stays at the origin"
+        }
+        return "[AetherEngine] #316: serving \(sidecars) external subtitle rendition(s) over a rewritten "
+            + "master at \(masterURL.absoluteString), media "
+            + (purpose.contains(.relay) ? "comes back through the AE#495 relay" : "stays at the origin")
+    }
+
+    private static func refusedLine(_ purpose: Purpose, reason: String) -> String {
+        purpose == .resume
+            ? "[AetherEngine] AE#1122: no stand-in for this resume (\(reason)), AVPlayer opens the origin"
+            : "[AetherEngine] #316: no subtitle renditions on this remote-HLS source (\(reason)), "
+                + "the declared sidecars stay host-overlay only"
     }
 
     /// The AE#495 half with nothing to inject: no provider, no playlist reads, and the player is
@@ -121,7 +160,7 @@ enum RemoteHLSSubtitleProxy {
                     + "the requests carry the host's proxy configurations"
                 : "[AetherEngine] AE#495: routing \(originURL.host ?? "the origin") through the relay so the "
                     + "handshake runs where the evaluator is asked", category: .engine)
-        return Prepared(server: server, provider: nil, masterURL: entry)
+        return Prepared(server: server, provider: nil, masterURL: entry, purpose: .relay)
     }
 
     private static func reason(_ error: Error) -> String {
@@ -130,9 +169,11 @@ enum RemoteHLSSubtitleProxy {
         case Refusal.notVOD: return "no EXT-X-ENDLIST, so not a finished program"
         case Refusal.unusablePlaylist(let detail): return "unusable playlist: \(detail)"
         case Refusal.serverUnavailable(let detail): return "loopback origin unavailable: \(detail)"
+        case Refusal.variantNotServed(let detail): return "the variant cannot be served from here: \(detail)"
         case RemoteHLSMasterRewrite.Refusal.notAPlaylist: return "origin did not answer with a playlist"
         case RemoteHLSMasterRewrite.Refusal.masterWithoutVariants: return "master declares no variant URI"
-        case RemoteHLSMasterRewrite.Refusal.noRenditions: return "nothing declared to inject"
+        case RemoteHLSMasterRewrite.Refusal.nothingToServe:
+            return "nothing to serve: no sidecar to inject, and the variant stays at the origin"
         default: return "\(error)"
         }
     }
@@ -140,11 +181,12 @@ enum RemoteHLSSubtitleProxy {
     private static func build(originURL: URL,
                               tracks: [RemoteHLSSubtitleProvider.Track],
                               httpHeaders: [String: String],
-                              needsRelay: Bool,
+                              purpose: Purpose,
                               timelineOrigin: Double?,
                               startPosition: Double?,
                               budgetSeconds: TimeInterval,
                               resumeWarmWaitSeconds: TimeInterval) async throws -> Prepared {
+        let needsRelay = purpose.contains(.relay)
         let session = makeSession(budgetSeconds: budgetSeconds)
         defer { session.finishTasksAndInvalidate() }
         // Audit NAT-105: the variant is whatever the master names, on any host or scheme, so the
@@ -154,6 +196,11 @@ enum RemoteHLSSubtitleProxy {
         let fetched = try await fetchPlaylist(originURL, session: session, headers: httpHeaders)
         let (body, finalURL) = (fetched.body, fetched.url)
         let parsed = try parse(body, at: finalURL)
+        // A stand-in for a resume alone is not worth a variant fetch where AVPlayer picks the variant.
+        if purpose == .resume, case .master(let master) = parsed,
+           !RemoteHLSResumeWarm.mayApply(startPosition: startPosition, variantCount: master.variants.count) {
+            throw Refusal.variantNotServed("the master declares \(master.variants.count) variants")
+        }
         let program = try await resolveProgram(of: parsed, fetched: fetched,
                                                session: session, credentials: credentials)
         let duration = try sumSegmentDurations(program.playlist.segments)
@@ -173,6 +220,9 @@ enum RemoteHLSSubtitleProxy {
             renditions: RemoteHLSSubtitleProvider.renditions(for: tracks),
             servedVariant: servedVariant)
         let master = rewritten.master
+        guard purpose != .resume || rewritten.servesVariant else {
+            throw Refusal.variantNotServed("no variant line in the master matched the fetched variant")
+        }
 
         // The whole-program rendition is one entry with item-time cues; under a timeline origin the
         // video playlist starts at item zero, so the rendition spans the origin too.
@@ -226,7 +276,7 @@ enum RemoteHLSSubtitleProxy {
         // AE#984 R2: only the rendition the host picks fills right away; the rest wait until the item is
         // ready, because each one is an extraction the server runs next to the transcode's start.
         provider.startFill(holdingUnpicked: true)
-        return Prepared(server: server, provider: provider, masterURL: masterURL,
+        return Prepared(server: server, provider: provider, masterURL: masterURL, purpose: purpose,
                         renditionNames: rewritten.renditionNames)
     }
 

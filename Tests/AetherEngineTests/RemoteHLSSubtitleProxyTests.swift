@@ -249,24 +249,24 @@ struct RemoteHLSSubtitleProxyTests {
 
     @Test("An infinite, negative or absurd EXTINF is refused before it becomes a program duration")
     func rejectsHostileSegmentDurations() {
-        #expect(throws: RemoteHLSSubtitleProxy.Refusal.self) {
-            _ = try RemoteHLSSubtitleProxy.sumSegmentDurations([Self.seg(.infinity)])
+        #expect(throws: RemoteHLSStandIn.Refusal.self) {
+            _ = try RemoteHLSStandIn.sumSegmentDurations([Self.seg(.infinity)])
         }
-        #expect(throws: RemoteHLSSubtitleProxy.Refusal.self) {
-            _ = try RemoteHLSSubtitleProxy.sumSegmentDurations([Self.seg(.nan)])
+        #expect(throws: RemoteHLSStandIn.Refusal.self) {
+            _ = try RemoteHLSStandIn.sumSegmentDurations([Self.seg(.nan)])
         }
-        #expect(throws: RemoteHLSSubtitleProxy.Refusal.self) {
-            _ = try RemoteHLSSubtitleProxy.sumSegmentDurations([Self.seg(-1)])
+        #expect(throws: RemoteHLSStandIn.Refusal.self) {
+            _ = try RemoteHLSStandIn.sumSegmentDurations([Self.seg(-1)])
         }
-        #expect(throws: RemoteHLSSubtitleProxy.Refusal.self) {
+        #expect(throws: RemoteHLSStandIn.Refusal.self) {
             // Finite, but a sum this large is still out of range (audit NAT-1's "finite but huge" case).
-            _ = try RemoteHLSSubtitleProxy.sumSegmentDurations([Self.seg(5e18), Self.seg(5e18)])
+            _ = try RemoteHLSStandIn.sumSegmentDurations([Self.seg(5e18), Self.seg(5e18)])
         }
     }
 
     @Test("An ordinary EXTINF sum is unaffected")
     func sumsOrdinaryDurations() throws {
-        let total = try RemoteHLSSubtitleProxy.sumSegmentDurations([Self.seg(5), Self.seg(6.5)])
+        let total = try RemoteHLSStandIn.sumSegmentDurations([Self.seg(5), Self.seg(6.5)])
         #expect(total == 11.5)
     }
 
@@ -278,7 +278,7 @@ struct RemoteHLSSubtitleProxyTests {
 
         let providerHuge = RemoteHLSSubtitleProvider(
             tracks: [], masterBody: Self.master, programDuration: 5e18, defaultHeaders: [:], mediaURL: nil)
-        #expect(providerHuge.segmentDuration(at: 0) <= RemoteHLSSubtitleProxy.maxProgramDurationSeconds)
+        #expect(providerHuge.segmentDuration(at: 0) <= RemoteHLSStandIn.maxProgramDurationSeconds)
 
         let providerNaN = RemoteHLSSubtitleProvider(
             tracks: [], masterBody: Self.master, programDuration: .nan, defaultHeaders: [:], mediaURL: nil)

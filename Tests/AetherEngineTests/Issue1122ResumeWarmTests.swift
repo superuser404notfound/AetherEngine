@@ -146,17 +146,17 @@ struct Issue1122ResumeWarmTests {
     private static func prepare(_ server: CannedHTTPOrigin, resumeAt: Double?,
                                 waitSeconds: TimeInterval = RemoteHLSResumeWarm.waitSeconds,
                                 headers: [String: String] = ["X-Emby-Token": "t0k3n"])
-        async throws -> RemoteHLSSubtitleProxy.Prepared {
+        async throws -> RemoteHLSStandIn.Prepared {
         let sidecar = try #require(URL(string: "\(server.baseURL)/en.vtt"))
         let master = try #require(URL(string: "\(server.baseURL)/master.m3u8"))
-        return try #require(await RemoteHLSSubtitleProxy.prepare(
+        return try #require(await RemoteHLSStandIn.prepare(
             originURL: master,
             tracks: [.init(externalID: 100_000, source: ExternalSubtitleTrack(url: sidecar, language: "en"))],
             httpHeaders: headers, needsRelay: false, resumeAt: resumeAt,
             resumeWarmWaitSeconds: waitSeconds))
     }
 
-    private static func variantURL(_ prepared: RemoteHLSSubtitleProxy.Prepared) throws -> URL {
+    private static func variantURL(_ prepared: RemoteHLSStandIn.Prepared) throws -> URL {
         try #require(URL(string: RemoteHLSMasterRewrite.servedVariantURI, relativeTo: prepared.masterURL))
     }
 
@@ -271,5 +271,238 @@ struct Issue1122ResumeWarmTests {
         #expect(variant.body.contains("#EXT-X-MAP:URI=\"\(server.baseURL)/videos/42/hls1/main/-1.mp4\""))
         #expect(variant.body.contains("\n\(server.baseURL)/videos/42/hls1/main/2.mp4\n"))
         #expect(server.requests(to: "/videos/42/main.m3u8").count == 1)
+    }
+
+    // MARK: - Without sidecars
+
+    @Test("With no renditions the master only moves the served variant and declares no subtitles group")
+    func rewriteWithoutRenditionsDeclaresNoGroup() throws {
+        let served = RemoteHLSMasterRewrite.ServedVariant(
+            originURL: Self.variantURL, localURI: RemoteHLSMasterRewrite.servedVariantURI)
+        let master = try RemoteHLSMasterRewrite.rewriteDeclaringNames(
+            originPlaylist: "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=8000000\nmain.m3u8?api_key=k\n",
+            originURL: try #require(URL(string: "https://jf.test/videos/42/master.m3u8?api_key=k")),
+            renditions: [], servedVariant: served)
+        #expect(master.servesVariant)
+        #expect(master.renditionNames.isEmpty)
+        #expect(master.master == "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=8000000\n"
+                + "\(RemoteHLSMasterRewrite.servedVariantURI)\n\n")
+
+        let wrapped = try RemoteHLSMasterRewrite.rewriteDeclaringNames(
+            originPlaylist: "#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6.0,\n0.mp4\n#EXT-X-ENDLIST\n",
+            originURL: Self.variantURL, renditions: [], servedVariant: served)
+        #expect(wrapped.servesVariant)
+        #expect(!wrapped.master.contains("SUBTITLES"))
+        #expect(!wrapped.master.contains("#EXT-X-MEDIA"))
+        #expect(wrapped.master.components(separatedBy: "\n").contains(RemoteHLSMasterRewrite.servedVariantURI))
+    }
+
+    /// What the bypass load asks for, with no sidecars declared and an origin on loopback, which no
+    /// proxy list or trust evaluator relays.
+    @MainActor
+    private static func standIn(_ engine: AetherEngine, origin: CannedHTTPOrigin, startPosition: Double?,
+                                isLive: Bool = false, path: String = "/master.m3u8") async throws -> URL? {
+        var options = LoadOptions(nativeRemoteHLS: true)
+        options.isLive = isLive
+        options.httpHeaders = ["X-Emby-Token": "t0k3n"]
+        return try await engine.prepareRemoteHLSStandIn(
+            originURL: try #require(URL(string: "\(origin.baseURL)\(path)")), options: options,
+            startPosition: startPosition, expectedGeneration: engine.loadGeneration)
+    }
+
+    @MainActor
+    private static func release(_ engine: AetherEngine) {
+        engine.remoteHLSStandIn?.tearDown()
+        engine.remoteHLSStandIn = nil
+    }
+
+    @Test("A resume with no sidecars mounts the stand-in, and the resume segment is asked for before the variant goes out")
+    @MainActor
+    func resumeWithoutSidecarsWarmsTheResumeSegment() async throws {
+        let server = try Self.origin()
+        defer { server.stop() }
+        server.route("/videos/42/hls1/main/2.mp4", .body("seg2", contentType: "video/mp4"))
+        let engine = try AetherEngine()
+        defer { Self.release(engine) }
+
+        let played = try #require(try await Self.standIn(engine, origin: server, startPosition: 13))
+        #expect(played.host == "127.0.0.1")
+        let prepared = try #require(engine.remoteHLSStandIn)
+        #expect(prepared.purpose == .resume)
+        #expect(!prepared.servesSubtitleRenditions)
+        #expect(prepared.renditionProvider == nil)
+        #expect(engine.injectedSubtitleRenditionNames.isEmpty)
+
+        let master = try await Self.get(played)
+        #expect(master.body.components(separatedBy: "\n").contains(RemoteHLSMasterRewrite.servedVariantURI))
+        #expect(!master.body.contains("SUBTITLES"), "no sidecars, so no subtitles group the origin did not declare")
+        #expect(!master.body.contains("#EXT-X-MEDIA"))
+        #expect(server.requests(to: "/videos/42/hls1/main/2.mp4").isEmpty)
+
+        let variant = try await Self.get(Self.variantURL(prepared), userAgent: "AppleCoreMedia/1.0.0.test")
+        #expect(variant.status == 200)
+        let warm = server.requests(to: "/videos/42/hls1/main/2.mp4")
+        #expect(warm.count == 1, "the variant answer waited for the resume segment")
+        #expect(warm.first?.headers["user-agent"] == "AppleCoreMedia/1.0.0.test")
+        #expect(warm.first?.headers["x-emby-token"] == "t0k3n")
+        #expect(variant.body.contains("#EXT-X-MAP:URI=\"\(server.baseURL)/videos/42/hls1/main/-1.mp4\""),
+                "the init stays at the origin")
+        #expect(variant.body.contains("\n\(server.baseURL)/videos/42/hls1/main/2.mp4\n"))
+        #expect(server.requests(to: "/videos/42/hls1/main/-1.mp4").isEmpty)
+        #expect(server.requests(to: "/videos/42/main.m3u8").count == 1)
+    }
+
+    @Test("A resume the warm cannot help still gets the served variant, and no segment is asked for")
+    @MainActor
+    func resumeWithoutWarmStillServesTheVariant() async throws {
+        let engine = try AetherEngine()
+        defer { Self.release(engine) }
+        let noMap = Self.originVariant.replacingOccurrences(of: "#EXT-X-MAP:URI=\"hls1/main/-1.mp4\"\n", with: "")
+        let cases: [(name: String, start: Double, variant: String)] = [
+            ("no EXT-X-MAP", 13, noMap),
+            ("in the first segment", 3, Self.originVariant),
+        ]
+        for (name, start, variantBody) in cases {
+            let server = try Self.origin()
+            defer { server.stop() }
+            server.route("/videos/42/main.m3u8", .body(variantBody, contentType: "application/vnd.apple.mpegurl"))
+
+            let played = try await Self.standIn(engine, origin: server, startPosition: start)
+            #expect(played?.host == "127.0.0.1", "\(name)")
+            let prepared = try #require(engine.remoteHLSStandIn, "\(name)")
+            let master = try await Self.get(prepared.masterURL)
+            #expect(master.body.components(separatedBy: "\n").contains(RemoteHLSMasterRewrite.servedVariantURI),
+                    "\(name)")
+            let variant = try await Self.get(Self.variantURL(prepared), userAgent: "AppleCoreMedia/1.0.0.test")
+            #expect(variant.status == 200, "\(name)")
+            #expect(server.requests.map(\.path) == ["/master.m3u8", "/videos/42/main.m3u8"],
+                    "\(name): one fetch of each playlist, and no warm")
+            Self.release(engine)
+        }
+    }
+
+    @Test("With no sidecars, a load that cannot be served from the stand-in mounts nothing and AVPlayer gets the origin")
+    @MainActor
+    func noSidecarsAndNothingToServeMountsNothing() async throws {
+        let engine = try AetherEngine()
+        defer { Self.release(engine) }
+        let variant = CannedHTTPOrigin.Answer.body(Self.originVariant, contentType: "application/vnd.apple.mpegurl")
+        let cookieVariant = CannedHTTPOrigin.Answer.header("Set-Cookie", "edge=abc; Path=/", variant)
+        let twoVariants = Self.originMaster + "\n#EXT-X-STREAM-INF:BANDWIDTH=2000000\nvideos/42/low.m3u8"
+        // (name, start position, live, variant answer, master, playlists the origin may see)
+        let cases: [(String, Double?, Bool, CannedHTTPOrigin.Answer, String, [String])] = [
+            ("from the head", nil, false, variant, Self.originMaster, []),
+            ("at zero", 0, false, variant, Self.originMaster, []),
+            ("live", 13, true, variant, Self.originMaster, []),
+            ("two variants", 13, false, variant, twoVariants, ["/master.m3u8"]),
+            ("a variant that sets a cookie", 13, false, cookieVariant, Self.originMaster,
+             ["/master.m3u8", "/videos/42/main.m3u8"]),
+        ]
+        for (name, start, isLive, variantAnswer, master, fetched) in cases {
+            let server = try Self.origin()
+            defer { server.stop() }
+            server.route("/master.m3u8", .body(master, contentType: "application/vnd.apple.mpegurl"))
+            server.route("/videos/42/main.m3u8", variantAnswer)
+
+            let played = try await Self.standIn(engine, origin: server, startPosition: start, isLive: isLive)
+            #expect(played == nil, "\(name)")
+            #expect(engine.remoteHLSStandIn == nil, "\(name)")
+            #expect(server.requests.map(\.path) == fetched, "\(name)")
+        }
+    }
+
+    @Test("A media-playlist origin is wrapped, served and warmed end to end")
+    @MainActor
+    func mediaPlaylistOriginWarmsEndToEnd() async throws {
+        let server = try Self.origin()
+        defer { server.stop() }
+        server.route("/videos/42/hls1/main/2.mp4", .body("seg2", contentType: "video/mp4"))
+        let engine = try AetherEngine()
+        defer { Self.release(engine) }
+
+        let played = try #require(try await Self.standIn(
+            engine, origin: server, startPosition: 13, path: "/videos/42/main.m3u8"))
+        #expect(played.host == "127.0.0.1")
+        let prepared = try #require(engine.remoteHLSStandIn)
+        let master = try await Self.get(played)
+        #expect(master.body.contains("#EXT-X-STREAM-INF:BANDWIDTH="))
+        #expect(!master.body.contains("SUBTITLES"))
+        #expect(master.body.components(separatedBy: "\n").contains(RemoteHLSMasterRewrite.servedVariantURI))
+
+        let variant = try await Self.get(Self.variantURL(prepared), userAgent: "AppleCoreMedia/1.0.0.test")
+        #expect(variant.status == 200)
+        #expect(server.requests(to: "/videos/42/hls1/main/2.mp4").count == 1)
+        #expect(server.requests(to: "/videos/42/main.m3u8").count == 1)
+    }
+
+    @Test("A resume behind the relay with no sidecars mounts only the relay, and nothing is warmed")
+    func relayedResumeMountsOnlyTheRelay() async throws {
+        let server = try Self.origin()
+        defer { server.stop() }
+        server.route("/videos/42/hls1/main/2.mp4", .body("seg2", contentType: "video/mp4"))
+        let origin = try #require(URL(string: "\(server.baseURL)/master.m3u8"))
+
+        let prepared = try #require(await RemoteHLSStandIn.prepare(
+            originURL: origin, tracks: [], httpHeaders: [:], needsRelay: true, resumeAt: 13))
+        defer { prepared.tearDown() }
+        #expect(prepared.purpose == .relay)
+        #expect(prepared.provider == nil)
+        #expect(server.requests.isEmpty, "the relay alone reads no playlist before the player does")
+
+        let master = try await Self.get(prepared.masterURL, userAgent: "AppleCoreMedia/1.0.0.test")
+        let variantLine = try #require(master.body.components(separatedBy: "\n")
+            .first { !$0.isEmpty && !$0.hasPrefix("#") })
+        let variantURL = try #require(URL(string: variantLine, relativeTo: prepared.masterURL))
+        #expect(variantURL.host == "127.0.0.1")
+        #expect(try await Self.get(variantURL, userAgent: "AppleCoreMedia/1.0.0.test").status == 200)
+        #expect(server.requests.allSatisfy { !$0.path.hasSuffix(".mp4") })
+    }
+
+    @Test("A stand-in for a resume alone attaches no cue clock and holds no rendition fill")
+    @MainActor
+    func resumeStandInAttachesNoCueClock() async throws {
+        let server = try Self.origin()
+        defer { server.stop() }
+        let engine = try AetherEngine()
+        defer { Self.release(engine) }
+        let host = NativeAVPlayerHost()
+        defer {
+            engine.detachRemoteHLSCueClock()
+            host.tearDown()
+        }
+        // An item is all the attach needs; nothing has to play.
+        host.load(url: try #require(URL(string: "http://127.0.0.1:1/master.m3u8")), startPosition: nil,
+                  contract: .init())
+        #expect(host.currentPlayerItem != nil)
+
+        _ = try #require(try await Self.standIn(engine, origin: server, startPosition: 13))
+        #expect(engine.remoteHLSStandIn?.renditionProvider == nil)
+        engine.attachRemoteHLSCueClock(host: host, expectedGeneration: engine.loadGeneration)
+        #expect(engine.remoteHLSCueClock == nil)
+        #expect(!engine.clock.sourceTimeFollowsPicture, "item time, as on the plain bypass")
+
+        // The same host and item with sidecars injected do get one, so the gate is what differs.
+        Self.release(engine)
+        engine.remoteHLSStandIn = try await Self.prepare(server, resumeAt: 13)
+        #expect(engine.remoteHLSStandIn?.renditionProvider != nil)
+        engine.attachRemoteHLSCueClock(host: host, expectedGeneration: engine.loadGeneration)
+        #expect(engine.remoteHLSCueClock != nil)
+    }
+
+    @Test("A stand-in for a resume alone makes an AirPlay route change reload, as a sidecar one does")
+    @MainActor
+    func resumeStandInReloadsOnAirPlay() async throws {
+        let server = try Self.origin()
+        defer { server.stop() }
+        let engine = try AetherEngine()
+        defer { Self.release(engine) }
+
+        #expect(try await Self.standIn(engine, origin: server, startPosition: nil) == nil)
+        #expect(!AirPlayPlaylistDecision.routeChangeNeedsReload(
+            isRemoteHLSBypass: true, bypassServesLoopbackOrigin: engine.remoteHLSStandIn != nil))
+
+        _ = try #require(try await Self.standIn(engine, origin: server, startPosition: 13))
+        #expect(AirPlayPlaylistDecision.routeChangeNeedsReload(
+            isRemoteHLSBypass: true, bypassServesLoopbackOrigin: engine.remoteHLSStandIn != nil))
     }
 }

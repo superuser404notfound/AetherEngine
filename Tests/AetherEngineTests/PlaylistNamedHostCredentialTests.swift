@@ -181,7 +181,7 @@ struct PlaylistNamedHostCredentialTests {
         let originURL = try #require(URL(string: "\(originServer.baseURL)/master.m3u8"))
         let sidecar = try #require(URL(string: "\(originServer.baseURL)/en.vtt"))
 
-        let prepared = try #require(await RemoteHLSSubtitleProxy.prepare(
+        let prepared = try #require(await RemoteHLSStandIn.prepare(
             originURL: originURL,
             tracks: [.init(externalID: 100_000, source: ExternalSubtitleTrack(url: sidecar, language: "en"))],
             httpHeaders: headers, needsRelay: true))

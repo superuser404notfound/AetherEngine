@@ -72,7 +72,7 @@ struct TimelineOriginRelayTests {
     @Test("a stand-in with nothing but an origin still mounts the relay")
     func standInStartsForOriginAlone() async throws {
         let originURL = URL(string: "http://127.0.0.1:9/hls/media.m3u8")!
-        let withOrigin = await RemoteHLSSubtitleProxy.prepare(
+        let withOrigin = await RemoteHLSStandIn.prepare(
             originURL: originURL, tracks: [], httpHeaders: [:], needsRelay: true, timelineOrigin: 10)
         defer { withOrigin?.tearDown() }
         #expect(withOrigin?.masterURL.host == "127.0.0.1")
@@ -97,7 +97,7 @@ struct TimelineOriginRelayTests {
         let track = RemoteHLSSubtitleProvider.Track(
             externalID: AetherEngine.externalSubtitleTrackIDBase,
             source: ExternalSubtitleTrack(url: URL(string: canned.baseURL + "/subs/en.srt")!, language: "en"))
-        let prepared = try #require(await RemoteHLSSubtitleProxy.prepare(
+        let prepared = try #require(await RemoteHLSStandIn.prepare(
             originURL: URL(string: canned.baseURL + "/vod/media.m3u8")!, tracks: [track], httpHeaders: [:],
             needsRelay: true, timelineOrigin: 31.25))
         defer { prepared.tearDown() }
