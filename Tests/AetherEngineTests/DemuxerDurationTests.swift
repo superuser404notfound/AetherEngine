@@ -71,6 +71,45 @@ final class DemuxerDurationTests: XCTestCase {
             declared: 7200, start: 15, firstIndexedKeyframe: 15, lastIndexedKeyframe: 7175, largestIndexGap: 2), 7200)
     }
 
+    // AE#1236 round 2: one keyframe, or no Cues at all. The last cluster settles it.
+    func test_tailClusterNearTheDeclaredValueIsTheEndTimestamp() {
+        // meguoe's no-Cues file: start 3904.544 s, declared 3914.565 s, last cluster block at 3914.549 s.
+        XCTAssertEqual(try XCTUnwrap(Demuxer.tailSpanSeconds(
+            declared: 3914.565, start: 3904.544, lastTimestamp: 3914.549)), 10.021, accuracy: 0.001)
+    }
+
+    func test_tailClusterPastTheDeclaredValueIsTheSpan() {
+        // mkvmerge-style: start 100 s, span 7200 s, last cluster near 7300 s.
+        XCTAssertEqual(Demuxer.tailSpanSeconds(declared: 7200, start: 100, lastTimestamp: 7298), 7200)
+    }
+
+    func test_tailThatProvesNothingIsUndecided() {
+        // Far short of both ends (a truncated file), before the start, or a start inside the tolerance.
+        XCTAssertNil(Demuxer.tailSpanSeconds(declared: 7200, start: 100, lastTimestamp: 3000))
+        XCTAssertNil(Demuxer.tailSpanSeconds(declared: 7200, start: 100, lastTimestamp: 50))
+        XCTAssertNil(Demuxer.tailSpanSeconds(declared: 7200, start: 20, lastTimestamp: 7199))
+    }
+
+    func test_lastClusterTicksReadsTimestampAndBlocks() {
+        // Two clusters; the last carries ffmpeg's CRC-32 first, then Timestamp 3913744, then two
+        // SimpleBlocks at +12 and +549 ticks (track 1, 1 ms ticks).
+        func cluster(_ ts: [UInt8], crc: Bool, blocks: [Int16]) -> [UInt8] {
+            var body: [UInt8] = crc ? [0xBF, 0x84, 1, 2, 3, 4] : []
+            body += [0xE7, 0x80 | UInt8(ts.count)] + ts
+            for rel in blocks {
+                let r = UInt16(bitPattern: rel)
+                let payload: [UInt8] = [0x81, UInt8(r >> 8), UInt8(r & 0xFF), 0x80, 0xAA, 0xBB]
+                body += [0xA3, 0x80 | UInt8(payload.count)] + payload
+            }
+            return [0x1F, 0x43, 0xB6, 0x75, 0x40 | UInt8(body.count >> 8), UInt8(body.count & 0xFF)] + body
+        }
+        let bytes = [UInt8](repeating: 0x55, count: 40)
+            + cluster([0x3B, 0xBA, 0x00], crc: false, blocks: [0])
+            + cluster([0x3B, 0xB8, 0x10], crc: true, blocks: [12, 549])
+        XCTAssertEqual(Demuxer.lastMatroskaClusterTicks(in: bytes), 3913744 + 549)
+        XCTAssertNil(Demuxer.lastMatroskaClusterTicks(in: [UInt8](repeating: 0x55, count: 64)))
+    }
+
     func test_lastChapterRunsToTheSettledDuration() {
         // A cut clip's last chapter with end == start falls back to the container duration. The probe's
         // snapshot holds the end timestamp; rebased on the settled span it ends at the clip's end.

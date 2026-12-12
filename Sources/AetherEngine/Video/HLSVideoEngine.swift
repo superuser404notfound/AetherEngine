@@ -2142,7 +2142,9 @@ public final class HLSVideoEngine: @unchecked Sendable {
             }
 
             // AE#1236: the prewarm loaded the Cues, which is what tells an ffmpeg-written Matroska
-            // Duration (the end timestamp) from a span. Read it again before the plan uses it.
+            // Duration (the end timestamp) from a span. Where they cannot (one keyframe, or no Cues),
+            // the last cluster does. Read it again before the plan uses it.
+            dem.settleAmbiguousDurationFromTail()
             let indexedDuration = dem.duration
             if indexedDuration != durationSeconds {
                 EngineLog.emit("[HLSVideoEngine] duration after the index load: "

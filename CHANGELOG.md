@@ -54,6 +54,11 @@ the public-API contract.
 
 ### Fixed
 
+- **A Matroska clip with one GOP or no Cues also plays to its end (AE#1236).** The 7.82.0 fix read the end
+  from the Cues, which cannot decide when the clip has one keyframe or the file was muxed to a pipe. The
+  demuxer now reads the last Cluster's timestamp from the end of the file in that case. A 10 s clip cut at
+  3904.5 s that declared 3914.6 s stalled at its end before and now ends at 10.0 s.
+
 - **The audio tap on a live remote-HLS channel stays with the playhead (PR #1258).** The reader used to
   start at the oldest segment in the live playlist and stamp it with the current playhead, so a consumer
   such as live captions ran 10 to 30 s behind the speech. It now starts at the segment under the playhead
