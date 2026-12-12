@@ -85,6 +85,9 @@ final class MP4SegmentMuxer {
         /// decoder restarts on the window (`HEVCConformanceCrop.modelNeedsCropFreeSPS`); tests turn it
         /// on elsewhere.
         let clearsUHDPaddingCrop: Bool
+        /// AE#1260: the host's picture area (`LoadOptions.declaredPictureArea`), declared as a centred
+        /// `clap` where `declaredApertureCrop(for:)` allows it. nil leaves the sample entry alone.
+        let declaredPictureArea: CGRect?
 
         init(
             codecpar: UnsafePointer<AVCodecParameters>,
@@ -96,7 +99,8 @@ final class MP4SegmentMuxer {
             convertsAnnexBSamples: Bool = false,
             nalFramingLatch: NALFramingLatch? = nil,
             stereo: StereoVideoSignal? = nil,
-            clearsUHDPaddingCrop: Bool = VideoConfig.clearsUHDPaddingCropByDefault
+            clearsUHDPaddingCrop: Bool = VideoConfig.clearsUHDPaddingCropByDefault,
+            declaredPictureArea: CGRect? = nil
         ) {
             self.codecpar = codecpar
             self.timeBase = timeBase
@@ -108,6 +112,7 @@ final class MP4SegmentMuxer {
             self.nalFramingLatch = nalFramingLatch
             self.stereo = stereo
             self.clearsUHDPaddingCrop = clearsUHDPaddingCrop
+            self.declaredPictureArea = declaredPictureArea
         }
 
         #if os(tvOS)
@@ -759,6 +764,8 @@ final class MP4SegmentMuxer {
             av_packet_side_data_remove(videoStream.pointee.codecpar.pointee.coded_side_data,
                                        &videoStream.pointee.codecpar.pointee.nb_coded_side_data,
                                        AV_PKT_DATA_FRAME_CROPPING)
+        } else if let crop = Self.declaredApertureCrop(for: video) {
+            Self.setCropSideData(videoStream.pointee.codecpar, crop)
         }
         if video.stereo == .multiview {
             // movenc writes `lhvC` (the second layer's parameter sets, which the extradata carries after
@@ -1500,6 +1507,50 @@ final class MP4SegmentMuxer {
             return true
         default:
             return av_packet_side_data_get(sideData, count, AV_PKT_DATA_DOVI_CONF) != nil
+        }
+    }
+
+    /// AE#1260: the centred crop the init segment declares for the host's picture area, or nil when
+    /// the load gave none or the track must not get one:
+    /// - the source carries a crop of its own (its `clap` or a conformance window FFmpeg exported),
+    ///   which always wins;
+    /// - the UHD padding crop replaces the window on this device (`cropFreeConfiguration`);
+    /// - the track is PQ, HLG or Dolby Vision, where AVFoundation squeezes every coded line into the
+    ///   aperture instead of cropping (AE#1094, `dropsSourceCleanAperture`);
+    /// - `DeclaredPictureArea.crop` finds no bar worth declaring.
+    /// Reads the output stream's geometry from `codecpar`, which for the transcode route is the encoder's.
+    static func declaredApertureCrop(for video: VideoConfig) -> DeclaredPictureArea.Crop? {
+        guard let area = video.declaredPictureArea else { return nil }
+        let source = video.codecpar
+        let sideData = source.pointee.coded_side_data
+        let count = source.pointee.nb_coded_side_data
+        guard av_packet_side_data_get(sideData, count, AV_PKT_DATA_FRAME_CROPPING) == nil,
+              av_packet_side_data_get(sideData, count, AV_PKT_DATA_DOVI_CONF) == nil,
+              cropFreeConfiguration(for: video) == nil else { return nil }
+        switch video.colorOverride?.trc ?? source.pointee.color_trc {
+        case AVCOL_TRC_SMPTE2084, AVCOL_TRC_ARIB_STD_B67:
+            return nil
+        default:
+            break
+        }
+        return DeclaredPictureArea.crop(for: area, width: Int(source.pointee.width),
+                                        height: Int(source.pointee.height))
+    }
+
+    /// Replaces any crop side data with `crop`, which movenc writes as the sample entry's `clap`.
+    /// A failed allocation only leaves the bars in the presentation, so it does not fail the session.
+    private static func setCropSideData(_ codecpar: UnsafeMutablePointer<AVCodecParameters>,
+                                        _ crop: DeclaredPictureArea.Crop) {
+        av_packet_side_data_remove(codecpar.pointee.coded_side_data, &codecpar.pointee.nb_coded_side_data,
+                                   AV_PKT_DATA_FRAME_CROPPING)
+        guard let item = av_packet_side_data_new(
+            &codecpar.pointee.coded_side_data, &codecpar.pointee.nb_coded_side_data,
+            AV_PKT_DATA_FRAME_CROPPING, 16, 0),
+              let raw = item.pointee.data else { return }
+        // Four little-endian UInt32 in movenc's order: top, bottom, left, right.
+        for (index, edge) in [crop.top, crop.bottom, crop.left, crop.right].enumerated() {
+            let value = UInt32(edge)
+            for byte in 0..<4 { raw[index * 4 + byte] = UInt8(truncatingIfNeeded: value >> (8 * UInt32(byte))) }
         }
     }
 

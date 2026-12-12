@@ -2325,7 +2325,30 @@ public final class AetherEngine: ObservableObject {
     }
 
     func refreshFillTransform(animated: Bool = false) {
-        boundView?.setFill(area: fillPictureArea, scaling: fillPictureScaling, softwarePresentationSize: softwareDisplaySize, animated: animated)
+        boundView?.setFill(area: presentedFillArea, scaling: fillPictureScaling, softwarePresentationSize: softwareDisplaySize, animated: animated)
+    }
+
+    /// The clean aperture the native route's init segments declare for `LoadOptions.declaredPictureArea`,
+    /// normalized to the coded frame like `PictureArea.rect`, or nil when none was declared (no area asked,
+    /// or the engine refused it: HDR, Dolby Vision, a source crop, live, the software path,
+    /// `nativeRemoteHLS`). AVPlayer presents only this part of the frame. Published when a native session
+    /// is installed and cleared when it goes, so a host that zooms AVKit's layer itself can follow it
+    /// across reloads (AE#1260).
+    @Published public private(set) var declaredCleanAperture: CGRect? = nil {
+        didSet { if oldValue != declaredCleanAperture, fillPictureArea != nil { refreshFillTransform() } }
+    }
+
+    /// `fillPictureArea` in the coordinates of the picture the bound view presents. Under a declared
+    /// clean aperture AVPlayer already shows only that part, so the host's full-frame area is moved
+    /// into it instead of cropping twice.
+    var presentedFillArea: CGRect? {
+        guard let area = fillPictureArea, let aperture = declaredCleanAperture else { return fillPictureArea }
+        let presented = DeclaredPictureArea.remap(area, into: aperture)
+        if area.intersection(aperture).isNull {
+            EngineLog.emit("[AetherEngine] AE#1260 fill area \(area) lies outside the declared aperture "
+                           + "\(aperture); filling the whole presented picture", category: .engine)
+        }
+        return presented
     }
 
     // MARK: - Capabilities
@@ -2651,6 +2674,8 @@ public final class AetherEngine: ObservableObject {
     var nativeVideoSession: HLSVideoEngine? {
         didSet {
             oldValue?.setResidentRangesObserver(nil)
+            // AE#1260: follows the session, and moves the fill area into or out of the aperture.
+            declaredCleanAperture = nativeVideoSession?.declaredCleanAperture
             guard let session = nativeVideoSession else {
                 residentPlaylistRanges = []
                 residentRanges = []

@@ -38,6 +38,8 @@ final class HLSSegmentProducer: @unchecked Sendable {
         let nalFramingLatch: NALFramingLatch?
         /// Forwarded to `MP4SegmentMuxer.VideoConfig.stereo`.
         let stereo: StereoVideoSignal?
+        /// Forwarded to `MP4SegmentMuxer.VideoConfig.declaredPictureArea` (AE#1260).
+        let declaredPictureArea: CGRect?
         /// AE#886: the exact frame grid of a constant-rate track on a coarse time base. Non-nil gives
         /// the muxer the grid's time base and puts every on-grid frame onto its slot.
         let frameGrid: CFRFrameGrid?
@@ -61,12 +63,14 @@ final class HLSSegmentProducer: @unchecked Sendable {
             convertsAnnexBSamples: Bool = false,
             nalFramingLatch: NALFramingLatch? = nil,
             stereo: StereoVideoSignal? = nil,
+            declaredPictureArea: CGRect? = nil,
             frameGrid: CFRFrameGrid? = nil,
             pulldownLatch: PulldownCadenceLatch? = nil,
             transcoder: VideoTranscoder? = nil
         ) {
             self.transcoder = transcoder
             self.stereo = stereo
+            self.declaredPictureArea = declaredPictureArea
             self.frameGrid = frameGrid
             self.pulldownLatch = pulldownLatch
             self.codecpar = codecpar
@@ -2543,7 +2547,10 @@ final class HLSSegmentProducer: @unchecked Sendable {
             extradataOverride: isAdCreative ? nil : videoConfig.extradataOverride,
             convertsAnnexBSamples: isAdCreative ? false : videoConfig.convertsAnnexBSamples,
             nalFramingLatch: isAdCreative ? nil : videoConfig.nalFramingLatch,
-            stereo: isAdCreative ? nil : videoConfig.stereo
+            stereo: isAdCreative ? nil : videoConfig.stereo,
+            // A reconstructed init (live only: SSAI, a #133 join, a same-PID SPS change) has no colour or
+            // crop to gate on, so it never declares one; the engine passes no area to a live session anyway.
+            declaredPictureArea: reconstructedVideoConfig != nil ? nil : videoConfig.declaredPictureArea
         )
         let muxerAudio: MP4SegmentMuxer.AudioConfig? = audioConfig.map { a in
             MP4SegmentMuxer.AudioConfig(codecpar: a.codecpar, timeBase: a.inputTimeBase,

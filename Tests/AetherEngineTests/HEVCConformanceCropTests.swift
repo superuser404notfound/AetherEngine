@@ -262,15 +262,18 @@ struct HEVCConformanceCropTests {
     // A 2.40:1 film stored as 3840x2160 with a clap of 3840x1600 (a Disney+ DV Profile 20 rip) played
     // squeezed vertically on an iPad Pro: for HDR AVFoundation scales the coded lines into the clap.
     private func initSegment(transfer: AVColorTransferCharacteristic, dolbyVision: Bool = false,
-                             doviConfig: MP4SegmentMuxer.DoviConfigPolicy = .keep, cropLines: Int = 280) throws -> Data {
+                             doviConfig: MP4SegmentMuxer.DoviConfigPolicy = .keep, cropLines: Int = 280,
+                             declaredPictureArea: CGRect? = nil) throws -> Data {
         var source: UnsafeMutablePointer<AVCodecParameters>? = try codecpar(extradata: hvcC(vps: realVPS, sps: uncropped2160, pps: realPPS))
         defer { avcodec_parameters_free(&source) }
         source!.pointee.color_trc = transfer
+        if cropLines > 0 {
         let crop = try #require(av_packet_side_data_new(&source!.pointee.coded_side_data, &source!.pointee.nb_coded_side_data,
                                                          AV_PKT_DATA_FRAME_CROPPING, 16, 0))
         memset(crop.pointee.data, 0, 16)
         crop.pointee.data[0] = UInt8(cropLines & 0xFF); crop.pointee.data[1] = UInt8(cropLines >> 8)
         crop.pointee.data[4] = UInt8(cropLines & 0xFF); crop.pointee.data[5] = UInt8(cropLines >> 8)
+        }
         if dolbyVision {
             let dovi = try #require(av_dovi_alloc(nil))
             dovi.pointee.dv_version_major = 1
@@ -291,7 +294,7 @@ struct HEVCConformanceCropTests {
             video: .init(codecpar: UnsafePointer(source!), timeBase: AVRational(num: 1, den: 90_000),
                          codecTagOverride: dolbyVision && doviConfig != .strip ? "dvh1" : "hvc1", doviConfig: doviConfig,
                          nalFramingLatch: NALFramingLatch(confirmed: true),
-                         clearsUHDPaddingCrop: false),
+                         clearsUHDPaddingCrop: false, declaredPictureArea: declaredPictureArea),
             audio: nil, onInitCaptured: { initial.set($0) })
         let sample = [uncropped2160, idr].flatMap { [0, 0, UInt8($0.count >> 8), UInt8($0.count & 0xFF)] + $0 }
         var packet: UnsafeMutablePointer<AVPacket>? = try #require(trackedPacketAlloc())
@@ -341,5 +344,34 @@ struct HEVCConformanceCropTests {
     func smallHDRCropKeepsClap() throws {
         let segment = try initSegment(transfer: AVCOL_TRC_SMPTE2084, cropLines: 4)
         #expect(clapWords(segment) == [3840, 1, 2152, 1, 0, 1, 0, 1])
+    }
+
+    // AE#1260: a 2.39:1 film painted into 3840x2160 (bars of 276 lines; 0.1278 of the height each).
+    private let scopeArea = CGRect(x: 0, y: 276.0 / 2160, width: 1, height: 1608.0 / 2160)
+
+    @Test("AE#1260: an SDR frame without a crop of its own declares the host's area as a centred clap")
+    func sdrDeclaresHostArea() throws {
+        let segment = try initSegment(transfer: AVCOL_TRC_BT709, cropLines: 0, declaredPictureArea: scopeArea)
+        #expect(clapWords(segment) == [3840, 1, 1608, 1, 0, 1, 0, 1])
+    }
+
+    @Test("AE#1260: no area asked writes no clap")
+    func noAreaNoClap() throws {
+        let segment = try initSegment(transfer: AVCOL_TRC_BT709, cropLines: 0)
+        #expect(clapWords(segment) == nil)
+    }
+
+    @Test("AE#1260: the source's own crop wins over the host's area")
+    func sourceCropWins() throws {
+        let segment = try initSegment(transfer: AVCOL_TRC_BT709, declaredPictureArea: scopeArea)
+        #expect(clapWords(segment) == [3840, 1, 1600, 1, 0, 1, 0, 1])
+    }
+
+    @Test("AE#1260: PQ, HLG and Dolby Vision never get a declared clap",
+          arguments: [(AVCOL_TRC_SMPTE2084, false), (AVCOL_TRC_ARIB_STD_B67, false), (AVCOL_TRC_BT709, true)])
+    func hdrRefusesDeclaredArea(transfer: AVColorTransferCharacteristic, dolbyVision: Bool) throws {
+        let segment = try initSegment(transfer: transfer, dolbyVision: dolbyVision, cropLines: 0,
+                                      declaredPictureArea: scopeArea)
+        #expect(clapWords(segment) == nil)
     }
 }
