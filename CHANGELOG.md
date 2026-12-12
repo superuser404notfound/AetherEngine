@@ -40,6 +40,10 @@ the public-API contract.
   no slice contains GPL code and the E-AC-3 surround bridge keeps its NEON encoder functions. `fieldmatch_videotoolbox`
   and `decimate_videotoolbox` also take about a third less time with the same output.
 
+- **FFmpegBuild 4.1.3.** An E-AC-3 frame whose `addbsi` field is a single byte with its low bit set no longer counts
+  as Atmos. The parser used to read the next field as the object count, and the `dec3` box of a remux then claimed
+  objects that are not there. Real JOC streams keep their extension (FFmpeg PR 24963).
+
 ### Fixed
 
 - **The audio tap on a live remote-HLS channel stays with the playhead (PR #1258).** The reader used to
