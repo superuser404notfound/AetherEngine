@@ -1,5 +1,6 @@
 import Foundation
 import AVFAudio
+import Combine
 
 /// Opt-in decoded PCM audio tap (#95). See docs/architecture-software.md, "Audio tap".
 extension AetherEngine {
@@ -50,9 +51,12 @@ extension AetherEngine {
             }
         case .remoteHLS:
             stream = controller.makeStream { onStop in
-                guard let reader = makeRemoteHLSTapReader(controller: controller, channels: channels) else { return }
+                guard let (reader, cleanup) = makeRemoteHLSTapReader(controller: controller, channels: channels) else { return }
                 reader.start()
-                onStop { reader.stop() }
+                onStop {
+                    reader.stop()
+                    cleanup()
+                }
             }
         case .software:
             stream = controller.makeStream { onStop in
@@ -134,7 +138,7 @@ extension AetherEngine {
 
     @MainActor
     private func makeRemoteHLSTapReader(controller: AudioTapController,
-                                        channels: AudioTapChannels) -> AudioTapHLSReader? {
+                                        channels: AudioTapChannels) -> (AudioTapHLSReader, @Sendable () -> Void)? {
         guard let masterURL = loadedURL, let yield = controller.makeYield() else { return nil }
         // Same headers the player's AVURLAsset sends (#119); header-enforcing IPTV origins 403
         // the tap's own playlist / segment fetches without them.
@@ -142,10 +146,37 @@ extension AetherEngine {
             httpHeaders: loadedOptions.httpHeaders, credentialOrigin: masterURL)
         let decoder = AudioTapSegmentDecoder(channels: channels)
         let base = AudioTapBaseBox(masterURL)
-        // renderedPositionMirror is fed by loadRemoteHLS's $currentTime sink (shift 0 here, so it
-        // equals the source-PTS playhead); AtomicDouble is safe to read off the ingest task.
+        // The live edge stays nil until AVPlayer reports one, so live mode falls back to a
+        // holdback estimate instead of aligning against 0.
+        let liveEdgeMirror = AtomicOptionalDouble(nil)
+        let initialEdge = max(nativeHost?.seekableEnd ?? 0, clock.liveEdgeTime)
+        if initialEdge.isFinite, initialEdge > 0 {
+            liveEdgeMirror.set(initialEdge)
+        }
+        let cancellables = AudioTapCancellablesBox()
+        if let host = nativeHost {
+            cancellables.store(
+                host.$seekableEnd.sink { value in
+                    if value.isFinite, value > 0 {
+                        liveEdgeMirror.set(value)
+                    }
+                }
+            )
+        }
+        cancellables.store(
+            clock.$liveEdgeTime.sink { value in
+                if value.isFinite, value > 0 {
+                    liveEdgeMirror.set(value)
+                }
+            }
+        )
         let deps = AudioTapHLSReader.Dependencies(
-            playhead: { [mirror = renderedPositionMirror] in mirror.get() },
+            // nil until AVPlayer's first tick, so cold start never latches the mirror's 0 default.
+            playhead: { [mirror = renderedPositionMirror] in
+                let p = mirror.get()
+                return (p.isFinite && p > 0) ? p : nil
+            },
+            liveEdge: { [liveEdgeMirror] in liveEdgeMirror.get() },
             mediaURL: masterURL,
             fetchPlaylist: { url in
                 let (playlist, finalURL) = try await fetcher.fetchPlaylist(url)
@@ -172,7 +203,7 @@ extension AetherEngine {
             },
             decodeSegment: { decoder.decode(selfContainedSegment: $0) },
             emit: yield)
-        return AudioTapHLSReader(deps: deps)
+        return (AudioTapHLSReader(deps: deps), { cancellables.cancelAll() })
     }
 }
 
@@ -185,4 +216,24 @@ final class AudioTapBaseBox: @unchecked Sendable {
     init(_ url: URL) { self.url = url }
     func get() -> URL { lock.lock(); defer { lock.unlock() }; return url }
     func set(_ u: URL) { lock.lock(); url = u; lock.unlock() }
+}
+
+/// Thread-safe holder for Combine subscriptions bound to a remote-HLS audio tap lifetime.
+private final class AudioTapCancellablesBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var items: [AnyCancellable] = []
+
+    func store(_ cancellable: AnyCancellable) {
+        lock.lock()
+        items.append(cancellable)
+        lock.unlock()
+    }
+
+    func cancelAll() {
+        lock.lock()
+        let toCancel = items
+        items.removeAll()
+        lock.unlock()
+        for item in toCancel { item.cancel() }
+    }
 }

@@ -3,21 +3,44 @@ import AVFAudio
 
 /// #95 follow-up: network-sourced, playhead-following twin of LoopbackAudioReader for the
 /// loadRemoteHLS path (which has no loopback producer/cache to read). VOD follows the playhead by
-/// cumulative-EXTINF index; live edge-follows via HLSPlaylistTracker. Best-effort, lossy, never
-/// stalls playback. sourceTime rides the reader's own cumulative clock (not container PTS), so it
-/// aligns with nativeHost.currentTime on VOD and is rate-correct on live.
+/// cumulative-EXTINF index; live aligns segments against AVPlayer's live edge and playhead so
+/// captions harness AVPlayer's natural live holdback as read-ahead instead of lagging behind.
+/// Best-effort, lossy, never stalls playback. sourceTime rides the reader's own cumulative clock
+/// (not container PTS), so it aligns with nativeHost.currentTime on VOD and is aligned to
+/// AVPlayer's playback timeline on live.
 final class AudioTapHLSReader: @unchecked Sendable {
 
     struct Dependencies: @unchecked Sendable {
         let playhead: @Sendable () -> Double?
+        let liveEdge: @Sendable () -> Double?
         let mediaURL: URL
         let fetchPlaylist: @Sendable (URL) async throws -> HLSMediaPlaylist
         let fetchSegment: @Sendable (_ uri: String, _ crypt: HLSSegmentCrypt?) async throws -> Data
         let decodeSegment: @Sendable (Data) -> [AudioTapChunk]
         let emit: @Sendable (AudioTapBuffer) -> Void
+
+        init(
+            playhead: @escaping @Sendable () -> Double?,
+            liveEdge: @escaping @Sendable () -> Double? = { nil },
+            mediaURL: URL,
+            fetchPlaylist: @escaping @Sendable (URL) async throws -> HLSMediaPlaylist,
+            fetchSegment: @escaping @Sendable (_ uri: String, _ crypt: HLSSegmentCrypt?) async throws -> Data,
+            decodeSegment: @escaping @Sendable (Data) -> [AudioTapChunk],
+            emit: @escaping @Sendable (AudioTapBuffer) -> Void
+        ) {
+            self.playhead = playhead
+            self.liveEdge = liveEdge
+            self.mediaURL = mediaURL
+            self.fetchPlaylist = fetchPlaylist
+            self.fetchSegment = fetchSegment
+            self.decodeSegment = decodeSegment
+            self.emit = emit
+        }
     }
 
     enum StepResult: Equatable { case decoded, slept, reanchored, finished }
+
+    private static let liveDriftReanchorThreshold: Double = 4.0
 
     private let deps: Dependencies
     private var task: Task<Void, Never>?
@@ -29,10 +52,17 @@ final class AudioTapHLSReader: @unchecked Sendable {
     private var durations: [Double] = []
     private var cumulativeStart: [Double] = []     // playlist-axis start time per segment index
     private var playlist: HLSMediaPlaylist?
-    private var tracker = HLSPlaylistTracker()
     private var nextIndex: Int?
+    private var nextLiveSequence: Int?
+    private var liveSequenceRegressionCount = 0
+    private var liveAlignedStarts: [Double] = []
+    private var liveAlignedEnds: [Double] = []
+    /// Aligned start per media sequence from the last alignment. A refetched playlist that overlaps
+    /// it is extended by EXTINF instead of re-aligned against AVPlayer's edge: the tap often sees a
+    /// new segment before AVPlayer reloads, and the stale edge would shift every start back a segment.
+    private var liveStartBySequence: [Int: Double] = [:]
     private var lastDecodedEndPTS: Double?          // end of the reader's cumulative clock
-    private var lastEmittedEndPTS: Double?          // VOD pacing input: what the consumer has
+    private var lastEmittedEndPTS: Double?          // pacing input: what the consumer has
     private var previousPlayhead: Double?
     private var held = AudioTapHeldBuffers()
     private var pendingDiscontinuity = true
@@ -129,23 +159,181 @@ final class AudioTapHLSReader: @unchecked Sendable {
     // MARK: - Live (internal for await-driven tests)
 
     func stepLive() async -> StepResult {
-        guard let media = try? await deps.fetchPlaylist(deps.mediaURL) else { return .slept }
-        prime(playlist: media)                // refresh window for the tracker
-        let fresh = tracker.newSegments(in: media)
-        guard !fresh.isEmpty else { return .slept }
-        for segment in fresh {
-            if isStopped { return .slept }
-            if segment.discontinuityBefore { pendingDiscontinuity = true }
-            guard let bytes = try? await deps.fetchSegment(segment.uri, segment.crypt), !bytes.isEmpty else {
-                pendingDiscontinuity = true; continue
-            }
-            let chunks = deps.decodeSegment(bytes)
-            if chunks.isEmpty { pendingDiscontinuity = true; continue }
-            stamp(chunks: chunks, segmentStart: lastDecodedEndPTS ?? (deps.playhead() ?? 0)) { _, buffer in
-                deps.emit(buffer)
-            }
+        guard let playhead = deps.playhead(), playhead.isFinite, playhead > 0 else {
+            return .slept
         }
+
+        let decision = AudioTapPacing.decide(
+            lastDecodedEndPTS: lastEmittedEndPTS,
+            playhead: playhead,
+            previousPlayhead: previousPlayhead,
+            leadSeconds: AudioTapDefaults.leadSeconds,
+            toleranceSeconds: AudioTapDefaults.toleranceSeconds
+        )
+        previousPlayhead = playhead
+        switch decision {
+        case .reanchor:
+            resetLiveAnchor()
+            return .reanchored
+        case _ where !held.isEmpty:
+            return releaseHeld(playhead: playhead) ? .decoded : .slept
+        case .sleep:
+            return .slept
+        case .decodeNext:
+            break
+        }
+
+        let needsPlaylistFetch: Bool = {
+            guard let cached = playlist, !cached.segments.isEmpty,
+                  liveAlignedStarts.count == cached.segments.count,
+                  let cursor = nextLiveSequence else {
+                return true
+            }
+            let cachedStart = cached.mediaSequence
+            let cachedEnd = cachedStart &+ cached.segments.count
+            return cursor < cachedStart || cursor >= cachedEnd
+        }()
+
+        let media: HLSMediaPlaylist
+        if needsPlaylistFetch {
+            guard let fetched = try? await deps.fetchPlaylist(deps.mediaURL),
+                  !fetched.segments.isEmpty else {
+                return .slept
+            }
+            prime(playlist: fetched)
+            media = fetched
+            computeLiveAlignment(for: fetched, playhead: playhead)
+        } else if let cached = playlist {
+            media = cached
+        } else {
+            return .slept
+        }
+
+        let count = media.segments.count
+        guard count > 0, liveAlignedStarts.count == count, liveAlignedEnds.count == count else {
+            return .slept
+        }
+
+        let windowStart = media.mediaSequence
+        let windowEnd = windowStart &+ count
+        let idx: Int
+        let cursor: Int
+
+        if let existingCursor = nextLiveSequence {
+            if existingCursor > windowEnd {
+                liveSequenceRegressionCount += 1
+                if liveSequenceRegressionCount >= HLSPlaylistTracker.sequenceResetRejoinThreshold {
+                    resetLiveAnchor()
+                    return .reanchored
+                }
+                return .slept
+            }
+            liveSequenceRegressionCount = 0
+            if existingCursor == windowEnd {
+                return .slept
+            }
+            if existingCursor < windowStart {
+                resetLiveAnchor()
+                return .reanchored
+            }
+            cursor = existingCursor
+            idx = existingCursor &- windowStart
+
+            let alignedStart = liveAlignedStarts[idx]
+            let alignedEnd = liveAlignedEnds[idx]
+            if alignedEnd <= playhead - AudioTapDefaults.toleranceSeconds {
+                resetLiveAnchor()
+                return .reanchored
+            }
+            if needsPlaylistFetch,
+               let decodedEnd = lastDecodedEndPTS,
+               !pendingDiscontinuity,
+               abs(decodedEnd - alignedStart) > Self.liveDriftReanchorThreshold {
+                resetLiveAnchor()
+                return .reanchored
+            }
+        } else {
+            // Initial join or post-reanchor: skip stale segments behind playhead and start at
+            // the first segment whose aligned end sits ahead of AVPlayer's playhead.
+            let anchorIdx = (0..<count).first { liveAlignedEnds[$0] > playhead } ?? (count - 1)
+            idx = anchorIdx
+            cursor = windowStart &+ anchorIdx
+            nextLiveSequence = cursor
+            pendingDiscontinuity = true
+        }
+
+        let segment = media.segments[idx]
+        let alignedStart = liveAlignedStarts[idx]
+        if segment.discontinuityBefore {
+            pendingDiscontinuity = true
+        }
+
+        if isStopped { return .slept }
+
+        guard let bytes = try? await deps.fetchSegment(segment.uri, segment.crypt), !bytes.isEmpty else {
+            nextLiveSequence = cursor &+ 1
+            lastDecodedEndPTS = (lastDecodedEndPTS ?? alignedStart) + segment.duration
+            pendingDiscontinuity = true
+            return .slept
+        }
+        let chunks = deps.decodeSegment(bytes)
+        guard !chunks.isEmpty else {
+            nextLiveSequence = cursor &+ 1
+            lastDecodedEndPTS = (lastDecodedEndPTS ?? alignedStart) + segment.duration
+            pendingDiscontinuity = true
+            return .slept
+        }
+
+        stamp(chunks: chunks, segmentStart: alignedStart) { start, buffer in
+            held.append(start: start, buffer: buffer)
+        }
+        nextLiveSequence = cursor &+ 1
+        _ = releaseHeld(playhead: playhead)
         return .decoded
+    }
+
+    private func resetLiveAnchor() {
+        nextLiveSequence = nil
+        lastDecodedEndPTS = nil
+        lastEmittedEndPTS = nil
+        held.clear()
+        pendingDiscontinuity = true
+        liveSequenceRegressionCount = 0
+        liveStartBySequence = [:]
+    }
+
+    private func computeLiveAlignment(for media: HLSMediaPlaylist, playhead: Double) {
+        let count = media.segments.count
+        var endBehindEdge = Array(repeating: 0.0, count: count)
+        var startBehindEdge = Array(repeating: 0.0, count: count)
+        var trailing = 0.0
+        for i in stride(from: count - 1, through: 0, by: -1) {
+            endBehindEdge[i] = trailing
+            trailing += media.segments[i].duration
+            startBehindEdge[i] = trailing
+        }
+        if let overlap = (0..<count).first(where: { liveStartBySequence[media.mediaSequence &+ $0] != nil }),
+           let base = liveStartBySequence[media.mediaSequence &+ overlap] {
+            // Extend the existing mapping: segment i starts where the overlapping one did, plus
+            // the EXTINF durations between them.
+            let offset = base - (trailing - startBehindEdge[overlap])
+            liveAlignedStarts = startBehindEdge.map { max(0, offset + trailing - $0) }
+            liveAlignedEnds = endBehindEdge.map { max(0, offset + trailing - $0) }
+        } else {
+            let edge: Double
+            if let rawEdge = deps.liveEdge(), rawEdge.isFinite, rawEdge > 0 {
+                edge = max(rawEdge, playhead)
+            } else {
+                // Fallback estimate: AVPlayer holds back about three target durations from the edge.
+                let defaultHoldback = min(trailing, 3.0 * media.targetDuration)
+                edge = playhead + defaultHoldback
+            }
+            liveAlignedStarts = startBehindEdge.map { max(0, edge - $0) }
+            liveAlignedEnds = endBehindEdge.map { max(0, edge - $0) }
+        }
+        var bySequence: [Int: Double] = [:]
+        for i in 0..<count { bySequence[media.mediaSequence &+ i] = liveAlignedStarts[i] }
+        liveStartBySequence = bySequence
     }
 
     // MARK: - Stamp
