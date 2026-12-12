@@ -225,6 +225,7 @@ Notes:
 | `AV1GaussianSequence.swift` | AV1's Gaussian_Sequence (specification 7.18.3.3). |
 | `SidecarTextFetch.swift` | One plain whole-body GET for a text sidecar over HTTP, decoded from a temporary file, instead of the playback reader's ranged open and its 15 s + 25 s give-up (AE#984). |
 | `SubtitleDecoder.swift` | One-shot decode of a sidecar URL. Decodes several streams of one container in a single pass (#266); a bitmap stream is read into packets instead (#921). |
+| `SubtitleEventEnd.swift` | When a decoded subtitle event ends, as an offset from its packet's timestamp. An ASS or SSA event with no length yields no cue, every other event without an end gets 5 s (AE#1254). |
 | `VideoDecoderTypes.swift` | `DecodedFrameHandler` typealias and `VideoDecoderError`. |
 | `DeinterlaceHardwareWarmup.swift` | On-demand, process-wide prewarm of the deinterlace filter's hardware pipeline. See note. |
 | `PixelAspectPolicy.swift` | Whether a declared sample aspect ratio should be believed. See note. |
