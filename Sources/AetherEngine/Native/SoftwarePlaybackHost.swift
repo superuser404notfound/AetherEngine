@@ -698,8 +698,10 @@ final class SoftwarePlaybackHost {
     }
 
     /// AE#560: the live recording sink, read on the demux thread for every source packet.
-    nonisolated(unsafe) fileprivate var recordingSink: LiveRecordingSink?
-    fileprivate let recordingSinkLock = NSLock()
+    /// AE#560 / AE#1257: the running recording and the lookback ring.
+    nonisolated let recordingTap = LiveRecordingTap()
+    /// `LoadOptions.recordingLookbackSeconds`. Set by the engine before `load()`.
+    nonisolated(unsafe) var recordingLookbackSeconds: Double = 0
 
     /// True for a live session. Gates ring fill, edge publishing, and the
     /// live-DVR seek branch so the non-live SW path is untouched.
@@ -3392,6 +3394,12 @@ final class SoftwarePlaybackHost {
             self?.subtitleTapSink
         }
         let playedMediaLedger = playedMediaLedger
+        // AE#1257: the lookback starts with the read loops, once the demuxer knows its streams. A
+        // new loop (a reopen) starts a new ring; the old one would hold another source's axis.
+        if isLive, recordingLookbackSeconds > 0 {
+            self.recordingTap.enableLookback(seconds: recordingLookbackSeconds,
+                                             descriptors: recordingStreamDescriptors())
+        }
         // AE#560: both read loops hand every source packet to this before any branching.
         let recordingTap: @Sendable (UnsafeMutablePointer<AVPacket>) -> Void = { [weak self] pkt in
             self?.tapForRecording(pkt)
@@ -5760,25 +5768,12 @@ extension SoftwarePlaybackHost: LiveRecordingHost {
     }
 
     func setRecordingSink(_ sink: LiveRecordingSink?) {
-        recordingSinkLock.lock()
-        recordingSink = sink
-        recordingSinkLock.unlock()
+        recordingTap.setSink(sink)
     }
 
     /// Demux thread. Non-blocking by the sink's contract.
     nonisolated func tapForRecording(_ packet: UnsafeMutablePointer<AVPacket>) {
-        recordingSinkLock.lock()
-        let sink = recordingSink
-        recordingSinkLock.unlock()
-        guard let sink, let data = packet.pointee.data, packet.pointee.size > 0 else { return }
-        sink.accept(
-            packetBytes: UnsafeRawBufferPointer(start: data, count: Int(packet.pointee.size)),
-            sourceStreamIndex: packet.pointee.stream_index,
-            pts: packet.pointee.pts,
-            dts: packet.pointee.dts,
-            duration: packet.pointee.duration,
-            isKeyframe: (packet.pointee.flags & AV_PKT_FLAG_KEY) != 0
-        )
+        recordingTap.tap(packet)
     }
 }
 

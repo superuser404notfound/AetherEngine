@@ -44,4 +44,8 @@ protocol LiveRecordingHost: AnyObject {
     /// Installs (or, with nil, removes) the sink the demux tap feeds. Called off the demux thread;
     /// the implementation publishes the sink under whatever lock its tap reads it under.
     func setRecordingSink(_ sink: LiveRecordingSink?)
+
+    /// The tap this route's read loop feeds: the running recording and, when the session asked
+    /// for one, the lookback ring a recording from the past replays (AE#1257).
+    nonisolated var recordingTap: LiveRecordingTap { get }
 }

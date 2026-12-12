@@ -230,7 +230,12 @@ extension AetherEngine {
                                        codecParameters: parameters, isVideo: true)]
         }
 
-        func setRecordingSink(_ sink: LiveRecordingSink?) { installedSink = sink }
+        func setRecordingSink(_ sink: LiveRecordingSink?) {
+            installedSink = sink
+            recordingTap.setSink(sink)
+        }
+
+        nonisolated let recordingTap = LiveRecordingTap()
     }
 
     /// Test-only: runs the real `startRecording` path against a stub route, so a lifecycle test

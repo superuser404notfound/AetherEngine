@@ -137,8 +137,8 @@ final class HLSSegmentProducer: @unchecked Sendable {
     /// AE#560: the live recording sink, read on the pump thread for every source packet. It gets
     /// its own lock rather than sharing `restartLock`: the tap is on the hot path and must never
     /// contend with a restart.
-    fileprivate let recordingSinkLock = NSLock()
-    fileprivate var recordingSink: LiveRecordingSink?
+    /// AE#560 / AE#1257: the running recording and the lookback ring.
+    let recordingTap = LiveRecordingTap()
 
     /// One-packet lookahead per source for the dual-demuxer pull-merge (yields lower-DTS first).
     private var mergeMainLookahead: UnsafeMutablePointer<AVPacket>?
@@ -5864,6 +5864,12 @@ enum DualSourceMergeOrder {
 extension HLSSegmentProducer: LiveRecordingHost {
 
     func recordingStreamDescriptors() -> [RecordingStreamDescriptor] {
+        makeRecordingDescriptors()
+    }
+
+    /// The body of `recordingStreamDescriptors`, callable off the main actor: the demuxers are
+    /// `let`s, so the lookback can be set up wherever the producer is built.
+    nonisolated func makeRecordingDescriptors() -> [RecordingStreamDescriptor] {
         var out: [RecordingStreamDescriptor] = []
 
         let videoIndex = demuxer.videoStreamIndex
@@ -5903,24 +5909,11 @@ extension HLSSegmentProducer: LiveRecordingHost {
     }
 
     func setRecordingSink(_ sink: LiveRecordingSink?) {
-        recordingSinkLock.lock()
-        recordingSink = sink
-        recordingSinkLock.unlock()
+        recordingTap.setSink(sink)
     }
 
     /// Pump thread. Non-blocking by the sink's contract.
-    func tapForRecording(_ packet: UnsafeMutablePointer<AVPacket>) {
-        recordingSinkLock.lock()
-        let sink = recordingSink
-        recordingSinkLock.unlock()
-        guard let sink, let data = packet.pointee.data, packet.pointee.size > 0 else { return }
-        sink.accept(
-            packetBytes: UnsafeRawBufferPointer(start: data, count: Int(packet.pointee.size)),
-            sourceStreamIndex: packet.pointee.stream_index,
-            pts: packet.pointee.pts,
-            dts: packet.pointee.dts,
-            duration: packet.pointee.duration,
-            isKeyframe: (packet.pointee.flags & AV_PKT_FLAG_KEY) != 0
-        )
+    nonisolated func tapForRecording(_ packet: UnsafeMutablePointer<AVPacket>) {
+        recordingTap.tap(packet)
     }
 }

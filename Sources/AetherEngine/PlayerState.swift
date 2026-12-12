@@ -976,6 +976,16 @@ public struct LoadOptions: Sendable, Equatable {
     /// for VOD. Default nil.
     public var liveEdgeCushionSeconds: Double? = nil
 
+    /// How many seconds of the live source the engine keeps so `startRecording(to:from:)` can start a
+    /// recording behind the edge (AE#1257). 0 (the default) keeps nothing and costs nothing.
+    ///
+    /// The engine then writes every source packet a second time, into a ring of files in the temp
+    /// directory, so the cost is disk writes at the channel's bitrate and about that many seconds of
+    /// it on disk. The ring starts empty at the load, at every source reopen and at every timestamp
+    /// seam (a program boundary, a PTS rollback), so a recording never spans a jump. Live sessions on
+    /// `.loopback` and `.software` only.
+    public var recordingLookbackSeconds: Double = 0
+
     /// Cut AVPlayer's stall-avoidance wait short at the live join, once it is holding on media it has
     /// already buffered. Live sessions on the AVPlayer-backed paths only. Default `true` (AE#440).
     ///
@@ -1607,6 +1617,7 @@ public struct LoadOptions: Sendable, Equatable {
         liveStartupGraceSeconds: Double? = nil,
         liveStartupSingleSegmentMinimumSeconds: Double? = nil,
         liveEdgeCushionSeconds: Double? = nil,
+        recordingLookbackSeconds: Double = 0,
         liveJoinStartsImmediately: Bool = true,
         liveRebufferResumeSeconds: Double? = nil,
         liveJoinsAtPlaylistStart: Bool = false,
@@ -1698,6 +1709,7 @@ public struct LoadOptions: Sendable, Equatable {
         self.liveStartupGraceSeconds = liveStartupGraceSeconds
         self.liveStartupSingleSegmentMinimumSeconds = liveStartupSingleSegmentMinimumSeconds
         self.liveEdgeCushionSeconds = liveEdgeCushionSeconds
+        self.recordingLookbackSeconds = recordingLookbackSeconds
         self.liveJoinStartsImmediately = liveJoinStartsImmediately
         self.liveRebufferResumeSeconds = liveRebufferResumeSeconds
         self.liveJoinsAtPlaylistStart = liveJoinsAtPlaylistStart
