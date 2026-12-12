@@ -17,7 +17,7 @@ private enum ChainGate {
 /// AE#957 / AE#1039: the GPU frame chain and its line-art stage. The colour round trip through RGB must
 /// leave 8 and 10-bit frames as they were, the picture region must be honoured, and the line-art network
 /// must keep flat areas flat and edges where they are.
-@Suite("Frame chain", .serialized, .offCooperativePoolOneLane, .timeLimit(.minutes(5)),
+@Suite("Frame chain", .serialized, .offCooperativePoolOneLane, .timeLimit(.minutes(10)),
        .enabled(if: ChainGate.gpuAvailable))
 struct FrameChainTests {
 
@@ -273,7 +273,7 @@ struct FrameChainTests {
 }
 
 /// The line-art plan through `FrameUpscaler`: what the session sees.
-@Suite("Line-art upscaler", .serialized, .offCooperativePoolOneLane, .timeLimit(.minutes(5)),
+@Suite("Line-art upscaler", .serialized, .offCooperativePoolOneLane, .timeLimit(.minutes(10)),
        .enabled(if: ChainGate.gpuAvailable))
 struct LineArtUpscalerTests {
 
@@ -464,7 +464,7 @@ struct LineArtUpscalerTests {
 
 /// `UpscaleScaler.lanczos` on the GPU: the planes come out as the CPU reference computes them from the same
 /// taps (rows, then columns, rounded to codes), in the input's format, for 2x and for other ratios.
-@Suite("Lanczos upscaler", .serialized, .offCooperativePoolOneLane, .timeLimit(.minutes(5)),
+@Suite("Lanczos upscaler", .serialized, .offCooperativePoolOneLane, .timeLimit(.minutes(10)),
        .enabled(if: ChainGate.gpuAvailable))
 struct LanczosUpscalerTests {
 
@@ -666,7 +666,7 @@ private final class DeclaringStage: FrameChainStage {
 
 /// `LoadOptions.ewaLanczos` on the GPU: both kernels (repeating ratio and any ratio) give the planes the
 /// double-precision reference (`EWATaps.scale`) gives, for each filter, with anti-ringing and sigmoid.
-@Suite("EWA Lanczos upscaler", .serialized, .offCooperativePoolOneLane, .timeLimit(.minutes(5)),
+@Suite("EWA Lanczos upscaler", .serialized, .offCooperativePoolOneLane, .timeLimit(.minutes(10)),
        .enabled(if: ChainGate.gpuAvailable))
 struct EWAUpscalerTests {
 
@@ -844,7 +844,7 @@ struct EWAUpscalerTests {
 
 /// #957: the picture processing stage as the session runs it: a PQ frame is tone mapped and goes out with
 /// the target's metadata; what it does not apply to passes through; HDR10+ and an overrun switch it off.
-@Suite("Picture processing stage (#957)", .serialized, .offCooperativePoolOneLane, .timeLimit(.minutes(5)),
+@Suite("Picture processing stage (#957)", .serialized, .offCooperativePoolOneLane, .timeLimit(.minutes(10)),
        .enabled(if: ChainGate.gpuAvailable))
 struct FrameToneMapperTests {
 

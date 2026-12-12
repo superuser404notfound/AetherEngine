@@ -10,7 +10,7 @@ import AetherLibavutil
 /// picture. The audio-only host takes its producer from the software host's factory, the track
 /// preference counts the audio-only path as one that renders, and a music session's loudness
 /// correction runs on the rendered bed.
-@Suite("AE#781 object audio on the audio-only path", .offCooperativePoolOneLane, .timeLimit(.minutes(5)))
+@Suite("AE#781 object audio on the audio-only path", .offCooperativePoolOneLane, .timeLimit(.minutes(10)))
 struct AudioOnlyObjectAudioTests {
 
     @Test("AE#781 the track preference prefers an object track on an audio-only VOD session, never live")

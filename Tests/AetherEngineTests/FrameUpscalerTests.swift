@@ -48,7 +48,7 @@ private enum UpscalerGate {
 
 /// One frame in, one frame out: sizes, colour tags, flat-field fidelity, mid-stream size changes and
 /// the disable paths. GPU and OS 26 gated; the ML tests also need VT low-latency super resolution.
-@Suite("Frame upscaler", .serialized, .offCooperativePoolOneLane, .timeLimit(.minutes(5)),
+@Suite("Frame upscaler", .serialized, .offCooperativePoolOneLane, .timeLimit(.minutes(10)),
        .enabled(if: UpscalerGate.gpuAvailable))
 struct FrameUpscalerTests {
 

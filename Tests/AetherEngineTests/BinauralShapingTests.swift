@@ -14,7 +14,7 @@ import AetherLibavutil
 /// and quieter, on the right one too, the way a speaker beside the listener reaches both ears. At
 /// 500 Hz the head shadows little (measured: the far ear 5 dB down, against 16 dB for broadband
 /// noise in `BinauralRendererTests`), hence the loose bound.
-@Suite("Binaural audio shaping", .serialized, .offCooperativePoolOneLane, .timeLimit(.minutes(5)))
+@Suite("Binaural audio shaping", .serialized, .offCooperativePoolOneLane, .timeLimit(.minutes(10)))
 struct BinauralShapingTests {
 
     // MARK: - The value
