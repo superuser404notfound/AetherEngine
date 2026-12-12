@@ -34,11 +34,11 @@ the public-API contract.
 
 ### Changed
 
-- **FFmpegBuild 4.1.1 (FFmpegBuild#16, #1243).** Three aarch64 FFmpeg files with a GPL-2.0-or-later header were
-  compiled into the arm64 slices without `--enable-gpl`. The two ac3dsp files are now left out, so the E-AC-3
-  surround bridge encodes with FFmpeg's C functions (about 5% more encoder time, far from real time). `crc.S`
-  carries the LGPL header FFmpeg relicensed it to. `fieldmatch_videotoolbox` and `decimate_videotoolbox` also take
-  about a third less time with the same output.
+- **FFmpegBuild 4.1.2 (FFmpegBuild#16, #1243).** Three aarch64 FFmpeg files with a GPL-2.0-or-later header were
+  compiled into the arm64 slices without `--enable-gpl`. FFmpeg has since relicensed all three to LGPL-2.1-or-later
+  (`crc.S` in `2f2d6f21eb`, the two ac3dsp files in `6fa44faf5d`), and FFmpegBuild applies those header commits, so
+  no slice contains GPL code and the E-AC-3 surround bridge keeps its NEON encoder functions. `fieldmatch_videotoolbox`
+  and `decimate_videotoolbox` also take about a third less time with the same output.
 
 ### Fixed
 
