@@ -37,7 +37,7 @@ struct AudioCadenceLedger {
     /// the header, say) would otherwise get a silent frame every few frames, which stutters worse than
     /// the drift it fixes, so past it the ledger gives up for good. The field file in AE#1262 runs
     /// 0.08 % ahead, the synthetic one 0.18 %.
-    static let maxSmallStepShare = 0.02
+    static let maxSmallStepShare = 0.005
     static let smallStepGraceSeconds = 0.25
 
     /// Set once the budget ran out; the track then plays as it did before the ledger.
@@ -112,6 +112,8 @@ struct AudioCadenceLedger {
             anchor = position
             smallStepSamples = 0
             decodedEnd = position + frameSamples
+            lastDts = dts
+            return
         }
         lastDts = max(lastDts, dts)
     }

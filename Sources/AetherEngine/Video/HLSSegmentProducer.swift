@@ -5390,7 +5390,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
             if audioCadence?.gaveUp == true {
                 audioCadence = nil
                 EngineLog.emit("[HLSSegmentProducer] AE#1262 audio timestamps run ahead of the sound faster than "
-                               + "\(Int(AudioCadenceLedger.maxSmallStepShare * 100)) % at "
+                               + "\(String(format: "%.1f", AudioCadenceLedger.maxSmallStepShare * 100)) % at "
                                + "\(String(format: "%.3f", Double(packet.pointee.dts) * av_q2d(muxer.muxerAudioTimeBase)))s; "
                                + "no more silence goes in (\(audioCadenceFrames) frame(s) so far)", category: .session)
             }
@@ -5418,6 +5418,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
         switch outcome {
         case .unavailable(let reason):
             audioCadence = nil
+            if fill.isHole { unconfirmedAudioHoles.append((Double(stamps[0]) * tb, at)) }
             EngineLog.emit("[HLSSegmentProducer] AE#1262 audio drift at \(String(format: "%.3f", at))s not filled: "
                            + "\(reason); the sound runs ahead of its timestamps from here", category: .session)
         case .streamed(let encoder, _):
