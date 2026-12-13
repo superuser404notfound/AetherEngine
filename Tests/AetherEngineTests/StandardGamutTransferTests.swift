@@ -25,15 +25,15 @@ struct StandardGamutTransferTests {
         #expect(guess == described(AVCOL_PRI_BT709, AVCOL_TRC_BT709, AVCOL_SPC_BT709, AVCOL_RANGE_MPEG))
     }
 
-    @Test("a side left out is read as the system the other side names")
-    func missingSideFollowsTheOther() throws {
+    @Test("one declared side picks the curve, and the side left out stays out")
+    func oneSideOnlyFillsTheTransfer() throws {
         #expect(ColorDescription.standardGamutTransferGuess(for: described(AVCOL_PRI_BT709))
-                == described(AVCOL_PRI_BT709, AVCOL_TRC_BT709, AVCOL_SPC_BT709))
+                == described(AVCOL_PRI_BT709, AVCOL_TRC_BT709))
         #expect(ColorDescription.standardGamutTransferGuess(
             for: described(AVCOL_PRI_UNSPECIFIED, AVCOL_TRC_UNSPECIFIED, AVCOL_SPC_BT709))
-                == described(AVCOL_PRI_BT709, AVCOL_TRC_BT709, AVCOL_SPC_BT709))
+                == described(AVCOL_PRI_UNSPECIFIED, AVCOL_TRC_BT709, AVCOL_SPC_BT709))
         #expect(ColorDescription.standardGamutTransferGuess(for: described(AVCOL_PRI_BT470BG))
-                == described(AVCOL_PRI_BT470BG, AVCOL_TRC_SMPTE170M, AVCOL_SPC_BT470BG))
+                == described(AVCOL_PRI_BT470BG, AVCOL_TRC_SMPTE170M))
     }
 
     @Test("a BT.601 system gets the BT.601 curve, which CoreVideo names BT.709")

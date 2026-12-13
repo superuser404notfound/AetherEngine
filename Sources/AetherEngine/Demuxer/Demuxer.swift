@@ -2451,10 +2451,7 @@ public final class Demuxer: @unchecked Sendable {
             return ColorDescription.standardGamutTransferGuess(for: ColorDescription(codecpar: par))
         }) ?? nil else { return }
         _ = withStream(at: index) { stream in
-            guard let par = stream.pointee.codecpar else { return }
-            par.pointee.color_primaries = guess.primaries
-            par.pointee.color_trc = guess.transfer
-            par.pointee.color_space = guess.matrix
+            stream.pointee.codecpar?.pointee.color_trc = guess.transfer
         }
         let curve = guess.transfer == AVCOL_TRC_BT709 ? "BT.709" : "BT.601"
         EngineLog.emit("[Demuxer] AE#1263 stream=\(index): no transfer declared, read with the \(curve) curve "
