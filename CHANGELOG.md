@@ -76,6 +76,13 @@ the public-API contract.
 
 ### Fixed
 
+- **Sound no longer runs ahead of the picture when audio timestamps step ahead in small amounts (AE#1262, reported by @qoli).**
+  AVPlayer plays stream-copied audio back to back and ignores timestamp steps, so a file whose AAC timestamps
+  jumped 12 ms ahead every 6.4 s had its sound 588 ms early after 317 s, on direct AVPlayer and the loopback alike.
+  The producer now writes a silent frame whenever the timestamps have run a whole frame ahead of the decoded sound
+  (AAC-LC and AC-3, VOD only), so the offset stays within one frame. See
+  [Formats › Audio timestamps that step ahead](docs/formats.md#audio-timestamps-that-step-ahead).
+
 - **The EWA Lanczos radii are computed from the kernel's math (AE#1259).** `EWATaps.Filter.radii()` used to follow
   libplacebo's `filter_cutoffs()` step for step, close enough to its code that the LGPL-2.1 notice would have had to
   travel with it. It now places the last 1e-3 crossing by bisection and follows the kernel's tangent from there to
