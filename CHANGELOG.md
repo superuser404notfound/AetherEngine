@@ -76,6 +76,13 @@ the public-API contract.
 
 ### Fixed
 
+- **An HD SDR stream that tags BT.709 but no transfer no longer plays too bright on the native route (AE#1263, reported by @raleesound).**
+  x264 Blu-ray encodes often declare BT.709 primaries and matrix and leave the transfer out. The init segment
+  carried no curve, AVPlayer chose its own, and QuickTime drew the same frame at median luma 117 instead of 105,
+  with more highlights clipped. The demuxer now fills in the curve of the declared system (BT.709, or BT.601 for
+  EBU and SMPTE-C), so AVPlayer reports `transfer=ITU_R_709_2` where it read nil. See
+  [Formats › HDR routing](docs/formats.md#hdr-routing).
+
 - **A backward seek on a bridged DTS or TrueHD track no longer stalls for seconds (AE#1265, reported by @HaiTang-8).**
   FFmpeg's E-AC-3 and AC-3 encoders cannot be flushed, and the bridge kept the same encoder across a producer
   restart. Its first packet after a seek back from 172 s to 11 s still carried 172 s, so the producer opened
