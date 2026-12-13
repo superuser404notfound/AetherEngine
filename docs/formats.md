@@ -544,6 +544,13 @@ By default AetherEngine does not tone-map (convert HDR to SDR, or to a dimmer di
 - The guess is made once, from the size at open. A stream that later switches to an untagged HD picture keeps the BT.601 tags for the rest of the session.
 - The still extractor opens without the host's `untaggedVideoColor`. For an untagged SD stream the host marks HDR, stills therefore show BT.601 while playback shows HDR.
 
+**A standard system with no transfer gets that system's curve.** Many x264 Blu-ray encodes declare BT.709 primaries and matrix and leave the transfer out (`--colorprim bt709 --colormatrix bt709`, no `--transfer`). AVPlayer picks its own curve for such a track and draws it brighter: in QuickTime the median luma read 117 against 105 with the transfer tagged, and 19% of the pixels sat at 215 or above against 15% (AE#1263). The demuxer therefore writes the curve into `codecpar`, the same way as the SD guess, so the muxer's `colr` carries it.
+
+- BT.709 primaries or matrix get the BT.709 curve. EBU or SMPTE-C (BT.601) get the BT.601 curve, which CoreVideo tags as BT.709.
+- Only the transfer is written. A side the stream left out stays out, because SD tagged with BT.709 primaries alone can still be BT.601-coded, and the player's pick by size is right for it.
+- Left alone: a declared transfer, any other system (BT.2020 included, so the HDR checks still see the gap), a stream with no tags at all (the SD guess and AE#654 above cover it), an RGB picture and Dolby Vision. It runs after the HLG check and the host's `untaggedVideoColor`.
+- Like the SD guess, it does not reach the remote-HLS bypass, which opens no demuxer.
+
 ### Tone map to the display's peak
 
 `LoadOptions.videoProcessing` (#957, opt-in) maps an HDR10 title brighter than the display to the display's peak itself, with BT.2390, instead of leaving it to the television. The title then plays on the software host.
@@ -974,12 +981,12 @@ What the engine does with it:
 
 **Object metadata.** Object metadata (TrueHD Atmos objects, DTS:X heights) is lost in either mode: FFmpeg's EAC3 encoder does not produce JOC, and FLAC has no object-channel concept. `objectAudioRendering` is the route that keeps it. It needs a build with the `TrueHDObjectAudio` / `DTSXObjectAudio` package traits (off by default, [Installation › Optional components](installation.md#optional-components)), and renders the objects into a speaker bed delivered as APAC ([TrueHD Atmos with heights](#truehd-atmos-with-heights)). If a JOC source ever falls through to the bridge, the engine logs a loud `WARNING: Atmos downgrade, ...`.
 
-### Bridge lifecycle (#99)
+### Bridge lifecycle (#99, AE#1265)
 
 Two invariants:
 
 - **Shared timeline.** On every session start and producer restart, the encoder's PTS counter re-bases onto the (gate-shifted) source PTS of the first packet fed. So bridged audio always shares the video's output timeline, including a `load(startPosition:)` resume that starts mid-file. (A bridge timeline starting at 0 would put the audio a full resume offset away from the video inside the same fragments, and AVPlayer silently discards that.)
-- **Encoder rebuild after EOF.** The EOF tail flush leaves the encoder in FFmpeg's terminal draining state, so the bridge latches that and rebuilds the encoder on the next restart. A VOD pump that still dies with `muxerFailed` gets a bounded producer rebuild instead of stranding the session.
+- **A fresh encoder on every restart.** Each VOD producer restart (a seek outside the buffer, a revive) reopens the encoder with the same settings. After an EOF tail flush the old one sits in FFmpeg's terminal draining state. Even without EOF, FFmpeg's AC-3 and E-AC-3 encoders cannot be flushed and still hold the old position: the first packet after a backward seek came out stamped with the pre-seek time, the producer routed it to a segment far ahead and parked there on backpressure (AE#1265). A VOD pump that still dies with `muxerFailed` gets a bounded producer rebuild instead of stranding the session.
 
 ### Audio that ends before the picture (AE#847)
 

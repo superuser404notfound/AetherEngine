@@ -1033,7 +1033,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
     private let silentBridgeSurfaceLock = NSLock()
     private var silentBridgeFailureSurfaced = false
     /// Session-long FLAC bridge for codecs illegal in fMP4. Engine-owned (not producer-owned) so
-    /// encoder state survives producer restarts; `startSegment()` rebases PTS on each restart.
+    /// its configuration survives producer restarts; `startSegment()` reopens the encoder and rebases
+    /// PTS on each restart (AE#1265).
     var audioBridge: (any AudioTranscodingBridge)?
     var segmentPlan: [Segment] = []
 
