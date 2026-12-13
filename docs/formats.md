@@ -1013,6 +1013,23 @@ A skipped stretch arms again once the playhead is back more than a second before
 
 The viewer sees a short jump at each stretch, then picture, sound and subtitles together. Measured on an Apple TV 4K (2nd generation) and an iPhone with a Matroska file (H.264, AAC) with 28 zeroed stretches.
 
+### Audio timestamps that step ahead
+
+**Stream-copied AAC-LC and AC-3 stay within one frame of their timestamps, even when the timestamps step ahead in small amounts (AE#1262).** Some files carry audio whose timestamps jump a few milliseconds forward now and then, with no samples to fill the step. Usually the video carries the same steps, so by timestamps the two tracks stay together.
+
+AVPlayer does not follow those steps. It plays the decoded samples back to back from the first one it gets, and only a start or a seek lines it up again. Measured on macOS with a CoreAudio process tap, on the issue's synthetic file: 49 steps of 12 ms put the sound 588 ms ahead of the picture after 317 s. Direct AVPlayer on the MP4 and the engine's loopback behaved the same.
+
+The producer now counts the samples it has written (`AudioCadenceLedger`). Once the timestamps run a whole frame or more ahead of the decoded sound, it writes that many silent frames in the track's own codec before the next packet. On the same file the offset then stays between -22 and -45 ms for the whole run, and after a seek.
+
+Limits:
+
+- Timestamps that run behind the sound are left alone, since catching up would mean dropping sound.
+- Small steps may add at most 0.5 % of the time played, plus a quarter second. A track whose timestamps run ahead faster than that (a header that names the wrong sample rate) would get a gap every few frames, so the producer stops filling and logs `AE#1262 audio timestamps run ahead`.
+- Only codecs whose frames all decode to the same length and whose silence the engine can encode: AAC-LC and AC-3. Bridged tracks fill their own gaps (AE#1208). Live sources are not filled.
+- A step of a quarter second or more is a hole. In an MP4 the frame before it already lasts the whole step, so the hole fill above never saw it. The ledger fills it and hands it to the same damage check.
+
+Each fill logs `AE#1262 … silent … frame(s) before …s` (the first three, then every hundredth).
+
 ### Audio shaping
 
 `LoadOptions.audioShaping` / `setAudioShaping(_:)` (AE#923) shape the decoded PCM before it is re-encoded (loopback) or rendered (software host, FFmpeg audio-only host). Six settings, in any combination:

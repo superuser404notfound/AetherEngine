@@ -105,6 +105,7 @@ enum AudioTailPadding {
         startTicks: Int64,
         endTicks: Int64,
         timeBase: AVRational,
+        frames framesOverride: Int? = nil,
         write: (UnsafeMutablePointer<AVPacket>) -> Void
     ) -> StreamOutcome {
         let par = codecpar.pointee
@@ -156,8 +157,8 @@ enum AudioTailPadding {
         }
 
         let frameSize = enc.pointee.frame_size > 0 ? enc.pointee.frame_size : 1024
-        let frames = frameCount(spanTicks: endTicks - startTicks, timeBase: timeBase,
-                                sampleRate: par.sample_rate, frameSize: frameSize)
+        let frames = framesOverride ?? frameCount(spanTicks: endTicks - startTicks, timeBase: timeBase,
+                                                  sampleRate: par.sample_rate, frameSize: frameSize)
         let encoderName = String(cString: codec.pointee.name)
         guard frames > 0 else { return .streamed(encoder: encoderName, packets: 0) }
 
