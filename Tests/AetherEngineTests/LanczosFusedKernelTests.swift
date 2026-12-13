@@ -6,7 +6,8 @@ import Testing
 @testable import AetherEngine
 
 /// The fused kernels (AE#1225) write the same bytes as the two-pass kernels they replaced, on noise, hard edges
-/// and ramps, cropped pictures, odd sizes, three chroma sitings, both bit depths and both tile heights.
+/// and ramps, cropped pictures, odd sizes, three chroma sitings and both bit depths. Targets whose CbCr width is
+/// even run the two-samples-per-thread CbCr kernel (64-row tile), the others the one-sample kernel (32 rows).
 @Suite struct LanczosFusedKernelTests {
     static func frame(_ w: Int, _ h: Int, tenBit: Bool, seed: UInt64, siting: CFString?) throws -> CVPixelBuffer {
         var made: CVPixelBuffer?
@@ -59,15 +60,17 @@ import Testing
     static let geometries: [(Int, Int, Int, Int, Int, Int, Int, Int)] = [
         (1920, 1080, 2, 22, 1916, 1036, 3840, 2076),
         (1920, 1080, 0, 0, 1919, 1079, 3840, 2158),
+        (1280, 720, 0, 0, 1280, 720, 1920, 1080),
         (1282, 722, 1, 1, 1281, 721, 2562, 1442),
         (640, 360, 0, 0, 640, 360, 642, 362),
         (300, 171, 0, 0, 300, 171, 642, 362),
+        (300, 171, 0, 0, 300, 171, 644, 364),
         (40, 30, 0, 0, 40, 30, 42, 1000),
     ]
 
-    @Test(.timeLimit(.minutes(3)), arguments: [false, true], [64, 32])
+    @Test(.timeLimit(.minutes(3)), arguments: [false, true])
     @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
-    func fusedEqualsTwoPass(tenBit: Bool, tileHeight: Int) throws {
+    func fusedEqualsTwoPass(tenBit: Bool) throws {
         let device = try #require(MTLCreateSystemDefaultDevice())
         let queue = try #require(device.makeCommandQueue())
         let sitings: [CFString?] = [nil, kCVImageBufferChromaLocation_Center, kCVImageBufferChromaLocation_TopLeft]
@@ -75,7 +78,7 @@ import Testing
             let old = try TwoPassLanczosPlaneScaler(device: device, queue: queue, sourceWidth: g.4, sourceHeight: g.5,
                                                    targetWidth: g.6, targetHeight: g.7)
             let new = try LanczosPlaneScaler(device: device, queue: queue, sourceWidth: g.4, sourceHeight: g.5,
-                                             targetWidth: g.6, targetHeight: g.7, tileHeight: tileHeight)
+                                             targetWidth: g.6, targetHeight: g.7)
             let input = try Self.frame(g.0, g.1, tenBit: tenBit, seed: UInt64(g.6), siting: nil)
             for siting in sitings {
                 if let siting {
@@ -95,7 +98,7 @@ import Testing
                 for plane in 0..<2 {
                     guard outs[0][plane] != outs[1][plane] else { continue }
                     let diff = zip(outs[0][plane], outs[1][plane]).filter { $0 != $1 }.count
-                    Issue.record("\(g) tenBit \(tenBit) tile \(tileHeight) siting \(String(describing: siting)) plane \(plane): \(diff) bytes differ")
+                    Issue.record("\(g) tenBit \(tenBit) siting \(String(describing: siting)) plane \(plane): \(diff) bytes differ")
                 }
             }
         }
@@ -111,6 +114,28 @@ import Testing
         }
         let shrink = LanczosTaps(inputCount: 2160, outputCount: 1080)
         #expect(shrink == nil)
+    }
+
+    /// Every kernel's tile fits the 16 KB of threadgroup memory of A8 and A10X GPUs, so one shape serves every GPU.
+    @Test(.timeLimit(.minutes(3)))
+    @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
+    func everyTileFitsSixteenKilobytes() {
+        #expect(LanczosKernels.layouts.map(\.tileHeight) == [64, 64, 32])
+        #expect(LanczosKernels.layouts.map(\.tileBytes) == [8_960, 8_960, 9_728])
+        for layout in LanczosKernels.layouts { #expect(layout.tileBytes <= 16_384, "\(layout)") }
+    }
+
+    /// The pair kernels read seven samples for two neighbours, so each output's first tap is its left
+    /// neighbour's or the next one, for every upscale ratio and chroma siting offset.
+    @Test(.timeLimit(.minutes(3)))
+    @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
+    func neighbouringTapsStepByOne() throws {
+        for (input, output) in [(1920, 3840), (1919, 3840), (1280, 3840), (720, 3840), (960, 1281), (640, 642), (40, 42), (5, 1000)] {
+            for offset in [0, -0.25, 0.25] {
+                let taps = try #require(LanczosTaps(inputCount: input, outputCount: output, offset: offset))
+                #expect(LanczosPlaneScaler.neighboursStepByOne(taps), "\(input) -> \(output), offset \(offset)")
+            }
+        }
     }
 }
 #endif
