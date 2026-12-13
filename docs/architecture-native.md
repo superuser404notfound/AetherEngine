@@ -111,7 +111,7 @@ Two optional stages plug into this chain: the [Dolby Vision FEL stages](architec
 
 ### Segment plan
 
-A VOD playlist lists every segment before any of them exists, so the engine must know every boundary up front. These boundaries come from a keyframe-aligned plan built in `HLSVideoEngine+SegmentPlanning.swift`. It mirrors the `hls` muxer's cut rule: segment N ends at the first IRAP (a random-access keyframe) at or after `(N+1) * targetSegmentDuration`.
+A VOD playlist lists every segment before any of them exists, so the engine must know every boundary up front. These boundaries come from a keyframe-aligned plan built in `HLSVideoEngine+SegmentPlanning.swift`. It mirrors the `hls` muxer's cut rule: segment N ends at the first IRAP (a random-access keyframe) at or after `(N+1) * targetSegmentDuration`. The target is 4 s, or what the load asked for with `LoadOptions.vodSegmentDuration` (see [A shorter cut](#a-shorter-cut-opt-in)).
 
 The plan needs the source's keyframe positions, read from the container's keyframe index:
 
@@ -140,6 +140,27 @@ The uniform fallback anchors segment 0 at the content start, so a title that sta
 Each boundary is pulled up to 0.5 s below its declared time. The declared time and the container timestamp can differ by rounding, and a boundary that lands past its keyframe would open the segment one GOP late.
 
 DASH needs one more rule. In the virtual MP4, an audio subsegment that starts just before a video one is read whole before it, so audio runs ahead of video by up to one audio subsegment. A plan segment shorter than that loses its keyframe: the audio crosses the next boundary first, and the keyframe lands in the following segment. So `coalescedRandomAccessStarts` drops a SAP closer to the previous kept one than the target length, or the longest audio subsegment plus the backoff, whichever is larger. On an irregular-GOP fixture with 4 s audio subsegments, `segverify` found 35 of 35 segments independent this way, 27 of 30 without the rule, and 25 of 40 with the uniform fallback.
+
+#### A shorter cut (opt-in)
+
+`LoadOptions.vodSegmentDuration` moves the cut target of one load between 1 and 4 s. `VODSegmentCut` holds the value and everything that follows from it. The session captures it at construction, so two sessions of one process can differ.
+
+Only the keyframe-aligned plan follows it:
+
+| Plan | Cut |
+| --- | --- |
+| Keyframe index | The option's. Still never finer than the source's GOP. |
+| Uniform grid (no usable index) | 4 s. Its boundaries sit on no known keyframe, and a grid finer than the GOP advertises segments the cutter cannot open (#358). |
+| Declared boundaries (HLS ingest, DASH, lazy fragment index) | The source's own, joined up to 4 s where they are coalesced. |
+| Video transcode | 4 s, with a keyframe placed on every boundary. |
+| Live | `liveJoinProfile`'s. |
+
+The three index checks keep their 4 s measures too, so the option never changes whether an index is trusted.
+
+Two things are sized in segments and have to follow the cut:
+
+- **The fold of short segments.** `collapseShortSegments` folds a planned segment under 1 s into its neighbour, which is meant for the 40 ms segments of a keyframe cluster. At a 1 s cut a source with a keyframe every 0.96 s plans mostly segments of one GOP. Each of them would fold into the one before, and segments of 24 s come out. So the floor is half the cut, and never above 1 s. The last slot still folds under 4 s (AE#169).
+- **The cache windows.** The forward window (10 segments) and the backward window (20) stand for 40 s and 80 s. `VODSegmentCut.windowScale` multiplies both, and the 2700 ceiling, by how much finer the plan came out on average. A source whose GOP is longer than the cut gets no extra segments. A `forwardBufferSegments` the host sets is taken as it is.
 
 ### Cutting segments at runtime
 
@@ -328,6 +349,18 @@ The march covers an index from the producer's base up to its write front plus `f
 **A short forward jump waits only while the march is faster than a restart (#932, AE#1128).** A request 1 to 8 segments past the producer's front (`forwardWaitWindow`) can either wait for the running producer to get there or restart it at the target. `MarchRateTracker` measures how fast the producer seals segments, and the provider waits only while the march would arrive sooner than a restart costs (3 s until one has been measured in the session).
 
 A seek in the first seconds of playback comes before the march has two completions, so there is nothing to decide on and the request waits. That wait is decided again at every completion that lands while it lasts, so the first measurement can still turn it into a restart. Before AE#1128 the request held until AVPlayer timed it out and asked again: 5 s of a 14.5 s landing in the report, and 26 s against 18.7 s to land in the repro (`aetherctl play --seek-after`, see the CLI docs).
+
+### Ending the wait after a start or a seek
+
+AVPlayer shows the first frame of a landing and then waits (`AVPlayerWaitingToMinimizeStallsReason`) until it trusts the link. `LoadOptions.vodStartsPromptly` lets the engine end that wait with `playImmediately`. It is off by default.
+
+`NativeAVPlayerHost` owns the player and makes the call. `VODPromptStart` holds the decision, as a value without a player:
+
+- **A landing** is the mount or the last seek the engine issued. It is over when the item rolls, when the engine has ended the wait once, or when the clock is more than 0.75 s away from it. A stall later in playback has no landing, so AVPlayer's own policy answers it.
+- **The evidence** is 1.5 s of contiguous buffer past the playhead, the same floor as the live join (AE#440), and a fill rate of at least 1.5 times the playing rate. The rate is read over the whole landing and at least 1 s of growth, because a segment served while it is written arrives in fragments and two of them can land together.
+- **The refusals** are a host that paused, a seek that has not landed, and a premature-end recovery. Readiness is not asked for, unlike the live lever (AE#684): a VOD landing is an exact seek the engine issued, so the depth is measured from a known place before the item is ready. The player's status and wait reason are read from the player in the same main-actor turn as the call, not from the published mirrors, so a pause that came in between is respected.
+
+It is asked on events only: the buffer growing, the status or the wait reason changing, and a seek landing. The session contract carries the option, so an in-place item swap keeps it. Live, `nativeRemoteHLS` and the software path never arm it.
 
 ### Seek deadline and recovery
 
@@ -993,7 +1026,7 @@ The engine publishes the system Now-Playing card and answers the remote commands
 
 ## Source connections
 
-`AVIOReader` (`Demuxer/`) reads the engine's HTTP sources. Five mechanisms change how it treats an origin (the server a source comes from). The host contracts are in api.md.
+`AVIOReader` (`Demuxer/`) reads the engine's HTTP sources. Six mechanisms change how it treats an origin (the server a source comes from). The host contracts are in api.md.
 
 - **One request budget per origin.** `OriginRequestBudget` counts requests, not TCP connections, across every path a reader fetches on: the pump's ranges, detour blocks (out-of-order reads, for example an index at the end of the file), size probes and the side readers.
 
@@ -1008,6 +1041,7 @@ The engine publishes the system Now-Playing card and answers the remote commands
 
   `SourcePrewarmFetcher` issues one ranged GET from byte zero, plus a tail request only where `SourcePrewarmPlan` says the open will look there. `SourcePrewarmStore` keeps the bytes in memory, keyed by URL and headers, and the next `load()` of that URL takes them.
 - **Detour block budget** ([`detourBlockBudgetSeconds`](api.md#detourblockbudgetseconds)). A detour block waits at most 4 s before the reader gives up on it and reconnects at that offset (#93). A host whose origin serves only the blocks it already holds at once can lower that wait for one load. `DemuxerOpenProfile` carries it to the playback reader and every reopen.
+- **Tail prefetch and resumed head** ([`sourceTailPrefetchBytes`](api.md#sourcetailprefetchbytes), [`boundsResumedHeadFetch`](api.md#boundsresumedheadfetch)). An open asks for the head and, beside it, for the last 64 KB (#281). A host can raise the second for files with a large index at the end, and bound the first to 4 MB when the load resumes somewhere else. Both are set in `playbackOpenProfile`, so the probe, the loaders and the reload rebuild agree.
 
 These apply to the software host too: it reads through the same `AVIOReader`.
 

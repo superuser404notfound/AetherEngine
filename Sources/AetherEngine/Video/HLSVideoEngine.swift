@@ -1341,8 +1341,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
 
     /// Target segment duration (4 s). Apple spec recommends 6 s; 4 s cuts ~370 ms first-segment
     /// latency on a 24 fps 1440p LAN source and stays within the spec's 2-6 s range.
-    /// A host may shorten it once, before its first load (`AetherEngine.vodSegmentDuration`).
-    nonisolated(unsafe) static var targetSegmentDuration: Double = 4.0
+    static let targetSegmentDuration: Double = 4.0
 
     /// Live cut target under `LiveJoinProfile.fastZap` (AE#195): cut at every keyframe past 0.5 s, so
     /// segments quantize to the source GOP and the served TARGETDURATION (whose 3 x holdback gates the
@@ -1500,6 +1499,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         liveJoinProfile: LiveJoinProfile = .standard,
         sourceOpenPolicy: SourceOpenPolicy = .init(),
         detourBlockBudgetSeconds: TimeInterval? = nil,
+        sourceTailPrefetchBytes: Int? = nil,
         untaggedVideoColor: UntaggedVideoColor = .standard,
         decryption: ClearKeyDecryption? = nil,
         diagnosticContext: SourceNetworkDiagnostics.Context? = nil,
@@ -1528,6 +1528,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         heldSourceConnection: Bool = false,
         declaredDurationSeconds: Double? = nil,
         forwardBufferSegments: Int? = nil,
+        vodSegmentDuration: Double? = nil,
         sessionCacheByteBudget: Int? = nil,
         sessionCacheHardLimitBytes: Int? = nil,
         sessionCacheFreeReserveBytes: Int = 0,
@@ -1554,6 +1555,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             .skippingAttachments()
             .withSourceOpenPolicy(sourceOpenPolicy)
             .withDetourBlockCap(detourBlockBudgetSeconds)
+            .withTailPrefetchBytes(sourceTailPrefetchBytes)
             .withUntaggedVideoColor(untaggedVideoColor)
             .withDecryption(decryption)
             .withDiagnosticContext(diagnosticContext)
@@ -1567,6 +1569,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             .skippingAttachments()
             .withSourceOpenPolicy(sourceOpenPolicy)
             .withDetourBlockCap(detourBlockBudgetSeconds)
+            .withTailPrefetchBytes(sourceTailPrefetchBytes)
             .withUntaggedVideoColor(untaggedVideoColor)
             .withDecryption(decryption)
             .withDiagnosticContext(diagnosticContext)
@@ -1628,6 +1631,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
         self.liveReopenURL = liveReopenURL
         self.companionAudioReader = companionAudioReader
         self.liveSourceAnnouncesDiscontinuities = liveSourceAnnouncesDiscontinuities
+        self.requestedForwardBufferSegments = forwardBufferSegments
+        self.requestedVODCut = isLiveSession ? .standard : VODSegmentCut(requestedSeconds: vodSegmentDuration)
         self.forwardWindowSegments = Self.clampedForwardWindow(forwardBufferSegments)
         self.requestedSessionCacheBudgetBytes = sessionCacheByteBudget.map { max(0, $0) }
         self.sessionCacheHardLimitBytes = sessionCacheHardLimitBytes
@@ -1638,7 +1643,21 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// (`HLSSegmentProducer.bufferAheadSegments`) and the cache's forward window
     /// (`SegmentCache.forwardWindow`); the two MUST stay identical (a drift is exactly what stalls
     /// AVPlayer, see `SegmentCache`). From `LoadOptions.forwardBufferSegments`; nil -> historical 10.
-    let forwardWindowSegments: Int
+    ///
+    /// Sized again in `start()` once the plan is cut, before the cache and the first producer exist:
+    /// a plan finer than the engine's own needs more segments for the same seconds. Guarded by
+    /// `restartLock` (the status getter reads it from the host's thread).
+    private(set) var forwardWindowSegments: Int
+    /// How far behind the playhead the cache keeps segments whatever the budget says. Sized with
+    /// `forwardWindowSegments`, for the same reason.
+    private(set) var backwardWindowSegments = SegmentCache.defaultBackwardWindow
+    private let requestedForwardBufferSegments: Int?
+
+    /// `LoadOptions.vodSegmentDuration` for this session, resolved once. Live never follows it.
+    let requestedVODCut: VODSegmentCut
+    /// The cut `segmentPlan` was really made with: `requestedVODCut` for a keyframe-aligned plan, the
+    /// engine's own for every other. Written in `start()` before the first producer is built.
+    private(set) var plannedVODCut: VODSegmentCut = .standard
 
     /// Session retention budget resolved in `start()`; also bounds the producer's race-ahead on disk
     /// (#207, see `PrefetchDiskBudget`). Live resolves the same budget, so the DVR history the
@@ -1664,8 +1683,18 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// feature film, so a host's "buffer without limit" option can pass `Int.max` (#207). The disk cost
     /// is bounded in bytes rather than segments, by the session retention budget the producer parks on
     /// (`PrefetchDiskBudget`, `sessionRetentionBudgetBytes`). nil keeps the historical default of 10.
-    static func clampedForwardWindow(_ requested: Int?) -> Int {
-        min(max(requested ?? 10, 4), 2700)
+    ///
+    /// `scale` is `VODSegmentCut.windowScale`: the default and the ceiling are lengths of time written in
+    /// 4 s segments, so a finer plan multiplies both. A count the host gave is taken as it is.
+    static func clampedForwardWindow(_ requested: Int?, scale: Double = 1) -> Int {
+        let ceiling = scaledSegments(2700, by: scale)
+        return min(max(requested ?? scaledSegments(10, by: scale), 4), ceiling)
+    }
+
+    /// A segment count sized for the engine's own cut, as a count of segments `scale` times finer.
+    static func scaledSegments(_ count: Int, by scale: Double) -> Int {
+        guard scale.isFinite, scale > 1 else { return count }
+        return Int((Double(count) * scale).rounded(.up))
     }
 
     /// When true, `start()` skips the VOD duration guard / cue prewarm / precomputed plan and
@@ -1882,6 +1911,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         DemuxerOpenProfile.restartReopen
             .withSourceOpenPolicy(openProfile.sourceOpenPolicy)
             .withDetourBlockCap(openProfile.avioDetourBlockCap)
+            .withTailPrefetchBytes(openProfile.avioTailPrefetchBytes)
             .withUntaggedVideoColor(openProfile.untaggedVideoColor)
             .withDecryption(openProfile.decryption)
             .withDiagnosticContext(openProfile.diagnosticContext)
@@ -2267,8 +2297,10 @@ public final class HLSVideoEngine: @unchecked Sendable {
                 plan = Self.buildKeyframeSegmentPlan(
                     keyframes: keyframes,
                     videoTimeBase: videoTimeBase,
-                    sourceDurationSeconds: durationSeconds
+                    sourceDurationSeconds: durationSeconds,
+                    targetSeconds: requestedVODCut.targetSeconds
                 )
+                plannedVODCut = requestedVODCut
                 planBoundariesClaimRandomAccess = true
                 keyframeBytePositions = Dictionary(keyframeEntries.map { ($0.pts, $0.pos) },
                                                    uniquingKeysWith: { first, _ in first })
@@ -2512,7 +2544,22 @@ public final class HLSVideoEngine: @unchecked Sendable {
             .volumeAvailableCapacityForImportantUsage
         #endif
         let availableBytes = measuredAvailableBytes.map { $0 + Int64(parkedCandidate?.totalBytes ?? 0) }
-        let capRelaxed = Self.retentionCapRelaxed(forwardWindowSegments: forwardWindowSegments)
+        // The plan is cut, so the windows can be sized in its segments. Read by the cache below and by
+        // every producer, which have to agree (see `forwardWindowSegments`).
+        let windowScale = plannedVODCut.windowScale(plan: plan)
+        restartLock.lock()
+        forwardWindowSegments = Self.clampedForwardWindow(requestedForwardBufferSegments, scale: windowScale)
+        backwardWindowSegments = Self.scaledSegments(SegmentCache.defaultBackwardWindow, by: windowScale)
+        restartLock.unlock()
+        if plannedVODCut != .standard {
+            EngineLog.emit(
+                "[HLSVideoEngine] VOD cut target \(String(format: "%.2f", plannedVODCut.targetSeconds))s: "
+                + "\(plan.count) segments, window -\(backwardWindowSegments)/+\(forwardWindowSegments)",
+                category: .session
+            )
+        }
+        let capRelaxed = Self.retentionCapRelaxed(
+            forwardWindowSegments: Int((Double(forwardWindowSegments) / windowScale).rounded(.up)))
         // Size the custom byte ceiling against capacity left by other running sessions.
         var resolvedBudget: SessionCacheBudgetResolution?
         let claim = RetentionClaims.shared.claim(volumeAvailableBytes: availableBytes) { remaining in
@@ -2528,6 +2575,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         let retentionBudget = claim.bytes
         let segmentCache = SegmentCache(
             forwardWindow: forwardWindowSegments,
+            backwardWindow: backwardWindowSegments,
             retentionBudgetBytes: retentionBudget,
             hardDiskLimitBytes: isLiveSession ? nil : sessionCacheHardLimitBytes,
             freeDiskReserveBytes: sessionCacheFreeReserveBytes,
@@ -2678,7 +2726,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         // ~40 ms segments the producer cannot cut, wedging the near-EOF resume; the plan and producer
         // share these boundaries, so the merge fixes both at once).
         (plan, planKeyframeReachTicks) = Self.finalizedPlan(
-            plan, minDurationSeconds: Self.shortSegmentFloorSeconds(target: Self.targetSegmentDuration),
+            plan, minDurationSeconds: plannedVODCut.shortSegmentFloorSeconds,
             keyframeAdvance: planKeyframeAdvanceTicks, keyframes: Array(keyframeBytePositions.keys))
         self.segmentPlan = plan
         if !keyframeBytePositions.isEmpty {
@@ -3724,6 +3772,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
         let cache = self.cache
         let budget = sessionCacheBaseEffectiveBytes
         let safetyLimit = sessionCacheVolumeSafetyLimitBytes
+        let forwardWindow = forwardWindowSegments
+        let backwardWindow = backwardWindowSegments
         restartLock.unlock()
         if let cache {
             return cache.status(
@@ -3740,8 +3790,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
             volumeSafetyLimitBytes: safetyLimit,
             baseEffectiveBudgetBytes: budget, playbackSafeFloorBytes: 0,
             effectiveBudgetBytes: budget, currentResidentBytes: 0,
-            currentForwardBytes: 0, forwardWindowSegments: forwardWindowSegments,
-            backwardWindowSegments: SegmentCache.defaultBackwardWindow,
+            currentForwardBytes: 0, forwardWindowSegments: forwardWindow,
+            backwardWindowSegments: backwardWindow,
             producerParked: false, evictionCount: 0,
             hardWindowFloorExceeded: false, cleanupReason: nil, cleanupResult: .notRun,
             lastFailure: nil
@@ -4619,7 +4669,9 @@ public final class HLSVideoEngine: @unchecked Sendable {
             sideAudioDemuxer: sideAudioDemuxer,
             cache: cache,
             baseIndex: baseIndex,
-            targetSegmentDurationSeconds: liveCutTargetSeconds,
+            // VOD takes its cuts from the plan; this only turns the pump's relaxed lead into segments,
+            // so a finer plan has to say how fine it is.
+            targetSegmentDurationSeconds: min(liveCutTargetSeconds, plannedVODCut.targetSeconds),
             videoFallbackDurationPts: videoFallbackDurationPts,
             audioFallbackDurationPts: audioFallbackDurationPts,
             restartTargetVideoPts: videoTarget,
@@ -6283,7 +6335,6 @@ public final class HLSVideoEngine: @unchecked Sendable {
         // Seek outside restartLock (network-bound). Concurrent stop() calls markClosed() so the
         // seek fails fast instead of racing teardown.
         let seekStart = DispatchTime.now()
-        activeDem.notePlaybackRepositioned()
         // Disc plans use folded multi-clip timestamps that are not valid raw seek targets.
         if savedVideoConfig?.transcoder != nil,
            activeDem.seek(toKeyframeBefore: targetStartPts, streamIndex: videoStreamIndex, timeBase: videoTb) {

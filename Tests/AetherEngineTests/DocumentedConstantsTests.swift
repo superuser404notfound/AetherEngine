@@ -448,6 +448,30 @@ final class DocumentedConstantsTests: XCTestCase {
         assertDocumented("nil (10, about 40 s)", docs)
     }
 
+    // MARK: - VOD start and seek levers
+
+    /// docs/api.md (Buffering and caching, notes 5 and 6; Source and network) and
+    /// docs/architecture-native.md quote these.
+    func testVODStartAndSeekLeversAreWhatTheDocsSay() throws {
+        let docs = try documentation()
+        XCTAssertEqual(VODSegmentCut.standard.targetSeconds, 4, "documented default cut")
+        XCTAssertEqual(VODSegmentCut.allowedSeconds, 1...4, "documented range")
+        assertDocumented("Clamped to 1...4 s", docs)
+
+        XCTAssertEqual(NativeAVPlayerHost.minimumLiveJoinBufferAhead, 1.5, "documented buffer depth")
+        XCTAssertEqual(VODPromptStart.minimumFillRate, 1.5, "documented fill rate")
+        XCTAssertEqual(VODPromptStart.minimumMeasuredSeconds, 1, "documented stretch the rate is read over")
+        XCTAssertEqual(VODPromptStart.landingToleranceSeconds, 0.75, "documented end of a landing")
+        assertDocumented("once 1.5 s is buffered ahead and the buffer has filled at 1.5 times the playing rate", docs)
+        assertDocumented("more than 0.75 s away from it", docs)
+
+        XCTAssertEqual(AVIOReader.tailPrefetchRange, (64 * 1024)...(4 * 1024 * 1024), "documented range")
+        assertDocumented("Clamped to 64 KB...4 MB", docs)
+
+        XCTAssertEqual(DemuxerOpenProfile.resumedHeadFetchBytes, 4 * 1024 * 1024, "documented head")
+        assertDocumented("asks for the first 4 MB only", docs)
+    }
+
     // MARK: - Retention budget
 
     /// The Seek section of docs/features.md and the `forwardBufferSegments` entry both rest on the 2 GiB cap.

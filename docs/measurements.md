@@ -317,6 +317,44 @@ Before the fix both read `clock re-anchored to first sample: anchor=9.984s (load
 
 `--paused` alone (no `play`) is not judged, but its ticks are the observable for the second half of the same report. A paused resume read `cur=0.00` until play, because the host published its still unarmed synchronizer over the anchor. It now reads `cur=17.30`.
 
+### play: VOD start and seek levers
+
+Measured: what `vodSegmentDuration`, `vodStartsPromptly`, `sourceTailPrefetchBytes` and `boundsResumedHeadFetch` each buy, and where they buy nothing. It is why all four are off by default.
+
+Current rule: [api.md › Buffering and caching](api.md#buffering-and-caching) and [api.md › Source and network](api.md#source-and-network).
+
+Taken 2026-12-13 with `aetherctl play` (release build) on a Mac with macOS 27.2.1, against a local HTTP/1.1 origin that shares one rate between its connections, adds 45 ms per request and 150 ms per new connection. No Apple TV was measured. Source: H.264 1080p24 at 35 Mbit/s with a keyframe every second, in Matroska. Times are medians in seconds until the `playing` phase.
+
+A start resumed at 40 s, video only, 3 runs per arm:
+
+| Link | Default | `--vod-segment-duration 1` | `--vod-starts-promptly` | `--bound-resumed-head` |
+| --- | --- | --- | --- | --- |
+| 50 Mbit/s | 4.83 | 3.45 | 4.84 | 4.87 |
+| 120 Mbit/s | 2.30 | 1.72 | 2.30 | 2.35 |
+| 300 Mbit/s | 1.47 | 1.13 | 1.49 | 1.47 |
+
+Seeks outside the buffer (to 60, 20 and 85 s), with an AAC track, 9 seeks per arm, 6 for the default at 120 and 300 Mbit/s:
+
+| Link | Default | `--vod-segment-duration 1` | `--vod-starts-promptly` | Both |
+| --- | --- | --- | --- | --- |
+| 50 Mbit/s | 3.96 | 2.90 | 3.18 | 2.80 |
+| 120 Mbit/s | 0.90 | 0.72 | 0.89 | 0.72 |
+| 300 Mbit/s | 0.11 | 0.10 | 0.11 | 0.10 |
+
+- The shorter cut helps every start, and seeks as long as the link is the wait.
+- The prompt start acts where AVPlayer does not trust the link: at 50 Mbit/s, 1.4 times the source's rate on average and more while the landing fills. On the faster links AVPlayer rolled first. With an AAC track, at 50 Mbit/s and a 1 s cut, it also took a resumed start from 4.16 to 3.46 (4 runs per arm), but only when it did not wait for the item to be ready. That is why `VODPromptStart` does not ask for readiness.
+- No arm rebuffered after it had started.
+
+The two fetch options, on a source whose Cues start 184 KB before the end (H.264 360p60 all-intra, 12 Mbit/s, 150 s), resumed at 80 s, 4 runs per arm:
+
+| Link | Default | `--tail-prefetch-kb 512` | `--bound-resumed-head` | Both |
+| --- | --- | --- | --- | --- |
+| 50 Mbit/s | 1.87 | 1.85 | 1.85 | 1.85 |
+| 120 Mbit/s | 1.13 | 1.07 | 1.13 | 1.07 |
+| 300 Mbit/s | 0.83 | 0.77 | 0.66 | 0.61 |
+
+The bounded head opened one connection less at 300 Mbit/s and as many as before on the slower links, where 4 MB had not arrived by the time of the seek.
+
 ### `customio --live` spool (AE#445, AE#460, AE#461, AE#1117)
 
 Measured: the custom-source live harness found that host reader callbacks ran on the pump's undrained thread (AE#445), and its reload arms showed two reloads that ignored what they were asked (AE#460, AE#461). Its VOD arm showed that a closed recording read through a custom reader keeps nothing in the engine (AE#1117).
