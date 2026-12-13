@@ -746,6 +746,26 @@ Line art on the same box and source size reads 20 to 22 ms of GPU at 24 fps. The
 - Exact at 1916x1036, 1920x800, 1440x1080, 1919x1079 and 1281x721 sources, and a 2560x1440 target, 8 and 10-bit. Not one sample differs. `LanczosFusedKernelTests` keeps that check in the suite, for the 32 x 64 tile and the 32 x 32 tile that A8 and A10X GPUs take (16 KB of threadgroup memory).
 - The saving is mostly memory traffic. The temp textures were 25 MB per frame written and read back at 3840 wide. An Apple TV has far less bandwidth than an M1 Max, so its gain may differ either way. Not measured there yet.
 
+**Two samples per thread.** Measured on 2026-12-12, M1 Max, macOS 27.2.1. Each thread of the fused kernels now computes two neighbouring output samples and writes them as one texel of a two-sample view of the output plane (`rg16Unorm` for luma, `rgba16Unorm` for CbCr, 8-bit alike). The output is the same bit for bit, and the GPU time falls by 25 to 31% on every geometry.
+
+| Source to target | Before, 10-bit | After, 10-bit | Before, 8-bit | After, 8-bit |
+|---|---|---|---|---|
+| 1920x1080 to 3840x2160 | 0.241 ms | 0.171 ms | 0.240 ms | 0.176 ms |
+| 1920x800 to 3840x1600 | 0.178 ms | 0.128 ms | 0.184 ms | 0.136 ms |
+| 1440x1080 to 2880x2160 | 0.185 ms | 0.131 ms | 0.188 ms | 0.139 ms |
+| 1280x720 to 1920x1080 | 0.080 ms | 0.058 ms | 0.081 ms | 0.061 ms |
+| 1920x1080 to 2560x1440 | 0.134 ms | 0.093 ms | 0.139 ms | 0.102 ms |
+| 2560x1440 to 3840x2160 | 0.273 ms | 0.190 ms | 0.500 ms (low clock) | 0.359 ms (low clock) |
+
+GPU median per frame, one frame per command buffer, 300 frames, both versions run in turns so a clock change hits both alike. A standalone harness compiled the engine's own shader source with the same options and ran it on IOSurface frames through a texture cache.
+
+- **Why it is faster.** A kernel that only writes the output took 0.102 ms at 1080p to 2160p, 42% of the whole. Luma wrote 16-bit texels at about 205 GB/s, CbCr 32-bit texels at about 330 GB/s. Writing two luma samples per texel cut the write-only floor to 0.065 ms. Two neighbours of an upscale start at the same source sample or the next one, so the row pass reads seven samples for two outputs instead of twelve.
+- **What did not help.** Sharing source samples through `simd_shuffle` doubled the time. Four samples per thread was slower than two (registers). Dropping the edge clamps in the tile interior, a reciprocal for the final division and other thread shapes saved 6% at most. Dispatching luma and CbCr concurrently saved 3%.
+- **Shape.** 16 x 16 threads for luma and 8 x 32 for CbCr, both tiles 8,960 bytes at 64 rows. A CbCr plane of odd width (a target width of 4n + 2) keeps one sample per thread.
+- **Tile heights.** The pair kernels take 64-row tiles. The one-sample CbCr kernel takes 32 rows on every GPU: at 64 rows it was 5 to 13% slower over five odd-width targets, 8 and 10-bit, and needed 17,920 bytes. Every tile now fits the 16 KB of A8 and A10X GPUs (8,960, 8,960 and 9,728 bytes), so they run the same kernels as every other GPU. Before, they took a 32-row tile for both kernels (0.248 ms at 1080p to 2160p on the M1 Max with that tile forced, against 0.172 now). Not timed on an A8 or A10X.
+- **Exact** against the previous kernels on 16 geometries (cropped and odd sizes included), three chroma sitings, 8 and 10-bit, noise with hard edges at codes 0 and 1023 and a real frame, on the M1 Max. `LanczosFusedKernelTests` covers both CbCr kernels.
+- Not timed on an Apple TV.
+
 ### EWA Lanczos (`ewaLanczos`)
 
 Measured on 2026-12-06 (quality) and 2026-12-07 (cost, against the fused Lanczos-3 of AE#1225), Apple M1 Max, macOS 27.2.1. The answer first: **On the M1 Max EWA Lanczos costs the same GPU time as the separable Lanczos-3 at 2x and 3x, more at 4/3 and a cropped rip; on an Apple TV 4K (A15) about twice as much (below), and scores 0.2 to 1.3 VMAF NEG lower on every scene.** That made it an option beside `.lanczos`, not its replacement.
