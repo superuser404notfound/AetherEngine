@@ -237,7 +237,7 @@ final class AudioBridge: @unchecked Sendable {
 
     /// The encoder this bridge actually opened, resolved from the mode AND the source's channel count.
     /// The route reads it for the master playlist's CODECS attribute and the pipeline label, and
-    /// `rebuildEncoderAfterEOFDrain` reopens exactly this one: re-deriving from the mode a second time
+    /// `rebuildEncoder(afterEOFDrain:)` reopens exactly this one: re-deriving from the mode a second time
     /// would name EAC3 for a stereo source the bridge encoded as FLAC. Assigned once during init, before
     /// the encoder context exists.
     private(set) var outputCodecID: AVCodecID = AV_CODEC_ID_NONE
@@ -322,7 +322,7 @@ final class AudioBridge: @unchecked Sendable {
 
     /// Latched by flush(): avcodec_send_frame(enc, nil) leaves the encoder in a terminal draining state that
     /// avcodec_flush_buffers cannot clear (ac3/flac lack AV_CODEC_CAP_ENCODER_FLUSH). startSegment() rebuilds
-    /// the encoder context when this is set, so a producer restart into a finished session (seek after EOF)
+    /// the encoder context on every restart, so a producer restart into a finished session (seek after EOF)
     /// gets a working bridge again (#99 failure mode B: it otherwise emitted zero packets forever and the
     /// restarted muxer died on the unparsed dec3 box, "Cannot write moov atom before EAC3 packets parsed").
     private var drainedAtEOF = false
@@ -868,12 +868,13 @@ final class AudioBridge: @unchecked Sendable {
         opLock.lock()
         defer { opLock.unlock() }
         defer { publishLiveBytes() }
-        // A prior pump reached EOF and flush() drained the encoder into its terminal state; rebuild it
-        // before this restart feeds new frames (#99 failure mode B).
-        if drainedAtEOF {
-            rebuildEncoderAfterEOFDrain()
-            drainedAtEOF = false
-        }
+        // Every restart gets a fresh encoder. After an EOF drain the old one is in its terminal state
+        // (#99 failure mode B). Without one, ac3/eac3 still hold the pre-restart position: their
+        // AudioFrameQueue stamps the next packet with the OLD pts and 256 samples of lookahead stay
+        // behind, and neither supports avcodec_flush_buffers (no AV_CODEC_CAP_ENCODER_FLUSH). After a
+        // backward seek that packet routed to the old segment and parked the producer (AE#1265).
+        rebuildEncoder(afterEOFDrain: drainedAtEOF)
+        drainedAtEOF = false
         if let f = fifo {
             av_audio_fifo_reset(f)
         }
@@ -1073,19 +1074,19 @@ final class AudioBridge: @unchecked Sendable {
         )
     }
 
-    /// Replace the EOF-drained encoder with a freshly opened one of identical configuration. The muxer holds
+    /// Replace the encoder with a freshly opened one of identical configuration. The muxer holds
     /// the `encoderCodecpar` POINTER from session setup, so the codecpar is refreshed in place, never
-    /// reallocated. On any failure the old context stays; the next feed() then throws loudly instead of
-    /// silently emitting nothing. Runs under opLock (callers hold it).
-    private func rebuildEncoderAfterEOFDrain() {
-        // PCM packing keeps no state, so an EOF drain leaves nothing to rebuild.
+    /// reallocated. On any failure the old context stays; after an EOF drain the next feed() then throws
+    /// loudly instead of silently emitting nothing. Runs under opLock (callers hold it).
+    private func rebuildEncoder(afterEOFDrain: Bool) {
+        // PCM packing keeps no state, so there is nothing to rebuild.
         guard outputCodecID != Self.pcmOutputCodecID, let oldEnc = encoderCtx else { return }
         let encoderCodecID: AVCodecID = outputCodecID
         guard let encCodec = avcodec_find_encoder(encoderCodecID),
               let enc = avcodec_alloc_context3(encCodec) else {
             EngineLog.emit(
-                "[AudioBridge] WARNING: encoder rebuild after EOF drain failed (alloc); "
-                + "subsequent feeds will fail",
+                "[AudioBridge] WARNING: encoder rebuild on restart failed (alloc)"
+                + (afterEOFDrain ? "; subsequent feeds will fail" : "; keeping the old encoder"),
                 category: .session
             )
             return
@@ -1100,8 +1101,8 @@ final class AudioBridge: @unchecked Sendable {
             var tmp: UnsafeMutablePointer<AVCodecContext>? = enc
             avcodec_free_context(&tmp)
             EngineLog.emit(
-                "[AudioBridge] WARNING: encoder rebuild after EOF drain failed (open); "
-                + "subsequent feeds will fail",
+                "[AudioBridge] WARNING: encoder rebuild on restart failed (open)"
+                + (afterEOFDrain ? "; subsequent feeds will fail" : "; keeping the old encoder"),
                 category: .session
             )
             return
@@ -1111,10 +1112,12 @@ final class AudioBridge: @unchecked Sendable {
         if let cp = encoderCodecpar {
             _ = avcodec_parameters_from_context(cp, enc)
         }
-        EngineLog.emit(
-            "[AudioBridge] encoder rebuilt after EOF drain (producer restart into a finished session)",
-            category: .session
-        )
+        if afterEOFDrain {
+            EngineLog.emit(
+                "[AudioBridge] encoder rebuilt after EOF drain (producer restart into a finished session)",
+                category: .session
+            )
+        }
     }
 
     private func cleanup() {

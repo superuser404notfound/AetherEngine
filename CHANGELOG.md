@@ -83,6 +83,20 @@ the public-API contract.
   and bounded upscale (capped at 4096×2160 so full-frame DVB/DVD canvases stay unchanged) and maps the
   resulting bounding boxes back onto the original picture.
 
+- **An HD SDR stream that tags BT.709 but no transfer no longer plays too bright on the native route (AE#1263, reported by @raleesound).**
+  x264 Blu-ray encodes often declare BT.709 primaries and matrix and leave the transfer out. The init segment
+  carried no curve, AVPlayer chose its own, and QuickTime drew the same frame at median luma 117 instead of 105,
+  with more highlights clipped. The demuxer now fills in the curve of the declared system (BT.709, or BT.601 for
+  EBU and SMPTE-C), so AVPlayer reports `transfer=ITU_R_709_2` where it read nil. See
+  [Formats › HDR routing](docs/formats.md#hdr-routing).
+
+- **A backward seek on a bridged DTS or TrueHD track no longer stalls for seconds (AE#1265, reported by @HaiTang-8).**
+  FFmpeg's E-AC-3 and AC-3 encoders cannot be flushed, and the bridge kept the same encoder across a producer
+  restart. Its first packet after a seek back from 172 s to 11 s still carried 172 s, so the producer opened
+  segment 34 instead of 2 and parked on backpressure. Playing, the wedge detector broke it after 5 to 6 s; paused,
+  the seek hung about 28 s. The bridge now reopens its encoder on every restart. See
+  [Formats › Bridge lifecycle](docs/formats.md#bridge-lifecycle-99-ae1265).
+
 - **A software start decodes during the display mode switch again (AE#800, measured by @cmcpherson274).** Since
   7.48.0 the software path waited for the panel's mode switch before it read or decoded anything, so the decode from
   the keyframe up to the start position came after the switch instead of beside it. On 4K AV1 on an Apple TV 4K the
