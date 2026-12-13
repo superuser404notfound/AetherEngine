@@ -106,6 +106,8 @@ final class RecordingLookbackRing: @unchecked Sendable {
     #if DEBUG
     /// Test-only: runs at the start of every persist pass, so a test can stall the disk.
     nonisolated(unsafe) var persistHoldForTesting: (() -> Void)?
+    /// Test-only: runs right after a release is handed to the persist queue, before the caller returns.
+    nonisolated(unsafe) var releaseScheduledForTesting: (() -> Void)?
     #endif
 
     init(directory: URL, lookbackSeconds: Double, videoStreamIndex: Int32?,
@@ -228,7 +230,7 @@ final class RecordingLookbackRing: @unchecked Sendable {
 
     /// Throws the history away, for example at a seam the caller knows about.
     func clear(reason: String) {
-        let released = lock.withLock { () -> [ChunkFile] in
+        let released = lock.withLock { () -> Releases in
             clearLocked(reason: reason)
             return takeReleasesLocked()
         }
@@ -267,15 +269,26 @@ final class RecordingLookbackRing: @unchecked Sendable {
         videoStreamIndex == nil || entry.streamIndex == videoStreamIndex
     }
 
-    private func takeReleasesLocked() -> [ChunkFile] {
-        let taken = releasing
+    /// Chunk files on their way to the persist queue. The queue empties the box, so the last release
+    /// happens there even when the caller still holds the box after the queue ran (CI, 2026-12-13: a
+    /// plain array in the caller's local outlived the block, and the unlink ran on the read loop).
+    private final class Releases: @unchecked Sendable {
+        var files: [ChunkFile]
+        init(_ files: [ChunkFile]) { self.files = files }
+    }
+
+    private func takeReleasesLocked() -> Releases {
+        let taken = Releases(releasing)
         releasing = []
         return taken
     }
 
-    private func dropOffThread(_ released: [ChunkFile]) {
-        guard !released.isEmpty else { return }
-        persistQueue.async { withExtendedLifetime(released) {} }
+    private func dropOffThread(_ released: Releases) {
+        guard !released.files.isEmpty else { return }
+        persistQueue.async { released.files = [] }
+        #if DEBUG
+        releaseScheduledForTesting?()
+        #endif
     }
 
     private func clearLocked(reason: String) {

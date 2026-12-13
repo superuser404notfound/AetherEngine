@@ -231,6 +231,30 @@ struct RecordingLookbackRingTests {
         #expect(labels.all.allSatisfy { $0 == RecordingLookbackRing.persistQueueLabel })
     }
 
+    // CI, 2026-12-13: the caller still held the released chunks when the queue had already run the
+    // drop, so the last release (and the unlink) happened on the appending thread.
+    @Test("a release the queue drains before the caller returns still deletes on the queue")
+    func releaseDrainedBeforeTheCallerReturns() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lookback-drain-\(UUID().uuidString)", isDirectory: true)
+        let labels = LabelLog()
+        RecordingLookbackRing.ChunkFile.deleteObserverForTesting = { url, label in
+            if url.path.hasPrefix(dir.path) { labels.add(label) }
+        }
+        defer { RecordingLookbackRing.ChunkFile.deleteObserverForTesting = nil }
+        let ring = try Self.makeRing(lookback: 10, directory: dir)
+        defer { ring.close() }
+        ring.releaseScheduledForTesting = { [unowned ring] in ring.waitPersisted() }
+        var feed = Feed(audio: false)
+        feed.append(seconds: 30, to: ring)
+        ring.waitPersisted()
+        ring.clear(reason: "test")
+        ring.releaseScheduledForTesting = nil
+        ring.waitPersisted()
+        #expect(!labels.all.isEmpty)
+        #expect(labels.all.allSatisfy { $0 == RecordingLookbackRing.persistQueueLabel })
+    }
+
     // Code review: audio sent ahead of the video ended the scan before a keyframe at `from`.
     @Test("audio sent ahead of the picture does not hide a keyframe from the pin")
     func pinLooksPastAudioThatLeads() throws {
