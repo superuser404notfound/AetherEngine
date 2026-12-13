@@ -2265,6 +2265,52 @@ final class SoftwarePlaybackHost {
         if startsLoops, !stopRequested { startLoopsIfNeeded() }
     }
 
+    /// AE#800: whether a play gate hold runs, from `decodeAheadOfPlayGate()` to `releasePlayGateHold()`.
+    private(set) var playGateHoldActive = false
+
+    /// AE#800: starts the loops while the engine still waits for the panel's mode switch, so the decode
+    /// from the keyframe up to the start position overlaps the switch instead of following it. Measured
+    /// by a reporter on an Apple TV 4K with 4K AV1: the gate held 2.4 to 2.9 s and the decode then took
+    /// 2.6 to 2.8 s, so the first picture came about 2 s later than before the gate existed.
+    ///
+    /// The reasons for the gate still hold, because nothing leaves the host before the release: frames
+    /// wait in the renderer instead of the layer, audio waits in the output instead of the renderer,
+    /// and the audio session is activated in between (AE#1099). The loops run as under a pause before
+    /// the first frame (Sodalite#104), so the clock stands at rate 0. VOD with a picture only: a live
+    /// join keeps starting at the edge after the gate. Returns false when it did not start.
+    @discardableResult
+    func decodeAheadOfPlayGate() -> Bool {
+        guard isReady, failure == nil, !stopRequested, !demuxLoopStarted, !isLive,
+              videoStreamIndex >= 0 else { return false }
+        let frameRate = demuxer?.stream(at: videoStreamIndex).flatMap { AetherEngine.detectFrameRate(stream: $0) }
+        renderer.holdHandover(frameRate: frameRate)
+        audioOutput?.holdEnqueue()
+        audioOutput?.setPlaybackEnabled(false)
+        pausedByHost = true
+        pausedBeforeFirstFrame = true
+        playGateHoldActive = true
+        EngineLog.emit("[SWHost] AE#800: decoding during the play gate; frames and audio are held until it opens",
+                       category: .swPlayback)
+        startLoopsIfNeeded()
+        return true
+    }
+
+    /// AE#800: hands what the loops decoded during the gate to the layer and the audio renderer. The
+    /// engine calls it after the audio session is active and before `play()` or `pause()`. Off the main
+    /// actor, because handing a frame over runs the frame-time observer and the handover hook, which
+    /// hosts expect off it as on the decode thread.
+    func releasePlayGateHold() async {
+        guard playGateHoldActive else { return }
+        playGateHoldActive = false
+        let renderer = self.renderer
+        let output = audioOutput
+        let (frames, buffers) = await BlockingWork.detached(priority: .userInitiated) {
+            (renderer.releaseHandover(), output?.releaseHeldEnqueue() ?? 0)
+        }.value
+        EngineLog.emit("[SWHost] AE#800: play gate open; released \(frames) held frame(s) and "
+                       + "\(buffers) audio buffer(s)", category: .swPlayback)
+    }
+
     private func startLoopsIfNeeded() {
         guard !demuxLoopStarted else { return }
         audioOutput?.attachVideoLayer(renderer.displayLayer)
@@ -2624,6 +2670,13 @@ final class SoftwarePlaybackHost {
     var audioAutomaticFlushCountForTesting: Int? { audioOutput?.automaticFlushCount }
     /// AE#1099: whether the loops that feed the renderers have started; nothing is enqueued before.
     var loopsStartedForTesting: Bool { demuxLoopStarted }
+    /// AE#800: what waits for the play gate to open, and what the layer has taken.
+    var heldFramesForTesting: Int { renderer.heldHandoverCount }
+    var heldFrameCapacityForTesting: Int { renderer.heldHandoverCapacity }
+    var heldAudioBuffersForTesting: Int { audioOutput?.heldBufferCount ?? 0 }
+    var layerFramesForTesting: Int { renderer.acceptedFrameCount }
+    var framesDecodedForTesting: Int { framesEnqueued }
+    var audioOutputForTesting: AudioOutput? { audioOutput }
     /// A session the system has invalidated and whose rebuild is owed, as `handleVideoSessionLost()` leaves it.
     func setVideoSessionRecoveryOwedForTesting() { videoSessionRecoveryOwed = true }
     func keyframeWhileSessionLostForTesting() { handleKeyframeWhileSessionLost() }

@@ -76,6 +76,15 @@ the public-API contract.
 
 ### Fixed
 
+- **A software start decodes during the display mode switch again (AE#800, measured by @cmcpherson274).** Since
+  7.48.0 the software path waited for the panel's mode switch before it read or decoded anything, so the decode from
+  the keyframe up to the start position came after the switch instead of beside it. On 4K AV1 on an Apple TV 4K the
+  first picture came 6.36 s after the start, against 4.26 s on 7.44.0. The host now decodes during the switch and
+  holds what it decodes: the frames for the clock's preroll in the renderer, the audio in the output. Both go out
+  once the audio session is active (AE#1099), so the layer and the audio renderer still get nothing while the panel
+  switches. The device gain is not measured yet. VOD with video only; a live join still starts after the switch. See
+  [Software architecture › Decoding during the play gate](docs/architecture-software.md#decoding-during-the-play-gate-ae800).
+
 - **Sound no longer runs ahead of the picture when audio timestamps step ahead in small amounts (AE#1262, reported by @qoli).**
   AVPlayer plays stream-copied audio back to back and ignores timestamp steps, so a file whose AAC timestamps
   jumped 12 ms ahead every 6.4 s had its sound 588 ms early after 317 s, on direct AVPlayer and the loopback alike.

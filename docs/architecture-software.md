@@ -205,6 +205,19 @@ After arming, a rate correction runs on the main actor next to those transport c
 - `SoftwarePlaybackHost.seek()` passes `false`. The previous frame stays up until the keyframe after the seek decodes, instead of flashing black on slow sources like MPEG-2.
 - This matches the native path, which also holds the frame through a seek (#90).
 
+### Decoding during the play gate (AE#800)
+
+A fresh software VOD load starts its loops before the play gate, the wait for the panel's mode switch, and holds what they decode until the gate is over.
+
+- **Why.** The decode from the keyframe before the start position up to it can take seconds (2.6 to 2.8 s for 4K AV1 in libdav1d on an Apple TV 4K). Started only after the gate, it came on top of the switch (2.4 to 2.9 s there), and the first picture was about 2 s later than on engines before the gate (7.44.0).
+- **What is held.** Frames that would go to the layer wait in `SampleBufferRenderer` (`holdHandover`). The cap is enough frames to cover the clock's preroll (`videoPrerollSeconds`) at the stream's rate: 4 at 24 fps, 9 at 60 fps, 3 without a rate (`playGateHeldFrameCap(frameRate:)`). A full hold reads as `isReadyForMoreMediaData == false`, so the loops park on their usual back-pressure and the rest stays compressed. The cap is checked before a packet is decoded, so a frame already in the decoder can still land on top. Audio waits in `AudioOutput` (`holdEnqueue`) instead of the renderer. A flush or stop drops both.
+- **The arrival-order floor.** On the FEL route the renderer promises the layer a minimum upcoming time as frames go out. A frame that is held has not gone out, so its promise waits too and is made at the release. Made earlier, the layer would read every released frame as late.
+- **The release.** `releasePlayGateHold()` runs after the audio session is activated and the Atmos activator has started, right before `play()` or the paused mount. It hands the frames over off the main actor, where the frame-time observer and the handover hook expect to run. So the layer gets nothing during the switch, and the audio renderer gets nothing before the activation (AE#1099, AE#549), as before. The synchronizer is set up earlier now: the layer is attached and the clock anchored at rate 0 during the gate. Neither sends anything to the audio route.
+- **The clock.** The loops run as under a pause before the first frame (Sodalite#104), so the clock arms at rate 0. `play()` then starts it through the video preroll, which finds the frames it needs already in the layer.
+- **Only VOD with video.** A live join keeps starting after the gate, at the edge, and an audio-only source has no picture to wait for. A track reload has no gate and is unchanged.
+
+The log names both ends: `[SWHost] AE#800: decoding during the play gate` and `AE#800: play gate open; released N held frame(s) and M audio buffer(s)`.
+
 ### Rebuffering on the on-demand loop
 
 The software host publishes a pump's hold as `isRebuffering` (a pump is a read and feed loop), which `playbackPhase` reads as `.rebuffering` ([Playback status](architecture.md#playback-status-playbackphase)). On the on-demand (VOD) loop:

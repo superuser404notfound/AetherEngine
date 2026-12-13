@@ -344,6 +344,55 @@ final class AudioOutput: @unchecked Sendable {
             lock.unlock()
             return false
         }
+        if enqueueHeld {
+            heldBuffers.append(sampleBuffer)
+            lock.unlock()
+            return true
+        }
+        let offsetLine = deliverLocked(sampleBuffer)
+        lock.unlock()
+        noteDelivered(sampleBuffer, offsetLine: offsetLine)
+        return true
+    }
+
+    // MARK: - Play gate hold (AE#800)
+
+    /// AE#800: a fresh software load reads and decodes while the panel switches modes, and its audio
+    /// waits here until the session is active (AE#1099). Nothing reaches the renderer before that, so
+    /// the activation never lands on a filled queue (AE#549). Guarded by `lock`; `flush()` and `stop()`
+    /// drop what is held, like what the renderer would have held.
+    private var enqueueHeld = false
+    private var heldBuffers: [CMSampleBuffer] = []
+
+    /// Holds every buffer `enqueue` takes from here on until `releaseHeldEnqueue()`.
+    func holdEnqueue() {
+        lock.lock()
+        enqueueHeld = true
+        lock.unlock()
+    }
+
+    /// Hands the held buffers to the renderer in order and stops holding. Returns how many went out.
+    @discardableResult
+    func releaseHeldEnqueue() -> Int {
+        lock.lock()
+        let held = heldBuffers
+        heldBuffers.removeAll()
+        enqueueHeld = false
+        var lines: [(CMSampleBuffer, String?)] = []
+        for buffer in held { lines.append((buffer, deliverLocked(buffer))) }
+        lock.unlock()
+        for (buffer, line) in lines { noteDelivered(buffer, offsetLine: line) }
+        return held.count
+    }
+
+    var heldBufferCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return heldBuffers.count
+    }
+
+    /// The renderer enqueue itself. Called with `lock` held; returns the offset line to log after it.
+    private func deliverLocked(_ sampleBuffer: CMSampleBuffer) -> String? {
         let offset = presentationOffset
         // AE#395: the lip-sync offset and the move onto the renderer axis are one retime, not two copies.
         let shift = CMTimeSubtract(offset, timeline.offset(latchingFrom: sampleBuffer))
@@ -363,14 +412,21 @@ final class AudioOutput: @unchecked Sendable {
         #if DEBUG
         afterRendererEnqueueForTesting?()
         #endif
-        lock.unlock()
+        return offsetLine
+    }
+
+    private func noteDelivered(_ sampleBuffer: CMSampleBuffer, offsetLine: String?) {
         if let offsetLine { EngineLog.emit(offsetLine, category: .swPlayback) }
 
         #if DEBUG
         // Once per session: first enqueue + any renderer rejection, to distinguish "nothing enqueued" from
         // "renderer rejected our format".
-        if !_loggedFirstEnqueue {
-            _loggedFirstEnqueue = true
+        // Under `lock`: since AE#800 a release delivers from another thread than the feeder.
+        lock.lock()
+        let firstEnqueue = !_loggedFirstEnqueue
+        _loggedFirstEnqueue = true
+        lock.unlock()
+        if firstEnqueue {
             let fmt = CMSampleBufferGetFormatDescription(sampleBuffer).flatMap {
                 CMAudioFormatDescriptionGetStreamBasicDescription($0)?.pointee
             }
@@ -382,15 +438,13 @@ final class AudioOutput: @unchecked Sendable {
         #endif
         // Unconditional: a format the renderer refuses (a compressed or APAC route) otherwise plays
         // silence with nothing in a release log to say why.
-        if !_loggedRendererError, let err = renderer.error {
-            _loggedRendererError = true
+        if let err = renderer.error, takeRendererErrorLog() {
             let fmt = CMSampleBufferGetFormatDescription(sampleBuffer).flatMap {
                 CMAudioFormatDescriptionGetStreamBasicDescription($0)?.pointee
             }
             let id = fmt.map { String(format: "0x%08x", $0.mFormatID) } ?? "?"
             EngineLog.emit("[AudioOutput] ERROR: renderer error on format \(id): \(err)", category: .swPlayback)
         }
-        return true
     }
 
     #if DEBUG
@@ -416,7 +470,15 @@ final class AudioOutput: @unchecked Sendable {
 
     private var _loggedFirstEnqueue = false
     #endif
-    private var _loggedRendererError = false
+    private var _loggedRendererError = false  // guarded by lock
+
+    private func takeRendererErrorLog() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        let first = !_loggedRendererError
+        _loggedRendererError = true
+        return first
+    }
 
     /// The shift itself, pure so it can be checked without a renderer. Every timing entry moves
     /// by `offset`, presentation and decode alike; an entry with no valid presentation stamp is left
@@ -498,6 +560,7 @@ final class AudioOutput: @unchecked Sendable {
         defer { lock.unlock() }
         _clockCommandRevision &+= 1
         _epoch &+= 1
+        heldBuffers.removeAll()
         renderer.flush()
     }
 
@@ -507,6 +570,8 @@ final class AudioOutput: @unchecked Sendable {
         _clockCommandRevision &+= 1
         _epoch &+= 1
         playbackEnabled = false
+        heldBuffers.removeAll()
+        enqueueHeld = false
         endPreroll()
         // Hosts discard the output after stop. An already-paused clock needs no time reset;
         // its native rate is updated synchronously even while the timebase settles.
