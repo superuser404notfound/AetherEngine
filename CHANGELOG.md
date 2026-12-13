@@ -76,6 +76,13 @@ the public-API contract.
 
 ### Fixed
 
+- **A backward seek on a bridged DTS or TrueHD track no longer stalls for seconds (AE#1265, reported by @HaiTang-8).**
+  FFmpeg's E-AC-3 and AC-3 encoders cannot be flushed, and the bridge kept the same encoder across a producer
+  restart. Its first packet after a seek back from 172 s to 11 s still carried 172 s, so the producer opened
+  segment 34 instead of 2 and parked on backpressure. Playing, the wedge detector broke it after 5 to 6 s; paused,
+  the seek hung about 28 s. The bridge now reopens its encoder on every restart. See
+  [Formats › Bridge lifecycle](docs/formats.md#bridge-lifecycle-99-ae1265).
+
 - **A software start decodes during the display mode switch again (AE#800, measured by @cmcpherson274).** Since
   7.48.0 the software path waited for the panel's mode switch before it read or decoded anything, so the decode from
   the keyframe up to the start position came after the switch instead of beside it. On 4K AV1 on an Apple TV 4K the

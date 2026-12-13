@@ -143,6 +143,60 @@ final class Issue99BridgeResumeTests: XCTestCase {
         )
     }
 
+    // MARK: - AE#1265: a restart without EOF must not leak the old position
+
+    /// AE#1265: the ac3/eac3 encoder queues its input timestamps (AudioFrameQueue) and keeps 256
+    /// samples of lookahead it cannot flush. After a backward seek the first packet of the new
+    /// position came out with the OLD position's pts (172 s instead of 11 s), so the producer routed
+    /// it to segment 34 and parked on backpressure before segment 2 was ever written.
+    func testRestartWithoutEOFStartsOnTheNewPosition() throws {
+        let wav = makeWAV(sampleRate: 48_000, channels: 6, seconds: 1.0)
+        var (packets, codecpar, tb, demuxer) = try readAudioPackets(wav: wav)
+        defer { freeAll(&packets); demuxer.close() }
+        XCTAssertGreaterThan(packets.count, 3)
+
+        let bridge = try AudioBridge(srcCodecpar: codecpar, srcTimeBase: tb, mode: .surroundCompat)
+        defer { bridge.close() }
+        XCTAssertEqual(bridge.outputCodecID, AV_CODEC_ID_EAC3, "precondition: 6 ch surroundCompat encodes EAC3")
+
+        func ticks(_ seconds: Double) -> Int64 { Int64((seconds * Double(tb.den) / Double(tb.num)).rounded()) }
+        let half = packets.count / 2
+
+        // Play at ~172 s.
+        let late = ticks(172.0)
+        var outsFirst: [UnsafeMutablePointer<AVPacket>] = []
+        defer { freeAll(&outsFirst) }
+        for p in packets[..<half] {
+            p.pointee.pts += late
+            p.pointee.dts += late
+            outsFirst.append(contentsOf: try bridge.feed(packet: p))
+        }
+        XCTAssertFalse(outsFirst.isEmpty, "precondition: healthy bridge emits packets")
+
+        // Backward seek to ~11 s: a producer restart with no EOF flush in between.
+        bridge.startSegment()
+        let early = ticks(10.96)
+        let firstFedPts = packets[half].pointee.pts + early
+        var outsSecond: [UnsafeMutablePointer<AVPacket>] = []
+        defer { freeAll(&outsSecond) }
+        for p in packets[half...] {
+            p.pointee.pts += early
+            p.pointee.dts += early
+            outsSecond.append(contentsOf: try bridge.feed(packet: p))
+        }
+        XCTAssertFalse(outsSecond.isEmpty)
+
+        let expected = av_rescale_q(firstFedPts, tb, bridge.encoderTimeBase)
+        for (i, pkt) in outsSecond.enumerated() {
+            XCTAssertLessThan(
+                abs(pkt.pointee.pts - expected), 48_000,
+                "packet \(i) after the restart carries pts \(pkt.pointee.pts), expected near \(expected): "
+                + "the encoder leaked the pre-seek position"
+            )
+        }
+        XCTAssertLessThan(abs(outsSecond[0].pointee.pts - expected), 4_000)
+    }
+
     /// Feeding after an EOF flush WITHOUT startSegment() is a caller bug; it must surface loudly
     /// instead of silently returning zero packets forever.
     func testFeedAfterEOFFlushWithoutStartSegmentThrows() throws {

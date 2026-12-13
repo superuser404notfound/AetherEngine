@@ -919,8 +919,8 @@ extension HLSVideoEngine {
     }
 
     /// #99: revive a VOD session whose pump died with muxerFailed. The restart path rebuilds the
-    /// producer with a fresh muxer and calls audioBridge.startSegment() (which also rebuilds a
-    /// post-EOF-drained encoder), so the known transient causes heal. Aimed by
+    /// producer with a fresh muxer and calls audioBridge.startSegment() (which also reopens the
+    /// bridge encoder, EOF-drained or not), so the known transient causes heal. Aimed by
     /// `consumerRecoveryTarget()`: a pending never-landed seek target, the load's start position
     /// before the first frame, else AVPlayer's real position.
     /// A full segment volume before the first segment is stored ends the session without a revive.

@@ -974,12 +974,12 @@ What the engine does with it:
 
 **Object metadata.** Object metadata (TrueHD Atmos objects, DTS:X heights) is lost in either mode: FFmpeg's EAC3 encoder does not produce JOC, and FLAC has no object-channel concept. `objectAudioRendering` is the route that keeps it. It needs a build with the `TrueHDObjectAudio` / `DTSXObjectAudio` package traits (off by default, [Installation › Optional components](installation.md#optional-components)), and renders the objects into a speaker bed delivered as APAC ([TrueHD Atmos with heights](#truehd-atmos-with-heights)). If a JOC source ever falls through to the bridge, the engine logs a loud `WARNING: Atmos downgrade, ...`.
 
-### Bridge lifecycle (#99)
+### Bridge lifecycle (#99, AE#1265)
 
 Two invariants:
 
 - **Shared timeline.** On every session start and producer restart, the encoder's PTS counter re-bases onto the (gate-shifted) source PTS of the first packet fed. So bridged audio always shares the video's output timeline, including a `load(startPosition:)` resume that starts mid-file. (A bridge timeline starting at 0 would put the audio a full resume offset away from the video inside the same fragments, and AVPlayer silently discards that.)
-- **Encoder rebuild after EOF.** The EOF tail flush leaves the encoder in FFmpeg's terminal draining state, so the bridge latches that and rebuilds the encoder on the next restart. A VOD pump that still dies with `muxerFailed` gets a bounded producer rebuild instead of stranding the session.
+- **A fresh encoder on every restart.** Each producer restart (a seek outside the buffer, a revive, a live reopen) reopens the encoder with the same settings. After an EOF tail flush the old one sits in FFmpeg's terminal draining state. Even without EOF, FFmpeg's AC-3 and E-AC-3 encoders cannot be flushed and still hold the old position: the first packet after a backward seek came out stamped with the pre-seek time, the producer routed it to a segment far ahead and parked there on backpressure (AE#1265). A VOD pump that still dies with `muxerFailed` gets a bounded producer rebuild instead of stranding the session.
 
 ### Audio that ends before the picture (AE#847)
 
