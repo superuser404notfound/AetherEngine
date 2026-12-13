@@ -631,7 +631,8 @@ Current rule: [architecture-software.md › Hardware decode for H.264 and HEVC](
 - The copy is synchronous on that thread, so its whole time comes off it. AE#1112 measured the same copy at about 1.9 ms per 1080i output field on an M1, which suggests a fixed cost per call rather than one that scales with the GPU.
 - Every frame hashed the same with and without the copy (312 of 312 upscaled, Lanczos and EWA, both sizes). With the stage forced to pass every frame through, all 312 went out copied, none from FFmpeg's pool.
 - Heavier clips (testsrc2 with noise, 47 and 111 Mbit/s) saved the same 1.1 to 2.3 ms in absolute terms, a smaller share of a slower decode.
-- Not measured: an Apple TV. There the copy shares the GPU with the upscaler, so part of the saving may show as GPU time.
+- Interlaced frames keep the copy. A 1080i H.264 clip (200 fields through bwdif, upscaled) gave a different digest when the deinterlace graph's frames were handed over too, because FFmpeg's pool reuses a field's buffer for the next one. With the copy kept for them, the digest matches main's.
+- On an Apple TV 4K (A15, tvOS 27.2.1) on 2026-12-13, a 1080p H.264 episode played 22 minutes upscaled to 2160p (Lanczos) with seeks, no frozen picture and no lost frames. The copy's own time on the device was not measured, since no log line times it for progressive frames.
 
 ### Two frames in flight on the A12 (AE#957)
 
