@@ -106,6 +106,18 @@ struct PoolFramesSkipTheCopyUnderAStageTests {
         #expect(delivered.buffers.isEmpty)
     }
 
+    /// AE#1266 review: the deinterlace graph's buffers come from FFmpeg's `AVBufferPool`, which reuses a
+    /// buffer for the next field as soon as the frame is unreffed, so they must keep the copy.
+    @Test("only a decoder frame in our own format is handed over, never one from the deinterlace graph")
+    func handOverRule() {
+        let nv12 = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+        let full = kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+        #expect(SoftwareVideoDecoder.handsOverUncopied(stageFollows: true, fromGraph: false, format: nv12, ownFormat: nv12))
+        #expect(!SoftwareVideoDecoder.handsOverUncopied(stageFollows: true, fromGraph: true, format: nv12, ownFormat: nv12))
+        #expect(!SoftwareVideoDecoder.handsOverUncopied(stageFollows: false, fromGraph: false, format: nv12, ownFormat: nv12))
+        #expect(!SoftwareVideoDecoder.handsOverUncopied(stageFollows: true, fromGraph: false, format: full, ownFormat: nv12))
+    }
+
     @Test("the decoder hands frames over only when told a stage follows")
     func offByDefault() {
         #expect(SoftwareVideoDecoder().handsPoolFramesToStage == false)

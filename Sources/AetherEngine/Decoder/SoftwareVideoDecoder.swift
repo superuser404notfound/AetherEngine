@@ -867,10 +867,10 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
             guard let raw = f.pointee.data.3 else { return }
             let src = Unmanaged<CVPixelBuffer>.fromOpaque(UnsafeRawPointer(raw)).takeUnretainedValue()
             let transferStart = fromGraph ? DispatchTime.now().uptimeNanoseconds : 0
-            // A stage follows: it reads the buffer and writes its own pool, so the copy only has to happen
-            // for a frame it passes through. Only when the copy would not change the format (range, depth).
-            let handsOver = handsPoolFramesToStage
-                && CVPixelBufferGetPixelFormatType(src) == OutputFormat(tenBit: use10Bit, fullRange: false).pixelFormatType
+            let handsOver = Self.handsOverUncopied(
+                stageFollows: handsPoolFramesToStage, fromGraph: fromGraph,
+                format: CVPixelBufferGetPixelFormatType(src),
+                ownFormat: OutputFormat(tenBit: use10Bit, fullRange: false).pixelFormatType)
             if handsOver {
                 PoolFrameCopier.mark(src)
                 if !loggedPoolHandOver {
@@ -1122,6 +1122,17 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
     /// GPU-side copy of a hw-deinterlace filter frame into a buffer from our own pool.
     /// Returns nil when the session or pool cannot be created or the transfer fails; the
     /// caller then passes the filter's buffer through as a last resort.
+    /// AE#1266: whether a VideoToolbox frame goes to the stage without the copy into our pool. A stage
+    /// reads the buffer and writes its own pool, so the copy is only needed for a frame it passes through,
+    /// and only a frame already in our format is handed over (the copy also converts range and depth).
+    /// Never a frame from the deinterlace graph: its buffers come from FFmpeg's hwframes pool, an
+    /// `AVBufferPool` that hands the same `CVPixelBuffer` to the next field as soon as `av_frame_unref`
+    /// runs after `emit`, whatever retains it, so the stage would read the next field's pixels. A decoder
+    /// output wraps the session's own buffer, which is only reused once nothing retains it.
+    static func handsOverUncopied(stageFollows: Bool, fromGraph: Bool, format: OSType, ownFormat: OSType) -> Bool {
+        stageFollows && !fromGraph && format == ownFormat
+    }
+
     private func transferToOwnPool(_ src: CVPixelBuffer) -> CVPixelBuffer? {
         if transferSession == nil {
             var session: VTPixelTransferSession?
