@@ -23,13 +23,20 @@ extension AetherEngine {
 
     /// The open profile every playback open uses (the probe, the loaders and the reload rebuild), so a
     /// new profile field reaches all of them. Audit LOAD-R202.
-    func playbackOpenProfile(options: LoadOptions, reader: IOReader? = nil) -> DemuxerOpenProfile {
+    func playbackOpenProfile(
+        options: LoadOptions,
+        reader: IOReader? = nil,
+        startPosition: Double? = nil
+    ) -> DemuxerOpenProfile {
         // Before probing, only an explicit audio-only request makes video parameters unnecessary.
         let activeReader = reader ?? customReader
-        let profile = Self.basePlaybackOpenProfile(
+        var profile = Self.basePlaybackOpenProfile(
             isLive: options.isLive,
             isHLSAudioOnly: options.audioOnly && activeReader is HLSLiveIngestReader
         )
+        if !options.isLive, !options.sequentialOrigin, let startPosition, startPosition > 10 {
+            profile = profile.withBoundedInitialFetch(DemuxerOpenProfile.playbackResume().boundedInitialFetch)
+        }
         return profile.withProbeBudget(
             probesize: options.probesize, maxAnalyzeDuration: options.maxAnalyzeDuration)
             .withSequentialOrigin(options.sequentialOrigin, declaredDuration: options.declaredDurationSeconds)
@@ -2680,7 +2687,7 @@ extension AetherEngine {
 
         // Reuse probe demuxer when present (avoids second avformat_open_input; also required for forward-only custom sources). Detach the open so @MainActor keeps ticking.
         // Capture the caller's probe budget (#68) before the detach: loadedOptions is @MainActor-isolated and unreachable inside the closure. Only used on the fallback open (probe absent).
-        let openProfile = playbackOpenProfile(options: loadedOptions)
+        let openProfile = playbackOpenProfile(options: loadedOptions, startPosition: startPosition)
         // Built on the main actor, captured into the detach: surfaces source stall/reconnect to playbackPhase (#85).
         let networkPhaseSink: @Sendable (ReaderNetworkPhase) -> Void = { [weak self] phase in
             self?.hop(for: generation) { [weak self] in self?.setReaderNetworkPhase(phase) }   // audit Vcore-101
@@ -2807,7 +2814,7 @@ extension AetherEngine {
 
         // Reuse probe demuxer (required for custom sources; no URL to reopen). Detach so @MainActor keeps ticking.
         // Caller's probe budget (#68) captured before the detach; only used on the fallback open (probe absent).
-        let openProfile = playbackOpenProfile(options: loadedOptions)
+        let openProfile = playbackOpenProfile(options: loadedOptions, startPosition: startPosition)
         // Built on the main actor, captured into the detach: surfaces source stall/reconnect to playbackPhase (#85).
         let networkPhaseSink: @Sendable (ReaderNetworkPhase) -> Void = { [weak self] phase in
             self?.hop(for: generation) { [weak self] in self?.setReaderNetworkPhase(phase) }   // audit Vcore-101

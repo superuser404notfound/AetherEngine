@@ -1124,6 +1124,34 @@ final class HLSLocalServer: @unchecked Sendable {
 
     // MARK: - Per-connection handler
 
+    /// Per-connection reusable buffers and socket-option state. Allocated once per keep-alive
+    /// worker thread and freed when the connection closes.
+    private final class ConnectionBuffers {
+        static let requestReadChunkSize = 4096
+        static let fileStreamChunkSize = 256 * 1024
+
+        let requestChunk: UnsafeMutablePointer<UInt8>
+        private var _fileStreamBuffer: UnsafeMutablePointer<UInt8>?
+        var lastReceiveTimeoutSec: Int = -1
+        var lastReceiveTimeoutUsec: Int32 = -1
+
+        init() {
+            self.requestChunk = UnsafeMutablePointer<UInt8>.allocate(capacity: Self.requestReadChunkSize)
+        }
+
+        func fileStreamBuffer() -> UnsafeMutablePointer<UInt8> {
+            if let existing = _fileStreamBuffer { return existing }
+            let fresh = UnsafeMutablePointer<UInt8>.allocate(capacity: Self.fileStreamChunkSize)
+            _fileStreamBuffer = fresh
+            return fresh
+        }
+
+        deinit {
+            requestChunk.deallocate()
+            _fileStreamBuffer?.deallocate()
+        }
+    }
+
     private func handleConnection(_ fd: Int32, acceptedAt: TimeInterval) {
         defer {
             stateLock.lock()
@@ -1137,6 +1165,7 @@ final class HLSLocalServer: @unchecked Sendable {
         // HTTP/1.1 keep-alive loop: AVPlayer reuses connections across segment fetches. Connection:close per-request tried 2026-05-20; Instruments showed it shifted the leak from libnetwork into a 570 MiB Malloc heap bucket instead (strictly worse; reverted).
         // Every request that comes back true passed the session token check in `processRequest`,
         // so after the first one the connection has shown it was handed a URL by this engine.
+        let buffers = ConnectionBuffers()
         var authenticated = false
         while true {
             stateLock.lock()
@@ -1147,8 +1176,8 @@ final class HLSLocalServer: @unchecked Sendable {
                 ? Self.uptimeSeconds() + Self.keepAliveIdleSeconds
                 : acceptedAt + unauthenticatedHeadDeadline
             guard let request = readHTTPRequest(
-                fd, firstByteDeadline: firstByteDeadline, authenticated: authenticated) else { return }
-            guard processRequest(request, on: fd, authenticated: authenticated) else { return }
+                fd, firstByteDeadline: firstByteDeadline, authenticated: authenticated, buffers: buffers) else { return }
+            guard processRequest(request, on: fd, authenticated: authenticated, buffers: buffers) else { return }
             authenticated = true
         }
     }
@@ -1162,13 +1191,16 @@ final class HLSLocalServer: @unchecked Sendable {
     /// unauthenticated connection also by `firstByteDeadline`. A peer sending one byte a minute
     /// used to keep a slot for as long as the head had room.
     private func readHTTPRequest(_ fd: Int32, firstByteDeadline: TimeInterval,
-                                 authenticated: Bool) -> Data? {
+                                 authenticated: Bool, buffers: ConnectionBuffers) -> Data? {
         var buffer = Data()
-        var chunk = [UInt8](repeating: 0, count: 4096)
         var deadline = firstByteDeadline
+        var firstRecv = true
         while true {
-            let remaining = deadline - Self.uptimeSeconds()
-            guard remaining > 0, Self.setReceiveTimeout(fd, seconds: remaining) else {
+            let remaining = (firstRecv && authenticated)
+                ? Self.keepAliveIdleSeconds
+                : (deadline - Self.uptimeSeconds())
+            firstRecv = false
+            guard remaining > 0, Self.setReceiveTimeoutIfNeeded(fd, seconds: remaining, buffers: buffers) else {
                 // A stranger that never finished a head is expected noise on a LAN listener, and
                 // one line each would let it scroll the host's log ring.
                 EngineLog.emit("[HLSLocalServer] request head deadline passed fd=\(fd) bytes=\(buffer.count)"
@@ -1176,9 +1208,7 @@ final class HLSLocalServer: @unchecked Sendable {
                                category: .hlsServer, level: authenticated ? .info : .verbose)
                 return nil
             }
-            let n = chunk.withUnsafeMutableBufferPointer { ptr -> Int in
-                recv(fd, ptr.baseAddress, ptr.count, 0)
-            }
+            let n = recv(fd, buffers.requestChunk, ConnectionBuffers.requestReadChunkSize, 0)
             if n == 0 {
                 if buffer.isEmpty { return nil }
                 emitRequestProblem("[HLSLocalServer] peer EOF mid-request fd=\(fd)",
@@ -1200,7 +1230,7 @@ final class HLSLocalServer: @unchecked Sendable {
             if buffer.isEmpty {
                 deadline = min(deadline, Self.uptimeSeconds() + Self.requestHeadSeconds)
             }
-            buffer.append(chunk, count: n)
+            buffer.append(buffers.requestChunk, count: n)
             if let end = findHeadersTerminator(buffer) {
                 return buffer.prefix(end + 4)
             }
@@ -1212,12 +1242,23 @@ final class HLSLocalServer: @unchecked Sendable {
         }
     }
 
-    private static func setReceiveTimeout(_ fd: Int32, seconds: TimeInterval) -> Bool {
+    private static func setReceiveTimeoutIfNeeded(_ fd: Int32, seconds: TimeInterval,
+                                                  buffers: ConnectionBuffers) -> Bool {
         let whole = Int(seconds)
-        var timeout = timeval(
-            tv_sec: whole, tv_usec: Int32(max(1, (seconds - Double(whole)) * 1_000_000)))
-        return setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout,
-                          socklen_t(MemoryLayout<timeval>.size)) == 0
+        let frac = Int32((seconds - Double(whole)) * 1_000_000)
+        // Darwin treats {0, 0} as infinite timeout; clamp sub-microsecond positive waits to 1 us.
+        let usec: Int32 = (whole == 0 && frac <= 0) ? 1 : max(0, frac)
+        if buffers.lastReceiveTimeoutSec == whole && buffers.lastReceiveTimeoutUsec == usec {
+            return true
+        }
+        var timeout = timeval(tv_sec: whole, tv_usec: usec)
+        let ok = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout,
+                            socklen_t(MemoryLayout<timeval>.size)) == 0
+        if ok {
+            buffers.lastReceiveTimeoutSec = whole
+            buffers.lastReceiveTimeoutUsec = usec
+        }
+        return ok
     }
 
     private static func uptimeSeconds() -> TimeInterval {
@@ -1256,7 +1297,8 @@ final class HLSLocalServer: @unchecked Sendable {
             category: .hlsServer)
     }
 
-    private func processRequest(_ request: Data, on fd: Int32, authenticated: Bool) -> Bool {
+    private func processRequest(_ request: Data, on fd: Int32, authenticated: Bool,
+                                buffers: ConnectionBuffers) -> Bool {
         byteCounterLock.lock()
         _requestCount &+= 1
         byteCounterLock.unlock()
@@ -1585,7 +1627,8 @@ final class HLSLocalServer: @unchecked Sendable {
                         let outcome = send200File(fd: fd, path: normalizedPath,
                                                   fileURL: url,
                                                   contentType: "video/mp4",
-                                                  segmentIndex: index)
+                                                  segmentIndex: index,
+                                                  buffers: buffers)
                         // A cache entry can outlive its file, and that answer is a retriable 503: the
                         // request is not answered yet, so it says nothing about the placement.
                         switch outcome.body {
@@ -1707,12 +1750,36 @@ final class HLSLocalServer: @unchecked Sendable {
     static let chunkFrameTrailer = Data("\r\n".utf8)
     static let chunkedFinal = Data("0\r\n\r\n".utf8)
 
+    /// Formats `<hex size>\r\n` into `buf` (caller supplies at least 24 bytes) with zero heap allocations.
+    private static func formatChunkHeader(size: Int, into buf: UnsafeMutablePointer<UInt8>) -> Int {
+        var value = UInt64(bitPattern: Int64(max(0, size)))
+        var digits: (UInt64, UInt64) = (0, 0) // 16 hex digits max for UInt64
+        var count = 0
+        withUnsafeMutableBytes(of: &digits) { raw in
+            let d = raw.bindMemory(to: UInt8.self)
+            repeat {
+                let nibble = UInt8(value & 0xF)
+                d[count] = nibble < 10 ? (0x30 &+ nibble) : (0x61 &+ (nibble &- 10))
+                count += 1
+                value >>= 4
+            } while value != 0
+            for i in 0..<count {
+                buf[i] = d[count - 1 - i]
+            }
+        }
+        buf[count] = 0x0D // '\r'
+        buf[count + 1] = 0x0A // '\n'
+        return count + 2
+    }
+
     /// Body for a progressively delivered segment: one chunk per read (usually the fragment the muxer
     /// just flushed), the final chunk once the sealed segment is read to its end. Returns false
     /// without the final chunk when the producer abandons the segment.
     private func sendProgressiveBody(fd: Int32, path: String, reader: ProgressiveSegmentReader) -> Bool {
         let provider = self.provider
         var sent = 0
+        var hdrStorage: (UInt64, UInt64, UInt64) = (0, 0, 0) // 24-byte stack buffer for "<hex>\r\n"
+        var trailer: (UInt8, UInt8) = (0x0D, 0x0A)
         while true {
             // A client that left mid-segment ends the serve at once, not when the producer is done.
             beginWaitingMediaServe(fd)
@@ -1720,11 +1787,27 @@ final class HLSLocalServer: @unchecked Sendable {
             endWaitingMediaServe(fd)
             switch next {
             case .bytes(let data):
-                guard writeAll(fd: fd, data: Self.chunkFrameHeader(size: data.count), path: "\(path) [chunk size]"),
-                      writeAll(fd: fd, data: data, path: path),
-                      writeAll(fd: fd, data: Self.chunkFrameTrailer, path: "\(path) [chunk trailer]") else {
-                    return false
+                guard !data.isEmpty else { continue }
+                let ok = withUnsafeMutableBytes(of: &hdrStorage) { hdrRaw -> Bool in
+                    let hdrPtr = hdrRaw.baseAddress!.assumingMemoryBound(to: UInt8.self)
+                    let hdrLen = Self.formatChunkHeader(size: data.count, into: hdrPtr)
+                    return data.withUnsafeBytes { dataRaw -> Bool in
+                        guard let dataBase = dataRaw.baseAddress else { return false }
+                        return withUnsafeBytes(of: &trailer) { trailerRaw -> Bool in
+                            var iovs = (
+                                iovec(iov_base: UnsafeMutableRawPointer(hdrPtr), iov_len: hdrLen),
+                                iovec(iov_base: UnsafeMutableRawPointer(mutating: dataBase), iov_len: data.count),
+                                iovec(iov_base: UnsafeMutableRawPointer(mutating: trailerRaw.baseAddress!), iov_len: 2)
+                            )
+                            return withUnsafeMutablePointer(to: &iovs) { tuplePtr in
+                                tuplePtr.withMemoryRebound(to: iovec.self, capacity: 3) { iovPtr in
+                                    writevAll(fd: fd, iovecs: iovPtr, count: 3, path: path)
+                                }
+                            }
+                        }
+                    }
                 }
+                guard ok else { return false }
                 sent += data.count
                 provider?.didDeliverProgressiveChunk(index: reader.index)
             case .finished:
@@ -1747,22 +1830,43 @@ final class HLSLocalServer: @unchecked Sendable {
         }
     }
 
-    /// Body for an early-header serve: the whole segment as one chunk. Four separate send()
-    /// calls so mmap-backed segment Data is never copied into a Swift heap buffer.
+    /// Body for an early-header serve: the whole segment as one chunk. Uses writev() so mmap-backed
+    /// segment Data is never copied into a Swift heap buffer and framing goes out in a single syscall.
     private func sendChunkedBody(fd: Int32, path: String, data: Data) -> Bool {
         EngineLog.emit(
             "[HLSLocalServer] -> 200 \(path) bytes=\(data.count) type=video/mp4 [chunked, early header]",
             category: .hlsServer, level: .verbose)
-        guard writeAll(fd: fd, data: Self.chunkFrameHeader(size: data.count), path: "\(path) [chunk size]"),
-              writeAll(fd: fd, data: data, path: path),
-              writeAll(fd: fd, data: Self.chunkFrameTrailer, path: "\(path) [chunk trailer]"),
-              writeAll(fd: fd, data: Self.chunkedFinal, path: "\(path) [chunk final]") else {
-            return false
+        guard !data.isEmpty else {
+            return writeAll(fd: fd, data: Self.chunkedFinal, path: "\(path) [chunk final]")
         }
-        return true
+        var hdrStorage: (UInt64, UInt64, UInt64) = (0, 0, 0)
+        // Combined chunk trailer ("\r\n") + terminating zero chunk ("0\r\n\r\n").
+        var trailerFinal: (UInt8, UInt8, UInt8, UInt8, UInt8, UInt8, UInt8) = (
+            0x0D, 0x0A, 0x30, 0x0D, 0x0A, 0x0D, 0x0A
+        )
+        return withUnsafeMutableBytes(of: &hdrStorage) { hdrRaw -> Bool in
+            let hdrPtr = hdrRaw.baseAddress!.assumingMemoryBound(to: UInt8.self)
+            let hdrLen = Self.formatChunkHeader(size: data.count, into: hdrPtr)
+            return data.withUnsafeBytes { dataRaw -> Bool in
+                guard let dataBase = dataRaw.baseAddress else { return false }
+                return withUnsafeBytes(of: &trailerFinal) { endRaw -> Bool in
+                    var iovs = (
+                        iovec(iov_base: UnsafeMutableRawPointer(hdrPtr), iov_len: hdrLen),
+                        iovec(iov_base: UnsafeMutableRawPointer(mutating: dataBase), iov_len: data.count),
+                        iovec(iov_base: UnsafeMutableRawPointer(mutating: endRaw.baseAddress!), iov_len: 7)
+                    )
+                    return withUnsafeMutablePointer(to: &iovs) { tuplePtr in
+                        tuplePtr.withMemoryRebound(to: iovec.self, capacity: 3) { iovPtr in
+                            writevAll(fd: fd, iovecs: iovPtr, count: 3, path: path)
+                        }
+                    }
+                }
+            }
+        }
     }
 
-    /// Shared response-header builder. Header and body are sent in two separate send() calls: data may be mmap-backed and must NOT be copied via Data.append (would materialize segment into Swift heap, defeating the BSD-socket rewrite).
+    /// Shared response-header builder. Header and body are gathered via writev() so mmap-backed data
+    /// is never copied via Data.append (would materialize segment into Swift heap).
     private static func responseHeader(
         status: String, contentLength: Int, contentType: String?
     ) -> Data {
@@ -1785,10 +1889,24 @@ final class HLSLocalServer: @unchecked Sendable {
         EngineLog.emit("[HLSLocalServer] -> 200 \(path) bytes=\(data.count) type=\(contentType)",
                        category: .hlsServer, level: .verbose)
 
-        guard writeAll(fd: fd, data: headerData, path: "\(path) [header]") else {
-            return false
+        if data.isEmpty {
+            return writeAll(fd: fd, data: headerData, path: "\(path) [header]")
         }
-        return writeAll(fd: fd, data: data, path: path)
+        return headerData.withUnsafeBytes { hdrRaw -> Bool in
+            guard let hdrBase = hdrRaw.baseAddress else { return false }
+            return data.withUnsafeBytes { dataRaw -> Bool in
+                guard let dataBase = dataRaw.baseAddress else { return false }
+                var iovs = (
+                    iovec(iov_base: UnsafeMutableRawPointer(mutating: hdrBase), iov_len: headerData.count),
+                    iovec(iov_base: UnsafeMutableRawPointer(mutating: dataBase), iov_len: data.count)
+                )
+                return withUnsafeMutablePointer(to: &iovs) { tuplePtr in
+                    tuplePtr.withMemoryRebound(to: iovec.self, capacity: 2) { iovPtr in
+                        writevAll(fd: fd, iovecs: iovPtr, count: 2, path: path)
+                    }
+                }
+            }
+        }
     }
 
     /// What a file-backed serve answered with, alongside whether the write went through. AE#418
@@ -1797,10 +1915,21 @@ final class HLSLocalServer: @unchecked Sendable {
     enum FileServeBody { case segment, refusal, retry }
 
     private func send200File(fd: Int32, path: String, fileURL: URL, contentType: String,
-                             segmentIndex: Int? = nil) -> (body: FileServeBody, writeSucceeded: Bool) {
-        let fsAttrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path)
-        let fileSize = (fsAttrs?[.size] as? Int) ?? 0
-        if fileSize == 0 {
+                             segmentIndex: Int? = nil,
+                             buffers: ConnectionBuffers) -> (body: FileServeBody, writeSucceeded: Bool) {
+        let fileFd = fileURL.withUnsafeFileSystemRepresentation { fsPath -> Int32 in
+            guard let fsPath else { return -1 }
+            return open(fsPath, O_RDONLY)
+        }
+        var fileSize = 0
+        if fileFd >= 0 {
+            var st = stat()
+            if fstat(fileFd, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG, st.st_size > 0 {
+                fileSize = Int(st.st_size)
+            }
+        }
+        guard fileFd >= 0, fileSize > 0 else {
+            if fileFd >= 0 { close(fileFd) }
             let reason = "file \(fileURL.lastPathComponent) missing or empty"
             // #50 / AE#451: the in-range-is-never-404 rule belongs to the index, not to the path
             // that answers it. A cache entry can outlive its file (a sibling session's stale-dir
@@ -1814,6 +1943,7 @@ final class HLSLocalServer: @unchecked Sendable {
             }
             return (.refusal, send404(fd: fd, path: path, reason: reason))
         }
+        defer { close(fileFd) }
 
         let headerData = Self.responseHeader(status: "200 OK", contentLength: fileSize, contentType: contentType)
 
@@ -1823,8 +1953,10 @@ final class HLSLocalServer: @unchecked Sendable {
         guard writeAll(fd: fd, data: headerData, path: "\(path) [header]") else {
             return (.segment, false)
         }
-        return (.segment, streamFileToSocket(fileURL: fileURL, socketFd: fd, path: path,
-                                             expectedLength: fileSize))
+        return (.segment, streamFileToSocket(fileFd: fileFd, socketFd: fd, path: path,
+                                             expectedLength: fileSize,
+                                             buffer: buffers.fileStreamBuffer(),
+                                             chunkSize: ConnectionBuffers.fileStreamChunkSize))
     }
 
     static func requestHeader(named name: String, in lines: [String]) -> String? {
@@ -1938,6 +2070,49 @@ final class HLSLocalServer: @unchecked Sendable {
         return .notFound
     }
 
+    /// Blocking gather-write loop over POSIX `iovec` elements, cleanly advancing across partial writes.
+    /// Mutates `iovecs` in place as bytes are drained. `SO_NOSIGPIPE` on the socket prevents SIGPIPE.
+    private func writevAll(fd: Int32, iovecs: UnsafeMutablePointer<iovec>, count: Int, path: String) -> Bool {
+        var total = 0
+        for i in 0..<count { total += iovecs[i].iov_len }
+        if total == 0 { return true }
+
+        var idx = 0
+        while idx < count {
+            if iovecs[idx].iov_len == 0 {
+                idx += 1
+                continue
+            }
+            let n = Darwin.writev(fd, iovecs.advanced(by: idx), Int32(count - idx))
+            if n < 0 {
+                let err = errno
+                if err == EINTR { continue }
+                EngineLog.emit("[HLSLocalServer] writev failed for \(path): errno=\(err)",
+                               category: .hlsServer)
+                return false
+            }
+            if n == 0 {
+                EngineLog.emit("[HLSLocalServer] writev returned 0 for \(path)",
+                               category: .hlsServer)
+                return false
+            }
+            var remaining = n
+            while idx < count, remaining > 0 {
+                let len = iovecs[idx].iov_len
+                if remaining >= len {
+                    remaining -= len
+                    idx += 1
+                } else {
+                    iovecs[idx].iov_base = iovecs[idx].iov_base?.advanced(by: remaining)
+                    iovecs[idx].iov_len = len - remaining
+                    remaining = 0
+                }
+            }
+        }
+        bumpBytesSent(total)
+        return true
+    }
+
     /// Blocking send loop. Uses withUnsafeBytes so mmap-backed Data stays mmap-backed (kernel page-faults in only the bytes copied to the socket send buffer, no heap accumulation).
     private func writeAll(fd: Int32, data: Data, path: String) -> Bool {
         var written = 0
@@ -1967,28 +2142,15 @@ final class HLSLocalServer: @unchecked Sendable {
         return true
     }
 
-    /// Chunked file -> socket stream (256 KB buffer). sendfile(2) tried first but is SIGSYS'd by tvOS sandbox; reverted to read+send. expectedLength must match Content-Length exactly: a file that grew or shrank between stat and read would shift HTTP framing on the keep-alive connection. Short file fails the response (closes connection) rather than leaving the client waiting.
-    private func streamFileToSocket(fileURL: URL, socketFd: Int32, path: String,
-                             expectedLength: Int) -> Bool {
-        let handle: FileHandle
-        do {
-            handle = try FileHandle(forReadingFrom: fileURL)
-        } catch {
-            EngineLog.emit("[HLSLocalServer] file open failed \(path): \(error)",
-                           category: .hlsServer)
-            return false
-        }
-        let fileFd = handle.fileDescriptor
-        defer { try? handle.close() }
-
-        let chunkSize = 256 * 1024
-        let buffer = UnsafeMutablePointer<UInt8>.allocate(capacity: chunkSize)
-        defer { buffer.deallocate() }
-
+    /// Chunked file -> socket stream using a caller-owned reusable 256 KB buffer. sendfile(2) tried first but is SIGSYS'd by tvOS sandbox; reverted to read+send. expectedLength must match Content-Length exactly: a file that grew or shrank between fstat and read would shift HTTP framing on the keep-alive connection. Short file fails the response (closes connection) rather than leaving the client waiting.
+    private func streamFileToSocket(fileFd: Int32, socketFd: Int32, path: String,
+                                    expectedLength: Int,
+                                    buffer: UnsafeMutablePointer<UInt8>,
+                                    chunkSize: Int) -> Bool {
         var totalSent: Int = 0
         while true {
             if totalSent >= expectedLength {
-                // File grew after stat; do not send excess bytes.
+                // File grew after fstat; do not send excess bytes.
                 bumpBytesSent(totalSent)
                 bumpSendfileBytes(totalSent)
                 return true
@@ -1996,7 +2158,7 @@ final class HLSLocalServer: @unchecked Sendable {
             let want = min(chunkSize, expectedLength - totalSent)
             let nRead = read(fileFd, buffer, want)
             if nRead == 0 {
-                // File shrank after stat; fail to avoid framing desync.
+                // File shrank after fstat; fail to avoid framing desync.
                 EngineLog.emit(
                     "[HLSLocalServer] short file \(path): sent=\(totalSent) expected=\(expectedLength)",
                     category: .hlsServer

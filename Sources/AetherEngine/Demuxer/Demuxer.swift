@@ -280,6 +280,20 @@ struct DemuxerOpenProfile: Sendable {
         return copy
     }
 
+    /// A copy of `self` with `boundedInitialFetch` set, chainable like `withProbeBudget`.
+    func withBoundedInitialFetch(_ bytes: Int64?) -> DemuxerOpenProfile {
+        var copy = self
+        copy.boundedInitialFetch = bytes
+        return copy
+    }
+
+    /// Open profile for a playback load that will seek to a resume offset immediately after open:
+    /// bounds the initial byte-0 fetch so an open-ended `bytes=0-` GET does not stream ahead past
+    /// the header/probe before the resume seek lands. Keeps `playback` probe and AVIO tuning intact.
+    static func playbackResume(boundedInitialFetch: Int64 = 4 * 1024 * 1024) -> DemuxerOpenProfile {
+        playback.withBoundedInitialFetch(boundedInitialFetch)
+    }
+
     /// Open profile for the #79 wedged-restart fresh reopen (#93 residual). The 44 s device
     /// restart was find_stream_info re-paying the FULL playback probe budget (50 MB / 60 s)
     /// over an already-starved link, so the reopen shrinks the budget instead of skipping the
@@ -523,16 +537,6 @@ public final class Demuxer: @unchecked Sendable {
     }
     private var generatedPTSStreams: Set<Int32> = []
 
-    /// #112 round 11: whether `seekByteEstimate` has what it needs (a resolved byte size and a positive
-    /// duration). The side reader caps the timestamp-seek attempt tight when this is true, because the
-    /// verified estimate is a cheaper, bounded way to position on an index-less source.
-    func canByteEstimate(knownDuration: Double) -> Bool {
-        guard knownDuration > 0 else { return false }
-        accessLock.lock()
-        defer { accessLock.unlock() }
-        return avioProvider?.resolvedByteSize != nil
-    }
-
     /// The source's size in bytes as the reader resolved it, nil when the origin never said.
     var resolvedSourceByteSize: Int64? {
         accessLock.lock()
@@ -550,6 +554,9 @@ public final class Demuxer: @unchecked Sendable {
 
     // Memory probe: compare against RSS growth; 0 for file:// sources.
     var avioBytesFetched: Int64 { avioProvider?.cumulativeBytesFetched ?? 0 }
+
+    /// Measured throughput of recent source reads in bytes per second, or 0 when unavailable.
+    var measuredBytesPerSecond: Double { avioProvider?.measuredBytesPerSecond ?? 0 }
 
     // Forward-only custom sources report false.
     var isSourceSeekable: Bool { avioProvider?.isSeekable ?? true }
@@ -1549,7 +1556,6 @@ public final class Demuxer: @unchecked Sendable {
         // #87: the subtitle side demuxer opts out of find_stream_info. avformat_open_input already
         // carries codec_id / codec_type for every subtitle track (container header / PMT), and
         // reclassifyAttachedPictures only exists to bound the find_stream_info cost, so both are skipped.
-        // The reader runs `resolveStreamInfo()` on demand if its target stream's codec is unresolved.
         guard !openProfile.skipStreamInfo else {
             logStreams(ctx)
             return
@@ -1730,28 +1736,41 @@ public final class Demuxer: @unchecked Sendable {
 
     /// Whether `find_stream_info` would chase this stream for a parameter playback never reads. (#858)
     ///
-    /// `has_codec_parameters` fails a PGS stream until it knows a width, and only a decoded
-    /// presentation composition segment carries one. PGS is sparse (the first cue of a film can sit
-    /// minutes in), so a single such track holds the probe to its whole byte ceiling: 50 MiB and
-    /// ~14 s on the reported remote Matroska source with four of them. Nothing downstream needs that
-    /// width from the probe: `EmbeddedSubtitleDecoder` takes the canvas from the PCS it decodes and
-    /// falls back to the video size, the same footing the subtitle side reader has stood on since
-    /// it stopped probing at all (#87). The codec must already be known; `AV_CODEC_ID_NONE` is a
-    /// stream still being identified.
-    static func subtitleNeedsNoProbe(codecID: AVCodecID, codecType: AVMediaType) -> Bool {
-        codecType == AVMEDIA_TYPE_SUBTITLE && codecID == AV_CODEC_ID_HDMV_PGS_SUBTITLE
+    /// `has_codec_parameters` fails a bitmap subtitle stream (PGS, DVB, VobSub/DVD, XSUB) until it
+    /// knows non-zero width and height, and sparse bitmap cues can sit minutes into a title, holding
+    /// the probe to its entire byte ceiling (50 MiB / ~14 s on remote sources). Nothing downstream
+    /// needs probed dimensions: `EmbeddedSubtitleDecoder` takes PGS canvas from the PCS, lets DVB
+    /// resolve its own DDS or EN 300 743 720x576 default without pre-seeding (AE#971), lets VobSub
+    /// parse extradata `size:` or seed from video dimensions (AE#993), and seeds XSUB from video
+    /// dimensions. The codec must already be known; `AV_CODEC_ID_NONE` is a stream still being
+    /// identified.
+    static func subtitleNeedsNoProbe(codecID: AVCodecID, codecType: AVMediaType,
+                                     width: Int32 = 0, height: Int32 = 0) -> Bool {
+        guard codecType == AVMEDIA_TYPE_SUBTITLE, width == 0 || height == 0 else { return false }
+        switch codecID {
+        case AV_CODEC_ID_HDMV_PGS_SUBTITLE,
+             AV_CODEC_ID_DVB_SUBTITLE,
+             AV_CODEC_ID_DVD_SUBTITLE,
+             AV_CODEC_ID_XSUB:
+            return true
+        default:
+            return false
+        }
     }
 
-    /// Park PGS tracks as ATTACHMENT for the duration of the probe, the lever `parkUnresolvableAudio`
-    /// uses, so the pass stops once audio and video are known. The restore follows the probe because
-    /// `find_stream_info` writes its context back over `codecpar`; the caller sees the same track it
-    /// would have after a full-budget probe that never met a cue, width 0. (#858)
+    /// Park unprobed bitmap subtitle tracks (PGS/DVB/DVD/XSUB with zero width or height) as
+    /// ATTACHMENT for the duration of the probe, the lever `parkUnresolvableAudio` uses, so the pass
+    /// stops once audio and video are known. The restore follows the probe because `find_stream_info`
+    /// writes its context back over `codecpar`; the caller sees the same track it would have after a
+    /// full-budget probe that never met a cue, width 0. (#858)
     private func parkPGSSubtitles(_ ctx: UnsafeMutablePointer<AVFormatContext>) -> [Int] {
         var parked: [Int] = []
         for i in 0..<Int(ctx.pointee.nb_streams) {
             guard let codecpar = ctx.pointee.streams[i]?.pointee.codecpar,
                   Self.subtitleNeedsNoProbe(codecID: codecpar.pointee.codec_id,
-                                            codecType: codecpar.pointee.codec_type)
+                                            codecType: codecpar.pointee.codec_type,
+                                            width: codecpar.pointee.width,
+                                            height: codecpar.pointee.height)
             else { continue }
             codecpar.pointee.codec_type = AVMEDIA_TYPE_ATTACHMENT
             parked.append(i)
@@ -2477,33 +2496,6 @@ public final class Demuxer: @unchecked Sendable {
             return found || videoPackets >= Self.alternativeTransferVideoPacketBudget
         }
         return found
-    }
-
-    /// Run a bounded `avformat_find_stream_info` on an already-open context (#87). Used by the subtitle
-    /// side reader as a fallback when its target stream's codec is still unresolved after a `skipStreamInfo`
-    /// open (a container that does not declare the subtitle codec in its header). The probe budget applied
-    /// at open already caps the pass, so this stays bounded by the side demuxer's subtitle-sized ceiling.
-    func resolveStreamInfo() {
-        accessLock.lock()
-        defer { accessLock.unlock() }
-        guard let ctx = formatContext else { return }
-        reclassifyAttachedPictures(ctx)
-        let parkedAttachments = parkUnnamedAttachments(ctx)
-        _ = avformat_find_stream_info(ctx, nil)
-        unparkUnnamedAttachments(ctx, parkedAttachments)
-        refreshStreamTableLocked(rebuildTracks: true)
-    }
-
-    /// True if the stream at `index` is missing or carries no resolved codec yet (`AV_CODEC_ID_NONE`).
-    /// The side reader uses this to decide whether a `skipStreamInfo` open needs a `resolveStreamInfo()`
-    /// fallback before handing the stream to `EmbeddedSubtitleDecoder` (#87).
-    func streamCodecUnresolved(at index: Int32) -> Bool {
-        accessLock.lock()
-        defer { accessLock.unlock() }
-        guard let ctx = formatContext, index >= 0, index < ctx.pointee.nb_streams,
-              let stream = ctx.pointee.streams[Int(index)],
-              let codecpar = stream.pointee.codecpar else { return true }
-        return codecpar.pointee.codec_id == AV_CODEC_ID_NONE
     }
 
     private func logStreams(_ ctx: UnsafeMutablePointer<AVFormatContext>) {
@@ -4837,6 +4829,24 @@ public final class Demuxer: @unchecked Sendable {
         closeRequestLock.unlock()
         provider?.markClosed()
         cancelOwnedSourceReader()
+    }
+
+    /// Wake a blocked AVIO read without permanently closing the demuxer or provider.
+    /// Safe to call outside `accessLock` so a blocked `readPacket()` unwinds and releases `accessLock`.
+    func interruptActiveRead() {
+        avioProvider?.interruptActiveRead()
+    }
+
+    /// Clear a prior `interruptActiveRead()` latch on the provider and reset any transient
+    /// AVIO error/eof flags on `formatContext.pb` so subsequent reads/seeks succeed cleanly.
+    func clearReadInterrupt() {
+        avioProvider?.clearReadInterrupt()
+        accessLock.lock()
+        defer { accessLock.unlock() }
+        if let pb = formatContext?.pointee.pb {
+            pb.pointee.error = 0
+            pb.pointee.eof_reached = 0
+        }
     }
 
     /// Static metadata probes only. Strong ownership outlives the native interrupt callback.

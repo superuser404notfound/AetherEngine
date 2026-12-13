@@ -60,6 +60,8 @@ final class SegmentCache: @unchecked Sendable {
     let hardDiskLimitBytes: Int?
     let freeDiskReserveBytes: Int
     private var stagingReservations: [URL: Int] = [:]
+    /// Running sum of `stagingReservations.values` so admission checks stay O(1).
+    private var stagingReservedTotalBytes: Int = 0
     private var hardDiskWaiters = 0
     private var hardDiskRejectedWrites = 0
     private let nativeLiveDVRPolicy: LiveDVRRetentionPolicy?
@@ -138,6 +140,9 @@ final class SegmentCache: @unchecked Sendable {
     private var diskAdmissionMissTarget: Int?
 
     let sessionDir: URL
+    /// Precomputed path prefixes for O(1) sessionDir containment checks without per-write URL standardization.
+    private let rawSessionDirPrefix: String
+    private let standardizedSessionDirPath: String
 
     /// AE#451: the `SessionDirectoryLiveness` marker held for as long as this cache lives. -1 means
     /// unheld (open or flock failed); such a session is swept by age like before AE#451.
@@ -148,6 +153,16 @@ final class SegmentCache: @unchecked Sendable {
     /// Monotonic across prunes; NOT decremented by pruneOutsideWindow. Lets VideoSegmentProvider
     /// detect gaps below the producer's write head after eviction erases them from indexRange().
     private var _highestStoredIndex: Int = -1
+    /// Active producer write frontier for the current playback sequence. Unlike `_highestStoredIndex`,
+    /// this follows the active producer's current position and clears on non-sequential target jumps,
+    /// so stale high-index bands from earlier scenes become evictable extras instead of pinning the
+    /// hard window.
+    private var activeProducerFrontierIndex: Int = -1
+    /// Monotonic access counter and per-index recency table (bumped on store/adopt/peek/fetch) so
+    /// out-of-window extras under `retentionBudgetBytes` are evicted by LRU recency rather than
+    /// spatial distance, keeping alternating A/B scenes warm on disk.
+    private var accessGeneration: UInt64 = 0
+    private var lastAccessedGeneration: [Int: UInt64] = [:]
     private var _totalStoredCount: Int = 0
 
     /// Audit SEG-4: every stored generation of an index gets its own file name, so a URL names exactly
@@ -238,6 +253,9 @@ final class SegmentCache: @unchecked Sendable {
         // aether-segments/ prefix lets sweepStaleSessionDirs() find sibling dirs from crashed sessions.
         let baseDir = baseDirectory ?? Self.defaultBaseDirectory
         self.sessionDir = baseDir.appendingPathComponent(sessionID, isDirectory: true)
+        let rawPath = self.sessionDir.path
+        self.rawSessionDirPrefix = rawPath.hasSuffix("/") ? rawPath : (rawPath + "/")
+        self.standardizedSessionDirPath = self.sessionDir.standardizedFileURL.path
         do {
             try FileManager.default.createDirectory(at: sessionDir,
                                                     withIntermediateDirectories: true,
@@ -415,7 +433,7 @@ final class SegmentCache: @unchecked Sendable {
             }
         }
         condition.lock()
-        stagingReservations.removeValue(forKey: fileURL)
+        removeStagingReservationLocked(for: fileURL)
         // store racing close() must not resurrect bookkeeping; entry would point into deleted sessionDir.
         guard !closed else {
             condition.unlock()
@@ -437,6 +455,8 @@ final class SegmentCache: @unchecked Sendable {
             entryBytes[index] = data.count
             _totalBytes += data.count
             if index > _highestStoredIndex { _highestStoredIndex = index }
+            activeProducerFrontierIndex = index
+            touchAccessLocked(index)
             _totalStoredCount &+= 1
             lineages[index] = nil
         }
@@ -483,7 +503,7 @@ final class SegmentCache: @unchecked Sendable {
         condition.lock()
         // Sealed or not, this staging file is no longer being written; a failed rename deleted it, so
         // its reservation goes too, and the muxer no longer remembers the path (audit SEG-204).
-        stagingReservations.removeValue(forKey: stagingPath)
+        removeStagingReservationLocked(for: stagingPath)
         if inProgress[index] == stagingPath {
             inProgress.removeValue(forKey: index)
             stagingProgress &+= 1
@@ -515,6 +535,8 @@ final class SegmentCache: @unchecked Sendable {
             entryBytes[index] = byteCount
             _totalBytes += byteCount
             if index > _highestStoredIndex { _highestStoredIndex = index }
+            activeProducerFrontierIndex = index
+            touchAccessLocked(index)
             _totalStoredCount &+= 1
             // A later epoch produced what an earlier one passed over: a re-anchor moved the
             // boundaries and this index is no longer a hole (#358).
@@ -575,6 +597,8 @@ final class SegmentCache: @unchecked Sendable {
         entryBytes.removeAll(keepingCapacity: false)
         videoReaches.removeAll(keepingCapacity: false)
         lineages.removeAll(keepingCapacity: false)
+        lastAccessedGeneration.removeAll(keepingCapacity: false)
+        activeProducerFrontierIndex = -1
         _totalBytes = 0
         condition.unlock()
 
@@ -611,7 +635,8 @@ final class SegmentCache: @unchecked Sendable {
             return (0, 0)
         }
         var adoptedBytes = 0
-        for entry in moved {
+        var maxAdoptedIndex = -1
+        for entry in moved.sorted(by: { $0.index < $1.index }) {
             if let oldBytes = entryBytes[entry.index] { _totalBytes -= oldBytes }
             entries[entry.index] = entry.url
             entryBytes[entry.index] = entry.bytes
@@ -620,7 +645,12 @@ final class SegmentCache: @unchecked Sendable {
             _totalBytes += entry.bytes
             adoptedBytes += entry.bytes
             if entry.index > _highestStoredIndex { _highestStoredIndex = entry.index }
+            if entry.index > maxAdoptedIndex { maxAdoptedIndex = entry.index }
+            touchAccessLocked(entry.index)
             _totalStoredCount &+= 1
+        }
+        if maxAdoptedIndex > activeProducerFrontierIndex {
+            activeProducerFrontierIndex = maxAdoptedIndex
         }
         // The folds describe the source, not the session: a hole the old pumps passed over is one
         // the new ones will pass over too, and the #358 arms count across restarts on purpose. From
@@ -675,11 +705,14 @@ final class SegmentCache: @unchecked Sendable {
         initSegment = nil
         initVersions.removeAll(keepingCapacity: false)
         inProgress.removeAll(keepingCapacity: false)
-        stagingReservations.removeAll(keepingCapacity: false)
+        clearStagingReservationsLocked()
         sealedFromStaging.removeAll(keepingCapacity: false)
         sealedStagingOrder.removeAll(keepingCapacity: false)
+        lastAccessedGeneration.removeAll(keepingCapacity: false)
+        accessGeneration = 0
         _totalBytes = 0
         _highestStoredIndex = -1
+        activeProducerFrontierIndex = -1
         _producerParked = false
         _parkedSinceStore = false
         condition.broadcast()
@@ -759,17 +792,75 @@ final class SegmentCache: @unchecked Sendable {
         volumeProbeLock.unlock()
     }
 
+    /// Fast-path check for free volume reserve while `condition` is held: never performs filesystem
+    /// I/O. Returns true iff a fresh cached volume probe has room for `freeDiskReserveBytes + bytes`
+    /// and deducts `bytes` from the cached headroom; returns false to fall back to the unlocked probe.
+    private func tryAdmitCachedFreeVolume(bytes: Int) -> Bool {
+        guard reusesVolumeCapacity else { return false }
+        let (required, overflow) = Int64(freeDiskReserveBytes).addingReportingOverflow(Int64(bytes))
+        guard !overflow else { return false }
+        let now = DispatchTime.now()
+        volumeProbeLock.lock()
+        defer { volumeProbeLock.unlock() }
+        guard var probe = volumeProbe,
+              Double(now.uptimeNanoseconds &- probe.at.uptimeNanoseconds) / 1e9 < Self.volumeCapacityReuseSeconds
+        else { return false }
+        let availableBeforeWrite = probe.free - probe.admittedSince
+        guard availableBeforeWrite >= required else { return false }
+        probe.admittedSince += Int64(bytes)
+        volumeProbe = probe
+        return true
+    }
+
+    /// Fast containment check that avoids per-write `standardizedFileURL` allocations on the normal
+    /// staging path while falling back to canonical path comparison for symlinks or foreign paths.
+    private func isPathDirectlyInSessionDir(_ path: URL) -> Bool {
+        let rawPath = path.path
+        if rawPath.hasPrefix(rawSessionDirPrefix) {
+            let remainder = rawPath.dropFirst(rawSessionDirPrefix.count)
+            if !remainder.isEmpty && !remainder.contains("/") && remainder != "." && remainder != ".." {
+                return true
+            }
+        }
+        return path.deletingLastPathComponent().standardizedFileURL.path == standardizedSessionDirPath
+    }
+
+    /// Must be called with condition held.
+    private func addStagingReservationLocked(_ bytes: Int, for path: URL) {
+        stagingReservations[path, default: 0] += bytes
+        stagingReservedTotalBytes += bytes
+    }
+
+    /// Must be called with condition held.
+    private func removeStagingReservationLocked(for path: URL) {
+        if let removed = stagingReservations.removeValue(forKey: path) {
+            stagingReservedTotalBytes -= removed
+        }
+    }
+
+    /// Must be called with condition held.
+    private func clearStagingReservationsLocked() {
+        stagingReservations.removeAll(keepingCapacity: false)
+        stagingReservedTotalBytes = 0
+    }
+
+    /// Must be called with condition held.
+    private func touchAccessLocked(_ index: Int) {
+        accessGeneration &+= 1
+        lastAccessedGeneration[index] = accessGeneration
+    }
+
     func stagingWriteAdmission(path: URL, bytes: Int, waitForConsumer: Bool = false,
                                shouldStop: () -> Bool = { false }) -> SegmentWriteAdmission {
         guard !shouldStop() else { return .cancelled }
         guard hardDiskLimitBytes != nil || freeDiskReserveBytes > 0 else { return .admitted }
-        guard bytes >= 0, path.deletingLastPathComponent().standardizedFileURL == sessionDir.standardizedFileURL
+        guard bytes >= 0, isPathDirectlyInSessionDir(path)
         else { return .invalidRequest }
         let limit = hardDiskLimitBytes ?? Int.max
         while !shouldStop() {
             condition.lock()
             guard !closed else { condition.unlock(); return .cancelled }
-            let staged = stagingReservations.values.reduce(0, +)
+            let staged = stagingReservedTotalBytes
             let own = stagingReservations[path] ?? 0
             guard bytes <= limit, own <= limit - bytes else {
                 hardDiskRejectedWrites += 1
@@ -779,6 +870,13 @@ final class SegmentCache: @unchecked Sendable {
             let need = max(0, _totalBytes + staged - (limit - bytes))
             let doomed = evictHardDiskHistoryLocked(bytesNeeded: need)
             let hasRoom = _totalBytes + staged <= limit - bytes
+            if hasRoom && (freeDiskReserveBytes == 0 || tryAdmitCachedFreeVolume(bytes: bytes)) {
+                addStagingReservationLocked(bytes, for: path)
+                condition.unlock()
+                for url in doomed { try? FileManager.default.removeItem(at: url) }
+                if !doomed.isEmpty { onResidentSetChanged?() }
+                return .admitted
+            }
             condition.unlock()
             for url in doomed { try? FileManager.default.removeItem(at: url) }
             if !doomed.isEmpty { onResidentSetChanged?() }
@@ -802,9 +900,9 @@ final class SegmentCache: @unchecked Sendable {
                     }
                 }
                 condition.lock()
-                let stillFits = !closed && _totalBytes + stagingReservations.values.reduce(0, +) <= limit - bytes
+                let stillFits = !closed && _totalBytes + stagingReservedTotalBytes <= limit - bytes
                 if stillFits {
-                    stagingReservations[path, default: 0] += bytes
+                    addStagingReservationLocked(bytes, for: path)
                     condition.unlock()
                     return .admitted
                 }
@@ -833,7 +931,7 @@ final class SegmentCache: @unchecked Sendable {
 
     func discardStagingReservation(path: URL) {
         condition.lock()
-        stagingReservations.removeValue(forKey: path)
+        removeStagingReservationLocked(for: path)
         condition.broadcast()
         condition.unlock()
     }
@@ -869,6 +967,7 @@ final class SegmentCache: @unchecked Sendable {
                 _totalBytes -= bytes
                 videoReaches.removeValue(forKey: index)
                 lineages.removeValue(forKey: index)
+                lastAccessedGeneration.removeValue(forKey: index)
                 doomed.append(url)
             }
         }
@@ -890,6 +989,7 @@ final class SegmentCache: @unchecked Sendable {
             fetchFloor = index
             fetchFront = index
             diskAdmissionMissTarget = index
+            activeProducerFrontierIndex = -1
         } else {
             if diskAdmissionMissTarget != nil, index > fetchFront + 1 {
                 // A gap starts a new fetch sequence; the earlier backward recovery was abandoned.
@@ -924,6 +1024,10 @@ final class SegmentCache: @unchecked Sendable {
     /// the playhead anchor there would re-open the #207 collapse the anchor exists to prevent.
     private func trackFetchSequenceLocked(_ index: Int) {
         if index > fetchFront + 1 || index < fetchFront - backwardWindow {
+            if fetchFront >= 0 {
+                // Non-sequential seek jump: old producer frontier belongs to the abandoned scene.
+                activeProducerFrontierIndex = -1
+            }
             fetchFloor = index
             fetchFront = index
         } else {
@@ -946,6 +1050,9 @@ final class SegmentCache: @unchecked Sendable {
     func peekURL(index: Int) -> URL? {
         condition.lock()
         let fileURL = entries[index]
+        if fileURL != nil {
+            touchAccessLocked(index)
+        }
         condition.unlock()
         guard let url = fileURL else { return nil }
         guard FileManager.default.fileExists(atPath: url.path) else {
@@ -967,6 +1074,7 @@ final class SegmentCache: @unchecked Sendable {
         _totalBytes -= entryBytes.removeValue(forKey: index) ?? 0
         videoReaches.removeValue(forKey: index)
         lineages.removeValue(forKey: index)
+        lastAccessedGeneration.removeValue(forKey: index)
         condition.broadcast()
         condition.unlock()
         EngineLog.emit("[SegmentCache] seg-\(index) vanished from disk; entry dropped (AE#451)",
@@ -982,6 +1090,7 @@ final class SegmentCache: @unchecked Sendable {
     func fetch(index: Int, timeout: TimeInterval = 15.0) -> Data? {
         condition.lock()
         if let url = entries[index] {
+            touchAccessLocked(index)
             condition.unlock()
             return readOrDrop(index: index, url: url)
         }
@@ -994,6 +1103,9 @@ final class SegmentCache: @unchecked Sendable {
             if !condition.wait(until: deadline) { break }
         }
         let fileURL = entries[index]
+        if fileURL != nil {
+            touchAccessLocked(index)
+        }
         condition.unlock()
         guard let url = fileURL else { return nil }
         return readOrDrop(index: index, url: url)
@@ -1010,6 +1122,7 @@ final class SegmentCache: @unchecked Sendable {
         condition.lock()
         if !closed {
             inProgress[index] = stagingPath
+            activeProducerFrontierIndex = index
             condition.broadcast()
         }
         condition.unlock()
@@ -1085,6 +1198,7 @@ final class SegmentCache: @unchecked Sendable {
         condition.lock()
         while true {
             if let url = entries[index] {
+                touchAccessLocked(index)
                 condition.unlock()
                 return readOrDrop(index: index, url: url).map { .data($0) }
             }
@@ -1164,6 +1278,7 @@ final class SegmentCache: @unchecked Sendable {
             entries.removeValue(forKey: k)
             videoReaches.removeValue(forKey: k)
             lineages.removeValue(forKey: k)
+            lastAccessedGeneration.removeValue(forKey: k)
             doomed.append(url)
         }
         _evictionCount += doomed.count
@@ -1229,7 +1344,7 @@ final class SegmentCache: @unchecked Sendable {
         condition.lock()
         defer { condition.unlock() }
         let lo = currentTargetIndex - backwardWindow
-        let hi = max(currentTargetIndex + forwardWindow, _highestStoredIndex)
+        let hi = max(currentTargetIndex + forwardWindow, activeProducerFrontierIndex)
         var hardFloor = 0
         for (index, bytes) in entryBytes where index >= lo && index <= hi {
             hardFloor += bytes
@@ -1254,7 +1369,7 @@ final class SegmentCache: @unchecked Sendable {
             cleanupResult: _lastCleanupResult,
             lastFailure: _lastFailure,
             hardLimitBytes: hardDiskLimitBytes,
-            stagingBytes: stagingReservations.values.reduce(0, +),
+            stagingBytes: stagingReservedTotalBytes,
             freeDiskReserveBytes: freeDiskReserveBytes,
             rejectedDiskWrites: hardDiskRejectedWrites,
             diskAdmissionWaiting: hardDiskWaiters > 0
@@ -1492,6 +1607,7 @@ final class SegmentCache: @unchecked Sendable {
         _totalBytes -= entryBytes.removeValue(forKey: index) ?? 0
         videoReaches.removeValue(forKey: index)
         lineages.removeValue(forKey: index)
+        lastAccessedGeneration.removeValue(forKey: index)
         _evictionCount += 1
         condition.broadcast()
         condition.unlock()
@@ -1515,6 +1631,7 @@ final class SegmentCache: @unchecked Sendable {
         condition.lock()
         defer { condition.unlock() }
         _highestStoredIndex = -1
+        activeProducerFrontierIndex = -1
     }
 
     var count: Int {
@@ -1641,16 +1758,15 @@ final class SegmentCache: @unchecked Sendable {
 
     // MARK: - Internal
 
-    /// Prune to [currentTarget - backwardWindow, max(currentTarget + forwardWindow, highestStoredIndex)].
+    /// Prune to [currentTarget - backwardWindow, max(currentTarget + forwardWindow, activeProducerFrontierIndex)].
     /// Must be called with condition held.
-    /// hi anchors on highestStoredIndex so a transient backward refetch (AVPlayer audio handover)
-    /// doesn't evict already-produced forward segments (repro: seg0..25 produced, refetch seg4 -> target=4
-    /// pruned seg15+, stalled when playback reached seg15).
-    /// With a retention budget (#93 / Sodalite#32), entries outside that hard window survive,
-    /// nearest-to-target first, while the cache's total footprint fits the budget; the window itself
-    /// is never evicted even when it alone exceeds the budget. Nearest-first eviction from the far
-    /// ends keeps each side of the resident span contiguous, so the provider's residency gate
-    /// (a resident backward target = no producer restart) holds across the whole retained span.
+    /// hi anchors on `activeProducerFrontierIndex` (not session-monotonic `_highestStoredIndex`) so a
+    /// transient backward refetch (AVPlayer audio handover) keeps already-produced forward segments
+    /// (repro: seg0..25 produced, refetch seg4 -> target=4 must not prune seg15+), while a scene jump
+    /// releases stale high-index bands into evictable extras instead of pinning them permanently.
+    /// With a retention budget (#93 / Sodalite#32), entries outside that hard window survive by LRU
+    /// access recency while the cache's total footprint fits the budget, keeping alternating A/B scenes
+    /// warm on disk; the hard window itself is never evicted even when it alone exceeds the budget.
     private func pruneOutsideWindow() -> [URL] {
         if let limits = nativeLiveDVRPolicy?.snapshot {
             var keptBytes = entryBytes.reduce(0) { $0 + (isNativeLiveMandatory($1.key) ? $1.value : 0) }
@@ -1666,28 +1782,33 @@ final class SegmentCache: @unchecked Sendable {
                     entryBytes.removeValue(forKey: index)
                     videoReaches.removeValue(forKey: index)
                     lineages.removeValue(forKey: index)
+                    lastAccessedGeneration.removeValue(forKey: index)
                     doomed.append(url)
                 }
             }
             return doomed
         }
         let lo = currentTargetIndex - backwardWindow
-        let hi = max(currentTargetIndex + forwardWindow, _highestStoredIndex)
+        let hi = max(currentTargetIndex + forwardWindow, activeProducerFrontierIndex)
         var doomed: [URL] = []
         if retentionBudgetBytes > 0 {
-            var extras: [(index: Int, bytes: Int)] = []
+            var extras: [(index: Int, bytes: Int, recency: UInt64)] = []
             var keptBytes = 0
             for (k, _) in entries {
                 let bytes = entryBytes[k] ?? 0
                 if k < lo || k > hi {
-                    extras.append((k, bytes))
+                    extras.append((k, bytes, lastAccessedGeneration[k] ?? 0))
                 } else {
                     keptBytes += bytes
                 }
             }
             guard !extras.isEmpty else { return [] }
-            extras.sort { abs($0.index - currentTargetIndex) < abs($1.index - currentTargetIndex) }
-            for (k, bytes) in extras {
+            // Keep most recently accessed extras first; tie-break by proximity to currentTargetIndex.
+            extras.sort { lhs, rhs in
+                if lhs.recency != rhs.recency { return lhs.recency > rhs.recency }
+                return abs(lhs.index - currentTargetIndex) < abs(rhs.index - currentTargetIndex)
+            }
+            for (k, bytes, _) in extras {
                 if keptBytes + bytes <= retentionBudgetBytes {
                     keptBytes += bytes
                 } else if let url = entries[k] {
@@ -1696,6 +1817,7 @@ final class SegmentCache: @unchecked Sendable {
                     entries.removeValue(forKey: k)
                     videoReaches.removeValue(forKey: k)
                     lineages.removeValue(forKey: k)
+                    lastAccessedGeneration.removeValue(forKey: k)
                     doomed.append(url)
                 }
             }
@@ -1709,6 +1831,7 @@ final class SegmentCache: @unchecked Sendable {
                 entries.removeValue(forKey: k)
                 videoReaches.removeValue(forKey: k)
                 lineages.removeValue(forKey: k)
+                lastAccessedGeneration.removeValue(forKey: k)
                 doomed.append(url)
             }
         }

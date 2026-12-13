@@ -1048,10 +1048,15 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
             pendingInits.append(section)
         }
         let carried = streamInitSection
-        return try await withThrowingTaskGroup(of: (Int, Data).self) { group -> BatchOutcome in
+        let canStreamJoinSegment0 = !sniffedFirstSegment
+            && role == .mainVideo
+            && resolved.first.map {
+                $0.segment.crypt == nil && $0.segment.initSection == nil && $0.segment.byteRange == nil
+            } == true
+        return try await withThrowingTaskGroup(of: BatchFetchItem.self) { group -> BatchOutcome in
             var nextToSpawn = 0
             var nextToCommit = 0
-            var ready: [Int: Data] = [:]
+            var ready: [Int: (bytes: Data, streamedToFIFO: Bool)] = [:]
             // Init sections land under negative keys, -1 - their index in `pendingInits`.
             var initBytes: [HLSInitSection: Data] = [:]
             if let carried { initBytes[carried.section] = carried.bytes }
@@ -1064,11 +1069,15 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
                 while nextToSpawn < resolved.count,
                       nextToSpawn < nextToCommit + currentWindow(),
                       isDue(nextToSpawn) {
-                    spawnFetch(
-                        into: &group,
-                        index: nextToSpawn,
-                        item: resolved[nextToSpawn]
-                    )
+                    if nextToSpawn == 0, canStreamJoinSegment0 {
+                        spawnProgressiveJoinFetch(into: &group, index: 0, item: resolved[0])
+                    } else {
+                        spawnFetch(
+                            into: &group,
+                            index: nextToSpawn,
+                            item: resolved[nextToSpawn]
+                        )
+                    }
                     nextToSpawn += 1
                 }
             }
@@ -1081,11 +1090,16 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
             for (offset, section) in pendingInits.enumerated() {
                 group.addTask {
                     do {
-                        return (-1 - offset, try await self.fetchInitSection(section, mediaURL: mediaURL))
+                        return BatchFetchItem(
+                            index: -1 - offset,
+                            bytes: try await self.fetchInitSection(section, mediaURL: mediaURL),
+                            streamedToFIFO: false,
+                            closedFIFO: false
+                        )
                     } catch {
                         if Task.isCancelled || error is CancellationError { throw error }
                         initFailures.withLock { $0[section] = error }
-                        return (-1 - offset, Data())
+                        return BatchFetchItem(index: -1 - offset, bytes: Data(), streamedToFIFO: false, closedFIFO: false)
                     }
                 }
             }
@@ -1098,15 +1112,20 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
                     spawnDue()
                     continue
                 }
-                guard let (index, bytes) = try await group.next() else { break }
-                if index < 0 {
-                    initBytes[pendingInits[-1 - index]] = bytes
-                } else {
-                    ready[index] = bytes
+                guard let item = try await group.next() else { break }
+                if item.closedFIFO {
+                    group.cancelAll()
+                    return .closed
                 }
-                while let head = ready[nextToCommit] {
+                if item.index < 0 {
+                    initBytes[pendingInits[-1 - item.index]] = item.bytes
+                } else {
+                    ready[item.index] = (item.bytes, item.streamedToFIFO)
+                }
+                while let entry = ready[nextToCommit] {
+                    let head = entry.bytes
                     let segment = resolved[nextToCommit].segment
-                    if !head.isEmpty, let section = segment.initSection, initBytes[section] == nil {
+                    if !entry.streamedToFIFO, !head.isEmpty, let section = segment.initSection, initBytes[section] == nil {
                         break // its init section is still in flight
                     }
                     ready[nextToCommit] = nil
@@ -1116,6 +1135,12 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
                         // timestamp handling rides on the producer's PTS-leap rebase
                         // heuristic downstream; a deterministic force-cut hint is a P2 item.
                         EngineLog.emit("[HLSIngest] discontinuity seam before segment \(segment.uri)", category: .engine)
+                    }
+                    if entry.streamedToFIFO {
+                        // Bytes were already streamed in order into `fifo` after format publication.
+                        sniffedFirstSegment = true
+                        onDelivered(nextToCommit - 1)
+                        continue
                     }
                     if head.isEmpty { // 404: slid out of the provider window
                         onDelivered(nextToCommit - 1)
@@ -1228,12 +1253,107 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
             && allowsSpeculativeOverlap(readerOriginURL: readerOriginURL, targetURL: keyURL)
     }
 
+    private struct BatchFetchItem: Sendable {
+        let index: Int
+        let bytes: Data
+        let streamedToFIFO: Bool
+        let closedFIFO: Bool
+    }
+
+    /// Leading bytes buffered before deciding whether a clear main-video join segment can stream
+    /// progressively into `ByteFIFO` while the rest of the segment downloads.
+    static let progressiveTSProbeBytes = 4096
+
+    /// Validates aligned 188-byte MPEG-TS sync bytes (`0x47`) and confirms both a PAT (PID 0x0000)
+    /// and a referenced PMT (table_id 0x02) are present in the leading probe prefix.
+    static func passesProgressiveTSProbe(_ bytes: Data) -> Bool {
+        let stride = 188
+        guard bytes.count >= stride * 3 else { return false }
+        let buf = [UInt8](bytes)
+        let packetCount = buf.count / stride
+        var pmtPIDs: Set<Int> = []
+
+        for packet in 0..<packetCount {
+            let off = packet * stride
+            guard buf[off] == 0x47 else { return false }
+            let tei = (buf[off + 1] & 0x80) != 0
+            let afc = (buf[off + 3] >> 4) & 0x03
+            if packet < 3, tei || afc == 0 { return false }
+            guard !tei, (afc & 0x01) != 0 else { continue }
+
+            let pid = (Int(buf[off + 1] & 0x1F) << 8) | Int(buf[off + 2])
+            let pusi = (buf[off + 1] & 0x40) != 0
+            guard pid == 0x0000, pusi else { continue }
+
+            var pos = off + 4
+            if (afc & 0x02) != 0 {
+                guard pos < off + stride else { continue }
+                pos += 1 + Int(buf[pos])
+            }
+            guard pos < off + stride else { continue }
+            pos += 1 + Int(buf[pos]) // pointer field
+            let packetEnd = off + stride
+            guard pos + 8 <= packetEnd, buf[pos] == 0x00 else { continue }
+            let sectionLength = (Int(buf[pos + 1] & 0x0F) << 8) | Int(buf[pos + 2])
+            let entriesStart = pos + 8
+            let entriesEnd = min(packetEnd, pos + 3 + max(0, sectionLength - 4))
+            var entry = entriesStart
+            while entry + 4 <= entriesEnd {
+                let programNumber = (Int(buf[entry]) << 8) | Int(buf[entry + 1])
+                let pmtPID = (Int(buf[entry + 2] & 0x1F) << 8) | Int(buf[entry + 3])
+                if programNumber != 0 { pmtPIDs.insert(pmtPID) }
+                entry += 4
+            }
+        }
+        guard !pmtPIDs.isEmpty else { return false }
+
+        for packet in 0..<packetCount {
+            let off = packet * stride
+            let tei = (buf[off + 1] & 0x80) != 0
+            let afc = (buf[off + 3] >> 4) & 0x03
+            guard !tei, (afc & 0x01) != 0 else { continue }
+            let pid = (Int(buf[off + 1] & 0x1F) << 8) | Int(buf[off + 2])
+            let pusi = (buf[off + 1] & 0x40) != 0
+            guard pmtPIDs.contains(pid), pusi else { continue }
+
+            var pos = off + 4
+            if (afc & 0x02) != 0 {
+                guard pos < off + stride else { continue }
+                pos += 1 + Int(buf[pos])
+            }
+            guard pos < off + stride else { continue }
+            pos += 1 + Int(buf[pos]) // pointer field
+            if pos < off + stride, buf[pos] == 0x02 {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Streams clear `.mainVideo` join segment 0 into `ByteFIFO` as chunks arrive once the first
+    /// 4 KB passes TS sync + PAT/PMT validation, while sibling tasks prefetch `index >= 1` in parallel.
+    private func spawnProgressiveJoinFetch(
+        into group: inout ThrowingTaskGroup<BatchFetchItem, Error>,
+        index: Int,
+        item: (segment: HLSMediaSegment, url: URL, keyURL: URL?)
+    ) {
+        group.addTask {
+            let result = try await self.streamFirstMainVideoSegment(item.url, duration: item.segment.duration)
+            return BatchFetchItem(
+                index: index,
+                bytes: result.bytes,
+                streamedToFIFO: result.streamedToFIFO,
+                closedFIFO: result.closedFIFO
+            )
+        }
+    }
+
     /// One in-flight prefetch: fetch plus (for AES-128 sources) inline decrypt. When both origins
     /// allow overlap and the key is not cached, the key fetch starts in parallel with the
     /// segment download and coalesces with sibling tasks sharing the same key URI. Classification
     /// stays on the ordered commit path (TS sync byte is only visible in plaintext).
     private func spawnFetch(
-        into group: inout ThrowingTaskGroup<(Int, Data), Error>,
+        into group: inout ThrowingTaskGroup<BatchFetchItem, Error>,
         index: Int,
         item: (segment: HLSMediaSegment, url: URL, keyURL: URL?)
     ) {
@@ -1255,7 +1375,9 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
 
             let fetched = try await self.fetchSegment(item.url, duration: item.segment.duration,
                                                       byteRange: item.segment.byteRange)
-            guard !fetched.isEmpty, let crypt = item.segment.crypt else { return (index, fetched) }
+            guard !fetched.isEmpty, let crypt = item.segment.crypt else {
+                return BatchFetchItem(index: index, bytes: fetched, streamedToFIFO: false, closedFIFO: false)
+            }
             guard let keyURL = item.keyURL else {
                 throw HLSIngestError.segmentDecryptFailed(reason: "unresolvable key URI")
             }
@@ -1268,7 +1390,12 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
                     }
                 }
             })
-            return (index, try self.decryptSegment(fetched, key: key, crypt: crypt))
+            return BatchFetchItem(
+                index: index,
+                bytes: try self.decryptSegment(fetched, key: key, crypt: crypt),
+                streamedToFIFO: false,
+                closedFIFO: false
+            )
         }
     }
 
@@ -1739,6 +1866,17 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
         position: OriginRequestBudget.QueuePosition? = nil,
         _ fetch: () async throws -> (Data, URLResponse)
     ) async throws -> (Data, URLResponse) {
+        try await withBudgetSlot(url, label: label, allowLeafOvercommit: allowLeafOvercommit, position: position) {
+            let result = try await fetch()
+            return (result, result.1)
+        }
+    }
+
+    private func withBudgetSlot<T>(
+        _ url: URL, label: String, allowLeafOvercommit: Bool = false,
+        position: OriginRequestBudget.QueuePosition? = nil,
+        _ work: () async throws -> (T, URLResponse?)
+    ) async throws -> T {
         try Task.checkCancellation()
         guard !isClosed else { throw CancellationError() }
         let budget = OriginRequestBudget.shared
@@ -1782,7 +1920,7 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
         }
         try transport.beginFetch()
         defer { transport.endFetch() }
-        let (data, response) = try await fetch()
+        let (value, response) = try await work()
         if let http = response as? HTTPURLResponse {
             if let responseURL = http.url,
                let cookieStorage = transport.cookieStorage,
@@ -1806,7 +1944,7 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
                 startLock.withLock { _playlistRetryAfter = retryAfter }
             }
         }
-        return (data, response)
+        return value
     }
 
     /// Bounded per-attempt admission wait (`10 s`, shorter than `unreachableRetryBudget = 12 s` and
@@ -1872,6 +2010,136 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
             throw HLSIngestError.playlistInvalid(reason: "non-UTF8 playlist")
         }
         return (try HLSPlaylistParser.parse(text), response.url ?? url)
+    }
+
+    private struct StreamedPartialSegmentFailure: Error {
+        let underlying: Error
+    }
+
+    /// Progressively streams clear `.mainVideo` join segment 0 into `fifo` once its leading 4 KB
+    /// passes TS sync + PAT/PMT validation. Falls back cleanly to buffered delivery if the segment
+    /// is shorter than 4 KB, returns 404, or does not pass the TS probe within the first 4 KB.
+    private func streamFirstMainVideoSegment(
+        _ url: URL,
+        duration: Double
+    ) async throws -> (bytes: Data, streamedToFIFO: Bool, closedFIFO: Bool) {
+        var lastFailure: Error = HLSIngestError.playlistUnreachable(status: -1)
+        let limit = BoundedFetch.segmentLimit(forDuration: duration)
+        var networkStartedAt: Date?
+        var contention = AdmissionRetry(retryBudget: transport.deadlines.admissionRetry)
+        var budget = Self.unreachableRetryBudget
+        var attempt = 0
+        while true {
+            if Task.isCancelled { throw CancellationError() }
+            var retryAfter: TimeInterval?
+            var status: Int?
+            do {
+                let request = self.makeRequest(url, byteRange: nil)
+                let outcome: ProgressiveJoinOutcome = try await withBudgetSlot(
+                    url, label: "ingest-segment", allowLeafOvercommit: contention.allowLeafOvercommit,
+                    position: contention.position
+                ) {
+                    let (stream, streamContinuation) = AsyncStream.makeStream(of: ProgressiveTSSegmentEvent.self)
+                    let delegate = ProgressiveTSSegmentDelegate(
+                        limit: limit,
+                        probeBytes: Self.progressiveTSProbeBytes,
+                        context: SourceNetworkDiagnostics.context(for: request),
+                        continuation: streamContinuation
+                    )
+                    defer { withExtendedLifetime(delegate) {} }
+                    let task = self.session.dataTask(with: request)
+                    task.delegate = delegate
+                    return try await withTaskCancellationHandler {
+                        task.resume()
+                        var didStream = false
+                        var terminal: ProgressiveJoinOutcome = .failed(URLError(.badServerResponse), streamedAny: false)
+                        var observedResponse: URLResponse?
+                        for await event in stream {
+                            switch event {
+                            case .chunk(let data):
+                                if !didStream {
+                                    didStream = true
+                                    self.publishSegmentFormat(hint: "mpegts", packedOffset90k: nil)
+                                }
+                                if !self.fifo.write(data) {
+                                    task.cancel()
+                                    return (.closedFIFO, observedResponse)
+                                }
+                            case .completedStreamed(let response):
+                                observedResponse = response
+                                terminal = .streamed
+                            case .completedBuffered(let data, let response):
+                                observedResponse = response
+                                terminal = .buffered(data, response)
+                            case .refused(let response):
+                                observedResponse = response
+                                terminal = .refused(response)
+                            case .exceeded:
+                                throw HLSIngestError.playlistInvalid(reason: "segment exceeds \(limit) bytes")
+                            case .failed(let error):
+                                terminal = .failed(error, streamedAny: didStream)
+                            }
+                        }
+                        return (terminal, observedResponse)
+                    } onCancel: {
+                        task.cancel()
+                    }
+                }
+                contention.reset()
+                switch outcome {
+                case .streamed:
+                    return (Data(), true, false)
+                case .closedFIFO:
+                    return (Data(), true, true)
+                case .buffered(let data, let response):
+                    let lastStatus = (response as? HTTPURLResponse)?.statusCode ?? -1
+                    if (200..<300).contains(lastStatus) {
+                        return (data, false, false)
+                    }
+                    lastFailure = HLSIngestError.playlistUnreachable(status: lastStatus)
+                    status = lastStatus
+                case .refused(let response):
+                    let lastStatus = (response as? HTTPURLResponse)?.statusCode ?? -1
+                    lastFailure = HLSIngestError.playlistUnreachable(status: lastStatus)
+                    status = lastStatus
+                    if lastStatus == 404 { return (Data(), false, false) }
+                    if (400..<500).contains(lastStatus) && lastStatus != 429 {
+                        throw HLSIngestError.playlistUnreachable(status: lastStatus)
+                    }
+                    retryAfter = (response as? HTTPURLResponse)?
+                        .value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init)
+                case .failed(let error, let didStream):
+                    if Task.isCancelled || (error as? URLError)?.code == .cancelled { throw error }
+                    // Once partial bytes of segment 0 reached the FIFO, retrying from byte 0 would
+                    // inject duplicate packets mid-stream; surface the transport error instead.
+                    if didStream { throw StreamedPartialSegmentFailure(underlying: error) }
+                    lastFailure = error
+                }
+            } catch let admission as BudgetAdmissionTimeoutError {
+                switch contention.next(after: admission, slotWaitOverride: budgetSlotWaitSecondsForTesting) {
+                case .now: continue
+                case .after(let delay): try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+                case .giveUp: throw URLError(.timedOut)
+                }
+                continue
+            } catch let partial as StreamedPartialSegmentFailure {
+                throw partial.underlying
+            } catch let error as HLSIngestError {
+                throw error
+            } catch {
+                if Task.isCancelled || (error as? URLError)?.code == .cancelled { throw error }
+                lastFailure = error
+            }
+            let netStart = networkStartedAt ?? Date()
+            networkStartedAt = netStart
+            attempt += 1
+            let delay = attempt <= 2 ? 0.5 * Double(attempt) : Self.retryWait(retryAfter: retryAfter)
+            budget = max(budget, Self.retryBudget(forStatus: status, error: lastFailure, afterDelivery: hasDeliveredSegment))
+            guard Date().addingTimeInterval(delay) < netStart.addingTimeInterval(budget) else {
+                throw lastFailure
+            }
+            try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+        }
     }
 
     private func fetchSegment(_ url: URL, duration: Double, byteRange: HLSByteRange?) async throws -> Data {
@@ -2232,5 +2500,150 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
     var inFlightKeyFetchCount: Int { transport.keyLock.withLock { transport.inFlightKeyFetches.count } }
     var inFlightKeyWaiterCount: Int {
         transport.keyLock.withLock { transport.inFlightKeyFetches.values.reduce(0) { $0 + $1.waiterCount } }
+    }
+}
+
+private enum ProgressiveJoinOutcome: Sendable {
+    case streamed
+    case closedFIFO
+    case buffered(Data, URLResponse)
+    case refused(URLResponse)
+    case failed(Error, streamedAny: Bool)
+}
+
+private enum ProgressiveTSSegmentEvent: Sendable {
+    case chunk(Data)
+    case completedStreamed(URLResponse?)
+    case completedBuffered(Data, URLResponse)
+    case refused(URLResponse)
+    case exceeded
+    case failed(Error)
+}
+
+/// URLSessionDataDelegate for progressive delivery of clear `.mainVideo` join segment 0.
+/// Buffers the first `probeBytes` (4 KB) to verify TS sync (`0x47`) + PAT/PMT; once verified,
+/// yields chunks immediately to the consumer task (without blocking URLSession's delegate queue).
+/// Reuses `EngineTLS.RedirectScrubbingDelegate` and `EngineTLS.resolve` for redirects and TLS.
+private final class ProgressiveTSSegmentDelegate: EngineTLS.RedirectScrubbingDelegate, URLSessionDataDelegate,
+    @unchecked Sendable
+{
+    private enum Verdict {
+        case refused
+        case exceeded
+    }
+
+    private let limit: Int
+    private let probeBytes: Int
+    private let trace: SourceNetworkDiagnostics.Trace
+    private let continuation: AsyncStream<ProgressiveTSSegmentEvent>.Continuation
+    private var prefixBuffer = Data()
+    private var totalBytes = 0
+    private var probeDecided = false
+    private var streaming = false
+    private var response: URLResponse?
+    private var verdict: Verdict?
+
+    init(
+        limit: Int,
+        probeBytes: Int,
+        context: SourceNetworkDiagnostics.Context?,
+        continuation: AsyncStream<ProgressiveTSSegmentEvent>.Continuation
+    ) {
+        self.limit = limit
+        self.probeBytes = probeBytes
+        self.trace = .init(role: .hlsSegment, context: context)
+        self.continuation = continuation
+        super.init(mergesIsolatedCookieJar: true)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
+        EngineTLS.resolve(challenge, completionHandler: completionHandler)
+    }
+
+    override func urlSession(_ session: URLSession, task: URLSessionTask,
+                             willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                             completionHandler: @escaping (URLRequest?) -> Void) {
+        trace.redirect(task: task, response: response, request: request)
+        super.urlSession(session, task: task, willPerformHTTPRedirection: response,
+                         newRequest: request, completionHandler: completionHandler)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        self.response = response
+        trace.response(task: dataTask, response: response)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? -1
+        guard (200..<300).contains(status) else {
+            verdict = .refused
+            completionHandler(.cancel)
+            return
+        }
+        let declared = response.expectedContentLength
+        guard declared <= Int64(limit) else {
+            verdict = .exceeded
+            completionHandler(.cancel)
+            return
+        }
+        if declared > 0 {
+            prefixBuffer.reserveCapacity(Int(min(declared, Int64(max(probeBytes, BoundedFetchReserve.ceiling)))))
+        }
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard verdict == nil, !data.isEmpty else { return }
+        guard totalBytes + data.count <= limit else {
+            verdict = .exceeded
+            prefixBuffer = Data()
+            dataTask.cancel()
+            return
+        }
+        totalBytes += data.count
+        if streaming {
+            continuation.yield(.chunk(data))
+            return
+        }
+        prefixBuffer.append(data)
+        if !probeDecided, prefixBuffer.count >= probeBytes {
+            probeDecided = true
+            if HLSLiveIngestReader.passesProgressiveTSProbe(prefixBuffer) {
+                streaming = true
+                let initial = prefixBuffer
+                prefixBuffer = Data()
+                continuation.yield(.chunk(initial))
+            }
+        }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        trace.completed(task: task, error: verdict == nil ? error : nil,
+                        phase: verdict == .exceeded ? .bodyLimitExceeded : .completed)
+        switch verdict {
+        case .refused?:
+            if let response {
+                continuation.yield(.refused(response))
+            } else {
+                continuation.yield(.failed(URLError(.badServerResponse)))
+            }
+        case .exceeded?:
+            continuation.yield(.exceeded)
+        case nil:
+            if let error {
+                continuation.yield(.failed(error))
+            } else if streaming {
+                continuation.yield(.completedStreamed(response))
+            } else if let response {
+                continuation.yield(.completedBuffered(prefixBuffer, response))
+            } else {
+                continuation.yield(.failed(URLError(.badServerResponse)))
+            }
+        }
+        continuation.finish()
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
+        trace.metrics(task: task, metrics: metrics)
     }
 }

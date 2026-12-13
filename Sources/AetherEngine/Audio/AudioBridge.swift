@@ -251,7 +251,13 @@ final class AudioBridge: @unchecked Sendable {
 
     private let srcTimeBase: AVRational
     private let mode: Mode
-    private var resampledFrame: UnsafeMutablePointer<AVFrame>?
+    /// Reusable single-thread scratch objects (guarded by `opLock`) to avoid per-packet/per-frame
+    /// AVFrame and resample plane heap allocations on the audio bridge hot path. Freed in `cleanup()`.
+    private var scratchSrcFrame: UnsafeMutablePointer<AVFrame>?
+    private var scratchResamplePlanes: [UnsafeMutablePointer<UInt8>] = []
+    private var scratchResampleCapacityBytes: Int = 0
+    private var scratchOutPtrs: [UnsafeMutablePointer<UInt8>?] = []
+    private var scratchEncFrame: UnsafeMutablePointer<AVFrame>?
 
     /// Encoder PTS counter in encoder time base, incremented by nb_samples/frame. FLAC demands monotonically
     /// increasing PTS in 1/sample_rate units.
@@ -903,6 +909,9 @@ final class AudioBridge: @unchecked Sendable {
             _ = swr_init(swr)
         }
         shapingStage?.reset()
+        if let ef = scratchEncFrame {
+            av_frame_unref(ef)
+        }
         rebaseFromNextSourcePTS = true
         consumedSource = nil
         lastPacketSource = nil
@@ -1070,9 +1079,8 @@ final class AudioBridge: @unchecked Sendable {
 
         // 1. Drain the decoder's internal delay.
         _ = avcodec_send_packet(dec, nil)
-        var srcFrame: UnsafeMutablePointer<AVFrame>? = av_frame_alloc()
-        defer { av_frame_free(&srcFrame) }
-        if let sf = srcFrame {
+        if let sf = borrowScratchSrcFrame() {
+            defer { av_frame_unref(sf) }
             while avcodec_receive_frame(dec, sf) >= 0 {
                 try? resampleAndPushIntoFIFO(srcFrame: sf, enc: enc, swr: swr, fifo: fifoPtr)
             }
@@ -1186,13 +1194,88 @@ final class AudioBridge: @unchecked Sendable {
         if encoderCodecpar != nil {
             avcodec_parameters_free(&encoderCodecpar)
         }
-        if resampledFrame != nil {
-            av_frame_free(&resampledFrame)
+        if scratchSrcFrame != nil {
+            av_frame_free(&scratchSrcFrame)
         }
+        if scratchEncFrame != nil {
+            av_frame_free(&scratchEncFrame)
+        }
+        freeScratchResampleBuffers()
         if let f = fifo {
             av_audio_fifo_free(f)
             fifo = nil
         }
+    }
+
+    private func borrowScratchSrcFrame() -> UnsafeMutablePointer<AVFrame>? {
+        if let existing = scratchSrcFrame {
+            av_frame_unref(existing)
+            return existing
+        }
+        let fresh = av_frame_alloc()
+        scratchSrcFrame = fresh
+        return fresh
+    }
+
+    private func ensureScratchResampleBuffers(planeCount: Int, bytesPerBuffer: Int) {
+        let required = max(bytesPerBuffer, 1)
+        guard scratchResamplePlanes.count != planeCount || required > scratchResampleCapacityBytes else {
+            return
+        }
+        freeScratchResampleBuffers()
+        scratchResamplePlanes.reserveCapacity(planeCount)
+        scratchOutPtrs.reserveCapacity(planeCount)
+        for _ in 0..<planeCount {
+            let ptr = UnsafeMutablePointer<UInt8>.allocate(capacity: required)
+            scratchResamplePlanes.append(ptr)
+            scratchOutPtrs.append(ptr)
+        }
+        scratchResampleCapacityBytes = required
+    }
+
+    private func freeScratchResampleBuffers() {
+        for ptr in scratchResamplePlanes {
+            ptr.deallocate()
+        }
+        scratchResamplePlanes.removeAll(keepingCapacity: false)
+        scratchOutPtrs.removeAll(keepingCapacity: false)
+        scratchResampleCapacityBytes = 0
+    }
+
+    private func prepareScratchEncFrame(
+        enc: UnsafeMutablePointer<AVCodecContext>,
+        chunkSize: Int32
+    ) -> UnsafeMutablePointer<AVFrame>? {
+        let of: UnsafeMutablePointer<AVFrame>
+        if let existing = scratchEncFrame {
+            of = existing
+        } else {
+            guard let fresh = av_frame_alloc() else { return nil }
+            scratchEncFrame = fresh
+            of = fresh
+        }
+        let sameShape = of.pointee.buf.0 != nil
+            && of.pointee.format == pcmSampleFmt.rawValue
+            && of.pointee.nb_samples == chunkSize
+            && of.pointee.sample_rate == enc.pointee.sample_rate
+            && av_channel_layout_compare(&of.pointee.ch_layout, &enc.pointee.ch_layout) == 0
+        if sameShape {
+            if av_frame_make_writable(of) >= 0 {
+                return of
+            }
+            av_frame_unref(of)
+        } else {
+            av_frame_unref(of)
+        }
+        of.pointee.format = pcmSampleFmt.rawValue
+        of.pointee.nb_samples = chunkSize
+        of.pointee.sample_rate = enc.pointee.sample_rate
+        guard av_channel_layout_copy(&of.pointee.ch_layout, &enc.pointee.ch_layout) >= 0,
+              av_frame_get_buffer(of, 0) >= 0 else {
+            av_frame_unref(of)
+            return nil
+        }
+        return of
     }
 
     // MARK: - Feed
@@ -1223,9 +1306,8 @@ final class AudioBridge: @unchecked Sendable {
         // with source-PTS=packet.pts like the video segments regardless of auto-trim.
         let packetPts = packet.pointee.pts
 
-        var srcFrame: UnsafeMutablePointer<AVFrame>? = av_frame_alloc()
-        defer { av_frame_free(&srcFrame) }
-        guard let sf = srcFrame else { return results }
+        guard let sf = borrowScratchSrcFrame() else { return results }
+        defer { av_frame_unref(sf) }
 
         // AE#1208: only the first frame a packet decodes to can be compared with the packet's time.
         var firstFrameOfPacket = true
@@ -1538,17 +1620,11 @@ final class AudioBridge: @unchecked Sendable {
             ? Int(outNbSamples) * Int(pcmBytesPerSample)
             : Int(outNbSamples) * Int(nChannels) * Int(pcmBytesPerSample)
 
-        // Allocate N (planar) or 1 (interleaved) buffer(s).
-        var buffers: [UnsafeMutablePointer<UInt8>] = []
-        buffers.reserveCapacity(bufferCount)
-        for _ in 0..<bufferCount {
-            buffers.append(UnsafeMutablePointer<UInt8>.allocate(capacity: bytesPerBuffer))
-        }
-        defer { for b in buffers { b.deallocate() } }
+        // Reuse N (planar) or 1 (interleaved) scratch buffer(s), growing only on larger frames.
+        ensureScratchResampleBuffers(planeCount: bufferCount, bytesPerBuffer: bytesPerBuffer)
 
         // Pointer array for swr_convert + FIFO write: single element interleaved, one per channel planar.
-        var outPtrs: [UnsafeMutablePointer<UInt8>?] = buffers.map { $0 }
-        let producedSamples = outPtrs.withUnsafeMutableBufferPointer { outBuf in
+        let producedSamples = scratchOutPtrs.withUnsafeMutableBufferPointer { outBuf in
             withUnsafeMutablePointer(to: &sf.pointee.extended_data) { srcPtr in
                 let srcReadOnly = UnsafeRawPointer(srcPtr.pointee)
                     .assumingMemoryBound(to: UnsafePointer<UInt8>?.self)
@@ -1567,7 +1643,7 @@ final class AudioBridge: @unchecked Sendable {
         }
 
         // av_audio_fifo_write takes void **data; the same array works for both layouts (FIFO knows the format).
-        let written = outPtrs.withUnsafeMutableBufferPointer { fifoBuf in
+        let written = scratchOutPtrs.withUnsafeMutableBufferPointer { fifoBuf in
             fifoBuf.baseAddress!.withMemoryRebound(
                 to: UnsafeMutableRawPointer?.self, capacity: bufferCount
             ) { rebound in
@@ -1666,16 +1742,8 @@ final class AudioBridge: @unchecked Sendable {
                 break
             }
 
-            // Pull chunkSize samples into a fresh AVFrame the encoder consumes.
-            var outFrame: UnsafeMutablePointer<AVFrame>? = av_frame_alloc()
-            defer { av_frame_free(&outFrame) }
-            guard let of = outFrame else { break }
-            of.pointee.format = pcmSampleFmt.rawValue
-            of.pointee.nb_samples = chunkSize
-            of.pointee.sample_rate = enc.pointee.sample_rate
-            av_channel_layout_copy(&of.pointee.ch_layout, &enc.pointee.ch_layout)
-            let allocRet = av_frame_get_buffer(of, 0)
-            if allocRet < 0 { break }
+            // Reuse scratchEncFrame (ensuring writable buffers via av_frame_make_writable before FIFO read).
+            guard let of = prepareScratchEncFrame(enc: enc, chunkSize: chunkSize) else { break }
 
             // FIFO read into the frame's data planes: interleaved uses data[0], planar uses data[0..N-1]
             // (data[] suffices: EAC3 caps 6 / FLAC 8 ch, below the 8-plane extended_data threshold, and PCM is packed).

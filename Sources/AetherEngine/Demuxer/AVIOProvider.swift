@@ -81,6 +81,16 @@ protocol AVIOProvider: AnyObject {
     /// AE#782: the demuxer was just repositioned for playback (a producer restart), so the next read
     /// that needs the network is where playback continues, not index work that returns. Default no-op.
     func notePlaybackRepositioned()
+
+    /// Measured throughput of recent source reads in bytes per second, or 0 when unavailable.
+    var measuredBytesPerSecond: Double { get }
+
+    /// Wake any currently blocked read so the demuxer can promptly unwind and release its lock
+    /// without permanently closing the provider. Default no-op.
+    func interruptActiveRead()
+
+    /// Clear a prior `interruptActiveRead()` latch so subsequent reads proceed normally. Default no-op.
+    func clearReadInterrupt()
 }
 
 extension AVIOProvider {
@@ -90,6 +100,9 @@ extension AVIOProvider {
     func notePlaybackRepositioned() {}
     var currentSourceOffset: Int64? { nil }
     var sourceSurvivesReopen: Bool { false }
+    var measuredBytesPerSecond: Double { 0 }
+    func interruptActiveRead() {}
+    func clearReadInterrupt() {}
 }
 
 /// The shared bookkeeping behind `AVIOProvider.beginReadByteBudget`. Not thread-safe: it lives on the

@@ -50,6 +50,17 @@ the public-API contract.
 
 ### Changed
 
+- **Faster slow-network opens, resumes, and seeks on HTTP VOD sources.**
+  - Cold Matroska opens and `SourcePrewarmFetcher` now parse the SeekHead once the head arrives to prefetch trailing Cues/Clusters rather than reconnecting after a missed 64 KB blind suffix. Prewarm shares `AVIOReader`'s pooled `URLSession` and can be adopted mid-flight once 256 KB have arrived.
+  - Resumed VOD playback caps the initial byte-0 fetch via `DemuxerOpenProfile.playbackResume()` and avoids a redundant zero seek when starting past segment 0.
+  - Sparse unprobed bitmap subtitle tracks (DVB, DVD/VobSub, XSUB, and PGS with zero dimensions) are parked during `find_stream_info`, avoiding multi-megabyte probes before playback can start.
+  - Producer restarts reversibly interrupt an active `AVIOReader` read via `interruptActiveRead()` without poisoning transport state, `MarchRateTracker` bootstraps restart-vs-march choices from measured source throughput and keyframe byte deltas, `AVIOReader.effectiveForwardLimit` scales forward skip distance with measured bandwidth, and seek reconnects spill aligned 4 MiB blocks from the persistent window into `DetourBlockCache`.
+  - `SegmentCache` anchors retention to the active producer frontier and evicts out-of-window extras by LRU recency rather than monotonic high-water distance.
+
+- **Lower CPU, lock, and allocation overhead in live ingest, muxing, audio bridging, and loopback delivery.**
+  - Clear MPEG-TS live ingest segment 0 now streams progressively into `ByteFIFO` after verifying TS sync and PAT/PMT on the first 4 KB.
+  - `MP4SegmentMuxer` batches staging notifications, triggers early `init.mp4` flushing once the first video keyframe and audio packet arrive across codecs, `FragmentSplitter` parses boxes via `UInt32` FourCC and coalesces headers, `AudioBridge` reuses scratch frames and resampling buffers, and `HLSLocalServer` uses `writev`, `open`/`fstat`, and per-connection reusable I/O buffers.
+
 - **SD upscaling finishes with Lanczos-3 instead of MetalFX, and runs without MetalFX at all.** The automatic scaler ran
   VideoToolbox super resolution, then MetalFX, and needed MetalFX and tvOS 27.2 for SD. Now the ML pass is followed by
   Lanczos-3, and a device without an ML factor (an A12 Apple TV) gets Lanczos-3 alone. The quality is the same (49.26

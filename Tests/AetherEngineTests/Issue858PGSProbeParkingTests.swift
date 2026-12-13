@@ -16,11 +16,25 @@ import AetherLibavformat
 @Suite("PGS tracks parked out of the playback probe")
 struct Issue858PGSProbeParkingTests {
 
-    @Test("only a known PGS subtitle is parked")
+    @Test("only unprobed bitmap subtitles are parked")
     func predicate() {
         #expect(Demuxer.subtitleNeedsNoProbe(codecID: AV_CODEC_ID_HDMV_PGS_SUBTITLE,
                                              codecType: AVMEDIA_TYPE_SUBTITLE))
+        #expect(Demuxer.subtitleNeedsNoProbe(codecID: AV_CODEC_ID_DVB_SUBTITLE,
+                                             codecType: AVMEDIA_TYPE_SUBTITLE))
+        #expect(Demuxer.subtitleNeedsNoProbe(codecID: AV_CODEC_ID_DVD_SUBTITLE,
+                                             codecType: AVMEDIA_TYPE_SUBTITLE))
+        #expect(Demuxer.subtitleNeedsNoProbe(codecID: AV_CODEC_ID_XSUB,
+                                             codecType: AVMEDIA_TYPE_SUBTITLE))
         #expect(!Demuxer.subtitleNeedsNoProbe(codecID: AV_CODEC_ID_DVB_SUBTITLE,
+                                              codecType: AVMEDIA_TYPE_SUBTITLE,
+                                              width: 720, height: 576))
+        #expect(!Demuxer.subtitleNeedsNoProbe(codecID: AV_CODEC_ID_DVD_SUBTITLE,
+                                              codecType: AVMEDIA_TYPE_SUBTITLE,
+                                              width: 720, height: 576))
+        #expect(!Demuxer.subtitleNeedsNoProbe(codecID: AV_CODEC_ID_SUBRIP,
+                                              codecType: AVMEDIA_TYPE_SUBTITLE))
+        #expect(!Demuxer.subtitleNeedsNoProbe(codecID: AV_CODEC_ID_ASS,
                                               codecType: AVMEDIA_TYPE_SUBTITLE))
         #expect(!Demuxer.subtitleNeedsNoProbe(codecID: AV_CODEC_ID_NONE,
                                               codecType: AVMEDIA_TYPE_SUBTITLE))
