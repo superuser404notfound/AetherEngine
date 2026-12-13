@@ -306,6 +306,20 @@ final class AudioBridge: @unchecked Sendable {
     /// twenty minutes.
     private var lastPacketSource: SourcePosition?
 
+    /// AE#1268: packets that went into the decoder and gave no audio, counted since the last packet
+    /// whose audio reached the FIFO (rejected, skipped like TrueHD's "Stream parameters not seen", or
+    /// dropped before the FIFO). Only behind such packets does a short jump count as lost audio;
+    /// without them it is timestamp jitter.
+    private var silentPacketsSinceDecode = 0
+    /// Short decoder skips filled so far, for the log's running total.
+    private var decoderSkipFills = 0
+    private var decoderSkipFilledSeconds = 0.0
+
+    /// AE#1268: the smallest decoder skip the bridge fills. Matroska stores times to the millisecond,
+    /// so a TrueHD track (1/1200 s units) steps 0, 1 or 2 ms between packets; the skips reported
+    /// were 11 to 103 ms.
+    static let decoderSkipMinimumSeconds = 0.005
+
     /// The longest gap the bridge fills. The whole fill passes through the FIFO and comes back from one
     /// `feed`, so it stays far below the stream-copy cap (`AudioTailPadding.maxFillSeconds`, ten
     /// minutes): 30 s of 8-channel 24-bit PCM is 35 MB. The longest damaged stretch measured was 7.3 s.
@@ -892,6 +906,7 @@ final class AudioBridge: @unchecked Sendable {
         rebaseFromNextSourcePTS = true
         consumedSource = nil
         lastPacketSource = nil
+        silentPacketsSinceDecode = 0
         filledGaps.removeAll()
     }
 
@@ -922,9 +937,15 @@ final class AudioBridge: @unchecked Sendable {
               srcTimeBase.den > 0, srcTimeBase.num > 0 else { return }
         let expected = consumed.expected(in: srcTimeBase)
         let tb = av_q2d(srcTimeBase)
-        if let last = lastPacketSource,
-           Double(packetPts &- last.expected(in: srcTimeBase)) * tb < HLSSegmentProducer.audioHoleThresholdSeconds {
-            return
+        if let last = lastPacketSource {
+            let jump = Double(packetPts &- last.expected(in: srcTimeBase)) * tb
+            if jump < HLSSegmentProducer.audioHoleThresholdSeconds {
+                if silentPacketsSinceDecode > 0, jump >= Self.decoderSkipMinimumSeconds {
+                    fillDecoderSkip(seconds: jump, at: Double(packetPts) * tb, enc: enc, fifo: fifo,
+                                    results: &results)
+                }
+                return
+            }
         }
         guard let span = HLSSegmentProducer.audioHoleSpan(writtenEnd: expected, nextDts: packetPts,
                                                           timeBase: srcTimeBase) else {
@@ -954,6 +975,36 @@ final class AudioBridge: @unchecked Sendable {
             + "filled with \(samples) silent samples",
             category: .session
         )
+    }
+
+    /// AE#1268: a stretch the decoder skipped while its packets ran on, too short for a hole. Filled to
+    /// the sample, like `SpatialAudioBridge` does on the object path, because sixteen such skips put a
+    /// film's sound 1.06 s ahead of the picture. Not handed to the producer's damaged-stretch check:
+    /// no packet was lost, the video has nothing to match it with. `consumedSource` moves on by the
+    /// fill, so a hole after it is not measured as including it.
+    private func fillDecoderSkip(seconds: Double, at time: Double, enc: UnsafeMutablePointer<AVCodecContext>,
+                                 fifo: OpaquePointer, results: inout [UnsafeMutablePointer<AVPacket>]) {
+        let rate = enc.pointee.sample_rate
+        guard rate > 0 else { return }
+        let samples = Int((seconds * Double(rate)).rounded())
+        guard samples > 0 else { return }
+        pushSilence(samples: samples, enc: enc, fifo: fifo, results: &results)
+        if let consumedRate = consumedSource?.rate, consumedRate > 0 {
+            let consumed = Int32((seconds * Double(consumedRate)).rounded())
+            consumedSource?.advance(samples: consumed, rate: consumedRate, timeBase: srcTimeBase)
+        }
+        decoderSkipFills += 1
+        decoderSkipFilledSeconds += seconds
+        // A track that skips constantly would log every packet; the first ten and every hundredth.
+        if decoderSkipFills <= 10 || decoderSkipFills % 100 == 0 {
+            EngineLog.emit(
+                "[AudioBridge] AE#1268 decoder skipped \(String(format: "%.0f", seconds * 1000)) ms before "
+                + "\(String(format: "%.3f", time))s (\(silentPacketsSinceDecode) packets without audio), "
+                + "filled with \(samples) silent samples; \(decoderSkipFills) skips, "
+                + "\(String(format: "%.0f", decoderSkipFilledSeconds * 1000)) ms in all",
+                category: .session
+            )
+        }
     }
 
     /// Silence into the FIFO in the encoder's format. Through the shaping graph when one runs, so the
@@ -1178,6 +1229,9 @@ final class AudioBridge: @unchecked Sendable {
 
         // AE#1208: only the first frame a packet decodes to can be compared with the packet's time.
         var firstFrameOfPacket = true
+        // This packet's own frames started coming (none from an EAGAIN drain), and one reached the FIFO.
+        var packetHadFrame = false
+        var packetDecoded = false
 
         // Drain every decodable frame into the FIFO. The PTS rebase fires on the first frame after a segment
         // boundary so FLAC timestamps track the source rather than drifting on FIFO leftover (uses packetPts, not sf.pts).
@@ -1219,6 +1273,7 @@ final class AudioBridge: @unchecked Sendable {
                 } else if firstFrameOfPacket {
                     fillSourceGapIfNeeded(before: packetPts, enc: enc, fifo: fifoPtr, results: &results)
                 }
+                if firstFrameOfPacket { packetHadFrame = true }
                 if firstFrameOfPacket, packetPts != Self.avNoPTS {
                     lastPacketSource = SourcePosition(pts: packetPts, rate: sf.pointee.sample_rate)
                 }
@@ -1231,6 +1286,12 @@ final class AudioBridge: @unchecked Sendable {
                 if stats.framesDroppedBeforeFIFO == droppedBefore {
                     consumedSource?.advance(samples: frameSamples, rate: frameRate, timeBase: srcTimeBase)
                     lastPacketSource?.advance(samples: frameSamples, rate: frameRate, timeBase: srcTimeBase)
+                    if packetHadFrame {
+                        packetDecoded = true
+                        // A packet without a time cannot anchor the next comparison, so the silent
+                        // packets before it are still waiting for one that can.
+                        if packetPts != Self.avNoPTS { silentPacketsSinceDecode = 0 }
+                    }
                 }
             }
         }
@@ -1247,6 +1308,7 @@ final class AudioBridge: @unchecked Sendable {
                 sendRet = avcodec_send_packet(dec, pkt)
             }
             if sendRet == FFmpegErr.invalidData || sendRet == FFmpegErr.einval {
+                silentPacketsSinceDecode += 1
                 stats.packetsRejected += 1
                 stats.lastDecodeErrorCode = sendRet
                 // Skippable single-packet rejections, decoder stays usable for the next packet:
@@ -1263,6 +1325,7 @@ final class AudioBridge: @unchecked Sendable {
                 throw AudioBridgeError.sendPacketFailed(code: sendRet)
             }
             try receiveDecodedFrames()
+            if !packetDecoded { silentPacketsSinceDecode += 1 }
         }
 
         try decodeOnePacket(packet)
