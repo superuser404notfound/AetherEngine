@@ -244,7 +244,12 @@ struct RecordingLookbackRingTests {
         defer { RecordingLookbackRing.ChunkFile.deleteObserverForTesting = nil }
         let ring = try Self.makeRing(lookback: 10, directory: dir)
         defer { ring.close() }
-        ring.releaseScheduledForTesting = { [unowned ring] in ring.waitPersisted() }
+        // A failed chunk write clears from the persist queue itself, where a sync would deadlock.
+        ring.releaseScheduledForTesting = { [unowned ring] in
+            guard String(cString: __dispatch_queue_get_label(nil)) != RecordingLookbackRing.persistQueueLabel
+            else { return }
+            ring.waitPersisted()
+        }
         var feed = Feed(audio: false)
         feed.append(seconds: 30, to: ring)
         ring.waitPersisted()

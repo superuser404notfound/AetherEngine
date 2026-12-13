@@ -230,7 +230,7 @@ final class RecordingLookbackRing: @unchecked Sendable {
 
     /// Throws the history away, for example at a seam the caller knows about.
     func clear(reason: String) {
-        let released = lock.withLock { () -> Releases in
+        let released = lock.withLock { () -> Releases? in
             clearLocked(reason: reason)
             return takeReleasesLocked()
         }
@@ -277,14 +277,16 @@ final class RecordingLookbackRing: @unchecked Sendable {
         init(_ files: [ChunkFile]) { self.files = files }
     }
 
-    private func takeReleasesLocked() -> Releases {
+    /// nil when nothing is released, so an append allocates no box (it runs per packet, under the lock).
+    private func takeReleasesLocked() -> Releases? {
+        guard !releasing.isEmpty else { return nil }
         let taken = Releases(releasing)
         releasing = []
         return taken
     }
 
-    private func dropOffThread(_ released: Releases) {
-        guard !released.files.isEmpty else { return }
+    private func dropOffThread(_ released: Releases?) {
+        guard let released else { return }
         persistQueue.async { released.files = [] }
         #if DEBUG
         releaseScheduledForTesting?()
