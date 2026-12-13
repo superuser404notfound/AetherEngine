@@ -76,6 +76,13 @@ the public-API contract.
 
 ### Fixed
 
+- **Re-encoded TrueHD no longer drifts ahead of the picture when the decoder skips short stretches (AE#1268, reported
+  with a full analysis by @imbenjamin).** On a Blu-ray remux of *Incredibles 2* the TrueHD decoder skipped 16
+  stretches of 11 to 103 ms ("Stream parameters not seen") while the packets ran on without a gap. Each was too short
+  for the AE#1208 fill, so the channel bridge's sound ended 1.06 s ahead by the end of the film. The bridge now
+  fills such a skip to the sample whenever packets went in and gave no audio, and logs `AE#1268 decoder skipped`.
+  Timestamp jitter without a silent packet is still left alone.
+
 - **A software live session with `liveEdgeCushionSeconds` no longer freezes for good after a stall (AE#1267, reported by @Tevilo-dev).**
   The cushion's packet ring is the cushion plus 15 s deep (21 s for 6 s), but the rebuffer's resume target grows
   with the source's delivery unit, and a 40 s stall made it 43.2 s. The ring evicted the held cursor before that
