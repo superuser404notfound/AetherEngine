@@ -681,7 +681,7 @@ final class SampleBufferRenderer: @unchecked Sendable {
     /// FigVideoQueueRemote -12080 on over-enqueue.
     var isReadyForMoreMediaData: Bool {
         reorderLock.lock()
-        let holdFull = handoverHeld && heldHandovers.count >= Self.playGateHeldFrameCap
+        let holdFull = handoverHeld && heldHandovers.count >= heldHandoverCap
         reorderLock.unlock()
         if holdFull { return false }
         #if DEBUG
@@ -694,10 +694,15 @@ final class SampleBufferRenderer: @unchecked Sendable {
 
     /// AE#800: a fresh software load decodes while the panel switches modes, but the layer gets nothing
     /// until the switch is over and the audio session is up. Frames that would go to the layer wait here
-    /// instead, at most `playGateHeldFrameCap` of them; past that `isReadyForMoreMediaData` reads false,
-    /// so the loops park on their usual back-pressure and the rest stays compressed.
+    /// instead. Once `heldHandoverCap` of them wait, `isReadyForMoreMediaData` reads false, so the loops
+    /// park on their usual back-pressure and the rest stays compressed. The cap is checked before a packet
+    /// is decoded, so a frame already in the decoder still lands: a soft cap, like the layer's own queue.
     private var handoverHeld = false  // guarded by reorderLock
     private var heldHandovers: [HeldHandover] = []  // guarded by reorderLock
+    private var heldHandoverCap = SampleBufferRenderer.playGateHeldFrameCap  // guarded by reorderLock
+    /// The newest floor the arrival-order path raised for a held frame. Promised to the layer only once
+    /// the frames under it are there, or the layer would read every released frame as late.
+    private var heldFloorPromise: (seconds: Double, generation: UInt64)?  // guarded by reorderLock
 
     private struct HeldHandover {
         let pixelBuffer: CVPixelBuffer
@@ -707,14 +712,22 @@ final class SampleBufferRenderer: @unchecked Sendable {
         let displayOrderSpacing: [Double]?
     }
 
-    /// Enough for the clock's preroll (0.125 s) at 24 fps. Each is a full decoded picture, 25 MB at
-    /// 4K 10-bit, so this stays small.
+    /// The cap without a frame rate. Each held frame is a full decoded picture, 25 MB at 4K 10-bit.
     static let playGateHeldFrameCap = 3
 
+    /// Enough frames for the clock's preroll past the start (`videoPrerollSeconds`), so `play()` finds
+    /// its gate open: the preroll counts from the first frame, so one more than the span. 4 at 24 fps,
+    /// 9 at 60 fps; `playGateHeldFrameCap` without a rate.
+    static func playGateHeldFrameCap(frameRate: Double?) -> Int {
+        guard let frameRate, frameRate.isFinite, frameRate > 0 else { return playGateHeldFrameCap }
+        return max(playGateHeldFrameCap, Int((videoPrerollSeconds * frameRate).rounded(.up)) + 1)
+    }
+
     /// Starts holding frames back from the layer.
-    func holdHandover() {
+    func holdHandover(frameRate: Double?) {
         reorderLock.lock()
         handoverHeld = true
+        heldHandoverCap = Self.playGateHeldFrameCap(frameRate: frameRate)
         reorderLock.unlock()
     }
 
@@ -727,6 +740,14 @@ final class SampleBufferRenderer: @unchecked Sendable {
             reorderLock.lock()
             guard !heldHandovers.isEmpty else {
                 handoverHeld = false
+                let promise = heldFloorPromise
+                heldFloorPromise = nil
+                let timeline = _timeline
+                if let promise, promise.generation == _flushGeneration, #available(visionOS 1.1, *) {
+                    let source = CMTime(seconds: promise.seconds, preferredTimescale: 90_000)
+                    videoRenderer.presentationTimeExpectation =
+                        .minimumUpcoming(timeline?.rendererTime(forSource: source) ?? source)
+                }
                 reorderLock.unlock()
                 return released
             }
@@ -743,6 +764,20 @@ final class SampleBufferRenderer: @unchecked Sendable {
         defer { reorderLock.unlock() }
         return heldHandovers.count
     }
+
+    var heldHandoverCapacity: Int {
+        reorderLock.lock()
+        defer { reorderLock.unlock() }
+        return heldHandoverCap
+    }
+
+    #if DEBUG
+    var heldFloorPromiseForTesting: Double? {
+        reorderLock.lock()
+        defer { reorderLock.unlock() }
+        return heldFloorPromise?.seconds
+    }
+    #endif
 
     #if DEBUG
     /// Holds the demux loop in its back-pressure wait on demand.
@@ -965,8 +1000,13 @@ final class SampleBufferRenderer: @unchecked Sendable {
             // now would hold the first frame of a backward seek below a pre-seek floor.
             reorderLock.lock()
             if generation == _flushGeneration {
-                videoRenderer.presentationTimeExpectation =
-                    .minimumUpcoming(timeline?.rendererTime(forSource: source) ?? source)
+                if handoverHeld {
+                    // AE#800: the frame waits for the play gate, so the promise waits with it.
+                    heldFloorPromise = (raised, generation)
+                } else {
+                    videoRenderer.presentationTimeExpectation =
+                        .minimumUpcoming(timeline?.rendererTime(forSource: source) ?? source)
+                }
             }
             reorderLock.unlock()
         }
@@ -1000,6 +1040,7 @@ final class SampleBufferRenderer: @unchecked Sendable {
         reorderLock.lock()
         reorderBuffer.removeAll()
         heldHandovers.removeAll()
+        heldFloorPromise = nil
         _pendingPresentation.removeAll()
         if removingDisplayedImage { _lastEnqueuedFrame = nil }
         // #407: the next frame handed over will not follow the last one, so the gap between them is

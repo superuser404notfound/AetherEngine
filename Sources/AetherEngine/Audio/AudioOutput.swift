@@ -421,8 +421,12 @@ final class AudioOutput: @unchecked Sendable {
         #if DEBUG
         // Once per session: first enqueue + any renderer rejection, to distinguish "nothing enqueued" from
         // "renderer rejected our format".
-        if !_loggedFirstEnqueue {
-            _loggedFirstEnqueue = true
+        // Under `lock`: since AE#800 a release delivers from another thread than the feeder.
+        lock.lock()
+        let firstEnqueue = !_loggedFirstEnqueue
+        _loggedFirstEnqueue = true
+        lock.unlock()
+        if firstEnqueue {
             let fmt = CMSampleBufferGetFormatDescription(sampleBuffer).flatMap {
                 CMAudioFormatDescriptionGetStreamBasicDescription($0)?.pointee
             }
@@ -434,8 +438,7 @@ final class AudioOutput: @unchecked Sendable {
         #endif
         // Unconditional: a format the renderer refuses (a compressed or APAC route) otherwise plays
         // silence with nothing in a release log to say why.
-        if !_loggedRendererError, let err = renderer.error {
-            _loggedRendererError = true
+        if let err = renderer.error, takeRendererErrorLog() {
             let fmt = CMSampleBufferGetFormatDescription(sampleBuffer).flatMap {
                 CMAudioFormatDescriptionGetStreamBasicDescription($0)?.pointee
             }
@@ -467,7 +470,15 @@ final class AudioOutput: @unchecked Sendable {
 
     private var _loggedFirstEnqueue = false
     #endif
-    private var _loggedRendererError = false
+    private var _loggedRendererError = false  // guarded by lock
+
+    private func takeRendererErrorLog() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        let first = !_loggedRendererError
+        _loggedRendererError = true
+        return first
+    }
 
     /// The shift itself, pure so it can be checked without a renderer. Every timing entry moves
     /// by `offset`, presentation and decode alike; an entry with no valid presentation stamp is left

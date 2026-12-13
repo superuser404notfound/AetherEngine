@@ -7444,7 +7444,8 @@ public final class AetherEngine: ObservableObject {
                 try checkLoadCurrent(gen)
                 followAtmosOutput()
                 // AE#800: the frames and audio decoded during the gate go out now, where the loops used to start.
-                softwareHost?.releasePlayGateHold()
+                await softwareHost?.releasePlayGateHold()
+                try checkLoadCurrent(gen)
                 // #124: a paused mount skips autostart; loadSoftware's host.$isReady settles .paused.
                 if Self.loadPerformsAutostart(options) {
                     softwareHost?.play()

@@ -67,7 +67,7 @@ struct Issue800DecodeDuringPlayGateTests {
         renderer.setReorderDepth(SampleBufferRenderer.presentationOrderReorderDepth)
         let handed = ProbeTestBox<[Double]>([])
         renderer.setFrameEnqueuedObserver { frame in handed.update { $0.append(frame.presentation.seconds) } }
-        renderer.holdHandover()
+        renderer.holdHandover(frameRate: nil)
         let pixels = Self.pixelBuffer()
         let cap = SampleBufferRenderer.playGateHeldFrameCap
         // One frame stays in the reorder buffer for its duration, so cap + 1 frames hand over `cap`.
@@ -83,13 +83,50 @@ struct Issue800DecodeDuringPlayGateTests {
         #expect(handed.value.count == cap + 1, "after the release frames go straight through")
     }
 
+    @Test("The cap covers the clock's preroll at the stream's rate")
+    func capFollowsFrameRate() {
+        #expect(SampleBufferRenderer.playGateHeldFrameCap(frameRate: nil) == 3)
+        #expect(SampleBufferRenderer.playGateHeldFrameCap(frameRate: 23.976) == 4)
+        #expect(SampleBufferRenderer.playGateHeldFrameCap(frameRate: 60) == 9)
+        // The frames the cap holds reach the preroll past the first one.
+        for rate in [23.976, 24, 25, 30, 50, 59.94, 60] {
+            let cap = SampleBufferRenderer.playGateHeldFrameCap(frameRate: rate)
+            #expect(Double(cap - 1) / rate >= SampleBufferRenderer.videoPrerollSeconds - 1e-9)
+        }
+    }
+
+    @Test("On the arrival-order path the floor is promised only once the held frames are in the layer")
+    @MainActor
+    func arrivalOrderFloorWaitsForTheRelease() {
+        // The FEL route: a floor promised over frames the layer has not got would make it drop them.
+        let renderer = SampleBufferRenderer()
+        renderer.readyForMoreMediaDataForTesting = { true }
+        renderer.setFELLookahead(enabled: true, frameRate: 24)
+        renderer.setArrivalOrderHandover(frameRate: 24)
+        let handed = ProbeTestBox<[Double]>([])
+        renderer.setFrameEnqueuedObserver { frame in handed.update { $0.append(frame.presentation.seconds) } }
+        renderer.holdHandover(frameRate: 24)
+        let pixels = Self.pixelBuffer()
+        for i in 0..<3 { renderer.enqueue(pixelBuffer: pixels, pts: Self.time(i)) }
+        #expect(handed.value.isEmpty)
+        #expect(renderer.heldFloorPromiseForTesting != nil, "the raised floor waits with its frames")
+        #expect(renderer.releaseHandover() == 3)
+        #expect(handed.value == (0..<3).map { Self.time($0).seconds })
+        #expect(renderer.heldFloorPromiseForTesting == nil, "promised on release")
+
+        renderer.holdHandover(frameRate: 24)
+        for i in 3..<5 { renderer.enqueue(pixelBuffer: pixels, pts: Self.time(i)) }
+        renderer.flush()
+        #expect(renderer.heldFloorPromiseForTesting == nil, "a flush drops the promise with its frames")
+    }
+
     @Test("A flush drops held frames and keeps holding")
     @MainActor
     func rendererFlushDropsHeldFrames() {
         let renderer = SampleBufferRenderer()
         renderer.readyForMoreMediaDataForTesting = { true }
         renderer.setReorderDepth(SampleBufferRenderer.presentationOrderReorderDepth)
-        renderer.holdHandover()
+        renderer.holdHandover(frameRate: nil)
         let pixels = Self.pixelBuffer()
         for i in 0...2 { renderer.enqueue(pixelBuffer: pixels, pts: Self.time(i)) }
         #expect(renderer.heldHandoverCount == 2)
@@ -137,6 +174,8 @@ struct Issue800DecodeDuringPlayGateTests {
         var loopsStarted = false
         var framesDecoded = 0
         var heldFrames = 0
+        var heldCapacity = 0
+        var clockRate: Float = 0
         var layerFrames = 0
         var heldAudio = 0
         var audioDelivered = 0
@@ -151,6 +190,7 @@ struct Issue800DecodeDuringPlayGateTests {
         let audioDelivered = ProbeTestBox(0)
         let journal = ProbeTestBox<[String]>([])
         var reading = GateReading()
+        var clockRatesDuringGate: [Float] = []
         engine.softwareHostLoadedForTesting = { host in
             host.audioOutputForTesting?.afterRendererEnqueueForTesting = { audioDelivered.update { $0 += 1 } }
         }
@@ -163,12 +203,15 @@ struct Issue800DecodeDuringPlayGateTests {
             }
             // And a while longer, so the loops would have overrun the cap if it did not hold.
             try? await Task.sleep(nanoseconds: 300_000_000)
+            clockRatesDuringGate.append(host.clockRateForTesting ?? 0)
             reading = GateReading(loopsStarted: host.loopsStartedForTesting,
                                   framesDecoded: host.framesDecodedForTesting,
                                   heldFrames: host.heldFramesForTesting,
+                                  heldCapacity: host.heldFrameCapacityForTesting,
                                   layerFrames: host.layerFramesForTesting,
                                   heldAudio: host.heldAudioBuffersForTesting,
                                   audioDelivered: audioDelivered.value)
+            reading.clockRate = clockRatesDuringGate.max() ?? 0
             journal.update { $0.append("gate") }
         }
         engine.rendererAudioActivationForTesting = {
@@ -191,7 +234,9 @@ struct Issue800DecodeDuringPlayGateTests {
         #expect(reading.loopsStarted)
         #expect(reading.framesDecoded > 0)
         #expect(reading.heldFrames >= 1)
-        #expect(reading.heldFrames <= SampleBufferRenderer.playGateHeldFrameCap)
+        // A soft cap: it is checked before a packet is decoded, so one frame in flight can still land.
+        #expect(reading.heldFrames <= reading.heldCapacity + 1)
+        #expect(reading.clockRate == 0, "the clock stands while the panel switches")
         #expect(reading.layerFrames == 0, "the layer takes nothing while the panel switches")
         #expect(reading.heldAudio > 0)
         #expect(reading.audioDelivered == 0)

@@ -2282,7 +2282,8 @@ final class SoftwarePlaybackHost {
     func decodeAheadOfPlayGate() -> Bool {
         guard isReady, failure == nil, !stopRequested, !demuxLoopStarted, !isLive,
               videoStreamIndex >= 0 else { return false }
-        renderer.holdHandover()
+        let frameRate = demuxer?.stream(at: videoStreamIndex).flatMap { AetherEngine.detectFrameRate(stream: $0) }
+        renderer.holdHandover(frameRate: frameRate)
         audioOutput?.holdEnqueue()
         audioOutput?.setPlaybackEnabled(false)
         pausedByHost = true
@@ -2295,12 +2296,17 @@ final class SoftwarePlaybackHost {
     }
 
     /// AE#800: hands what the loops decoded during the gate to the layer and the audio renderer. The
-    /// engine calls it after the audio session is active and before `play()` or `pause()`.
-    func releasePlayGateHold() {
+    /// engine calls it after the audio session is active and before `play()` or `pause()`. Off the main
+    /// actor, because handing a frame over runs the frame-time observer and the handover hook, which
+    /// hosts expect off it as on the decode thread.
+    func releasePlayGateHold() async {
         guard playGateHoldActive else { return }
         playGateHoldActive = false
-        let frames = renderer.releaseHandover()
-        let buffers = audioOutput?.releaseHeldEnqueue() ?? 0
+        let renderer = self.renderer
+        let output = audioOutput
+        let (frames, buffers) = await Task.detached(priority: .userInitiated) {
+            (renderer.releaseHandover(), output?.releaseHeldEnqueue() ?? 0)
+        }.value
         EngineLog.emit("[SWHost] AE#800: play gate open; released \(frames) held frame(s) and "
                        + "\(buffers) audio buffer(s)", category: .swPlayback)
     }
@@ -2666,6 +2672,7 @@ final class SoftwarePlaybackHost {
     var loopsStartedForTesting: Bool { demuxLoopStarted }
     /// AE#800: what waits for the play gate to open, and what the layer has taken.
     var heldFramesForTesting: Int { renderer.heldHandoverCount }
+    var heldFrameCapacityForTesting: Int { renderer.heldHandoverCapacity }
     var heldAudioBuffersForTesting: Int { audioOutput?.heldBufferCount ?? 0 }
     var layerFramesForTesting: Int { renderer.acceptedFrameCount }
     var framesDecodedForTesting: Int { framesEnqueued }
