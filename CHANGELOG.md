@@ -80,8 +80,8 @@ the public-API contract.
   The cushion's packet ring is the cushion plus 15 s deep (21 s for 6 s), but the rebuffer's resume target grows
   with the source's delivery unit, and a 40 s stall made it 43.2 s. The ring evicted the held cursor before that
   much stood ahead, and a cushion-only ring had nowhere to put it back, so the picture stood still at 110 % CPU
-  until the player closed. The target is now capped 2 s under the ring's depth, an evicted cursor moves to the
-  oldest retained keyframe on any ring (a long pause hit the same dead end), and the feeder waits for that
+  until the player closed. The target is now capped 2 s under the ring's depth, an evicted cursor lands inside the ring at
+  the join lead behind the newest media (a long pause hit the same dead end), and the feeder waits for that
   recovery instead of asking again in a loop. See
   [API › `liveEdgeCushionSeconds`](docs/api.md#liveedgecushionseconds).
 

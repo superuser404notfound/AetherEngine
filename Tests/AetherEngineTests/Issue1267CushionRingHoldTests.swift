@@ -38,6 +38,17 @@ struct Issue1267CushionRingHoldTests {
         #expect(h.resumeCushionSeconds(retainingSeconds: 1) == 0)
     }
 
+    @Test("an evicted cursor on a cushion ring lands the join lead behind the newest media, inside the ring")
+    func evictionRecoveryLandsInsideTheRing() {
+        // 10 s segments, 6 s cushion, 21 s ring: the 16 s join lead fits, 5 s clear of the pivot.
+        #expect(SoftwareLiveHoldback(deliveryUnitSeconds: 10, edgeCushionSeconds: 6)
+            .evictionRecoveryLeadSeconds(retainingSeconds: 21) == 16)
+        // The report's 41.2 s gap asks a 45 s lead, which stops a continuous join lead short of the depth.
+        #expect(SoftwareLiveHoldback(deliveryUnitSeconds: 41.2, edgeCushionSeconds: 6)
+            .evictionRecoveryLeadSeconds(retainingSeconds: 21) == 21 - SoftwareLiveJoinPolicy.leadSeconds)
+        #expect(SoftwareLiveHoldback.continuous.evictionRecoveryLeadSeconds(retainingSeconds: 2) == 0)
+    }
+
     // MARK: - An evicted cursor on a cushion ring recovers
 
     /// Serves its bytes up to a limit the test raises, parks past it, and ends at the last byte.
