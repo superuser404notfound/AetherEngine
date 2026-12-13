@@ -219,6 +219,7 @@ Notes:
 | `VideoRoutingPolicy.swift` | Pure dispatch rule by codec and field order. See note. |
 | `HardwareVideoDecoder.swift` | Software path: VideoToolbox hardware decoder (HEVC, VP9, AV1 Dolby Vision) for sources routed away from AVPlayer. |
 | `DualLayerVideoDecoder.swift` | Software path: Dolby Vision Profile 7 FEL (`DualLayerDolbyVision` trait). See note. |
+| `PoolFrameCopier.swift` | Marks a VideoToolbox frame the decoder handed to the upscaler without its pool copy, and copies such a frame into a pool of its own when the stage passes it through, so no FFmpeg pool buffer reaches the display layer (#107). |
 | `SoftwareVideoDecoder.swift` | Software path: libavcodec/dav1d → `CVPixelBuffer` (NV12 / P010), HDR10+ side data, HDR10 static metadata. 10-bit AV1 reaches P010 through `GPUFrameConverter`, in a `PipelinedFrameStage` of its own when the playback host sets `overlapsGPUConversion`. |
 | `GPUFrameConverter.swift` | Software path: converts a 10-bit AV1 frame to P010 in one Metal pass and applies its film grain there (dav1d exports the grain instead of applying it). `encode` and `finished` for the pipeline, with buffers per frame on the GPU; `convert` waits. `sws_scale` stays the fallback. |
 | `AV1FilmGrain.swift` | The per-frame grain tables (templates, scaling functions, block offsets), computed on the CPU the way dav1d computes them. |
