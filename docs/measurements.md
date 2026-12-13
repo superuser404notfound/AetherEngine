@@ -743,7 +743,7 @@ Line art on the same box and source size reads 20 to 22 ms of GPU at 24 fps. The
 | Luma and chroma dispatched concurrently | no gain | yes |
 
 - On an M1 (2026-12-07, `aetherctl bench`), the GPU median went from 1.90 to 1.05 ms per frame and the wall time from 2.38 to 1.43 ms.
-- Exact at 1916x1036, 1920x800, 1440x1080, 1919x1079 and 1281x721 sources, and a 2560x1440 target, 8 and 10-bit. Not one sample differs. `LanczosFusedKernelTests` keeps that check in the suite, for the 32 x 64 tile and the 32 x 32 tile that A8 and A10X GPUs take (16 KB of threadgroup memory).
+- Exact at 1916x1036, 1920x800, 1440x1080, 1919x1079 and 1281x721 sources, and a 2560x1440 target, 8 and 10-bit. Not one sample differs. `LanczosFusedKernelTests` keeps that check in the suite (since AE#1264 for the two-samples-per-thread kernels, below, which replaced the per-device tile height).
 - The saving is mostly memory traffic. The temp textures were 25 MB per frame written and read back at 3840 wide. An Apple TV has far less bandwidth than an M1 Max, so its gain may differ either way. Not measured there yet.
 
 **Two samples per thread.** Measured on 2026-12-12, M1 Max, macOS 27.2.1. Each thread of the fused kernels now computes two neighbouring output samples and writes them as one texel of a two-sample view of the output plane (`rg16Unorm` for luma, `rgba16Unorm` for CbCr, 8-bit alike). The output is the same bit for bit, and the GPU time falls by 25 to 31% on every geometry.

@@ -117,7 +117,7 @@ import Testing
     }
 
     /// Every kernel's tile fits the 16 KB of threadgroup memory of A8 and A10X GPUs, so one shape serves every GPU.
-    @Test
+    @Test(.timeLimit(.minutes(3)))
     @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
     func everyTileFitsSixteenKilobytes() {
         #expect(LanczosKernels.layouts.map(\.tileHeight) == [64, 64, 32])
