@@ -203,6 +203,17 @@ struct SoftwareLiveHoldback: Equatable, Sendable {
         return [own, edgeCushionSeconds].compactMap { $0 }.max()
     }
 
+    /// AE#1267: `resumeCushionSeconds`, capped to what a ring `ringSeconds` deep can stand ahead of a held
+    /// clock. A ring evicts the held cursor once more than its depth lies ahead of it, so a target past
+    /// that is never met: a stall closes an arrival gap as long as itself, and a 6 s cushion's 21 s ring
+    /// was asked for 43.2 s. The slack keeps the resume ahead of the eviction. nil depth (nothing retained
+    /// yet) leaves the target alone.
+    func resumeCushionSeconds(retainingSeconds ringSeconds: Double?) -> Double? {
+        guard let cushion = resumeCushionSeconds else { return nil }
+        guard let ringSeconds, ringSeconds.isFinite else { return cushion }
+        return Swift.max(0, Swift.min(cushion, ringSeconds - Self.resumeSlackSeconds))
+    }
+
     /// The distance behind the frontier the live-edge verdict counts as the edge, nil for a
     /// continuous source. One unit more than the lead: the lead is measured from the newest media at
     /// the moment of placement, and the next segment can land right after it, so a session holding
