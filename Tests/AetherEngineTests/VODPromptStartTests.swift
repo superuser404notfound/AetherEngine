@@ -143,6 +143,9 @@ struct VODPromptStartTests {
 
     // MARK: - The wiring
 
+    /// Mounted and never read: the cases that use it end in the turn they began in.
+    private static let unreadFile = URL(fileURLWithPath: "/nonexistent/clip.mp4")
+
     @Test("the mount and each seek open a landing, rolling ends it")
     @MainActor
     func hostOpensAndEndsLandings() async throws {
@@ -174,13 +177,11 @@ struct VODPromptStartTests {
     /// case stays in one main-actor turn, so the item's own loading cannot get in between.
     @Test("the host ends the hold once, at the session's speed, and only a hold it may end", arguments: HoldCase.allCases)
     @MainActor
-    func hostEndsTheHold(_ holdCase: HoldCase) async throws {
-        let file = try await ItemSwapStillTests.fixtureURL()
-        defer { try? FileManager.default.removeItem(at: file) }
+    func hostEndsTheHold(_ holdCase: HoldCase) {
         let player = HoldingPlayer()
         let host = NativeAVPlayerHost(player: player)
         defer { host.tearDown() }
-        host.load(url: file, startPosition: 1,
+        host.load(url: Self.unreadFile, startPosition: 1,
                   contract: .init(vodStartsPromptly: holdCase != .notAskedFor))
         player.defaultRate = 1.25
         host.play()
@@ -200,17 +201,15 @@ struct VODPromptStartTests {
 
     @Test("live and a load that did not ask have no landing")
     @MainActor
-    func hostLeavesOtherLoadsAlone() async throws {
-        let file = try await ItemSwapStillTests.fixtureURL()
-        defer { try? FileManager.default.removeItem(at: file) }
+    func hostLeavesOtherLoadsAlone() {
         let host = NativeAVPlayerHost()
         defer { host.tearDown() }
-        host.load(url: file, startPosition: nil, contract: .init(vodStartsPromptly: true))
+        host.load(url: Self.unreadFile, startPosition: nil, contract: .init(vodStartsPromptly: true))
         #expect(host.vodPromptStart.landing == 0)
         // The host is reused across loads, so the lever must not carry over.
-        host.load(url: file, startPosition: nil, contract: .init())
+        host.load(url: Self.unreadFile, startPosition: nil, contract: .init())
         #expect(host.vodPromptStart.landing == nil)
-        host.load(url: file, startPosition: nil, contract: .init(isLive: true, vodStartsPromptly: true))
+        host.load(url: Self.unreadFile, startPosition: nil, contract: .init(isLive: true, vodStartsPromptly: true))
         #expect(host.vodPromptStart.landing == nil)
     }
 }
