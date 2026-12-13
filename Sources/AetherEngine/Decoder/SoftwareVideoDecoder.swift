@@ -188,6 +188,12 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
     /// applied to the filter there (mutating it mid-stream would need a graph rebuild).
     var deinterlaceConfig = DeinterlaceConfig()
 
+    /// True when a GPU stage takes every frame this decoder emits (the upscaler's pipeline). A VideoToolbox
+    /// frame whose format already matches the decoder's own pool then goes out uncopied, marked for
+    /// `PoolFrameCopier`, which copies only the frames the stage passes through. Set before `open`.
+    var handsPoolFramesToStage = false
+    private var loggedPoolHandOver = false
+
     /// #544: decode on the calling thread with no frame-level threading. Set before `open`; the
     /// still extractor is the only caller, everything on a playback path wants the parallel default.
     var decodesSingleThreaded = false
@@ -861,7 +867,18 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
             guard let raw = f.pointee.data.3 else { return }
             let src = Unmanaged<CVPixelBuffer>.fromOpaque(UnsafeRawPointer(raw)).takeUnretainedValue()
             let transferStart = fromGraph ? DispatchTime.now().uptimeNanoseconds : 0
-            let transferred = transferToOwnPool(src)
+            // A stage follows: it reads the buffer and writes its own pool, so the copy only has to happen
+            // for a frame it passes through. Only when the copy would not change the format (range, depth).
+            let handsOver = handsPoolFramesToStage
+                && CVPixelBufferGetPixelFormatType(src) == OutputFormat(tenBit: use10Bit, fullRange: false).pixelFormatType
+            if handsOver {
+                PoolFrameCopier.mark(src)
+                if !loggedPoolHandOver {
+                    loggedPoolHandOver = true
+                    EngineLog.emit("[SWDecoder] VideoToolbox frames go to the stage without the pool copy", category: .swPlayback)
+                }
+            }
+            let transferred = handsOver ? src : transferToOwnPool(src)
             if fromGraph { deinterlaceTiming.addTransfer(ms: Self.elapsedMs(since: transferStart)) }
             if let copied = transferred {
                 pixelBuffer = copied

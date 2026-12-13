@@ -614,6 +614,25 @@ Measured on an Apple TV 4K (A15, tvOS 27.2.1) on 2026-12-12 with Sodalite's Rele
 - The upscaler's budget does not count the decode itself: `PipelinedFrameStage` starts its clock when the decoder hands the frame over. The decode still shares the decoder's thread with the stage, so it is the margin left for both together that grows.
 - Not measured: an A10X or A12, 50 or 60 fps, 2160p H.264. Those are where the CPU decode would run out first.
 
+### Pool copy under the upscaler
+
+Measured on a Mac (M1 Max, macOS 27.2.1) on 2026-12-13 with a local harness: H.264 High clips decoded with the VideoToolbox hwaccel and upscaled to 3840x2160 through `PipelinedFrameStage`, as fast as the decoder runs. The clips are the 13 public xiph.org 4K scenes, scaled to 1080p (10 Mbit/s) and 720p (5 Mbit/s), 312 frames at 24 fps. **Skipping the copy saved 1.1 ms per 720p frame and 1.6 to 1.7 ms per 1080p frame on the decoder's thread, and every delivered frame was byte-identical.**
+
+Current rule: [architecture-software.md › Hardware decode for H.264 and HEVC](architecture-software.md#hardware-decode-for-h264-and-hevc).
+
+| | The copy alone | Decoder thread per frame, copy | No copy |
+|---|---|---|---|
+| 720p, Lanczos | 1.15 ms | 5.22 ms | 4.14 ms (-21%) |
+| 720p, EWA Lanczos | 1.15 ms | 5.19 ms | 4.11 ms (-21%) |
+| 1080p, Lanczos | 1.82 ms | 6.92 ms | 5.34 ms (-23%) |
+| 1080p, EWA Lanczos | 1.82 ms | 6.98 ms | 5.28 ms (-24%) |
+
+- Per frame is the median of seven runs: the decode, the copy and the stage's encode, all on one thread. The copy alone is the median of 1000 `VTPixelTransferSession` calls on one NV12 buffer.
+- The copy is synchronous on that thread, so its whole time comes off it. AE#1112 measured the same copy at about 1.9 ms per 1080i output field on an M1, which suggests a fixed cost per call rather than one that scales with the GPU.
+- Every frame hashed the same with and without the copy (312 of 312 upscaled, Lanczos and EWA, both sizes). With the stage forced to pass every frame through, all 312 went out copied, none from FFmpeg's pool.
+- Heavier clips (testsrc2 with noise, 47 and 111 Mbit/s) saved the same 1.1 to 2.3 ms in absolute terms, a smaller share of a slower decode.
+- Not measured: an Apple TV. There the copy shares the GPU with the upscaler, so part of the saving may show as GPU time.
+
 ### Two frames in flight on the A12 (AE#957)
 
 Measured on an Apple TV 4K (A12, tvOS 27.2.1) on 2026-11-15, in playback through the HDR10 probe host. The answer first: **with two frames in flight, the upscaler holds the decoder's thread a third as long, and the GPU time per frame does not change.**

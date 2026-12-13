@@ -1470,6 +1470,7 @@ final class SoftwarePlaybackHost {
     ) -> DecodedFrameHandler {
         frameUpscaler = nil
         frameToneMapper = nil
+        (decoder as? SoftwareVideoDecoder)?.handsPoolFramesToStage = false
         framePipeline?.settle()
         framePipeline = nil
         if let plan = videoProcessingPlan, upscalePlan == nil, !Self.isDualLayer(decoder) {
@@ -1500,7 +1501,13 @@ final class SoftwarePlaybackHost {
                                             sizePolicy: upscaleSizePolicy)
             else { return handler }
             frameUpscaler = stage
-            let pipeline = makeFramePipeline(handler) { buffer, pts, _ in stage.begin(buffer, pts: pts) }
+            // The upscaler reads each frame and writes its own pool, so the decoder skips its pool copy;
+            // only the frames the stage passes through are copied, on their way to the renderer.
+            let copier = PoolFrameCopier()
+            (decoder as? SoftwareVideoDecoder)?.handsPoolFramesToStage = true
+            let pipeline = makeFramePipeline(handler, passThroughCopy: { copier.copyIfMarked($0) }) { buffer, pts, _ in
+                stage.begin(buffer, pts: pts)
+            }
             framePipeline = pipeline
             return pipeline.frameHandler
         }
@@ -1513,11 +1520,12 @@ final class SoftwarePlaybackHost {
     /// because at delivery the demux loop may already read packets of the next position.
     private func makeFramePipeline(
         _ handler: @escaping DecodedFrameHandler,
+        passThroughCopy: @escaping (CVPixelBuffer) -> CVPixelBuffer? = { $0 },
         begin: @escaping (CVPixelBuffer, CMTime, Data?) -> PipelinedFrameStage.Begun
     ) -> PipelinedFrameStage {
         PipelinedFrameStage(stamp: { [weak self] in self?.decodeGeneration ?? 0 },
                             isCurrent: { [weak self] generation in self?.seekGeneration == generation },
-                            deliver: handler, begin: begin)
+                            deliver: handler, passThroughCopy: passThroughCopy, begin: begin)
     }
 
     // MARK: - Load
