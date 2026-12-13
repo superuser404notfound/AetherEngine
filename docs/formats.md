@@ -1601,7 +1601,7 @@ A host that draws every cue in the viewer's caption style (font, size, colour, e
 
 - `lines`: top line first, blank lines dropped. Pieces Vision reads separately on one baseline (a two-speaker line like "- Yes.   - No.") are joined into one line, left to right. Each line has its `text`, Vision's `confidence` (0 to 1) and a `boundingBox` normalized to the cue's picture with a top-left origin, the same convention as `SubtitleImage.position`.
 - `language`: the recognition language the engine pinned, from the track's language tag (`ger` goes to Vision as `de`). nil when it ran unpinned.
-- `level`: `.accurate`, or `.fast` once the accurate model failed in this process (#552).
+- `level`: `.accurate`, or `.fast` once the accurate model failed in this process (#552). The fast reader cuts off glyphs at the edge of a tight crop, so it is given a copy of the picture with an opaque black border. `boundingBox` is still normalized to the cue's own picture.
 - `lines` is empty when the picture held nothing readable. Keep the picture then.
 
 **Confidence is coarse.** Vision's text recognizer tends to answer a few fixed values (0.3, 0.5, 1.0 are common) rather than a smooth scale. Pick a threshold below which you keep the picture, and treat the value as a grade, not a probability.

@@ -76,12 +76,11 @@ the public-API contract.
 
 ### Fixed
 
-- **Vision `.fast` OCR fallback reads tightly cropped bitmap subtitles in full.** When the optional `.accurate`
-  model is unavailable (#552), Vision's `.fast` detector truncated tight PGS bitmap crops whose glyphs sit near
-  the bitmap edge (for example reading `ELL` / `12` from a 250×37 `HELLO 123` cue or nothing from a 330×37
-  `BONJOUR 456` cue). The `.fast` pass now draws the bitmap onto an opaque black canvas with an 8–32 px border
-  and bounded upscale (capped at 4096×2160 so full-frame DVB/DVD canvases stay unchanged) and maps the
-  resulting bounding boxes back onto the original picture.
+- **Bitmap subtitles cropped tightly to their text are read in full when Vision falls back to its fast reader.**
+  Where the accurate model is unavailable (#552), the fast reader lost glyphs at the edge of the picture: a cue
+  cropped to the ink of "He left at 9:30 today" read as "e left at 9:30 toda", and "HELLO 123" as nothing usable.
+  The fast pass now reads a copy with an opaque black border, and the boxes still refer to the cue's own picture. See
+  [Formats › Bitmap cues as text](docs/formats.md#bitmap-cues-as-text-ae1114).
 
 - **An HD SDR stream that tags BT.709 but no transfer no longer plays too bright on the native route (AE#1263, reported by @raleesound).**
   x264 Blu-ray encodes often declare BT.709 primaries and matrix and leave the transfer out. The init segment

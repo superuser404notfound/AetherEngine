@@ -1,17 +1,13 @@
 import CoreGraphics
 import Foundation
-import Vision
 
-// The canvas Vision's `.fast` reader receives when the optional `.accurate` model is unavailable
-// (#552).
+// What Vision's `.fast` reader is given when the optional `.accurate` model is unavailable (#552).
 //
-// Fast Vision's text detector truncates tightly cropped bitmap subtitles (such as Blu-ray PGS
-// objects with glyphs flush against the bitmap edges): a 250x37 "HELLO 123" cue reads "ELL" / "12"
-// and a 330x37 "BONJOUR 456" cue reads nothing when flattened unpadded, whereas both read in full
-// with an opaque black border of at least 8 pixels. The accurate reader needs no border, so only
-// the fast fallback reads this padded, bounded-upscaled copy. Source bitmaps and cue geometry are
-// never altered: the boxes Vision returns are mapped back onto the original picture before lines
-// are assembled.
+// The fast text detector loses glyphs that touch the edge of the picture, and a Blu-ray PGS object is
+// cropped right up to its glyphs. Measured on macOS 27.2 with 576 rendered lines (6 fonts, 16 to 80
+// points, with and without an outline) cropped to their ink: 65 read back exactly as they were, 292
+// with the black border, 326 with the border and the enlargement, which helps the small sizes (36 of
+// 96 instead of 17 at 16 points). The accurate reader is given the picture as it is.
 extension SubtitleImageOCR {
 
     /// A flattened, padded copy of a subtitle bitmap and where the original sits in it.
@@ -36,9 +32,9 @@ extension SubtitleImageOCR {
         }
     }
 
-    /// The bitmap on opaque black with a border of 8 to 32 pixels, upscaled (at most 4x) until it
-    /// is 160 pixels tall or 1024 wide, whichever comes first. A bitmap already at the 4096x2160
-    /// ceiling gets no border and no upscale, so a full-frame DVB/DVD canvas is read as it is.
+    /// The bitmap on opaque black with a border of 8 to 32 pixels, enlarged (at most 4x) until it is
+    /// 160 pixels tall or 1024 wide, whichever comes first. A bitmap too large to take the border
+    /// within 4096x2160 gets neither border nor enlargement. nil when no canvas can be made.
     nonisolated static func fastCanvas(for image: CGImage) -> FastCanvas? {
         guard image.width > 0, image.height > 0 else { return nil }
         let proposed = min(32, max(8, Int((Double(min(image.width, image.height)) * 0.4).rounded())))
