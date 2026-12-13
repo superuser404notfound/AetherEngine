@@ -2304,7 +2304,7 @@ final class SoftwarePlaybackHost {
         playGateHoldActive = false
         let renderer = self.renderer
         let output = audioOutput
-        let (frames, buffers) = await Task.detached(priority: .userInitiated) {
+        let (frames, buffers) = await BlockingWork.detached(priority: .userInitiated) {
             (renderer.releaseHandover(), output?.releaseHeldEnqueue() ?? 0)
         }.value
         EngineLog.emit("[SWHost] AE#800: play gate open; released \(frames) held frame(s) and "
