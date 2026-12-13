@@ -203,6 +203,26 @@ struct SoftwareLiveHoldback: Equatable, Sendable {
         return [own, edgeCushionSeconds].compactMap { $0 }.max()
     }
 
+    /// AE#1267: `resumeCushionSeconds`, capped to what a ring `ringSeconds` deep can stand ahead of a held
+    /// clock. A ring evicts the held cursor once more than its depth lies ahead of it, so a target past
+    /// that is never met: a stall closes an arrival gap as long as itself, and a 6 s cushion's 21 s ring
+    /// was asked for 43.2 s. The slack keeps the resume ahead of the eviction. A nil depth (no keyframe
+    /// retained yet, or a lease without a window) leaves the target alone. The depth is the configured
+    /// window: a ring that evicts earlier by its byte budget is caught by the eviction recovery instead.
+    func resumeCushionSeconds(retainingSeconds ringSeconds: Double?) -> Double? {
+        guard let cushion = resumeCushionSeconds else { return nil }
+        guard let ringSeconds, ringSeconds.isFinite else { return cushion }
+        return Swift.max(0, Swift.min(cushion, ringSeconds - Self.resumeSlackSeconds))
+    }
+
+    /// AE#1267: how far behind the newest media a cursor a cushion ring evicted lands. The oldest retained
+    /// keyframe is the ring's eviction pivot, so landing there is evicted again within a GOP and leaves the
+    /// picture a whole ring behind live. The join lead, kept a continuous join lead short of the ring's
+    /// depth so a long-GOP keyframe at or before it still lies inside.
+    func evictionRecoveryLeadSeconds(retainingSeconds ringSeconds: Double) -> Double {
+        Swift.max(0, Swift.min(joinLeadSeconds, ringSeconds - SoftwareLiveJoinPolicy.leadSeconds))
+    }
+
     /// The distance behind the frontier the live-edge verdict counts as the edge, nil for a
     /// continuous source. One unit more than the lead: the lead is measured from the newest media at
     /// the moment of placement, and the next segment can land right after it, so a session holding

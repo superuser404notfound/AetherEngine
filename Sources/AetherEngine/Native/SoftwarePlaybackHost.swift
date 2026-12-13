@@ -691,7 +691,27 @@ final class SoftwarePlaybackHost {
 
     var liveDVRWindowSeconds: Double? { dvrRingHoldsCushionOnly ? nil : dvrRing?.retainedWindowSeconds }
     var liveDVRResidentFloor: Double? {
-        guard !dvrRingHoldsCushionOnly, let pts = dvrRing?.oldestKeyframePts else { return nil }
+        dvrRingHoldsCushionOnly ? nil : ringResidentFloor
+    }
+
+    /// Where an evicted feed cursor lands, on the session axis. A DVR ring keeps the viewer's rewind
+    /// and lands on its oldest keyframe. A cushion ring is always full, so its oldest keyframe is the next
+    /// one evicted: it lands the join lead behind the newest media instead (AE#1267).
+    private func evictionRecoveryTarget(ring: PacketRingBuffer) -> Double? {
+        guard let floor = ringResidentFloor else { return nil }
+        guard dvrRingHoldsCushionOnly, let depth = ring.retainedWindowSeconds else { return floor }
+        liveEdgeLock.lock()
+        let newest = newestSourcePts, start = sessionStartPts
+        liveEdgeLock.unlock()
+        guard newest.isFinite, start.isFinite else { return floor }
+        let lead = liveHoldback.evictionRecoveryLeadSeconds(retainingSeconds: depth)
+        return max(floor, newest - lead - start)
+    }
+
+    /// The oldest retained keyframe on the session axis, for any ring. A cushion-only ring advertises
+    /// no rewind window, but a cursor it evicted still has to land on it (AE#1267).
+    private var ringResidentFloor: Double? {
+        guard let pts = dvrRing?.oldestKeyframePts else { return nil }
         liveEdgeLock.lock(); defer { liveEdgeLock.unlock() }
         guard sessionStartPts.isFinite else { return nil }
         return max(0, pts - sessionStartPts)
@@ -865,7 +885,7 @@ final class SoftwarePlaybackHost {
                   old < ring.seqBounds.first,
                   PausedFirstFrame.loopsMayRun(isPlaying: self.isPlaying,
                       pausedBeforeFirstFrame: self.pausedBeforeFirstFrame),
-                  let target = self.liveDVRResidentFloor else { return }
+                  let target = self.evictionRecoveryTarget(ring: ring) else { return }
             EngineLog.emit("[SWHost] DVR eviction recovery: cursor=\(old) targetSession=\(target)",
                            category: .swPlayback)
             // Reuse the live seek's decoder/renderer/audio flush, look-ahead reset and
@@ -2653,6 +2673,8 @@ final class SoftwarePlaybackHost {
     var videoRendererForTesting: SampleBufferRenderer { renderer }
     /// Exposes source ownership for bounded-buffer and DVR-routing regressions.
     var directLiveReadAheadForTesting: DirectLiveAudioReadAhead? { directLiveReadAhead }
+    var feedCursorForTesting: Int { readFeedCursor() }
+    var dvrRingFirstSeqForTesting: Int? { dvrRing?.seqBounds.first }
     /// Observes successful renderer delivery; install before playback and never reenter the output.
     func observeDeliveredAudioForTesting(_ observer: @escaping @Sendable () -> Void) {
         audioOutput?.afterRendererEnqueueForTesting = observer
@@ -4059,7 +4081,7 @@ final class SoftwarePlaybackHost {
                 let lead = lastPTS.isFinite ? lastPTS - clock : 0
                 let newest = newestSourcePts()
                 let ahead = newest.isFinite ? newest - clock : 0
-                let cushion = liveHoldback().resumeCushionSeconds
+                let cushion = liveHoldback().resumeCushionSeconds(retainingSeconds: ring.retainedWindowSeconds)
                 switch AudioLookaheadPolicy.clockAction(
                     rebuffering: rebuffering,
                     lastFedAudioPTS: lastPTS,
@@ -4262,13 +4284,18 @@ final class SoftwarePlaybackHost {
             if cursor < bounds.first {
                 // Recover BEFORE audio look-ahead can enqueue retained packets on the old clock.
                 // Empty/oversized GOPs wait for a retained keyframe instead of inventing a target.
-                if ring.oldestKeyframePts != nil {
-                    recoverCursor(cursor)
-                } else {
-                    condition.lock()
-                    _ = condition.wait(until: Date(timeIntervalSinceNow: 0.25))
-                    condition.unlock()
+                // The recovery runs on the main actor and broadcasts when it is done, so this waits for it
+                // instead of asking again at once: a recovery that cannot land spun this thread and queued
+                // one main-actor task per pass (AE#1267, 110 % CPU for 15 minutes).
+                // Every append broadcasts too, so the wait runs on the cursor, not on the first wakeup.
+                if ring.oldestKeyframePts != nil { recoverCursor(cursor) }
+                let deadline = Date(timeIntervalSinceNow: 0.25)
+                condition.lock()
+                while readCursor() == cursor, seekGeneration() == generation, !stopRequested(),
+                      Date() < deadline {
+                    _ = condition.wait(until: deadline)
                 }
+                condition.unlock()
                 return true
             }
             // Audio is pumped only after an evicted cursor has been recovered onto the new clock.
