@@ -739,7 +739,7 @@ Line art on the same box and source size reads 20 to 22 ms of GPU at 24 fps. The
 |---|---|---|
 | One lane for luma, two for CbCr, still two passes | 0.37 ms | yes |
 | Plus two outputs per thread | 0.32 ms | yes |
-| Fused, 32 x 64 tile (shipped) | 0.24 ms | yes |
+| Fused, 32 x 64 tile (AE#1225, 7.79.1) | 0.24 ms | yes |
 | Luma and chroma dispatched concurrently | no gain | yes |
 
 - On an M1 (2026-12-07, `aetherctl bench`), the GPU median went from 1.90 to 1.05 ms per frame and the wall time from 2.38 to 1.43 ms.
@@ -763,7 +763,8 @@ GPU median per frame, one frame per command buffer, 300 frames, both versions ru
 - **What did not help.** Sharing source samples through `simd_shuffle` doubled the time. Four samples per thread was slower than two (registers). Dropping the edge clamps in the tile interior, a reciprocal for the final division and other thread shapes saved 6% at most. Dispatching luma and CbCr concurrently saved 3%.
 - **Shape.** 16 x 16 threads for luma and 8 x 32 for CbCr, both tiles 8,960 bytes at 64 rows. A CbCr plane of odd width (a target width of 4n + 2) keeps one sample per thread.
 - **Tile heights.** The pair kernels take 64-row tiles. The one-sample CbCr kernel takes 32 rows on every GPU: at 64 rows it was 5 to 13% slower over five odd-width targets, 8 and 10-bit, and needed 17,920 bytes. Every tile now fits the 16 KB of A8 and A10X GPUs (8,960, 8,960 and 9,728 bytes), so they run the same kernels as every other GPU. Before, they took a 32-row tile for both kernels (0.248 ms at 1080p to 2160p on the M1 Max with that tile forced, against 0.172 now). Not timed on an A8 or A10X.
-- **Exact** against the previous kernels on 16 geometries (cropped and odd sizes included), three chroma sitings, 8 and 10-bit, noise with hard edges at codes 0 and 1023 and a real frame, on the M1 Max. `LanczosFusedKernelTests` covers both CbCr kernels.
+- **Exact** against the previous kernels in the contributor's harness: 16 geometries (cropped and odd sizes included), three chroma sitings, 8 and 10-bit, noise with hard edges at codes 0 and 1023 and a real frame, on the M1 Max. In the suite, `LanczosFusedKernelTests` checks 8 geometries against the two-pass reference and covers both CbCr kernels.
+- **The output planes are bound as wider texels at half or a quarter of the width** (the same bytes per row). That view has only run on macOS so far. If a device refused it, the stage would fail its first frames and switch itself off (`[Upscale] disabled`), so frames would go out unscaled.
 - Not timed on an Apple TV.
 
 ### EWA Lanczos (`ewaLanczos`)
