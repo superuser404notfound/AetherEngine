@@ -39,8 +39,9 @@ struct Issue1268BridgeDecoderSkipTests {
         var timeBase = AVRational(num: 1, den: 1)
         var skippedSeconds = 0.0
 
-        /// Packets that start inside one of `skips` (seconds, half open) are cut to one byte.
-        init(seconds: Double, skips: [Range<Double>]) throws {
+        /// Packets that start inside one of `skips` (seconds, half open) are cut to one byte. With
+        /// `closeUp`, every later packet moves back by what was cut, so the times run on with no jump.
+        init(seconds: Double, skips: [Range<Double>], closeUp: Bool = false) throws {
             try demuxer.open(reader: DataIOReader(data: makeWAV(sampleRate: 48_000, channels: 2, seconds: seconds)))
             let idx = demuxer.audioStreamIndex
             guard idx >= 0, let stream = demuxer.stream(at: idx) else { throw NSError(domain: "test", code: 1) }
@@ -53,6 +54,11 @@ struct Issue1268BridgeDecoderSkipTests {
                     continue
                 }
                 let t = Double(packet.pointee.pts) * av_q2d(timeBase)
+                if closeUp {
+                    let ticks = Int64((skippedSeconds / av_q2d(timeBase)).rounded())
+                    packet.pointee.pts -= ticks
+                    packet.pointee.dts -= ticks
+                }
                 if skips.contains(where: { $0.contains(t) }) {
                     skippedSeconds += Double(packet.pointee.size) / Double(48_000 * 2 * 2)
                     packet.pointee.size = 1
@@ -106,6 +112,15 @@ struct Issue1268BridgeDecoderSkipTests {
                 "skipped run ends at \(skipped.end)s, clean run at \(clean.end)s")
         // A decoder skip is no lost packet, so the producer's damaged-stretch check hears nothing.
         #expect(skipped.filled.isEmpty)
+    }
+
+    @Test("A silent packet with no jump after it is not filled")
+    func silentPacketWithoutJumpIsNoGap() throws {
+        let clean = try outputEnd(Fixture(seconds: 3, skips: []), fillsGaps: true)
+        let fixture = try Fixture(seconds: 3, skips: Self.skips, closeUp: true)
+        let skipped = try outputEnd(fixture, fillsGaps: true)
+        #expect(clean.end - skipped.end > fixture.skippedSeconds - 0.035,
+                "skipped run ends at \(skipped.end)s, clean run at \(clean.end)s")
     }
 
     @Test("Without the fill (live) the counter still runs ahead by the skips")

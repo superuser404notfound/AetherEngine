@@ -306,9 +306,10 @@ final class AudioBridge: @unchecked Sendable {
     /// twenty minutes.
     private var lastPacketSource: SourcePosition?
 
-    /// AE#1268: packets that went into the decoder since the last one that decoded and gave no audio
-    /// (rejected, or skipped like TrueHD's "Stream parameters not seen"). Only behind such packets
-    /// does a short jump count as lost audio; without them it is timestamp jitter.
+    /// AE#1268: packets that went into the decoder and gave no audio, counted since the last packet
+    /// whose audio reached the FIFO (rejected, skipped like TrueHD's "Stream parameters not seen", or
+    /// dropped before the FIFO). Only behind such packets does a short jump count as lost audio;
+    /// without them it is timestamp jitter.
     private var silentPacketsSinceDecode = 0
     /// Short decoder skips filled so far, for the log's running total.
     private var decoderSkipFills = 0
@@ -1228,6 +1229,8 @@ final class AudioBridge: @unchecked Sendable {
 
         // AE#1208: only the first frame a packet decodes to can be compared with the packet's time.
         var firstFrameOfPacket = true
+        // This packet's own frames started coming (none from an EAGAIN drain), and one reached the FIFO.
+        var packetHadFrame = false
         var packetDecoded = false
 
         // Drain every decodable frame into the FIFO. The PTS rebase fires on the first frame after a segment
@@ -1270,10 +1273,7 @@ final class AudioBridge: @unchecked Sendable {
                 } else if firstFrameOfPacket {
                     fillSourceGapIfNeeded(before: packetPts, enc: enc, fifo: fifoPtr, results: &results)
                 }
-                if firstFrameOfPacket {
-                    packetDecoded = true
-                    silentPacketsSinceDecode = 0
-                }
+                if firstFrameOfPacket { packetHadFrame = true }
                 if firstFrameOfPacket, packetPts != Self.avNoPTS {
                     lastPacketSource = SourcePosition(pts: packetPts, rate: sf.pointee.sample_rate)
                 }
@@ -1286,6 +1286,12 @@ final class AudioBridge: @unchecked Sendable {
                 if stats.framesDroppedBeforeFIFO == droppedBefore {
                     consumedSource?.advance(samples: frameSamples, rate: frameRate, timeBase: srcTimeBase)
                     lastPacketSource?.advance(samples: frameSamples, rate: frameRate, timeBase: srcTimeBase)
+                    if packetHadFrame {
+                        packetDecoded = true
+                        // A packet without a time cannot anchor the next comparison, so the silent
+                        // packets before it are still waiting for one that can.
+                        if packetPts != Self.avNoPTS { silentPacketsSinceDecode = 0 }
+                    }
                 }
             }
         }
