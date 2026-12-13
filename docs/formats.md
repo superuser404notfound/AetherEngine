@@ -544,6 +544,13 @@ By default AetherEngine does not tone-map (convert HDR to SDR, or to a dimmer di
 - The guess is made once, from the size at open. A stream that later switches to an untagged HD picture keeps the BT.601 tags for the rest of the session.
 - The still extractor opens without the host's `untaggedVideoColor`. For an untagged SD stream the host marks HDR, stills therefore show BT.601 while playback shows HDR.
 
+**A standard system with no transfer gets that system's curve.** Many x264 Blu-ray encodes declare BT.709 primaries and matrix and leave the transfer out (`--colorprim bt709 --colormatrix bt709`, no `--transfer`). AVPlayer picks its own curve for such a track and draws it brighter: in QuickTime the median luma read 117 against 105 with the transfer tagged, and 19% of the pixels sat at 215 or above against 15% (AE#1263). The demuxer therefore writes the curve into `codecpar`, the same way as the SD guess, so the muxer's `colr` carries it.
+
+- BT.709 primaries or matrix get the BT.709 curve. EBU or SMPTE-C (BT.601) get the BT.601 curve, which CoreVideo tags as BT.709.
+- When only one of primaries and matrix is declared, the other is read as the same system.
+- Left alone: a declared transfer, any other system (BT.2020 included, so the HDR checks still see the gap), a stream with no tags at all (the SD guess and AE#654 above cover it), an RGB picture and Dolby Vision. It runs after the HLG check and the host's `untaggedVideoColor`.
+- Like the SD guess, it does not reach the remote-HLS bypass, which opens no demuxer.
+
 ### Tone map to the display's peak
 
 `LoadOptions.videoProcessing` (#957, opt-in) maps an HDR10 title brighter than the display to the display's peak itself, with BT.2390, instead of leaving it to the television. The title then plays on the software host.

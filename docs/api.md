@@ -1499,7 +1499,7 @@ It is per engine instance, so several engines at once can be told apart without 
 **`$sourceVideoStreamFormat`** carries the source video stream's `pixelFormat` ("yuv420p10le"), `bitDepth`, `colorPrimaries`, `transfer`, `matrix`, `range` and `profile` ("Main 10"). They use libav's names, as the container and the probe's decoder declared them.
 
 - A field the stream leaves unspecified is nil, never a guessed BT.709.
-- Two readings the demuxer writes into the stream count as declared and show up here. An untagged standard-definition stream reports BT.601 ([formats › HDR routing](formats.md#hdr-routing)), and a stream marked by `untaggedVideoColor` reports what that option made it.
+- Three readings the demuxer writes into the stream count as declared and show up here. An untagged standard-definition stream reports BT.601, a stream that names a standard system but no transfer reports that system's curve ([formats › HDR routing](formats.md#hdr-routing)), and a stream marked by `untaggedVideoColor` reports what that option made it.
 - `colorPrimariesLabel`, `transferLabel`, `matrixLabel` and `rangeLabel` give the names a viewer reads ("BT.2020", "PQ (SMPTE ST 2084)", "BT.2020 NCL", "Limited").
 - nil before load and without video.
 - On the probe-free remote-HLS bypass it describes the DELIVERED stream, read back from AVPlayer's item video track once that resolves. Colour and range come from the format description. `profile`, `bitDepth` and `pixelFormat` come from its avcC / hvcC record (nil where the codec has neither, AV1 and VP9 included). Under a server-side transcode this describes the transcode, not the library's file; that is the point of reading it there.

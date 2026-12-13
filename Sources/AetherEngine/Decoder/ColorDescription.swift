@@ -159,3 +159,39 @@ extension ColorDescription {
             range: declared.range)
     }
 }
+
+// MARK: - AE#1263: a standard gamut with no transfer
+
+extension ColorDescription {
+
+    /// The description a stream gets when it names a standard-dynamic-range system for its primaries
+    /// or matrix (BT.709, or BT.601's EBU and SMPTE-C) and leaves the transfer out, which is how x264
+    /// writes a Blu-ray encode made with `--colorprim bt709 --colormatrix bt709` and no `--transfer`.
+    /// AVPlayer picks its own curve for such a track: QuickTime drew one at median luma 117 against 105
+    /// with the transfer tagged, and pushed 19% of the pixels to 215 or above against 15%. The curve is
+    /// BT.709's for a BT.709 system and BT.601's for the other two (the same curve, which CoreVideo
+    /// names BT.709), and a side left out is read as the system the other side names. Range is kept.
+    /// nil when the transfer is declared, when either side names anything else (BT.2020 stays a
+    /// question for the HDR gates), and when both sides are silent, which the SD guess, the host's
+    /// `untaggedVideoColor` or `ColorAttachments.presented` answer.
+    static func standardGamutTransferGuess(for declared: ColorDescription) -> ColorDescription? {
+        let systems: Set<UInt32> = [AVCOL_PRI_BT709.rawValue, AVCOL_PRI_BT470BG.rawValue, AVCOL_PRI_SMPTE170M.rawValue]
+        // The three systems share their numbers across both enums (1, 5 and 6), so one names the other.
+        let primaries = declared.primaries.rawValue
+        let matrix = declared.matrix.rawValue
+        guard declared.transfer == AVCOL_TRC_UNSPECIFIED,
+              declared.primaries == AVCOL_PRI_UNSPECIFIED || systems.contains(primaries),
+              declared.matrix == AVCOL_SPC_UNSPECIFIED || systems.contains(matrix),
+              declared.primaries != AVCOL_PRI_UNSPECIFIED || declared.matrix != AVCOL_SPC_UNSPECIFIED
+        else { return nil }
+        let filledPrimaries = declared.primaries == AVCOL_PRI_UNSPECIFIED
+            ? AVColorPrimaries(rawValue: matrix) : declared.primaries
+        let filledMatrix = declared.matrix == AVCOL_SPC_UNSPECIFIED
+            ? AVColorSpace(rawValue: primaries) : declared.matrix
+        return ColorDescription(
+            primaries: filledPrimaries,
+            transfer: filledPrimaries == AVCOL_PRI_BT709 ? AVCOL_TRC_BT709 : AVCOL_TRC_SMPTE170M,
+            matrix: filledMatrix,
+            range: declared.range)
+    }
+}
