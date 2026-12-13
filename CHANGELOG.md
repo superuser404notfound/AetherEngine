@@ -76,6 +76,13 @@ the public-API contract.
 
 ### Fixed
 
+- **Vision `.fast` OCR fallback reads tightly cropped bitmap subtitles in full.** When the optional `.accurate`
+  model is unavailable (#552), Vision's `.fast` detector truncated tight PGS bitmap crops whose glyphs sit near
+  the bitmap edge (for example reading `ELL` / `12` from a 250×37 `HELLO 123` cue or nothing from a 330×37
+  `BONJOUR 456` cue). The `.fast` pass now draws the bitmap onto an opaque black canvas with an 8–32 px border
+  and bounded upscale (capped at 4096×2160 so full-frame DVB/DVD canvases stay unchanged) and maps the
+  resulting bounding boxes back onto the original picture.
+
 - **A software start decodes during the display mode switch again (AE#800, measured by @cmcpherson274).** Since
   7.48.0 the software path waited for the panel's mode switch before it read or decoded anything, so the decode from
   the keyframe up to the start position came after the switch instead of beside it. On 4K AV1 on an Apple TV 4K the

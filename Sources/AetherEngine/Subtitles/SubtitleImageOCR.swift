@@ -134,10 +134,17 @@ enum SubtitleImageOCR {
                                           language: read.pinned, level: .accurate)
         }
         markAccurateUnavailable()
-        guard let read = recognize(flat, at: .fast, language: language) else {
+        // `.fast` truncates tightly cropped subtitle bitmaps unless padded; map boxes back onto
+        // the original picture (SubtitleImageOCR+FastCanvas.swift).
+        let canvas = fastCanvas(for: image)
+        guard let read = recognize(canvas?.image ?? flat, at: .fast, language: language) else {
             return SubtitleRecognizedText(lines: [], language: nil, level: .fast)
         }
-        return SubtitleRecognizedText(lines: recognizedLines(read.observations),
+        let observations = canvas.map { canvas in
+            read.observations.map { Observation(text: $0.text, confidence: $0.confidence,
+                                                visionBox: canvas.sourceBox($0.visionBox)) }
+        } ?? read.observations
+        return SubtitleRecognizedText(lines: recognizedLines(observations),
                                       language: read.pinned, level: .fast)
     }
 

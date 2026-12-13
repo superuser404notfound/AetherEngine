@@ -141,6 +141,74 @@ struct SubtitleOCRTests {
         #expect(text?.contains("HELLO") == true,
                 "an unsupported language pin took the whole recognition down: \(text ?? "nil")")
     }
+
+    private static func tightCropCue(text: String, width: Int, height: Int) throws -> CGImage {
+        let ctx = try #require(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                         bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let font = CTFontCreateWithName("HelveticaNeue-Bold" as CFString, 32, nil)
+        let attrs: [CFString: Any] = [
+            kCTFontAttributeName: font,
+            kCTForegroundColorAttributeName: CGColor(red: 1, green: 1, blue: 1, alpha: 1),
+        ]
+        let line = CTLineCreateWithAttributedString(
+            CFAttributedStringCreate(kCFAllocatorDefault, text as CFString, attrs as CFDictionary)!)
+        ctx.textPosition = CGPoint(x: 2, y: 6)
+        CTLineDraw(line, ctx)
+        return try #require(ctx.makeImage())
+    }
+
+    @Test("the fast fallback reads tightly cropped PGS cues in full and maps boxes back")
+    func fastFallbackReadsTightlyCroppedPGS() async throws {
+        let firstImage = try Self.tightCropCue(text: "HELLO 123", width: 250, height: 37)
+        let secondImage = try Self.tightCropCue(text: "BONJOUR 456", width: 330, height: 37)
+        SubtitleImageOCR.setAccurateUnavailableForTesting(true)
+        defer { SubtitleImageOCR.setAccurateUnavailableForTesting(false) }
+
+        let first = try #require(await SubtitleImageOCR.recognizeDetailed(in: firstImage, language: "en"))
+        let second = try #require(await SubtitleImageOCR.recognizeDetailed(in: secondImage, language: nil))
+        #expect(first.level == .fast)
+        #expect((first.text ?? "").contains("HELLO") && (first.text ?? "").contains("123"),
+                "read \(String(reflecting: first.text))")
+        #expect((second.text ?? "").contains("BONJOUR") && (second.text ?? "").contains("456"),
+                "read \(String(reflecting: second.text))")
+        for line in first.lines + second.lines {
+            #expect(line.boundingBox.minX >= 0 && line.boundingBox.maxX <= 1)
+            #expect(line.boundingBox.minY >= 0 && line.boundingBox.maxY <= 1)
+            #expect(line.boundingBox.width > 0.5, "a full-width line spans most of its tight crop")
+        }
+    }
+
+    @Test("the fast canvas pads and upsizes a small crop, and leaves a full-frame bitmap as it is")
+    func fastCanvasIsBounded() throws {
+        func image(_ width: Int, _ height: Int) throws -> CGImage {
+            let ctx = try #require(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                             bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            return try #require(ctx.makeImage())
+        }
+        let crop = try #require(SubtitleImageOCR.fastCanvas(for: image(250, 37)))
+        #expect(crop.border == 15)
+        #expect(crop.image.width > 250 && crop.image.width <= 1024)
+        #expect(crop.image.height > 37 && crop.image.height <= 160)
+        let full = try #require(SubtitleImageOCR.fastCanvas(for: image(4096, 2160)))
+        #expect(full.border == 0)
+        #expect(full.image.width == 4096 && full.image.height == 2160)
+    }
+
+    @Test("a fast-canvas box maps back onto the source picture")
+    func fastCanvasBoxMapping() throws {
+        let ctx = try #require(CGContext(data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 0,
+                                         space: CGColorSpaceCreateDeviceRGB(),
+                                         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let onePixel = try #require(ctx.makeImage())
+        let canvas = SubtitleImageOCR.FastCanvas(image: onePixel, border: 10, sourceWidth: 100, sourceHeight: 20)
+        let whole = canvas.sourceBox(CGRect(x: 10.0 / 120, y: 10.0 / 40, width: 100.0 / 120, height: 20.0 / 40))
+        #expect(abs(whole.minX) < 1e-9 && abs(whole.maxX - 1) < 1e-9)
+        #expect(abs(whole.minY) < 1e-9 && abs(whole.maxY - 1) < 1e-9)
+        let border = canvas.sourceBox(CGRect(x: 0, y: 0, width: 5.0 / 120, height: 5.0 / 40))
+        #expect(border.width == 0 && border.height == 0)
+    }
 }
 
 @Suite("Subtitle recognition executor", .timeLimit(.minutes(3)))
