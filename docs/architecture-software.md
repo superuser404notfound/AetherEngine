@@ -205,6 +205,18 @@ After arming, a rate correction runs on the main actor next to those transport c
 - `SoftwarePlaybackHost.seek()` passes `false`. The previous frame stays up until the keyframe after the seek decodes, instead of flashing black on slow sources like MPEG-2.
 - This matches the native path, which also holds the frame through a seek (#90).
 
+### Decoding during the play gate (AE#800)
+
+A fresh software VOD load starts its loops before the play gate, the wait for the panel's mode switch, and holds what they decode until the gate is over.
+
+- **Why.** The decode from the keyframe before the start position up to it can take seconds (2.6 to 2.8 s for 4K AV1 in libdav1d on an Apple TV 4K). Started only after the gate, it came on top of the switch (2.4 to 2.9 s there), and the first picture was about 2 s later than on engines before the gate (7.44.0).
+- **What is held.** Frames that would go to the layer wait in `SampleBufferRenderer` (`holdHandover`, at most `playGateHeldFrameCap`, three). A full hold reads as `isReadyForMoreMediaData == false`, so the loops park on their usual back-pressure and the rest stays compressed. Audio waits in `AudioOutput` (`holdEnqueue`) instead of the renderer. A flush or stop drops both.
+- **The release.** `releasePlayGateHold()` runs after the audio session is activated and the Atmos activator has started, right before `play()` or the paused mount. So the layer gets nothing during the switch, and the audio renderer gets nothing before the activation (AE#1099, AE#549), as before.
+- **The clock.** The loops run as under a pause before the first frame (Sodalite#104), so the clock arms at rate 0. `play()` then starts it through the video preroll, which finds the released frames already in the layer.
+- **Not on live.** A live join keeps starting after the gate, at the edge. A track reload has no gate and is unchanged.
+
+The log names both ends: `[SWHost] AE#800: decoding during the play gate` and `AE#800: play gate open; released N held frame(s) and M audio buffer(s)`.
+
 ### Rebuffering on the on-demand loop
 
 The software host publishes a pump's hold as `isRebuffering` (a pump is a read and feed loop), which `playbackPhase` reads as `.rebuffering` ([Playback status](architecture.md#playback-status-playbackphase)). On the on-demand (VOD) loop:

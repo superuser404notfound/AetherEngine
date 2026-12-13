@@ -1407,6 +1407,9 @@ public final class AetherEngine: ObservableObject {
         displaySwitchGateGeneration = generation
         isAwaitingDisplaySwitch = true
         await gate()
+        #if DEBUG
+        await playGateHoldForTesting?()
+        #endif
         if displaySwitchGateGeneration == generation { clearDisplaySwitchGate() }
     }
 
@@ -1919,6 +1922,9 @@ public final class AetherEngine: ObservableObject {
     var rendererAudioActivationForTesting: (@MainActor () -> Void)?
     /// AE#1110: the same for the native path's activation after its play gate.
     var nativeAudioActivationForTesting: (@MainActor () -> Void)?
+    /// AE#800: runs inside the play gate after its own wait, standing in for a panel that takes its
+    /// time to switch. The display criteria cannot be driven on macOS.
+    var playGateHoldForTesting: (@MainActor () async -> Void)?
     /// AE#628: lets a test drive the drain tick with a real decoder but no playback session.
     var subtitleDrainDecoderFactoryForTesting: ((Int32) -> EmbeddedSubtitleDecoder?)?
     #endif
@@ -7411,6 +7417,8 @@ public final class AetherEngine: ObservableObject {
                 // so without this the host starts playing into a dark panel. There is no AVPlayerItem here
                 // for AVKit to read criteria from, so a host that leaves the write to AVKit expects no
                 // inbound write.
+                // AE#800: the host decodes during the gate and holds what it decodes until the release below.
+                softwareHost?.decodeAheadOfPlayGate()
                 let playGateEntry = DispatchTime.now()
                 await awaitingDisplaySwitch(generation: gen) {
                     await displayCriteria.waitForSwitch(
@@ -7435,6 +7443,8 @@ public final class AetherEngine: ObservableObject {
                                      - playGateEntry.uptimeNanoseconds) / 1_000_000))
                 try checkLoadCurrent(gen)
                 followAtmosOutput()
+                // AE#800: the frames and audio decoded during the gate go out now, where the loops used to start.
+                softwareHost?.releasePlayGateHold()
                 // #124: a paused mount skips autostart; loadSoftware's host.$isReady settles .paused.
                 if Self.loadPerformsAutostart(options) {
                     softwareHost?.play()

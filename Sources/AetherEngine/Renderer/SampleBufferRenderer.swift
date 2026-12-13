@@ -680,10 +680,68 @@ final class SampleBufferRenderer: @unchecked Sendable {
     /// isReadyForMoreMediaData stays optimistically true even when the renderer queue is full, causing
     /// FigVideoQueueRemote -12080 on over-enqueue.
     var isReadyForMoreMediaData: Bool {
+        reorderLock.lock()
+        let holdFull = handoverHeld && heldHandovers.count >= Self.playGateHeldFrameCap
+        reorderLock.unlock()
+        if holdFull { return false }
         #if DEBUG
         if let answer = readyForMoreMediaDataForTesting { return answer() }
         #endif
         return queueTarget.isReadyForMoreMediaData
+    }
+
+    // MARK: - Play gate hold (AE#800)
+
+    /// AE#800: a fresh software load decodes while the panel switches modes, but the layer gets nothing
+    /// until the switch is over and the audio session is up. Frames that would go to the layer wait here
+    /// instead, at most `playGateHeldFrameCap` of them; past that `isReadyForMoreMediaData` reads false,
+    /// so the loops park on their usual back-pressure and the rest stays compressed.
+    private var handoverHeld = false  // guarded by reorderLock
+    private var heldHandovers: [HeldHandover] = []  // guarded by reorderLock
+
+    private struct HeldHandover {
+        let pixelBuffer: CVPixelBuffer
+        let pts: CMTime
+        let hdr10PlusData: Data?
+        let nextPTS: CMTime?
+        let displayOrderSpacing: [Double]?
+    }
+
+    /// Enough for the clock's preroll (0.125 s) at 24 fps. Each is a full decoded picture, 25 MB at
+    /// 4K 10-bit, so this stays small.
+    static let playGateHeldFrameCap = 3
+
+    /// Starts holding frames back from the layer.
+    func holdHandover() {
+        reorderLock.lock()
+        handoverHeld = true
+        reorderLock.unlock()
+    }
+
+    /// Hands the held frames to the layer in order and stops holding. A frame that arrives while this
+    /// runs joins the end of the line, so nothing overtakes a held one. Returns how many went out.
+    @discardableResult
+    func releaseHandover() -> Int {
+        var released = 0
+        while true {
+            reorderLock.lock()
+            guard !heldHandovers.isEmpty else {
+                handoverHeld = false
+                reorderLock.unlock()
+                return released
+            }
+            let next = heldHandovers.removeFirst()
+            reorderLock.unlock()
+            flushFrame(pixelBuffer: next.pixelBuffer, pts: next.pts, hdr10PlusData: next.hdr10PlusData,
+                       nextPTS: next.nextPTS, displayOrderSpacing: next.displayOrderSpacing, bypassesHold: true)
+            released += 1
+        }
+    }
+
+    var heldHandoverCount: Int {
+        reorderLock.lock()
+        defer { reorderLock.unlock() }
+        return heldHandovers.count
     }
 
     #if DEBUG
@@ -941,6 +999,7 @@ final class SampleBufferRenderer: @unchecked Sendable {
     func flush(removingDisplayedImage: Bool = true, skipThreshold: CMTime? = nil) {
         reorderLock.lock()
         reorderBuffer.removeAll()
+        heldHandovers.removeAll()
         _pendingPresentation.removeAll()
         if removingDisplayedImage { _lastEnqueuedFrame = nil }
         // #407: the next frame handed over will not follow the last one, so the gap between them is
@@ -996,7 +1055,18 @@ final class SampleBufferRenderer: @unchecked Sendable {
     /// path, where consecutive handovers are in decode order and their gaps say nothing about cadence:
     /// it lists the timestamps that this frame made contiguous, in the order they will be shown.
     private func flushFrame(pixelBuffer: CVPixelBuffer, pts: CMTime, hdr10PlusData: Data?,
-                            nextPTS: CMTime? = nil, displayOrderSpacing: [Double]? = nil) {
+                            nextPTS: CMTime? = nil, displayOrderSpacing: [Double]? = nil,
+                            bypassesHold: Bool = false) {
+        if !bypassesHold {
+            reorderLock.lock()
+            if handoverHeld {
+                heldHandovers.append(HeldHandover(pixelBuffer: pixelBuffer, pts: pts, hdr10PlusData: hdr10PlusData,
+                                                  nextPTS: nextPTS, displayOrderSpacing: displayOrderSpacing))
+                reorderLock.unlock()
+                return
+            }
+            reorderLock.unlock()
+        }
         let outputBuffer = subtitleCompositor.composite(pixelBuffer, ptsSeconds: pts.seconds)
         reorderLock.lock()
         let timeline = _timeline
