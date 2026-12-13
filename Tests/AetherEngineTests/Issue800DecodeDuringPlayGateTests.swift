@@ -199,10 +199,10 @@ struct Issue800DecodeDuringPlayGateTests {
             // A panel switch that takes as long as the decode needs: until a frame and some audio are in.
             let deadline = Date().addingTimeInterval(20)
             while (host.framesDecodedForTesting == 0 || host.heldAudioBuffersForTesting == 0), Date() < deadline {
-                try? await Task.sleep(nanoseconds: 20_000_000)
+                try? await Task.sleep(nanoseconds: 20_000_000) // hygiene: allow the gate hook cannot throw
             }
             // And a while longer, so the loops would have overrun the cap if it did not hold.
-            try? await Task.sleep(nanoseconds: 300_000_000)
+            try? await Task.sleep(nanoseconds: 300_000_000) // hygiene: allow the gate hook cannot throw
             clockRatesDuringGate.append(host.clockRateForTesting ?? 0)
             reading = GateReading(loopsStarted: host.loopsStartedForTesting,
                                   framesDecoded: host.framesDecodedForTesting,
