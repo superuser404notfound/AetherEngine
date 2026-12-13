@@ -12,6 +12,15 @@ the public-API contract.
 
 ### Added
 
+- **Opt-in VOD startup and seek tuning (`vodSegmentDuration`, `vodStartsPromptly`, `sourceTailPrefetchBytes`).**
+  Hosts playing high-bitrate 4K remuxes can shorten the native loopback VOD cut (`AetherEngine.vodSegmentDuration`,
+  default `4.0` s, clamped `1...6` s, with the short-GOP merge floor scaling proportionally), opt into releasing
+  AVPlayer's initial stall-avoidance hold once ≥1.5 s is buffered and filling at ≥1.5× realtime
+  (`AetherEngine.vodStartsPromptly`, default `false`), and widen speculative suffix prefetch for larger trailing
+  Matroska Cues (`AetherEngine.sourceTailPrefetchBytes`, default 64 KB, clamped 64 KB…4 MB). Resumed VOD opens
+  also bound their initial head fetch to 4 MB so the seek to the resume point can reuse the warm connection.
+  All defaults match existing engine behavior.
+
 - **A host can declare the picture area, so AVKit's own zoom works on letterboxed remuxes (AE#1260, asked for by @hp561).**
   A Blu-ray remux often stores a 2.39:1 film in 1920x1080 with the bars encoded into the image. AVPlayer saw a 16:9
   picture there, so the tvOS double-tap and `.resizeAspectFill` changed nothing. `LoadOptions.declaredPictureArea`

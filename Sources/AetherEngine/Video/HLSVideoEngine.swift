@@ -1340,7 +1340,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
 
     /// Target segment duration (4 s). Apple spec recommends 6 s; 4 s cuts ~370 ms first-segment
     /// latency on a 24 fps 1440p LAN source and stays within the spec's 2-6 s range.
-    static let targetSegmentDuration: Double = 4.0
+    /// A host may shorten it once, before its first load (`AetherEngine.vodSegmentDuration`).
+    nonisolated(unsafe) static var targetSegmentDuration: Double = 4.0
 
     /// Live cut target under `LiveJoinProfile.fastZap` (AE#195): cut at every keyframe past 0.5 s, so
     /// segments quantize to the source GOP and the served TARGETDURATION (whose 3 x holdback gates the
@@ -2676,7 +2677,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         // ~40 ms segments the producer cannot cut, wedging the near-EOF resume; the plan and producer
         // share these boundaries, so the merge fixes both at once).
         (plan, planKeyframeReachTicks) = Self.finalizedPlan(
-            plan, minDurationSeconds: Self.minSegmentDurationSeconds,
+            plan, minDurationSeconds: Self.shortSegmentFloorSeconds(target: Self.targetSegmentDuration),
             keyframeAdvance: planKeyframeAdvanceTicks, keyframes: Array(keyframeBytePositions.keys))
         self.segmentPlan = plan
         if !keyframeBytePositions.isEmpty {
@@ -6281,6 +6282,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         // Seek outside restartLock (network-bound). Concurrent stop() calls markClosed() so the
         // seek fails fast instead of racing teardown.
         let seekStart = DispatchTime.now()
+        activeDem.notePlaybackRepositioned()
         // Disc plans use folded multi-clip timestamps that are not valid raw seek targets.
         if savedVideoConfig?.transcoder != nil,
            activeDem.seek(toKeyframeBefore: targetStartPts, streamIndex: videoStreamIndex, timeBase: videoTb) {

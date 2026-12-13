@@ -779,7 +779,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     /// would spend real bandwidth on a guess, competing with the first data connection on exactly
     /// the slow links this is meant to help. 64 KB is negligible on any link that plays video at
     /// all, and when it misses, the retained head still removes the return trip.
-    static let tailPrefetchBytes = 64 * 1024
+    nonisolated(unsafe) static var tailPrefetchBytes = 64 * 1024
 
     // MARK: - Detour Block Cache (random-access parse reads; AetherEngine#69)
 

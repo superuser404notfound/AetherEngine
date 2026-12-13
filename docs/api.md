@@ -2947,6 +2947,14 @@ A "tuning field" is one that `reloadAtCurrentPosition(applying:)` can correct on
 | `softwarePacketCacheStorage` | `.automatic` | `SoftwarePacketCacheStorage` picks where seekable software VOD stores compressed packets. The choice survives session reloads. See note 3. |
 | `generatesBackgroundScrubPreviews` | true | Build the sparse scrub-still ladder while the source is idle. Correctable through `reloadAtCurrentPosition(applying:)`. See note 4. |
 
+Process-wide VOD startup and seek tuning (defaults preserve existing engine behavior):
+
+| Property | Default | What it does |
+| --- | --- | --- |
+| `AetherEngine.vodSegmentDuration` | `4.0` s | Target segment duration on the native VOD loopback path (clamped to `1...6` s). Shorter cuts reduce start and seek latency on high-bitrate remuxes; scale `LoadOptions.forwardBufferSegments` accordingly. |
+| `AetherEngine.vodStartsPromptly` | `false` | Release AVPlayer's initial stall-avoidance hold on a VOD start or seek once at least 1.5 s is buffered ahead and the buffer is filling at ≥1.5× realtime. |
+| `AetherEngine.sourceTailPrefetchBytes` | `64 * 1024` | Speculative suffix range fetched alongside the open head (clamped to 64 KB…4 MB) so larger trailing Matroska Cues land without a second serial round trip. |
+
 1. **`forwardBufferSegments`.** Above the historical 150, the real bound is the session's disk budget, so a "buffer without limit" option can pass `Int.max`. Native HLS retention is readable as `$residentRanges` (see [Time](#time)). Software VOD applies the same forward-window and volume-budget policy to its compressed packet read-ahead. Its continuous selected A/V frontier is `bufferedPosition`, and its retained spans (including history and gaps) are `$residentRanges`.
 2. **`progressiveSegmentDelivery`.** The muxer flushes a fragment about every half second, and the loopback server sends each one as it lands. So AVPlayer shows and starts on a segment's first fragments instead of waiting for the whole cut.
    - On a source fast enough to cut segments before AVPlayer asks, it changes nothing.
