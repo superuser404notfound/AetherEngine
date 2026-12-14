@@ -6006,7 +6006,7 @@ public final class AetherEngine: ObservableObject {
         // AetherEngine#10: a @MainActor async body without a suspension point blocks the main thread
         // despite the async signature; a detached task's value introduces a real background hop,
         // and BlockingWork keeps that hop off the cooperative pool while the open blocks.
-        let probeProfile = playbackOpenProfile(options: options)
+        let probeProfile = playbackOpenProfile(options: options, resumingAt: startPosition)
         let onProbeTaskCompleted = probeTaskCompletedForTesting
         let probeTask = BlockingWork.detached(priority: .userInitiated) { [probe, source, options, probeProfile, onProbeTaskCompleted] in
             defer { onProbeTaskCompleted?() }

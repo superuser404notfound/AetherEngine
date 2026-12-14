@@ -768,6 +768,7 @@ private func playSmokeTest(url: URL, seconds: Double, live: Bool, forceSoftware:
     )
     if let segments = PlayCacheOverrides.forwardBufferSegments { options.forwardBufferSegments = segments }
     if let budget = PlayCacheOverrides.sessionCacheByteBudget { options.sessionCacheByteBudget = budget }
+    PlayStartOverrides.apply(to: &options)
     // AE#1095: `stopreopen` keeps the stopped session's segments; `stopreopen:off` is the control arm.
     let stopReopen = hostCalls.first(where: { $0.hasPrefix("stopreopen") }).map { call -> (tick: Double, retains: Bool) in
         let spec = call.dropFirst("stopreopen".count)
@@ -2121,4 +2122,20 @@ func liveReopenURL(_ url: URL, freshening name: String) -> URL? {
 enum PlayCacheOverrides {
     nonisolated(unsafe) static var forwardBufferSegments: Int?
     nonisolated(unsafe) static var sessionCacheByteBudget: Int?
+}
+
+/// The VOD start and seek levers of `LoadOptions`, for an A/B against a throttled origin. Out of the
+/// parameter list for the same reason as `PlayCacheOverrides`.
+enum PlayStartOverrides {
+    nonisolated(unsafe) static var vodSegmentDuration: Double?
+    nonisolated(unsafe) static var vodStartsPromptly = false
+    nonisolated(unsafe) static var sourceTailPrefetchBytes: Int?
+    nonisolated(unsafe) static var boundsResumedHeadFetch = false
+
+    static func apply(to options: inout LoadOptions) {
+        options.vodSegmentDuration = vodSegmentDuration
+        options.vodStartsPromptly = vodStartsPromptly
+        options.sourceTailPrefetchBytes = sourceTailPrefetchBytes
+        options.boundsResumedHeadFetch = boundsResumedHeadFetch
+    }
 }

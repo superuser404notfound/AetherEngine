@@ -418,12 +418,13 @@ extension HLSVideoEngine {
     static func buildKeyframeSegmentPlan(
         keyframes: [Int64],
         videoTimeBase: AVRational,
-        sourceDurationSeconds: Double
+        sourceDurationSeconds: Double,
+        targetSeconds: Double = HLSVideoEngine.targetSegmentDuration
     ) -> [Segment] {
         guard keyframes.count >= 2 else { return [] }
         let tb = Double(videoTimeBase.num) / Double(videoTimeBase.den)
         guard tb > 0 else { return [] }
-        let target = Self.targetSegmentDuration
+        let target = targetSeconds
 
         let sorted = keyframes.sorted()
         let startPts0 = sorted[0]
@@ -500,7 +501,7 @@ extension HLSVideoEngine {
     /// sub-frame segments whose narrow [start,end) window can miss every demuxed keyframe, so the producer
     /// never cuts that index and the advertised-but-unproduced segment wedges playback. Well above a single
     /// frame (~40 ms) and well below a normal ~`targetSegmentDuration` segment, so only degenerate cluster
-    /// segments are affected.
+    /// segments are affected. A cut shorter than 2 s lowers it (`VODSegmentCut.shortSegmentFloorSeconds`).
     static let minSegmentDurationSeconds: Double = 1.0
 
     /// Fold every plan segment shorter than `minDurationSeconds` into a neighbour so no advertised segment
