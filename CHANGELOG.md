@@ -221,6 +221,13 @@ the public-API contract.
   its time per frame. The upscaler now reads the decoded frame itself. A frame it passes through is still
   copied on its way out, so no buffer from FFmpeg's pool reaches the display layer (#107). See
   [Architecture › Hardware decode for H.264 and HEVC](docs/architecture-software.md#hardware-decode-for-h264-and-hevc).
+- **Under the upscaler, deinterlaced frames skip the copy too (AE#1266).** The GPU deinterlacer's frames were
+  still copied before the upscaler read them, two copies per input frame, because FFmpeg's pool hands a field's
+  buffer to the next field once the frame is released. On an M1 Max that held the decoder's thread 9.6 ms per
+  1080i input frame; it is now 2.1 ms (6.3 to 0.9 ms at 480i). The decoder now keeps a reference to each frame
+  until the upscaler delivered it, so the pool cannot reuse the buffer, and the copy is gone. Frames the
+  upscaler passes through are still copied on their way out (#107). See
+  [Architecture › Hardware decode for H.264 and HEVC](docs/architecture-software.md#hardware-decode-for-h264-and-hevc).
 
 ## [7.82.0] - 2026-12-11
 
