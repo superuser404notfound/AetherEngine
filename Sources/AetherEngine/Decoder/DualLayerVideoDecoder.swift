@@ -717,24 +717,10 @@ final class DualLayerVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         externalBaseLayerTimeBase == nil || externalBaseLayerComposesInPlace
     }
 
-    /// True when the base layer is not decoded by this decoder: the host decodes it elsewhere (AVPlayer,
-    /// on the output route) and hands each decoded frame to `submitBaseLayerFrame`. Everything else is
-    /// unchanged: `decode(packet:)` still splits the enhancement layer and the RPU off the full source
-    /// packet, the enhancement layer still decodes here, and pairing, composition and ordered delivery are
-    /// the code the software host runs. Opened with `openExternalBaseLayer`. The packets are then
-    /// stamped by the host in `timeBase` (the served presentation time), the same axis the submitted
-    /// frames carry.
-    ///
-    /// `composeInPlace` writes the composition into the host's buffers instead of the output pool. It saves
-    /// the pool (129 to 195 MB measured for 4K) and is only safe when nothing else reads those buffers again,
-    /// which the host's player does not promise. The AVPlayer-output route turns it on by default since
-    /// `b34475dc`: on the Mac the video output vends x420 copies it converted from the decoder's own format,
-    /// and the in-place result is bit-identical to the pool's. Whether a tvOS or iOS player ever vends a
-    /// buffer it still reads is not measured (`docs/dolby-vision-fel.md` §5.2.4); `AETHER_FEL_OUTPUT_INPLACE=0`
-    /// turns it off for that comparison. The parameter itself defaults to off.
     /// Shared open validation and state initialization for both `open(stream:)` and
     /// `openExternalBaseLayer(...)`. Returns whether `codecpar` carries an hvcC extradata record.
     private func prepareOpen(
+        opensPrimaryDecoder: Bool,
         codecpar: UnsafePointer<AVCodecParameters>?,
         timeBase: AVRational,
         frameRate: Double?,
@@ -750,6 +736,9 @@ final class DualLayerVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         guard hasComposer else {
             EngineLog.emit("[DualLayerVideoDecoder] No composer available; FEL composition disabled", category: .swPlayback)
             throw VideoDecoderError.composerUnavailable
+        }
+        if opensPrimaryDecoder {
+            (primaryDecoder as? HardwareVideoDecoder)?.useCustomBlockSource = true
         }
         if let codecpar {
             lock.lock()
@@ -776,12 +765,28 @@ final class DualLayerVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         return hasHVCC
     }
 
+    /// True when the base layer is not decoded by this decoder: the host decodes it elsewhere (AVPlayer,
+    /// on the output route) and hands each decoded frame to `submitBaseLayerFrame`. Everything else is
+    /// unchanged: `decode(packet:)` still splits the enhancement layer and the RPU off the full source
+    /// packet, the enhancement layer still decodes here, and pairing, composition and ordered delivery are
+    /// the code the software host runs. Opened with `openExternalBaseLayer`. The packets are then
+    /// stamped by the host in `timeBase` (the served presentation time), the same axis the submitted
+    /// frames carry.
+    ///
+    /// `composeInPlace` writes the composition into the host's buffers instead of the output pool. It saves
+    /// the pool (129 to 195 MB measured for 4K) and is only safe when nothing else reads those buffers again,
+    /// which the host's player does not promise. The AVPlayer-output route turns it on by default since
+    /// `b34475dc`: on the Mac the video output vends x420 copies it converted from the decoder's own format,
+    /// and the in-place result is bit-identical to the pool's. Whether a tvOS or iOS player ever vends a
+    /// buffer it still reads is not measured (`docs/dolby-vision-fel.md` §5.2.4); `AETHER_FEL_OUTPUT_INPLACE=0`
+    /// turns it off for that comparison. The parameter itself defaults to off.
     func openExternalBaseLayer(
         codecpar: UnsafePointer<AVCodecParameters>, timeBase: AVRational, frameRate: Double?,
         composeInPlace: Bool = false,
         onFrame: @escaping DecodedFrameHandler
     ) throws {
-        _ = try prepareOpen(codecpar: codecpar, timeBase: timeBase, frameRate: frameRate, onFrame: onFrame)
+        _ = try prepareOpen(opensPrimaryDecoder: false, codecpar: codecpar, timeBase: timeBase,
+                            frameRate: frameRate, onFrame: onFrame)
         lock.lock()
         if let frameRate, frameRate.isFinite, frameRate > 0 { deadlineFrameInterval = 1 / frameRate }
         externalBaseLayerTimeBase = timeBase
@@ -813,12 +818,12 @@ final class DualLayerVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         let avgRate = stream.pointee.avg_frame_rate
         let frameRate: Double? = avgRate.num > 0 && avgRate.den > 0 ? Double(avgRate.num) / Double(avgRate.den) : nil
         let hasHVCC = try prepareOpen(
+            opensPrimaryDecoder: true,
             codecpar: stream.pointee.codecpar,
             timeBase: stream.pointee.time_base,
             frameRate: frameRate,
             onFrame: onFrame
         )
-        (primaryDecoder as? HardwareVideoDecoder)?.useCustomBlockSource = true
 
         if hasHVCC {
             // `HardwareVideoDecoder.open` builds the VT session; it synchronizes
@@ -1027,14 +1032,7 @@ final class DualLayerVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         }
     }
 
-    // Lazily opens the primary decoder from in-band parameter sets. Only the demux
-    // thread reaches here (from `decode`), but `primaryDecoderInitialized`, the
-    // accumulated `blVPS/SPS/PPS` and `timeBase` are shared with the VT threads, so
-    // every touch is under `lock`; the blocking `open` runs outside it.
-    // Resurrection guard: `decode()` passes the entry gate before
-    // `close()` runs, so re-check `isClosed` before opening and again before
-    // installing — a post-close open is torn down immediately instead of
-    // leaving a live VT session in a closed decoder.
+    /// Collects in-band VPS, SPS and PPS NAL units from either layer.
     private static func extractHEVCParameterSets(
         from packet: UnsafeMutablePointer<AVPacket>,
         vps: inout [UInt8]?, sps: inout [UInt8]?, pps: inout [UInt8]?
@@ -1053,6 +1051,14 @@ final class DualLayerVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         return true
     }
 
+    // Lazily opens the primary decoder from in-band parameter sets. Only the demux
+    // thread reaches here (from `decode`), but `primaryDecoderInitialized`, the
+    // accumulated `blVPS/SPS/PPS` and `timeBase` are shared with the VT threads, so
+    // every touch is under `lock`; the blocking `open` runs outside it.
+    // Resurrection guard: `decode()` passes the entry gate before
+    // `close()` runs, so re-check `isClosed` before opening and again before
+    // installing. A post-close open is torn down immediately instead of
+    // leaving a live VT session in a closed decoder.
     private func ensurePrimaryDecoder(from packet: UnsafeMutablePointer<AVPacket>) {
         lock.lock()
         guard !primaryDecoderInitialized, !isClosed, primaryOpenFailure == nil else { lock.unlock(); return }

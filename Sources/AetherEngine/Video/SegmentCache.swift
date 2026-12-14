@@ -200,17 +200,16 @@ final class SegmentCache: @unchecked Sendable {
         }
     }
 
-    /// A write that failed because the volume or quota is full: `NSFileWriteOutOfSpaceError` from
-    /// Foundation, `ENOSPC`/`EDQUOT` from POSIX, `MP4SegmentMuxer.MuxerError.openStagingFileFailed`,
+    /// A write that failed because the volume is full: `NSFileWriteOutOfSpaceError` from
+    /// Foundation, `ENOSPC` from POSIX, `MP4SegmentMuxer.MuxerError.openStagingFileFailed`,
     /// or any of them underneath a wrapping error.
     static func isOutOfSpace(_ error: Error) -> Bool {
         if case MP4SegmentMuxer.MuxerError.openStagingFileFailed(let code) = error {
-            return code == ENOSPC || code == EDQUOT
+            return code == ENOSPC
         }
         let ns = error as NSError
         if ns.domain == NSCocoaErrorDomain, ns.code == NSFileWriteOutOfSpaceError { return true }
-        if ns.domain == NSPOSIXErrorDomain,
-           ns.code == Int(ENOSPC) || ns.code == Int(EDQUOT) { return true }
+        if ns.domain == NSPOSIXErrorDomain, ns.code == Int(ENOSPC) { return true }
         if let underlying = ns.userInfo[NSUnderlyingErrorKey] as? Error { return isOutOfSpace(underlying) }
         return false
     }
