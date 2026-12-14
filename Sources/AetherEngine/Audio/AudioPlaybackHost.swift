@@ -57,13 +57,8 @@ final class AudioPlaybackHost {
     /// `SoftwarePlaybackHost.seekLandsPlaying`).
     var seekLandsPlaying: Bool { inFlightSeekResumeIntent }
 
-    /// Guards playing/stop flags: read on demux thread every iteration, written on main actor.
-    private let flagsLock = NSLock()
-    nonisolated(unsafe) private var _isPlaying: Bool = false
-    nonisolated(unsafe) private var _stopRequested: Bool = false
-
-    /// Demux thread waits on this while paused so it doesn't busy-loop stacking up packets.
-    private let demuxCondition = NSCondition()
+    /// Guards playing/stop/rate flags and wakes the paused demux thread.
+    private nonisolated let transport = RendererTransportFlags()
 
     private var audioStreamIndex: Int32 = -1
 
@@ -71,10 +66,9 @@ final class AudioPlaybackHost {
     private var timeTimer: AnyCancellable?
 
     /// The speed the clock runs at. Locked because the demux loop reads it when it arms the clock.
-    nonisolated(unsafe) private var _lastRate: Float = 1.0
     nonisolated private var lastRate: Float {
-        get { flagsLock.lock(); defer { flagsLock.unlock() }; return _lastRate }
-        set { flagsLock.lock(); _lastRate = newValue; flagsLock.unlock() }
+        get { transport.lastRate }
+        set { transport.lastRate = newValue }
     }
 
     /// Source-position seconds the host opened at; the demux loop resolves the master clock's anchor from it
@@ -117,8 +111,8 @@ final class AudioPlaybackHost {
     /// packet; seek() anchors directly and sets this so the loop doesn't snap back to the stale initial anchor.
     nonisolated(unsafe) private var _clockArmed = false
     nonisolated private var clockArmed: Bool {
-        get { flagsLock.lock(); defer { flagsLock.unlock() }; return _clockArmed }
-        set { flagsLock.lock(); _clockArmed = newValue; flagsLock.unlock() }
+        get { transport.lock.lock(); defer { transport.lock.unlock() }; return _clockArmed }
+        set { transport.lock.lock(); _clockArmed = newValue; transport.lock.unlock() }
     }
 
     /// Audit DEC-102: the offset between the source's own timestamps and the published position, set once by
@@ -127,40 +121,30 @@ final class AudioPlaybackHost {
     /// starts where it was asked to. Same meaning and same policy as `SoftwarePlaybackHost.clockSessionZero`.
     nonisolated(unsafe) private var _sessionZeroSeconds: Double = 0
     nonisolated private var sessionZeroSeconds: Double {
-        get { flagsLock.lock(); defer { flagsLock.unlock() }; return _sessionZeroSeconds }
-        set { flagsLock.lock(); _sessionZeroSeconds = newValue; flagsLock.unlock() }
+        get { transport.lock.lock(); defer { transport.lock.unlock() }; return _sessionZeroSeconds }
+        set { transport.lock.lock(); _sessionZeroSeconds = newValue; transport.lock.unlock() }
     }
 
     /// Bumped by every seek(); demux loop resets its enqueue high-water mark on change so the back-pressure
     /// gate can't park against a pre-seek mark after a backward seek.
     nonisolated(unsafe) private var _seekGeneration: UInt64 = 0
     nonisolated private var seekGeneration: UInt64 {
-        flagsLock.lock(); defer { flagsLock.unlock() }; return _seekGeneration
+        transport.lock.lock(); defer { transport.lock.unlock() }; return _seekGeneration
     }
 
     /// Sync hop for seek(to:): NSLock is unavailable directly from async contexts.
     nonisolated private func bumpSeekGeneration() {
-        flagsLock.lock(); _seekGeneration &+= 1; flagsLock.unlock()
+        transport.lock.lock(); _seekGeneration &+= 1; transport.lock.unlock()
     }
 
     nonisolated var isPlaying: Bool {
-        get { flagsLock.lock(); defer { flagsLock.unlock() }; return _isPlaying }
-        set {
-            flagsLock.lock(); _isPlaying = newValue; flagsLock.unlock()
-            demuxCondition.lock()
-            demuxCondition.broadcast()
-            demuxCondition.unlock()
-        }
+        get { transport.isPlaying }
+        set { transport.isPlaying = newValue }
     }
 
     nonisolated var stopRequested: Bool {
-        get { flagsLock.lock(); defer { flagsLock.unlock() }; return _stopRequested }
-        set {
-            flagsLock.lock(); _stopRequested = newValue; flagsLock.unlock()
-            demuxCondition.lock()
-            demuxCondition.broadcast()
-            demuxCondition.unlock()
-        }
+        get { transport.stopRequested }
+        set { transport.stopRequested = newValue }
     }
 
     // MARK: - Init
@@ -265,15 +249,9 @@ final class AudioPlaybackHost {
         case .restartStalledClock:
             // AE#549, same wedge as the software host: a system interruption stops this clock without
             // going through pause(), and until now no door here could start it again.
-            if let aOut = audioOutput {
-                EngineLog.emit(
-                    "[AudioHost] AE#549: the clock stopped without a pause of ours; restarting at "
-                    + "\(String(format: "%.3f", aOut.currentTimeSeconds))s rate=\(lastRate) "
-                    + "(was \(aOut.rate), renderer self-flushes=\(aOut.automaticFlushCount))",
-                    category: .swPlayback
-                )
-                aOut.seekClock(to: aOut.currentTime, rate: lastRate)
-            }
+            RendererClockResume.restartStalledClock(
+                audioOutput: audioOutput, rate: lastRate, logPrefix: "[AudioHost]"
+            )
         case .none:
             break
         }
@@ -486,7 +464,7 @@ final class AudioPlaybackHost {
         let aDec = audioDecoder
         let aOut = audioOutput
         let aIdx = audioStreamIndex
-        let condition = demuxCondition
+        let condition = transport.condition
         let initialClock = initialClockTime
         // Read when the clock arms, not when the loop starts: a host setRate between play() and the
         // first decoded sample is the speed the clock has to start at (same rule as the software host).
@@ -771,14 +749,10 @@ final class AudioPlaybackHost {
     }
 
     private func parkClockNow(notAfter latest: Double) {
-        guard !stopRequested, let aOut = audioOutput else { return }
-        aOut.pause(notAfter: latest)
+        guard !stopRequested,
+              RendererClockResume.parkClockNow(audioOutput: audioOutput, notAfter: latest, logPrefix: "[AudioHost]")
+        else { return }
         rate = 0
-        EngineLog.emit(
-            "[AudioHost] end of media: clock parked at "
-            + "\(String(format: "%.3f", aOut.currentTimeSeconds))s",
-            category: .swPlayback
-        )
     }
 
     // MARK: - Time updates

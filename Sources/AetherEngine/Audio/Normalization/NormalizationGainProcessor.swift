@@ -202,3 +202,68 @@ final class NormalizationGainProcessor: @unchecked Sendable {
         return minValues[minHead]
     }
 }
+
+/// Thread-safe holder managing a lazily constructed `NormalizationGainProcessor`, live gain
+/// updates, format-change/seek resets, and accumulated session statistics. Shared by
+/// `AudioDecoder` and `SpatialAudioBridge`.
+final class NormalizationGainStage: @unchecked Sendable {
+    private struct State {
+        var gainDB: Double?
+        var processor: NormalizationGainProcessor?
+        /// Figures of processors replaced by a format change or seek.
+        var carried = NormalizationGainProcessor.Statistics()
+    }
+
+    private let lock = OSAllocatedUnfairLock(initialState: State())
+
+    var gainDB: Double? {
+        get { lock.withLock { $0.gainDB } }
+        set {
+            let processor = lock.withLock { state -> NormalizationGainProcessor? in
+                state.gainDB = newValue
+                return state.processor
+            }
+            processor?.setGainDB(newValue ?? 0)
+        }
+    }
+
+    /// What the normalization stage did over the session, nil if it never ran.
+    var statistics: NormalizationGainProcessor.Statistics? {
+        lock.withLock { state in
+            guard let current = state.processor?.statistics else {
+                return state.carried.frames > 0 ? state.carried : nil
+            }
+            return state.carried.merged(with: current)
+        }
+    }
+
+    var currentProcessor: NormalizationGainProcessor? {
+        lock.withLock { $0.processor }
+    }
+
+    /// Returns the active processor, building it on first use once a gain is set. When
+    /// `rebuildOnFormatChange` is true, replaces the processor if sample rate or channel count
+    /// changed while carrying forward its accumulated statistics.
+    func processor(sampleRate: Double, channels: Int, rebuildOnFormatChange: Bool) -> NormalizationGainProcessor? {
+        lock.withLock { state in
+            if let processor = state.processor,
+               !rebuildOnFormatChange || (processor.sampleRate == sampleRate && processor.channels == channels) {
+                return processor
+            }
+            guard (state.gainDB != nil || (rebuildOnFormatChange && state.processor != nil)),
+                  sampleRate > 0, channels > 0 else { return nil }
+            if let old = state.processor { state.carried = state.carried.merged(with: old.statistics) }
+            let processor = NormalizationGainProcessor(gainDB: state.gainDB ?? 0, sampleRate: sampleRate, channels: channels)
+            state.processor = processor
+            return processor
+        }
+    }
+
+    /// Retires the active processor after a seek while preserving its accumulated statistics.
+    func reset() {
+        lock.withLock { state in
+            if let old = state.processor { state.carried = state.carried.merged(with: old.statistics) }
+            state.processor = nil
+        }
+    }
+}

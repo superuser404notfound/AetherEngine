@@ -171,27 +171,10 @@ extension AetherEngine {
             liveEdge: { [liveEdgeMirror] in liveEdgeMirror.get() },
             mediaURL: masterURL,
             fetchPlaylist: { url in
-                let (playlist, finalURL) = try await fetcher.fetchPlaylist(url)
-                if let audioURI = AudioTapHLSVariantResolver.pickAudioURI(from: playlist),
-                   let audioURL = HLSPlaylistParser.resolve(uri: audioURI, against: finalURL) {
-                    let (mediaPlaylist, mediaFinal) = try await fetcher.fetchPlaylist(audioURL)
-                    base.set(mediaFinal)
-                    guard case .media(let media) = mediaPlaylist else {
-                        throw AudioTapHLSFetcher.FetchError.invalidPlaylist("expected media playlist")
-                    }
-                    return media
-                }
-                base.set(finalURL)
-                guard case .media(let media) = playlist else {
-                    throw AudioTapHLSFetcher.FetchError.invalidPlaylist("expected media playlist")
-                }
-                return media
+                try await fetcher.fetchAudioMediaPlaylist(from: url, updating: base)
             },
             fetchSegment: { uri, crypt in
-                guard let url = HLSPlaylistParser.resolve(uri: uri, against: base.get()) else {
-                    throw AudioTapHLSFetcher.FetchError.unresolvable
-                }
-                return try await fetcher.fetchSegment(url, crypt: crypt, base: base.get())
+                try await fetcher.fetchResolvedSegment(uri: uri, crypt: crypt, base: base)
             },
             decodeSegment: { decoder.decode(selfContainedSegment: $0) },
             emit: yield)

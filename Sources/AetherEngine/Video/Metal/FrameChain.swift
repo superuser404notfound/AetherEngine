@@ -205,31 +205,15 @@ final class FrameChain {
 
     private func planeTexture(_ buffer: CVPixelBuffer, plane: Int, format: MTLPixelFormat,
                               widthDivisor: Int = 1, _ lease: MetalTextureLease) throws -> MTLTexture {
-        guard let texture = io.texture(buffer, plane: plane, format: format,
-                                       width: CVPixelBufferGetWidthOfPlane(buffer, plane) / widthDivisor, in: lease)
-        else { throw Failure("no Metal texture for plane \(plane)") }
-        return texture
+        try io.requireTexture(
+            buffer, plane: plane, format: format,
+            width: CVPixelBufferGetWidthOfPlane(buffer, plane) / widthDivisor, in: lease
+        ) { Failure($0) }
     }
 
     private func makeOutput(format: OSType) throws -> CVPixelBuffer {
-        if outputPools[format] == nil {
-            let attrs: [String: Any] = [
-                kCVPixelBufferPixelFormatTypeKey as String: format,
-                kCVPixelBufferWidthKey as String: targetWidth, kCVPixelBufferHeightKey as String: targetHeight,
-                kCVPixelBufferMetalCompatibilityKey as String: true,
-                kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any](),
-            ]
-            var pool: CVPixelBufferPool?
-            let status = CVPixelBufferPoolCreate(
-                kCFAllocatorDefault, [kCVPixelBufferPoolMinimumBufferCountKey as String: 3] as CFDictionary,
-                attrs as CFDictionary, &pool)
-            guard status == kCVReturnSuccess, let pool else { throw Failure("output pool: \(status)") }
-            outputPools[format] = pool
-        }
-        var buffer: CVPixelBuffer?
-        let status = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, outputPools[format]!, &buffer)
-        guard status == kCVReturnSuccess, let buffer else { throw Failure("pool buffer: \(status)") }
-        return buffer
+        try MetalFrameIO.makePooledOutput(
+            pools: &outputPools, width: targetWidth, height: targetHeight, format: format) { Failure($0) }
     }
 }
 

@@ -69,49 +69,23 @@ final class AudioDecoder: @unchecked Sendable {
     /// Sodalite#242: the track's loudness correction in dB, nil for none. Can change mid-session; the
     /// processor ramps to the new value over one buffer. Runs ahead of the shaping graph.
     var normalizationGainDB: Double? {
-        get { normalization.withLock { $0.gainDB } }
-        set {
-            let processor = normalization.withLock { state -> NormalizationGainProcessor? in
-                state.gainDB = newValue
-                return state.processor
-            }
-            processor?.setGainDB(newValue ?? 0)
-        }
+        get { normalization.gainDB }
+        set { normalization.gainDB = newValue }
     }
 
     /// What the normalization stage did over the session, nil if it never ran.
-    var normalizationStatistics: NormalizationGainProcessor.Statistics? {
-        normalization.withLock { state in
-            guard let current = state.processor?.statistics else {
-                return state.carried.frames > 0 ? state.carried : nil
-            }
-            return state.carried.merged(with: current)
-        }
-    }
+    var normalizationStatistics: NormalizationGainProcessor.Statistics? { normalization.statistics }
 
-    private struct NormalizationState {
-        var gainDB: Double?
-        var processor: NormalizationGainProcessor?
-        /// Figures of processors a format change replaced.
-        var carried = NormalizationGainProcessor.Statistics()
-    }
-    private let normalization = OSAllocatedUnfairLock(initialState: NormalizationState())
+    private let normalization = NormalizationGainStage()
 
     /// The processor for the current output format, built on first use once a gain is set, rebuilt
     /// when the format changes. Decode thread only.
     private func normalizationProcessor() -> NormalizationGainProcessor? {
-        let rate = Double(sampleRate)
-        let width = Int(mixChannels > 0 ? mixChannels : channels)
-        return normalization.withLock { state in
-            if let processor = state.processor, processor.sampleRate == rate, processor.channels == width {
-                return processor
-            }
-            guard state.gainDB != nil || state.processor != nil, rate > 0, width > 0 else { return nil }
-            if let old = state.processor { state.carried = state.carried.merged(with: old.statistics) }
-            let processor = NormalizationGainProcessor(gainDB: state.gainDB ?? 0, sampleRate: rate, channels: width)
-            state.processor = processor
-            return processor
-        }
+        normalization.processor(
+            sampleRate: Double(sampleRate),
+            channels: Int(mixChannels > 0 ? mixChannels : channels),
+            rebuildOnFormatChange: true
+        )
     }
 
     func open(stream: UnsafeMutablePointer<AVStream>) throws {
@@ -342,10 +316,7 @@ final class AudioDecoder: @unchecked Sendable {
         clock.reset()
         shapingStage?.reset()
         // The limiter's delay line holds pre-seek audio; the next buffer builds a fresh one.
-        normalization.withLock { state in
-            if let old = state.processor { state.carried = state.carried.merged(with: old.statistics) }
-            state.processor = nil
-        }
+        normalization.reset()
         #if DEBUG
         _loggedZeroConvert = false
         #endif
@@ -379,7 +350,7 @@ final class AudioDecoder: @unchecked Sendable {
             }
         }
         // Sodalite#242: the limiter's delay line holds the last few ms; silence pushes them out.
-        if let processor = normalization.withLock({ $0.processor }), swrContext != nil {
+        if let processor = normalization.currentProcessor, swrContext != nil {
             let frames = processor.lookaheadFrames
             var tail = [Float](repeating: 0, count: frames * Int(mixChannels))
             tail.withUnsafeMutableBufferPointer { buffer in

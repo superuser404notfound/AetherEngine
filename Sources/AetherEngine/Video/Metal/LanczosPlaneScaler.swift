@@ -204,16 +204,12 @@ final class LanczosPlaneScaler {
 
     private func planeTexture(_ buffer: CVPixelBuffer, plane: Int, format: MTLPixelFormat, width: Int? = nil,
                               _ lease: MetalTextureLease) throws -> MTLTexture {
-        guard let texture = io.texture(buffer, plane: plane, format: format, width: width, in: lease)
-        else { throw Failure("no Metal texture for plane \(plane)") }
-        return texture
+        try io.requireTexture(buffer, plane: plane, format: format, width: width, in: lease) { Failure($0) }
     }
 
     private func makeOutput(format: OSType) throws -> CVPixelBuffer {
-        if outputPools[format] == nil {
-            outputPools[format] = try makePool(width: targetWidth, height: targetHeight, format: format)
-        }
-        return try pooledBuffer(outputPools[format]!)
+        try MetalFrameIO.makePooledOutput(
+            pools: &outputPools, width: targetWidth, height: targetHeight, format: format) { Failure($0) }
     }
 }
 

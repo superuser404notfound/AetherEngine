@@ -39,4 +39,69 @@ enum RendererClockResume {
         guard clockArmed, !rebuffering, !parkedAtEndOfMedia, synchronizerRate == 0 else { return .none }
         return .restartStalledClock
     }
+
+    /// AE#549: re-anchor a master clock that stopped without a host pause, where it stands.
+    @MainActor
+    static func restartStalledClock(audioOutput: AudioOutput?, rate: Float, logPrefix: String) {
+        guard let aOut = audioOutput else { return }
+        EngineLog.emit(
+            "\(logPrefix) AE#549: the clock stopped without a pause of ours; restarting at "
+            + "\(String(format: "%.3f", aOut.currentTimeSeconds))s rate=\(rate) "
+            + "(was \(aOut.rate), renderer self-flushes=\(aOut.automaticFlushCount))",
+            category: .swPlayback
+        )
+        aOut.seekClock(to: aOut.currentTime, rate: rate)
+    }
+
+    /// AE#374 / #694: park the master clock at end of media, logging the parked position.
+    /// Returns true if an output was present and parked.
+    @MainActor
+    @discardableResult
+    static func parkClockNow(audioOutput: AudioOutput?, notAfter latest: Double = .infinity, logPrefix: String) -> Bool {
+        guard let aOut = audioOutput else { return false }
+        aOut.pause(notAfter: latest)
+        EngineLog.emit(
+            "\(logPrefix) end of media: clock parked at "
+            + "\(String(format: "%.3f", aOut.currentTimeSeconds))s",
+            category: .swPlayback
+        )
+        return true
+    }
+}
+
+/// Thread-safe transport flags and wake condition shared by `SoftwarePlaybackHost` and
+/// `AudioPlaybackHost`. Written on the main actor and read on demux/feeder threads.
+final class RendererTransportFlags: @unchecked Sendable {
+    let lock = NSLock()
+    let condition = NSCondition()
+    private var _isPlaying: Bool = false
+    private var _stopRequested: Bool = false
+    private var _lastRate: Float = 1.0
+
+    var isPlaying: Bool {
+        get { lock.lock(); defer { lock.unlock() }; return _isPlaying }
+        set {
+            lock.lock(); _isPlaying = newValue; lock.unlock()
+            broadcast()
+        }
+    }
+
+    var stopRequested: Bool {
+        get { lock.lock(); defer { lock.unlock() }; return _stopRequested }
+        set {
+            lock.lock(); _stopRequested = newValue; lock.unlock()
+            broadcast()
+        }
+    }
+
+    var lastRate: Float {
+        get { lock.lock(); defer { lock.unlock() }; return _lastRate }
+        set { lock.lock(); _lastRate = newValue; lock.unlock() }
+    }
+
+    func broadcast() {
+        condition.lock()
+        condition.broadcast()
+        condition.unlock()
+    }
 }

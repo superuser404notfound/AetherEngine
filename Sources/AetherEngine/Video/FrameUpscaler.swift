@@ -1714,27 +1714,12 @@ func makePool(width: Int, height: Int, format: OSType) throws -> CVPixelBufferPo
 
 @available(tvOS 26, iOS 26, macOS 26, visionOS 26, *)
 private func makePool(attributes: [String: Any], width: Int, height: Int) throws -> CVPixelBufferPool {
-    var attrs = attributes
-    attrs[kCVPixelBufferWidthKey as String] = width
-    attrs[kCVPixelBufferHeightKey as String] = height
-    attrs[kCVPixelBufferMetalCompatibilityKey as String] = true
-    if attrs[kCVPixelBufferIOSurfacePropertiesKey as String] == nil {
-        attrs[kCVPixelBufferIOSurfacePropertiesKey as String] = [String: Any]()
-    }
-    var pool: CVPixelBufferPool?
-    let status = CVPixelBufferPoolCreate(
-        kCFAllocatorDefault, [kCVPixelBufferPoolMinimumBufferCountKey as String: 3] as CFDictionary,
-        attrs as CFDictionary, &pool)
-    guard status == kCVReturnSuccess, let pool else { throw UpscaleError("pixel buffer pool \(width)x\(height): \(status)") }
-    return pool
+    try MetalFrameIO.makePixelBufferPool(attributes: attributes, width: width, height: height) { UpscaleError($0) }
 }
 
 @available(tvOS 26, iOS 26, macOS 26, visionOS 26, *)
 func pooledBuffer(_ pool: CVPixelBufferPool) throws -> CVPixelBuffer {
-    var buffer: CVPixelBuffer?
-    let status = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &buffer)
-    guard status == kCVReturnSuccess, let buffer else { throw UpscaleError("pool buffer: \(status)") }
-    return buffer
+    try MetalFrameIO.allocatePooledBuffer(pool) { UpscaleError($0) }
 }
 
 /// Plane-by-plane copy of `dst`'s size from `src` at `origin` (even), 8-bit bi-planar; the values carry over as is.
