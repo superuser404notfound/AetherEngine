@@ -313,6 +313,10 @@ So the feeder watches a resume with the join's rule (`SoftwareLiveJoinPolicy`, m
 - An ordinary resume on a segmented source, up to its cushion plus one unit behind, is inside that band and is never followed by a seek.
 - A source that skipped is left where it resumed.
 
+**One clock start when the catch-up is certain (AE#1261).** If the backlog at the resume already passes `resumeCatchUpSpanSeconds`, the resume does not start the clock. The clock stands still, so the span can only grow, and the catch-up is sure to follow. Its seek starts the clock, once, at the new place. `isRebuffering` stays up until then. A hold whose catch-up does not come (a viewer seek retired it, or the target did not map) starts the clock where it stands after `SoftwareLiveResumeStart.maximumHoldSeconds` (3 s).
+
+Why: the resume and the catch-up used to move the clock twice within a moment, a start and then a flush with a 2.5 s jump. On a Belkin Soundform 2 over AirPlay the pause had just torn the receiver's stream down, and the second move landed while it was still coming back. The speaker stayed silent with 3 to 4 s of audio queued and the clock running. HDMI played on.
+
 Diagnose with `aetherctl play --audio-stats` (see [cli.md](cli.md)).
 
 ### Software renderer retirement

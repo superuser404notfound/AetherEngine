@@ -171,6 +171,12 @@ the public-API contract.
   it keeps for the rest of the process. One short clip played from a server then cost every later open of a film on
   that server the #281 round trip. The whole file is now taken as the tail.
 
+- **Sound comes back on an AirPlay speaker after a live rebuffer that catches up (AE#1261, reported by @joshuisman).**
+  When a software live source handed its whole backlog over after a stall, the engine started the clock and a
+  moment later flushed the audio and jumped 2.5 s forward. A Belkin Soundform 2 was still re-opening its AirPlay
+  stream after the pause and stayed silent until the app reloaded; HDMI played on. When the catch-up is certain,
+  the clock now stays held and starts once, at the new place. See
+  [Software architecture › Resume after a source pause](docs/architecture-software.md#live-audio-look-ahead-and-edge-rebuffer).
 - **A live channel that switches video codec mid-stream keeps its picture (AE#1269, reported with a repro by @Sharo0s).**
   Some IPTV feeds change from HEVC to H.264 (or back) on the same PID without closing the connection. The producer
   kept writing the new slices into the old track, so audio went on and the picture froze on the last frame until the
