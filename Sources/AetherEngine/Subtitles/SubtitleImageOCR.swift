@@ -126,18 +126,33 @@ enum SubtitleImageOCR {
     /// Both readers go through here, so the fallback and the language pin behave the same for the
     /// native rendition and the overlay.
     nonisolated static func recognizeDetailedSynchronously(_ image: CGImage, language: String?) -> SubtitleRecognizedText {
+        read(image, language: language, with: recognize)
+    }
+
+    /// One Vision request: nil when it failed, else what it read in the image it was given.
+    typealias Reader = (_ image: CGImage, _ level: VNRequestTextRecognitionLevel, _ language: String?)
+        -> (observations: [Observation], pinned: String?)?
+
+    /// The two-level read over `reader`, which a test replaces to see what each level is given.
+    nonisolated static func read(_ image: CGImage, language: String?, with reader: Reader) -> SubtitleRecognizedText {
         guard let flat = flattenedOntoBlack(image) else {
             return SubtitleRecognizedText(lines: [], language: nil, level: accurateIsUnavailable ? .fast : .accurate)
         }
-        if !accurateIsUnavailable, let read = recognize(flat, at: .accurate, language: language) {
+        if !accurateIsUnavailable, let read = reader(flat, .accurate, language) {
             return SubtitleRecognizedText(lines: recognizedLines(read.observations),
                                           language: read.pinned, level: .accurate)
         }
         markAccurateUnavailable()
-        guard let read = recognize(flat, at: .fast, language: language) else {
+        // The fast reader cuts off glyphs at the picture's edge, so it reads a bordered copy.
+        let canvas = fastCanvas(for: image)
+        guard let read = reader(canvas?.image ?? flat, .fast, language) else {
             return SubtitleRecognizedText(lines: [], language: nil, level: .fast)
         }
-        return SubtitleRecognizedText(lines: recognizedLines(read.observations),
+        let observations = read.observations.map { seen in
+            Observation(text: seen.text, confidence: seen.confidence,
+                        visionBox: canvas?.sourceBox(seen.visionBox) ?? seen.visionBox)
+        }
+        return SubtitleRecognizedText(lines: recognizedLines(observations),
                                       language: read.pinned, level: .fast)
     }
 

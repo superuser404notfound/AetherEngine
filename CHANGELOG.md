@@ -100,6 +100,12 @@ the public-API contract.
   recovery instead of asking again in a loop. See
   [API › `liveEdgeCushionSeconds`](docs/api.md#liveedgecushionseconds).
 
+- **Bitmap subtitles cropped tightly to their text are read in full when Vision falls back to its fast reader (PR #1270 by @nulltuple).**
+  Where the accurate model is unavailable (#552), the fast reader lost glyphs at the edge of the picture: a cue
+  cropped to the ink of "He left at 9:30 today" read as "e left at 9:30 toda", and "HELLO 123" as nothing usable.
+  The fast pass now reads a copy with an opaque black border, and the boxes still refer to the cue's own picture. See
+  [Formats › Bitmap cues as text](docs/formats.md#bitmap-cues-as-text-ae1114).
+
 - **An HD SDR stream that tags BT.709 but no transfer no longer plays too bright on the native route (AE#1263, reported by @raleesound).**
   x264 Blu-ray encodes often declare BT.709 primaries and matrix and leave the transfer out. The init segment
   carried no curve, AVPlayer chose its own, and QuickTime drew the same frame at median luma 117 instead of 105,
