@@ -47,10 +47,16 @@ struct CFRFrameGrid {
     /// can move a frame by more than a third of a frame, which in a variable-rate stretch could
     /// otherwise land it on or past its neighbour.
     ///
-    /// The band starts empty at every segment (`beginSegment`), so what a segment writes depends only
-    /// on that segment's own packets. A producer restarted at a segment therefore writes it exactly as
-    /// the continuous producer did, however far the track has drifted. Bounds are residuals in the
-    /// units of `snap`'s exact fraction.
+    /// The band starts empty at every segment (`beginSegment`), and the segment's first frame opens it
+    /// on that segment's own packets. The one thing a segment takes from the one before is which side of
+    /// a slot boundary the track sits on (`carried`, AE#1273): a track drifting through half a slot
+    /// would otherwise flip between two slots from segment to segment, since the first frame's rounding
+    /// alone decides, and each flip puts one fragment's first frame on top of its neighbour. So a band
+    /// that follows on from the last one stays on its side up to five eighths of a slot
+    /// (`carryLimit`), then moves on one slot, once. A producer restarted inside that stretch has no
+    /// side to follow and takes the later slot, so the join to its predecessor is at worst one frame
+    /// long, never two frames on one time. Everywhere else a restarted segment is written exactly as
+    /// its continuous twin. Bounds are residuals in the units of `snap`'s exact fraction.
     ///
     /// A reference type on purpose: every copy of one tracking grid shares it, the producer's and the
     /// pulldown retimer's. Pump thread only.
@@ -61,6 +67,14 @@ struct CFRFrameGrid {
         var members = 0
         var reopened = false
         var segment = Int.min
+        /// The previous segment's band middle when this segment follows straight on from it.
+        var carried: Int64?
+        /// The previous segment's last frames, for the order check only, while this segment follows on.
+        var carriedRecent: [(source: Int64, placed: Int64)] = []
+        /// A band of this segment reached to within two source ticks of half a slot, where a restarted
+        /// producer may take the other one (AE#1273). `previous` keeps the flag of the segment before.
+        var contested = false
+        var previous: (segment: Int, contested: Bool)?
         /// The segment's recent presentation times, source and placed, in `snap`'s units.
         var recent: [(source: Int64, placed: Int64)] = []
 
@@ -76,7 +90,9 @@ struct CFRFrameGrid {
         /// `placed` keeps this frame on the same side of every recent frame as `source`, at least
         /// `gap` away from each.
         func keepsOrder(source: Int64, placed: Int64, gap: Int64) -> Bool {
-            recent.allSatisfy { ($0.source < source) == ($0.placed < placed) && abs($0.placed - placed) >= gap }
+            (recent + carriedRecent).allSatisfy {
+                ($0.source < source) == ($0.placed < placed) && abs($0.placed - placed) >= gap
+            }
         }
 
         /// The smallest gap between two of the segment's recent presentation times, nil with fewer than two.
@@ -96,10 +112,15 @@ struct CFRFrameGrid {
     var scale: Int64 { Int64(sourceTimeBase.num) * Int64(outputTimeBase.den) }
     var slotSpan: Int64 { Int64(sourceTimeBase.den) * frameTicks }
 
-    /// The furthest from the anchored grid a segment's first frame may open the band: three eighths
-    /// of a slot. Further out, the frame looks more like an irregular one than like drift, so the
-    /// band waits for the next frame. Under half a slot, so the band never straddles two slots.
+    /// The furthest from the anchored grid a segment's first frame opens the band on its own and snaps:
+    /// three eighths of a slot. Further out it could be an irregular frame as much as drift, so it
+    /// opens the band on the later slot but keeps its own time (`opening`).
     var maximumPhase: Int64 { slotSpan / 8 * 3 }
+
+    /// How far a band that follows on from the previous segment's may sit from its slot: five eighths.
+    /// Past half a slot on purpose, so a track drifting through the boundary moves on one slot once
+    /// instead of flipping at every segment (AE#1273).
+    var carryLimit: Int64 { slotSpan / 8 * 5 }
 
     /// Nil: the anchored grid, exactly as before. Set by `trackingCopy()`.
     private(set) var phase: Phase?
@@ -116,10 +137,28 @@ struct CFRFrameGrid {
     /// segment's first frame opens it afresh. A no-op on an anchored grid.
     func beginSegment(_ index: Int) {
         guard let phase, phase.segment != index else { return }
+        let followsOn = phase.isSet && phase.segment != Int.min && index == phase.segment + 1
+        phase.carried = followsOn ? phase.low / 2 + phase.high / 2 : nil
+        phase.previous = phase.segment == Int.min ? nil : (phase.segment, phase.contested)
+        phase.contested = false
         phase.segment = index
         phase.isSet = false
         phase.reopened = false
+        // Following on, the previous segment's last frames stay in the order check, so a band that moves
+        // on one slot cannot put a frame on the last one the previous segment wrote. Only there: the
+        // spacing rule reads this segment's own frames, so an edit at the cut does not hold it back.
+        phase.carriedRecent = followsOn ? phase.recent : []
         phase.recent.removeAll(keepingCapacity: true)
+    }
+
+    /// Whether segment `index` had a band reaching to within two source ticks of half a slot (AE#1273). There a producer
+    /// restarted at the segment may take the other slot, so the segment is not interchangeable with
+    /// what another producer wrote. False on an anchored grid and for a segment it no longer knows.
+    func bandWasContested(segment index: Int) -> Bool {
+        guard let phase else { return false }
+        if phase.segment == index { return phase.contested }
+        if let previous = phase.previous, previous.segment == index { return previous.contested }
+        return false
     }
 
     /// The rates the grid is built for, as exact rationals.
@@ -203,8 +242,23 @@ struct CFRFrameGrid {
             let (onGrid, overflow) = slot.multipliedReportingOverflow(by: slotSpan)
             return overflow ? nil : (slot, n - onGrid)
         }
-        if tracking, !phase.isSet, let anchored = nearest(0), abs(anchored.residual) <= maximumPhase {
-            phase.open(at: anchored.residual)
+        if tracking, !phase.isSet, let opening = opening(phase: phase, nearest: nearest) {
+            phase.open(at: opening.residual)
+            noteContested(phase)
+            if opening.provisional {
+                phase.record(source: n, placed: n)
+                return nil
+            }
+            if let previousSlot = opening.previousSlot {
+                // The band moved on one slot. If this frame would land on one the previous segment wrote
+                // (a track that runs fast), it stays on the previous slot, and the next frame takes the
+                // short step at its own time inside the fragment, where movenc keeps it.
+                if let placed = admit(n, slot: opening.slot, slotSpan: slotSpan, phase: phase, tracking: true,
+                                      recordsRefusal: false) {
+                    return placed
+                }
+                return admit(n, slot: previousSlot, slotSpan: slotSpan, phase: phase, tracking: true)
+            }
         }
         guard phase.isSet else {
             // No band yet (the frames so far sat too far out): the anchored test.
@@ -224,28 +278,67 @@ struct CFRFrameGrid {
         var high = max(phase.high, fit.residual)
         if high - low > 2 * scale {
             // The opener stood alone, so it was the irregular frame: open the band once more here.
-            guard phase.members == 1, !phase.reopened,
-                  let anchored = nearest(0), abs(anchored.residual) <= maximumPhase else {
+            guard phase.members <= 1, !phase.reopened, let opening = opening(phase: phase, nearest: nearest) else {
                 phase.record(source: n, placed: n)
                 return nil
             }
-            phase.open(at: anchored.residual)
+            phase.open(at: opening.residual)
             phase.reopened = true
-            fit = anchored
-            low = anchored.residual
-            high = anchored.residual
+            noteContested(phase)
+            if opening.provisional {
+                phase.record(source: n, placed: n)
+                return nil
+            }
+            fit = (opening.slot, opening.residual)
+            low = opening.residual
+            high = opening.residual
         }
         guard let placed = admit(n, slot: fit.slot, slotSpan: slotSpan, phase: phase, tracking: true) else {
             return nil
         }
         phase.low = low
         phase.high = high
+        noteContested(phase)
         return placed
+    }
+
+    /// Where a frame with no band yet opens one. Following on from the previous segment, the band that
+    /// is within two source ticks of that segment's middle, up to `carryLimit` from its slot, and past
+    /// that the nearest slot (one move per drift cycle). Otherwise
+    /// the nearest slot up to `maximumPhase`. Further out the frame opens the band on the later slot but
+    /// is `provisional`: it keeps its own time, because if it is an irregular frame rather than drift,
+    /// the later slot is the next frame's.
+    private func opening(
+        phase: Phase, nearest: (Int64) -> (slot: Int64, residual: Int64)?
+    ) -> (slot: Int64, residual: Int64, provisional: Bool, previousSlot: Int64?)? {
+        if let carried = phase.carried, let fit = nearest(carried), abs(fit.residual - carried) <= 2 * scale {
+            if abs(fit.residual) <= carryLimit { return (fit.slot, fit.residual, false, nil) }
+            // Drifted past the limit: the band moves on one slot. A track that runs slow leaves one frame step
+            // of two slots. One that runs fast loses a slot: the frame that would land on the previous
+            // segment's last one is refused by the carried order check and keeps its own time. The opener is
+            // snapped either way, never left to its own time: movenc pulls a fragment's first decode time
+            // onto the previous one's end and its presentation time with it, which put an unsnapped opener
+            // 0.7 ms from a neighbour (measured).
+            guard let anchored = nearest(0) else { return nil }
+            return (anchored.slot, anchored.residual, false, fit.slot)
+        }
+        guard let anchored = nearest(0) else { return nil }
+        if abs(anchored.residual) <= maximumPhase { return (anchored.slot, anchored.residual, false, nil) }
+        if anchored.residual > 0 { return (anchored.slot + 1, anchored.residual - slotSpan, true, nil) }
+        return (anchored.slot, anchored.residual, true, nil)
+    }
+
+    /// Judged on the band's edges with two source ticks to spare: a frame's rounding moves it by up to
+    /// half a tick, so a band right at half a slot can have its opener on one side and later frames on
+    /// the other, and a restarted producer could then read the other slot without either being marked.
+    private func noteContested(_ phase: Phase) {
+        if (max(abs(phase.low), abs(phase.high)) + 2 * scale) * 2 >= slotSpan { phase.contested = true }
     }
 
     /// Puts a tracked presentation time on `slot` if that keeps it in order with the segment's recent
     /// frames, and records where it went.
-    private func admit(_ n: Int64, slot: Int64, slotSpan: Int64, phase: Phase, tracking: Bool) -> Int64? {
+    private func admit(_ n: Int64, slot: Int64, slotSpan: Int64, phase: Phase, tracking: Bool,
+                       recordsRefusal: Bool = true) -> Int64? {
         let target = slot &* slotSpan
         guard tracking else { return rescale(originPts) &+ slot &* frameTicks }
         // One output tick, so two frames never round onto the same output time.
@@ -255,7 +348,7 @@ struct CFRFrameGrid {
         let spacing = phase.smallestSpacing()
         guard phase.keepsOrder(source: n, placed: target, gap: gap),
               spacing.map({ abs(target - n) < $0 - gap }) ?? true else {
-            phase.record(source: n, placed: n)
+            if recordsRefusal { phase.record(source: n, placed: n) }
             return nil
         }
         phase.record(source: n, placed: target)

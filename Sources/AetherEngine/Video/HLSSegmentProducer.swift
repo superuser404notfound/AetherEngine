@@ -196,6 +196,9 @@ final class HLSSegmentProducer: @unchecked Sendable {
     private var griddedVideoPackets = 0
     private var retimedVideoPackets = 0
     private var offGridVideoPackets = 0
+    /// AE#1273: where the last written video sample ends (decode time plus duration, muxer time base) and
+    /// the segment it went into. Pump thread only.
+    private var lastVideoSampleEnd: (segment: Int, end: Int64)?
     private let videoConfig: StreamConfig
     var audioConfig: AudioConfig?
 
@@ -2913,8 +2916,9 @@ final class HLSSegmentProducer: @unchecked Sendable {
     private func takeLineage(audioLeadIn: Double) -> SegmentLineage? {
         let opensEpoch = !adoptedFirstSegment
         adoptedFirstSegment = true
+        let contested = frameGrid?.bandWasContested(segment: currentMuxerSegmentIndex) ?? false
         return writtenAxis.map {
-            SegmentLineage(axis: $0, opensEpoch: opensEpoch, audioLeadInSeconds: audioLeadIn)
+            SegmentLineage(axis: $0, opensEpoch: opensEpoch, gridContested: contested, audioLeadInSeconds: audioLeadIn)
         }
     }
 
@@ -2953,7 +2957,9 @@ final class HLSSegmentProducer: @unchecked Sendable {
     /// ahead. A segment that ends the run without qualifying is evicted, so the consumer misses there
     /// and the provider restarts a producer at it.
     private func awaitResidentRunHandover(head: Int) -> Bool {
-        guard let axis = writtenAxis,
+        // AE#1273: while this producer's band sits on a slot a continuous producer may not have taken,
+        // its next segment is not interchangeable with an earlier producer's either.
+        guard let axis = writtenAxis, !(frameGrid?.bandWasContested(segment: head - 1) ?? false),
               let run = cache.keepableResidentRun(from: head, axis: axis)
         else { return true }
         let lastIndex = baseIndex + max(0, segmentBoundaries.count - 2)
@@ -5748,6 +5754,14 @@ final class HLSSegmentProducer: @unchecked Sendable {
     /// (a corrupt DefaultDuration, a duration derived from the same wrapped clock) reaches the
     /// muxer through exactly this branch whenever there is no usable forward delta, which is the
     /// EOF tail of the very stream the cap exists for.
+    /// AE#1273: the decode time for the first video sample of a new fragment, where the previous sample
+    /// ended, so movenc has no reason to move the sample. Left alone when that end would pass the
+    /// sample's presentation time, or when the decode time is unknown.
+    static func fragmentStartDts(dts: Int64, pts: Int64, previousEnd: Int64) -> Int64 {
+        guard dts != Int64.min, previousEnd != Int64.min, pts == Int64.min || previousEnd <= pts else { return dts }
+        return previousEnd
+    }
+
     static func resolveVideoSampleDuration(
         existingDuration: Int64,
         dts: Int64,
@@ -5877,8 +5891,8 @@ final class HLSSegmentProducer: @unchecked Sendable {
         // AE#886: decided on the source time base, before the rescale rounds it away.
         // Sodalite#236: the retimer owns every packet of a 24p grid, so its window sees them all.
         let onGridMuxer = muxer.muxerVideoTimeBase.den == frameGrid?.outputTimeBase.den
-        // The drift band starts afresh with every segment, so a restarted producer writes a segment
-        // exactly as the continuous one did.
+        // The drift band starts afresh with every segment and keeps only the previous segment's side of a
+        // slot, so a restarted producer writes a segment as the continuous one did (AE#1273 has the exception).
         frameGrid?.beginSegment(muxer.currentSegmentIndex)
         let gridded: (pts: Int64, dts: Int64, duration: Int64)?
         if !onGridMuxer {
@@ -5903,7 +5917,20 @@ final class HLSSegmentProducer: @unchecked Sendable {
         } else if frameGrid != nil {
             offGridVideoPackets += 1
         }
+        // AE#1273: movenc starts a fragment at the decode time where the previous one ended and moves the
+        // first sample's presentation time by the same step. On the grid that end is one frame after the last
+        // decode time, so a band that moved on one slot at the cut had its first frame pulled a slot back,
+        // onto a neighbour (measured). Handing movenc that decode time itself leaves the presentation time
+        // where the grid put it.
+        if gridded != nil, let last = lastVideoSampleEnd, last.segment != muxer.currentSegmentIndex {
+            packet.pointee.dts = Self.fragmentStartDts(dts: packet.pointee.dts, pts: packet.pointee.pts,
+                                                       previousEnd: last.end)
+        }
+        // Read before the write, which hands the packet to libavformat.
+        let sampleEnd = packet.pointee.dts != Int64.min && packet.pointee.duration > 0
+            ? (muxer.currentSegmentIndex, packet.pointee.dts &+ packet.pointee.duration) : nil
         let write = muxer.writePacket(packet)
+        if write.rc >= 0 { lastVideoSampleEnd = sampleEnd }
         if write.rc < 0, !loggedVideoWriteFailure {
             // #369: this rc used to be dropped on the floor; the field failure (movenc rejecting a
             // wrap-scale sample duration) was only findable through libav's own stderr line.

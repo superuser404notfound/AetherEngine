@@ -70,6 +70,21 @@ struct ResidentRunParkTests {
         #expect(cache.keepableResidentRun(from: 26, axis: delayed) == nil)
     }
 
+    @Test("AE#1273: a segment on a contested frame-grid slot ends the run", .timeLimit(.minutes(3)))
+    func contestedGridSegmentEndsTheRun() throws {
+        let base = try scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let cache = SegmentCache(retentionBudgetBytes: 1 << 30, baseDirectory: base)
+        defer { cache.close() }
+        for index in 30...31 { try adopt(cache, index, in: base, lineage: midRun) }
+        var contested = midRun
+        contested.gridContested = true
+        try adopt(cache, 32, in: base, lineage: contested)
+        try adopt(cache, 33, in: base, lineage: midRun)
+        #expect(cache.keepableResidentRun(from: 30, axis: axis) == .init(frontier: 31, breaker: 32))
+        #expect(cache.keepableResidentRun(from: 32, axis: axis) == nil)
+    }
+
     @Test("AE#1109: the breaker is evicted so the consumer misses there, unless it already asked for it",
           .timeLimit(.minutes(3)))
     func breakerIsDroppedOnlyAheadOfTheConsumer() throws {

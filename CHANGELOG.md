@@ -87,6 +87,17 @@ the public-API contract.
 
 ### Fixed
 
+- **A drifting 60 fps track no longer leaves the frame grid while it sits half a frame off (AE#1273, reported with
+  measurements by @Brady3035).** The drift band from PR #1139 only opened when a segment's first frame was within
+  three eighths of a frame of the grid. At 60 fps that is 6.25 ms, so for a quarter of every drift cycle each segment
+  fell back to the one-tick test and every frame went out as 16 and 17 ms steps. A band now carries on from the
+  previous segment up to five eighths of a frame, then moves on one slot once. A producer started inside that
+  stretch opens the band on the later slot. And when the band moves on at a cut, the fragment's first decode time
+  now continues the previous one, because movenc otherwise pulled that frame a slot back onto its neighbour. A
+  150 s window across the move on a 60 fps file drifting 50 ppm went from 4,280 of 9,356 steps off a frame, two of
+  them two frames on one time, to a single two-frame step. A model of his 2 ppm file restarted at 55, 60, 69 and 75
+  minutes snaps from the second frame on (`CFRFrameGridTests`).
+
 - **A file shorter than 64 KB no longer turns off the tail prefetch for its whole server.** The server answers the
   suffix request with the whole file, and the engine read that as a server that declines suffix ranges, a verdict
   it keeps for the rest of the process. One short clip played from a server then cost every later open of a film on
