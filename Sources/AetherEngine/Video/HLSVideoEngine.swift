@@ -2521,6 +2521,9 @@ public final class HLSVideoEngine: @unchecked Sendable {
 
         // Fold degenerate sub-frame segments and resolve the initial producer anchor BEFORE step 6
         // so a resume start (`initialProducerBaseIndex > 0`) can skip the redundant seek back to 0.
+        // The windows are sized on the plan as cut: a folded tail is a keyframe-cluster leftover, and
+        // on a short source it would shrink the scale (`VODSegmentDurationTests`).
+        let windowScale = plannedVODCut.windowScale(plan: plan)
         (plan, planKeyframeReachTicks) = Self.finalizedPlan(
             plan, minDurationSeconds: plannedVODCut.shortSegmentFloorSeconds,
             keyframeAdvance: planKeyframeAdvanceTicks, keyframes: Array(keyframeBytePositions.keys))
@@ -2590,9 +2593,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
             .volumeAvailableCapacityForImportantUsage
         #endif
         let availableBytes = measuredAvailableBytes.map { $0 + Int64(parkedCandidate?.totalBytes ?? 0) }
-        // The plan is cut, so the windows can be sized in its segments. Read by the cache below and by
-        // every producer, which have to agree (see `forwardWindowSegments`).
-        let windowScale = plannedVODCut.windowScale(plan: plan)
+        // `windowScale` came from the cut plan above. Read by the cache below and by every producer,
+        // which have to agree (see `forwardWindowSegments`).
         restartLock.lock()
         forwardWindowSegments = Self.clampedForwardWindow(requestedForwardBufferSegments, scale: windowScale)
         backwardWindowSegments = Self.scaledSegments(SegmentCache.defaultBackwardWindow, by: windowScale)
