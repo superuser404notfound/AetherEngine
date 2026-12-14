@@ -2250,9 +2250,11 @@ final class HLSSegmentProducer: @unchecked Sendable {
         isLive && sessionHasInit && (joinedOnCodecChange || versionInEffect != 0)
     }
 
-    /// AE#1269: the per-codec state follows the track once a muxer in another codec is in place, not
-    /// at detection, so the last frame of the old codec is still written as what it is. The Dolby
-    /// Vision P7 conversion and the RPU filler belong to the source's HEVC and do not come back.
+    /// AE#1269: the caption parser follows the track once a muxer in another codec is in place, not
+    /// at detection, because it reads packets as they are written and the last frame of the old codec
+    /// is written after the switch was seen. The Dolby Vision P7 conversion and the RPU filler belong
+    /// to the source's HEVC and do not come back; detection already stopped them for the codec-change
+    /// path, this covers the join of a rebuilt producer.
     private func adoptMuxerVideoCodec(_ codec: AVCodecID) {
         guard codec != muxerVideoCodec else { return }
         muxerVideoCodec = codec
@@ -4833,6 +4835,11 @@ final class HLSSegmentProducer: @unchecked Sendable {
                             pendingReinitIsCodecChange = true
                             pendingAdVideoConfig = incoming
                             activeMuxerVideoExtradata = incoming.extradata
+                            // The P7 conversion and the RPU filler act on packets as they are read, so
+                            // they stop here, on the first packet of the new codec. The caption parser
+                            // acts at write time and follows the muxer (adoptMuxerVideoCodec).
+                            convertP7Active = false
+                            rpuGapFiller = nil
                         }
                     }
                 }
