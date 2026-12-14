@@ -411,6 +411,21 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     /// that outlives `rateLimitRepinStreak` paced attempts is a pinned edge target whose
     /// session expired (a resume after minutes of pause), and there the pin is dropped
     /// for one re-resolve through the source.
+    /// Whether a connection that delivered ended under us rather than by our own decision, which
+    /// is what lets the first rate-limited refusal after it re-resolve through the source (see
+    /// `dropPinIfTheRefusalCallsForIt`). A transport error is a cut. So is a live open-ended body
+    /// the origin finished cleanly (AE#1261): a live stream has no end of its own, so a clean close
+    /// is the panel ending the session. NowSeen on an IPTV panel: the origin closed the stream, the
+    /// pinned target answered 406 and then 509 three times over 4 s, and the first request through
+    /// the source played at once.
+    static func deliveringConnectionWasCut(
+        error: Error?, deliberateEnd: Bool, firstDataSeen: Bool, isLive: Bool, openEnded: Bool
+    ) -> Bool {
+        guard firstDataSeen, !deliberateEnd else { return false }
+        if let error { return (error as? URLError)?.code != .cancelled }
+        return isLive && openEnded
+    }
+
     static func isRateLimitStatus(_ status: Int) -> Bool {
         return status == 429 || status == 503 || status == 509
     }
@@ -5152,8 +5167,9 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         // already logged where it was decided; reporting it as an error too would make every
         // drain cycle against a fast origin read like a transport fault.
         let deliberateEnd = isCurrentGen && (connEndedByBackpressure || connEndedAtRangeEnd || connEndedByTextNotice)
-        if isCurrentGen, connFirstDataSeen, !deliberateEnd, let error,
-           (error as? URLError)?.code != .cancelled {
+        if isCurrentGen, Self.deliveringConnectionWasCut(
+            error: error, deliberateEnd: deliberateEnd, firstDataSeen: connFirstDataSeen,
+            isLive: isLive, openEnded: connRangeEnd == nil) {
             lastDeliveringConnCut = true
         }
         let windowAhead = isCurrentGen ? (window.count - max(0, Int(position - winStart))) : 0
