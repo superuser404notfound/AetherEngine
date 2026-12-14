@@ -16,6 +16,14 @@ This page keeps the dated measurements behind the rules in the other docs. Read 
 
 Measured with [`aetherctl`](cli.md) and its fixtures. Each entry names the command it was taken with.
 
+### Cold opens, resumes and seeks (2026-12-13)
+
+Measured on macOS arm64 in Release. Interrupting the previous read and the early Matroska index lookup shortened startup and seek waits. See [source connections](architecture-native.md#source-connections).
+
+- `aetherctl play` reached the first frame in 0.20 s, down from 0.33 s, and playing in 0.23 s, down from 0.45 s. No frames dropped (`drop=0`). `open_input` took 1 ms and `find_stream_info` took 11 ms.
+- With `slowrange.py`, a far seek waited 1 ms for the old producer (`stopWait`), down from 77 ms. A prewarmed open took 14 ms, down from 22 ms.
+- `aetherctl bench --compare` measured 8.7 us per renderer sample buffer, down from 13.3 us.
+
 ### play: fastZap against an own origin (AE#374)
 
 Measured: behind an origin of its own, a fastZap join serves on the upstream's TARGETDURATION, not on the engine's finer re-cut. Driving that shape is why `play` got the profile switch (`--standard-join`).

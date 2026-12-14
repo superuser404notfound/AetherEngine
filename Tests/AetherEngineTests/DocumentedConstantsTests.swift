@@ -49,6 +49,17 @@ final class DocumentedConstantsTests: XCTestCase {
         assertDocumented("0 (open), 1 (stream information), and 2 (read)", try documentation())
     }
 
+    func testSourceConnectionBoundsMatchDocumentation() throws {
+        let docs = try sourceFile("docs/architecture-native.md")
+        XCTAssertEqual(AVIOReader.seekHeadScanThresholdBytes, 16 * 1024)
+        XCTAssertEqual(SourcePrewarmFetcher.earlySeekHeadThresholdBytes, 64 * 1024)
+        XCTAssertEqual(SourcePrewarmStore.inFlightAdoptionMinimumBytes, 256 * 1024)
+        assertDocumented("16 KB on a cold open or 64 KB during prewarm", docs)
+        assertDocumented("once 256 KB have arrived", docs)
+        XCTAssertEqual(MarchRateTracker.bootstrapRestartCostEstimateSeconds, 1.5)
+        assertDocumented("with a 1.5 s minimum", docs)
+    }
+
     func testFragmentHeaderFetchBoundsMatchDocumentation() throws {
         let docs = try documentation()
         XCTAssertEqual(AVIOReader.fragmentHeaderConnections, 8)

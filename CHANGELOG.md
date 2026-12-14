@@ -61,6 +61,20 @@ the public-API contract.
 
 ### Changed
 
+- **Remote movies start and resume sooner on slow connections.** Opening a Matroska file could reconnect after
+  missing an index at the end of the file, and a resume went back to byte zero before jumping to the saved
+  position. The player now looks up the Matroska index early, skips that trip back on resume and can use a
+  prewarm download already in progress.
+
+- **Seeking spends less time waiting for the old position.** The player can interrupt a stalled read, use the
+  connection speed to decide when to jump ahead and reuse nearby bytes when you scrub back.
+
+- **Live TV can start before the first segment finishes downloading.** For unencrypted MPEG-TS streams, playback
+  can begin as soon as the player recognizes the stream and its program tables.
+
+- **Playback does less work per frame and segment.** The player reuses audio buffers and groups small writes and
+  notifications as it prepares and sends video to the system player.
+
 - **SD upscaling finishes with Lanczos-3 instead of MetalFX, and runs without MetalFX at all.** The automatic scaler ran
   VideoToolbox super resolution, then MetalFX, and needed MetalFX and tvOS 27.2 for SD. Now the ML pass is followed by
   Lanczos-3, and a device without an ML factor (an A12 Apple TV) gets Lanczos-3 alone. The quality is the same (49.26

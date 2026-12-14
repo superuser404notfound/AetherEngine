@@ -2519,13 +2519,56 @@ public final class HLSVideoEngine: @unchecked Sendable {
             videoExtradataOverride = nil
         }
 
+        // Fold degenerate sub-frame segments and resolve the initial producer anchor BEFORE step 6
+        // so a resume start (`initialProducerBaseIndex > 0`) can skip the redundant seek back to 0.
+        (plan, planKeyframeReachTicks) = Self.finalizedPlan(
+            plan, minDurationSeconds: plannedVODCut.shortSegmentFloorSeconds,
+            keyframeAdvance: planKeyframeAdvanceTicks, keyframes: Array(keyframeBytePositions.keys))
+        self.segmentPlan = plan
+        if !keyframeBytePositions.isEmpty {
+            sourcePeakBitrate = Self.peakSegmentBitrate(plan: plan, keyframeBytePositions: keyframeBytePositions)
+            EngineLog.emit(
+                "[HLSVideoEngine] peak segment bitrate: "
+                + (sourcePeakBitrate.map { "\($0) bps (source average \(sourceBitrate) bps)" }
+                   ?? "not measurable from the index byte positions"),
+                category: .session
+            )
+        }
+
+        // #93 residual: anchor the FIRST producer at the session's start position instead of seg0.
+        // A resume start otherwise produces seg0 (torn down and discarded seconds later when
+        // AVPlayer's initial seek fetches the resume segment), restarts, and the fetch/restart race
+        // can 404 the item into a host reload (device: double spinner). The baseIndex > 0 anchor is
+        // the battle-tested restart path (gate at plan[base].startPts, tfdt continuity per 4.9.1).
+        if !isLiveSession, let startSeconds = initialStartSeconds, startSeconds > 0 {
+            // A sequential origin cannot honour a resume anchor: the first producer would read
+            // from byte 0 (the only addressable offset) while labelling those bytes segment
+            // idx > 0, and the append playlist (which requires reports contiguous from 0)
+            // would drop every one of them and serve an empty asset. Produce from 0 and say so;
+            // seeking into an archive means re-requesting it with a shifted start timestamp.
+            if sequentialOriginPinsProducerToZero {
+                EngineLog.emit(
+                    "[HLSVideoEngine] sequential origin ignores startPosition="
+                    + "\(String(format: "%.2f", startSeconds))s: only byte 0 is addressable, "
+                    + "producing from the beginning",
+                    category: .session
+                )
+            } else {
+                initialProducerBaseIndex = segmentIndexForPlaylistTime(startSeconds)
+                EngineLog.emit(
+                    "[HLSVideoEngine] initial producer anchored at idx=\(initialProducerBaseIndex) "
+                    + "(startPosition=\(String(format: "%.2f", startSeconds))s)",
+                    category: .session
+                )
+            }
+        }
+
         // 6. Reset demuxer cursor to 0 (the cue prewarm moved it to the index). Skipped for live
-        //    (no prewarm, forward-only feed), and for a forward-only VOD source: the prewarm did not
-        //    run there, so the cursor never left the head, and a seek on a pb that cannot rewind
-        //    drops the probe's buffered packets and leaves matroskadec resyncing from wherever the
-        //    stream has got to (a remote MKV lost its first second, on the software path 30 s).
+        //    (no prewarm, forward-only feed), for a forward-only VOD source, and for a resume start
+        //    (`initialProducerBaseIndex > 0`) where step 8 (or the audio verdict) seeks directly to
+        //    the resume anchor and no head-packet scan below needs byte 0.
         if !isLiveSession {
-            if dem.isSourceSeekable { dem.seek(to: 0) }
+            if dem.isSourceSeekable, initialProducerBaseIndex == 0 { dem.seek(to: 0) }
             dem.endIndexPass()      // AE#585: the next read that lands outside a span is playback's
             // The prewarm left the streaming connection at the index, so playback's first miss past the
             // retained head was a 4 MB detour block, which on a one-request origin waited its full
@@ -2728,50 +2771,6 @@ public final class HLSVideoEngine: @unchecked Sendable {
         self.savedVideoConfig = videoConfig
         let aperture = Self.declaredCleanAperture(for: videoConfig)
         declaredCleanApertureBox.withLock { $0 = aperture }
-        // Fold degenerate sub-frame segments (keyframe clusters make buildKeyframeSegmentPlan emit
-        // ~40 ms segments the producer cannot cut, wedging the near-EOF resume; the plan and producer
-        // share these boundaries, so the merge fixes both at once).
-        (plan, planKeyframeReachTicks) = Self.finalizedPlan(
-            plan, minDurationSeconds: plannedVODCut.shortSegmentFloorSeconds,
-            keyframeAdvance: planKeyframeAdvanceTicks, keyframes: Array(keyframeBytePositions.keys))
-        self.segmentPlan = plan
-        if !keyframeBytePositions.isEmpty {
-            sourcePeakBitrate = Self.peakSegmentBitrate(plan: plan, keyframeBytePositions: keyframeBytePositions)
-            EngineLog.emit(
-                "[HLSVideoEngine] peak segment bitrate: "
-                + (sourcePeakBitrate.map { "\($0) bps (source average \(sourceBitrate) bps)" }
-                   ?? "not measurable from the index byte positions"),
-                category: .session
-            )
-        }
-
-        // #93 residual: anchor the FIRST producer at the session's start position instead of seg0.
-        // A resume start otherwise produces seg0 (torn down and discarded seconds later when
-        // AVPlayer's initial seek fetches the resume segment), restarts, and the fetch/restart race
-        // can 404 the item into a host reload (device: double spinner). The baseIndex > 0 anchor is
-        // the battle-tested restart path (gate at plan[base].startPts, tfdt continuity per 4.9.1).
-        if !isLiveSession, let startSeconds = initialStartSeconds, startSeconds > 0 {
-            // A sequential origin cannot honour a resume anchor: the first producer would read
-            // from byte 0 (the only addressable offset) while labelling those bytes segment
-            // idx > 0, and the append playlist - which requires reports contiguous from 0 -
-            // would drop every one of them and serve an empty asset. Produce from 0 and say so;
-            // seeking into an archive means re-requesting it with a shifted start timestamp.
-            if sequentialOriginPinsProducerToZero {
-                EngineLog.emit(
-                    "[HLSVideoEngine] sequential origin ignores startPosition="
-                    + "\(String(format: "%.2f", startSeconds))s: only byte 0 is addressable, "
-                    + "producing from the beginning",
-                    category: .session
-                )
-            } else {
-                initialProducerBaseIndex = segmentIndexForPlaylistTime(startSeconds)
-                EngineLog.emit(
-                    "[HLSVideoEngine] initial producer anchored at idx=\(initialProducerBaseIndex) "
-                    + "(startPosition=\(String(format: "%.2f", startSeconds))s)",
-                    category: .session
-                )
-            }
-        }
         adoptParkedSegmentsIfPlanMatches(plan: plan, cache: segmentCache)
         // AE#1127: after the adoption, which replaces the store's contents wholesale.
         subtitlePacketStore.seedHeaderEvents(from: dem.subtitleTrackInfos())
@@ -3174,6 +3173,10 @@ public final class HLSVideoEngine: @unchecked Sendable {
             sourceBytesFetched: isLiveSession ? nil : { [weak self] in
                 self?.demuxerBytesFetched ?? 0
             },
+            sourceBytesPerSecond: isLiveSession ? nil : { [weak self] in
+                self?.demuxerMeasuredBytesPerSecond ?? 0
+            },
+            keyframeBytePositions: keyframeBytePositions,
             // #93 residual: the first producer may be anchored at the resume segment; without this
             // the cold-start rule (an empty-cache index below lastRestartIndex, or more than 2 past it)
             // restarts it immediately.
@@ -3668,6 +3671,9 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// the native path counts what AVPlayer pulled from the loopback server.
     var demuxerBytesFetched: Int64 {
         (subsystemSnapshot().demuxer?.avioBytesFetched ?? 0) + retiredTotals().demuxerBytes
+    }
+    var demuxerMeasuredBytesPerSecond: Double {
+        subsystemSnapshot().demuxer?.measuredBytesPerSecond ?? 0
     }
     var segmentCacheTotalBytes: Int { subsystemSnapshot().cache?.totalBytes ?? 0 }
     /// On-disk segment bytes (freshly stat-ed). Used by `aetherctl live --report-cache-bytes`.
@@ -6269,9 +6275,12 @@ public final class HLSVideoEngine: @unchecked Sendable {
         var oldPumpExited = true
         if let old {
             old.stop()
+            dem.interruptActiveRead()
             oldPumpExited = old.waitForFinish(timeout: 5.0)
+            if oldPumpExited { dem.clearReadInterrupt() }
             stopWaitMs = msSince(restartStart)
         }
+        var demAborted = false
         if !oldPumpExited || demuxerSuspectDead {
             // #79: the old pump is wedged in a blocking network read on the SHARED demuxer; stop() can't
             // unblock a socket read, so waitForFinish timed out. Reusing this demuxer makes the new
@@ -6293,7 +6302,10 @@ public final class HLSVideoEngine: @unchecked Sendable {
                 let abortedFirst = Self.abortsWedgedReadBeforeReopen(
                     oldPumpExited: oldPumpExited,
                     originSerial: OriginRequestBudget.shared.requiresSerialRequests(sourceURL))
-                if abortedFirst { dem.markClosed() }
+                if abortedFirst {
+                    dem.markClosed()
+                    demAborted = true
+                }
                 do {
                     // .restartReopen: bounded find_stream_info budget; the FULL playback budget was
                     // the bulk of a 44 s wedge-reopen over WAN (#93 residual). The pass itself must
@@ -6335,6 +6347,9 @@ public final class HLSVideoEngine: @unchecked Sendable {
                     category: .session
                 )
             }
+        }
+        if !oldPumpExited, activeDem === dem, !demAborted {
+            dem.clearReadInterrupt()
         }
 
         // Seek to the exact video-stream plan timestamp with the target as the lower bound. A
@@ -6452,11 +6467,15 @@ extension HLSVideoEngine {
         let tb = savedVideoConfig?.timeBase ?? AVRational(num: 1, den: 1000)
         let transcodes = savedVideoConfig?.transcoder != nil
         return { dem in
-            if transcodes, dem.seek(toKeyframeBefore: targetPts, streamIndex: streamIndex, timeBase: tb) { return }
+            if transcodes, dem.seek(toKeyframeBefore: targetPts, streamIndex: streamIndex, timeBase: tb) {
+                dem.notePlaybackRepositioned()
+                return
+            }
             // Disc plans use folded multi-clip timestamps that are not valid raw seek targets.
             if dem.isDiscSource || !dem.seek(to: targetPts, streamIndex: streamIndex) {
                 dem.seek(to: Double(targetPts) * Double(tb.num) / Double(tb.den))
             }
+            dem.notePlaybackRepositioned()
         }
     }
 }

@@ -31,14 +31,7 @@ enum SourcePrewarmFetcher {
     static let tailBytes = 64 * 1024
 
     static let defaultByteBudget = 8 * 1024 * 1024
-
-    /// Rebuilt when `EngineNetwork.proxyConfigurations` changes (AE#1196).
-    private static let session = EngineNetwork.SharedSession {
-        URLSession(
-            configuration: AVIOReader.makeSessionConfig(),
-            delegate: EngineTLS.sessionDelegate,
-            delegateQueue: AVIOReader.makePlaybackDelegateQueue())
-    }
+    static let earlySeekHeadThresholdBytes = 64 * 1024
 
     /// One warm at a time, process-wide.
     ///
@@ -65,25 +58,69 @@ enum SourcePrewarmFetcher {
         }
         await queue.acquire()
         defer { Task { await queue.release() } }
-        // One session for the whole warm, head and tail, kept valid until both requests are made.
-        let lease = Self.session.lease()
+        // Share AVIOReader's chunk URLSession so keep-alive TCP/TLS connections established during
+        // prewarm are reused by AVIOReader detour and tail fetches.
+        let lease = AVIOReader.leaseChunkSession()
         defer { withExtendedLifetime(lease) {} }
         let session = lease.session
 
+        let inFlightHandle = InFlightPrewarm(requestHeaders: extraHeaders)
+        let earlyTail = inFlightHandle.earlyTail
+        store.registerInFlight(inFlightHandle, for: url)
+        defer {
+            store.unregisterInFlight(inFlightHandle, for: url)
+            inFlightHandle.finish()
+            earlyTail.cancel()
+        }
+
         let head: RangeFetch.Result
         do {
-            head = try await RangeFetch.run(url: url, extraHeaders: extraHeaders,
-                                            requestedStart: 0, requestedLength: budget,
-                                            label: "prewarm head", session: session)
+            head = try await RangeFetch.run(
+                url: url,
+                extraHeaders: extraHeaders,
+                requestedStart: 0,
+                requestedLength: budget,
+                label: "prewarm head",
+                session: session,
+                inFlightHandle: inFlightHandle,
+                earlyHeadThreshold: Self.earlySeekHeadThresholdBytes,
+                onEarlyHead: { prefix, total, respondedURL in
+                    let resolvedTarget = respondedURL ?? url
+                    guard !OriginRequestBudget.shared.requiresSerialRequests(resolvedTarget),
+                          !OriginRequestBudget.shared.isPaced(resolvedTarget),
+                          SourcePrewarmPlan.isMatroska(prefix),
+                          let start = SourcePrewarmPlan.firstTrailingObject(head: prefix, headEnd: Int64(budget)),
+                          start < total,
+                          total - start <= SourcePrewarmPlan.maxTrailingSpanBytes else { return }
+                    let length = Int(clamping: total - start)
+                    guard length > 0 else { return }
+                    let tailHeaders = RedirectHeaderPolicy.headersToReplay(
+                        extraHeaders: extraHeaders, originalURL: url, redirectURL: resolvedTarget)
+                    earlyTail.startIfNeeded {
+                        Task {
+                            await fetchTail(url: resolvedTarget, extraHeaders: tailHeaders, source: url,
+                                            start: start, length: length, session: session)
+                        }
+                    }
+                }
+            )
         } catch let error as PrewarmDecline {
+            if inFlightHandle.wasAdopted {
+                return decline(url, "adopted in flight")
+            }
             return decline(url, error.reason)
         } catch {
+            if inFlightHandle.wasAdopted {
+                return decline(url, "adopted in flight")
+            }
             return decline(url, "cancelled")
         }
         guard head.range.start == 0 else {
             return decline(url, "the origin answered from \(head.range.start) instead of byte zero")
         }
-        if Task.isCancelled { return decline(url, "cancelled") }
+        if Task.isCancelled || inFlightHandle.wasAdopted {
+            return decline(url, inFlightHandle.wasAdopted ? "adopted in flight" : "cancelled")
+        }
 
         // The tail rides the target the head just resolved, headers filtered the way a redirect
         // would filter them: re-entering through the source URL would pay the same 302 a second
@@ -92,23 +129,33 @@ enum SourcePrewarmFetcher {
         let tailHeaders = RedirectHeaderPolicy.headersToReplay(
             extraHeaders: extraHeaders, originalURL: url, redirectURL: tailURL)
         var tail: ResidentSpan?
-        switch SourcePrewarmPlan.trailing(head: head.body, total: head.total) {
-        case .none:
-            break
-        case .suffix where head.total > Int64(head.body.count) + Int64(tailBytes):
-            tail = await fetchTail(url: tailURL, extraHeaders: tailHeaders, source: url,
-                                   start: head.total - Int64(tailBytes), length: tailBytes,
-                                   session: session)
-        case .suffix:
-            break
-        case .range(let start):
-            let length = Int(clamping: head.total - start)
-            if length > 0 {
+        if let earlyTask = earlyTail.activeTask() {
+            tail = await withTaskCancellationHandler {
+                await earlyTask.value
+            } onCancel: {
+                earlyTail.cancel()
+            }
+        } else if !earlyTail.isCancelled {
+            switch SourcePrewarmPlan.trailing(head: head.body, total: head.total) {
+            case .none:
+                break
+            case .suffix where head.total > Int64(head.body.count) + Int64(tailBytes):
                 tail = await fetchTail(url: tailURL, extraHeaders: tailHeaders, source: url,
-                                       start: start, length: length, session: session)
+                                       start: head.total - Int64(tailBytes), length: tailBytes,
+                                       session: session)
+            case .suffix:
+                break
+            case .range(let start):
+                let length = Int(clamping: head.total - start)
+                if length > 0 {
+                    tail = await fetchTail(url: tailURL, extraHeaders: tailHeaders, source: url,
+                                           start: start, length: length, session: session)
+                }
             }
         }
-        if Task.isCancelled { return decline(url, "cancelled") }
+        if Task.isCancelled {
+            return decline(url, "cancelled")
+        }
 
         let warmed = PrewarmedSource(head: ResidentSpan(start: 0, data: head.body),
                                      tail: tail,
@@ -116,7 +163,12 @@ enum SourcePrewarmFetcher {
                                      requestHeaders: extraHeaders,
                                      resolvedURL: head.respondedURL,
                                      contentType: head.contentType)
-        guard store.store(warmed, for: url) else {
+        switch store.commitCompleted(warmed, replacing: inFlightHandle, for: url) {
+        case .stored:
+            break
+        case .adoptedInFlight:
+            return decline(url, "adopted in flight")
+        case .exceedsCap:
             return decline(url, "\(warmed.byteCount) bytes exceed the prewarm store's cap")
         }
         EngineLog.emit(
@@ -184,7 +236,10 @@ enum RangeFetch {
                     requestedStart: Int64,
                     requestedLength: Int,
                     label: String,
-                    session: URLSession) async throws -> Result {
+                    session: URLSession,
+                    inFlightHandle: InFlightPrewarm? = nil,
+                    earlyHeadThreshold: Int? = nil,
+                    onEarlyHead: (@Sendable (Data, Int64, URL?) -> Void)? = nil) async throws -> Result {
         guard let ticket = OriginRequestBudget.shared.tryAcquire(for: url, label: label) else {
             throw PrewarmDecline(reason: "no origin request slot free (#377)")
         }
@@ -195,9 +250,19 @@ enum RangeFetch {
 
         let delegate = RangeFetchDelegate(extraHeaders: extraHeaders,
                                           requestedStart: requestedStart,
-                                          requestedLength: requestedLength)
+                                          requestedLength: requestedLength,
+                                          earlyHeadThreshold: earlyHeadThreshold,
+                                          onEarlyHead: onEarlyHead)
         let task = session.dataTask(with: request)
         task.delegate = delegate
+        if let inFlightHandle {
+            inFlightHandle.attach(
+                snapshot: { minimumBytes in
+                    delegate.snapshotIfAtLeast(minimumBytes: minimumBytes)
+                },
+                cancel: { task.cancel() }
+            )
+        }
 
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Result, Error>) in
@@ -221,6 +286,42 @@ enum RangeFetch {
     }
 }
 
+/// Coordinates an overlapped SeekHead tail fetch launched mid-head-transfer.
+final class EarlyTailState: @unchecked Sendable {
+    private let lock = NSLock()
+    private var task: Task<ResidentSpan?, Never>?
+    private var cancelled = false
+
+    var isCancelled: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return cancelled
+    }
+
+    func startIfNeeded(_ factory: () -> Task<ResidentSpan?, Never>) {
+        lock.lock()
+        guard !cancelled, task == nil else {
+            lock.unlock()
+            return
+        }
+        task = factory()
+        lock.unlock()
+    }
+
+    func activeTask() -> Task<ResidentSpan?, Never>? {
+        lock.lock(); defer { lock.unlock() }
+        return cancelled ? nil : task
+    }
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        let t = task
+        task = nil
+        lock.unlock()
+        t?.cancel()
+    }
+}
+
 private final class RangeFetchDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     enum Outcome {
         case body(RangeFetch.Result)
@@ -230,6 +331,13 @@ private final class RangeFetchDelegate: NSObject, URLSessionDataDelegate, @unche
     private let extraHeaders: [String: String]
     private let requestedStart: Int64
     private let requestedLength: Int
+    private let earlyHeadThreshold: Int?
+    private let onEarlyHead: (@Sendable (Data, Int64, URL?) -> Void)?
+    private var earlyHeadFired = false
+
+    /// Guards `buffer`, `contentRange`, `respondedURL`, and `contentType` so an arriving
+    /// `AVIOReader.open()` can safely snapshot an in-flight head transfer from the demux thread.
+    private let dataLock = NSLock()
     private var buffer = Data()
     private var contentRange: (start: Int64, end: Int64, total: Int64)?
     private var rejection: String?
@@ -242,10 +350,38 @@ private final class RangeFetchDelegate: NSObject, URLSessionDataDelegate, @unche
     private var onOutcome: ((Outcome) -> Void)?
     private var landed: Outcome?
 
-    init(extraHeaders: [String: String], requestedStart: Int64, requestedLength: Int) {
+    init(extraHeaders: [String: String],
+         requestedStart: Int64,
+         requestedLength: Int,
+         earlyHeadThreshold: Int? = nil,
+         onEarlyHead: (@Sendable (Data, Int64, URL?) -> Void)? = nil) {
         self.extraHeaders = extraHeaders
         self.requestedStart = requestedStart
         self.requestedLength = requestedLength
+        self.earlyHeadThreshold = earlyHeadThreshold
+        self.onEarlyHead = onEarlyHead
+    }
+
+    /// Snapshots `[0, receivedBytes)` when `requestedStart == 0`, headers have landed, and at least
+    /// `minimumBytes` have arrived. Thread-safe against `URLSessionDataDelegate` callbacks.
+    func snapshotIfAtLeast(minimumBytes: Int) -> PrewarmedSource? {
+        guard requestedStart == 0 else { return nil }
+        dataLock.lock()
+        defer { dataLock.unlock() }
+        guard rejection == nil,
+              let range = contentRange,
+              range.start == 0,
+              range.total > 0,
+              buffer.count >= minimumBytes else {
+            return nil
+        }
+        return PrewarmedSource(
+            head: ResidentSpan(start: 0, data: Data(buffer)),
+            tail: nil,
+            contentLength: range.total,
+            requestHeaders: extraHeaders,
+            resolvedURL: respondedURL,
+            contentType: contentType)
     }
 
     /// Install the handler, and fire it at once if the outcome has already landed. Called exactly
@@ -301,19 +437,25 @@ private final class RangeFetchDelegate: NSObject, URLSessionDataDelegate, @unche
         EngineTLS.resolve(challenge, completionHandler: completionHandler)
     }
 
+    private func setRejection(_ reason: String) {
+        dataLock.lock()
+        rejection = reason
+        dataLock.unlock()
+    }
+
     func urlSession(_ session: URLSession,
                     dataTask: URLSessionDataTask,
                     didReceive response: URLResponse,
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
         guard let http = response as? HTTPURLResponse else {
-            rejection = "no HTTP response"
+            setRejection("no HTTP response")
             completionHandler(.cancel)
             return
         }
         guard http.statusCode == 206 else {
-            rejection = http.statusCode == 200
+            setRejection(http.statusCode == 200
                 ? "status=200: this origin ignores Range and would have sent the whole source"
-                : "status=\(http.statusCode)"
+                : "status=\(http.statusCode)")
             if http.statusCode == 429 || http.statusCode == 503 || http.statusCode == 509 {
                 OriginRequestBudget.shared.noteRefusal(for: http.url ?? dataTask.originalRequest?.url ?? URL(string: "http://invalid")!,
                                                        status: http.statusCode)
@@ -323,7 +465,7 @@ private final class RangeFetchDelegate: NSObject, URLSessionDataDelegate, @unche
         }
         guard let value = http.value(forHTTPHeaderField: "Content-Range"),
               let parsed = Self.parseContentRange(value) else {
-            rejection = "Content-Range: \(http.value(forHTTPHeaderField: "Content-Range") ?? "absent")"
+            setRejection("Content-Range: \(http.value(forHTTPHeaderField: "Content-Range") ?? "absent")")
             completionHandler(.cancel)
             return
         }
@@ -335,26 +477,46 @@ private final class RangeFetchDelegate: NSObject, URLSessionDataDelegate, @unche
         // suffix prefetch already makes (`AVIOReader.suffixRangeStart`), which was built without.
         let servedLength = parsed.end - parsed.start + 1
         guard parsed.start == requestedStart, servedLength <= Int64(requestedLength) else {
-            rejection = "Content-Range: \(value) is not the bytes=\(requestedStart)-"
-                + "\(requestedStart + Int64(requestedLength) - 1) that was asked for"
+            setRejection("Content-Range: \(value) is not the bytes=\(requestedStart)-"
+                + "\(requestedStart + Int64(requestedLength) - 1) that was asked for")
             completionHandler(.cancel)
             return
         }
+        let reserveBytes = Int(min(servedLength, Int64(AVIOReader.maxBodyReserve)))
+        dataLock.lock()
         contentRange = parsed
         // `http.url` is the URL that answered, redirects followed, which is the one a later load
         // should start at instead of resolving the chain again (#551 round 2).
         respondedURL = http.url
         contentType = http.value(forHTTPHeaderField: "Content-Type")
+        if reserveBytes > 0 { buffer.reserveCapacity(reserveBytes) }
+        dataLock.unlock()
         completionHandler(.allow)
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        guard let expected = contentRange.map({ Int($0.end - $0.start + 1) }),
-              buffer.count < expected else { return }
-        // Clamped rather than appended whole: an origin that over-delivers its own promise would
-        // otherwise grow the buffer past it and then be reported as a SHORT body, which is the one
-        // sentence a reporter would paste.
-        buffer.append(data.prefix(expected - buffer.count))
+        var earlyPayload: (prefix: Data, total: Int64, respondedURL: URL?)?
+        dataLock.lock()
+        if let range = contentRange {
+            let expected = Int(range.end - range.start + 1)
+            if buffer.count < expected {
+                // Clamped rather than appended whole: an origin that over-delivers its own promise
+                // would otherwise grow the buffer past it and then be reported as a SHORT body,
+                // which is the one sentence a reporter would paste.
+                buffer.append(data.prefix(expected - buffer.count))
+            }
+            if !earlyHeadFired,
+               let threshold = earlyHeadThreshold,
+               onEarlyHead != nil,
+               buffer.count >= threshold {
+                earlyHeadFired = true
+                earlyPayload = (Data(buffer.prefix(threshold)), range.total, respondedURL)
+            }
+        }
+        dataLock.unlock()
+        if let earlyPayload {
+            onEarlyHead?(earlyPayload.prefix, earlyPayload.total, earlyPayload.respondedURL)
+        }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
@@ -362,21 +524,28 @@ private final class RangeFetchDelegate: NSObject, URLSessionDataDelegate, @unche
     }
 
     private func outcome(error: Error?) -> Outcome {
-        if let rejection { return .rejected(rejection) }
+        dataLock.lock()
+        let rej = rejection
+        let range = contentRange
+        let body = buffer
+        let resolved = respondedURL
+        let type = contentType
+        dataLock.unlock()
+        if let rej { return .rejected(rej) }
         if let error { return .rejected("transport: \(error.localizedDescription)") }
-        guard let range = contentRange else { return .rejected("no usable response header") }
+        guard let range else { return .rejected("no usable response header") }
         let expected = Int(range.end - range.start + 1)
         // A short body would put later offsets at the wrong place in the span. This is an
         // optimisation, and a wrong optimisation is worse than none, so a partial delivery is
         // dropped rather than trimmed.
-        guard buffer.count == expected else {
-            return .rejected("short body: \(buffer.count)B of \(expected)B")
+        guard body.count == expected else {
+            return .rejected("short body: \(body.count)B of \(expected)B")
         }
-        return .body(RangeFetch.Result(body: buffer,
+        return .body(RangeFetch.Result(body: body,
                                        range: (start: range.start, end: range.end),
                                        total: range.total,
-                                       respondedURL: respondedURL,
-                                       contentType: contentType))
+                                       respondedURL: resolved,
+                                       contentType: type))
     }
 
     /// `bytes <start>-<end>/<total>`. A `*` total is a range the origin will not size, which is

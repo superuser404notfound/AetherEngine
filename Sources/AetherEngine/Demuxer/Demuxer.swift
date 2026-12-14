@@ -577,6 +577,9 @@ public final class Demuxer: @unchecked Sendable {
     // Memory probe: compare against RSS growth; 0 for file:// sources.
     var avioBytesFetched: Int64 { avioProvider?.cumulativeBytesFetched ?? 0 }
 
+    /// Measured throughput of recent source reads in bytes per second, or 0 when unavailable.
+    var measuredBytesPerSecond: Double { avioProvider?.measuredBytesPerSecond ?? 0 }
+
     // Forward-only custom sources report false.
     var isSourceSeekable: Bool { avioProvider?.isSeekable ?? true }
 
@@ -4863,6 +4866,24 @@ public final class Demuxer: @unchecked Sendable {
         closeRequestLock.unlock()
         provider?.markClosed()
         cancelOwnedSourceReader()
+    }
+
+    /// Wake a blocked AVIO read without permanently closing the demuxer or provider.
+    /// Safe to call outside `accessLock` so a blocked `readPacket()` unwinds and releases `accessLock`.
+    func interruptActiveRead() {
+        avioProvider?.interruptActiveRead()
+    }
+
+    /// Clear a prior `interruptActiveRead()` latch on the provider and reset any transient
+    /// AVIO error/eof flags on `formatContext.pb` so subsequent reads/seeks succeed cleanly.
+    func clearReadInterrupt() {
+        avioProvider?.clearReadInterrupt()
+        accessLock.lock()
+        defer { accessLock.unlock() }
+        if let pb = formatContext?.pointee.pb {
+            pb.pointee.error = 0
+            pb.pointee.eof_reached = 0
+        }
     }
 
     /// Static metadata probes only. Strong ownership outlives the native interrupt callback.

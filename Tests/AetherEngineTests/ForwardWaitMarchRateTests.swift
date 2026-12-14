@@ -11,6 +11,26 @@ import Foundation
 @Suite(.offCooperativePool)
 struct ForwardWaitMarchRateTests {
 
+    @Test("Before a segment seals, the indexed byte distance decides whether to restart")
+    func bootstrapJump() {
+        let cache = makeCache()
+        defer { cache.close() }
+        let provider = VideoSegmentProvider(
+            cache: cache, segments: segments(5), codecsString: "hvc1", supplementalCodecs: nil,
+            resolution: (3840, 2160), videoRange: .sdr, frameRate: 24, hdcpLevel: nil,
+            sourceBitrate: 60_000_000, keyframeBytePositions: [0: 100, 8000: 3100, 12000: 99])
+        #expect(provider.keyframeByteDelta(from: 0, to: 2) == 3000)
+        #expect(provider.keyframeByteDelta(from: 0, to: 1) == nil)
+        #expect(provider.keyframeByteDelta(from: 0, to: 3) == nil)
+        #expect(provider.keyframeByteDelta(from: 2, to: 5) == nil)
+        #expect(MarchRateTracker.bootstrapMarchSeconds(byteDelta: 3000, measuredBytesPerSecond: 0) == nil)
+        #expect(MarchRateTracker.bootstrapMarchSeconds(byteDelta: 3000, measuredBytesPerSecond: 2000) == 1.5)
+        #expect(MarchRateTracker.bootstrapRestartCostEstimateSeconds == 1.5)
+        #expect(MarchRateTracker.bootstrapVerdict(marchSeconds: 1.5, lastRestartCost: nil).verdict == .march)
+        #expect(MarchRateTracker.bootstrapVerdict(marchSeconds: 1.6, lastRestartCost: nil).verdict == .restart)
+        #expect(MarchRateTracker.bootstrapVerdict(marchSeconds: 1.6, lastRestartCost: 2).verdict == .march)
+    }
+
     private final class Recorder: @unchecked Sendable {
         private let lock = NSLock()
         private var fired: [Int] = []

@@ -9,16 +9,24 @@ final class FragmentSplitter {
     /// Called for every fragment-box byte (moof, mdat, styp, sidx), including box headers.
     let onFragmentBytes: (UnsafePointer<UInt8>, Int) -> Void
 
+    /// Packed big-endian FourCC codes (avoids per-box ASCII String and [UInt8] allocations).
+    private static let fourCCFtyp: UInt32 = 0x6674_7970 // "ftyp"
+    private static let fourCCMoov: UInt32 = 0x6d6f_6f76 // "moov"
+    private static let fourCCMoof: UInt32 = 0x6d6f_6f66 // "moof"
+    private static let fourCCMdat: UInt32 = 0x6d64_6174 // "mdat"
+    private static let fourCCStyp: UInt32 = 0x7374_7970 // "styp"
+    private static let fourCCSidx: UInt32 = 0x7369_6478 // "sidx"
+
     private enum Phase {
         case awaitingBoxHeader
-        case awaitingLargeSize(boxType: String)
-        case insideHeaderBox(boxType: String, bytesRemaining: Int)
-        case insideFragmentBox(boxType: String, bytesRemaining: Int)
-        case insideDiscardBox(boxType: String, bytesRemaining: Int)
+        case awaitingLargeSize(boxType: UInt32)
+        case insideHeaderBox(boxType: UInt32, bytesRemaining: Int)
+        case insideFragmentBox(bytesRemaining: Int)
+        case insideDiscardBox(bytesRemaining: Int)
     }
     private var phase: Phase = .awaitingBoxHeader
 
-    /// Accumulates the 8-byte box header (size+type) across split feed() calls.
+    /// Accumulates an 8- or 16-byte box header only when split across feed() calls.
     private var pendingHeaderBytes: [UInt8] = []
     private var headerBuffer = Data()
 
@@ -43,10 +51,10 @@ final class FragmentSplitter {
             case .insideHeaderBox(let boxType, let remaining):
                 let take = min(remaining, count - offset)
                 headerBuffer.append(bytes.advanced(by: offset), count: take)
-                let newRemaining = remaining - take
+                let newRemaining = remaining == Int.max ? Int.max : remaining - take
                 offset += take
                 if newRemaining == 0 {
-                    if boxType == "moov" {
+                    if boxType == Self.fourCCMoov {
                         onHeaderComplete(headerBuffer)
                         headerBuffer = Data()
                     }
@@ -55,25 +63,25 @@ final class FragmentSplitter {
                     phase = .insideHeaderBox(boxType: boxType, bytesRemaining: newRemaining)
                 }
 
-            case .insideFragmentBox(let boxType, let remaining):
+            case .insideFragmentBox(let remaining):
                 let take = min(remaining, count - offset)
                 onFragmentBytes(bytes.advanced(by: offset), take)
-                let newRemaining = remaining - take
+                let newRemaining = remaining == Int.max ? Int.max : remaining - take
                 offset += take
                 if newRemaining == 0 {
                     phase = .awaitingBoxHeader
                 } else {
-                    phase = .insideFragmentBox(boxType: boxType, bytesRemaining: newRemaining)
+                    phase = .insideFragmentBox(bytesRemaining: newRemaining)
                 }
 
-            case .insideDiscardBox(let boxType, let remaining):
+            case .insideDiscardBox(let remaining):
                 let take = min(remaining, count - offset)
                 offset += take
-                let newRemaining = remaining - take
+                let newRemaining = remaining == Int.max ? Int.max : remaining - take
                 if newRemaining == 0 {
                     phase = .awaitingBoxHeader
                 } else {
-                    phase = .insideDiscardBox(boxType: boxType, bytesRemaining: newRemaining)
+                    phase = .insideDiscardBox(bytesRemaining: newRemaining)
                 }
             }
         }
@@ -81,7 +89,61 @@ final class FragmentSplitter {
 
     // MARK: - Box header parsing
 
+    @inline(__always)
+    private static func readUInt32BE(_ ptr: UnsafePointer<UInt8>) -> UInt32 {
+        (UInt32(ptr[0]) << 24)
+            | (UInt32(ptr[1]) << 16)
+            | (UInt32(ptr[2]) << 8)
+            | UInt32(ptr[3])
+    }
+
+    @inline(__always)
+    private static func readUInt64BE(_ ptr: UnsafePointer<UInt8>) -> UInt64 {
+        (UInt64(readUInt32BE(ptr)) << 32) | UInt64(readUInt32BE(ptr.advanced(by: 4)))
+    }
+
     private func consumeBoxHeader(_ bytes: UnsafePointer<UInt8>, offset: Int, count: Int) -> Int {
+        // Fast path: full header sits contiguously inside `bytes`. Coalesce the header with any
+        // immediately following payload bytes in the same AVIO callback buffer so downstream only
+        // sees one write per box instead of an 8-byte header write followed by a payload write.
+        if pendingHeaderBytes.isEmpty, count - offset >= 8 {
+            let headerPtr = bytes.advanced(by: offset)
+            let size = Self.readUInt32BE(headerPtr)
+            let boxType = Self.readUInt32BE(headerPtr.advanced(by: 4))
+
+            if size == 1 {
+                if count - offset >= 16 {
+                    let largesize = Self.readUInt64BE(headerPtr.advanced(by: 8))
+                    let bodySize = max(0, Int(clamping: largesize) - 16)
+                    return startContiguousBox(
+                        type: boxType,
+                        bytes: bytes,
+                        headerOffset: offset,
+                        headerLength: 16,
+                        bodySize: bodySize,
+                        count: count
+                    )
+                }
+                let available = count - offset
+                for i in 0..<available {
+                    pendingHeaderBytes.append(bytes[offset + i])
+                }
+                phase = .awaitingLargeSize(boxType: boxType)
+                return count
+            }
+
+            let bodySize = (size == 0) ? Int.max : max(0, Int(size) - 8)
+            return startContiguousBox(
+                type: boxType,
+                bytes: bytes,
+                headerOffset: offset,
+                headerLength: 8,
+                bodySize: bodySize,
+                count: count
+            )
+        }
+
+        // Slow path: box header is split across feed() calls.
         var offset = offset
         let needed = 8 - pendingHeaderBytes.count
         let available = count - offset
@@ -92,32 +154,22 @@ final class FragmentSplitter {
         offset += take
         guard pendingHeaderBytes.count == 8 else { return offset }
 
-        let size = UInt32(pendingHeaderBytes[0]) << 24
-            | UInt32(pendingHeaderBytes[1]) << 16
-            | UInt32(pendingHeaderBytes[2]) << 8
-            | UInt32(pendingHeaderBytes[3])
-        let typeBytes = Array(pendingHeaderBytes[4..<8])
-        let boxType = String(bytes: typeBytes, encoding: .ascii) ?? "????"
-        let headerBytes = pendingHeaderBytes
-        pendingHeaderBytes.removeAll(keepingCapacity: true)
+        let (size, boxType): (UInt32, UInt32) = pendingHeaderBytes.withUnsafeBufferPointer { buf in
+            let base = buf.baseAddress!
+            return (Self.readUInt32BE(base), Self.readUInt32BE(base.advanced(by: 4)))
+        }
 
         if size == 1 {
             // 64-bit largesize follows in the next 8 bytes.
-            pendingHeaderBytes = headerBytes
             phase = .awaitingLargeSize(boxType: boxType)
             return offset
         }
-        if size == 0 {
-            // "To end of file": discard.
-            startBox(type: boxType, headerBytes: headerBytes, bodySize: Int.max)
-            return offset
-        }
-        let bodySize = max(0, Int(size) - 8)
-        startBox(type: boxType, headerBytes: headerBytes, bodySize: bodySize)
+        let bodySize = (size == 0) ? Int.max : max(0, Int(size) - 8)
+        startSplitBox(type: boxType, bodySize: bodySize)
         return offset
     }
 
-    private func consumeLargeSize(_ bytes: UnsafePointer<UInt8>, offset: Int, count: Int, boxType: String) -> Int {
+    private func consumeLargeSize(_ bytes: UnsafePointer<UInt8>, offset: Int, count: Int, boxType: UInt32) -> Int {
         var offset = offset
         let needed = 16 - pendingHeaderBytes.count  // pendingHeaderBytes already holds the 8-byte initial header
         let available = count - offset
@@ -128,34 +180,81 @@ final class FragmentSplitter {
         offset += take
         guard pendingHeaderBytes.count == 16 else { return offset }
 
-        var largesize: UInt64 = 0
-        for i in 8..<16 {
-            largesize = (largesize << 8) | UInt64(pendingHeaderBytes[i])
+        let largesize: UInt64 = pendingHeaderBytes.withUnsafeBufferPointer { buf in
+            Self.readUInt64BE(buf.baseAddress!.advanced(by: 8))
         }
-        let headerBytes = pendingHeaderBytes
-        pendingHeaderBytes.removeAll(keepingCapacity: true)
-
         let bodySize = max(0, Int(clamping: largesize) - 16)  // Int(clamping:) guards against corrupt >Int.max sizes
-        startBox(type: boxType, headerBytes: headerBytes, bodySize: bodySize)
+        startSplitBox(type: boxType, bodySize: bodySize)
         return offset
     }
 
-    private func startBox(type: String, headerBytes: [UInt8], bodySize: Int) {
-        switch type {
-        case "ftyp", "moov":
-            headerBuffer.append(contentsOf: headerBytes)
-            phase = .insideHeaderBox(boxType: type, bytesRemaining: bodySize)
+    private func startContiguousBox(
+        type: UInt32,
+        bytes: UnsafePointer<UInt8>,
+        headerOffset: Int,
+        headerLength: Int,
+        bodySize: Int,
+        count: Int
+    ) -> Int {
+        let payloadStart = headerOffset + headerLength
+        let payloadTake = min(bodySize, count - payloadStart)
+        let totalTake = headerLength + payloadTake
+        let remaining = (bodySize == Int.max) ? Int.max : (bodySize - payloadTake)
 
-        case "moof", "mdat", "styp", "sidx":
-            headerBytes.withUnsafeBufferPointer { buf in
-                guard let base = buf.baseAddress else { return }
-                onFragmentBytes(base, headerBytes.count)
+        switch type {
+        case Self.fourCCFtyp, Self.fourCCMoov:
+            headerBuffer.append(bytes.advanced(by: headerOffset), count: totalTake)
+            if remaining == 0 {
+                if type == Self.fourCCMoov {
+                    onHeaderComplete(headerBuffer)
+                    headerBuffer = Data()
+                }
+                phase = .awaitingBoxHeader
+            } else {
+                phase = .insideHeaderBox(boxType: type, bytesRemaining: remaining)
             }
-            phase = .insideFragmentBox(boxType: type, bytesRemaining: bodySize)
+
+        case Self.fourCCMoof, Self.fourCCMdat, Self.fourCCStyp, Self.fourCCSidx:
+            onFragmentBytes(bytes.advanced(by: headerOffset), totalTake)
+            phase = remaining == 0 ? .awaitingBoxHeader : .insideFragmentBox(bytesRemaining: remaining)
 
         default:
             // mfra, free, skip, udta, unknown: discard.
-            phase = .insideDiscardBox(boxType: type, bytesRemaining: bodySize)
+            phase = remaining == 0 ? .awaitingBoxHeader : .insideDiscardBox(bytesRemaining: remaining)
+        }
+        return headerOffset + totalTake
+    }
+
+    private func startSplitBox(type: UInt32, bodySize: Int) {
+        switch type {
+        case Self.fourCCFtyp, Self.fourCCMoov:
+            pendingHeaderBytes.withUnsafeBufferPointer { buf in
+                guard let base = buf.baseAddress else { return }
+                headerBuffer.append(base, count: buf.count)
+            }
+            pendingHeaderBytes.removeAll(keepingCapacity: true)
+            if bodySize == 0 {
+                if type == Self.fourCCMoov {
+                    onHeaderComplete(headerBuffer)
+                    headerBuffer = Data()
+                }
+                phase = .awaitingBoxHeader
+            } else {
+                phase = .insideHeaderBox(boxType: type, bytesRemaining: bodySize)
+            }
+
+        case Self.fourCCMoof, Self.fourCCMdat, Self.fourCCStyp, Self.fourCCSidx:
+            pendingHeaderBytes.withUnsafeBufferPointer { buf in
+                guard let base = buf.baseAddress else { return }
+                onFragmentBytes(base, buf.count)
+            }
+            pendingHeaderBytes.removeAll(keepingCapacity: true)
+            phase = bodySize == 0 ? .awaitingBoxHeader : .insideFragmentBox(bytesRemaining: bodySize)
+
+        default:
+            // mfra, free, skip, udta, unknown: discard.
+            pendingHeaderBytes.removeAll(keepingCapacity: true)
+            phase = bodySize == 0 ? .awaitingBoxHeader : .insideDiscardBox(bytesRemaining: bodySize)
         }
     }
 }

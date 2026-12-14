@@ -63,6 +63,8 @@ final class SegmentCache: @unchecked Sendable {
     let hardDiskLimitBytes: Int?
     let freeDiskReserveBytes: Int
     private var stagingReservations: [URL: Int] = [:]
+    /// Running sum of `stagingReservations.values` so admission checks stay O(1).
+    private var stagingReservedTotalBytes: Int = 0
     private var hardDiskWaiters = 0
     private var hardDiskRejectedWrites = 0
     private let nativeLiveDVRPolicy: LiveDVRRetentionPolicy?
@@ -141,6 +143,9 @@ final class SegmentCache: @unchecked Sendable {
     private var diskAdmissionMissTarget: Int?
 
     let sessionDir: URL
+    /// Precomputed path prefixes for O(1) sessionDir containment checks without per-write URL standardization.
+    private let rawSessionDirPrefix: String
+    private let standardizedSessionDirPath: String
 
     /// AE#451: the `SessionDirectoryLiveness` marker held for as long as this cache lives. -1 means
     /// unheld (open or flock failed); such a session is swept by age like before AE#451.
@@ -243,6 +248,9 @@ final class SegmentCache: @unchecked Sendable {
         // aether-segments/ prefix lets sweepStaleSessionDirs() find sibling dirs from crashed sessions.
         let baseDir = baseDirectory ?? Self.defaultBaseDirectory
         self.sessionDir = baseDir.appendingPathComponent(sessionID, isDirectory: true)
+        let rawPath = self.sessionDir.path
+        self.rawSessionDirPrefix = rawPath.hasSuffix("/") ? rawPath : (rawPath + "/")
+        self.standardizedSessionDirPath = self.sessionDir.standardizedFileURL.path
         do {
             try FileManager.default.createDirectory(at: sessionDir,
                                                     withIntermediateDirectories: true,
@@ -420,7 +428,7 @@ final class SegmentCache: @unchecked Sendable {
             }
         }
         condition.lock()
-        stagingReservations.removeValue(forKey: fileURL)
+        removeStagingReservationLocked(for: fileURL)
         // store racing close() must not resurrect bookkeeping; entry would point into deleted sessionDir.
         guard !closed else {
             condition.unlock()
@@ -488,7 +496,7 @@ final class SegmentCache: @unchecked Sendable {
         condition.lock()
         // Sealed or not, this staging file is no longer being written; a failed rename deleted it, so
         // its reservation goes too, and the muxer no longer remembers the path (audit SEG-204).
-        stagingReservations.removeValue(forKey: stagingPath)
+        removeStagingReservationLocked(for: stagingPath)
         if inProgress[index] == stagingPath {
             inProgress.removeValue(forKey: index)
             stagingProgress &+= 1
@@ -680,7 +688,7 @@ final class SegmentCache: @unchecked Sendable {
         initSegment = nil
         initVersions.removeAll(keepingCapacity: false)
         inProgress.removeAll(keepingCapacity: false)
-        stagingReservations.removeAll(keepingCapacity: false)
+        clearStagingReservationsLocked()
         sealedFromStaging.removeAll(keepingCapacity: false)
         sealedStagingOrder.removeAll(keepingCapacity: false)
         _totalBytes = 0
@@ -764,17 +772,69 @@ final class SegmentCache: @unchecked Sendable {
         volumeProbeLock.unlock()
     }
 
+    /// Fast-path check for free volume reserve while `condition` is held: never performs filesystem
+    /// I/O. Returns true iff a fresh cached volume probe has room for `freeDiskReserveBytes + bytes`
+    /// and deducts `bytes` from the cached headroom; returns false to fall back to the unlocked probe.
+    private func tryAdmitCachedFreeVolume(bytes: Int) -> Bool {
+        guard reusesVolumeCapacity else { return false }
+        let (required, overflow) = Int64(freeDiskReserveBytes).addingReportingOverflow(Int64(bytes))
+        guard !overflow else { return false }
+        let now = DispatchTime.now()
+        volumeProbeLock.lock()
+        defer { volumeProbeLock.unlock() }
+        guard var probe = volumeProbe,
+              Double(now.uptimeNanoseconds &- probe.at.uptimeNanoseconds) / 1e9 < Self.volumeCapacityReuseSeconds
+        else { return false }
+        let availableBeforeWrite = probe.free - probe.admittedSince
+        guard availableBeforeWrite >= required else { return false }
+        probe.admittedSince += Int64(bytes)
+        volumeProbe = probe
+        return true
+    }
+
+    /// Fast containment check that avoids per-write `standardizedFileURL` allocations on the normal
+    /// staging path while falling back to canonical path comparison for symlinks or foreign paths.
+    private func isPathDirectlyInSessionDir(_ path: URL) -> Bool {
+        let rawPath = path.path
+        if rawPath.hasPrefix(rawSessionDirPrefix) {
+            let remainder = rawPath.dropFirst(rawSessionDirPrefix.count)
+            if !remainder.isEmpty && !remainder.contains("/") && remainder != "." && remainder != ".." {
+                return true
+            }
+        }
+        return path.deletingLastPathComponent().standardizedFileURL.path == standardizedSessionDirPath
+    }
+
+    /// Must be called with condition held.
+    private func addStagingReservationLocked(_ bytes: Int, for path: URL) {
+        stagingReservations[path, default: 0] += bytes
+        stagingReservedTotalBytes += bytes
+    }
+
+    /// Must be called with condition held.
+    private func removeStagingReservationLocked(for path: URL) {
+        if let removed = stagingReservations.removeValue(forKey: path) {
+            stagingReservedTotalBytes -= removed
+        }
+    }
+
+    /// Must be called with condition held.
+    private func clearStagingReservationsLocked() {
+        stagingReservations.removeAll(keepingCapacity: false)
+        stagingReservedTotalBytes = 0
+    }
+
     func stagingWriteAdmission(path: URL, bytes: Int, waitForConsumer: Bool = false,
                                shouldStop: () -> Bool = { false }) -> SegmentWriteAdmission {
         guard !shouldStop() else { return .cancelled }
         guard hardDiskLimitBytes != nil || freeDiskReserveBytes > 0 else { return .admitted }
-        guard bytes >= 0, path.deletingLastPathComponent().standardizedFileURL == sessionDir.standardizedFileURL
+        guard bytes >= 0, isPathDirectlyInSessionDir(path)
         else { return .invalidRequest }
         let limit = hardDiskLimitBytes ?? Int.max
         while !shouldStop() {
             condition.lock()
             guard !closed else { condition.unlock(); return .cancelled }
-            let staged = stagingReservations.values.reduce(0, +)
+            let staged = stagingReservedTotalBytes
             let own = stagingReservations[path] ?? 0
             guard bytes <= limit, own <= limit - bytes else {
                 hardDiskRejectedWrites += 1
@@ -784,6 +844,13 @@ final class SegmentCache: @unchecked Sendable {
             let need = max(0, _totalBytes + staged - (limit - bytes))
             let doomed = evictHardDiskHistoryLocked(bytesNeeded: need)
             let hasRoom = _totalBytes + staged <= limit - bytes
+            if hasRoom && (freeDiskReserveBytes == 0 || tryAdmitCachedFreeVolume(bytes: bytes)) {
+                addStagingReservationLocked(bytes, for: path)
+                condition.unlock()
+                for url in doomed { try? FileManager.default.removeItem(at: url) }
+                if !doomed.isEmpty { onResidentSetChanged?() }
+                return .admitted
+            }
             condition.unlock()
             for url in doomed { try? FileManager.default.removeItem(at: url) }
             if !doomed.isEmpty { onResidentSetChanged?() }
@@ -807,9 +874,9 @@ final class SegmentCache: @unchecked Sendable {
                     }
                 }
                 condition.lock()
-                let stillFits = !closed && _totalBytes + stagingReservations.values.reduce(0, +) <= limit - bytes
+                let stillFits = !closed && _totalBytes + stagingReservedTotalBytes <= limit - bytes
                 if stillFits {
-                    stagingReservations[path, default: 0] += bytes
+                    addStagingReservationLocked(bytes, for: path)
                     condition.unlock()
                     return .admitted
                 }
@@ -838,7 +905,7 @@ final class SegmentCache: @unchecked Sendable {
 
     func discardStagingReservation(path: URL) {
         condition.lock()
-        stagingReservations.removeValue(forKey: path)
+        removeStagingReservationLocked(for: path)
         condition.broadcast()
         condition.unlock()
     }
@@ -1259,7 +1326,7 @@ final class SegmentCache: @unchecked Sendable {
             cleanupResult: _lastCleanupResult,
             lastFailure: _lastFailure,
             hardLimitBytes: hardDiskLimitBytes,
-            stagingBytes: stagingReservations.values.reduce(0, +),
+            stagingBytes: stagingReservedTotalBytes,
             freeDiskReserveBytes: freeDiskReserveBytes,
             rejectedDiskWrites: hardDiskRejectedWrites,
             diskAdmissionWaiting: hardDiskWaiters > 0

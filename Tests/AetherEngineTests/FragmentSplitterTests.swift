@@ -5,6 +5,23 @@ import Testing
 @Suite("FragmentSplitter ISOBMFF box split")
 struct FragmentSplitterTests {
 
+    @Test("Contiguous boxes coalesce writes and a partial extended header preserves the next FourCC")
+    func coalescedWrites() {
+        let moof = largeBox("moof", [1, 2, 3])
+        let mdat = box("mdat", [4, 5])
+        let skip = box("mdaT", [6])
+        var writes: [Data] = []
+        let splitter = FragmentSplitter(onHeaderComplete: { _ in Issue.record("Unexpected init") },
+                                        onFragmentBytes: { writes.append(Data(bytes: $0, count: $1)) })
+        let feed = moof + skip + mdat
+        feed.withUnsafeBufferPointer { splitter.feed($0.baseAddress!, count: $0.count) }
+        #expect(writes == [Data(moof), Data(mdat)])
+        for cut in 8..<16 {
+            let result = run(feeds: [Array(feed.prefix(cut)), Array(feed.dropFirst(cut))])
+            #expect(result.fragment == Data(moof + mdat))
+        }
+    }
+
     private func u32be(_ v: UInt32) -> [UInt8] {
         [UInt8((v >> 24) & 0xff), UInt8((v >> 16) & 0xff), UInt8((v >> 8) & 0xff), UInt8(v & 0xff)]
     }

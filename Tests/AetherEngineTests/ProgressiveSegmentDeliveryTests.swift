@@ -8,6 +8,36 @@ import Foundation
 @Suite("Progressive segment delivery", .serialized)
 struct ProgressiveSegmentDeliveryTests {
 
+    @Test("HTTP chunks carry the hex byte count, payload and CRLF", .offCooperativePool, .timeLimit(.minutes(3)))
+    func chunkFraming() throws {
+        let cache = makeCache()
+        defer { cache.close() }
+        let server = HLSLocalServer(provider: CacheProvider(cache: cache))
+        var fds: [Int32] = [-1, -1]
+        try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &fds) == 0)
+        defer { close(fds[0]); close(fds[1]) }
+        var header = [UInt8](repeating: 0, count: 24)
+        let length = HLSLocalServer.formatChunkHeader(size: 26, into: &header)
+        let payload = Array("abcdefghijklmnopqrstuvwxyz\r\n".utf8)
+        let sent = header.withUnsafeBytes { head in
+            payload.withUnsafeBytes { body in
+                var parts = [
+                    iovec(iov_base: UnsafeMutableRawPointer(mutating: head.baseAddress), iov_len: length),
+                    iovec(iov_base: UnsafeMutableRawPointer(mutating: body.baseAddress), iov_len: 26),
+                    iovec(iov_base: UnsafeMutableRawPointer(mutating: body.baseAddress!.advanced(by: 26)), iov_len: 2)
+                ]
+                return server.writevAll(fd: fds[0], iovecs: &parts, count: 3, path: "segment")
+            }
+        }
+        try #require(sent)
+        _ = shutdown(fds[0], SHUT_WR)
+        var received = [UInt8](repeating: 0, count: 64)
+        let count = recv(fds[1], &received, 64, MSG_WAITALL)
+        try #require(count > 0)
+        #expect(String(decoding: received.prefix(count), as: UTF8.self) == "1a\r\nabcdefghijklmnopqrstuvwxyz\r\n")
+        #expect(server.lifetimeBytesSent == count)
+    }
+
     private func makeCache() -> SegmentCache {
         SegmentCache(baseDirectory: FileManager.default.temporaryDirectory
             .appendingPathComponent("progressive-\(UUID().uuidString)", isDirectory: true))

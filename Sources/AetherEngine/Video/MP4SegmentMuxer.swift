@@ -546,8 +546,11 @@ final class MP4SegmentMuxer {
                     written += n
                 }
                 counter.bytesWrittenCurrentSegment += count
+                counter.unnotifiedBytes += count
                 counter.noteFragmentBytes(count)
-                counter.onBytesWritten?()
+                if counter.unnotifiedBytes >= ByteCounter.notifyThresholdBytes {
+                    counter.notifyBytesWrittenIfNeeded()
+                }
             }
         )
 
@@ -1062,6 +1065,7 @@ final class MP4SegmentMuxer {
             moovFlushed = true
             _ = av_write_frame(ctx, nil)
         }
+        byteCounter.notifyBytesWrittenIfNeeded()
     }
 
     /// Bytes staged for the segment currently being written. Zero right after a moov prime, whose fragment
@@ -1156,6 +1160,7 @@ final class MP4SegmentMuxer {
             return
         }
         byteCounter.bytesWrittenCurrentSegment = 0
+        byteCounter.unnotifiedBytes = 0
         byteCounter.discardStaging?(currentStagingPath)
     }
 
@@ -1185,6 +1190,7 @@ final class MP4SegmentMuxer {
             moovFlushed = true
             _ = av_write_frame(ctx, nil)
         }
+        byteCounter.notifyBytesWrittenIfNeeded()
         // New segment starts a fresh buffered-fragment window (#64).
         fragmentWindowFirstVideoDts = Int64.min
         noteSegmentAudioLeadInAndReset()
@@ -1198,6 +1204,7 @@ final class MP4SegmentMuxer {
         fd = -1
         byteCounter.fd = -1
         byteCounter.bytesWrittenCurrentSegment = 0
+        byteCounter.unnotifiedBytes = 0
 
         if completedFailed || completedBytes == 0 {
             try? FileManager.default.removeItem(at: completedPath)
@@ -1252,6 +1259,7 @@ final class MP4SegmentMuxer {
         _ = av_interleaved_write_frame(ctx, nil)
         _ = av_write_frame(ctx, nil)
         _ = av_write_trailer(ctx)
+        byteCounter.notifyBytesWrittenIfNeeded()
         noteSegmentAudioLeadInAndReset()
 
         let finalPath = currentStagingPath
@@ -1670,12 +1678,22 @@ private final class ByteCounter {
     var admitStagingBytes: (@Sendable (URL, Int) -> SegmentWriteAdmission)?
     var discardStaging: (@Sendable (URL) -> Void)?
     var fd: Int32 = -1
+    /// Batch progressive-reader wakeups up to 256 KiB during large fragments; smaller fragments
+    /// still wake immediately at the end of `flushPendingFragment`, `cutFragmentForNextSegment`, or `finalize`.
+    static let notifyThresholdBytes = 256 * 1024
     var bytesWrittenCurrentSegment: Int = 0
+    var unnotifiedBytes: Int = 0
     var writeFailed: Bool = false
     /// Reports a staging write that hit a full volume to the session's cache.
     var onStorageExhausted: (@Sendable () -> Void)?
     /// Tells a progressive reader of the staging file that it grew (`SegmentCache.noteStagingGrew`).
     var onBytesWritten: (@Sendable () -> Void)?
+
+    func notifyBytesWrittenIfNeeded() {
+        guard unnotifiedBytes > 0 else { return }
+        unnotifiedBytes = 0
+        onBytesWritten?()
+    }
 
     /// The two lifetime totals are read by the diagnostics heartbeat while the pump writes them (AE#966).
     private let diagnosticLock = NSLock()

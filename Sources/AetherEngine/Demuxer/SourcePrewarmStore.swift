@@ -35,6 +35,79 @@ struct PrewarmedSource: Sendable {
     var byteCount: Int { head.data.count + (tail?.data.count ?? 0) }
 }
 
+/// Handle to an in-flight prewarm registered with `SourcePrewarmStore`. If `AVIOReader.open()`
+/// arrives before the warm finishes and at least `SourcePrewarmStore.inFlightAdoptionMinimumBytes`
+/// have been buffered, the open snapshots those bytes `[0, receivedBytes)` and cancels the warm
+/// cleanly instead of discarding everything already received.
+final class InFlightPrewarm: @unchecked Sendable {
+    let earlyTail = EarlyTailState()
+    let requestHeaders: [String: String]
+    private let lock = NSLock()
+    private var snapshotProvider: ((Int) -> PrewarmedSource?)?
+    private var cancelHandler: (() -> Void)?
+    private var adopted = false
+    private var finished = false
+
+    init(requestHeaders: [String: String]) {
+        self.requestHeaders = requestHeaders
+    }
+
+    func attach(snapshot: @escaping (Int) -> PrewarmedSource?, cancel: @escaping () -> Void) {
+        lock.lock()
+        if !adopted && !finished {
+            snapshotProvider = snapshot
+            cancelHandler = cancel
+        }
+        lock.unlock()
+    }
+
+    func adoptIfReady(minimumBytes: Int, matchingHeaders: [String: String]?) -> PrewarmedSource? {
+        lock.lock()
+        guard !adopted && !finished else {
+            lock.unlock()
+            return nil
+        }
+        if let matchingHeaders, matchingHeaders != requestHeaders {
+            lock.unlock()
+            return nil
+        }
+        guard let provider = snapshotProvider, let snapshot = provider(minimumBytes) else {
+            lock.unlock()
+            return nil
+        }
+        adopted = true
+        let cancel = cancelHandler
+        snapshotProvider = nil
+        cancelHandler = nil
+        lock.unlock()
+        earlyTail.cancel()
+        cancel?()
+        return snapshot
+    }
+
+    func finish() {
+        lock.lock()
+        finished = true
+        snapshotProvider = nil
+        cancelHandler = nil
+        lock.unlock()
+    }
+
+    func finishIfNotAdopted() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard !adopted else { return false }
+        finished = true
+        snapshotProvider = nil
+        cancelHandler = nil
+        return true
+    }
+
+    var wasAdopted: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return adopted
+    }
+}
+
 /// Process-wide, URL-keyed store of prewarmed source bytes (#551).
 ///
 /// Shaped after `SourceContentLengthCache`, which memoizes the same kind of fact about the same
@@ -54,9 +127,14 @@ final class SourcePrewarmStore: @unchecked Sendable {
     /// this bounds; `prewarmByteBudget` bounds one call.
     static let defaultTotalByteCap = 64 * 1024 * 1024
 
+    /// Minimum received bytes before an in-flight prewarm is snapshot-adopted by an arriving `open()`.
+    static let inFlightAdoptionMinimumBytes = 256 * 1024
+
     private let lock = NSLock()
     private let totalByteCap: Int
     private var entries: [String: PrewarmedSource] = [:]
+    /// Active in-flight warms keyed by URL, for partial adoption when `open()` arrives mid-fetch.
+    private var inFlight: [String: InFlightPrewarm] = [:]
     /// Recency, least recent first. Only `store` writes it: a take removes the entry outright, so
     /// there is no read recency to track.
     private var order: [String] = []
@@ -95,6 +173,12 @@ final class SourcePrewarmStore: @unchecked Sendable {
         return _retainedBytes
     }
 
+    enum CommitResult {
+        case stored
+        case adoptedInFlight
+        case exceedsCap
+    }
+
     /// Returns whether the entry was accepted. An entry larger than the whole cap is refused rather
     /// than made room for: evicting every other source for one that still does not fit would spend
     /// the store to hold nothing.
@@ -102,6 +186,22 @@ final class SourcePrewarmStore: @unchecked Sendable {
     func store(_ source: PrewarmedSource, for url: URL) -> Bool {
         let key = url.absoluteString
         lock.lock(); defer { lock.unlock() }
+        return storeLocked(source, forKey: key)
+    }
+
+    func commitCompleted(_ source: PrewarmedSource,
+                         replacing handle: InFlightPrewarm,
+                         for url: URL) -> CommitResult {
+        let key = url.absoluteString
+        lock.lock(); defer { lock.unlock() }
+        if inFlight[key] === handle {
+            inFlight.removeValue(forKey: key)
+        }
+        guard handle.finishIfNotAdopted() else { return .adoptedInFlight }
+        return storeLocked(source, forKey: key) ? .stored : .exceedsCap
+    }
+
+    private func storeLocked(_ source: PrewarmedSource, forKey key: String) -> Bool {
         guard source.byteCount <= totalByteCap else { return false }
         removeLocked(key)
         while _retainedBytes + source.byteCount > totalByteCap, let oldest = order.first {
@@ -113,13 +213,47 @@ final class SourcePrewarmStore: @unchecked Sendable {
         return true
     }
 
-    /// The adoption path. Returns the entry and removes it.
-    func take(for url: URL) -> PrewarmedSource? {
+    func registerInFlight(_ handle: InFlightPrewarm, for url: URL) {
         let key = url.absoluteString
+        lock.lock()
+        inFlight[key] = handle
+        lock.unlock()
+    }
+
+    func unregisterInFlight(_ handle: InFlightPrewarm, for url: URL) {
+        let key = url.absoluteString
+        lock.lock()
+        if inFlight[key] === handle {
+            inFlight.removeValue(forKey: key)
+        }
+        lock.unlock()
+    }
+
+    /// The adoption path. Returns a completed entry (removing it), or snapshots and cancels an
+    /// in-flight warm once it has buffered at least `inFlightAdoptionMinimumBytes`.
+    func take(for url: URL, matchingHeaders: [String: String]? = nil) -> PrewarmedSource? {
+        let key = url.absoluteString
+        lock.lock()
+        if let hit = entries[key] {
+            removeLocked(key)
+            lock.unlock()
+            return hit
+        }
+        let pending = inFlight[key]
+        lock.unlock()
+        guard let pending else { return nil }
+        if let adopted = pending.adoptIfReady(
+            minimumBytes: Self.inFlightAdoptionMinimumBytes,
+            matchingHeaders: matchingHeaders) {
+            unregisterInFlight(pending, for: url)
+            return adopted
+        }
         lock.lock(); defer { lock.unlock() }
-        guard let hit = entries[key] else { return nil }
-        removeLocked(key)
-        return hit
+        if let hit = entries[key], matchingHeaders == nil || hit.requestHeaders == matchingHeaders {
+            removeLocked(key)
+            return hit
+        }
+        return nil
     }
 
     /// Whether a source is warm, without consuming it. For diagnostics and tests; the playback path
@@ -133,6 +267,7 @@ final class SourcePrewarmStore: @unchecked Sendable {
     func clear() {
         lock.lock(); defer { lock.unlock() }
         entries.removeAll()
+        inFlight.removeAll()
         order.removeAll()
         _retainedBytes = 0
     }
