@@ -248,3 +248,33 @@ struct SoftwareLiveHoldback: Equatable, Sendable {
         return known.max()
     }
 }
+
+/// AE#1261: whether an edge rebuffer's resume starts the clock at once, or holds it for the catch-up
+/// the backlog is already sure to need.
+///
+/// A source that hands its whole backlog over at once used to get two clock moves within a moment:
+/// the resume started the clock where the hold stopped it, and the catch-up then flushed the audio
+/// and jumped it up behind the newest media. On an AirPlay route (Belkin Soundform 2) the pause had
+/// just torn the receiver's stream down, the second move landed while it was still coming back, and
+/// the speaker stayed silent with 3 to 4 s of audio queued and the clock running. HDMI played on.
+/// When the backlog at the resume already passes the catch-up span, the catch-up is certain (the
+/// clock stands still, so the span only grows), and the resume leaves the start to it: one move.
+enum SoftwareLiveResumeStart {
+    /// How long a held resume waits for its catch-up before it starts the clock where it stands. The
+    /// placement settles within `maximumSettleSeconds`; the rest covers the engine's seek hop. A seek
+    /// that never comes (a viewer seek retired it, the target did not map) must not freeze the picture.
+    static let maximumHoldSeconds: TimeInterval = SoftwareLiveJoinPolicy.maximumSettleSeconds + 1.5
+
+    /// Hold the clock for the catch-up instead of starting it now. Not for a source that ended, which
+    /// resumes to drain what is queued and has nothing to catch up to.
+    static func holdsForCatchUp(bufferedAheadSeconds: Double, catchUpSpanSeconds: Double,
+                                sourceEnded: Bool) -> Bool {
+        guard !sourceEnded, bufferedAheadSeconds.isFinite, catchUpSpanSeconds.isFinite else { return false }
+        return bufferedAheadSeconds >= catchUpSpanSeconds
+    }
+
+    /// A held resume that waited this long starts the clock itself.
+    static func holdExpired(heldSince: TimeInterval, now: TimeInterval) -> Bool {
+        now - heldSince >= maximumHoldSeconds
+    }
+}

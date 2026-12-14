@@ -3966,6 +3966,9 @@ final class SoftwarePlaybackHost {
         // moves the picture up behind it once (see the `.none` arm below). Nil when nothing is
         // being watched.
         var resumePlacement: SoftwareLiveJoinPolicy? = nil
+        // AE#1261: when the resume left the clock stopped for the catch-up to start it (see
+        // `SoftwareLiveResumeStart`). The rebuffer flag stays up until the clock runs.
+        var resumeHeldSince: TimeInterval? = nil
         // Audio look-ahead pump (#107 audio chopping): feed audio packets ahead of the
         // combined cursor so the audio renderer holds AudioLookaheadPolicy.targetLeadSeconds
         // of decoded audio regardless of video decode pace. Without it audio lead is capped
@@ -4074,6 +4077,7 @@ final class SoftwarePlaybackHost {
                         lastFedAudioPTS: lastPTS, clockSeconds: clock,
                         bufferedAheadSeconds: ahead, resumeCushionSeconds: cushion), flag: true)
                     resumePlacement = nil
+                    resumeHeldSince = nil
                     let resumesAt = cushion.map { ", resumes at \(String(format: "%.1f", $0))s ahead" } ?? ""
                     EngineLog.emit(
                         "[SWHost] live source underrun: pausing clock to rebuffer "
@@ -4082,16 +4086,32 @@ final class SoftwarePlaybackHost {
                     )
                 case .resume:
                     rebuffering = false
-                    aOut.setRate(currentRate())
-                    // The reading the resume was granted on, so a bar ends where the hold did.
-                    publishRebufferProgress(AudioLookaheadPolicy.rebufferProgress(
+                    let granted = AudioLookaheadPolicy.rebufferProgress(
                         lastFedAudioPTS: lastPTS, clockSeconds: clock,
-                        bufferedAheadSeconds: ahead, resumeCushionSeconds: cushion), flag: false)
-                    EngineLog.emit(
-                        "[SWHost] rebuffered: resuming clock (lead=\(String(format: "%.2f", lead))s "
-                        + "ahead=\(String(format: "%.2f", ahead))s)",
-                        category: .swPlayback
-                    )
+                        bufferedAheadSeconds: ahead, resumeCushionSeconds: cushion)
+                    if SoftwareLiveResumeStart.holdsForCatchUp(
+                        bufferedAheadSeconds: ahead,
+                        catchUpSpanSeconds: liveHoldback().resumeCatchUpSpanSeconds,
+                        sourceEnded: sourceEnded()
+                    ) {
+                        // AE#1261: the catch-up below is certain, and its seek starts the clock.
+                        resumeHeldSince = ProcessInfo.processInfo.systemUptime
+                        publishRebufferProgress(granted)
+                        EngineLog.emit(
+                            "[SWHost] rebuffered: holding the clock for the catch-up "
+                            + "(lead=\(String(format: "%.2f", lead))s ahead=\(String(format: "%.2f", ahead))s)",
+                            category: .swPlayback
+                        )
+                    } else {
+                        aOut.setRate(currentRate())
+                        // The reading the resume was granted on, so a bar ends where the hold did.
+                        publishRebufferProgress(granted, flag: false)
+                        EngineLog.emit(
+                            "[SWHost] rebuffered: resuming clock (lead=\(String(format: "%.2f", lead))s "
+                            + "ahead=\(String(format: "%.2f", ahead))s)",
+                            category: .swPlayback
+                        )
+                    }
                     // A source that paused comes back one of two ways: it skips what it missed and
                     // continues near real time, or it hands the whole backlog over at once. The
                     // second leaves the picture the length of the pause behind the newest media,
@@ -4106,6 +4126,21 @@ final class SoftwarePlaybackHost {
                             lastFedAudioPTS: lastPTS, clockSeconds: clock,
                             bufferedAheadSeconds: ahead, resumeCushionSeconds: cushion))
                     }
+                    // A held resume whose catch-up did not come starts the clock where it stands.
+                    func startHeldClock(_ why: String) {
+                        guard resumeHeldSince != nil else { return }
+                        resumeHeldSince = nil
+                        aOut.setRate(currentRate())
+                        publishRebufferProgress(AudioLookaheadPolicy.rebufferProgress(
+                            lastFedAudioPTS: lastPTS, clockSeconds: clock,
+                            bufferedAheadSeconds: ahead, resumeCushionSeconds: cushion), flag: false)
+                        EngineLog.emit("[SWHost] rebuffered: resuming held clock (\(why))", category: .swPlayback)
+                    }
+                    if let since = resumeHeldSince,
+                       SoftwareLiveResumeStart.holdExpired(heldSince: since, now: ProcessInfo.processInfo.systemUptime) {
+                        resumePlacement = nil
+                        startHeldClock("no catch-up within \(SoftwareLiveResumeStart.maximumHoldSeconds)s")
+                    }
                     if var placement = resumePlacement, newest.isFinite, clock.isFinite {
                         let holdback = liveHoldback()
                         switch placement.observe(firstPts: clock, newestPts: newest,
@@ -4115,11 +4150,15 @@ final class SoftwarePlaybackHost {
                             resumePlacement = placement
                         case .fromStart?:
                             resumePlacement = nil
+                            startHeldClock("nothing to catch up to")
                         case .place(let targetPts)?:
                             resumePlacement = nil
                             // A segmented source resumes up to its cushion plus one unit behind on its
                             // own, which passes the join's threshold and is still the edge.
-                            guard newest - clock >= holdback.resumeCatchUpSpanSeconds else { break }
+                            guard newest - clock >= holdback.resumeCatchUpSpanSeconds else {
+                                startHeldClock("short of the catch-up span")
+                                break
+                            }
                             EngineLog.emit(
                                 "[SWHost] live resume re-placed \(String(format: "%.1f", holdback.joinLeadSeconds))s "
                                 + "behind the newest media: the source handed over "
@@ -4169,9 +4208,10 @@ final class SoftwarePlaybackHost {
                 feederGeneration = generation
                 preArmPacketsFed = 0
                 hadLead = false
-                if rebuffering { noteRebuffering(false) }
+                if rebuffering || resumeHeldSince != nil { noteRebuffering(false) }
                 rebuffering = false
                 resumePlacement = nil
+                resumeHeldSince = nil
                 liveJoinPending = false
                 liveJoinAlignSince = nil
             }
