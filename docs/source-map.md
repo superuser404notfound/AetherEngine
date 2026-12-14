@@ -153,7 +153,7 @@ Notes:
 
 | File | What it does |
 | --- | --- |
-| `NormalizationGainProcessor.swift` | The track gain and a 5 ms lookahead limiter at -1 dBFS on Float32 PCM, interleaved or planar, with its statistics (Sodalite#242). `NormalizationGainStage` shares the gain path across `SpatialAudioBridge`, `AudioDecoder`, `AudioPlaybackHost` and `AetherEngine+AudioTap`. |
+| `NormalizationGainProcessor.swift` | The track gain and a 5 ms lookahead limiter at -1 dBFS on Float32 PCM, interleaved or planar, with its statistics (Sodalite#242). `NormalizationGainStage` holds the processor, the live gain and the session statistics for `AudioDecoder` and `SpatialAudioBridge`. |
 | `NormalizationTap.swift` | The same processor inside an `AVPlayerItem` through an `MTAudioProcessingTap` on its `AVAudioMix`, for `AudioAVPlayerHost`. |
 
 ### `Audio/Spatial/`
