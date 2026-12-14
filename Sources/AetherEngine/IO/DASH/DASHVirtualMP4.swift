@@ -236,26 +236,21 @@ enum MP4Box {
         try children(bytes, in: range).first { $0.type == type }
     }
 
-    static func fourCC(_ b: [UInt8], _ p: Int) -> String {
-        String(decoding: b[p..<(p + 4)], as: UTF8.self)
-    }
+    static func fourCC(_ b: [UInt8], _ p: Int) -> String { InitSegmentBoxes.readFourCC(b, at: p) }
+    static func u16(_ b: [UInt8], _ p: Int) -> UInt16 { InitSegmentBoxes.readUInt16BE(b, at: p) }
+    static func u32(_ b: [UInt8], _ p: Int) -> UInt32 { InitSegmentBoxes.readUInt32BE(b, at: p) }
+    static func u64(_ b: [UInt8], _ p: Int) -> UInt64 { InitSegmentBoxes.readUInt64BE(b, at: p) }
 
-    static func u16(_ b: [UInt8], _ p: Int) -> UInt16 { UInt16(b[p]) << 8 | UInt16(b[p + 1]) }
-    static func u32(_ b: [UInt8], _ p: Int) -> UInt32 {
-        UInt32(b[p]) << 24 | UInt32(b[p + 1]) << 16 | UInt32(b[p + 2]) << 8 | UInt32(b[p + 3])
-    }
-    static func u64(_ b: [UInt8], _ p: Int) -> UInt64 { UInt64(u32(b, p)) << 32 | UInt64(u32(b, p + 4)) }
-
-    static func be16(_ v: UInt16) -> [UInt8] { [UInt8(v >> 8), UInt8(v & 0xFF)] }
-    static func be32(_ v: UInt32) -> [UInt8] { (0..<4).map { UInt8((v >> (24 - 8 * $0)) & 0xFF) } }
-    static func be64(_ v: UInt64) -> [UInt8] { (0..<8).map { UInt8((v >> (56 - 8 * UInt64($0))) & 0xFF) } }
+    static func be16(_ v: UInt16) -> [UInt8] { InitSegmentBoxes.bigEndian16(v) }
+    static func be32(_ v: UInt32) -> [UInt8] { InitSegmentBoxes.bigEndian(v) }
+    static func be64(_ v: UInt64) -> [UInt8] { InitSegmentBoxes.bigEndian64(v) }
 
     static func box(_ type: String, _ payload: [UInt8]) -> [UInt8] {
-        be32(UInt32(8 + payload.count)) + Array(type.utf8) + payload
+        InitSegmentBoxes.box(type, payload)
     }
 
     static func fullBox(_ type: String, version: UInt8, flags: UInt32, payload: [UInt8]) -> [UInt8] {
-        box(type, [version] + Array(be32(flags).dropFirst()) + payload)
+        InitSegmentBoxes.fullBox(type, version: version, flags: flags, payload)
     }
 
     static func rewritingUInt32(_ bytes: [UInt8], at p: Int, to value: UInt32) -> [UInt8] {

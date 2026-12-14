@@ -163,38 +163,15 @@ struct FragmentedMP4RandomAccess: Equatable, Sendable {
 
     // MARK: Parsing (pure, unit tested)
 
-    struct BoxHeader: Equatable {
-        let type: String
-        /// 0 means "to the end of the enclosing space".
-        let size: Int64
-        let headerSize: Int
-    }
+    typealias BoxHeader = InitSegmentBoxes.Header
 
     static func boxHeader(_ data: Data, at: Int, available: Int64) -> BoxHeader? {
-        guard at >= 0, at + 8 <= data.count else { return nil }
-        let size32 = be32(data, at)
-        let type = String(decoding: data[(data.startIndex + at + 4)..<(data.startIndex + at + 8)], as: UTF8.self)
-        if size32 == 1 {
-            guard at + 16 <= data.count else { return nil }
-            let size = be64(data, at + 8)
-            return size >= 16 ? BoxHeader(type: type, size: size, headerSize: 16) : nil
-        }
-        if size32 == 0 { return BoxHeader(type: type, size: 0, headerSize: 8) }
-        return size32 >= 8 ? BoxHeader(type: type, size: size32, headerSize: 8) : nil
+        InitSegmentBoxes.boxHeader(data, at: at)
     }
 
     /// The children of the box payload `data[start..<end]`, as (type, payload range).
     static func children(_ data: Data, from start: Int, to end: Int) -> [(type: String, payload: Range<Int>)] {
-        var out: [(String, Range<Int>)] = []
-        var p = start
-        while p + 8 <= end, out.count < 4096 {
-            guard let box = boxHeader(data, at: p, available: Int64(end - p)) else { break }
-            let size = box.size == 0 ? Int64(end - p) : box.size
-            guard size >= Int64(box.headerSize), Int64(p) + size <= Int64(end) else { break }
-            out.append((box.type, (p + box.headerSize)..<(p + Int(size))))
-            p += Int(size)
-        }
-        return out
+        InitSegmentBoxes.children(data, from: start, to: end)
     }
 
     /// The `vide` tracks of a `moov` (the whole box, header included): track ID and media time scale.
@@ -358,11 +335,10 @@ struct FragmentedMP4RandomAccess: Equatable, Sendable {
     }
 
     private static func be32(_ d: Data, _ at: Int) -> Int64 {
-        let i = d.startIndex + at
-        return Int64(d[i]) << 24 | Int64(d[i + 1]) << 16 | Int64(d[i + 2]) << 8 | Int64(d[i + 3])
+        Int64(InitSegmentBoxes.readUInt32BE(d, at: at))
     }
 
     private static func be64(_ d: Data, _ at: Int) -> Int64 {
-        (be32(d, at) << 32) | be32(d, at + 4)
+        Int64(bitPattern: InitSegmentBoxes.readUInt64BE(d, at: at))
     }
 }
