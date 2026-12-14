@@ -13,7 +13,8 @@ import AetherLibswscale
 /// decode.
 ///
 /// The frame is read where dav1d left it when its buffer lies on page boundaries (the GPU maps the
-/// pages, nothing is copied), and copied once into a staging buffer otherwise.
+/// pages, nothing is copied), and copied once into a staging buffer otherwise. A simulator always
+/// copies (`readsInPlace`).
 ///
 /// Two ways to run a frame, both called under the decoder's lock only, which serialises them:
 ///
@@ -95,6 +96,17 @@ final class GPUFrameConverter: @unchecked Sendable {
     private let fallback = CPUFallback()
 
     private static let pageSize = Int(getpagesize())
+
+    /// Whether a frame on whole pages is read where it lies. Not on a simulator (AE#1280): its Metal driver
+    /// shares a no-copy buffer through `xpc_shmem_create`, which traps on malloc'd memory instead of
+    /// returning nil, and dav1d's pictures come from `av_malloc`.
+    static var readsInPlace: Bool {
+        #if targetEnvironment(simulator)
+        false
+        #else
+        true
+        #endif
+    }
 
     /// Device, queue and pipelines, compiled once per process: every 10-bit AV1 open (each load, each still
     /// extractor) builds a converter, and a compile from source would sit on its time to first frame. A
@@ -355,7 +367,7 @@ final class GPUFrameConverter: @unchecked Sendable {
 
         // In place: one AVBuffer holding every plane, starting on a page (dav1d's picture pool hands out
         // whole-page allocations at 4K). The GPU reads it through the same pages the decoder wrote.
-        if let ref = frame.pointee.buf.0, let base = ref.pointee.data {
+        if Self.readsInPlace, let ref = frame.pointee.buf.0, let base = ref.pointee.data {
             let start = Int(bitPattern: base), end = start + Int(ref.pointee.size)
             let inside = planes.allSatisfy { p in
                 let a = Int(bitPattern: p.0)

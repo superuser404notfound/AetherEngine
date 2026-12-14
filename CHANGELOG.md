@@ -236,6 +236,11 @@ _Nothing yet._
   names a script or region the file's tag leaves out now goes into `LANGUAGE` (`zh-Hans`, `zh-Hant`, `zh-yue`,
   `es-419`, `es-ES`, `pt-BR`, `pt-PT`, `fr-CA`), so "Chinese (Simplified)" and "Chinese (Traditional)" no longer
   both read "Chinese". `NativeSubtitleTrack.displayName` matches the menu label now.
+- **10-bit AV1 no longer crashes on the tvOS and iOS Simulator (AE#1280, reported with the cause by @cmcpherson274).**
+  Since 7.51.0 the GPU conversion read a 4K picture where dav1d left it, through a Metal buffer over the
+  decoder's memory. The simulator's Metal driver shares such a buffer through `xpc_shmem_create`, which traps
+  on memory from `malloc`, so a 4K 10-bit AV1 file stopped the app on its first frames. A simulator now copies
+  the picture into the staging buffer first. Devices and the Mac keep reading it in place.
 - **The package builds for Mac Catalyst again (AE#1250).** `NormalizationTap` and `BinauralRenderer` use
   `UnsafeMutableAudioBufferListPointer`, which comes from the CoreAudio overlay. iOS and tvOS pull it in through
   AVFoundation and AudioToolbox, Catalyst does not, so both files now import CoreAudio like the other audio files.
