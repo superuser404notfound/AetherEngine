@@ -96,6 +96,11 @@ struct DemuxerOpenProfile: Sendable {
     /// `LoadOptions.detourBlockBudgetSeconds`: the load's cap on one detour block fetch, for every reader
     /// of the session that reads the origin itself, reopens included. nil keeps the reader's own cap.
     var avioDetourBlockCap: TimeInterval? = nil
+
+    /// `LoadOptions.sourceTailPrefetchBytes`, unclamped: how much of the tail an open fetches beside the
+    /// head. nil keeps the reader's own size.
+    var avioTailPrefetchBytes: Int? = nil
+
     /// Captured by the load before detached opens; retained by each fresh session reader.
     var diagnosticContext: SourceNetworkDiagnostics.Context? = nil
     /// AE#792: the session's live header set. A reader opened with one reads its headers from it per
@@ -153,6 +158,27 @@ struct DemuxerOpenProfile: Sendable {
     func withDetourBlockCap(_ seconds: TimeInterval?) -> DemuxerOpenProfile {
         var copy = self
         copy.avioDetourBlockCap = seconds
+        return copy
+    }
+
+    func withTailPrefetchBytes(_ bytes: Int?) -> DemuxerOpenProfile {
+        var copy = self
+        copy.avioTailPrefetchBytes = bytes
+        return copy
+    }
+
+    /// What `LoadOptions.boundsResumedHeadFetch` asks of the head. It holds a header and the stream
+    /// probe many times over on most files.
+    static let resumedHeadFetchBytes: Int64 = 4 * 1024 * 1024
+
+    /// Bounds the open's first request when playback begins somewhere else. Not for a start from zero
+    /// (the bytes behind the head are the ones wanted next), not for live, and not for a held connection,
+    /// which is one open-ended request by definition. A bound the profile already carries stays.
+    func withResumedHeadBound(_ enabled: Bool, resumingAt startPosition: Double?, isLive: Bool) -> DemuxerOpenProfile {
+        guard enabled, let startPosition, startPosition > 0, !isLive, !avioHeldConnection,
+              boundedInitialFetch == nil else { return self }
+        var copy = self
+        copy.boundedInitialFetch = Self.resumedHeadFetchBytes
         return copy
     }
 
@@ -1148,6 +1174,7 @@ public final class Demuxer: @unchecked Sendable {
             boundedInitialFetch: openProfile.boundedInitialFetch,
             sequentialOnly: openProfile.avioSequentialOnly,
             detourBlockCap: openProfile.avioDetourBlockCap,
+            tailPrefetchBytes: openProfile.avioTailPrefetchBytes,
             heldConnection: openProfile.avioHeldConnection,
             sourceOpenPolicy: openProfile.sourceOpenPolicy,
             requestHeaderStore: openProfile.requestHeaders,

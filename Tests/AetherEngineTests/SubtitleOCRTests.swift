@@ -2,6 +2,7 @@ import Testing
 import Foundation
 import CoreGraphics
 import CoreText
+import Vision
 @testable import AetherEngine
 
 // The fallback tests temporarily change the process-wide accurate-model availability flag.
@@ -140,6 +141,189 @@ struct SubtitleOCRTests {
         let text = await SubtitleImageOCR.recognizeText(in: ctx.makeImage()!, language: "ja")
         #expect(text?.contains("HELLO") == true,
                 "an unsupported language pin took the whole recognition down: \(text ?? "nil")")
+    }
+
+    /// White text cropped to its ink, the way a Blu-ray PGS object is.
+    private static func cueCroppedToItsInk(_ text: String) throws -> CGImage {
+        let attrs: [CFString: Any] = [
+            kCTFontAttributeName: CTFontCreateWithName("Arial-BoldMT" as CFString, 32, nil),
+            kCTForegroundColorAttributeName: CGColor(red: 1, green: 1, blue: 1, alpha: 1),
+        ]
+        let line = CTLineCreateWithAttributedString(
+            CFAttributedStringCreate(kCFAllocatorDefault, text as CFString, attrs as CFDictionary)!)
+        let ink = CTLineGetImageBounds(line, try bitmapContext(8, 8))
+        let ctx = try bitmapContext(Int(ink.width.rounded(.up)), Int(ink.height.rounded(.up)))
+        ctx.textPosition = CGPoint(x: -ink.minX, y: -ink.minY)
+        CTLineDraw(line, ctx)
+        return try #require(ctx.makeImage())
+    }
+
+    private static func bitmapContext(_ width: Int, _ height: Int) throws -> CGContext {
+        try #require(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                               space: CGColorSpaceCreateDeviceRGB(),
+                               bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+    }
+
+    private static func blank(_ width: Int, _ height: Int) throws -> CGImage {
+        let ctx = try bitmapContext(width, height)
+        return try #require(ctx.makeImage())
+    }
+
+    /// The red channel of every pixel, top row first.
+    private static func redRows(of image: CGImage) throws -> [[UInt8]] {
+        let width = image.width, height = image.height
+        var bytes = [UInt8](repeating: 0, count: width * height * 4)
+        try bytes.withUnsafeMutableBytes { buffer in
+            let ctx = try #require(CGContext(
+                data: buffer.baseAddress, width: width, height: height, bitsPerComponent: 8,
+                bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        }
+        return (0..<height).map { y in (0..<width).map { x in bytes[(y * width + x) * 4] } }
+    }
+
+    private static func isClose(_ a: CGRect, _ b: CGRect, within tolerance: Double = 1e-9) -> Bool {
+        abs(a.minX - b.minX) < tolerance && abs(a.minY - b.minY) < tolerance
+            && abs(a.maxX - b.maxX) < tolerance && abs(a.maxY - b.maxY) < tolerance
+    }
+
+    /// Real Vision. Without the border it read these as "•", nothing and "e left at 9:30 toda" on
+    /// macOS 27.2. `onlyTheFastPassGetsTheBorder` holds whatever an OS's reader makes of them.
+    @Test("the fast reader reads a cue cropped to its ink in full (#552)", arguments: [
+        ("HELLO 123", "en"), ("BONJOUR 456", nil), ("He left at 9:30 today", "en"),
+    ] as [(String, String?)])
+    func fastReaderReadsATightCropInFull(text: String, language: String?) async throws {
+        SubtitleImageOCR.setAccurateUnavailableForTesting(true)
+        defer { SubtitleImageOCR.setAccurateUnavailableForTesting(false) }
+
+        let read = try #require(await SubtitleImageOCR.recognizeDetailed(
+            in: Self.cueCroppedToItsInk(text), language: language))
+        #expect(read.level == .fast)
+        let words = text.split(separator: " ")
+        #expect((read.text ?? "").hasPrefix(words[0]) && (read.text ?? "").hasSuffix(words[words.count - 1]),
+                "read \(String(reflecting: read.text))")
+        let line = try #require(read.lines.first)
+        #expect(CGRect(x: 0, y: 0, width: 1, height: 1).contains(line.boundingBox), "\(line.boundingBox)")
+        #expect(line.boundingBox.width > 0.9, "the line spans its whole crop: \(line.boundingBox)")
+    }
+
+    @Test("only the fast pass gets the border, and its boxes come back on the cue's picture (#552)")
+    func onlyTheFastPassGetsTheBorder() throws {
+        SubtitleImageOCR.setAccurateUnavailableForTesting(false)
+        defer { SubtitleImageOCR.setAccurateUnavailableForTesting(false) }
+
+        // 100x20 takes a border of 8, so the canvas is 116x36 and the picture its inner 100x20.
+        let image = try Self.blank(100, 20)
+        var given: [(level: VNRequestTextRecognitionLevel, aspect: Double)] = []
+        let read = SubtitleImageOCR.read(image, language: "en") { picture, level, _ in
+            given.append((level, Double(picture.width) / Double(picture.height)))
+            guard level == .fast else { return nil }
+            // The picture's left half and upper half, as Vision reports it on the canvas (y up).
+            let box = CGRect(x: 8.0 / 116, y: 18.0 / 36, width: 50.0 / 116, height: 10.0 / 36)
+            return ([.init(text: "HELLO", confidence: 0.5, visionBox: box)], "en")
+        }
+        #expect(given.map(\.level) == [.accurate, .fast])
+        #expect(given.first?.aspect == 5, "the accurate reader gets the picture as it is")
+        #expect(abs((given.last?.aspect ?? 0) - 116.0 / 36) < 0.02, "the fast reader gets it with a border")
+        #expect(read.level == .fast && read.language == "en" && read.text == "HELLO")
+        let box = try #require(read.lines.first?.boundingBox)
+        #expect(Self.isClose(box, CGRect(x: 0, y: 0, width: 0.5, height: 0.5)), "top-left origin: \(box)")
+    }
+
+    @Test("a successful accurate reading keeps its boxes and never reaches the fast reader")
+    func accurateReadingIsUntouched() throws {
+        SubtitleImageOCR.setAccurateUnavailableForTesting(false)
+        defer { SubtitleImageOCR.setAccurateUnavailableForTesting(false) }
+
+        var levels: [VNRequestTextRecognitionLevel] = []
+        let read = try SubtitleImageOCR.read(Self.blank(100, 20), language: nil) { _, level, _ in
+            levels.append(level)
+            return ([.init(text: "HELLO", confidence: 1, visionBox: CGRect(x: 0.25, y: 0.5, width: 0.5, height: 0.25))], nil)
+        }
+        #expect(levels == [.accurate])
+        #expect(read.level == .accurate)
+        #expect(read.lines.first?.boundingBox == CGRect(x: 0.25, y: 0.25, width: 0.5, height: 0.25))
+    }
+
+    @Test("a failed fast request reports no lines")
+    func failedFastRequestReportsNoLines() throws {
+        SubtitleImageOCR.setAccurateUnavailableForTesting(true)
+        defer { SubtitleImageOCR.setAccurateUnavailableForTesting(false) }
+
+        let read = try SubtitleImageOCR.read(Self.blank(100, 20), language: "en") { _, _, _ in nil }
+        #expect(read.lines.isEmpty && read.level == .fast && read.language == nil)
+    }
+
+    /// Width and height of a picture, then the border and the size its canvas must have.
+    @Test("the fast canvas is bounded at both ends", arguments: [
+        (250, 37, 15, 669, 160),       // enlarged to 160 tall
+        (2, 1, 8, 72, 68),             // enlarged by the 4x cap
+        (1900, 60, 24, 1948, 108),     // already wider than 1024
+        (720, 576, 32, 784, 640),      // a DVD plane
+        (1920, 1080, 32, 1984, 1144),  // a full HD plane
+        (4032, 2096, 32, 4096, 2160),  // the largest that takes the border
+        (4033, 2096, 0, 4033, 2096),   // one column too wide for it
+        (4096, 2160, 0, 4096, 2160),
+    ])
+    func fastCanvasIsBounded(width: Int, height: Int, border: Int, canvasWidth: Int, canvasHeight: Int) throws {
+        let canvas = try #require(SubtitleImageOCR.fastCanvas(for: Self.blank(width, height)))
+        #expect(canvas.border == border)
+        #expect(canvas.image.width == canvasWidth && canvas.image.height == canvasHeight,
+                "\(canvas.image.width)x\(canvas.image.height)")
+    }
+
+    @Test("a picture past the canvas ceiling is read as it is")
+    func oversizedPictureIsReadAsItIs() throws {
+        SubtitleImageOCR.setAccurateUnavailableForTesting(true)
+        defer { SubtitleImageOCR.setAccurateUnavailableForTesting(false) }
+
+        let image = try Self.blank(64, 2161)
+        #expect(SubtitleImageOCR.fastCanvas(for: image) == nil)
+        let whole = CGRect(x: 0, y: 0, width: 1, height: 1)
+        let read = SubtitleImageOCR.read(image, language: nil) { picture, _, _ in
+            #expect(picture.width == 64 && picture.height == 2161)
+            return ([.init(text: "HELLO", confidence: 1, visionBox: whole)], nil)
+        }
+        #expect(read.lines.first?.boundingBox == whole)
+    }
+
+    @Test("the fast canvas is the picture inside an opaque black border")
+    func fastCanvasPixels() throws {
+        // 300x150 takes a border of 32 and is not enlarged (364x214), so pixels map one to one.
+        let ctx = try Self.bitmapContext(300, 150)
+        ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: 300, height: 150))
+        let white = try #require(ctx.makeImage())
+        let canvas = try #require(SubtitleImageOCR.fastCanvas(for: white))
+        try #require(canvas.image.width == 364 && canvas.image.height == 214)
+        let rows = try Self.redRows(of: canvas.image)
+        for (y, row) in rows.enumerated() {
+            for x in [0, 31, 32, 331, 332, 363] {
+                let inside = (32..<182).contains(y) && (32..<332).contains(x)
+                #expect(inside ? row[x] > 250 : row[x] < 5, "pixel \(x),\(y) is \(row[x])")
+            }
+        }
+    }
+
+    @Test("a box on the fast canvas maps back onto the picture and stays inside it")
+    func fastCanvasBoxMapping() throws {
+        // A 100x20 picture with a border of 10 on a 120x40 canvas.
+        let canvas = try SubtitleImageOCR.FastCanvas(image: Self.blank(1, 1), border: 10, sourceWidth: 100, sourceHeight: 20)
+        let unit = CGRect(x: 0, y: 0, width: 1, height: 1)
+        func onCanvas(_ x: Double, _ y: Double, _ width: Double, _ height: Double) -> CGRect {
+            CGRect(x: x / 120, y: y / 40, width: width / 120, height: height / 40)
+        }
+        #expect(Self.isClose(canvas.sourceBox(onCanvas(10, 10, 100, 20)), unit), "the whole picture")
+        #expect(Self.isClose(canvas.sourceBox(onCanvas(35, 15, 50, 5)),
+                             CGRect(x: 0.25, y: 0.25, width: 0.5, height: 0.25)), "a part of it")
+        #expect(Self.isClose(canvas.sourceBox(unit), unit), "a box reaching into the border is clamped")
+        let outside = canvas.sourceBox(onCanvas(0, 0, 5, 5))
+        #expect(outside.width == 0 && outside.height == 0, "a box in the border holds nothing of the picture")
+
+        let bare = try SubtitleImageOCR.FastCanvas(image: Self.blank(1, 1), border: 0, sourceWidth: 100, sourceHeight: 20)
+        let box = CGRect(x: 0.25, y: 0.5, width: 0.5, height: 0.25)
+        #expect(Self.isClose(bare.sourceBox(box), box), "no border, no move")
     }
 }
 

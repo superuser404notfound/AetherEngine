@@ -1498,7 +1498,8 @@ final class SoftwarePlaybackHost {
             // only the frames the stage passes through are copied, on their way to the renderer.
             let copier = PoolFrameCopier()
             (decoder as? SoftwareVideoDecoder)?.handsPoolFramesToStage = true
-            let pipeline = makeFramePipeline(handler, passThroughCopy: { copier.copyIfMarked($0) }) { buffer, pts, _ in
+            let pipeline = makeFramePipeline(handler, passThroughCopy: { copier.copyIfMarked($0) },
+                                             takeHold: { PoolFrameCopier.takeHold(for: $0) }) { buffer, pts, _ in
                 stage.begin(buffer, pts: pts)
             }
             framePipeline = pipeline
@@ -1514,11 +1515,12 @@ final class SoftwarePlaybackHost {
     private func makeFramePipeline(
         _ handler: @escaping DecodedFrameHandler,
         passThroughCopy: @escaping (CVPixelBuffer) -> CVPixelBuffer? = { $0 },
+        takeHold: @escaping (CVPixelBuffer) -> AnyObject? = { _ in nil },
         begin: @escaping (CVPixelBuffer, CMTime, Data?) -> PipelinedFrameStage.Begun
     ) -> PipelinedFrameStage {
         PipelinedFrameStage(stamp: { [weak self] in self?.decodeGeneration ?? 0 },
                             isCurrent: { [weak self] generation in self?.seekGeneration == generation },
-                            deliver: handler, passThroughCopy: passThroughCopy, begin: begin)
+                            deliver: handler, passThroughCopy: passThroughCopy, takeHold: takeHold, begin: begin)
     }
 
     // MARK: - Load

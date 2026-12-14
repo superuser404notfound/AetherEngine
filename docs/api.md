@@ -2923,6 +2923,8 @@ A "tuning field" is one that `reloadAtCurrentPosition(applying:)` can correct on
 | `maxConcurrentSourceRequests` | nil | Most requests the reader may have open against this origin at once. See [`maxConcurrentSourceRequests`](#maxconcurrentsourcerequests). |
 | `sourceOpenPolicy` | `SourceOpenPolicy()` | HTTP VOD opening budgets: `firstByteTimeout` (15 s) and `sizeProbeTimeout` (25 s). See [`sourceOpenPolicy`](#sourceopenpolicy). |
 | `detourBlockBudgetSeconds` | nil | The longest one detour block fetch waits before the reader reconnects, for this load only. nil keeps 4 s. See [`detourBlockBudgetSeconds`](#detourblockbudgetseconds). |
+| `sourceTailPrefetchBytes` | nil (64 KB) | How much of the source's tail is fetched beside its head at open. Clamped to 64 KB...4 MB. See [`sourceTailPrefetchBytes`](#sourcetailprefetchbytes). |
+| `boundsResumedHeadFetch` | false | Ask for only the first 4 MB when a VOD load starts at a resume position. See [`boundsResumedHeadFetch`](#boundsresumedheadfetch). |
 | `heldSourceConnection` | false | Ask the source **once** and pull it, instead of asking again every 8 to 16 MB of drain (AE#377). **Names the session.** See [`heldSourceConnection`](#heldsourceconnection). |
 | `sequentialOrigin` | false | Declare an origin that fakes its range answers: one long-lived unranged GET, no ranged probes, a non-seekable byte source (pb). See [`sequentialOrigin`](#sequentialorigin). |
 | `declaredDurationSeconds` | nil | Trusted duration, overriding the container's. Required together with `sequentialOrigin` on VOD, where the tail read is gone. |
@@ -2938,7 +2940,9 @@ A "tuning field" is one that `reloadAtCurrentPosition(applying:)` can correct on
 
 | Option | Default | What it does |
 | --- | --- | --- |
-| `forwardBufferSegments` | nil (10, about 40 s) | How far the producer may run ahead, and how much the cache keeps resident. Clamped to 4...2700. Ignored on `nativeRemoteHLS`. See note 1. |
+| `forwardBufferSegments` | nil (10, about 40 s) | How far the producer may run ahead, and how much the cache keeps resident. Clamped to 4...2700. Ignored on `nativeRemoteHLS`. See notes 1 and 5. |
+| `vodSegmentDuration` | nil (4 s) | How long the native loopback cuts a VOD segment. Clamped to 1...4 s. VOD only; ignored on live, `nativeRemoteHLS` and the software path. See note 5. |
+| `vodStartsPromptly` | false | Start, and continue after a seek, as soon as the buffer is deep enough and fills faster than it plays, instead of waiting for AVPlayer's own estimate. Loopback VOD only. See note 6. |
 | `sessionCacheByteBudget` | nil | Optional byte request for the temporary VOD cache. See [Session cache budget and status](#session-cache-budget-and-status). |
 | `sessionCacheHardLimitBytes` | nil | Opt-in per-session disk cap for resident plus staging bytes on VOD loopback. See [Whole-session segment storage admission](#whole-session-segment-storage-admission). |
 | `sessionCacheFreeReserveBytes` | 0 | Opt-in free-volume reserve checked before segment writes; independent of the hard cap and also available to live sessions. See [Whole-session segment storage admission](#whole-session-segment-storage-admission). |
@@ -2959,6 +2963,20 @@ A "tuning field" is one that `reloadAtCurrentPosition(applying:)` can correct on
    - `memory` uses the existing bounded purgeable-memory store. Played history in memory may disappear and then need a source seek.
    - Local files that bypass packet caching, live DVR, and native HLS are unchanged.
 4. **`generatesBackgroundScrubPreviews`.** Set false when the host shows no scrub previews; then no ladder step or ladder side reader is created. With `serveIFramePlaylist` it also stops the rendition's prefetch (see [`serveIFramePlaylist`](#serveiframeplaylist)), so AVKit's thumbnails are then read only when AVKit asks. It does not turn off on-demand snapshots, held pictures across an item swap, or Dolby Vision compositor/reshaping. When true, all existing source eligibility and request-budget checks still apply.
+5. **`vodSegmentDuration`.** A start and a seek outside the buffer wait for whole segments. On a high-bitrate source a shorter cut is a shorter wait.
+   - Only a source cut on its own keyframe index follows it. Without a usable index, on HLS and DASH sources, and on a video transcode, the cut stays what it was.
+   - A segment is never shorter than the source's keyframe interval, so a source with a keyframe every 5 s gains nothing.
+   - The default `forwardBufferSegments` window grows with the shorter cut and still covers about 40 s. So do the producer's minimum lead under a disk budget and the scrub window of `serveIFramePlaylist`. A count you set yourself stays that count: at 1 s, 12 segments are 12 s.
+   - It costs more playlist entries, cache files and loopback requests.
+   - It is part of what `retainsSessionCacheAfterStop` matches on: a session cut at 1 s does not reuse segments cut at 4 s.
+6. **`vodStartsPromptly`.** AVPlayer shows the first frame and then holds it until it trusts the link. The engine ends that hold once 1.5 s is buffered ahead and the buffer has filled at 1.5 times the playing rate or faster since the start or the seek.
+   - At a faster rate both bars rise with it: at 2x, 3 s filled at 3 times real time.
+   - A paused session stays paused. A stall later in playback, and the engine's own recovery from one, are left to AVPlayer.
+   - On a fast link AVPlayer rolls by itself before the conditions are met, and nothing changes.
+   - The cost: a source that delivers fast and then collapses within the first seconds stalls where it would have started later.
+   - `liveJoinStartsImmediately` is the live counterpart.
+
+   Measured numbers for both are in [measurements.md](measurements.md#play-vod-start-and-seek-levers).
 
 ### Live
 
@@ -3125,6 +3143,28 @@ Some origins answer a block they already hold at once, and anything else only be
 - The tail prefetch beside the open keeps 4 s. It is asked once and is worth its wait.
 - **Set it only for an origin like that.** On a normal remote origin a 4 MB block takes about 1 s. A cap below that sends every detour block to the reconnect, which re-anchors the stream and counts toward the #71 rate-limit streak.
 - It is a tuning field: a correction through `reloadAtCurrentPosition(applying:)` takes effect when the rebuild reopens the source.
+
+#### `sourceTailPrefetchBytes`
+
+Every seekable HTTP VOD open fetches the last 64 KB of the file beside its head (#281). That covers the small index objects at the end of an MP4. A Matroska file keeps its whole index (the Cues) there, at roughly 20 to 30 bytes per keyframe. Once it is larger than 64 KB, reading it costs one more request in series with the start.
+
+- `LoadOptions(sourceTailPrefetchBytes: 512 * 1024)` covers a three-hour film with a keyframe every second.
+- Values are clamped to 64 KB...4 MB. nil keeps 64 KB.
+- The cost is that many bytes on every open, whether or not the file keeps anything there. On a slow link they compete with the head.
+- A read that needs the tail waits for the fetch only as long as the first byte of the open suggests, then reconnects. A size the link cannot deliver in that time is wasted.
+- A larger tail that times out does not count against the server. Only the default size's failures can stop the engine asking that server for its tail.
+- A file shorter than the size comes back whole, and that is used as the tail.
+- It applies to the playback reader and its reopens. Live and `sequentialOrigin` loads fetch no tail, and a source warmed with `prewarm` keeps the tail the warm fetched.
+
+#### `boundsResumedHeadFetch`
+
+A VOD open asks for the first 32 MB of the file. A load with a start position reads the header from it and then seeks to the resume point. The seek cancels the rest, and a cancelled HTTP/1.1 body takes its connection with it, so the resume point pays a new connection.
+
+With this option such a load asks for the first 4 MB only. If they have arrived by the time of the seek, the request has ended by itself and the seek goes out on the same connection.
+
+- It pays on a fast link with a costly handshake. On a link that has not delivered 4 MB by then, the request is cancelled as before and nothing is gained.
+- It costs one more request when the open itself reads past 4 MB (a large `moov`, large attachments read at open).
+- It is ignored without a start position, on live, and with `heldSourceConnection`.
 
 #### `heldSourceConnection`
 
@@ -3661,7 +3701,7 @@ On an Apple TV 4K (A15, tvOS 27.2.1), `runPerFrameBenchmarks`, wall time per fra
 
 **How it runs** (`EWAPlaneScaler`). One kernel per plane, one pass, no intermediate texture. A threadgroup reads the source samples it needs into threadgroup memory once. Luma runs one lane, CbCr two. Which kernel a plane gets depends on the ratio.
 
-- **A ratio that repeats every 4 outputs or fewer** (2x, 3x, 3/2, 4/3), such as 1080p and 1920x800 to a 4K display, 720p to 4K, 1080p to 1440p. The kernel is generated for the plan, with every tap's weight and offset written into its source, and one thread computes one repeat (a 2x2 block at 2x). It is compiled when the stage is built and kept for the process.
+- **A ratio that repeats every 4 outputs or fewer** (2x, 3x, 3/2, 4/3), such as 1080p and 1920x800 to a 4K display, 720p to 4K, 1080p to 1440p. The kernel is generated for the plan, with every tap's weight and offset written into its source, and one thread computes one repeat (a 2x2 block at 2x). At 2x the thread writes each row's two samples as one texel. The planes and the border run in one concurrent encoder. It is compiled when the stage is built and kept for the process.
 - **A target a few samples off such a ratio**, at most 8 samples smaller on an axis, both sizes even, the aspect within 0.3%. The stage scales at the repeating ratio and centers the picture in the target with a black border. 1916x1036 goes 2x to 3832x2072 inside 3840x2076, a border of 4 and 2 samples. The load logs `[Upscale] EWA Lanczos: 1916x1036 to 3832x2072, centered in 3840x2076 (repeating ratio)`.
 - **Any other ratio** (1904x800 to 3840x1612). One thread per output, with the weights from a table of 1024 entries over the squared distance, interpolated linearly. It costs about ten times the repeating kernel, so a plan never picks EWA at such a ratio (see where it runs). The kernel stays for a GPU whose repeating tile does not fit (below) and for `aetherctl bench`.
 
