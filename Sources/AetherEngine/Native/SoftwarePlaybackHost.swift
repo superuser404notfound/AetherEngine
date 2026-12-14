@@ -467,32 +467,26 @@ final class SoftwarePlaybackHost {
     /// clears `isPlaying` but not the stash), so nothing reads it there.
     var seekLandsPlaying: Bool { inFlightSeekResumeIntent }
 
-    /// Guards isPlaying/stopRequested across demux thread reads and main-actor writes.
-    private let flagsLock = NSLock()
-    nonisolated(unsafe) private var _isPlaying: Bool = false
-    nonisolated(unsafe) private var _stopRequested: Bool = false
+    /// Guards playing/stop/rate flags and wakes the paused demux thread.
+    private nonisolated let transport = RendererTransportFlags()
 
     /// Sodalite#104 round 4: a pause arrived before the first frame, so the loops keep reading until one
     /// is in (`PausedFirstFrame`). Set by `pause()` and by a seek that lands paused (AE#1023), cleared by
     /// `play()`, `stop()`, a seek that lands playing, and the next frame the renderer takes.
     nonisolated private var pausedBeforeFirstFrame: Bool {
-        get { flagsLock.lock(); defer { flagsLock.unlock() }; return _pausedBeforeFirstFrame }
-        set { flagsLock.lock(); _pausedBeforeFirstFrame = newValue; flagsLock.unlock() }
+        get { transport.lock.lock(); defer { transport.lock.unlock() }; return _pausedBeforeFirstFrame }
+        set { transport.lock.lock(); _pausedBeforeFirstFrame = newValue; transport.lock.unlock() }
     }
     nonisolated(unsafe) private var _pausedBeforeFirstFrame = false
 
     /// Clears the flag and says whether it was set, in one step, so the first frame and a `play()` cannot
     /// both act on it.
     nonisolated private func takePausedBeforeFirstFrame() -> Bool {
-        flagsLock.lock(); defer { flagsLock.unlock() }
+        transport.lock.lock(); defer { transport.lock.unlock() }
         let was = _pausedBeforeFirstFrame
         _pausedBeforeFirstFrame = false
         return was
     }
-
-    /// Condition the demux thread waits on while paused so it doesn't
-    /// busy-loop reading packets that would just stack up.
-    private let demuxCondition = NSCondition()
 
     private var videoStreamIndex: Int32 = -1
     /// The audio stream this host actually serves, or -1 when it serves none: the source had no audio
@@ -836,9 +830,7 @@ final class SoftwarePlaybackHost {
         _feedCursor = value
         feedLock.unlock()
         audioLookahead.reset(to: value)
-        demuxCondition.lock()
-        demuxCondition.broadcast()
-        demuxCondition.unlock()
+        transport.broadcast()
     }
 
     /// The live join's placement (#797), compare-and-set on the seek generation: a seek that landed
@@ -852,9 +844,7 @@ final class SoftwarePlaybackHost {
         _feedCursor = value
         feedLock.unlock()
         audioLookahead.reset(to: value)
-        demuxCondition.lock()
-        demuxCondition.broadcast()
-        demuxCondition.unlock()
+        transport.broadcast()
         return true
     }
 
@@ -898,9 +888,7 @@ final class SoftwarePlaybackHost {
         feedLock.lock()
         if _dvrRecoveryTicket == ticket { _dvrRecoveryTicket = nil }
         feedLock.unlock()
-        demuxCondition.lock()
-        demuxCondition.broadcast()
-        demuxCondition.unlock()
+        transport.broadcast()
     }
 
     nonisolated private var sourceEnded: Bool {
@@ -973,9 +961,7 @@ final class SoftwarePlaybackHost {
             _settledSeekGeneration = generation
         }
         feedLock.unlock()
-        demuxCondition.lock()
-        demuxCondition.broadcast()
-        demuxCondition.unlock()
+        transport.broadcast()
     }
 
     /// AE#491: the generation the packet now in the decoder was read under. The decoder callback
@@ -1129,33 +1115,22 @@ final class SoftwarePlaybackHost {
     /// Caching the chosen rate so resume() restores the right speed after a pause without the
     /// host needing to know its history. Lock-guarded: the demux/feeder threads read it at clock
     /// arming so a host rate change between load and arm is not lost (#107).
-    nonisolated(unsafe) private var _lastRate: Float = 1.0
     nonisolated private var lastRate: Float {
-        get { flagsLock.lock(); defer { flagsLock.unlock() }; return _lastRate }
-        set { flagsLock.lock(); _lastRate = newValue; flagsLock.unlock() }
+        get { transport.lastRate }
+        set { transport.lastRate = newValue }
     }
 
     /// Start position captured so the demux loop aligns the synchronizer clock to the first sample's PTS; non-zero resume without this would cause "frozen frame, no audio".
     private var initialClockTime: CMTime = .zero
 
     nonisolated var isPlaying: Bool {
-        get { flagsLock.lock(); defer { flagsLock.unlock() }; return _isPlaying }
-        set {
-            flagsLock.lock(); _isPlaying = newValue; flagsLock.unlock()
-            demuxCondition.lock()
-            demuxCondition.broadcast()
-            demuxCondition.unlock()
-        }
+        get { transport.isPlaying }
+        set { transport.isPlaying = newValue }
     }
 
     nonisolated var stopRequested: Bool {
-        get { flagsLock.lock(); defer { flagsLock.unlock() }; return _stopRequested }
-        set {
-            flagsLock.lock(); _stopRequested = newValue; flagsLock.unlock()
-            demuxCondition.lock()
-            demuxCondition.broadcast()
-            demuxCondition.unlock()
-        }
+        get { transport.stopRequested }
+        set { transport.stopRequested = newValue }
     }
 
     /// Set by the engine on background-enter (iOS keepalive) and cleared on foreground. While true the
@@ -1172,12 +1147,10 @@ final class SoftwarePlaybackHost {
     private var appInBackground = false
     nonisolated(unsafe) private var _backgroundAudioOnly = false
     nonisolated var backgroundAudioOnly: Bool {
-        get { flagsLock.lock(); defer { flagsLock.unlock() }; return _backgroundAudioOnly }
+        get { transport.lock.lock(); defer { transport.lock.unlock() }; return _backgroundAudioOnly }
         set {
-            flagsLock.lock(); _backgroundAudioOnly = newValue; flagsLock.unlock()
-            demuxCondition.lock()
-            demuxCondition.broadcast()
-            demuxCondition.unlock()
+            transport.lock.lock(); _backgroundAudioOnly = newValue; transport.lock.unlock()
+            transport.broadcast()
         }
     }
 
@@ -2260,14 +2233,9 @@ final class SoftwarePlaybackHost {
     /// The rate and the flush count go in the line because they are what the next field log needs to
     /// separate a zeroed rate from a timebase that stalled under a deactivated audio session.
     private func restartStalledClock() {
-        guard let aOut = audioOutput else { return }
-        EngineLog.emit(
-            "[SWHost] AE#549: the clock stopped without a pause of ours; restarting at "
-            + "\(String(format: "%.3f", aOut.currentTimeSeconds))s rate=\(lastRate) "
-            + "(was \(aOut.rate), renderer self-flushes=\(aOut.automaticFlushCount))",
-            category: .swPlayback
+        RendererClockResume.restartStalledClock(
+            audioOutput: audioOutput, rate: lastRate, logPrefix: "[SWHost]"
         )
-        aOut.seekClock(to: aOut.currentTime, rate: lastRate)
     }
 
     func pause() {
@@ -2410,14 +2378,10 @@ final class SoftwarePlaybackHost {
     }
 
     private func parkClockNow(notAfter latest: Double = .infinity) {
-        guard !stopRequested, let aOut = audioOutput else { return }
-        aOut.pause(notAfter: latest)
+        guard !stopRequested,
+              RendererClockResume.parkClockNow(audioOutput: audioOutput, notAfter: latest, logPrefix: "[SWHost]")
+        else { return }
         rate = 0
-        EngineLog.emit(
-            "[SWHost] end of media: clock parked at "
-            + "\(String(format: "%.3f", aOut.currentTimeSeconds))s",
-            category: .swPlayback
-        )
     }
 
     /// Background-enter (iOS keepalive): keep audio flowing, stop feeding video. The demux loop reads the flag.
@@ -3392,7 +3356,7 @@ final class SoftwarePlaybackHost {
         let aOut = audioOutput
         let aIdx = audioStreamIndex
         let rndr = renderer
-        let condition = demuxCondition
+        let condition = transport.condition
         let initialClock = initialClockTime
         // Read at arm time, not captured: a host setRate between load and arming must reach
         // the anchor (the eager synchronizer call it replaced is gated on clockArmed, #107).

@@ -732,23 +732,30 @@ final class DualLayerVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
     /// and the in-place result is bit-identical to the pool's. Whether a tvOS or iOS player ever vends a
     /// buffer it still reads is not measured (`docs/dolby-vision-fel.md` §5.2.4); `AETHER_FEL_OUTPUT_INPLACE=0`
     /// turns it off for that comparison. The parameter itself defaults to off.
-    func openExternalBaseLayer(
-        codecpar: UnsafePointer<AVCodecParameters>, timeBase: AVRational, frameRate: Double?,
-        composeInPlace: Bool = false,
+    /// Shared open validation and state initialization for both `open(stream:)` and
+    /// `openExternalBaseLayer(...)`. Returns whether `codecpar` carries an hvcC extradata record.
+    private func prepareOpen(
+        codecpar: UnsafePointer<AVCodecParameters>?,
+        timeBase: AVRational,
+        frameRate: Double?,
         onFrame: @escaping DecodedFrameHandler
-    ) throws {
+    ) throws -> Bool {
         lock.lock()
         let closed = isClosed
         let hasComposer = composer != nil
         lock.unlock()
         guard !closed else { throw VideoDecoderError.decoderClosed }
+        // Fail fast if no composer (no Metal device or shader compilation failed).
+        // The host can then fall back to the native 8.1 route instead of decoding the EL for nothing.
         guard hasComposer else {
             EngineLog.emit("[DualLayerVideoDecoder] No composer available; FEL composition disabled", category: .swPlayback)
             throw VideoDecoderError.composerUnavailable
         }
-        lock.lock()
-        declaredFormat = (ColorDescription(codecpar: codecpar), codecpar.pointee.codec_id, codecpar.pointee.profile)
-        lock.unlock()
+        if let codecpar {
+            lock.lock()
+            declaredFormat = (ColorDescription(codecpar: codecpar), codecpar.pointee.codec_id, codecpar.pointee.profile)
+            lock.unlock()
+        }
         self.onFrame = { [weak self] buffer, pts, extra in
             self?.reportDecodedFormat(buffer)
             onFrame(buffer, pts, extra)
@@ -756,10 +763,27 @@ final class DualLayerVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         lock.lock()
         self.timeBase = timeBase
         streamFrameRate = frameRate
-        if let frameRate, frameRate.isFinite, frameRate > 0 { deadlineFrameInterval = 1 / frameRate }
-        if codecpar.pointee.extradata_size > 23, let ed = codecpar.pointee.extradata, ed[0] == 1 {
-            pictureAlignment.seedBaseParameterSets(parseHVCCParameterSets(ed, Int(codecpar.pointee.extradata_size)))
+        // Only an hvcC record can build the session up front. Extradata of that size that is something
+        // else (an Annex B parameter-set blob, say) takes the in-band path, where the parameter
+        // sets are read from the packets, instead of throwing out of `open`.
+        var hasHVCC = false
+        if let par = codecpar?.pointee, par.extradata_size > 23, let ed = par.extradata, ed[0] == 1 {
+            hasHVCC = true
+            // hvcC: the base layer's SPS/PPS may never repeat in band.
+            pictureAlignment.seedBaseParameterSets(parseHVCCParameterSets(ed, Int(par.extradata_size)))
         }
+        lock.unlock()
+        return hasHVCC
+    }
+
+    func openExternalBaseLayer(
+        codecpar: UnsafePointer<AVCodecParameters>, timeBase: AVRational, frameRate: Double?,
+        composeInPlace: Bool = false,
+        onFrame: @escaping DecodedFrameHandler
+    ) throws {
+        _ = try prepareOpen(codecpar: codecpar, timeBase: timeBase, frameRate: frameRate, onFrame: onFrame)
+        lock.lock()
+        if let frameRate, frameRate.isFinite, frameRate > 0 { deadlineFrameInterval = 1 / frameRate }
         externalBaseLayerTimeBase = timeBase
         externalBaseLayerComposesInPlace = composeInPlace
         // No primary session to open or to wait for: the host hands the decoded frames in.
@@ -786,43 +810,15 @@ final class DualLayerVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
     // MARK: - Lifecycle
 
     func open(stream: UnsafeMutablePointer<AVStream>, onFrame: @escaping DecodedFrameHandler) throws {
-        // Single use: refuse before touching `stream` or mutating anything.
-        lock.lock()
-        let closed = isClosed
-        let hasComposer = composer != nil
-        lock.unlock()
-        guard !closed else { throw VideoDecoderError.decoderClosed }
-        // Fail fast if no composer (no Metal device or shader compilation failed).
-        // The host can then fall back to the native 8.1 route instead of decoding the EL for nothing.
-        guard hasComposer else {
-            EngineLog.emit("[DualLayerVideoDecoder] No composer available; FEL composition disabled", category: .swPlayback)
-            throw VideoDecoderError.composerUnavailable
-        }
-        (primaryDecoder as? HardwareVideoDecoder)?.useCustomBlockSource = true
-        if let codecpar = stream.pointee.codecpar {
-            lock.lock()
-            declaredFormat = (ColorDescription(codecpar: codecpar), codecpar.pointee.codec_id, codecpar.pointee.profile)
-            lock.unlock()
-        }
-        self.onFrame = { [weak self] buffer, pts, extra in
-            self?.reportDecodedFormat(buffer)
-            onFrame(buffer, pts, extra)
-        }
-        lock.lock()
-        self.timeBase = stream.pointee.time_base
         let avgRate = stream.pointee.avg_frame_rate
-        streamFrameRate = avgRate.num > 0 && avgRate.den > 0 ? Double(avgRate.num) / Double(avgRate.den) : nil
-        // Only an hvcC record can build the session up front. Extradata of that size that is something
-        // else (an Annex B parameter-set blob, say) takes the in-band path, where the parameter
-        // sets are read from the packets, instead of throwing out of `open`.
-        var hasHVCC = false
-        if (stream.pointee.codecpar?.pointee.extradata_size ?? 0) > 23,
-           let par = stream.pointee.codecpar?.pointee, let ed = par.extradata, ed[0] == 1 {
-            hasHVCC = true
-            // hvcC: the base layer's SPS/PPS may never repeat in band.
-            pictureAlignment.seedBaseParameterSets(parseHVCCParameterSets(ed, Int(par.extradata_size)))
-        }
-        lock.unlock()
+        let frameRate: Double? = avgRate.num > 0 && avgRate.den > 0 ? Double(avgRate.num) / Double(avgRate.den) : nil
+        let hasHVCC = try prepareOpen(
+            codecpar: stream.pointee.codecpar,
+            timeBase: stream.pointee.time_base,
+            frameRate: frameRate,
+            onFrame: onFrame
+        )
+        (primaryDecoder as? HardwareVideoDecoder)?.useCustomBlockSource = true
 
         if hasHVCC {
             // `HardwareVideoDecoder.open` builds the VT session; it synchronizes
@@ -1039,6 +1035,24 @@ final class DualLayerVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
     // `close()` runs, so re-check `isClosed` before opening and again before
     // installing — a post-close open is torn down immediately instead of
     // leaving a live VT session in a closed decoder.
+    private static func extractHEVCParameterSets(
+        from packet: UnsafeMutablePointer<AVPacket>,
+        vps: inout [UInt8]?, sps: inout [UInt8]?, pps: inout [UInt8]?
+    ) -> Bool {
+        guard let data = packet.pointee.data, packet.pointee.size > 4 else { return false }
+        A53SEIParser.forEachNAL(data, Int(packet.pointee.size), .lengthPrefixed(size: 4)) { nal, len in
+            let nalType = (nal[0] >> 1) & 0x3F
+            let bytes = [UInt8](UnsafeBufferPointer(start: nal, count: len))
+            switch nalType {
+            case 32: vps = bytes
+            case 33: sps = bytes
+            case 34: pps = bytes
+            default: break
+            }
+        }
+        return true
+    }
+
     private func ensurePrimaryDecoder(from packet: UnsafeMutablePointer<AVPacket>) {
         lock.lock()
         guard !primaryDecoderInitialized, !isClosed, primaryOpenFailure == nil else { lock.unlock(); return }
@@ -1047,19 +1061,7 @@ final class DualLayerVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         var p = blPPS
         let tb = timeBase
         lock.unlock()
-        guard let data = packet.pointee.data, packet.pointee.size > 4 else { return }
-        let size = Int(packet.pointee.size)
-
-        A53SEIParser.forEachNAL(data, size, .lengthPrefixed(size: 4)) { nal, len in
-            let nalType = (nal[0] >> 1) & 0x3F
-            let bytes = [UInt8](UnsafeBufferPointer(start: nal, count: len))
-            switch nalType {
-            case 32: v = bytes
-            case 33: s = bytes
-            case 34: p = bytes
-            default: break
-            }
-        }
+        guard Self.extractHEVCParameterSets(from: packet, vps: &v, sps: &s, pps: &p) else { return }
 
         guard let vv = v, let ss = s, let pp = p else {
             // Incomplete set: accumulate what this packet carried for the next one.
@@ -1080,7 +1082,7 @@ final class DualLayerVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
             blPPS = pp
             if isClosed || primaryDecoderInitialized {
                 // Lost the race with `close()` (or another opener): the session
-                // just built belongs to a closed decoder — tear it down outside
+                // just built belongs to a closed decoder; tear it down outside
                 // the lock instead of marking it initialized.
                 lock.unlock()
                 primaryDecoder.close()
@@ -1122,19 +1124,7 @@ final class DualLayerVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         let sessionLost = _onSessionLost
         let tb = timeBase
         lock.unlock()
-        guard let data = packet.pointee.data, packet.pointee.size > 4 else { return }
-        let size = Int(packet.pointee.size)
-
-        A53SEIParser.forEachNAL(data, size, .lengthPrefixed(size: 4)) { nal, len in
-            let nalType = (nal[0] >> 1) & 0x3F
-            let bytes = [UInt8](UnsafeBufferPointer(start: nal, count: len))
-            switch nalType {
-            case 32: v = bytes
-            case 33: s = bytes
-            case 34: p = bytes
-            default: break
-            }
-        }
+        guard Self.extractHEVCParameterSets(from: packet, vps: &v, sps: &s, pps: &p) else { return }
 
         guard let vv = v, let ss = s, let pp = p else {
             lock.lock()
@@ -1735,27 +1725,14 @@ final class DualLayerVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
             // Whether the access unit at this time carried no enhancement layer. Consumed either way, but
             // an enhancement frame already queued for this time wins over it: that frame is a partner.
             let absentInAU = takeEnhancementAbsent(key: key)
-            let mKey: Int64?
-            if elFrameQueue[key] != nil {
-                mKey = key
-            } else {
-                // Search within +/- 300 ticks (~3.3ms) for clock jitter tolerance
-                mKey = elFrameQueue.keys.first(where: { FrameSideDataRing.isWithinJitter($0, key) })
-            }
-
-            if let mKey, let elBuffer = elFrameQueue.removeValue(forKey: mKey) {
+            if let mKey = Self.matchingKey(for: key, in: elFrameQueue),
+               let elBuffer = elFrameQueue.removeValue(forKey: mKey) {
                 // Matching EL frame is already ready: compose on the Metal GPU outside the lock
-                guard let params = takeParams(key: key) else {
-                    // Missing RPU metadata: do NOT synthesize identity NLQ. Emit base layer directly.
-                    EngineLog.emit("[DualLayerVideoDecoder] bypass, missing RPU: key=\(key)", category: .swPlayback, level: .verbose)
-                    summaryBypassNoRPU += 1
-                    noteSettledBaseLayer(key: key)
-                    primary = .bypass(BypassRequest(ticket: ticket, epoch: epoch, buffer: baseBuffer, pts: pts, hdr10Data: hdr10Data, dmNAL: baseLayerNAL, reason: "missing-rpu"))
-                    return (primary, collectDueBypassesAndRearm(clock: clock))
-                }
-                let frameIndex = nextComposeFrameIndex(pts: pts)
-                noteSettledBaseLayer(key: key)
-                primary = .compose(ComposeRequest(ticket: ticket, epoch: epoch, base: baseBuffer, enhancement: elBuffer, params: params, frameIndex: frameIndex, pts: pts, hdr10Data: hdr10Data, dmNAL: dmNAL, baseLayerNAL: baseLayerNAL, arrived: "base layer arrived last", composesIntoBase: composesIntoBaseBuffers))
+                primary = resolveComposeOutcome(
+                    key: key, ticket: ticket, epoch: epoch,
+                    base: baseBuffer, enhancement: elBuffer, pts: pts,
+                    hdr10Data: hdr10Data, dmNAL: dmNAL, baseLayerNAL: baseLayerNAL,
+                    arrived: "base layer arrived last")
             } else if absentInAU {
                 // Nothing queued and the access unit carried no enhancement layer: nothing is coming,
                 // so it goes out now.
@@ -1791,14 +1768,7 @@ final class DualLayerVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         for req in due {
             fulfilBypass(req)
         }
-        switch outcome {
-        case .queued:
-            break
-        case .bypass(let req):
-            fulfilBypass(req)
-        case .compose(let req):
-            runCompose(req)
-        }
+        dispatchPairingOutcome(outcome)
         maybeEmitSummary()
     }
 
@@ -1824,28 +1794,16 @@ final class DualLayerVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
                 summaryDropStaleEL += 1
                 return .queued
             }
-            var matchingBlKey: Int64?
-            if blFrameQueue[key] != nil {
-                matchingBlKey = key
-            } else {
-                matchingBlKey = blFrameQueue.keys.first(where: { FrameSideDataRing.isWithinJitter($0, key) })
-            }
-
-            if let mKey = matchingBlKey, let waiting = blFrameQueue.removeValue(forKey: mKey) {
+            if let mKey = Self.matchingKey(for: key, in: blFrameQueue),
+               let waiting = blFrameQueue.removeValue(forKey: mKey) {
                 // Base Layer frame was waiting: compose on the Metal GPU outside the lock,
                 // under the ticket its arrival took.
-                let epoch = _feedEpoch
-                let dmNAL = waiting.side.dmNAL
-                guard let params = takeParams(key: mKey) else {
-                    // Missing RPU metadata: do NOT synthesize identity NLQ. Emit base layer directly.
-                    EngineLog.emit("[DualLayerVideoDecoder] bypass, missing RPU: key=\(mKey)", category: .swPlayback, level: .verbose)
-                    summaryBypassNoRPU += 1
-                    noteSettledBaseLayer(key: mKey)
-                    return .bypass(BypassRequest(ticket: waiting.ticket, epoch: epoch, buffer: waiting.buffer, pts: waiting.pts, hdr10Data: waiting.side.hdr10Data, dmNAL: waiting.side.baseLayerNAL, reason: "missing-rpu"))
-                }
-                let frameIndex = nextComposeFrameIndex(pts: waiting.pts)
-                noteSettledBaseLayer(key: mKey)
-                return .compose(ComposeRequest(ticket: waiting.ticket, epoch: epoch, base: waiting.buffer, enhancement: elBuffer, params: params, frameIndex: frameIndex, pts: waiting.pts, hdr10Data: waiting.side.hdr10Data, dmNAL: dmNAL, baseLayerNAL: waiting.side.baseLayerNAL, arrived: "enhancement layer arrived last", composesIntoBase: composesIntoBaseBuffers))
+                return resolveComposeOutcome(
+                    key: mKey, ticket: waiting.ticket, epoch: _feedEpoch,
+                    base: waiting.buffer, enhancement: elBuffer, pts: waiting.pts,
+                    hdr10Data: waiting.side.hdr10Data, dmNAL: waiting.side.dmNAL,
+                    baseLayerNAL: waiting.side.baseLayerNAL,
+                    arrived: "enhancement layer arrived last")
             } else {
                 // Base Layer frame has not arrived yet: queue EL frame under its own larger cap
                 EngineLog.emit("[DualLayerVideoDecoder] queued enhancement layer: pts=\(String(format: "%.3f", pts.seconds)) key=\(key), blCount=\(blFrameQueue.count)", category: .swPlayback, level: .verbose)
@@ -1866,6 +1824,42 @@ final class DualLayerVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
             }
         }()
 
+        dispatchPairingOutcome(outcome)
+        maybeEmitSummary()
+    }
+
+    private static func matchingKey<V>(for key: Int64, in queue: [Int64: V]) -> Int64? {
+        if queue[key] != nil { return key }
+        // Search within +/- 300 ticks (~3.3ms) for clock jitter tolerance
+        return queue.keys.first(where: { FrameSideDataRing.isWithinJitter($0, key) })
+    }
+
+    /// Caller holds `lock`. Resolves RPU params for a paired BL+EL frame into either a compose
+    /// request or a missing-RPU bypass.
+    private func resolveComposeOutcome(
+        key: Int64, ticket: UInt64, epoch: UInt64,
+        base: CVPixelBuffer, enhancement: CVPixelBuffer, pts: CMTime,
+        hdr10Data: Data?, dmNAL: [UInt8]?, baseLayerNAL: [UInt8]?, arrived: String
+    ) -> PairingOutcome {
+        guard let params = takeParams(key: key) else {
+            // Missing RPU metadata: do NOT synthesize identity NLQ. Emit base layer directly.
+            EngineLog.emit("[DualLayerVideoDecoder] bypass, missing RPU: key=\(key)", category: .swPlayback, level: .verbose)
+            summaryBypassNoRPU += 1
+            noteSettledBaseLayer(key: key)
+            return .bypass(BypassRequest(
+                ticket: ticket, epoch: epoch, buffer: base, pts: pts,
+                hdr10Data: hdr10Data, dmNAL: baseLayerNAL, reason: "missing-rpu"))
+        }
+        let frameIndex = nextComposeFrameIndex(pts: pts)
+        noteSettledBaseLayer(key: key)
+        return .compose(ComposeRequest(
+            ticket: ticket, epoch: epoch, base: base, enhancement: enhancement,
+            params: params, frameIndex: frameIndex, pts: pts, hdr10Data: hdr10Data,
+            dmNAL: dmNAL, baseLayerNAL: baseLayerNAL, arrived: arrived,
+            composesIntoBase: composesIntoBaseBuffers))
+    }
+
+    private func dispatchPairingOutcome(_ outcome: PairingOutcome) {
         switch outcome {
         case .queued:
             break
@@ -1874,7 +1868,6 @@ final class DualLayerVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         case .compose(let req):
             runCompose(req)
         }
-        maybeEmitSummary()
     }
 
     /// Resolves what one packet's RPU means for its frame and records it for pairing. Runs in decode order,
@@ -2906,6 +2899,7 @@ final class DualLayerVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         return deadlineSweepScheduled ? sweepFireUptime : nil
     }
+    /// How many access units are noted as having no enhancement layer.
     var absentEnhancementKeyCountForTesting: Int { lock.lock(); defer { lock.unlock() }; return elAbsentKeys.count }
 
     /// One call is one packet, in decode order: a nil `params` is a packet with a missing RPU (or, with

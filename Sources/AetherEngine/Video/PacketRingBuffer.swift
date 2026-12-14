@@ -609,9 +609,7 @@ final class PacketRingBuffer: @unchecked Sendable {
 
     /// A write that failed because the volume or the quota has no room, which freeing a chunk can cure.
     static func isOutOfSpace(_ error: Error) -> Bool {
-        let nsError = error as NSError
-        return nsError.domain == NSPOSIXErrorDomain
-            && (nsError.code == Int(ENOSPC) || nsError.code == Int(EDQUOT))
+        SegmentCache.isOutOfSpace(error)
     }
 
     /// `writeLock` held. A failure that eviction cannot cure drops only its packet, so a steady one

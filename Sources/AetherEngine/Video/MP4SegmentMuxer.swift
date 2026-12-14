@@ -465,7 +465,7 @@ final class MP4SegmentMuxer {
         do {
             firstFd = try Self.openPosix(path: firstPath)
         } catch {
-            if Self.isOutOfSpace(error) { onStorageExhausted?() }
+            if SegmentCache.isOutOfSpace(error) { onStorageExhausted?() }
             throw error
         }
         self.fd = firstFd
@@ -1218,7 +1218,7 @@ final class MP4SegmentMuxer {
             byteCounter.currentPath = nextPath
             byteCounter.ownedPaths.insert(nextPath)
         } catch {
-            if Self.isOutOfSpace(error) { byteCounter.onStorageExhausted?() }
+            if SegmentCache.isOutOfSpace(error) { byteCounter.onStorageExhausted?() }
             // isWedged: splitter would silently discard next fragment bytes until the pump failed a cut later.
             EngineLog.emit(
                 "[MP4SegmentMuxer] open next staging file seg-\(nextIdx) FAILED: \(error)",
@@ -1302,11 +1302,6 @@ final class MP4SegmentMuxer {
             throw MuxerError.openStagingFileFailed(errno: errno)
         }
         return fd
-    }
-
-    private static func isOutOfSpace(_ error: Error) -> Bool {
-        if case MuxerError.openStagingFileFailed(let code) = error { return code == ENOSPC }
-        return false
     }
 
     // MARK: - Internal cleanup

@@ -76,52 +76,26 @@ final class SpatialAudioBridge: AudioTranscodingBridge, @unchecked Sendable {
     /// ahead of `limiter`, whose ceiling it already holds, so the limiter has nothing left to do. The
     /// processor looks 5 ms ahead and delays the bed by as much, which only an audio-only session can
     /// afford, so the video hosts never set a gain.
-    private struct Normalization {
-        var gainDB: Double?
-        var processor: NormalizationGainProcessor?
-        /// Figures of processors a seek replaced.
-        var carried = NormalizationGainProcessor.Statistics()
-    }
-    private let normalization = OSAllocatedUnfairLock(initialState: Normalization())
+    private let normalization = NormalizationGainStage()
 
     var normalizationGainDB: Double? {
-        get { normalization.withLock { $0.gainDB } }
-        set {
-            let processor = normalization.withLock { state -> NormalizationGainProcessor? in
-                state.gainDB = newValue
-                return state.processor
-            }
-            processor?.setGainDB(newValue ?? 0)
-        }
+        get { normalization.gainDB }
+        set { normalization.gainDB = newValue }
     }
 
-    var normalizationStatistics: NormalizationGainProcessor.Statistics? {
-        normalization.withLock { state in
-            guard let current = state.processor?.statistics else {
-                return state.carried.frames > 0 ? state.carried : nil
-            }
-            return state.carried.merged(with: current)
-        }
-    }
+    var normalizationStatistics: NormalizationGainProcessor.Statistics? { normalization.statistics }
 
     /// Caller holds `opLock`. Built on first use once a gain was set; a cleared gain keeps the
     /// processor at 0 dB, as on the PCM decode.
     private func normalizationProcessor(channels: Int) -> NormalizationGainProcessor? {
-        normalization.withLock { state in
-            if let processor = state.processor { return processor }
-            guard state.gainDB != nil, channels > 0 else { return nil }
-            let processor = NormalizationGainProcessor(
-                gainDB: state.gainDB ?? 0, sampleRate: Double(Self.sampleRate), channels: channels)
-            state.processor = processor
-            return processor
-        }
+        normalization.processor(sampleRate: Double(Self.sampleRate), channels: channels, rebuildOnFormatChange: false)
     }
 
     /// Caller holds `opLock`. At the end of the source the processor still holds its last 5 ms in the
     /// delay line; silence behind them pushes them out, as `AudioDecoder.drain` does for the PCM decode.
     private func padNormalizationTail() {
         guard encoderStartFrame != nil,
-              let lookahead = normalization.withLock({ $0.processor?.lookaheadFrames }), lookahead > 0 else { return }
+              let lookahead = normalization.currentProcessor?.lookaheadFrames, lookahead > 0 else { return }
         output.ensureCapacity(pendingFrames + lookahead, keeping: pendingFrames)
         for plane in output.planes { (plane + pendingFrames).update(repeating: 0, count: lookahead) }
         pendingFrames += lookahead
@@ -130,10 +104,7 @@ final class SpatialAudioBridge: AudioTranscodingBridge, @unchecked Sendable {
     /// Caller holds `opLock`. The delay line holds audio from before the seek; the next chunk builds
     /// a fresh one.
     private func resetNormalization() {
-        normalization.withLock { state in
-            if let old = state.processor { state.carried = state.carried.merged(with: old.statistics) }
-            state.processor = nil
-        }
+        normalization.reset()
     }
 
     /// Rendered bed awaiting the encoder. TrueHD decodes one 40-frame access unit per block, 1200

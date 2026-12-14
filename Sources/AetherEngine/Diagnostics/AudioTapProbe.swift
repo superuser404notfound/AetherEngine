@@ -36,74 +36,30 @@ public enum AudioTapProbe {
             throw ProbeError.noInitSegment
         }
 
-        final class Sink: @unchecked Sendable {
-            let lock = NSLock()
-            var samples: [Float] = []
-            var buffers = 0
-            var discontinuities = 0
-            var dialogueBuffers = 0
-            var firstSource: Double?
-            var lastSource: Double = 0
-            var lastEmittedEndPTS: Double = 0
-        }
-        let sink = Sink()
+        let sink = ProbeSink()
         let decoder = AudioTapSegmentDecoder(channels: channels)
 
         let deps = LoopbackAudioReader.Dependencies(
             // As-fast-as-available: the synthetic playhead trails the decode position by
             // (lead - 1 s), so the pacing gate always decides decodeNext until the producer
             // runs out of segments.
-            playhead: { [sink] in
-                sink.lock.lock(); defer { sink.lock.unlock() }
-                return max(0, sink.lastEmittedEndPTS - (AudioTapDefaults.leadSeconds - 1))
-            },
+            playhead: { [sink] in sink.playhead() },
             shiftSeconds: { [weak session] in session?.playlistShiftSeconds ?? 0 },
             anchorIndex: { t in provider.segmentIndex(forPlaylistTime: t) },
             initData: { idx in cache.initData(versionID: cache.initVersionID(forSegment: idx)) },
             segmentData: { idx in cache.peek(index: idx) },
             highestStoredIndex: { cache.highestStoredIndex },
             decodeSegment: { initBlob, seg in decoder.decode(initData: initBlob, segment: seg) },
-            emit: { [sink] buf in
-                sink.lock.lock(); defer { sink.lock.unlock() }
-                sink.buffers += 1
-                if buf.discontinuity { sink.discontinuities += 1 }
-                if buf.channels == .dialogue { sink.dialogueBuffers += 1 }
-                if sink.firstSource == nil { sink.firstSource = buf.sourceTime }
-                sink.lastSource = buf.sourceTime
-                sink.lastEmittedEndPTS = buf.sourceTime
-                    + Double(buf.buffer.frameLength) / AudioTapDefaults.sampleRate
-                let n = Int(buf.buffer.frameLength)
-                sink.samples.append(contentsOf: UnsafeBufferPointer(
-                    start: buf.buffer.floatChannelData![0], count: n))
-            }
+            emit: { [sink] buf in sink.emit(buf) }
         )
         let reader = LoopbackAudioReader(deps: deps)
         reader.start()
 
         // Until `durationSeconds` of PCM exist or 3x that in wall-clock elapsed.
-        let deadline = Date().addingTimeInterval(durationSeconds * 3)
-        while Date() < deadline {
-            Thread.sleep(forTimeInterval: 0.5)
-            sink.lock.lock()
-            let seconds = Double(sink.samples.count) / AudioTapDefaults.sampleRate
-            sink.lock.unlock()
-            if seconds >= durationSeconds { break }
-        }
+        sink.waitUntil(durationSeconds: durationSeconds)
         reader.stop()
 
-        sink.lock.lock()
-        defer { sink.lock.unlock() }
-        let seconds = Double(sink.samples.count) / AudioTapDefaults.sampleRate
-        guard writeFloat32WAV(samples: sink.samples,
-                              sampleRate: Int(AudioTapDefaults.sampleRate), to: outPath) else {
-            throw ProbeError.wavWriteFailed(outPath)
-        }
-        return "audiotap: buffers=\(sink.buffers) "
-            + "pcmSeconds=\(String(format: "%.2f", seconds)) "
-            + "discontinuities=\(sink.discontinuities) "
-            + "dialogue=\(sink.dialogueBuffers)/\(sink.buffers) "
-            + "sourceTime=[\(sink.firstSource ?? -1) ... \(sink.lastSource)] "
-            + "wrote=\(outPath)"
+        return try sink.writeAndFormat(label: "audiotap", outPath: outPath)
     }
 
     /// What the software-path tap delivered. `run` / `runRemote` report the same numbers as a
@@ -203,90 +159,85 @@ public enum AudioTapProbe {
     /// decode position so the reader decodes as-fast-as-available, the same trick as `run`.
     public static func runRemote(url: URL, durationSeconds: Double, outPath: String,
                                  channels: AudioTapChannels = .downmix) throws -> String {
-        final class Sink: @unchecked Sendable {
-            let lock = NSLock()
-            var samples: [Float] = []
-            var buffers = 0
-            var discontinuities = 0
-            var dialogueBuffers = 0
-            var firstSource: Double?
-            var lastSource: Double = 0
-            var lastEmittedEndPTS: Double = 0
-        }
-        let sink = Sink()
+        let sink = ProbeSink()
         let fetcher = AudioTapHLSFetcher()
         let decoder = AudioTapSegmentDecoder(channels: channels)
         let base = AudioTapBaseBox(url)
 
         let deps = AudioTapHLSReader.Dependencies(
-            playhead: { [sink] in
-                sink.lock.lock(); defer { sink.lock.unlock() }
-                return max(0, sink.lastEmittedEndPTS - (AudioTapDefaults.leadSeconds - 1))
-            },
+            playhead: { [sink] in sink.playhead() },
             mediaURL: url,
             fetchPlaylist: { u in
-                let (playlist, finalURL) = try await fetcher.fetchPlaylist(u)
-                if let audioURI = AudioTapHLSVariantResolver.pickAudioURI(from: playlist),
-                   let audioURL = HLSPlaylistParser.resolve(uri: audioURI, against: finalURL) {
-                    let (mediaPlaylist, mediaFinal) = try await fetcher.fetchPlaylist(audioURL)
-                    base.set(mediaFinal)
-                    guard case .media(let media) = mediaPlaylist else {
-                        throw AudioTapHLSFetcher.FetchError.invalidPlaylist("expected media playlist")
-                    }
-                    return media
-                }
-                base.set(finalURL)
-                guard case .media(let media) = playlist else {
-                    throw AudioTapHLSFetcher.FetchError.invalidPlaylist("expected media playlist")
-                }
-                return media
+                try await fetcher.fetchAudioMediaPlaylist(from: u, updating: base)
             },
             fetchSegment: { uri, crypt in
-                guard let segURL = HLSPlaylistParser.resolve(uri: uri, against: base.get()) else {
-                    throw AudioTapHLSFetcher.FetchError.unresolvable
-                }
-                return try await fetcher.fetchSegment(segURL, crypt: crypt, base: base.get())
+                try await fetcher.fetchResolvedSegment(uri: uri, crypt: crypt, base: base)
             },
             decodeSegment: { decoder.decode(selfContainedSegment: $0) },
-            emit: { [sink] buf in
-                sink.lock.lock(); defer { sink.lock.unlock() }
-                sink.buffers += 1
-                if buf.discontinuity { sink.discontinuities += 1 }
-                if buf.channels == .dialogue { sink.dialogueBuffers += 1 }
-                if sink.firstSource == nil { sink.firstSource = buf.sourceTime }
-                sink.lastSource = buf.sourceTime
-                sink.lastEmittedEndPTS = buf.sourceTime
-                    + Double(buf.buffer.frameLength) / AudioTapDefaults.sampleRate
-                let n = Int(buf.buffer.frameLength)
-                sink.samples.append(contentsOf: UnsafeBufferPointer(
-                    start: buf.buffer.floatChannelData![0], count: n))
-            })
+            emit: { [sink] buf in sink.emit(buf) })
         let reader = AudioTapHLSReader(deps: deps)
         reader.start()
 
-        let deadline = Date().addingTimeInterval(durationSeconds * 3)
-        while Date() < deadline {
-            Thread.sleep(forTimeInterval: 0.5)
-            sink.lock.lock()
-            let seconds = Double(sink.samples.count) / AudioTapDefaults.sampleRate
-            sink.lock.unlock()
-            if seconds >= durationSeconds { break }
-        }
+        sink.waitUntil(durationSeconds: durationSeconds)
         reader.stop()
 
-        sink.lock.lock()
-        defer { sink.lock.unlock() }
-        let seconds = Double(sink.samples.count) / AudioTapDefaults.sampleRate
-        guard writeFloat32WAV(samples: sink.samples,
-                              sampleRate: Int(AudioTapDefaults.sampleRate), to: outPath) else {
-            throw ProbeError.wavWriteFailed(outPath)
+        return try sink.writeAndFormat(label: "audiotap(remote)", outPath: outPath)
+    }
+
+    private final class ProbeSink: @unchecked Sendable {
+        private let lock = NSLock()
+        private var samples: [Float] = []
+        private var buffers = 0
+        private var discontinuities = 0
+        private var dialogueBuffers = 0
+        private var firstSource: Double?
+        private var lastSource: Double = 0
+        private var lastEmittedEndPTS: Double = 0
+
+        func playhead() -> Double {
+            lock.lock(); defer { lock.unlock() }
+            return max(0, lastEmittedEndPTS - (AudioTapDefaults.leadSeconds - 1))
         }
-        return "audiotap(remote): buffers=\(sink.buffers) "
-            + "pcmSeconds=\(String(format: "%.2f", seconds)) "
-            + "discontinuities=\(sink.discontinuities) "
-            + "dialogue=\(sink.dialogueBuffers)/\(sink.buffers) "
-            + "sourceTime=[\(sink.firstSource ?? -1) ... \(sink.lastSource)] "
-            + "wrote=\(outPath)"
+
+        func emit(_ buf: AudioTapBuffer) {
+            lock.lock(); defer { lock.unlock() }
+            buffers += 1
+            if buf.discontinuity { discontinuities += 1 }
+            if buf.channels == .dialogue { dialogueBuffers += 1 }
+            if firstSource == nil { firstSource = buf.sourceTime }
+            lastSource = buf.sourceTime
+            lastEmittedEndPTS = buf.sourceTime
+                + Double(buf.buffer.frameLength) / AudioTapDefaults.sampleRate
+            let n = Int(buf.buffer.frameLength)
+            samples.append(contentsOf: UnsafeBufferPointer(
+                start: buf.buffer.floatChannelData![0], count: n))
+        }
+
+        func waitUntil(durationSeconds: Double) {
+            let deadline = Date().addingTimeInterval(durationSeconds * 3)
+            while Date() < deadline {
+                Thread.sleep(forTimeInterval: 0.5)
+                lock.lock()
+                let seconds = Double(samples.count) / AudioTapDefaults.sampleRate
+                lock.unlock()
+                if seconds >= durationSeconds { break }
+            }
+        }
+
+        func writeAndFormat(label: String, outPath: String) throws -> String {
+            lock.lock(); defer { lock.unlock() }
+            let seconds = Double(samples.count) / AudioTapDefaults.sampleRate
+            guard AudioTapProbe.writeFloat32WAV(samples: samples,
+                                                sampleRate: Int(AudioTapDefaults.sampleRate), to: outPath) else {
+                throw ProbeError.wavWriteFailed(outPath)
+            }
+            return "\(label): buffers=\(buffers) "
+                + "pcmSeconds=\(String(format: "%.2f", seconds)) "
+                + "discontinuities=\(discontinuities) "
+                + "dialogue=\(dialogueBuffers)/\(buffers) "
+                + "sourceTime=[\(firstSource ?? -1) ... \(lastSource)] "
+                + "wrote=\(outPath)"
+        }
     }
 
     /// Minimal IEEE-float WAV writer (format tag 3).

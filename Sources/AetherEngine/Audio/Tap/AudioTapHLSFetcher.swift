@@ -70,6 +70,35 @@ final class AudioTapHLSFetcher: @unchecked Sendable {
         return (try HLSPlaylistParser.parse(text), response.url ?? url)
     }
 
+    /// Resolves `url` (following a master playlist's chosen audio rendition when present), records
+    /// the resolved media playlist URL in `base`, and returns the parsed media playlist.
+    func fetchAudioMediaPlaylist(from url: URL, updating base: AudioTapBaseBox) async throws -> HLSMediaPlaylist {
+        let (playlist, finalURL) = try await fetchPlaylist(url)
+        if let audioURI = AudioTapHLSVariantResolver.pickAudioURI(from: playlist),
+           let audioURL = HLSPlaylistParser.resolve(uri: audioURI, against: finalURL) {
+            let (mediaPlaylist, mediaFinal) = try await fetchPlaylist(audioURL)
+            base.set(mediaFinal)
+            guard case .media(let media) = mediaPlaylist else {
+                throw FetchError.invalidPlaylist("expected media playlist")
+            }
+            return media
+        }
+        base.set(finalURL)
+        guard case .media(let media) = playlist else {
+            throw FetchError.invalidPlaylist("expected media playlist")
+        }
+        return media
+    }
+
+    /// Resolves a segment URI against `base` and fetches (and decrypts, if needed) its payload.
+    func fetchResolvedSegment(uri: String, crypt: HLSSegmentCrypt?, base: AudioTapBaseBox) async throws -> Data {
+        let baseURL = base.get()
+        guard let segURL = HLSPlaylistParser.resolve(uri: uri, against: baseURL) else {
+            throw FetchError.unresolvable
+        }
+        return try await fetchSegment(segURL, crypt: crypt, base: baseURL)
+    }
+
     func fetchSegment(_ url: URL, crypt: HLSSegmentCrypt?, base: URL) async throws -> Data {
         let (data, response) = try await get(url, limit: Self.maximumSegmentBytes)
         let status = (response as? HTTPURLResponse)?.statusCode ?? -1
