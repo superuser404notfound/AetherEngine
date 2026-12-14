@@ -7,6 +7,16 @@ import AetherLibavcodec
 /// hvcC conversion that keeps the mp4 muxer from rewriting samples it must not touch.
 struct VideoConfigRecordFramingTests {
 
+    @Test("A malformed first hvcC cannot be rescued by a later match", arguments: [UInt8(8), 255])
+    func malformedFirstMatch(size: UInt8) {
+        let tag = Array("hvcC".utf8)
+        let bytes = [0, 0, 0, size] + tag + [0, 0, 0, 9] + tag + [1]
+        bytes.withUnsafeBufferPointer { buffer in
+            let payload = VideoConfigRecord.extractBox(fourCC: tag, from: buffer.baseAddress!, count: buffer.count)
+            #expect(payload == nil)
+        }
+    }
+
     /// VPS / SPS / PPS of a real 1080p Main10 PQ stream, Annex B with 3-byte start codes, exactly the
     /// shape libavformat synthesises for a Matroska track whose CodecPrivate is missing or Annex B.
     private static let annexBParameterSets: [UInt8] = [

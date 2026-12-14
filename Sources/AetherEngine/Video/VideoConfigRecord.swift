@@ -238,12 +238,13 @@ enum VideoConfigRecord {
     /// First payload of a top-level-or-nested box with this four-character code. The probe header is
     /// a few hundred bytes and has exactly one such box, so a linear scan is both sufficient and the
     /// only thing that stays correct if movenc ever changes where it nests the sample entry.
-    private static func extractBox(
+    static func extractBox(
         fourCC: [UInt8], from bytes: UnsafePointer<UInt8>, count: Int
     ) -> [UInt8]? {
         let buffer = UnsafeBufferPointer(start: bytes, count: count)
-        guard let boxRange = InitSegmentBoxes.scanBox(fourCC, in: buffer, range: 0..<count, minSize: 9)
-        else { return nil }
+        guard let boxRange = InitSegmentBoxes.scanBox(
+            fourCC, in: buffer, range: 0..<count, minSize: 9, stopOnMalformedMatch: true
+        ) else { return nil }
         return [UInt8](buffer[(boxRange.lowerBound + 8)..<boxRange.upperBound])
     }
 

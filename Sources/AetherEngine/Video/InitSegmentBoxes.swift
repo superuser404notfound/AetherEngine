@@ -213,12 +213,13 @@ struct InitSegmentBoxes {
     }
 
     /// Linearly scans `range` for the first 32-bit box matching `fourCC` whose declared size fits
-    /// within `range`. Returns the full box byte range (header included).
+    /// within `range`. A single-record probe stops at a malformed match. Other scans skip it.
     static func scanBox(
         _ fourCC: [UInt8],
         in bytes: UnsafeBufferPointer<UInt8>,
         range: Range<Int>,
-        minSize: Int = 8
+        minSize: Int = 8,
+        stopOnMalformedMatch: Bool = false
     ) -> Range<Int>? {
         guard fourCC.count == 4, range.count >= minSize else { return nil }
         var i = range.lowerBound + 4
@@ -230,6 +231,7 @@ struct InitSegmentBoxes {
                 if size >= minSize, start >= range.lowerBound, start + size <= range.upperBound {
                     return start..<(start + size)
                 }
+                if stopOnMalformedMatch { return nil }
             }
             i += 1
         }
