@@ -31,7 +31,8 @@ import Metal
 /// - **Repeating ratio**, an axis whose positions repeat every 4 outputs or fewer (2x, 3x, 4/3, 3/2, so
 ///   1920x1080 and 1920x800 to a 4K display). The kernel is generated for the plan, with every tap's
 ///   weight and offset written into its source, and one thread computes one repeat (a 2x2 quad at 2x).
-///   Compiled once per plan and cached for the process.
+///   Where a repeat is two outputs wide, the thread writes each row's two samples as one texel of a
+///   two-sample view of the plane. Compiled once per plan and cached for the process.
 /// - **Any other ratio** (cropped rips such as 1916x1036, other display sizes). One thread per output.
 ///   The weights come from a table of the kernel over the squared distance, with linear interpolation,
 ///   and are normalized by their sum per output, as libplacebo does with its own table. It costs about
@@ -76,10 +77,14 @@ final class EWAPlaneScaler {
 
     static let supportedFormats = FrameChain.supportedFormats
 
+    /// Whether a repeat two outputs wide writes its two samples as one texel (`EWAPlanePass.paired`).
+    private let pairedWrites: Bool
+
     /// `threadgroupMemory` overrides the device's limit (tests run the 16 KB limit on a Mac).
+    /// `pairedWrites` false writes one sample per texel everywhere, for the test that compares the two.
     init(device: MTLDevice, queue: MTLCommandQueue, sourceWidth: Int, sourceHeight: Int,
          targetWidth: Int, targetHeight: Int, settings: EWALanczosSettings, io: MetalFrameIO? = nil,
-         threadgroupMemory: Int? = nil) throws {
+         threadgroupMemory: Int? = nil, pairedWrites: Bool = true) throws {
         guard targetWidth % 2 == 0, targetHeight % 2 == 0 else { throw Failure("odd target size") }
         guard sourceWidth > 0, sourceHeight > 0, targetWidth >= sourceWidth, targetHeight >= sourceHeight else {
             throw Failure("EWA \(sourceWidth)x\(sourceHeight) -> \(targetWidth)x\(targetHeight) is not an upscale")
@@ -93,6 +98,7 @@ final class EWAPlaneScaler {
         self.targetWidth = targetWidth
         self.targetHeight = targetHeight
         self.settings = settings
+        self.pairedWrites = pairedWrites
         memoryLimit = min(threadgroupMemory ?? device.maxThreadgroupMemoryLength, device.maxThreadgroupMemoryLength)
         taps = EWATaps(settings)
         if let snapped = EWATaps.snappedSize(inputWidth: sourceWidth, inputHeight: sourceHeight,
@@ -109,7 +115,7 @@ final class EWAPlaneScaler {
         luma = try EWAPlanePass(device: device, taps: taps, chroma: false, sigmoid: taps.sigmoid,
                                 width: sourceWidth, height: sourceHeight,
                                 outputWidth: picture.width, outputHeight: picture.height, offset: (0, 0),
-                                memoryLimit: memoryLimit)
+                                memoryLimit: memoryLimit, pairable: pairedWrites && picture.x % 2 == 0)
         _ = try chromaPass(for: .left)
     }
 
@@ -126,7 +132,8 @@ final class EWAPlaneScaler {
         let pass = try EWAPlanePass(device: device, taps: taps, chroma: true, sigmoid: false,
                                     width: (sourceWidth + 1) / 2, height: (sourceHeight + 1) / 2,
                                     outputWidth: picture.width / 2, outputHeight: picture.height / 2, offset: offset,
-                                    memoryLimit: memoryLimit)
+                                    memoryLimit: memoryLimit,
+                                    pairable: pairedWrites && (picture.x / 2) % 2 == 0 && (targetWidth / 2) % 2 == 0)
         chroma[siting] = pass
         return pass
     }
@@ -152,7 +159,15 @@ final class EWAPlaneScaler {
         let ic = try planeTexture(input, plane: 1, format: tenBit ? .rg16Unorm : .rg8Unorm, lease)
         let oy = try planeTexture(output, plane: 0, format: tenBit ? .r16Unorm : .r8Unorm, lease)
         let oc = try planeTexture(output, plane: 1, format: tenBit ? .rg16Unorm : .rg8Unorm, lease)
-        guard let cb = queue.makeCommandBuffer(), let enc = cb.makeComputeCommandEncoder() else {
+        // A paired pass writes two samples per texel: luma through a two-lane view of half the width, CbCr
+        // through a four-lane one.
+        let oyPass = luma.paired ? try planeTexture(output, plane: 0, format: tenBit ? .rg16Unorm : .rg8Unorm,
+                                                    width: targetWidth / 2, lease) : oy
+        let ocPass = chromaPass.paired ? try planeTexture(output, plane: 1, format: tenBit ? .rgba16Unorm : .rgba8Unorm,
+                                                          width: targetWidth / 4, lease) : oc
+        // Concurrent: luma, CbCr and the border write disjoint samples and read only the input, so no
+        // dispatch waits for another. The border fill then overlaps the planes.
+        guard let cb = queue.makeCommandBuffer(), let enc = cb.makeComputeCommandEncoder(dispatchType: .concurrent) else {
             throw Failure("no command buffer")
         }
         // 10-bit planes hold the code in the high bits of 16, so a unorm16 sample is code * 64 / 65535.
@@ -175,8 +190,8 @@ final class EWAPlaneScaler {
                                   outHeight: UInt32(out.height / 2), outX: UInt32(out.x / 2), outY: UInt32(out.y / 2),
                                   toWork: codeScale / maxCode, workOffset: 0,
                                   span: maxCode, low: 0, codeScale: codeScale, maxCode: maxCode)
-        luma.encode(enc, uniforms: &lumaU, from: iy, to: oy)
-        chromaPass.encode(enc, uniforms: &chromaU, from: ic, to: oc)
+        luma.encode(enc, uniforms: &lumaU, from: iy, to: oyPass)
+        chromaPass.encode(enc, uniforms: &chromaU, from: ic, to: ocPass)
         if let border {
             // Black: the range's floor for luma, the midpoint for CbCr.
             let black = (videoRange ? 16 * shift : 0) / codeScale, gray = 128 * shift / codeScale
@@ -190,9 +205,9 @@ final class EWAPlaneScaler {
         })
     }
 
-    private func planeTexture(_ buffer: CVPixelBuffer, plane: Int, format: MTLPixelFormat,
+    private func planeTexture(_ buffer: CVPixelBuffer, plane: Int, format: MTLPixelFormat, width: Int? = nil,
                               _ lease: MetalTextureLease) throws -> MTLTexture {
-        guard let texture = io.texture(buffer, plane: plane, format: format, in: lease)
+        guard let texture = io.texture(buffer, plane: plane, format: format, width: width, in: lease)
         else { throw Failure("no Metal texture for plane \(plane)") }
         return texture
     }
@@ -274,13 +289,20 @@ final class EWAPlanePass {
     let threads: MTLSize
     let groups: MTLSize
     let kind: String
+    /// The kernel writes two neighboring samples per texel, to a view of the plane with twice the lanes
+    /// and half the width (`EWAPeriodicPlan.paired`).
+    let paired: Bool
 
+    /// `pairable`: the plane's picture starts on an even column and the plane's width is even, so a
+    /// two-sample view of it lines up with the outputs.
     init(device: MTLDevice, taps: EWATaps, chroma: Bool, sigmoid: Bool, width: Int, height: Int,
-         outputWidth: Int, outputHeight: Int, offset: (x: Double, y: Double), memoryLimit: Int) throws {
+         outputWidth: Int, outputHeight: Int, offset: (x: Double, y: Double), memoryLimit: Int,
+         pairable: Bool = false) throws {
         if let px = EWATaps.period(inputCount: width, outputCount: outputWidth),
            let py = EWATaps.period(inputCount: height, outputCount: outputHeight),
            case let plan = EWAPeriodicPlan(taps: taps, period: (px, py), width: width, height: height,
-                                           outputWidth: outputWidth, outputHeight: outputHeight, offset: offset),
+                                           outputWidth: outputWidth, outputHeight: outputHeight, offset: offset,
+                                           pairable: pairable),
            plan.memory(chroma: chroma) <= memoryLimit {
             let source = EWAShaderSource.periodic(plan, taps: taps, chroma: chroma, sigmoid: sigmoid)
             pipeline = try EWAPipelines.shared.periodic(device: device, source: source,
@@ -290,7 +312,8 @@ final class EWAPlanePass {
             let cellsX = outputWidth / px.outputs, cellsY = outputHeight / py.outputs
             groups = MTLSize(width: (cellsX + plan.cells.x - 1) / plan.cells.x,
                              height: (cellsY + plan.cells.y - 1) / plan.cells.y, depth: 1)
-            kind = "repeating \(px.outputs)x\(py.outputs)"
+            kind = "repeating \(px.outputs)x\(py.outputs)\(plan.paired ? ", paired" : "")"
+            paired = plan.paired
             return
         }
         let xs = (0..<outputWidth).map { EWATaps.position($0, inputCount: width, outputCount: outputWidth, offset: offset.x) }
@@ -324,6 +347,7 @@ final class EWAPlanePass {
         threads = MTLSize(width: tile, height: tile, depth: 1)
         groups = MTLSize(width: (outputWidth + tile - 1) / tile, height: (outputHeight + tile - 1) / tile, depth: 1)
         kind = "any ratio"
+        paired = false
     }
 
     func encode(_ encoder: MTLComputeCommandEncoder, uniforms: inout EWAUniforms,
@@ -347,8 +371,14 @@ struct EWAPeriodicPlan {
     }
 
     let period: (x: (inputs: Int, outputs: Int), y: (inputs: Int, outputs: Int))
-    /// Repeats per threadgroup along each axis: 16 x 16 for a repeat of 1 or 2 outputs, else 8.
+    /// Repeats per threadgroup along each axis: 32 x 8 for a 2x2 repeat, 16 x 8 for a 3x3 one, else 16 for a
+    /// repeat of 1 or 2 outputs and 8 for a longer one. The wider groups measured 4% (2x, paired writes) and
+    /// 6% (3x) faster (docs/measurements.md).
     let cells: (x: Int, y: Int)
+    /// A repeat two outputs wide whose plane allows it (`pairable`) writes each row's two samples as one
+    /// texel. Longer even repeats (4/3) are left alone: there the change in the shader's code shape changed
+    /// how the compiler groups the weights, and so the last bit of some samples.
+    let paired: Bool
     /// `period.x.outputs * period.y.outputs` phases, row by row.
     let phases: [Phase]
     /// The threadgroup's source tile. Where it starts, relative to the first repeat's first sample, and its size.
@@ -359,9 +389,15 @@ struct EWAPeriodicPlan {
     func memory(chroma: Bool) -> Int { tileSize.width * tileSize.height * (chroma ? 8 : 4) }
 
     init(taps: EWATaps, period: ((inputs: Int, outputs: Int), (inputs: Int, outputs: Int)),
-         width: Int, height: Int, outputWidth: Int, outputHeight: Int, offset: (x: Double, y: Double)) {
+         width: Int, height: Int, outputWidth: Int, outputHeight: Int, offset: (x: Double, y: Double),
+         pairable: Bool = false) {
         self.period = (period.0, period.1)
-        cells = (period.0.outputs <= 2 ? 16 : 8, period.1.outputs <= 2 ? 16 : 8)
+        switch (period.0.outputs, period.1.outputs) {
+        case (2, 2): cells = (32, 8)
+        case (3, 3): cells = (16, 8)
+        default: cells = (period.0.outputs <= 2 ? 16 : 8, period.1.outputs <= 2 ? 16 : 8)
+        }
+        paired = pairable && period.0.outputs == 2
         // The phases of a repeat in the middle of the plane, relative to its first source sample: every
         // repeat has the same, up to rounding in the last bit of the position.
         let mx = outputWidth / period.0.outputs / 2, my = outputHeight / period.1.outputs / 2
@@ -667,7 +703,8 @@ enum EWAShaderSource {
     """ }
 
     /// The per-plan kernel for a repeating ratio. One thread per repeat, every tap's weight and tile offset
-    /// written out, zero taps left out.
+    /// written out, zero taps left out. A paired plan keeps each row's first sample and writes it with the
+    /// second as one texel, at half the column; the arithmetic per sample is the same as unpaired.
     static func periodic(_ plan: EWAPeriodicPlan, taps: EWATaps, chroma: Bool, sigmoid: Bool) -> String {
         let T = chroma ? "float2" : "float"
         let (cx, cy) = plan.cells
@@ -693,6 +730,7 @@ enum EWAShaderSource {
             const uint2 out = cell * uint2(\(qx), \(qy)) + uint2(u.outX, u.outY);
 
         """
+        if plan.paired { for iy in 0..<qy { s += "    float4 pair\(iy);\n" } }
         for (index, phase) in plan.phases.enumerated() {
             let ix = index % qx, iy = index / qx
             s += "    {\n        \(T) acc = \(T)(0);\n"
@@ -707,7 +745,15 @@ enum EWAShaderSource {
                 }
             }
             if ar { s += "        acc = ar.apply(acc, \(f(taps.antiringing)));\n" }
-            s += "        dst.write(store(acc, u, \(sigmoid)), out + uint2(\(ix), \(iy)));\n    }\n"
+            if !plan.paired {
+                s += "        dst.write(store(acc, u, \(sigmoid)), out + uint2(\(ix), \(iy)));\n    }\n"
+            } else if ix == 0 {
+                s += "        pair\(iy) = store(acc, u, \(sigmoid));\n    }\n"
+            } else {
+                let texel = chroma ? "float4(pair\(iy).xy, b.xy)" : "float4(pair\(iy).x, b.x, 0, 1)"
+                s += "        float4 b = store(acc, u, \(sigmoid));\n"
+                s += "        dst.write(\(texel), uint2(out.x / 2, out.y + \(iy)));\n    }\n"
+            }
         }
         s += "}\n"
         return s

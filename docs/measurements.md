@@ -827,6 +827,27 @@ Current rule: [api.md › ewaLanczos](api.md#ewalanczos).
 - The any-ratio kernel spends its time in arithmetic. A threadgroup copy of the table, unrolled loops and row spans each left it at 2.75 to 2.9 ms. That is why the snap exists. 1916x1036 took 2.75 ms on that kernel and 0.24 ms snapped.
 - Every repeating plan in this table fits 16 KB of threadgroup memory (A8, A10X), on both planes and for every filter (`EWAKernelLimitsTests`).
 
+**Cheaper per frame, same bytes.** Measured on 2026-12-12, M1 Max, macOS 27.2.1, against a43ce427. GPU median per frame, 300 frames, the old and new stage run in turns so a clock change hits both alike, 10-bit (8-bit within 0.005 ms).
+
+| Source to target | Filter | Before | Now |
+|---|---|---|---|
+| 1920x1080 to 3840x2160 | `ewa_lanczos` | 0.237 ms | 0.210 ms |
+| 1920x1080 to 3840x2160 | `ewa_lanczos4sharpest` | 0.488 ms | 0.463 ms |
+| 1920x1080 to 3840x2160 | anti-ringing 0.5 | 0.408 ms | 0.387 ms |
+| 1920x800 to 3840x1600 | `ewa_lanczos` | 0.181 ms | 0.159 ms |
+| 1916x1036 to 3840x2076 | `ewa_lanczos` | 0.243 ms | 0.203 ms |
+| 1280x720 to 3840x2160 | `ewa_lanczos` | 0.216 ms | 0.193 ms |
+| 1280x720 to 3840x2160 | `ewa_lanczos4sharpest` | 1.064 ms | 1.043 ms |
+| 1920x1080 to 2560x1440 | `ewa_lanczos` | 0.200 ms | 0.183 ms |
+
+- **Two samples per texel.** Where a repeat is two outputs wide (2x), each thread keeps the first sample of a row and writes it with the second as one texel of a two-sample view of the plane (`rg16Unorm` for luma, `rgba16Unorm` for CbCr, 8-bit alike). A kernel that only wrote the output took 0.106 ms of the 0.238 at 1080p to 2160p; paired, 0.065 ms. A plane whose picture starts on an odd column (CbCr of a snapped picture at an odd offset) keeps one sample per texel.
+- **32 x 8 repeats per threadgroup at 2x**, instead of 16 x 16. With paired writes it saved another 4% at 1080p; without them it did not help.
+- **16 x 8 repeats per threadgroup at 3x**, instead of 8 x 8. 6% at 720p to 2160p, 1 to 3% for `ewa_lanczos4sharpest` and anti-ringing. 16 x 16 cost those two 15 to 24% more.
+- **One concurrent encoder.** Luma, CbCr and the border write disjoint samples and read only the input, so they need no order. 4 to 5% at 2x and 3x, 8% for a snapped picture, whose border fill then overlaps the planes, and 9% at 4/3.
+- **Exact.** Every byte of both planes matches a43ce427 over 7,904 runs: 16 geometries (2x, 3x, 4/3, 2x by 3x, snapped, cropped, odd and tiny sizes, the any-ratio kernel), every filter, anti-ringing and sigmoid, 8 and 10-bit, video and full range, two chroma sitings, noise, hard edges and a real frame, at the device's threadgroup memory and at 16 KB. `EWAUpscalerTests` compares paired and single writes on every test size.
+- **Why not more.** The shader is compiled with fast math, so the compiler may factor equal weights out of a sum, and how it groups them depends on the whole function. Restructuring the tap sums (splitting a repeat's phases over several threads, loading the taps once into registers, a pair at 4/3) changed the last bit of some samples, so none of that is here. Splitting a 3x repeat over three threads measured 34 to 52% faster for `ewa_lanczos4sharpest` and anti-ringing at 720p to 2160p, with some samples one code off.
+- Not timed on an Apple TV.
+
 ### Which scaler below 1080p (AE#1229)
 
 Measured on 2026-12-10, Apple M1 (7 GPU cores), macOS 27.2. **The answer first: at 720p Lanczos-3 and EWA Lanczos beat the super-resolution chain by 9 to 20 VMAF points and cost a tenth. At SD the super-resolution chain wins on compressed frames, by its ML pass alone.** That is why the automatic route splits at 1024x576 ([api.md › upscalesLowResolutionVideo](api.md#upscaleslowresolutionvideo)).

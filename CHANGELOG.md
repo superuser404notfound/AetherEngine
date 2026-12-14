@@ -74,6 +74,12 @@ the public-API contract.
   as Atmos. The parser used to read the next field as the object count, and the `dec3` box of a remux then claimed
   objects that are not there. Real JOC streams keep their extension (FFmpeg PR 24963).
 
+- **EWA Lanczos takes less GPU time at 2x and 3x, with the same picture.** The repeating kernel writes the two
+  samples of each 2x repeat row as one texel, runs wider threadgroups at 2x and 3x, and lets the planes and the
+  border run concurrently. On an M1 Max, GPU per frame for `ewa_lanczos`: 1920x1080 to 3840x2160 0.237 to 0.210 ms,
+  1280x720 to 3840x2160 0.216 to 0.193 ms, 1916x1036 to 3840x2076 0.243 to 0.203 ms. Every output byte is unchanged. See
+  [Measurements › EWA Lanczos](docs/measurements.md#ewa-lanczos-ewalanczos).
+
 ### Fixed
 
 - **Re-encoded TrueHD no longer drifts ahead of the picture when the decoder skips short stretches (AE#1268, reported
