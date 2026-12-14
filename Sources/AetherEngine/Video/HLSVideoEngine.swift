@@ -1651,6 +1651,9 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// How far behind the playhead the cache keeps segments whatever the budget says. Sized with
     /// `forwardWindowSegments`, for the same reason.
     private(set) var backwardWindowSegments = SegmentCache.defaultBackwardWindow
+    /// `KeyframeStillLadder.iFrameWindowSegments`, sized with the windows above: two minutes either way
+    /// whatever the cut. Guarded by `restartLock`.
+    private var iFrameWindowSegments = KeyframeStillLadder.iFrameWindowSegments
     private let requestedForwardBufferSegments: Int?
 
     /// `LoadOptions.vodSegmentDuration` for this session, resolved once. Live never follows it.
@@ -2550,7 +2553,9 @@ public final class HLSVideoEngine: @unchecked Sendable {
         restartLock.lock()
         forwardWindowSegments = Self.clampedForwardWindow(requestedForwardBufferSegments, scale: windowScale)
         backwardWindowSegments = Self.scaledSegments(SegmentCache.defaultBackwardWindow, by: windowScale)
+        iFrameWindowSegments = Self.scaledSegments(KeyframeStillLadder.iFrameWindowSegments, by: windowScale)
         restartLock.unlock()
+        let minAheadSegments = Self.scaledSegments(PrefetchDiskBudget.minAheadSegments, by: windowScale)
         if plannedVODCut != .standard {
             EngineLog.emit(
                 "[HLSVideoEngine] VOD cut target \(String(format: "%.2f", plannedVODCut.targetSeconds))s: "
@@ -2576,6 +2581,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         let segmentCache = SegmentCache(
             forwardWindow: forwardWindowSegments,
             backwardWindow: backwardWindowSegments,
+            minAheadSegments: minAheadSegments,
             retentionBudgetBytes: retentionBudget,
             hardDiskLimitBytes: isLiveSession ? nil : sessionCacheHardLimitBytes,
             freeDiskReserveBytes: sessionCacheFreeReserveBytes,
@@ -4109,6 +4115,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         if prefetching, case .jpeg = iFrameRendition?.format { buildsJPEG = true } else { buildsJPEG = false }
         let plan = segmentPlan
         let segmentCache = cache
+        let iFrameWindow = iFrameWindowSegments
         restartLock.unlock()
         guard eligible, let last = plan.last else { return }
 
@@ -4116,7 +4123,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         // for it.
         let resident = prefetching ? [] : segmentCache?.residentIndexRanges() ?? []
         let starts = plan.map(\.startSeconds)
-        let window = prefetching ? KeyframeStillLadder.iFrameWindowSegments : 0
+        let window = prefetching ? iFrameWindow : 0
         guard let index = KeyframeStillLadder.nextRung(
             segmentStarts: starts, totalSeconds: last.startSeconds + last.durationSeconds,
             playheadSeconds: playhead, fineWindowSegments: window, isCached: { skipped.contains($0) },
@@ -4247,7 +4254,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             let made = (rendition, builder)
             stillLadderSource = made
             EngineLog.emit("[StillLadder] reading through the I-frame rendition (segments=\(plan.count), "
-                           + "window=\(KeyframeStillLadder.iFrameWindowSegments), format=\(rendition.format.logName))",
+                           + "window=\(iFrameWindowSegments), format=\(rendition.format.logName))",
                            category: .session)
             return made
         }

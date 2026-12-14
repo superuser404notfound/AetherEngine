@@ -87,6 +87,11 @@ the public-API contract.
 
 ### Fixed
 
+- **A file shorter than 64 KB no longer turns off the tail prefetch for its whole server.** The server answers the
+  suffix request with the whole file, and the engine read that as a server that declines suffix ranges, a verdict
+  it keeps for the rest of the process. One short clip played from a server then cost every later open of a film on
+  that server the #281 round trip. The whole file is now taken as the tail.
+
 - **A live channel that switches video codec mid-stream keeps its picture (AE#1269, reported with a repro by @Sharo0s).**
   Some IPTV feeds change from HEVC to H.264 (or back) on the same PID without closing the connection. The producer
   kept writing the new slices into the old track, so audio went on and the picture froze on the last frame until the

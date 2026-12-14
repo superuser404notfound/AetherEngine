@@ -2966,11 +2966,12 @@ A "tuning field" is one that `reloadAtCurrentPosition(applying:)` can correct on
 5. **`vodSegmentDuration`.** A start and a seek outside the buffer wait for whole segments. On a high-bitrate source a shorter cut is a shorter wait.
    - Only a source cut on its own keyframe index follows it. Without a usable index, on HLS and DASH sources, and on a video transcode, the cut stays what it was.
    - A segment is never shorter than the source's keyframe interval, so a source with a keyframe every 5 s gains nothing.
-   - The default `forwardBufferSegments` window grows with the shorter cut and still covers about 40 s. A count you set yourself stays that count: at 1 s, 12 segments are 12 s.
+   - The default `forwardBufferSegments` window grows with the shorter cut and still covers about 40 s. So do the producer's minimum lead under a disk budget and the scrub window of `serveIFramePlaylist`. A count you set yourself stays that count: at 1 s, 12 segments are 12 s.
    - It costs more playlist entries, cache files and loopback requests.
    - It is part of what `retainsSessionCacheAfterStop` matches on: a session cut at 1 s does not reuse segments cut at 4 s.
 6. **`vodStartsPromptly`.** AVPlayer shows the first frame and then holds it until it trusts the link. The engine ends that hold once 1.5 s is buffered ahead and the buffer has filled at 1.5 times the playing rate or faster since the start or the seek.
-   - A paused session stays paused, and a stall later in playback is left to AVPlayer.
+   - At a faster rate both bars rise with it: at 2x, 3 s filled at 3 times real time.
+   - A paused session stays paused. A stall later in playback, and the engine's own recovery from one, are left to AVPlayer.
    - On a fast link AVPlayer rolls by itself before the conditions are met, and nothing changes.
    - The cost: a source that delivers fast and then collapses within the first seconds stalls where it would have started later.
    - `liveJoinStartsImmediately` is the live counterpart.
@@ -3151,6 +3152,8 @@ Every seekable HTTP VOD open fetches the last 64 KB of the file beside its head 
 - Values are clamped to 64 KB...4 MB. nil keeps 64 KB.
 - The cost is that many bytes on every open, whether or not the file keeps anything there. On a slow link they compete with the head.
 - A read that needs the tail waits for the fetch only as long as the first byte of the open suggests, then reconnects. A size the link cannot deliver in that time is wasted.
+- A larger tail that times out does not count against the server. Only the default size's failures can stop the engine asking that server for its tail.
+- A file shorter than the size comes back whole, and that is used as the tail.
 - It applies to the playback reader and its reopens. Live and `sequentialOrigin` loads fetch no tail, and a source warmed with `prewarm` keeps the tail the warm fetched.
 
 #### `boundsResumedHeadFetch`

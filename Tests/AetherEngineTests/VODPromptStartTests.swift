@@ -18,10 +18,10 @@ struct VODPromptStartTests {
         return start
     }
 
-    private func starts(_ start: VODPromptStart, hostWantsToPlay: Bool = true, isHolding: Bool = true,
-                        engineHoldInFlight: Bool = false,
+    private func starts(_ start: VODPromptStart, hostWantsToPlay: Bool = true, playbackRate: Double = 1,
+                        isHolding: Bool = true, engineHoldInFlight: Bool = false,
                         playhead: Double = 0, bufferedEnd: Double = 2) -> Bool {
-        start.shouldStart(hostWantsToPlay: hostWantsToPlay, isHolding: isHolding,
+        start.shouldStart(hostWantsToPlay: hostWantsToPlay, playbackRate: playbackRate, isHolding: isHolding,
                           engineHoldInFlight: engineHoldInFlight,
                           playhead: playhead, bufferedEnd: bufferedEnd)
     }
@@ -57,6 +57,20 @@ struct VODPromptStartTests {
         #expect(!starts(filled(depth: 2, rate: 1)))
         #expect(!starts(filled(depth: 2, rate: 1.4)))
         #expect(starts(filled(depth: 2, rate: 1.6)))
+    }
+
+    /// Review of PR #1271: at 2x a fill of 1.6 media seconds per second drains, it does not build.
+    @Test("the fill and the depth are measured against the playing rate")
+    func playbackRateScales() {
+        let floor = NativeAVPlayerHost.minimumLiveJoinBufferAhead
+        #expect(!starts(filled(depth: 4, rate: 1.6), playbackRate: 2, bufferedEnd: 4))
+        #expect(starts(filled(depth: 4, rate: 3.2), playbackRate: 2, bufferedEnd: 4))
+        #expect(!starts(filled(depth: 4, rate: 3.2), playbackRate: 2, bufferedEnd: floor * 2 - 0.01))
+        // Slower than 1x lowers the fill it needs, never the depth.
+        #expect(starts(filled(depth: 4, rate: 1), playbackRate: 0.5, bufferedEnd: floor))
+        #expect(!starts(filled(depth: 4, rate: 1), playbackRate: 0.5, bufferedEnd: floor - 0.01))
+        #expect(!starts(filled(depth: 4, rate: 3), playbackRate: 0))
+        #expect(!starts(filled(depth: 4, rate: 3), playbackRate: .nan))
     }
 
     @Test("off by default, and then no landing is even opened")
@@ -168,9 +182,18 @@ struct VODPromptStartTests {
         host.play()
         try await waitFor { host.vodPromptStart.landing == nil }
 
+        // Review of PR #1271: an in-place swap is the engine's recovery after a stall, and the AE#287
+        // re-seek is too. AVPlayer answers both.
         host.swapItem(url: file, startPosition: 1)
         #expect(host.vodPromptStart.isEnabled, "an in-place swap keeps the session's contract")
-        #expect(host.vodPromptStart.landing == 1)
+        #expect(host.vodPromptStart.landing == nil)
+        // Paused, so no roll ends the next landing before it is read.
+        host.pause()
+        try await waitFor { host.avPlayer.timeControlStatus == .paused }
+        _ = await host.seek(to: 2, deadlineSeconds: nil)
+        #expect(host.vodPromptStart.landing == 2)
+        _ = await host.seek(to: 1, deadlineSeconds: nil, opensLanding: false)
+        #expect(host.vodPromptStart.landing == nil, "a recovery seek also ends the landing before it")
     }
 
     /// What the host does with the decision, on a player that holds for as long as it is told to. Each
@@ -215,9 +238,10 @@ struct VODPromptStartTests {
 }
 
 /// A player that waits to minimise stalls until told otherwise, and notes who ended the wait.
+/// AVPlayer's overrides are nonisolated, so the two fields are too. Every test touches them on the main actor.
 private final class HoldingPlayer: AVPlayer {
-    var reason: AVPlayer.WaitingReason? = .toMinimizeStalls
-    private(set) var immediateStarts: [Float] = []
+    nonisolated(unsafe) var reason: AVPlayer.WaitingReason? = .toMinimizeStalls
+    nonisolated(unsafe) private(set) var immediateStarts: [Float] = []
 
     override var timeControlStatus: AVPlayer.TimeControlStatus { .waitingToPlayAtSpecifiedRate }
     override var reasonForWaitingToPlay: AVPlayer.WaitingReason? { reason }

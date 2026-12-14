@@ -725,9 +725,11 @@ final class NativeAVPlayerHost {
                 category: .engine
             )
         }
-        // Per load like the two above. The mount is the first landing.
+        // Per load like the two above. The mount is the first landing. An in-place swap is the engine's
+        // own recovery (#65, #93, the readiness gate, the media fallback): it follows a stall or a failed
+        // start, and a stall is AVPlayer's to answer, so it opens none.
         self.vodPromptStart = VODPromptStart(isEnabled: contract.vodStartsPromptly && !contract.isLive)
-        self.vodPromptStart.beganLanding(at: mountedStartPosition)
+        if !inPlaceSwap { self.vodPromptStart.beganLanding(at: mountedStartPosition) }
         self.liveJoinImmediateStartSpent = false
         self.liveJoinImmediateStartProbeInFlight = false
         self.liveJoinThinBufferLogged = false
@@ -1959,16 +1961,17 @@ final class NativeAVPlayerHost {
         // Until a resumed mount rolls, the published clock is the place it was mounted at, and an
         // in-place swap still shows the outgoing item's. The landing is where either will begin.
         let playhead = mountSeekPending ? landing : currentTime
+        // #436: the session's speed lives in `defaultRate`, as for the join.
+        let rate = avPlayer.defaultRate != 0 ? avPlayer.defaultRate : 1.0
         guard vodPromptStart.shouldStart(
             hostWantsToPlay: playIntent,
+            playbackRate: Double(rate),
             isHolding: avPlayer.timeControlStatus == .waitingToPlayAtSpecifiedRate
                 && avPlayer.reasonForWaitingToPlay == .toMinimizeStalls,
             engineHoldInFlight: seekInFlight || prematureEndRecoveryInFlight,
             playhead: playhead,
             bufferedEnd: Self.contiguousBufferedEnd(ranges: loadedVideoRanges, now: playhead))
         else { return }
-        // #436: the session's speed lives in `defaultRate`, as for the join.
-        let rate = avPlayer.defaultRate != 0 ? avPlayer.defaultRate : 1.0
         EngineLog.emit(
             "[NativeAVPlayerHost] #\(sessionID) VOD prompt start: ending the stall-avoidance wait at rate "
             + "\(rate) (buffer ahead "
@@ -2596,7 +2599,8 @@ final class NativeAVPlayerHost {
         // The seek bumps the generation before it suspends, so a different one afterwards is a newer seek.
         let recoveryGeneration = seekGeneration &+ 1
         let landed = await seek(to: playhead,
-                                deadlineSeconds: AetherEngine.prematureEndRecoverySeekDeadlineSeconds)
+                                deadlineSeconds: AetherEngine.prematureEndRecoverySeekDeadlineSeconds,
+                                opensLanding: false)
         // The session may have been handed over while the seek was in flight; a retired session
         // must not restart the player under its successor.
         guard sessionID == sid else { return true }
@@ -2666,11 +2670,14 @@ final class NativeAVPlayerHost {
     /// `avPlayer.seek` is NOT cancelled (it lands later if it ever can), but `seekInFlight` is cleared for the
     /// latest generation so the periodic observer resumes publishing AVPlayer's real position, letting the
     /// engine reconcile a clock that would otherwise stay latched at an unreachable optimistic target.
+    ///
+    /// `opensLanding` false is for the host's own recovery seeks (AE#287): what follows one is a stall,
+    /// so `LoadOptions.vodStartsPromptly` leaves it to AVPlayer.
     @discardableResult
-    func seek(to seconds: Double, deadlineSeconds: Double?) async -> Bool {
+    func seek(to seconds: Double, deadlineSeconds: Double?, opensLanding: Bool = true) async -> Bool {
         let target = CMTime(seconds: seconds, preferredTimescale: 600)
         noteSeekLanding(seconds)
-        vodPromptStart.beganLanding(at: seconds)
+        if opensLanding { vodPromptStart.beganLanding(at: seconds) } else { vodPromptStart.endedLanding() }
         seekGeneration &+= 1
         let gen = seekGeneration
         seekInFlight = true

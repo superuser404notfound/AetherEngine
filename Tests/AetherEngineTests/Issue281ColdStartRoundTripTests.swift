@@ -428,6 +428,25 @@ struct Issue281ColdStartRoundTripTests {
             expectedLength: 100) == nil)
     }
 
+    /// Review of PR #1271: a file shorter than the suffix comes back whole, and that is the tail it asked
+    /// for. Read as a refusal, it switched the prefetch off for the whole server.
+    @Test("a file shorter than the suffix is served whole, not declined")
+    func shortFileIsTheWholeTail() throws {
+        let url = URL(string: "http://example.invalid/theme.mp3")!
+        func response(_ contentRange: String) -> HTTPURLResponse {
+            HTTPURLResponse(url: url, statusCode: 206, httpVersion: "HTTP/1.1",
+                            headerFields: ["Content-Range": contentRange])!
+        }
+        let whole = AVIOReader.suffixRangeSpan(response("bytes 0-2999/3000"), requestedLength: 65_536)
+        #expect(whole?.start == 0)
+        #expect(whole?.length == 3000)
+        #expect(AVIOReader.suffixRangeStart(response("bytes 0-2999/3000"), expectedLength: 65_536) == 0)
+        // Only the whole file stands in for a longer suffix, never some other short region.
+        #expect(AVIOReader.suffixRangeSpan(response("bytes 100-2999/3000"), requestedLength: 65_536) == nil)
+        #expect(AVIOReader.suffixRangeSpan(response("bytes 0-2999/3000"), requestedLength: 2000) == nil)
+        #expect(AVIOReader.suffixRangeSpan(response("bytes 0-99999/100000"), requestedLength: 65_536) == nil)
+    }
+
     /// The calibration the in-flight test above no longer carries, checked where it costs no socket
     /// and no wall clock: two measured round trips, floored so a cache-warm first connection still
     /// buys a wait, capped so a hung fetch cannot own the open.

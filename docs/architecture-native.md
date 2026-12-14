@@ -161,6 +161,7 @@ Two things are sized in segments and have to follow the cut:
 
 - **The fold of short segments.** `collapseShortSegments` folds a planned segment under 1 s into its neighbour, which is meant for the 40 ms segments of a keyframe cluster. At a 1 s cut a source with a keyframe every 0.96 s plans mostly segments of one GOP. Each of them would fold into the one before, and segments of 24 s come out. So the floor is half the cut, and never above 1 s. The last slot still folds under 4 s (AE#169).
 - **The cache windows.** The forward window (10 segments) and the backward window (20) stand for 40 s and 80 s. `VODSegmentCut.windowScale` multiplies both, and the 2700 ceiling, by how much finer the plan came out on average. A source whose GOP is longer than the cut gets no extra segments. A `forwardBufferSegments` the host sets is taken as it is.
+- **The producer's floor and the scrub window.** The producer may always run 10 segments ahead of the consumer, whatever the disk budget says (`PrefetchDiskBudget.minAheadSegments`), and a served I-frame rendition reads 30 segments on each side of the playhead first (`KeyframeStillLadder.iFrameWindowSegments`). Both are scaled the same way, so they keep their 40 s and two minutes.
 
 ### Cutting segments at runtime
 
@@ -357,10 +358,11 @@ AVPlayer shows the first frame of a landing and then waits (`AVPlayerWaitingToMi
 `NativeAVPlayerHost` owns the player and makes the call. `VODPromptStart` holds the decision, as a value without a player:
 
 - **A landing** is the mount or the last seek the engine issued. It is over when the item rolls, when the engine has ended the wait once, or when the clock is more than 0.75 s away from it. A stall later in playback has no landing, so AVPlayer's own policy answers it.
-- **The evidence** is 1.5 s of contiguous buffer past the playhead, the same floor as the live join (AE#440), and a fill rate of at least 1.5 times the playing rate. The rate is read over the whole landing and at least 1 s of growth, because a segment served while it is written arrives in fragments and two of them can land together.
+- **The engine's own recoveries open none.** An in-place item swap (the #65 and #93 reloads, the readiness gate, the media fallback) and the AE#287 re-seek follow a stall or a failed start, so they end any open landing and leave the wait to AVPlayer.
+- **The evidence** is 1.5 s of contiguous buffer past the playhead, the same floor as the live join (AE#440), and a fill rate of at least 1.5 times the playing rate. Faster than 1x, the depth scales with the rate too, so 2x asks for 3 s filled at 3x. The rate is read over the whole landing and at least 1 s of growth, because a segment served while it is written arrives in fragments and two of them can land together.
 - **The refusals** are a host that paused, a seek that has not landed, and a premature-end recovery. Readiness is not asked for, unlike the live lever (AE#684): a VOD landing is an exact seek the engine issued, so the depth is measured from a known place before the item is ready. The player's status and wait reason are read from the player in the same main-actor turn as the call, not from the published mirrors, so a pause that came in between is respected.
 
-It is asked on events only: the buffer growing, the status or the wait reason changing, and a seek landing. The session contract carries the option, so an in-place item swap keeps it. Live, `nativeRemoteHLS` and the software path never arm it.
+It is asked on events only: the buffer growing, the status or the wait reason changing, and a seek landing. The session contract carries the option, so the item after an in-place swap still has it for its next seek. Live, `nativeRemoteHLS` and the software path never arm it.
 
 ### Seek deadline and recovery
 

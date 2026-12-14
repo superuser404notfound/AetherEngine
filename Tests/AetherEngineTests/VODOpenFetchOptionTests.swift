@@ -10,8 +10,11 @@ struct VODOpenFetchOptionTests {
 
     private let fileSize: Int64 = 512 * 1024 * 1024
 
+    /// Also forgets any suffix-range verdict an earlier test left on this port (`forgetForTesting`).
     private func url(_ server: ThrottledOriginServer) -> URL {
-        URL(string: "http://127.0.0.1:\(server.port)/movie.bin")!
+        let url = URL(string: "http://127.0.0.1:\(server.port)/movie.bin")!
+        SuffixRangeSupport.shared.forgetForTesting(url)
+        return url
     }
 
     private func read(_ reader: AVIOReader, _ size: Int) -> Int32 {

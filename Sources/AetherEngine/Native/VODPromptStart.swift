@@ -9,7 +9,8 @@ import Foundation
 /// file can show more: how fast the buffer filled since the landing.
 struct VODPromptStart: Sendable, Equatable {
     /// How much faster than it plays the landing must have filled. Below it the buffer gained while
-    /// playing would not outgrow an ordinary dip of the link.
+    /// playing would not outgrow an ordinary dip of the link. A multiple of the playing rate: at 2x the
+    /// fill has to reach 3 media seconds per second.
     static let minimumFillRate: Double = 1.5
 
     /// Seconds of growth the rate is read over, at least. A segment served while it is written arrives
@@ -84,6 +85,8 @@ struct VODPromptStart: Sendable, Equatable {
     /// item ready only when it is about to roll by itself.
     ///
     /// - Parameters:
+    ///   - playbackRate: the rate the start would play at. The fill rate and the depth both scale with it,
+    ///     the depth never below its 1x value.
     ///   - isHolding: AVPlayer waits to minimise stalls, read from the player for this decision.
     ///   - engineHoldInFlight: a seek has not landed yet, or a premature-end recovery is under way.
     ///   - playhead: where playback will begin, in item seconds. The caller takes it from the landing until
@@ -91,16 +94,18 @@ struct VODPromptStart: Sendable, Equatable {
     ///   - bufferedEnd: the end of the contiguous buffer over `playhead`.
     func shouldStart(
         hostWantsToPlay: Bool,
+        playbackRate: Double = 1,
         isHolding: Bool,
         engineHoldInFlight: Bool,
         playhead: Double,
         bufferedEnd: Double
     ) -> Bool {
         guard isEnabled, hostWantsToPlay, isHolding, !engineHoldInFlight else { return false }
+        guard playbackRate.isFinite, playbackRate > 0 else { return false }
         guard let landing, playhead.isFinite, bufferedEnd.isFinite,
               abs(playhead - landing) <= Self.landingToleranceSeconds,
-              bufferedEnd - playhead >= NativeAVPlayerHost.minimumLiveJoinBufferAhead,
+              bufferedEnd - playhead >= NativeAVPlayerHost.minimumLiveJoinBufferAhead * max(1, playbackRate),
               let fillRate else { return false }
-        return fillRate >= Self.minimumFillRate
+        return fillRate >= Self.minimumFillRate * playbackRate
     }
 }

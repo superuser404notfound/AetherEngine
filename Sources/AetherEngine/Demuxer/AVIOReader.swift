@@ -3832,6 +3832,11 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                 case .declinedByOrigin:
                     SuffixRangeSupport.shared.noteDeclined(url, reason: reason)
                     learned = true
+                case .transportFailure where self.tailPrefetchBytes > Self.tailPrefetchBytes:
+                    // A tail the load made larger (`sourceTailPrefetchBytes`) can miss its fixed
+                    // budget on a slow link alone. That says nothing about the origin, and a strike
+                    // here would take the 64 KB prefetch away from every other load of the server.
+                    break
                 case .transportFailure:
                     learned = SuffixRangeSupport.shared.noteTransportFailure(url, reason: reason)
                 case .unrelated:
@@ -4229,10 +4234,21 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     /// numeric total. Without that, `bytes <2^63-65536>-<Int64.max>/*` installed a span whose `end`
     /// overflows on the first read that reaches it.
     static func suffixRangeStart(_ http: HTTPURLResponse, expectedLength: Int) -> Int64? {
+        suffixRangeSpan(http, requestedLength: expectedLength)?.start
+    }
+
+    /// Where the span a 206 carries starts and how long it is. Either exactly the suffix asked for, or
+    /// the whole source when it is shorter than that (`bytes 0-N/N+1`, RFC 9110 14.1.2). The second
+    /// used to read as an origin that declines suffix ranges, and the denial is kept per origin, so one
+    /// short file switched the prefetch off for every later file of that server
+    /// (`LoadOptions.sourceTailPrefetchBytes` makes short files far more likely to meet it).
+    static func suffixRangeSpan(_ http: HTTPURLResponse, requestedLength: Int) -> (start: Int64, length: Int)? {
         guard let value = http.value(forHTTPHeaderField: "Content-Range"),
               let range = ContentRange(value), let total = range.total,
-              range.end == total - 1, range.length == Int64(expectedLength) else { return nil }
-        return range.start
+              range.end == total - 1 else { return nil }
+        if range.length == Int64(requestedLength) { return (range.start, requestedLength) }
+        guard range.start == 0, range.length == total, total > 0, total < Int64(requestedLength) else { return nil }
+        return (0, Int(total))
     }
 
     /// The demuxer is done parsing; a far seek from here on is playback. Stops COLLECTING into the
@@ -6737,6 +6753,15 @@ final class SuffixRangeSupport: @unchecked Sendable {
         denied.removeAll()
         transportFailures.removeAll()
     }
+
+    /// Forgets one origin. Test servers take ephemeral ports, so a port another test latched as
+    /// declining can come back for a server that serves suffixes, and its open would skip the prefetch.
+    func forgetForTesting(_ url: URL) {
+        guard let key = Self.originKey(for: url) else { return }
+        lock.lock(); defer { lock.unlock() }
+        denied[key] = nil
+        transportFailures[key] = nil
+    }
 }
 
 /// #281: collects the speculative tail fetch, and refuses everything that is not the tail.
@@ -6766,7 +6791,8 @@ private final class TailPrefetchDelegate: NSObject, URLSessionDataDelegate, @unc
         case unrelated
     }
 
-    private let expectedLength: Int
+    /// The suffix asked for, then the span the 206 announced (the whole file when it is shorter).
+    private var expectedLength: Int
     private let extraHeaders: [String: String]
     private var buffer = Data()
     private var spanStart: Int64?
@@ -6816,14 +6842,15 @@ private final class TailPrefetchDelegate: NSObject, URLSessionDataDelegate, @unc
             completionHandler(.cancel)
             return
         }
-        guard let start = AVIOReader.suffixRangeStart(http, expectedLength: expectedLength) else {
+        guard let span = AVIOReader.suffixRangeSpan(http, requestedLength: expectedLength) else {
             let cr = http.value(forHTTPHeaderField: "Content-Range") ?? "absent"
             rejection = ("Content-Range: \(cr) does not describe the \(expectedLength)B asked for",
                          .declinedByOrigin)
             completionHandler(.cancel)
             return
         }
-        spanStart = start
+        spanStart = span.start
+        expectedLength = span.length
         completionHandler(.allow)
     }
 
