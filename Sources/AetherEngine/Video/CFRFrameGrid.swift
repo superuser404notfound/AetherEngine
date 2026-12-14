@@ -71,8 +71,8 @@ struct CFRFrameGrid {
         var carried: Int64?
         /// The previous segment's last frames, for the order check only, while this segment follows on.
         var carriedRecent: [(source: Int64, placed: Int64)] = []
-        /// A band of this segment sat more than half a slot from its slot, where a restarted producer may
-        /// take the other one (AE#1273). `previous` keeps the flag of the segment before.
+        /// A band of this segment reached to within two source ticks of half a slot, where a restarted
+        /// producer may take the other one (AE#1273). `previous` keeps the flag of the segment before.
         var contested = false
         var previous: (segment: Int, contested: Bool)?
         /// The segment's recent presentation times, source and placed, in `snap`'s units.
@@ -151,7 +151,7 @@ struct CFRFrameGrid {
         phase.recent.removeAll(keepingCapacity: true)
     }
 
-    /// Whether segment `index` had a band more than half a slot from its slot (AE#1273). There a producer
+    /// Whether segment `index` had a band reaching to within two source ticks of half a slot (AE#1273). There a producer
     /// restarted at the segment may take the other slot, so the segment is not interchangeable with
     /// what another producer wrote. False on an anchored grid and for a segment it no longer knows.
     func bandWasContested(segment index: Int) -> Bool {
@@ -244,7 +244,7 @@ struct CFRFrameGrid {
         }
         if tracking, !phase.isSet, let opening = opening(phase: phase, nearest: nearest) {
             phase.open(at: opening.residual)
-            noteContested(opening.residual, phase: phase)
+            noteContested(phase)
             if opening.provisional {
                 phase.record(source: n, placed: n)
                 return nil
@@ -284,7 +284,7 @@ struct CFRFrameGrid {
             }
             phase.open(at: opening.residual)
             phase.reopened = true
-            noteContested(opening.residual, phase: phase)
+            noteContested(phase)
             if opening.provisional {
                 phase.record(source: n, placed: n)
                 return nil
@@ -298,6 +298,7 @@ struct CFRFrameGrid {
         }
         phase.low = low
         phase.high = high
+        noteContested(phase)
         return placed
     }
 
@@ -327,8 +328,11 @@ struct CFRFrameGrid {
         return (anchored.slot, anchored.residual, true, nil)
     }
 
-    private func noteContested(_ residual: Int64, phase: Phase) {
-        if abs(residual) * 2 > slotSpan { phase.contested = true }
+    /// Judged on the band's edges with two source ticks to spare: a frame's rounding moves it by up to
+    /// half a tick, so a band right at half a slot can have its opener on one side and later frames on
+    /// the other, and a restarted producer could then read the other slot without either being marked.
+    private func noteContested(_ phase: Phase) {
+        if (max(abs(phase.low), abs(phase.high)) + 2 * scale) * 2 >= slotSpan { phase.contested = true }
     }
 
     /// Puts a tracked presentation time on `slot` if that keeps it in order with the segment's recent

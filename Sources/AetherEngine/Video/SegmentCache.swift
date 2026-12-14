@@ -1907,8 +1907,8 @@ struct SegmentLineage: Equatable, Sendable {
     /// The producer's first segment. Its gate may have opened below the boundary, and its leading
     /// pictures before the keyframe were dropped, so it is not what continuous production writes.
     let opensEpoch: Bool
-    /// AE#1273: the frame grid's band sat more than half a slot from its slot, where a producer restarted
-    /// at this segment may take the neighbouring slot. Not what another producer would write there.
+    /// AE#1273: the frame grid's band reached to within two source ticks of half a slot from its slot, where
+    /// a producer restarted at this segment may take the neighbouring slot. Not what another producer would write there.
     var gridContested = false
     /// AE#1211: how far after its first video frame this segment's first audio sample presents, never
     /// negative, the host's audio delay included. AVPlayer reports a run as held from where both

@@ -332,7 +332,11 @@ struct CFRFrameGridTests {
         }
         // Half a slot (8.33 ms) near frame 16,700, the move near 20,800: only the segments in between.
         #expect(!contested.isEmpty)
-        #expect(contested.allSatisfy { (138...174).contains($0) }, "\(contested)")
+        // Within two source ticks of half a slot (band edges from about 6.3 ms, near frame 11,600), past half a
+        // slot until the move near frame 20,800, and a few segments after it, until the band is back two ticks
+        // inside. Nowhere else.
+        #expect(contested.allSatisfy { (90...185).contains($0) }, "\(contested)")
+        #expect(contested.contains(139) && contested.contains(172))
         #expect(!anchored.bandWasContested(segment: 150))
     }
 
