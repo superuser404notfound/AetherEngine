@@ -213,12 +213,6 @@ final class MP4SegmentMuxer {
     /// +delay_moov: first cut may need a second av_write_frame(nil) because FFmpeg can split
     /// ftyp+moov and moof+mdat across calls; gate ensures it only fires once.
     private var moovFlushed: Bool = false
-    /// Latched once the first video keyframe is accepted by the muxer, used together with
-    /// `audioPacketWritten` to trigger the one-shot early first-fragment `init.mp4` flush.
-    private var videoKeyframeWritten: Bool = false
-    /// True for single-frame / single-segment utility builders (IFrameFragmentBuilder,
-    /// CompositorPreviewBuilder) that immediately finalize without progressive streaming.
-    private let isOneShot: Bool
     /// EAC3/AC-3 moov-wedge guard (#92 follow-up): latched once the first audio packet is written so
     /// the first moov flush can never fire before FFmpeg has parsed an audio packet, mov_write_moov
     /// builds the E-AC-3 `dec3` / AC-3 `dac3` (and TrueHD `dmlp`) sample-entry box from a parsed packet,
@@ -431,7 +425,6 @@ final class MP4SegmentMuxer {
         self.currentSegmentIndex = initialSegmentIndex
         self.sessionDir = sessionDir
         self.haveAudio = audio != nil
-        self.isOneShot = isOneShot
         self.audioDelaySeconds = audioDelaySeconds
         self.audioNeedsParsedPacketForMoov =
             audio.map { Self.audioNeedsParsedPacketForMoov($0.codecpar.pointee.codec_id) } ?? false
@@ -999,25 +992,31 @@ final class MP4SegmentMuxer {
             }
         }
 
-        // The packet is consumed by the write below (av_interleaved_write_frame blanks flags and duration).
+        // The packet is consumed by the write below.
         let writtenDuration = max(packet.pointee.duration, 0)
-        let isVideoKey = streamIndex == videoOutputStreamIndex && (packet.pointee.flags & AV_PKT_FLAG_KEY) != 0
 
         // av_write_frame was tried as a leak hypothesis; no impact on 8 MB/s mallocMB growth
         // (leak was Data(d) dispatch_data aliasing in AVIOReader). Reverted to interleaved for
         // cross-stream DTS monotonicity and audio+video re-ordering via libavformat.
         let rc = av_interleaved_write_frame(ctx, packet)
 
-        // Early first-fragment init.mp4 flush under +delay_moov.
-        // Once the first video keyframe (and the first audio packet when an audio track exists)
-        // have been written, proactively flush the initial fragment so ftyp+moov (init.mp4) and
-        // the opening moof+mdat reach AVPlayer immediately instead of waiting for the 0.5 s
-        // progressive cadence or the first segment cut.
-        // Preserves AE#222: for packet-derived audio sample entries (AC-3/E-AC-3/TrueHD), an
-        // unprimed muxer still waits for `audioPacketWritten` before flushing moov, while a primed
-        // muxer already set `moovFlushed = true` during init. Preserves AE#418 B-frame trun
-        // composition offsets because every packet arrives through the producer look-behind with
-        // real duration and pts/dts intact.
+        // EAC3/AC-3/TrueHD moov-wedge guard (#92 follow-up). Under +delay_moov the first fragment flush
+        // writes moov lazily, and FFmpeg's mp4 muxer can only build the AC-3/E-AC-3/TrueHD dac3/dec3/dmlp
+        // sample-entry box once it has PARSED an audio packet. On a mid-file backward seek the producer
+        // tears down and rebuilds a FRESH muxer at the restart segment; if that muxer's first moov flush
+        // (a #64 RAM-cap flush, or the first segment cut) fires before any audio packet is written,
+        // mov_write_moov errors -22 "Cannot write moov atom before EAC3 packets parsed", the cut fails, and
+        // the segment is retried forever (AVPlayer 503 -> forever-loading). AAC never hits this (its sample
+        // entry needs no parsed packet). Fix has two parts: (1) latch that an audio packet has been written;
+        // (2) in the video-leads-audio case, the first audio packet arrives after a video packet is already
+        // in the fragment window, proactively flush so moov is emitted WITH a parsed audio packet present
+        // rather than waiting for the first cut. In the common backward-seek path the #74 pregate buffer
+        // replays captured audio BEFORE the first video look-behind packet, so fragmentWindowFirstVideoDts
+        // is still unset here and this proactive arm is skipped, moov is instead primed correctly at the
+        // first cut, which already holds the audio in the interleaver. Idempotent once moovFlushed. Audio
+        // routing/placement is untouched, so no audio dropouts. The proactive flush is scoped to
+        // AC-3/E-AC-3/TrueHD (audioNeedsParsedPacketForMoov): AAC (and every other codec) never wedges and
+        // must keep the exact stock code path, no extra early fragment flush, so nothing perturbs its audio.
         if rc >= 0, clean.pts != Int64.min {
             if streamIndex == videoOutputStreamIndex {
                 noteVideoGap(pts: clean.pts, dts: clean.dts, declared: declaresHold)
@@ -1030,10 +1029,6 @@ final class MP4SegmentMuxer {
             }
         }
 
-        if isVideoKey, rc >= 0 {
-            videoKeyframeWritten = true
-        }
-
         if streamIndex == audioOutputStreamIndex {
             audioPacketWritten = true
             if rc >= 0, clean.pts != Int64.min {
@@ -1042,12 +1037,7 @@ final class MP4SegmentMuxer {
                     ? clean.pts : min(segmentAudioStartPts, clean.pts)
                 segmentSoundLastPts = clean.pts
             }
-        }
-
-        if !isOneShot, !moovFlushed, rc >= 0 {
-            let readyForEarlyInit = (videoKeyframeWritten && (!haveAudio || audioPacketWritten))
-                || (audioNeedsParsedPacketForMoov && audioPacketWritten && fragmentWindowFirstVideoDts != Int64.min)
-            if readyForEarlyInit {
+            if audioNeedsParsedPacketForMoov, !moovFlushed, fragmentWindowFirstVideoDts != Int64.min {
                 flushPendingFragment()
             }
         }

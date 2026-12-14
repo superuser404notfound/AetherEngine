@@ -34,6 +34,14 @@ struct MarchRateTracker {
         return Double(byteDelta) / max(1.0, measuredBytesPerSecond)
     }
 
+    enum BootstrapVerdict { case march, restart }
+
+    static func bootstrapVerdict(marchSeconds: Double, lastRestartCost: Double?)
+        -> (verdict: BootstrapVerdict, budget: Double) {
+        let budget = max(bootstrapRestartCostEstimateSeconds, lastRestartCost ?? 0)
+        return (marchSeconds > budget ? .restart : .march, budget)
+    }
+
     private(set) var run: [Sample] = []
     private(set) var previousRunRate: Double?
     /// Newest completions across runs since the last park, for the throughput fallback.

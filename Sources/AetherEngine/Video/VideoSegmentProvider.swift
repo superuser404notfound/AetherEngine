@@ -2595,10 +2595,9 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
             if let byteDelta = keyframeByteDelta(from: writing, to: index),
                let marchSeconds = MarchRateTracker.bootstrapMarchSeconds(
                    byteDelta: byteDelta, measuredBytesPerSecond: measuredBps) {
-                let restartCostEstimate = max(
-                    MarchRateTracker.bootstrapRestartCostEstimateSeconds,
-                    lastRestartCost ?? MarchRateTracker.bootstrapRestartCostEstimateSeconds)
-                if marchSeconds > restartCostEstimate {
+                let (verdict, restartCostEstimate) = MarchRateTracker.bootstrapVerdict(
+                    marchSeconds: marchSeconds, lastRestartCost: lastRestartCost)
+                if verdict == .restart {
                     EngineLog.emit(
                         "[HLSVideoEngine] seg\(index): march-rate bootstrap restart "
                         + "(front=\(front) writing=\(writing) byteDelta=\(byteDelta)B "

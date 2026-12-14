@@ -270,9 +270,7 @@ A restart is the expensive path: it re-seeks the demuxer, which is slow on remot
 **VOD cache retention.**
 
 - The cache has a hard window around the target (the segment being played), `[target - backwardWindow, target + forwardWindow]`, that is never evicted.
-- For VOD it also keeps already-produced segments outside that window, under a byte budget: 2 GiB, clamped to a quarter of the tmp volume's free capacity. Pruning anchors to the active producer frontier (`activeProducerFrontierIndex`) rather than the session-monotonic high-water index, and evicts out-of-window extras by LRU recency (newest-accessed kept first, with distance as a tie-breaker).
-- `HLSVideoEngine.performRestart` calls `interruptActiveRead()` reversibly before waiting for the old producer so wedged slow-network reads unwind immediately without poisoning the reader state, then clears the interrupt after the wait completes.
-- `MarchRateTracker` bootstraps restart-vs-march decisions from `Demuxer.measuredBytesPerSecond` and keyframe byte delta (`MarchRateTracker.bootstrapRestartCostEstimateSeconds`) before any producer march sample has been recorded.
+- For VOD it also keeps already-produced segments outside that window, under a byte budget: 2 GiB, clamped to a quarter of the tmp volume's free capacity. Once full, it evicts the segments farthest from the target first.
 - A host can set the byte budget itself with `LoadOptions.sessionCacheByteBudget`. The volume clamp still applies.
 - Concurrent sessions share that clamp: each is sized from the free space minus the other sessions' unwritten claims (`RetentionClaims`, #687).
 - Because the hard window is never evicted, the budget only bounds the extras around it. That holds by construction as long as the forward window stays at or below the historical 150-segment ceiling (~1.5 GB of 4K HEVC).
@@ -312,6 +310,8 @@ The park lets go only for a gap in those 8 segments that the consumer has not re
 
 The reader's open window still drains after the pump parks, a few MB in the measurements. On a 597 MB file resumed at 300 s and rewound to 0, the source traffic after the seek fell from 569 MB to 301 MB, and the 0 to 300 s stretch that had never been fetched is about 298 MB of that.
 
+**Stopping the previous producer.** A restart interrupts an outstanding source read before waiting for the producer to stop. It clears the interrupt after the wait so the new producer can use the same reader.
+
 **Where a restart seeks.** A non-disc VOD restart seeks to the exact IRAP stored in the segment plan, on the video stream's own timestamp axis, with that timestamp as the lower bound. A seek on the global time axis can land a whole GOP earlier on multi-stream MP4, and the producer then has to read forward to the IRAP, which is a long remote read (#191). Disc plans use folded multi-clip timestamps (one timeline across several clip files) and keep the global-time seek.
 
 **Restarts on a slow link.** These rules keep a slow remote source from turning one restart into many (#93):
@@ -329,7 +329,9 @@ The march covers an index from the producer's base up to its write front plus `f
 
 **A short forward jump waits only while the march is faster than a restart (#932, AE#1128).** A request 1 to 8 segments past the producer's front (`forwardWaitWindow`) can either wait for the running producer to get there or restart it at the target. `MarchRateTracker` measures how fast the producer seals segments, and the provider waits only while the march would arrive sooner than a restart costs (3 s until one has been measured in the session).
 
-A seek in the first seconds of playback comes before the march has two completions, so there is nothing to decide on and the request waits. That wait is decided again at every completion that lands while it lasts, so the first measurement can still turn it into a restart. Before AE#1128 the request held until AVPlayer timed it out and asked again: 5 s of a 14.5 s landing in the report, and 26 s against 18.7 s to land in the repro (`aetherctl play --seek-after`, see the CLI docs).
+Before the producer has a rate of its own, the player estimates the wait from the distance between indexed keyframes in bytes and the measured download rate. It restarts if that wait exceeds the last restart cost, with a 1.5 s minimum. Missing offsets or an unknown rate keep the request waiting.
+
+While the request waits, the player reassesses after each segment finishes. A new measurement can still trigger a restart. Before AE#1128 the request held until AVPlayer timed it out and asked again: 5 s of a 14.5 s landing in the report, and 26 s against 18.7 s to land in the repro (`aetherctl play --seek-after`, see the CLI docs).
 
 ### Seek deadline and recovery
 
@@ -1008,8 +1010,11 @@ The engine publishes the system Now-Playing card and answers the remote commands
   An undeclared origin that fabricates ranges is caught at the first ranged reconnect and fails as `.sourceFabricatesRanges`. `$isSequentialOrigin` reports it ([Sequential origins](api.md#sequentialorigin)).
 - **Prewarm** ([Warming a source](api.md#warming-a-source-before-it-is-loaded), #551). Prewarm fetches a source's first bytes before the host loads it, so the start is faster. `AetherEngine.prewarm(url:httpHeaders:byteBudget:)` is static and needs no engine.
 
-  `SourcePrewarmFetcher` shares `AVIOReader`'s chunk `URLSession` (`leaseChunkSession()`), issues one ranged GET from byte zero, and starts an overlapped SeekHead-guided tail request once the first 64 KB arrive on non-serial origins where `SourcePrewarmPlan` expects trailing objects. `SourcePrewarmStore` keeps the bytes in memory keyed by URL and headers and lets a matching `load()` adopt an in-flight prewarm once at least 256 KB have arrived (`inFlightAdoptionMinimumBytes`).
-- **SeekHead tail prefetch, bounded resume open, adaptive forward skip, and window spill.** On cold Matroska opens without an active prewarm, `AVIOReader` parses the SeekHead once 16 KB arrive and issues a targeted tail prefetch when trailing objects sit beyond the blind 64 KB suffix; non-serial VOD resumes past 10 s cap their initial persistent fetch (`DemuxerOpenProfile.playbackResume()`) and skip redundant zero seeks. During playback, `AVIOReader.effectiveForwardLimit` scales forward skip tolerance with measured EWMA throughput, and seek reconnects spill aligned 4 MiB blocks from the discarded persistent window into `DetourBlockCache` (`insertSpilled`).
+  Prewarm shares the playback connection pool. A load with matching headers can take over once 256 KB have arrived, cancelling the remaining speculative work.
+- **Matroska opens.** The player can fetch a distant index while the header downloads. It reads the SeekHead after 16 KB on a cold open or 64 KB during prewarm. Prewarm overlaps requests only where the origin permits it.
+- **Resume.** A seekable movie starting past 10 s limits the initial read to 4 MiB. A producer starting at a later segment skips the trip back to byte zero.
+- **Forward seeks.** The player keeps the connection for short skips and reconnects for longer ones. Download speed and connection latency set the cutoff. Time parked behind a full window does not count toward download speed.
+- **Scrubbing back.** When a seek discards the read window, the player keeps up to eight complete 4 MiB blocks nearest the cursor. A return to those bytes needs no new request.
 - **Detour block budget** ([`detourBlockBudgetSeconds`](api.md#detourblockbudgetseconds)). A detour block waits at most 4 s before the reader gives up on it and reconnects at that offset (#93). A host whose origin serves only the blocks it already holds at once can lower that wait for one load. `DemuxerOpenProfile` carries it to the playback reader and every reopen.
 
 These apply to the software host too: it reads through the same `AVIOReader`.

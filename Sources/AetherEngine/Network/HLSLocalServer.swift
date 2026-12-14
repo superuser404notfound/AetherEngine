@@ -1751,7 +1751,7 @@ final class HLSLocalServer: @unchecked Sendable {
     static let chunkedFinal = Data("0\r\n\r\n".utf8)
 
     /// Formats `<hex size>\r\n` into `buf` (caller supplies at least 24 bytes) with zero heap allocations.
-    private static func formatChunkHeader(size: Int, into buf: UnsafeMutablePointer<UInt8>) -> Int {
+    static func formatChunkHeader(size: Int, into buf: UnsafeMutablePointer<UInt8>) -> Int {
         var value = UInt64(bitPattern: Int64(max(0, size)))
         var digits: (UInt64, UInt64) = (0, 0) // 16 hex digits max for UInt64
         var count = 0
@@ -2072,7 +2072,7 @@ final class HLSLocalServer: @unchecked Sendable {
 
     /// Blocking gather-write loop over POSIX `iovec` elements, cleanly advancing across partial writes.
     /// Mutates `iovecs` in place as bytes are drained. `SO_NOSIGPIPE` on the socket prevents SIGPIPE.
-    private func writevAll(fd: Int32, iovecs: UnsafeMutablePointer<iovec>, count: Int, path: String) -> Bool {
+    func writevAll(fd: Int32, iovecs: UnsafeMutablePointer<iovec>, count: Int, path: String) -> Bool {
         var total = 0
         for i in 0..<count { total += iovecs[i].iov_len }
         if total == 0 { return true }

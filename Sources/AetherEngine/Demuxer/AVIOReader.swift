@@ -736,6 +736,22 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     private static let winLookback = 2 * 1024 * 1024
     // Trim in batches to avoid O(n^2) memmove storm on every 256 KB read.
     private static let winTrimBatch = 4 * 1024 * 1024
+    /// Keep complete blocks closest to the cursor. Only the last block at EOF can be short.
+    static func spillBlockIndices(start: Int64, count: Int, fileSize: Int64, position: Int64) -> Range<Int64> {
+        guard start >= 0, count > 0, fileSize > start else { return 0..<0 }
+        let size = Int64(detourBlockSize)
+        let end = start + min(Int64(count), fileSize - start)
+        let first = start / size + (start % size == 0 ? 0 : 1)
+        let limit = end / size + (end == fileSize && end % size != 0 ? 1 : 0)
+        guard limit > first else { return 0..<0 }
+        let length = min(limit - first, Int64(detourMaxBlocks))
+        let cursor = min(max(position, start), end)
+        // For an even number of blocks, centre on the closest block boundary.
+        let centre = cursor / size + (cursor % size >= size / 2 ? 1 : 0)
+        let lower = max(first, min(centre - length / 2, limit - length))
+        return lower..<(lower + length)
+    }
+
     // Forward seeks within this distance keep the live connection; beyond it, reconnect.
     private static let seekKeepForwardLimit = 8 * 1024 * 1024
     private static let adaptiveForwardLimitFloor: Int64 = 256 * 1024
@@ -1264,12 +1280,46 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     var measuredBytesPerSecond: Double {
         winCond.lock()
         defer { winCond.unlock() }
-        return ewmaBytesPerSecond
+        return throughput.ewmaBytesPerSecond
     }
-    private var ewmaBytesPerSecond: Double = 0
+    private var throughput = DeliveryRate()
     private var lastConnectTTFBSeconds: Double = 0
-    private var throughputWindowStartNs: UInt64 = 0
-    private var throughputWindowBytes: Int64 = 0
+
+    /// A park ends the sampling interval but keeps the last wire rate for the next seek.
+    struct DeliveryRate {
+        private(set) var ewmaBytesPerSecond: Double = 0
+        private var startNs: UInt64?
+        private var bytes: Int64 = 0
+
+        mutating func resetInterval(at now: UInt64? = nil) {
+            startNs = now
+            bytes = 0
+        }
+
+        mutating func record(bytes count: Int, at now: UInt64, windowBytes: Int,
+                             highWater: Int, flowControlled: Bool) {
+            guard !flowControlled, windowBytes < highWater else {
+                resetInterval()
+                return
+            }
+            guard count > 0 else { return }
+            guard let startNs else {
+                // The first delivery starts the clock. Its bytes arrived before the interval.
+                self.startNs = now
+                return
+            }
+            bytes += Int64(count)
+            let seconds = Double(now &- startNs) / 1e9
+            guard seconds >= 0.1 || (ewmaBytesPerSecond == 0 && bytes >= 128 * 1024 && seconds >= 0.005)
+            else { return }
+            if seconds <= 10 {
+                let rate = Double(bytes) / seconds
+                ewmaBytesPerSecond = ewmaBytesPerSecond == 0 ? rate : 0.3 * rate + 0.7 * ewmaBytesPerSecond
+            }
+            self.startNs = now
+            bytes = 0
+        }
+    }
 
     /// Speculative tail bytes fetched alongside `open()`. winCond-guarded: the fetch completes on a
     /// URLSession queue while the demux thread reads.
@@ -1288,7 +1338,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
 
     /// SeekHead-guided targeted tail prefetch for Matroska Cues outside the 64 KB blind suffix
     /// (but within `SourcePrewarmPlan.maxTrailingSpanBytes` of EOF). winCond-guarded.
-    private static let seekHeadScanThresholdBytes = 16 * 1024
+    static let seekHeadScanThresholdBytes = 16 * 1024
     private static let seekHeadScanBytes = 64 * 1024
     private var seekHeadTailCheckDone = false
     private var tailPrefetchFromPrewarm = false
@@ -3065,7 +3115,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                     }
                     winCond.lock(); playbackRepositionPending = false; winCond.unlock()
                     detourResetRun()
-                    sweepIdleDetourBlocks()
+                    sweepIdleDetourBlocks(force: true)
                     timedReconnect(seek: true, at: curPosition)
                     continue
                 }
@@ -3237,7 +3287,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             let status = connStatus
             let retryAfter = connRetryAfter
             let forwardLimit = Self.effectiveForwardLimit(
-                bytesPerSecond: ewmaBytesPerSecond,
+                bytesPerSecond: throughput.ewmaBytesPerSecond,
                 ttfbSeconds: lastConnectTTFBSeconds,
                 heldConnection: heldConnectionEnabled,
                 requiresSerialRequests: serialOrigin)
@@ -4630,41 +4680,21 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         // new range, which is correct if slightly wasteful, and never leaves a hole.
         // AE#958: on the TARGET, not on the request: the overlap a checked request re-reads is
         // dropped once it matched, so the window is laid out as if the request had started there.
-        var spilledBlocks: [(Int64, Data)] = []
+        let oldStart = winStart
+        let oldSize = fileSize
+        var discarded = ChunkedByteWindow()
+        var spill = Int64(0)..<Int64(0)
         if target >= winStart, target <= winStart + Int64(window.count) {
             let keep = Int(target - winStart)
             if keep < window.count { window.truncate(to: keep) }
         } else {
-            // Window-to-detour spill on playback seek reconnect: demote any complete 4 MiB aligned
-            // blocks currently resident in `window` into `detourCache` so rapid A/B scrubbing hits
-            // warm blocks without re-fetching. Skipped during open/index phases and on stall/error
-            // reconnects.
-            if spillWindowToDetour, !isLive, !openPhaseActive, !indexPassActive,
-               fileSize > 0, window.count > 0 {
-                let winBegin = winStart
-                let winEnd = winStart + Int64(window.count)
-                let blockSize = Int64(Self.detourBlockSize)
-                let firstBlockIdx = (winBegin + blockSize - 1) / blockSize
-                let limitEnd = min(winEnd, fileSize)
-                var idx = firstBlockIdx
-                while spilledBlocks.count < Self.detourMaxBlocks {
-                    let blockStart = idx * blockSize
-                    guard blockStart < limitEnd else { break }
-                    let expectedLen = min(blockSize, fileSize - blockStart)
-                    guard expectedLen > 0, blockStart + expectedLen <= winEnd else { break }
-                    var blockData = Data(count: Int(expectedLen))
-                    let localOffset = Int(blockStart - winBegin)
-                    blockData.withUnsafeMutableBytes { raw in
-                        if let base = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) {
-                            window.copyBytes(to: base, from: localOffset, count: Int(expectedLen))
-                        }
-                    }
-                    spilledBlocks.append((idx, blockData))
-                    idx += 1
-                }
+            // Detach the chunks here. Copying up to 32 MiB must not hold up a reader or close.
+            if spillWindowToDetour, !isLive, !openPhaseActive, !indexPassActive {
+                spill = Self.spillBlockIndices(start: oldStart, count: window.count,
+                                               fileSize: oldSize, position: position)
             }
+            swap(&discarded, &window)
             winStart = target
-            window.removeAll()
         }
         connRequestedOffset = offset
         let askAsJoin = isLive && liveOffsetsUnsatisfiable
@@ -4685,8 +4715,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         connCompletedBySource = false
         connStartedAt = DispatchTime.now()   // #93: time-to-first-data per generation
         connFirstDataSeen = false
-        throughputWindowStartNs = 0
-        throughputWindowBytes = 0
+        throughput.resetInterval()
         lastDeliveryAt = connStartedAt       // #309: the gap is measured from here until data lands
         genDeliveredBytes = 0
         trickleSamples = [(connStartedAt, 0)]
@@ -4703,11 +4732,16 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         winCond.broadcast()
         winCond.unlock()
 
-        if !spilledBlocks.isEmpty, !isFullyClosed {
-            let maxCapacity = detourCache.capacity
-            for (blockIdx, blockData) in spilledBlocks.suffix(maxCapacity) {
-                detourCache.insertSpilled(blockIdx, blockData)
+        for index in spill {
+            if isFullyClosed { break }
+            let start = index * Int64(Self.detourBlockSize)
+            let length = Int(min(Int64(Self.detourBlockSize), oldSize - start))
+            var block = Data(count: length)
+            block.withUnsafeMutableBytes { raw in
+                discarded.copyBytes(to: raw.baseAddress!.assumingMemoryBound(to: UInt8.self),
+                                    from: Int(start - oldStart), count: length)
             }
+            detourCache.insertSpilled(index, block)
         }
 
         oldTransfer?.cancelTransfer()
@@ -5088,31 +5122,6 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         let deliveryNow = DispatchTime.now()
         lastDeliveryAt = deliveryNow   // #309: the delivery-gap watchdog's only input
         genDeliveredBytes += Int64(data.count)
-        let deliveryCount = data.count
-        if deliveryCount > 0 {
-            let nowNs = deliveryNow.uptimeNanoseconds
-            if throughputWindowStartNs == 0 {
-                throughputWindowStartNs = nowNs
-                throughputWindowBytes = Int64(deliveryCount)
-            } else {
-                throughputWindowBytes += Int64(deliveryCount)
-                let dtSeconds = Double(nowNs &- throughputWindowStartNs) / 1_000_000_000
-                let readyToSample = dtSeconds >= 0.1
-                    || (ewmaBytesPerSecond <= 0 && throughputWindowBytes >= 128 * 1024 && dtSeconds >= 0.005)
-                if readyToSample {
-                    if dtSeconds <= 10.0 {
-                        let sampleRate = Double(throughputWindowBytes) / dtSeconds
-                        if sampleRate.isFinite, sampleRate > 0 {
-                            ewmaBytesPerSecond = ewmaBytesPerSecond <= 0
-                                ? sampleRate
-                                : (0.3 * sampleRate + 0.7 * ewmaBytesPerSecond)
-                        }
-                    }
-                    throughputWindowStartNs = nowNs
-                    throughputWindowBytes = 0
-                }
-            }
-        }
         var firstDataMs: Double? = nil
         if !connFirstDataSeen {
             connFirstDataSeen = true
@@ -5144,6 +5153,9 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         }
         let base = window.count
         window.append(data)
+        throughput.record(bytes: data.count, at: deliveryNow.uptimeNanoseconds,
+                          windowBytes: window.count, highWater: winHighWater,
+                          flowControlled: connEndedByBackpressure || connEnded)
         // #281 retest: retain the head of the file for the open phase, as it arrives. It cannot be
         // copied later out of the window, because `trimWindowLocked` drops it as the parse reads
         // forward, which is why the seek-time park misses on every layout whose parse reads more
@@ -5279,8 +5291,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             headerMs = Double(responseNowNs - connStartedAt.uptimeNanoseconds) / 1_000_000
             if isOK, let headerMs, headerMs > 0 {
                 lastConnectTTFBSeconds = headerMs / 1_000
-                throughputWindowStartNs = responseNowNs
-                throughputWindowBytes = 0
+                throughput.resetInterval(at: responseNowNs)
             }
             if isLive, Self.isLiveTextNoticeCandidate(http) {
                 connTextNotice = (generation, Data())
@@ -6608,6 +6619,8 @@ extension AVIOReader: HeldSourceConnectionDelegate {
                 lastDeliveryAt = DispatchTime.now()
                 break
             }
+            // A pull can park with less than one read of slack, even below high water.
+            throughput.resetInterval()
             let playing = playIntentProvider?() ?? false
             if playing {
                 // A full window under a playing consumer is the producer parked with a full

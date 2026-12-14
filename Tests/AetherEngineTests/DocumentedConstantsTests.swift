@@ -49,6 +49,27 @@ final class DocumentedConstantsTests: XCTestCase {
         assertDocumented("0 (open), 1 (stream information), and 2 (read)", try documentation())
     }
 
+    func testSourceConnectionBoundsMatchDocumentation() throws {
+        let docs = try sourceFile("docs/architecture-native.md")
+        XCTAssertEqual(AVIOReader.seekHeadScanThresholdBytes, 16 * 1024)
+        XCTAssertEqual(SourcePrewarmFetcher.earlySeekHeadThresholdBytes, 64 * 1024)
+        XCTAssertEqual(SourcePrewarmStore.inFlightAdoptionMinimumBytes, 256 * 1024)
+        assertDocumented("16 KB on a cold open or 64 KB during prewarm", docs)
+        assertDocumented("once 256 KB have arrived", docs)
+        let profile = DemuxerOpenProfile.playback
+        func bound(_ seconds: Double, live: Bool = false, sequential: Bool = false) -> Int64? {
+            profile.withResumeBoundIfNeeded(isLive: live, sequentialOrigin: sequential,
+                                            startSeconds: seconds).boundedInitialFetch
+        }
+        XCTAssertEqual(bound(10), profile.boundedInitialFetch)
+        XCTAssertEqual(bound(11, live: true), profile.boundedInitialFetch)
+        XCTAssertEqual(bound(11, sequential: true), profile.boundedInitialFetch)
+        XCTAssertEqual(bound(11), 4 * 1024 * 1024)
+        assertDocumented("past 10 s limits the initial read to 4 MiB", docs)
+        XCTAssertEqual(MarchRateTracker.bootstrapRestartCostEstimateSeconds, 1.5)
+        assertDocumented("with a 1.5 s minimum", docs)
+    }
+
     func testFragmentHeaderFetchBoundsMatchDocumentation() throws {
         let docs = try documentation()
         XCTAssertEqual(AVIOReader.fragmentHeaderConnections, 8)

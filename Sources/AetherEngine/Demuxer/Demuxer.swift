@@ -280,18 +280,12 @@ struct DemuxerOpenProfile: Sendable {
         return copy
     }
 
-    /// A copy of `self` with `boundedInitialFetch` set, chainable like `withProbeBudget`.
-    func withBoundedInitialFetch(_ bytes: Int64?) -> DemuxerOpenProfile {
+    /// A seekable resume only needs the header before jumping to the saved position.
+    func withResumeBoundIfNeeded(isLive: Bool, sequentialOrigin: Bool, startSeconds: Double?) -> Self {
+        guard !isLive, !sequentialOrigin, let startSeconds, startSeconds > 10 else { return self }
         var copy = self
-        copy.boundedInitialFetch = bytes
+        copy.boundedInitialFetch = 4 * 1024 * 1024
         return copy
-    }
-
-    /// Open profile for a playback load that will seek to a resume offset immediately after open:
-    /// bounds the initial byte-0 fetch so an open-ended `bytes=0-` GET does not stream ahead past
-    /// the header/probe before the resume seek lands. Keeps `playback` probe and AVIO tuning intact.
-    static func playbackResume(boundedInitialFetch: Int64 = 4 * 1024 * 1024) -> DemuxerOpenProfile {
-        playback.withBoundedInitialFetch(boundedInitialFetch)
     }
 
     /// Open profile for the #79 wedged-restart fresh reopen (#93 residual). The 44 s device
@@ -536,6 +530,16 @@ public final class Demuxer: @unchecked Sendable {
         return aviMPEG4CacheTimingStreams.contains(index)
     }
     private var generatedPTSStreams: Set<Int32> = []
+
+    /// #112 round 11: whether `seekByteEstimate` has what it needs (a resolved byte size and a positive
+    /// duration). The side reader caps the timestamp-seek attempt tight when this is true, because the
+    /// verified estimate is a cheaper, bounded way to position on an index-less source.
+    func canByteEstimate(knownDuration: Double) -> Bool {
+        guard knownDuration > 0 else { return false }
+        accessLock.lock()
+        defer { accessLock.unlock() }
+        return avioProvider?.resolvedByteSize != nil
+    }
 
     /// The source's size in bytes as the reader resolved it, nil when the origin never said.
     var resolvedSourceByteSize: Int64? {
@@ -1556,6 +1560,7 @@ public final class Demuxer: @unchecked Sendable {
         // #87: the subtitle side demuxer opts out of find_stream_info. avformat_open_input already
         // carries codec_id / codec_type for every subtitle track (container header / PMT), and
         // reclassifyAttachedPictures only exists to bound the find_stream_info cost, so both are skipped.
+        // The reader runs `resolveStreamInfo()` on demand if its target stream's codec is unresolved.
         guard !openProfile.skipStreamInfo else {
             logStreams(ctx)
             return
@@ -2496,6 +2501,33 @@ public final class Demuxer: @unchecked Sendable {
             return found || videoPackets >= Self.alternativeTransferVideoPacketBudget
         }
         return found
+    }
+
+    /// Run a bounded `avformat_find_stream_info` on an already-open context (#87). Used by the subtitle
+    /// side reader as a fallback when its target stream's codec is still unresolved after a `skipStreamInfo`
+    /// open (a container that does not declare the subtitle codec in its header). The probe budget applied
+    /// at open already caps the pass, so this stays bounded by the side demuxer's subtitle-sized ceiling.
+    func resolveStreamInfo() {
+        accessLock.lock()
+        defer { accessLock.unlock() }
+        guard let ctx = formatContext else { return }
+        reclassifyAttachedPictures(ctx)
+        let parkedAttachments = parkUnnamedAttachments(ctx)
+        _ = avformat_find_stream_info(ctx, nil)
+        unparkUnnamedAttachments(ctx, parkedAttachments)
+        refreshStreamTableLocked(rebuildTracks: true)
+    }
+
+    /// True if the stream at `index` is missing or carries no resolved codec yet (`AV_CODEC_ID_NONE`).
+    /// The side reader uses this to decide whether a `skipStreamInfo` open needs a `resolveStreamInfo()`
+    /// fallback before handing the stream to `EmbeddedSubtitleDecoder` (#87).
+    func streamCodecUnresolved(at index: Int32) -> Bool {
+        accessLock.lock()
+        defer { accessLock.unlock() }
+        guard let ctx = formatContext, index >= 0, index < ctx.pointee.nb_streams,
+              let stream = ctx.pointee.streams[Int(index)],
+              let codecpar = stream.pointee.codecpar else { return true }
+        return codecpar.pointee.codec_id == AV_CODEC_ID_NONE
     }
 
     private func logStreams(_ ctx: UnsafeMutablePointer<AVFormatContext>) {

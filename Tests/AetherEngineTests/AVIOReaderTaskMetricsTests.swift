@@ -4,6 +4,34 @@ import Testing
 @Suite("AVIOReader slow first-byte task metrics")
 struct AVIOReaderTaskMetricsTests {
 
+    @Test("A parked pump cannot turn consumer time into a slower wire rate")
+    func deliveryRateExcludesParks() {
+        var rate = AVIOReader.DeliveryRate()
+        func deliver(_ ms: UInt64, full: Bool = false, paused: Bool = false) {
+            rate.record(bytes: 400_000, at: ms * 1_000_000, windowBytes: full ? 1_000_000 : 400_000,
+                        highWater: 1_000_000, flowControlled: paused)
+        }
+        func limit(_ bps: Double, held: Bool = false, serial: Bool = false) -> Int64 {
+            AVIOReader.effectiveForwardLimit(bytesPerSecond: bps, ttfbSeconds: 0.25,
+                                            heldConnection: held, requiresSerialRequests: serial)
+        }
+        deliver(0)
+        deliver(100)
+        #expect(rate.ewmaBytesPerSecond == 4_000_000)
+        deliver(200, full: true)
+        deliver(5_200)
+        deliver(5_300, paused: true)
+        deliver(9_300)
+        #expect(rate.ewmaBytesPerSecond == 4_000_000)
+        #expect(limit(rate.ewmaBytesPerSecond) == 2_000_000)
+        deliver(9_500)
+        #expect(rate.ewmaBytesPerSecond == 3_400_000)
+        #expect(limit(1) == 256 * 1024)
+        #expect(limit(0) == 8 * 1024 * 1024)
+        #expect(limit(1, held: true) == 8 * 1024 * 1024)
+        #expect(limit(1, serial: true) == 8 * 1024 * 1024)
+    }
+
     @Test("a slow task lists host-only hops in order and rounds milliseconds")
     func slowTaskListsOrderedHostOnlyHops() {
         let hops = [

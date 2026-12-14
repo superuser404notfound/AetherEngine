@@ -64,8 +64,8 @@ enum SourcePrewarmFetcher {
         defer { withExtendedLifetime(lease) {} }
         let session = lease.session
 
-        let earlyTail = EarlyTailState()
         let inFlightHandle = InFlightPrewarm(requestHeaders: extraHeaders)
+        let earlyTail = inFlightHandle.earlyTail
         store.registerInFlight(inFlightHandle, for: url)
         defer {
             store.unregisterInFlight(inFlightHandle, for: url)
@@ -83,7 +83,6 @@ enum SourcePrewarmFetcher {
                 label: "prewarm head",
                 session: session,
                 inFlightHandle: inFlightHandle,
-                onAdoptCancel: { earlyTail.cancel() },
                 earlyHeadThreshold: Self.earlySeekHeadThresholdBytes,
                 onEarlyHead: { prefix, total, respondedURL in
                     let resolvedTarget = respondedURL ?? url
@@ -239,7 +238,6 @@ enum RangeFetch {
                     label: String,
                     session: URLSession,
                     inFlightHandle: InFlightPrewarm? = nil,
-                    onAdoptCancel: (@Sendable () -> Void)? = nil,
                     earlyHeadThreshold: Int? = nil,
                     onEarlyHead: (@Sendable (Data, Int64, URL?) -> Void)? = nil) async throws -> Result {
         guard let ticket = OriginRequestBudget.shared.tryAcquire(for: url, label: label) else {
@@ -262,10 +260,7 @@ enum RangeFetch {
                 snapshot: { minimumBytes in
                     delegate.snapshotIfAtLeast(minimumBytes: minimumBytes)
                 },
-                cancel: {
-                    onAdoptCancel?()
-                    task.cancel()
-                }
+                cancel: { task.cancel() }
             )
         }
 
@@ -292,7 +287,7 @@ enum RangeFetch {
 }
 
 /// Coordinates an overlapped SeekHead tail fetch launched mid-head-transfer.
-private final class EarlyTailState: @unchecked Sendable {
+final class EarlyTailState: @unchecked Sendable {
     private let lock = NSLock()
     private var task: Task<ResidentSpan?, Never>?
     private var cancelled = false

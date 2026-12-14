@@ -30,13 +30,11 @@ extension AetherEngine {
     ) -> DemuxerOpenProfile {
         // Before probing, only an explicit audio-only request makes video parameters unnecessary.
         let activeReader = reader ?? customReader
-        var profile = Self.basePlaybackOpenProfile(
+        let profile = Self.basePlaybackOpenProfile(
             isLive: options.isLive,
             isHLSAudioOnly: options.audioOnly && activeReader is HLSLiveIngestReader
-        )
-        if !options.isLive, !options.sequentialOrigin, let startPosition, startPosition > 10 {
-            profile = profile.withBoundedInitialFetch(DemuxerOpenProfile.playbackResume().boundedInitialFetch)
-        }
+        ).withResumeBoundIfNeeded(
+            isLive: options.isLive, sequentialOrigin: options.sequentialOrigin, startSeconds: startPosition)
         return profile.withProbeBudget(
             probesize: options.probesize, maxAnalyzeDuration: options.maxAnalyzeDuration)
             .withSequentialOrigin(options.sequentialOrigin, declaredDuration: options.declaredDurationSeconds)

@@ -40,6 +40,7 @@ struct PrewarmedSource: Sendable {
 /// have been buffered, the open snapshots those bytes `[0, receivedBytes)` and cancels the warm
 /// cleanly instead of discarding everything already received.
 final class InFlightPrewarm: @unchecked Sendable {
+    let earlyTail = EarlyTailState()
     let requestHeaders: [String: String]
     private let lock = NSLock()
     private var snapshotProvider: ((Int) -> PrewarmedSource?)?
@@ -79,6 +80,7 @@ final class InFlightPrewarm: @unchecked Sendable {
         snapshotProvider = nil
         cancelHandler = nil
         lock.unlock()
+        earlyTail.cancel()
         cancel?()
         return snapshot
     }

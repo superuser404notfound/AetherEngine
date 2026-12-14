@@ -19,6 +19,46 @@ import Testing
 @Suite("Live HLS ingest startup optimizations", .timeLimit(.minutes(3)), .offCooperativePool, .patientLiveIngest)
 struct HLSLiveIngestStartupOptimizationTests {
 
+    private static func joinPrefix() -> Data {
+        var bytes = makeTSSegment(tag: 0x10, packets: 24)
+        // PAT program 1 points at PID 0x100. The following packet carries that PMT.
+        bytes.replaceSubrange(0..<17, with: [0x47, 0x40, 0, 0x10, 0, 0, 0xb0, 13, 0, 1, 0xc1, 0, 0, 0, 1, 0xe1, 0])
+        bytes.replaceSubrange(188..<194, with: [0x47, 0x41, 0, 0x10, 0, 2])
+        return bytes
+    }
+
+    @Test("A progressive join needs sync and the PMT named by the PAT")
+    func progressiveProbe() {
+        var prefix = Self.joinPrefix()
+        #expect(HLSLiveIngestReader.passesProgressiveTSProbe(prefix))
+        prefix[190] = 1
+        #expect(!HLSLiveIngestReader.passesProgressiveTSProbe(prefix))
+        prefix[190] = 0
+        prefix[376] = 0
+        #expect(!HLSLiveIngestReader.passesProgressiveTSProbe(prefix))
+    }
+
+    @Test("A truncated join segment cannot replay packets already delivered")
+    func partialJoinFailure() async throws {
+        let body = Self.joinPrefix()
+        let origin = try #require(GatedHLSOrigin(routes: [
+            "/video.m3u8": .init(status: 200, body: Self.twoSegmentVideoPlaylist),
+            "/v1.ts": .init(status: 200, body: body, truncateAfterBody: true),
+            "/v2.ts": .init(status: 200, body: body)
+        ], hold: ["/v1.ts.end"]))
+        defer { origin.stop() }
+        let reader = HLSLiveIngestReader(playlistURL: origin.url("/video.m3u8"))
+        defer { reader.invalidateTransport() }
+        let drain = AsyncDrain(reader)
+        try await waitFor { drain.data.count >= body.count || drain.isDone }
+        try #require(drain.data == body)
+        origin.release("/v1.ts.end")
+        try await waitFor { drain.isDone || origin.hitCount(for: "/v1.ts") > 1 }
+        #expect(reader.terminalFailure != nil)
+        #expect(drain.data == body)
+        #expect(origin.hitCount(for: "/v1.ts") == 1)
+    }
+
     // MARK: - Loopback origin
 
     /// HTTP/1.1 loopback origin with mutable routes, request counters, and per-path response gates.
@@ -28,6 +68,7 @@ struct HLSLiveIngestStartupOptimizationTests {
         struct Route {
             var status: Int
             var body: Data
+            var truncateAfterBody = false
         }
 
         let port: UInt16
@@ -136,7 +177,8 @@ struct HLSLiveIngestStartupOptimizationTests {
             let status = route?.status ?? 404
             let body = route?.body ?? Data()
             let reason = status == 200 ? "OK" : (status == 404 ? "Not Found" : "Error")
-            let header = "HTTP/1.1 \(status) \(reason)\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+            let truncate = route?.truncateAfterBody == true
+            let header = "HTTP/1.1 \(status) \(reason)\r\nContent-Length: \(body.count + (truncate ? 188 : 0))\r\nConnection: close\r\n\r\n"
             _ = header.withCString { write(conn, $0, strlen($0)) }
             body.withUnsafeBytes { raw in
                 guard let base = raw.baseAddress else { return }
@@ -146,6 +188,12 @@ struct HLSLiveIngestStartupOptimizationTests {
                     guard n > 0 else { return }
                     offset += n
                 }
+            }
+            if truncate {
+                // Let the test observe bytes at the consumer before closing the short response.
+                condition.lock()
+                while held.contains(path + ".end"), !stopped { condition.wait() }
+                condition.unlock()
             }
         }
     }

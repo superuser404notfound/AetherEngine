@@ -10,6 +10,43 @@ import Foundation
 @Suite("Source prewarm store (#551)")
 struct SourcePrewarmStoreTests {
 
+    @Test("Adoption owns the bytes even if completion runs before take returns", .timeLimit(.minutes(3)))
+    func adoptWhileCommitting() async throws {
+        let store = SourcePrewarmStore(totalByteCap: 1 << 20)
+        let key = url("race")
+        let handle = InFlightPrewarm(requestHeaders: [:])
+        let prefix = entry(head: SourcePrewarmStore.inFlightAdoptionMinimumBytes)
+        let complete = entry(head: 512 * 1024)
+        let (stream, gate) = AsyncStream<Void>.makeStream()
+        defer { gate.finish() }
+        handle.earlyTail.startIfNeeded {
+            Task {
+                for await _ in stream {}
+                return nil
+            }
+        }
+        let task = try #require(handle.earlyTail.activeTask())
+        store.registerInFlight(handle, for: key)
+        handle.attach(snapshot: { minimum in prefix.head.data.count >= minimum ? prefix : nil }, cancel: {
+            // Re-enter at the instant adoption has won but the handle is still registered.
+            #expect(store.commitCompleted(complete, replacing: handle, for: key) == .adoptedInFlight)
+        })
+        #expect(store.take(for: key)?.byteCount == prefix.byteCount)
+        #expect(task.isCancelled)
+        gate.finish()
+        _ = await task.value
+        #expect(store.take(for: key) == nil)
+        #expect(store.retainedBytes == 0)
+
+        let winner = InFlightPrewarm(requestHeaders: [:])
+        store.registerInFlight(winner, for: key)
+        winner.attach(snapshot: { _ in prefix }, cancel: { Issue.record("Completed fetch cancelled") })
+        #expect(store.commitCompleted(complete, replacing: winner, for: key) == .stored)
+        #expect(winner.adoptIfReady(minimumBytes: 1, matchingHeaders: nil) == nil)
+        #expect(store.take(for: key)?.byteCount == complete.byteCount)
+        #expect(store.take(for: key) == nil)
+    }
+
     private func url(_ name: String) -> URL {
         URL(string: "http://origin.test/\(name).mkv")!
     }

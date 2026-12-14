@@ -153,16 +153,6 @@ final class SegmentCache: @unchecked Sendable {
     /// Monotonic across prunes; NOT decremented by pruneOutsideWindow. Lets VideoSegmentProvider
     /// detect gaps below the producer's write head after eviction erases them from indexRange().
     private var _highestStoredIndex: Int = -1
-    /// Active producer write frontier for the current playback sequence. Unlike `_highestStoredIndex`,
-    /// this follows the active producer's current position and clears on non-sequential target jumps,
-    /// so stale high-index bands from earlier scenes become evictable extras instead of pinning the
-    /// hard window.
-    private var activeProducerFrontierIndex: Int = -1
-    /// Monotonic access counter and per-index recency table (bumped on store/adopt/peek/fetch) so
-    /// out-of-window extras under `retentionBudgetBytes` are evicted by LRU recency rather than
-    /// spatial distance, keeping alternating A/B scenes warm on disk.
-    private var accessGeneration: UInt64 = 0
-    private var lastAccessedGeneration: [Int: UInt64] = [:]
     private var _totalStoredCount: Int = 0
 
     /// Audit SEG-4: every stored generation of an index gets its own file name, so a URL names exactly
@@ -455,8 +445,6 @@ final class SegmentCache: @unchecked Sendable {
             entryBytes[index] = data.count
             _totalBytes += data.count
             if index > _highestStoredIndex { _highestStoredIndex = index }
-            activeProducerFrontierIndex = index
-            touchAccessLocked(index)
             _totalStoredCount &+= 1
             lineages[index] = nil
         }
@@ -535,8 +523,6 @@ final class SegmentCache: @unchecked Sendable {
             entryBytes[index] = byteCount
             _totalBytes += byteCount
             if index > _highestStoredIndex { _highestStoredIndex = index }
-            activeProducerFrontierIndex = index
-            touchAccessLocked(index)
             _totalStoredCount &+= 1
             // A later epoch produced what an earlier one passed over: a re-anchor moved the
             // boundaries and this index is no longer a hole (#358).
@@ -597,8 +583,6 @@ final class SegmentCache: @unchecked Sendable {
         entryBytes.removeAll(keepingCapacity: false)
         videoReaches.removeAll(keepingCapacity: false)
         lineages.removeAll(keepingCapacity: false)
-        lastAccessedGeneration.removeAll(keepingCapacity: false)
-        activeProducerFrontierIndex = -1
         _totalBytes = 0
         condition.unlock()
 
@@ -635,8 +619,7 @@ final class SegmentCache: @unchecked Sendable {
             return (0, 0)
         }
         var adoptedBytes = 0
-        var maxAdoptedIndex = -1
-        for entry in moved.sorted(by: { $0.index < $1.index }) {
+        for entry in moved {
             if let oldBytes = entryBytes[entry.index] { _totalBytes -= oldBytes }
             entries[entry.index] = entry.url
             entryBytes[entry.index] = entry.bytes
@@ -645,12 +628,7 @@ final class SegmentCache: @unchecked Sendable {
             _totalBytes += entry.bytes
             adoptedBytes += entry.bytes
             if entry.index > _highestStoredIndex { _highestStoredIndex = entry.index }
-            if entry.index > maxAdoptedIndex { maxAdoptedIndex = entry.index }
-            touchAccessLocked(entry.index)
             _totalStoredCount &+= 1
-        }
-        if maxAdoptedIndex > activeProducerFrontierIndex {
-            activeProducerFrontierIndex = maxAdoptedIndex
         }
         // The folds describe the source, not the session: a hole the old pumps passed over is one
         // the new ones will pass over too, and the #358 arms count across restarts on purpose. From
@@ -708,11 +686,8 @@ final class SegmentCache: @unchecked Sendable {
         clearStagingReservationsLocked()
         sealedFromStaging.removeAll(keepingCapacity: false)
         sealedStagingOrder.removeAll(keepingCapacity: false)
-        lastAccessedGeneration.removeAll(keepingCapacity: false)
-        accessGeneration = 0
         _totalBytes = 0
         _highestStoredIndex = -1
-        activeProducerFrontierIndex = -1
         _producerParked = false
         _parkedSinceStore = false
         condition.broadcast()
@@ -844,12 +819,6 @@ final class SegmentCache: @unchecked Sendable {
         stagingReservedTotalBytes = 0
     }
 
-    /// Must be called with condition held.
-    private func touchAccessLocked(_ index: Int) {
-        accessGeneration &+= 1
-        lastAccessedGeneration[index] = accessGeneration
-    }
-
     func stagingWriteAdmission(path: URL, bytes: Int, waitForConsumer: Bool = false,
                                shouldStop: () -> Bool = { false }) -> SegmentWriteAdmission {
         guard !shouldStop() else { return .cancelled }
@@ -967,7 +936,6 @@ final class SegmentCache: @unchecked Sendable {
                 _totalBytes -= bytes
                 videoReaches.removeValue(forKey: index)
                 lineages.removeValue(forKey: index)
-                lastAccessedGeneration.removeValue(forKey: index)
                 doomed.append(url)
             }
         }
@@ -989,7 +957,6 @@ final class SegmentCache: @unchecked Sendable {
             fetchFloor = index
             fetchFront = index
             diskAdmissionMissTarget = index
-            activeProducerFrontierIndex = -1
         } else {
             if diskAdmissionMissTarget != nil, index > fetchFront + 1 {
                 // A gap starts a new fetch sequence; the earlier backward recovery was abandoned.
@@ -1024,10 +991,6 @@ final class SegmentCache: @unchecked Sendable {
     /// the playhead anchor there would re-open the #207 collapse the anchor exists to prevent.
     private func trackFetchSequenceLocked(_ index: Int) {
         if index > fetchFront + 1 || index < fetchFront - backwardWindow {
-            if fetchFront >= 0 {
-                // Non-sequential seek jump: old producer frontier belongs to the abandoned scene.
-                activeProducerFrontierIndex = -1
-            }
             fetchFloor = index
             fetchFront = index
         } else {
@@ -1050,9 +1013,6 @@ final class SegmentCache: @unchecked Sendable {
     func peekURL(index: Int) -> URL? {
         condition.lock()
         let fileURL = entries[index]
-        if fileURL != nil {
-            touchAccessLocked(index)
-        }
         condition.unlock()
         guard let url = fileURL else { return nil }
         guard FileManager.default.fileExists(atPath: url.path) else {
@@ -1074,7 +1034,6 @@ final class SegmentCache: @unchecked Sendable {
         _totalBytes -= entryBytes.removeValue(forKey: index) ?? 0
         videoReaches.removeValue(forKey: index)
         lineages.removeValue(forKey: index)
-        lastAccessedGeneration.removeValue(forKey: index)
         condition.broadcast()
         condition.unlock()
         EngineLog.emit("[SegmentCache] seg-\(index) vanished from disk; entry dropped (AE#451)",
@@ -1090,7 +1049,6 @@ final class SegmentCache: @unchecked Sendable {
     func fetch(index: Int, timeout: TimeInterval = 15.0) -> Data? {
         condition.lock()
         if let url = entries[index] {
-            touchAccessLocked(index)
             condition.unlock()
             return readOrDrop(index: index, url: url)
         }
@@ -1103,9 +1061,6 @@ final class SegmentCache: @unchecked Sendable {
             if !condition.wait(until: deadline) { break }
         }
         let fileURL = entries[index]
-        if fileURL != nil {
-            touchAccessLocked(index)
-        }
         condition.unlock()
         guard let url = fileURL else { return nil }
         return readOrDrop(index: index, url: url)
@@ -1122,7 +1077,6 @@ final class SegmentCache: @unchecked Sendable {
         condition.lock()
         if !closed {
             inProgress[index] = stagingPath
-            activeProducerFrontierIndex = index
             condition.broadcast()
         }
         condition.unlock()
@@ -1198,7 +1152,6 @@ final class SegmentCache: @unchecked Sendable {
         condition.lock()
         while true {
             if let url = entries[index] {
-                touchAccessLocked(index)
                 condition.unlock()
                 return readOrDrop(index: index, url: url).map { .data($0) }
             }
@@ -1278,7 +1231,6 @@ final class SegmentCache: @unchecked Sendable {
             entries.removeValue(forKey: k)
             videoReaches.removeValue(forKey: k)
             lineages.removeValue(forKey: k)
-            lastAccessedGeneration.removeValue(forKey: k)
             doomed.append(url)
         }
         _evictionCount += doomed.count
@@ -1344,7 +1296,7 @@ final class SegmentCache: @unchecked Sendable {
         condition.lock()
         defer { condition.unlock() }
         let lo = currentTargetIndex - backwardWindow
-        let hi = max(currentTargetIndex + forwardWindow, activeProducerFrontierIndex)
+        let hi = max(currentTargetIndex + forwardWindow, _highestStoredIndex)
         var hardFloor = 0
         for (index, bytes) in entryBytes where index >= lo && index <= hi {
             hardFloor += bytes
@@ -1607,7 +1559,6 @@ final class SegmentCache: @unchecked Sendable {
         _totalBytes -= entryBytes.removeValue(forKey: index) ?? 0
         videoReaches.removeValue(forKey: index)
         lineages.removeValue(forKey: index)
-        lastAccessedGeneration.removeValue(forKey: index)
         _evictionCount += 1
         condition.broadcast()
         condition.unlock()
@@ -1631,7 +1582,6 @@ final class SegmentCache: @unchecked Sendable {
         condition.lock()
         defer { condition.unlock() }
         _highestStoredIndex = -1
-        activeProducerFrontierIndex = -1
     }
 
     var count: Int {
@@ -1758,15 +1708,16 @@ final class SegmentCache: @unchecked Sendable {
 
     // MARK: - Internal
 
-    /// Prune to [currentTarget - backwardWindow, max(currentTarget + forwardWindow, activeProducerFrontierIndex)].
+    /// Prune to [currentTarget - backwardWindow, max(currentTarget + forwardWindow, highestStoredIndex)].
     /// Must be called with condition held.
-    /// hi anchors on `activeProducerFrontierIndex` (not session-monotonic `_highestStoredIndex`) so a
-    /// transient backward refetch (AVPlayer audio handover) keeps already-produced forward segments
-    /// (repro: seg0..25 produced, refetch seg4 -> target=4 must not prune seg15+), while a scene jump
-    /// releases stale high-index bands into evictable extras instead of pinning them permanently.
-    /// With a retention budget (#93 / Sodalite#32), entries outside that hard window survive by LRU
-    /// access recency while the cache's total footprint fits the budget, keeping alternating A/B scenes
-    /// warm on disk; the hard window itself is never evicted even when it alone exceeds the budget.
+    /// hi anchors on highestStoredIndex so a transient backward refetch (AVPlayer audio handover)
+    /// doesn't evict already-produced forward segments (repro: seg0..25 produced, refetch seg4 -> target=4
+    /// pruned seg15+, stalled when playback reached seg15).
+    /// With a retention budget (#93 / Sodalite#32), entries outside that hard window survive,
+    /// nearest-to-target first, while the cache's total footprint fits the budget; the window itself
+    /// is never evicted even when it alone exceeds the budget. Nearest-first eviction from the far
+    /// ends keeps each side of the resident span contiguous, so the provider's residency gate
+    /// (a resident backward target = no producer restart) holds across the whole retained span.
     private func pruneOutsideWindow() -> [URL] {
         if let limits = nativeLiveDVRPolicy?.snapshot {
             var keptBytes = entryBytes.reduce(0) { $0 + (isNativeLiveMandatory($1.key) ? $1.value : 0) }
@@ -1782,33 +1733,28 @@ final class SegmentCache: @unchecked Sendable {
                     entryBytes.removeValue(forKey: index)
                     videoReaches.removeValue(forKey: index)
                     lineages.removeValue(forKey: index)
-                    lastAccessedGeneration.removeValue(forKey: index)
                     doomed.append(url)
                 }
             }
             return doomed
         }
         let lo = currentTargetIndex - backwardWindow
-        let hi = max(currentTargetIndex + forwardWindow, activeProducerFrontierIndex)
+        let hi = max(currentTargetIndex + forwardWindow, _highestStoredIndex)
         var doomed: [URL] = []
         if retentionBudgetBytes > 0 {
-            var extras: [(index: Int, bytes: Int, recency: UInt64)] = []
+            var extras: [(index: Int, bytes: Int)] = []
             var keptBytes = 0
             for (k, _) in entries {
                 let bytes = entryBytes[k] ?? 0
                 if k < lo || k > hi {
-                    extras.append((k, bytes, lastAccessedGeneration[k] ?? 0))
+                    extras.append((k, bytes))
                 } else {
                     keptBytes += bytes
                 }
             }
             guard !extras.isEmpty else { return [] }
-            // Keep most recently accessed extras first; tie-break by proximity to currentTargetIndex.
-            extras.sort { lhs, rhs in
-                if lhs.recency != rhs.recency { return lhs.recency > rhs.recency }
-                return abs(lhs.index - currentTargetIndex) < abs(rhs.index - currentTargetIndex)
-            }
-            for (k, bytes, _) in extras {
+            extras.sort { abs($0.index - currentTargetIndex) < abs($1.index - currentTargetIndex) }
+            for (k, bytes) in extras {
                 if keptBytes + bytes <= retentionBudgetBytes {
                     keptBytes += bytes
                 } else if let url = entries[k] {
@@ -1817,7 +1763,6 @@ final class SegmentCache: @unchecked Sendable {
                     entries.removeValue(forKey: k)
                     videoReaches.removeValue(forKey: k)
                     lineages.removeValue(forKey: k)
-                    lastAccessedGeneration.removeValue(forKey: k)
                     doomed.append(url)
                 }
             }
@@ -1831,7 +1776,6 @@ final class SegmentCache: @unchecked Sendable {
                 entries.removeValue(forKey: k)
                 videoReaches.removeValue(forKey: k)
                 lineages.removeValue(forKey: k)
-                lastAccessedGeneration.removeValue(forKey: k)
                 doomed.append(url)
             }
         }

@@ -525,6 +525,11 @@ public final class HLSVideoEngine: @unchecked Sendable {
         return !subtitleTapRoutes.isEmpty
     }
 
+    func subtitleTapCoversStream(_ idx: Int32) -> Bool {
+        subtitleTapLock.lock(); defer { subtitleTapLock.unlock() }
+        return subtitleTapRoutes[idx] != nil
+    }
+
     /// Enable the native WebVTT subtitle renditions for the session (#55). Call before `start()`
     /// so the master playlist declares the SUBTITLES group. `aetherctl serve --native-subs` uses
     /// this; a full session wires it via `LoadOptions.prepareNativeSubtitles`.
@@ -1454,6 +1459,18 @@ public final class HLSVideoEngine: @unchecked Sendable {
         forwardWindowSegments > defaultRetentionCapWindowCeiling
     }
 
+    // MARK: - Measurement spike: sliding-window prototype (superseded)
+    //
+    // Sliding MEDIA-SEQUENCE is now unconditional for live (see `LiveWindowSizing`).
+    // The 2026-06-07 macOS spike (_liveSlidingPrototype flag, h264-ts-sample.ts, 300 s):
+    //   - Baseline (append-only EVENT): phys flat after 90 s (~7088 MB); resident flat ~40 MB.
+    //   - Sliding prototype: phys flat (~8311 MB); resident declining (-0.83 MB/min, eviction working)
+    //     but AVPlayer STALLED at 81 s (lost playlist window when segments fell off the back).
+    // Root cause of stall: EVENT-vs-removal contradiction + uncoordinated MEDIA-SEQUENCE slide.
+    // Fix: `.live` playlist type + `minSafeSegments` floor (keeps AVPlayer's live-edge buffer
+    // inside the window). macOS phys_footprint is not representative of tvOS jetsam pressure
+    // (~500-800 MB budget vs 7-8 GB on macOS); device-level tvOS measurement still open.
+
     public init(
         url: URL,
         sourceHTTPHeaders: [String: String] = [:],
@@ -1953,10 +1970,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
             preopenedDemuxer = nil
         } else {
             dem = Demuxer()
-            var effectiveOpenProfile = openProfile
-            if !isLiveSession, !sequentialOrigin, let startSeconds = initialStartSeconds, startSeconds > 10 {
-                effectiveOpenProfile.boundedInitialFetch = DemuxerOpenProfile.playbackResume().boundedInitialFetch
-            }
+            let effectiveOpenProfile = openProfile.withResumeBoundIfNeeded(
+                isLive: isLiveSession, sequentialOrigin: sequentialOrigin, startSeconds: initialStartSeconds)
             do {
                 try dem.open(url: sourceURL, extraHeaders: sourceHTTPHeaders,
                              profile: effectiveOpenProfile.withRequestHeaders(requestHeaders)
