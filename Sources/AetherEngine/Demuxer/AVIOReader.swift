@@ -781,6 +781,18 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     /// all, and when it misses, the retained head still removes the return trip.
     static let tailPrefetchBytes = 64 * 1024
 
+    /// What `LoadOptions.sourceTailPrefetchBytes` may ask for. The ceiling keeps the span beside the
+    /// retained head (`headSpanMaxBytes`) rather than making it the larger part of the footprint.
+    static let tailPrefetchRange: ClosedRange<Int> = tailPrefetchBytes...(4 * 1024 * 1024)
+
+    static func tailPrefetchBytes(requested: Int?) -> Int {
+        guard let requested else { return tailPrefetchBytes }
+        return min(max(requested, tailPrefetchRange.lowerBound), tailPrefetchRange.upperBound)
+    }
+
+    /// This reader's tail prefetch, from its load.
+    private let tailPrefetchBytes: Int
+
     // MARK: - Detour Block Cache (random-access parse reads; AetherEngine#69)
 
     // A non-faststart / coarsely-interleaved remote MP4 makes the demuxer ping-pong between
@@ -1489,7 +1501,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     /// AE#927: grows a controlled probe's sequential ranges. Demux thread only, like `position`.
     private var probeRangeGrowth: ProbeRangeGrowth?
 
-    init(url: URL, extraHeaders: [String: String] = [:], label: String = "source", chunkSize: Int = 4 * 1024 * 1024, prefetchEnabled: Bool = true, isLive: Bool = false, chunkRequestTimeout: TimeInterval = 35, chunkMaxRetries: Int = 3, boundedInitialFetch: Int64? = nil, sequentialOnly: Bool = false, connStallTimeout: TimeInterval = AVIOReader.connStallTimeoutDefault, trickleFloorBytes: Int64? = nil, windowHighWater: Int? = nil, streamHighWater: Int? = nil, detourIdleSeconds: TimeInterval? = nil, detourFetchBudget: TimeInterval? = nil, detourBlockCap: TimeInterval? = nil, heldConnection: Bool = false, probeControl: ProbeControl? = nil, probeRequestSession: URLSession? = nil, probeRangeCeiling: Int? = nil, sourceOpenPolicy: SourceOpenPolicy = .init(), requestHeaderStore: RequestHeaderStore? = nil, backoffScale: Double = 1, pinIdleSeconds: TimeInterval = AVIOReader.pinIdleRepinSecondsDefault, liveRefusalRetryBudget: TimeInterval = AVIOReader.liveRefusalRetryBudget, persistentRequestSession: URLSession? = nil, diagnosticContext: SourceNetworkDiagnostics.Context? = SourceNetworkDiagnostics.context, routesDiscMediaType: Bool = false, liveReopenURL: (@Sendable (URL) -> URL?)? = nil) {
+    init(url: URL, extraHeaders: [String: String] = [:], label: String = "source", chunkSize: Int = 4 * 1024 * 1024, prefetchEnabled: Bool = true, isLive: Bool = false, chunkRequestTimeout: TimeInterval = 35, chunkMaxRetries: Int = 3, boundedInitialFetch: Int64? = nil, sequentialOnly: Bool = false, connStallTimeout: TimeInterval = AVIOReader.connStallTimeoutDefault, trickleFloorBytes: Int64? = nil, windowHighWater: Int? = nil, streamHighWater: Int? = nil, detourIdleSeconds: TimeInterval? = nil, detourFetchBudget: TimeInterval? = nil, detourBlockCap: TimeInterval? = nil, tailPrefetchBytes: Int? = nil, heldConnection: Bool = false, probeControl: ProbeControl? = nil, probeRequestSession: URLSession? = nil, probeRangeCeiling: Int? = nil, sourceOpenPolicy: SourceOpenPolicy = .init(), requestHeaderStore: RequestHeaderStore? = nil, backoffScale: Double = 1, pinIdleSeconds: TimeInterval = AVIOReader.pinIdleRepinSecondsDefault, liveRefusalRetryBudget: TimeInterval = AVIOReader.liveRefusalRetryBudget, persistentRequestSession: URLSession? = nil, diagnosticContext: SourceNetworkDiagnostics.Context? = SourceNetworkDiagnostics.context, routesDiscMediaType: Bool = false, liveReopenURL: (@Sendable (URL) -> URL?)? = nil) {
         self.diagnosticContext = diagnosticContext
         self.routesDiscMediaType = routesDiscMediaType
         self.sourceOpenPolicy = sourceOpenPolicy
@@ -1524,6 +1536,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         self.detourBlockIdleSeconds = detourIdleSeconds ?? Self.detourBlockIdleSecondsDefault
         self.detourFetchBudget = detourFetchBudget ?? Self.detourFetchBudgetSeconds
         self.detourBlockCap = Self.hostDetourBlockBudget(requested: detourBlockCap)
+        self.tailPrefetchBytes = Self.tailPrefetchBytes(requested: tailPrefetchBytes)
         self.heldConnectionEnabled = heldConnection
     }
 
@@ -3761,7 +3774,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             return
         }
         var request = URLRequest(engineURL: url)
-        request.setValue("bytes=-\(Self.tailPrefetchBytes)", forHTTPHeaderField: "Range")
+        request.setValue("bytes=-\(tailPrefetchBytes)", forHTTPHeaderField: "Range")
         request.timeoutInterval = tailPrefetchBudget
         applyExtraHeaders(&request)
 
@@ -3784,7 +3797,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         }
 
         let delegate = TailPrefetchDelegate(
-            expectedLength: Self.tailPrefetchBytes,
+            expectedLength: tailPrefetchBytes,
             diagnosticContext: diagnosticContext,
             extraHeaders: headers(for: request.url)
         )
@@ -3819,6 +3832,11 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                 case .declinedByOrigin:
                     SuffixRangeSupport.shared.noteDeclined(url, reason: reason)
                     learned = true
+                case .transportFailure where self.tailPrefetchBytes > Self.tailPrefetchBytes:
+                    // A tail the load made larger (`sourceTailPrefetchBytes`) can miss its fixed
+                    // budget on a slow link alone. That says nothing about the origin, and a strike
+                    // here would take the 64 KB prefetch away from every other load of the server.
+                    break
                 case .transportFailure:
                     learned = SuffixRangeSupport.shared.noteTransportFailure(url, reason: reason)
                 case .unrelated:
@@ -3844,7 +3862,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         task.resume()
         // Issue AND outcome, because "no outcome line" and "never issued" are different findings and
         // one line cannot carry both. A fetch that hangs to teardown prints this one and no other.
-        EngineLog.emit("[AVIOReader] \(label) tail prefetch issued bytes=-\(Self.tailPrefetchBytes)",
+        EngineLog.emit("[AVIOReader] \(label) tail prefetch issued bytes=-\(tailPrefetchBytes)",
                        category: .demux)
     }
 
@@ -4177,7 +4195,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     /// Whether `offset` lies in the range the speculative fetch asked for. Caller holds `winCond`.
     private func isInTailPrefetchRangeLocked(_ offset: Int64) -> Bool {
         guard fileSize > 0 else { return false }
-        return offset >= fileSize - Int64(Self.tailPrefetchBytes) && offset < fileSize
+        return offset >= fileSize - Int64(tailPrefetchBytes) && offset < fileSize
     }
 
     /// How long a read may wait for the speculative fetch before giving up and reconnecting.
@@ -4216,10 +4234,21 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     /// numeric total. Without that, `bytes <2^63-65536>-<Int64.max>/*` installed a span whose `end`
     /// overflows on the first read that reaches it.
     static func suffixRangeStart(_ http: HTTPURLResponse, expectedLength: Int) -> Int64? {
+        suffixRangeSpan(http, requestedLength: expectedLength)?.start
+    }
+
+    /// Where the span a 206 carries starts and how long it is. Either exactly the suffix asked for, or
+    /// the whole source when it is shorter than that (`bytes 0-N/N+1`, RFC 9110 14.1.2). The second
+    /// used to read as an origin that declines suffix ranges, and the denial is kept per origin, so one
+    /// short file switched the prefetch off for every later file of that server
+    /// (`LoadOptions.sourceTailPrefetchBytes` makes short files far more likely to meet it).
+    static func suffixRangeSpan(_ http: HTTPURLResponse, requestedLength: Int) -> (start: Int64, length: Int)? {
         guard let value = http.value(forHTTPHeaderField: "Content-Range"),
               let range = ContentRange(value), let total = range.total,
-              range.end == total - 1, range.length == Int64(expectedLength) else { return nil }
-        return range.start
+              range.end == total - 1 else { return nil }
+        if range.length == Int64(requestedLength) { return (range.start, requestedLength) }
+        guard range.start == 0, range.length == total, total > 0, total < Int64(requestedLength) else { return nil }
+        return (0, Int(total))
     }
 
     /// The demuxer is done parsing; a far seek from here on is playback. Stops COLLECTING into the
@@ -6724,6 +6753,15 @@ final class SuffixRangeSupport: @unchecked Sendable {
         denied.removeAll()
         transportFailures.removeAll()
     }
+
+    /// Forgets one origin. Test servers take ephemeral ports, so a port another test latched as
+    /// declining can come back for a server that serves suffixes, and its open would skip the prefetch.
+    func forgetForTesting(_ url: URL) {
+        guard let key = Self.originKey(for: url) else { return }
+        lock.lock(); defer { lock.unlock() }
+        denied[key] = nil
+        transportFailures[key] = nil
+    }
 }
 
 /// #281: collects the speculative tail fetch, and refuses everything that is not the tail.
@@ -6753,7 +6791,8 @@ private final class TailPrefetchDelegate: NSObject, URLSessionDataDelegate, @unc
         case unrelated
     }
 
-    private let expectedLength: Int
+    /// The suffix asked for, then the span the 206 announced (the whole file when it is shorter).
+    private var expectedLength: Int
     private let extraHeaders: [String: String]
     private var buffer = Data()
     private var spanStart: Int64?
@@ -6803,14 +6842,15 @@ private final class TailPrefetchDelegate: NSObject, URLSessionDataDelegate, @unc
             completionHandler(.cancel)
             return
         }
-        guard let start = AVIOReader.suffixRangeStart(http, expectedLength: expectedLength) else {
+        guard let span = AVIOReader.suffixRangeSpan(http, requestedLength: expectedLength) else {
             let cr = http.value(forHTTPHeaderField: "Content-Range") ?? "absent"
             rejection = ("Content-Range: \(cr) does not describe the \(expectedLength)B asked for",
                          .declinedByOrigin)
             completionHandler(.cancel)
             return
         }
-        spanStart = start
+        spanStart = span.start
+        expectedLength = span.length
         completionHandler(.allow)
     }
 

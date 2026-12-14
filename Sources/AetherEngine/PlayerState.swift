@@ -950,6 +950,27 @@ public struct LoadOptions: Sendable, Equatable {
         didSet { if let v = detourBlockBudgetSeconds, !v.isFinite { detourBlockBudgetSeconds = nil } }
     }
 
+    /// How many bytes of the source's tail are fetched beside its head when it opens. nil (the default)
+    /// keeps 64 KB; a value is clamped to 64 KB...4 MB (`AVIOReader.tailPrefetchRange`).
+    ///
+    /// A Matroska file keeps its index (the Cues) behind the media, and the native path reads it before
+    /// it plans its segments. An index larger than the prefetch is one more round trip in series with the
+    /// start. An entry is about 20 to 30 bytes per keyframe, so 512 KB covers a three-hour film with a
+    /// keyframe every second. The cost is that many bytes on every open, whether or not the container
+    /// keeps anything there. A read that lands in the range waits for the fetch no longer than it does
+    /// today, then reconnects. Ignored for live and `sequentialOrigin`, which fetch no tail.
+    public var sourceTailPrefetchBytes: Int? = nil
+
+    /// Ask for only the first 4 MB of the source when a VOD load starts at a resume position. Default
+    /// false, which asks for the first 32 MB as a start from zero does.
+    ///
+    /// A resumed start reads the header and then seeks away. Seeking cancels the head request, and a
+    /// cancelled HTTP/1.1 body takes its connection with it, so the resume point pays a new handshake.
+    /// A bounded request ends by itself and leaves its connection for the seek. It costs one more request
+    /// when the open reads past 4 MB (a large `moov`, large attachments).
+    /// Ignored without a start position, for live, and for `heldSourceConnection`.
+    public var boundsResumedHeadFetch: Bool = false
+
     /// Extra wait after an eligible finalized window for `.fastZap` loopback live joins, in the hope of
     /// a deeper first window. Nil (default), zero, invalid or negative values serve as soon as the
     /// minimum media exists. A positive value waits up to that long and ends early once the next
@@ -1365,6 +1386,35 @@ public struct LoadOptions: Sendable, Equatable {
     /// remote server directly.
     public var forwardBufferSegments: Int?
 
+    /// How long the native loopback cuts a VOD segment, in seconds. nil (the default) keeps 4 s; a value
+    /// is clamped to 1...4 (`VODSegmentCut`).
+    ///
+    /// A start and a seek outside the buffer wait for whole segments, so on a high-bitrate source a
+    /// shorter cut is a shorter wait. It costs more segments and more loopback requests. A segment is
+    /// still never shorter than the source's keyframe interval, so a source cut on a longer GOP gains
+    /// nothing. Only a plan cut on the container's own keyframe index follows it: live, a source without
+    /// a usable index (the 4 s grid), an HLS or DASH source (its own boundaries) and a video transcode
+    /// keep their cut. The default `forwardBufferSegments` window grows with the shorter cut, so it
+    /// covers the same seconds; a count the host sets stays the count it set.
+    /// Ignored for `nativeRemoteHLS` and on the software path.
+    /// A non-finite value is stored as nil, since NaN would make two equal option sets compare unequal.
+    public var vodSegmentDuration: Double? = nil {
+        didSet { if let v = vodSegmentDuration, !v.isFinite { vodSegmentDuration = nil } }
+    }
+
+    /// Start a native VOD session, and continue after a seek, as soon as the buffer ahead is deep enough
+    /// and has filled faster than it plays, instead of waiting out AVPlayer's own estimate. Default
+    /// false.
+    ///
+    /// AVPlayer shows the first frame and then holds it until it trusts the link. This ends that hold
+    /// once 1.5 s is buffered and the landing has filled at 1.5 times the playing rate or faster
+    /// (`VODPromptStart`). A source that cannot keep that rate is left to AVPlayer, and so is a stall
+    /// later in playback. It never starts a session that is paused. The cost: a source that delivers
+    /// fast and then collapses within the first seconds stalls where it would have started later.
+    /// Loopback VOD only: ignored for live (`liveJoinStartsImmediately` is its counterpart),
+    /// `nativeRemoteHLS` and the software path.
+    public var vodStartsPromptly: Bool = false
+
     /// Optional temporary session-cache budget. Nil retains automatic sizing; zero keeps only the working window.
     public var sessionCacheByteBudget: Int? = nil
     /// Opt-in hard total for resident AND in-flight fMP4 bytes. Unlike retention, this is not raised to the old hard window.
@@ -1403,6 +1453,10 @@ public struct LoadOptions: Sendable, Equatable {
         copy.sourceDiagnosticsContext = nil
         copy.progressiveSegmentDelivery = true
         copy.autoplay = true
+        // None of these changes a byte of a segment. `vodSegmentDuration` does, and stays in the key.
+        copy.vodStartsPromptly = false
+        copy.sourceTailPrefetchBytes = nil
+        copy.boundsResumedHeadFetch = false
         return copy
     }
 
@@ -1633,6 +1687,8 @@ public struct LoadOptions: Sendable, Equatable {
         liveJoinProfile: LiveJoinProfile = .fastZap,
         sourceOpenPolicy: SourceOpenPolicy = .init(),
         detourBlockBudgetSeconds: TimeInterval? = nil,
+        sourceTailPrefetchBytes: Int? = nil,
+        boundsResumedHeadFetch: Bool = false,
         liveStartupGraceSeconds: Double? = nil,
         liveStartupSingleSegmentMinimumSeconds: Double? = nil,
         liveEdgeCushionSeconds: Double? = nil,
@@ -1668,6 +1724,8 @@ public struct LoadOptions: Sendable, Equatable {
         externalSubtitles: [ExternalSubtitleTrack] = [],
         initialSubtitleTrackID: Int? = nil,
         forwardBufferSegments: Int? = nil,
+        vodSegmentDuration: Double? = nil,
+        vodStartsPromptly: Bool = false,
         sessionCacheByteBudget: Int? = nil,
         sessionCacheHardLimitBytes: Int? = nil,
         sessionCacheFreeReserveBytes: Int = 0,
@@ -1726,6 +1784,8 @@ public struct LoadOptions: Sendable, Equatable {
         self.liveJoinProfile = liveJoinProfile
         self.sourceOpenPolicy = sourceOpenPolicy
         self.detourBlockBudgetSeconds = detourBlockBudgetSeconds.flatMap { $0.isFinite ? $0 : nil }
+        self.sourceTailPrefetchBytes = sourceTailPrefetchBytes
+        self.boundsResumedHeadFetch = boundsResumedHeadFetch
         self.liveStartupGraceSeconds = liveStartupGraceSeconds
         self.liveStartupSingleSegmentMinimumSeconds = liveStartupSingleSegmentMinimumSeconds
         self.liveEdgeCushionSeconds = liveEdgeCushionSeconds
@@ -1761,6 +1821,8 @@ public struct LoadOptions: Sendable, Equatable {
         self.externalSubtitles = externalSubtitles
         self.initialSubtitleTrackID = initialSubtitleTrackID
         self.forwardBufferSegments = forwardBufferSegments
+        self.vodSegmentDuration = vodSegmentDuration.flatMap { $0.isFinite ? $0 : nil }
+        self.vodStartsPromptly = vodStartsPromptly
         self.sessionCacheByteBudget = sessionCacheByteBudget
         self.sessionCacheHardLimitBytes = sessionCacheHardLimitBytes
         self.sessionCacheFreeReserveBytes = max(0, sessionCacheFreeReserveBytes)

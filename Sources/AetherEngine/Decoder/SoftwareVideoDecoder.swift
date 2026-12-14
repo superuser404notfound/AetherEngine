@@ -856,6 +856,10 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         }
 
         let pixelBuffer: CVPixelBuffer
+        // A graph frame handed over uncopied: its hold is parked until the stage takes it in `submit`, and
+        // whatever no stage took is dropped once delivery returned.
+        var parkedHold: CVPixelBuffer?
+        defer { if let parkedHold { _ = PoolFrameCopier.takeHold(for: parkedHold) } }
         if f.pointee.format == AV_PIX_FMT_VIDEOTOOLBOX.rawValue {
             // Hardware deinterlace path: the frame wraps a CVPixelBuffer from FFmpeg's
             // VideoToolbox hwframes pool (data[3]). Do NOT hand that buffer to the display
@@ -867,11 +871,21 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
             guard let raw = f.pointee.data.3 else { return }
             let src = Unmanaged<CVPixelBuffer>.fromOpaque(UnsafeRawPointer(raw)).takeUnretainedValue()
             let transferStart = fromGraph ? DispatchTime.now().uptimeNanoseconds : 0
+            // A graph frame is handed over only with a reference to it that the stage keeps: FFmpeg's pool
+            // reuses the buffer as soon as the last one goes, and `emitFilteredFramesLocked` unrefs `f`
+            // right after this returns.
+            let srcFormat = CVPixelBufferGetPixelFormatType(src)
+            let ownFormat = OutputFormat(tenBit: use10Bit, fullRange: false).pixelFormatType
+            let graphHold = handsPoolFramesToStage && fromGraph && srcFormat == ownFormat
+                ? HeldFrame(cloning: f) : nil
             let handsOver = Self.handsOverUncopied(
-                stageFollows: handsPoolFramesToStage, fromGraph: fromGraph,
-                format: CVPixelBufferGetPixelFormatType(src),
-                ownFormat: OutputFormat(tenBit: use10Bit, fullRange: false).pixelFormatType)
+                stageFollows: handsPoolFramesToStage, fromGraph: fromGraph, graphFrameHeld: graphHold != nil,
+                format: srcFormat, ownFormat: ownFormat)
             if handsOver {
+                if let graphHold {
+                    PoolFrameCopier.hold(graphHold, for: src)
+                    parkedHold = src
+                }
                 PoolFrameCopier.mark(src)
                 if !loggedPoolHandOver {
                     loggedPoolHandOver = true
@@ -1125,12 +1139,14 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
     /// AE#1266: whether a VideoToolbox frame goes to the stage without the copy into our pool. A stage
     /// reads the buffer and writes its own pool, so the copy is only needed for a frame it passes through,
     /// and only a frame already in our format is handed over (the copy also converts range and depth).
-    /// Never a frame from the deinterlace graph: its buffers come from FFmpeg's hwframes pool, an
-    /// `AVBufferPool` that hands the same `CVPixelBuffer` to the next field as soon as `av_frame_unref`
-    /// runs after `emit`, whatever retains it, so the stage would read the next field's pixels. A decoder
-    /// output wraps the session's own buffer, which is only reused once nothing retains it.
-    static func handsOverUncopied(stageFollows: Bool, fromGraph: Bool, format: OSType, ownFormat: OSType) -> Bool {
-        stageFollows && !fromGraph && format == ownFormat
+    /// A frame from the deinterlace graph only with `graphFrameHeld`: its buffers come from FFmpeg's
+    /// hwframes pool, an `AVBufferPool` that hands the same `CVPixelBuffer` to the next field as soon as
+    /// the last `AVFrame` reference goes, whatever retains the buffer itself, so without a held reference
+    /// the stage would read the next field's pixels. A decoder output wraps the session's own buffer, which
+    /// is only reused once nothing retains it.
+    static func handsOverUncopied(stageFollows: Bool, fromGraph: Bool, graphFrameHeld: Bool,
+                                  format: OSType, ownFormat: OSType) -> Bool {
+        stageFollows && (!fromGraph || graphFrameHeld) && format == ownFormat
     }
 
     private func transferToOwnPool(_ src: CVPixelBuffer) -> CVPixelBuffer? {

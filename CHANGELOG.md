@@ -12,6 +12,17 @@ the public-API contract.
 
 ### Added
 
+- **Four per-load options for faster VOD starts and seeks, all off by default.** On a high-bitrate file over a link
+  that is not much faster, a start or a seek outside the buffer waited for whole 4 s segments and then for AVPlayer's
+  own estimate of the link, and a host could change neither. `LoadOptions.vodSegmentDuration` cuts a keyframe-indexed
+  VOD source between 1 and 4 s, and the default cache window keeps covering the same seconds.
+  `LoadOptions.vodStartsPromptly` ends AVPlayer's wait once 1.5 s is buffered and has filled at 1.5 times the playing
+  rate. `LoadOptions.sourceTailPrefetchBytes` fetches more of the tail beside the head, for Matroska files whose index
+  is larger than 64 KB. `LoadOptions.boundsResumedHeadFetch` asks a resumed load's source for 4 MB of head instead of
+  32. Live, the software path and a load that sets none of them are unchanged. `aetherctl play` has a flag for each.
+  See [API › Buffering and caching](docs/api.md#buffering-and-caching) and the numbers in
+  [Measurements](docs/measurements.md#play-vod-start-and-seek-levers).
+
 - **A host can declare the picture area, so AVKit's own zoom works on letterboxed remuxes (AE#1260, asked for by @hp561).**
   A Blu-ray remux often stores a 2.39:1 film in 1920x1080 with the bars encoded into the image. AVPlayer saw a 16:9
   picture there, so the tvOS double-tap and `.resizeAspectFill` changed nothing. `LoadOptions.declaredPictureArea`
@@ -82,6 +93,19 @@ the public-API contract.
 
 ### Fixed
 
+- **A file shorter than 64 KB no longer turns off the tail prefetch for its whole server.** The server answers the
+  suffix request with the whole file, and the engine read that as a server that declines suffix ranges, a verdict
+  it keeps for the rest of the process. One short clip played from a server then cost every later open of a film on
+  that server the #281 round trip. The whole file is now taken as the tail.
+
+- **A live channel that switches video codec mid-stream keeps its picture (AE#1269, reported with a repro by @Sharo0s).**
+  Some IPTV feeds change from HEVC to H.264 (or back) on the same PID without closing the connection. The producer
+  kept writing the new slices into the old track, so audio went on and the picture froze on the last frame until the
+  app reloaded. It now spots the other codec's parameter sets on a keyframe and rotates to a versioned init in the
+  new codec, the same seam an SSAI ad takes, and logs `same-PID codec change`. Measured on the reporter's
+  HEVC 1080p50 to H.264 720p25 stream: the largest gap between two shown frames is 60 ms at the switch. See
+  [Formats › Live feeds that change video codec](docs/formats.md#live-feeds-that-change-video-codec).
+
 - **Re-encoded TrueHD no longer drifts ahead of the picture when the decoder skips short stretches (AE#1268, reported
   with a full analysis by @imbenjamin).** On a Blu-ray remux of *Incredibles 2* the TrueHD decoder skipped 16
   stretches of 11 to 103 ms ("Stream parameters not seen") while the packets ran on without a gap. Each was too short
@@ -97,6 +121,12 @@ the public-API contract.
   the join lead behind the newest media (a long pause hit the same dead end), and the feeder waits for that
   recovery instead of asking again in a loop. See
   [API › `liveEdgeCushionSeconds`](docs/api.md#liveedgecushionseconds).
+
+- **Bitmap subtitles cropped tightly to their text are read in full when Vision falls back to its fast reader (PR #1270 by @nulltuple).**
+  Where the accurate model is unavailable (#552), the fast reader lost glyphs at the edge of the picture: a cue
+  cropped to the ink of "He left at 9:30 today" read as "e left at 9:30 toda", and "HELLO 123" as nothing usable.
+  The fast pass now reads a copy with an opaque black border, and the boxes still refer to the cue's own picture. See
+  [Formats › Bitmap cues as text](docs/formats.md#bitmap-cues-as-text-ae1114).
 
 - **An HD SDR stream that tags BT.709 but no transfer no longer plays too bright on the native route (AE#1263, reported by @raleesound).**
   x264 Blu-ray encodes often declare BT.709 primaries and matrix and leave the transfer out. The init segment
@@ -196,6 +226,13 @@ the public-API contract.
   the decoder's thread about 1.1 ms per 720p frame and 1.7 ms per 1080p frame on an M1 Max, about a fifth of
   its time per frame. The upscaler now reads the decoded frame itself. A frame it passes through is still
   copied on its way out, so no buffer from FFmpeg's pool reaches the display layer (#107). See
+  [Architecture › Hardware decode for H.264 and HEVC](docs/architecture-software.md#hardware-decode-for-h264-and-hevc).
+- **Under the upscaler, deinterlaced frames skip the copy too (AE#1266).** The GPU deinterlacer's frames were
+  still copied before the upscaler read them, two copies per input frame, because FFmpeg's pool hands a field's
+  buffer to the next field once the frame is released. On an M1 Max that held the decoder's thread 9.6 ms per
+  1080i input frame; it is now 2.1 ms (6.3 to 0.9 ms at 480i). The decoder now keeps a reference to each frame
+  until the upscaler delivered it, so the pool cannot reuse the buffer, and the copy is gone. Frames the
+  upscaler passes through are still copied on their way out (#107). See
   [Architecture › Hardware decode for H.264 and HEVC](docs/architecture-software.md#hardware-decode-for-h264-and-hevc).
 
 ## [7.82.0] - 2026-12-11

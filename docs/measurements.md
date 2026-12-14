@@ -317,6 +317,44 @@ Before the fix both read `clock re-anchored to first sample: anchor=9.984s (load
 
 `--paused` alone (no `play`) is not judged, but its ticks are the observable for the second half of the same report. A paused resume read `cur=0.00` until play, because the host published its still unarmed synchronizer over the anchor. It now reads `cur=17.30`.
 
+### play: VOD start and seek levers
+
+Measured: what `vodSegmentDuration`, `vodStartsPromptly`, `sourceTailPrefetchBytes` and `boundsResumedHeadFetch` each buy, and where they buy nothing. It is why all four are off by default.
+
+Current rule: [api.md › Buffering and caching](api.md#buffering-and-caching) and [api.md › Source and network](api.md#source-and-network).
+
+Taken 2026-12-13 with `aetherctl play` (release build) on a Mac with macOS 27.2.1, against a local HTTP/1.1 origin that shares one rate between its connections, adds 45 ms per request and 150 ms per new connection. No Apple TV was measured. Source: H.264 1080p24 at 35 Mbit/s with a keyframe every second, in Matroska. Times are medians in seconds until the `playing` phase.
+
+A start resumed at 40 s, video only, 3 runs per arm:
+
+| Link | Default | `--vod-segment-duration 1` | `--vod-starts-promptly` | `--bound-resumed-head` |
+| --- | --- | --- | --- | --- |
+| 50 Mbit/s | 4.83 | 3.45 | 4.84 | 4.87 |
+| 120 Mbit/s | 2.30 | 1.72 | 2.30 | 2.35 |
+| 300 Mbit/s | 1.47 | 1.13 | 1.49 | 1.47 |
+
+Seeks outside the buffer (to 60, 20 and 85 s), with an AAC track, 9 seeks per arm, 6 for the default at 120 and 300 Mbit/s:
+
+| Link | Default | `--vod-segment-duration 1` | `--vod-starts-promptly` | Both |
+| --- | --- | --- | --- | --- |
+| 50 Mbit/s | 3.96 | 2.90 | 3.18 | 2.80 |
+| 120 Mbit/s | 0.90 | 0.72 | 0.89 | 0.72 |
+| 300 Mbit/s | 0.11 | 0.10 | 0.11 | 0.10 |
+
+- The shorter cut helps every start, and seeks as long as the link is the wait.
+- The prompt start acts where AVPlayer does not trust the link: at 50 Mbit/s, 1.4 times the source's rate on average and more while the landing fills. On the faster links AVPlayer rolled first. With an AAC track, at 50 Mbit/s and a 1 s cut, it also took a resumed start from 4.16 to 3.46 (4 runs per arm), but only when it did not wait for the item to be ready. That is why `VODPromptStart` does not ask for readiness.
+- No arm rebuffered after it had started.
+
+The two fetch options, on a source whose Cues start 184 KB before the end (H.264 360p60 all-intra, 12 Mbit/s, 150 s), resumed at 80 s, 4 runs per arm:
+
+| Link | Default | `--tail-prefetch-kb 512` | `--bound-resumed-head` | Both |
+| --- | --- | --- | --- | --- |
+| 50 Mbit/s | 1.87 | 1.85 | 1.85 | 1.85 |
+| 120 Mbit/s | 1.13 | 1.07 | 1.13 | 1.07 |
+| 300 Mbit/s | 0.83 | 0.77 | 0.66 | 0.61 |
+
+The bounded head opened one connection less at 300 Mbit/s and as many as before on the slower links, where 4 MB had not arrived by the time of the seek.
+
 ### `customio --live` spool (AE#445, AE#460, AE#461, AE#1117)
 
 Measured: the custom-source live harness found that host reader callbacks ran on the pump's undrained thread (AE#445), and its reload arms showed two reloads that ignored what they were asked (AE#460, AE#461). Its VOD arm showed that a closed recording read through a custom reader keeps nothing in the engine (AE#1117).
@@ -631,8 +669,23 @@ Current rule: [architecture-software.md › Hardware decode for H.264 and HEVC](
 - The copy is synchronous on that thread, so its whole time comes off it. AE#1112 measured the same copy at about 1.9 ms per 1080i output field on an M1, which suggests a fixed cost per call rather than one that scales with the GPU.
 - Every frame hashed the same with and without the copy (312 of 312 upscaled, Lanczos and EWA, both sizes). With the stage forced to pass every frame through, all 312 went out copied, none from FFmpeg's pool.
 - Heavier clips (testsrc2 with noise, 47 and 111 Mbit/s) saved the same 1.1 to 2.3 ms in absolute terms, a smaller share of a slower decode.
-- Interlaced frames keep the copy. A 1080i H.264 clip (200 fields through bwdif, upscaled) gave a different digest when the deinterlace graph's frames were handed over too, because FFmpeg's pool reuses a field's buffer for the next one. With the copy kept for them, the digest matches main's.
+- A 1080i H.264 clip (200 fields through bwdif, upscaled) gave a different digest when the deinterlace graph's frames were handed over without a reference to them, because FFmpeg's pool reuses a field's buffer for the next one. Deinterlaced frames now go over with a held reference (below).
 - On an Apple TV 4K (A15, tvOS 27.2.1) on 2026-12-13, a 1080p H.264 episode played 22 minutes upscaled to 2160p (Lanczos) with seeks, no frozen picture and no lost frames. The copy's own time on the device was not measured, since no log line times it for progressive frames.
+
+**Deinterlaced frames, with a held reference.** Measured on a Mac (M1 Max, macOS 27.2.1) on 2026-12-13 with the same harness, the GPU graph (`bwdif_videotoolbox` at field rate) and Lanczos to 3840x2160, back to back (not paced). **Holding the graph's frame instead of copying it took the decoder's thread from 9.6 to 2.1 ms per 1080i input frame and from 6.3 to 0.9 ms per 480i input frame, and every delivered frame was byte-identical.**
+
+| Source (MPEG-2, 29.97i) | pull | transfer | decode | Decoder thread held, copy | Held reference |
+|---|---|---|---|---|---|
+| 1080i broadcast, 18 s | 2.66 to 1.57 | 4.91 to 0.01 | 1.84 to 0.47 | 9.58 ms | 2.05 ms |
+| 480i DVD, 20 s | 2.15 to 0.80 | 3.47 to 0.00 | 0.92 to 0.13 | 6.55 ms | 0.93 ms |
+| 480i broadcast (704x480), 20 s | 2.18 to 0.80 | 3.60 to 0.00 | 0.57 to 0.09 | 6.32 ms | 0.89 ms |
+
+- Columns are the `[Deinterlace] timing` line, ms per input frame, median of three runs (two windows each, the first window of a run left out), copy and held runs interleaved.
+- The copy cost about the same per call at 480i as at 1080i (1.7 to 1.8 ms against 2.3 to 2.5 ms per field), so most of it is a fixed cost per call.
+- `pull` and `decode` fell too. Not explained by a measurement; the likely reading is that the graph's command buffers and libavcodec's threads no longer wait behind the transfer's GPU work.
+- Byte checks, each against the copy run: 1080i H.264 (200 fields), 1080i MPEG-2 synthetic (600), 1080i broadcast (1066, Lanczos and EWA Lanczos), 480i DVD (1210), 480i broadcast (1182), and hard-telecined 480i through the GPU inverse telecine (320 frames out of 400). Every one matched. With the stage forced to pass every frame through (1080i broadcast, 1066 fields), the copies on the way out matched too. Without the held reference, every Lanczos case differed while still upscaling every frame.
+- Peak memory footprint rose about 8 to 12 MB at 1080i (three or four more buffers in FFmpeg's pool while two frames are in flight).
+- No Apple TV figure yet.
 
 ### Two frames in flight on the A12 (AE#957)
 

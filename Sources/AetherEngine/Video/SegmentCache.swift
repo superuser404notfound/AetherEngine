@@ -47,6 +47,9 @@ final class SegmentCache: @unchecked Sendable {
     private let onResidentSetChanged: (@Sendable () -> Void)?
 
     private let forwardWindow: Int
+    /// `PrefetchDiskBudget.minAheadSegments`, in this session's segments: a finer VOD cut
+    /// (`LoadOptions.vodSegmentDuration`) needs more of them for the same seconds.
+    private let minAheadSegments: Int
     /// 20 covers Continuous-Audio handover refetches (~7-10 segments backward); smaller values
     /// cascaded into restart chains that reset the FLAC bridge PTS and caused audible glitches.
     private let backwardWindow: Int
@@ -214,6 +217,7 @@ final class SegmentCache: @unchecked Sendable {
     init(
         forwardWindow: Int = 10,
         backwardWindow: Int = SegmentCache.defaultBackwardWindow,
+        minAheadSegments: Int = PrefetchDiskBudget.minAheadSegments,
         retentionBudgetBytes: Int = 0,
         hardDiskLimitBytes: Int? = nil,
         freeDiskReserveBytes: Int = 0,
@@ -226,6 +230,7 @@ final class SegmentCache: @unchecked Sendable {
     ) {
         self.forwardWindow = forwardWindow
         self.backwardWindow = backwardWindow
+        self.minAheadSegments = minAheadSegments
         self.retentionBudgetBytes = retentionBudgetBytes
         self.hardDiskLimitBytes = hardDiskLimitBytes.map { max(1, $0) }
         self.freeDiskReserveBytes = max(0, freeDiskReserveBytes)
@@ -844,7 +849,7 @@ final class SegmentCache: @unchecked Sendable {
     private func evictHardDiskHistoryLocked(bytesNeeded: Int) -> [URL] {
         guard bytesNeeded > 0 else { return [] }
         let lower = max(0, min(currentTargetIndex, fetchFront))
-        let upper = max(currentTargetIndex, fetchFront) + max(forwardWindow, PrefetchDiskBudget.minAheadSegments)
+        let upper = max(currentTargetIndex, fetchFront) + max(forwardWindow, minAheadSegments)
         let history = entries.keys.filter { $0 < lower || $0 > upper }.sorted {
             abs($0 - currentTargetIndex) > abs($1 - currentTargetIndex)
         }
@@ -1572,7 +1577,8 @@ final class SegmentCache: @unchecked Sendable {
         PrefetchDiskBudget.shouldPark(forwardBytes: currentForwardBytes(),
                                       budgetBytes: budgetBytes,
                                       head: head,
-                                      consumerTarget: currentTargetIndex)
+                                      consumerTarget: currentTargetIndex,
+                                      minAheadSegments: minAheadSegments)
     }
 
     /// Must be called with condition held.

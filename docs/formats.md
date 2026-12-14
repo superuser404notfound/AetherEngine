@@ -1602,7 +1602,7 @@ A host that draws every cue in the viewer's caption style (font, size, colour, e
 
 - `lines`: top line first, blank lines dropped. Pieces Vision reads separately on one baseline (a two-speaker line like "- Yes.   - No.") are joined into one line, left to right. Each line has its `text`, Vision's `confidence` (0 to 1) and a `boundingBox` normalized to the cue's picture with a top-left origin, the same convention as `SubtitleImage.position`.
 - `language`: the recognition language the engine pinned, from the track's language tag (`ger` goes to Vision as `de`). nil when it ran unpinned.
-- `level`: `.accurate`, or `.fast` once the accurate model failed in this process (#552).
+- `level`: `.accurate`, or `.fast` once the accurate model failed in this process (#552). The fast reader cuts off glyphs at the edge of a tight crop, so it is given a copy of the picture with an opaque black border, enlarged up to 4x while the picture is small. `boundingBox` is still normalized to the cue's own picture.
 - `lines` is empty when the picture held nothing readable. Keep the picture then.
 
 **Confidence is coarse.** Vision's text recognizer tends to answer a few fixed values (0.3, 0.5, 1.0 are common) rather than a smooth scale. Pick a threshold below which you keep the picture, and treat the value as a grade, not a probability.
@@ -2341,6 +2341,18 @@ Some channels carry AC-3 2.0 during ads and 5.1 during the programme on the same
 - On a change it cuts at the next keyframe, marks the segment with `#EXT-X-DISCONTINUITY` and gives it a versioned `#EXT-X-MAP` primed with a frame in the new layout, the same rotation as the SSAI program switch. The log line is `audio layout change`.
 - Until that keyframe, the frames in the new layout stay in the segment on the old init.
 - A bridged track is untouched: its encoder output keeps one layout.
+
+### Live feeds that change video codec
+
+Some IPTV channels switch to another feed behind the same connection, and the video codec changes on the same PID (HEVC 1080p50 to H.264 720p25, for example). The fMP4 sample entry (`hvc1` or `avc1`, with its parameter sets) is written once per init segment, so the new slices cannot be decoded against the old one. Before AE#1269 the audio played on and the picture froze on the last frame of the old feed.
+
+- On a live MPEG-TS source the producer looks at each keyframe for the in-band parameter sets of the other codec: an H.264 SPS, PPS and IDR on an HEVC track, or an HEVC VPS, SPS, PPS and IRAP picture on an H.264 track.
+- On a match it cuts there, marks the segment with `#EXT-X-DISCONTINUITY` and gives it a versioned `#EXT-X-MAP` built from those parameter sets, with the new codec's sample entry and picture size. It is the same rotation as the SSAI program switch. The log line is `same-PID codec change`.
+- Only H.264 and HEVC switch into each other. Another codec (MPEG-2 among them) is never checked, because its start codes can read as an H.264 SPS, PPS and IDR.
+- The switch is found through the keyframe flag the demuxer sets, which needs the channel's PMT to announce the new stream type, as it does when the source changes. A channel that changes codec without a new PMT is not covered.
+- What the old codec carried (a Dolby Vision record and its `dvh1` tag, colour or extradata overrides) does not carry over to the new init, and does not come back when the feed returns to the codec it started in.
+- A reconnect that lands on the other codec probes the source again. A changed codec there is a new track layout, so the engine hands the session to the app through [`liveSourceReset`](api.md#live-the-retune-request) instead of reopening it. A producer rebuilt on the same connection (after a muxer failure) joins on the new codec and gives its first segment a versioned init of its own, behind `#EXT-X-DISCONTINUITY`.
+- The master playlist keeps the `CODECS` it was opened with. AVPlayer on macOS plays across the switch in both directions (measured with `aetherctl play --live` against a real-time origin). On tvOS this is not yet confirmed on a device.
 
 ## Known limitations
 
