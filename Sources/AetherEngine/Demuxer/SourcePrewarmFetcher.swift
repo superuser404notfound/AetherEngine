@@ -334,13 +334,12 @@ final class EarlyTailState: @unchecked Sendable {
     }
 }
 
-private final class RangeFetchDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+private final class RangeFetchDelegate: EngineTLS.TaskDelegate, URLSessionDataDelegate, @unchecked Sendable {
     enum Outcome {
         case body(RangeFetch.Result)
         case rejected(String)
     }
 
-    private let extraHeaders: [String: String]
     private let requestedStart: Int64
     private let requestedLength: Int
     private let earlyHeadThreshold: Int?
@@ -356,22 +355,18 @@ private final class RangeFetchDelegate: NSObject, URLSessionDataDelegate, @unche
     private var respondedURL: URL?
     private var contentType: String?
 
-    /// Guards the handoff between the caller's thread, which installs the handler, and the
-    /// session's delegate queue, which produces the outcome. Either can be first.
-    private let handoff = NSLock()
-    private var onOutcome: ((Outcome) -> Void)?
-    private var landed: Outcome?
+    private let outcomeHandoff = OneShotOutcomeHandoff<Outcome>()
 
     init(extraHeaders: [String: String],
          requestedStart: Int64,
          requestedLength: Int,
          earlyHeadThreshold: Int? = nil,
          onEarlyHead: (@Sendable (Data, Int64, URL?) -> Void)? = nil) {
-        self.extraHeaders = extraHeaders
         self.requestedStart = requestedStart
         self.requestedLength = requestedLength
         self.earlyHeadThreshold = earlyHeadThreshold
         self.onEarlyHead = onEarlyHead
+        super.init(extraHeaders: extraHeaders, recordsOriginRedirect: true)
     }
 
     /// Snapshots `[0, receivedBytes)` when `requestedStart == 0`, headers have landed, and at least
@@ -399,54 +394,7 @@ private final class RangeFetchDelegate: NSObject, URLSessionDataDelegate, @unche
     /// Install the handler, and fire it at once if the outcome has already landed. Called exactly
     /// once per fetch, and the handler runs exactly once whichever side won.
     func installOutcomeHandler(_ handler: @escaping (Outcome) -> Void) {
-        handoff.lock()
-        if let landed {
-            self.landed = nil
-            handoff.unlock()
-            handler(landed)
-            return
-        }
-        onOutcome = handler
-        handoff.unlock()
-    }
-
-    private func deliver(_ outcome: Outcome) {
-        handoff.lock()
-        guard let handler = onOutcome else {
-            // The caller has not installed its handler yet: hold the outcome for it rather than
-            // dropping it on the floor.
-            landed = outcome
-            handoff.unlock()
-            return
-        }
-        onOutcome = nil
-        handoff.unlock()
-        handler(outcome)
-    }
-
-    func urlSession(_ session: URLSession,
-                    task: URLSessionTask,
-                    willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest,
-                    completionHandler: @escaping (URLRequest?) -> Void) {
-        // Credential headers do not follow a redirect to another host (#126 cross-origin replay).
-        let next = RedirectHeaderPolicy.redirectRequest(
-            request,
-            originalURL: task.originalRequest?.url,
-            redirectedBy: response.url,
-            originalRange: task.originalRequest?.value(forHTTPHeaderField: "Range"),
-            extraHeaders: extraHeaders)
-        if let from = task.originalRequest?.url, let to = next.url {
-            OriginRequestBudget.shared.noteRedirect(from: from, to: to)
-        }
-        completionHandler(next)
-    }
-
-    func urlSession(_ session: URLSession,
-                    task: URLSessionTask,
-                    didReceive challenge: URLAuthenticationChallenge,
-                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
-        EngineTLS.resolve(challenge, completionHandler: completionHandler)
+        outcomeHandoff.install(handler)
     }
 
     private func setRejection(_ reason: String) {
@@ -532,7 +480,7 @@ private final class RangeFetchDelegate: NSObject, URLSessionDataDelegate, @unche
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        deliver(outcome(error: error))
+        outcomeHandoff.deliver(outcome(error: error))
     }
 
     private func outcome(error: Error?) -> Outcome {

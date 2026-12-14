@@ -6564,33 +6564,6 @@ final class DetourBlockCache: @unchecked Sendable {
     }
 }
 
-/// Preserves Range + extra headers across cross-host redirects. URLSession strips
-/// custom headers on host change; without this, CDN behind AIOStreams proxy gets a
-/// plain GET and either streams the full body or 400s. Credential headers follow
-/// RedirectHeaderPolicy (#126): same-host destinations only, never cross-origin.
-func redirectPreservingHeaders(
-    task: URLSessionTask,
-    response: HTTPURLResponse,
-    newRequest request: URLRequest,
-    extraHeaders: [String: String]
-) -> URLRequest {
-    // #388: this is the moment the request the reader budgeted for stops being answered by the
-    // origin it was budgeted against. Every fetch the reader makes passes through here, so it is
-    // the one place that sees the whole chain, including the hops no response ever pins (a target
-    // that answers the very first request with a 509 is never recorded as resolved).
-    // Noted after the policy so an https-upgraded hop (#954) books the origin it actually reaches.
-    let next = RedirectHeaderPolicy.redirectRequest(
-        request,
-        originalURL: task.originalRequest?.url,
-        redirectedBy: response.url,
-        originalRange: task.originalRequest?.value(forHTTPHeaderField: "Range"),
-        extraHeaders: extraHeaders)
-    if let from = task.originalRequest?.url, let to = next.url {
-        OriginRequestBudget.shared.noteRedirect(from: from, to: to)
-    }
-    return next
-}
-
 // MARK: - Persistent Read Delegate
 
 /// Forwards deliveries into the reader's sliding window with generation tagging
@@ -6737,11 +6710,9 @@ extension URLSessionDataTask: PersistentTransfer {
     var isDemandDriven: Bool { false }
 }
 
-private final class PersistentReadDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
-    private let sourceTrace: SourceNetworkDiagnostics.Trace
+private final class PersistentReadDelegate: EngineTLS.TaskDelegate, URLSessionDataDelegate, @unchecked Sendable {
     weak var reader: AVIOReader?
     let generation: Int
-    let extraHeaders: [String: String]
     /// #377: the origin slot this connection occupies, held here because the delegate's lifetime
     /// IS the task's. Seven paths in the reader clear `activeTransfer` and only one of them is the
     /// task ending, so a ticket released alongside `activeTransfer` would leak on the other six.
@@ -6753,12 +6724,15 @@ private final class PersistentReadDelegate: NSObject, URLSessionDataDelegate, @u
 
     init(reader: AVIOReader, diagnosticContext: SourceNetworkDiagnostics.Context?, generation: Int, extraHeaders: [String: String],
          ticket: OriginRequestBudget.Ticket?, originURL: URL) {
-        self.sourceTrace = .init(role: .persistentRead, context: diagnosticContext)
         self.reader = reader
         self.generation = generation
-        self.extraHeaders = extraHeaders
         self.ticket = ticket
         self.originURL = originURL
+        super.init(
+            extraHeaders: extraHeaders,
+            recordsOriginRedirect: true,
+            sourceTrace: .init(role: .persistentRead, context: diagnosticContext)
+        )
     }
 
     /// Backstop. A slot that is never returned would cap this origin one lower for the life of the
@@ -6779,32 +6753,11 @@ private final class PersistentReadDelegate: NSObject, URLSessionDataDelegate, @u
 
     func urlSession(
         _ session: URLSession,
-        task: URLSessionTask,
-        didReceive challenge: URLAuthenticationChallenge,
-        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
-    ) {
-        EngineTLS.resolve(challenge, completionHandler: completionHandler)
-    }
-
-    func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest,
-        completionHandler: @escaping (URLRequest?) -> Void
-    ) {
-        sourceTrace.redirect(task: task, response: response, request: request)
-        completionHandler(redirectPreservingHeaders(
-            task: task, response: response, newRequest: request, extraHeaders: extraHeaders))
-    }
-
-    func urlSession(
-        _ session: URLSession,
         dataTask: URLSessionDataTask,
         didReceive response: URLResponse,
         completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
     ) {
-        sourceTrace.response(task: dataTask, response: response)
+        sourceTrace?.response(task: dataTask, response: response)
         guard let http = response as? HTTPURLResponse, let reader else {
             completionHandler(.cancel)
             return
@@ -6832,7 +6785,7 @@ private final class PersistentReadDelegate: NSObject, URLSessionDataDelegate, @u
         task: URLSessionTask,
         didCompleteWithError error: Error?
     ) {
-        sourceTrace.completed(task: task, error: error)
+        sourceTrace?.completed(task: task, error: error)
         releaseTicket()
         reader?.persistentConnectionEnded(error: error, generation: generation)
     }
@@ -6840,12 +6793,12 @@ private final class PersistentReadDelegate: NSObject, URLSessionDataDelegate, @u
     /// #377: the reporter's open question was whether a per-session connection cap can do anything
     /// against their CDN, and it is unanswerable from outside the engine. This is the only place
     /// that names the transport.
-    func urlSession(
+    override func urlSession(
         _ session: URLSession,
         task: URLSessionTask,
         didFinishCollecting metrics: URLSessionTaskMetrics
     ) {
-        sourceTrace.metrics(task: task, metrics: metrics)
+        super.urlSession(session, task: task, didFinishCollecting: metrics)
         ReaderTransportLog.note(metrics, for: originURL)
         let hops = metrics.transactionMetrics.compactMap(AVIOReader.hopTiming)
         if let line = AVIOReader.slowFirstByteLine(
@@ -6862,9 +6815,7 @@ private final class PersistentReadDelegate: NSObject, URLSessionDataDelegate, @u
 /// Single-use per fetch; force-copies each delivery into `body` so source
 /// dispatch_data is released per delivery. @unchecked Sendable: ownership
 /// via semaphore ensures no concurrent access to mutable fields.
-private final class ChunkFetchDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
-    private let sourceTrace: SourceNetworkDiagnostics.Trace
-    let extraHeaders: [String: String]
+private final class ChunkFetchDelegate: EngineTLS.TaskDelegate, URLSessionDataDelegate, @unchecked Sendable {
     /// Most this fetch will ever buffer, nil when the request is open-ended (#255). Derived from
     /// the request, never from the response: a declared length is the origin's claim about the
     /// whole source, not about this body.
@@ -6881,30 +6832,12 @@ private final class ChunkFetchDelegate: NSObject, URLSessionDataDelegate, @unche
     var onBodyReserve: ((Int) -> Void)?
 
     init(extraHeaders: [String: String], bodyLimit: Int?, diagnosticContext: SourceNetworkDiagnostics.Context?) {
-        self.sourceTrace = .init(role: .chunkFetch, context: diagnosticContext)
-        self.extraHeaders = extraHeaders
         self.bodyLimit = bodyLimit
-    }
-
-    func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        didReceive challenge: URLAuthenticationChallenge,
-        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
-    ) {
-        EngineTLS.resolve(challenge, completionHandler: completionHandler)
-    }
-
-    func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest,
-        completionHandler: @escaping (URLRequest?) -> Void
-    ) {
-        sourceTrace.redirect(task: task, response: response, request: request)
-        completionHandler(redirectPreservingHeaders(
-            task: task, response: response, newRequest: request, extraHeaders: extraHeaders))
+        super.init(
+            extraHeaders: extraHeaders,
+            recordsOriginRedirect: true,
+            sourceTrace: .init(role: .chunkFetch, context: diagnosticContext)
+        )
     }
 
     func urlSession(
@@ -6913,7 +6846,7 @@ private final class ChunkFetchDelegate: NSObject, URLSessionDataDelegate, @unche
         didReceive response: URLResponse,
         completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
     ) {
-        sourceTrace.response(task: dataTask, response: response)
+        sourceTrace?.response(task: dataTask, response: response)
         self.response = response
         if let http = response as? HTTPURLResponse {
             let reserve = AVIOReader.bodyReservation(
@@ -6970,14 +6903,10 @@ private final class ChunkFetchDelegate: NSObject, URLSessionDataDelegate, @unche
         task: URLSessionTask,
         didCompleteWithError error: Error?
     ) {
-        sourceTrace.completed(task: task, error: error)
+        sourceTrace?.completed(task: task, error: error)
         self.error = error
         onCompletion?(response as? HTTPURLResponse)
     }
-    func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
-        sourceTrace.metrics(task: task, metrics: metrics)
-    }
-
 }
 
 
@@ -6986,9 +6915,7 @@ private final class ChunkFetchDelegate: NSObject, URLSessionDataDelegate, @unche
 /// File-size Range probe delegate. Preserves Range across cross-host redirects,
 /// captures total from Content-Range, cancels before the body streams.
 /// @unchecked Sendable: single-use per probe, semaphore ownership prevents concurrency.
-private final class ProbeDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
-    private let sourceTrace: SourceNetworkDiagnostics.Trace
-    let extraHeaders: [String: String]
+private final class ProbeDelegate: EngineTLS.TaskDelegate, URLSessionDataDelegate, @unchecked Sendable {
     var totalSize: Int64?
     var statusCode: Int = 0
     var response: HTTPURLResponse?
@@ -6997,29 +6924,11 @@ private final class ProbeDelegate: NSObject, URLSessionDataDelegate, @unchecked 
     var onResolved: ((URL) -> Void)?
 
     init(extraHeaders: [String: String], diagnosticContext: SourceNetworkDiagnostics.Context?) {
-        self.sourceTrace = .init(role: .probe, context: diagnosticContext)
-        self.extraHeaders = extraHeaders
-    }
-
-    func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        didReceive challenge: URLAuthenticationChallenge,
-        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
-    ) {
-        EngineTLS.resolve(challenge, completionHandler: completionHandler)
-    }
-
-    func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest,
-        completionHandler: @escaping (URLRequest?) -> Void
-    ) {
-        sourceTrace.redirect(task: task, response: response, request: request)
-        completionHandler(redirectPreservingHeaders(
-            task: task, response: response, newRequest: request, extraHeaders: extraHeaders))
+        super.init(
+            extraHeaders: extraHeaders,
+            recordsOriginRedirect: true,
+            sourceTrace: .init(role: .probe, context: diagnosticContext)
+        )
     }
 
     func urlSession(
@@ -7028,7 +6937,7 @@ private final class ProbeDelegate: NSObject, URLSessionDataDelegate, @unchecked 
         didReceive response: URLResponse,
         completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
     ) {
-        sourceTrace.response(task: dataTask, response: response)
+        sourceTrace?.response(task: dataTask, response: response)
         defer { completionHandler(.cancel) }
         guard let http = response as? HTTPURLResponse else { return }
         let status = http.statusCode
@@ -7044,14 +6953,10 @@ private final class ProbeDelegate: NSObject, URLSessionDataDelegate, @unchecked 
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        sourceTrace.completed(task: task, error: error)
+        sourceTrace?.completed(task: task, error: error)
         self.error = error
         onCompletion?(response)
     }
-    func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
-        sourceTrace.metrics(task: task, metrics: metrics)
-    }
-
 }
 
 /// Which origins have already shown they cannot answer a suffix range, so the next open does not
@@ -7155,8 +7060,7 @@ final class SuffixRangeSupport: @unchecked Sendable {
 /// ranges are not universally implemented: an origin may answer `bytes=-65536` with a 200 and the
 /// whole file. That body is rejected at the header, before a byte of it is accepted, and the
 /// collected length is capped besides, so a lying `Content-Range` cannot grow this either.
-private final class TailPrefetchDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
-    private let sourceTrace: SourceNetworkDiagnostics.Trace
+private final class TailPrefetchDelegate: EngineTLS.TaskDelegate, URLSessionDataDelegate, @unchecked Sendable {
     enum Outcome {
         case span(Int64, Data)
         /// Named so the log says WHICH way an origin declined, since "no suffix ranges", "a 200 with
@@ -7178,7 +7082,6 @@ private final class TailPrefetchDelegate: NSObject, URLSessionDataDelegate, @unc
 
     /// The suffix asked for, then the span the 206 announced (the whole file when it is shorter).
     private var expectedLength: Int
-    private let extraHeaders: [String: String]
     private var buffer = Data()
     private var spanStart: Int64?
     private var rejection: (String, Verdict)?
@@ -7188,23 +7091,12 @@ private final class TailPrefetchDelegate: NSObject, URLSessionDataDelegate, @unc
     var onOutcome: ((Outcome) -> Void)?
 
     init(expectedLength: Int, diagnosticContext: SourceNetworkDiagnostics.Context?, extraHeaders: [String: String]) {
-        self.sourceTrace = .init(role: .tailPrefetch, context: diagnosticContext)
         self.expectedLength = expectedLength
-        self.extraHeaders = extraHeaders
-    }
-
-    func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest,
-        completionHandler: @escaping (URLRequest?) -> Void
-    ) {
-        // Same policy as every other delegate here: credential headers do not follow a redirect
-        // to another host (the #126 cross-origin token replay).
-        sourceTrace.redirect(task: task, response: response, request: request)
-        completionHandler(redirectPreservingHeaders(
-            task: task, response: response, newRequest: request, extraHeaders: extraHeaders))
+        super.init(
+            extraHeaders: extraHeaders,
+            recordsOriginRedirect: true,
+            sourceTrace: .init(role: .tailPrefetch, context: diagnosticContext)
+        )
     }
 
     func urlSession(
@@ -7213,7 +7105,7 @@ private final class TailPrefetchDelegate: NSObject, URLSessionDataDelegate, @unc
         didReceive response: URLResponse,
         completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
     ) {
-        sourceTrace.response(task: dataTask, response: response)
+        sourceTrace?.response(task: dataTask, response: response)
         guard let http = response as? HTTPURLResponse else {
             rejection = ("no HTTP response", .declinedByOrigin)
             completionHandler(.cancel)
@@ -7248,7 +7140,7 @@ private final class TailPrefetchDelegate: NSObject, URLSessionDataDelegate, @unc
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        sourceTrace.completed(task: task, error: error)
+        sourceTrace?.completed(task: task, error: error)
         let outcome = self.outcome(error: error)
         onOutcome?(outcome)
         onOutcome = nil
@@ -7268,10 +7160,6 @@ private final class TailPrefetchDelegate: NSObject, URLSessionDataDelegate, @unc
         }
         return .span(start, buffer)
     }
-    func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
-        sourceTrace.metrics(task: task, metrics: metrics)
-    }
-
 }
 
 // MARK: - C Callbacks

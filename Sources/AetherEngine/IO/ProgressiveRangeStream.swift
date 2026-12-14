@@ -276,7 +276,7 @@ final class ProgressiveRangeStream: @unchecked Sendable {
 
 /// One streamed request's delivery, tagged with the generation it was started under so a callback
 /// that arrives after a cancel or a restart is dropped.
-private final class ProgressiveRangeDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+private final class ProgressiveRangeDelegate: EngineTLS.TaskDelegate, URLSessionDataDelegate, @unchecked Sendable {
     private weak var stream: ProgressiveRangeStream?
     private let generation: Int
     private let start: Int64
@@ -288,15 +288,7 @@ private final class ProgressiveRangeDelegate: NSObject, URLSessionDataDelegate, 
         self.generation = generation
         self.start = start
         self.end = end
-    }
-
-    func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        didReceive challenge: URLAuthenticationChallenge,
-        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
-    ) {
-        EngineTLS.resolve(challenge, completionHandler: completionHandler)
+        super.init()
     }
 
     func urlSession(
