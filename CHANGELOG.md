@@ -10,7 +10,12 @@ the public-API contract.
 
 ## [Unreleased]
 
-_Nothing yet._
+### Added
+
+- **A subtitle track that gets no decoder now says why (AE#1281).** The drain line only read `outcome=noDecoder`, and
+  none of the steps that can refuse a decoder wrote anything, so a DVB teletext track that never showed a cue could
+  not be told apart from a missing codec. A `#1281 subtitle decoder refused` line now names the step and, for an open
+  that failed, FFmpeg's error text. At most one line per stream and reason every 30 s.
 
 ## [7.83.0] - 2026-12-14
 

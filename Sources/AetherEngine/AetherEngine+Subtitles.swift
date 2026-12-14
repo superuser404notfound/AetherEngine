@@ -324,6 +324,10 @@ extension AetherEngine {
         #if DEBUG
         if let factory = subtitleDrainDecoderFactoryForTesting { return factory(streamIndex) }
         #endif
+        if nativeVideoSession == nil && softwareHost == nil {
+            SubtitleDecoderOpenLog.note(stream: streamIndex, codec: nil, reason: "noPlaybackHost")
+            return nil
+        }
         return nativeVideoSession?.makeOverlayDecoder(streamIndex: streamIndex)
             ?? softwareHost?.makeOverlayDecoder(streamIndex: streamIndex)
     }

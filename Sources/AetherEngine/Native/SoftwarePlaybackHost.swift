@@ -2163,7 +2163,11 @@ final class SoftwarePlaybackHost {
     /// #112 rework: build an overlay decoder for any embedded subtitle stream, seeded from the
     /// session's video dims like the HLS tap routes. The drainer owns the returned decoder.
     func makeOverlayDecoder(streamIndex: Int32) -> EmbeddedSubtitleDecoder? {
-        guard let dem = demuxer, let stream = dem.stream(at: streamIndex) else { return nil }
+        guard let dem = demuxer, let stream = dem.stream(at: streamIndex) else {
+            SubtitleDecoderOpenLog.note(stream: streamIndex, codec: nil,
+                                        reason: demuxer == nil ? "noSessionDemuxer" : "noStreamAtIndex")
+            return nil
+        }
         let vpar = dem.stream(at: videoStreamIndex)?.pointee.codecpar
         let w = vpar?.pointee.width ?? 1920
         let h = vpar?.pointee.height ?? 1080
