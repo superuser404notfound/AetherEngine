@@ -880,7 +880,7 @@ Current rule: [api.md › ewaLanczos](api.md#ewalanczos).
 - The any-ratio kernel spends its time in arithmetic. A threadgroup copy of the table, unrolled loops and row spans each left it at 2.75 to 2.9 ms. That is why the snap exists. 1916x1036 took 2.75 ms on that kernel and 0.24 ms snapped.
 - Every repeating plan in this table fits 16 KB of threadgroup memory (A8, A10X), on both planes and for every filter (`EWAKernelLimitsTests`).
 
-**Cheaper per frame, same bytes.** Measured on 2026-12-12, M1 Max, macOS 27.2.1, against a43ce427. GPU median per frame, 300 frames, the old and new stage run in turns so a clock change hits both alike, 10-bit (8-bit within 0.005 ms).
+**Cheaper per frame, same bytes (AE#1272).** Measured on 2026-12-12, M1 Max, macOS 27.2.1, against a43ce427. GPU median per frame, 300 frames, the old and new stage run in turns so a clock change hits both alike, 10-bit (8-bit within 0.005 ms).
 
 | Source to target | Filter | Before | Now |
 |---|---|---|---|
