@@ -752,6 +752,41 @@ struct EWAUpscalerTests {
         }
     }
 
+    /// A 2x plane writes two samples per texel. That changes no byte against one sample per texel, on
+    /// either plane, with or without a border, and a plane whose picture starts on an odd column keeps
+    /// one sample per texel.
+    @Test(arguments: [false, true])
+    @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
+    func twoSamplesPerTexelGiveTheSameBytes(tenBit: Bool) throws {
+        let device = try #require(MTLCreateSystemDefaultDevice())
+        let queue = try #require(device.makeCommandQueue())
+        for settings in Self.settings {
+            for size in Self.sizes {
+                let input = try LanczosUpscalerTests.pattern(size.0, size.1, tenBit: tenBit)
+                var planes: [[[Double]]] = []
+                for paired in [true, false] {
+                    let scaler = try EWAPlaneScaler(device: device, queue: queue, sourceWidth: size.0,
+                                                    sourceHeight: size.1, targetWidth: size.2, targetHeight: size.3,
+                                                    settings: settings, pairedWrites: paired)
+                    if paired && size == (64, 36, 128, 72) {
+                        #expect(scaler.kernelDescription == "luma repeating 2x2, paired, chroma repeating 2x2, paired")
+                    }
+                    if paired && size == (94, 50, 192, 102) {
+                        // The picture starts at column 2, so CbCr starts at column 1.
+                        #expect(scaler.kernelDescription == "luma repeating 2x2, paired, chroma repeating 2x2")
+                    }
+                    let (out, work) = try scaler.encode(input, picture: FrameUpscaler.PictureRegion(
+                        x: 0, y: 0, width: size.0, height: size.1))
+                    work.commandBuffer.commit()
+                    work.commandBuffer.waitUntilCompleted()
+                    _ = try work.finish()
+                    planes.append([LanczosUpscalerTests.plane(out, 0).values, LanczosUpscalerTests.plane(out, 1).values])
+                }
+                #expect(planes[0] == planes[1], "\(settings), tenBit \(tenBit), \(size)")
+            }
+        }
+    }
+
     private func ewaPlan(_ w: Int, _ h: Int) throws -> UpscalePlan {
         var plan = try #require(UpscaleRouteDecision.makePlan(
             source: SourceGeometry(width: w, height: h, sarNum: 1, sarDen: 1),

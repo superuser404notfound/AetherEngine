@@ -215,6 +215,12 @@ the public-API contract.
 
 - **Lanczos upscaling takes about 28% less GPU time, with the same picture.** Each thread of the fused kernels now computes two neighbouring samples and writes them as one texel, which halves the write instructions and lets two outputs share their source reads. 1920x1080 to 3840x2160 on an M1 Max: 0.24 to 0.17 ms of GPU per frame. Every tile now fits 16 KB of threadgroup memory, so A8 and A10X GPUs run the same kernels as every other GPU instead of a shorter tile. Not yet timed on an Apple TV. See [Measurements › Lanczos for 1080p](docs/measurements.md#lanczos-for-1080p).
 
+- **EWA Lanczos takes less GPU time at 2x and 3x, with the same picture (AE#1272).** The repeating kernel writes the two
+  samples of each 2x repeat row as one texel, runs wider threadgroups at 2x and 3x, and lets the planes and the
+  border run concurrently. On an M1 Max, GPU per frame for `ewa_lanczos`: 1920x1080 to 3840x2160 0.237 to 0.210 ms,
+  1280x720 to 3840x2160 0.216 to 0.193 ms, 1916x1036 to 3840x2076 0.243 to 0.203 ms. Every output byte is unchanged. See
+  [Measurements › EWA Lanczos](docs/measurements.md#ewa-lanczos-ewalanczos).
+
 - **Under the upscaler, VideoToolbox-decoded frames skip the copy into the decoder's own pool (AE#1266).** Every frame
   the software path decoded through VideoToolbox was copied on the GPU before the upscaler read it, which held
   the decoder's thread about 1.1 ms per 720p frame and 1.7 ms per 1080p frame on an M1 Max, about a fifth of
