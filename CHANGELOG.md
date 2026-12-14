@@ -50,10 +50,10 @@ the public-API contract.
 
 ### Changed
 
-- **Remote movies start and resume sooner on slow connections.** Opening a movie could download megabytes
-  looking for sparse subtitles or read far past the header before jumping to a saved position. The player now
-  limits that first read on resume, looks up the Matroska index early and can use a download already in
-  progress.
+- **Remote movies start and resume sooner on slow connections.** Opening a movie could read far past the header
+  before jumping to a saved position or reconnect after missing a Matroska index at the end of the file. The
+  player now limits that first read on resume, looks up the Matroska index early and can use a prewarm download
+  already in progress.
 
 - **Seeking spends less time waiting for the old position.** The player can interrupt a stalled read, use the
   connection speed to decide when to jump ahead and reuse nearby bytes when you scrub back.

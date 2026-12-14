@@ -59,7 +59,7 @@ enum SourcePrewarmFetcher {
         await queue.acquire()
         defer { Task { await queue.release() } }
         // Share AVIOReader's chunk URLSession so keep-alive TCP/TLS connections established during
-        // prewarm are reused immediately by AVIOReader on load().
+        // prewarm are reused by AVIOReader detour and tail fetches.
         let lease = AVIOReader.leaseChunkSession()
         defer { withExtendedLifetime(lease) {} }
         let session = lease.session

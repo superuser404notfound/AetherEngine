@@ -1741,41 +1741,28 @@ public final class Demuxer: @unchecked Sendable {
 
     /// Whether `find_stream_info` would chase this stream for a parameter playback never reads. (#858)
     ///
-    /// `has_codec_parameters` fails a bitmap subtitle stream (PGS, DVB, VobSub/DVD, XSUB) until it
-    /// knows non-zero width and height, and sparse bitmap cues can sit minutes into a title, holding
-    /// the probe to its entire byte ceiling (50 MiB / ~14 s on remote sources). Nothing downstream
-    /// needs probed dimensions: `EmbeddedSubtitleDecoder` takes PGS canvas from the PCS, lets DVB
-    /// resolve its own DDS or EN 300 743 720x576 default without pre-seeding (AE#971), lets VobSub
-    /// parse extradata `size:` or seed from video dimensions (AE#993), and seeds XSUB from video
-    /// dimensions. The codec must already be known; `AV_CODEC_ID_NONE` is a stream still being
-    /// identified.
-    static func subtitleNeedsNoProbe(codecID: AVCodecID, codecType: AVMediaType,
-                                     width: Int32 = 0, height: Int32 = 0) -> Bool {
-        guard codecType == AVMEDIA_TYPE_SUBTITLE, width == 0 || height == 0 else { return false }
-        switch codecID {
-        case AV_CODEC_ID_HDMV_PGS_SUBTITLE,
-             AV_CODEC_ID_DVB_SUBTITLE,
-             AV_CODEC_ID_DVD_SUBTITLE,
-             AV_CODEC_ID_XSUB:
-            return true
-        default:
-            return false
-        }
+    /// `has_codec_parameters` fails a PGS stream until it knows a width, and only a decoded
+    /// presentation composition segment carries one. PGS is sparse (the first cue of a film can sit
+    /// minutes in), so a single such track holds the probe to its whole byte ceiling: 50 MiB and
+    /// ~14 s on the reported remote Matroska source with four of them. Nothing downstream needs that
+    /// width from the probe: `EmbeddedSubtitleDecoder` takes the canvas from the PCS it decodes and
+    /// falls back to the video size, the same footing the subtitle side reader has stood on since
+    /// it stopped probing at all (#87). The codec must already be known; `AV_CODEC_ID_NONE` is a
+    /// stream still being identified.
+    static func subtitleNeedsNoProbe(codecID: AVCodecID, codecType: AVMediaType) -> Bool {
+        codecType == AVMEDIA_TYPE_SUBTITLE && codecID == AV_CODEC_ID_HDMV_PGS_SUBTITLE
     }
 
-    /// Park unprobed bitmap subtitle tracks (PGS/DVB/DVD/XSUB with zero width or height) as
-    /// ATTACHMENT for the duration of the probe, the lever `parkUnresolvableAudio` uses, so the pass
-    /// stops once audio and video are known. The restore follows the probe because `find_stream_info`
-    /// writes its context back over `codecpar`; the caller sees the same track it would have after a
-    /// full-budget probe that never met a cue, width 0. (#858)
+    /// Park PGS tracks as ATTACHMENT for the duration of the probe, the lever `parkUnresolvableAudio`
+    /// uses, so the pass stops once audio and video are known. The restore follows the probe because
+    /// `find_stream_info` writes its context back over `codecpar`; the caller sees the same track it
+    /// would have after a full-budget probe that never met a cue, width 0. (#858)
     private func parkPGSSubtitles(_ ctx: UnsafeMutablePointer<AVFormatContext>) -> [Int] {
         var parked: [Int] = []
         for i in 0..<Int(ctx.pointee.nb_streams) {
             guard let codecpar = ctx.pointee.streams[i]?.pointee.codecpar,
                   Self.subtitleNeedsNoProbe(codecID: codecpar.pointee.codec_id,
-                                            codecType: codecpar.pointee.codec_type,
-                                            width: codecpar.pointee.width,
-                                            height: codecpar.pointee.height)
+                                            codecType: codecpar.pointee.codec_type)
             else { continue }
             codecpar.pointee.codec_type = AVMEDIA_TYPE_ATTACHMENT
             parked.append(i)

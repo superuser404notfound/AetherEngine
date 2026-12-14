@@ -2018,7 +2018,9 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
 
     /// Progressively streams clear `.mainVideo` join segment 0 into `fifo` once its leading 4 KB
     /// passes TS sync + PAT/PMT validation. Falls back cleanly to buffered delivery if the segment
-    /// is shorter than 4 KB, returns 404, or does not pass the TS probe within the first 4 KB.
+    /// is shorter than 4 KB, returns 404, or does not pass the TS probe within the first 4 KB. If a
+    /// transport error drops the connection after partial bytes reached the FIFO, retries resume from
+    /// `streamedBytes` via `Range` and fail terminally if the origin declines partial content.
     private func streamFirstMainVideoSegment(
         _ url: URL,
         duration: Double
@@ -2029,20 +2031,30 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
         var contention = AdmissionRetry(retryBudget: transport.deadlines.admissionRetry)
         var budget = Self.unreachableRetryBudget
         var attempt = 0
+        var streamedBytes = 0
         while true {
             if Task.isCancelled { throw CancellationError() }
             var retryAfter: TimeInterval?
             var status: Int?
             do {
-                let request = self.makeRequest(url, byteRange: nil)
+                let remainingLimit = limit - streamedBytes
+                guard remainingLimit > 0 else {
+                    throw HLSIngestError.playlistInvalid(reason: "segment exceeds \(limit) bytes")
+                }
+                var request = self.makeRequest(url, byteRange: nil)
+                if streamedBytes > 0 {
+                    request.setValue("bytes=\(streamedBytes)-", forHTTPHeaderField: "Range")
+                }
+                let attemptStartBytes = streamedBytes
                 let outcome: ProgressiveJoinOutcome = try await withBudgetSlot(
                     url, label: "ingest-segment", allowLeafOvercommit: contention.allowLeafOvercommit,
                     position: contention.position
                 ) {
                     let (stream, streamContinuation) = AsyncStream.makeStream(of: ProgressiveTSSegmentEvent.self)
                     let delegate = ProgressiveTSSegmentDelegate(
-                        limit: limit,
+                        limit: remainingLimit,
                         probeBytes: Self.progressiveTSProbeBytes,
+                        resumeOffset: attemptStartBytes,
                         context: SourceNetworkDiagnostics.context(for: request),
                         continuation: streamContinuation
                     )
@@ -2051,33 +2063,42 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
                     task.delegate = delegate
                     return try await withTaskCancellationHandler {
                         task.resume()
-                        var didStream = false
-                        var terminal: ProgressiveJoinOutcome = .failed(URLError(.badServerResponse), streamedAny: false)
+                        var terminal: ProgressiveJoinOutcome = .failed(URLError(.badServerResponse))
                         var observedResponse: URLResponse?
                         for await event in stream {
                             switch event {
                             case .chunk(let data):
-                                if !didStream {
-                                    didStream = true
+                                if streamedBytes == 0 {
                                     self.publishSegmentFormat(hint: "mpegts", packedOffset90k: nil)
                                 }
                                 if !self.fifo.write(data) {
                                     task.cancel()
                                     return (.closedFIFO, observedResponse)
                                 }
-                            case .completedStreamed(let response):
+                                streamedBytes += data.count
+                            case .completedStreamed(let response, let expectedTotal):
                                 observedResponse = response
-                                terminal = .streamed
+                                if let expectedTotal, Int64(streamedBytes) < expectedTotal {
+                                    if streamedBytes > attemptStartBytes {
+                                        terminal = .failed(URLError(.networkConnectionLost))
+                                    } else {
+                                        terminal = .rangeUnsupported
+                                    }
+                                } else {
+                                    terminal = .streamed
+                                }
                             case .completedBuffered(let data, let response):
                                 observedResponse = response
                                 terminal = .buffered(data, response)
                             case .refused(let response):
                                 observedResponse = response
                                 terminal = .refused(response)
+                            case .rangeUnsupported:
+                                terminal = .rangeUnsupported
                             case .exceeded:
                                 throw HLSIngestError.playlistInvalid(reason: "segment exceeds \(limit) bytes")
                             case .failed(let error):
-                                terminal = .failed(error, streamedAny: didStream)
+                                terminal = .failed(error)
                             }
                         }
                         return (terminal, observedResponse)
@@ -2098,21 +2119,27 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
                     }
                     lastFailure = HLSIngestError.playlistUnreachable(status: lastStatus)
                     status = lastStatus
+                case .rangeUnsupported:
+                    // The origin ignored Range or returned a non-matching Content-Range after partial
+                    // bytes were already pushed to the FIFO; fail without replaying byte 0.
+                    throw StreamedPartialSegmentFailure(underlying: lastFailure)
                 case .refused(let response):
                     let lastStatus = (response as? HTTPURLResponse)?.statusCode ?? -1
                     lastFailure = HLSIngestError.playlistUnreachable(status: lastStatus)
                     status = lastStatus
-                    if lastStatus == 404 { return (Data(), false, false) }
+                    if lastStatus == 404 {
+                        if streamedBytes > 0 {
+                            throw HLSIngestError.playlistUnreachable(status: lastStatus)
+                        }
+                        return (Data(), false, false)
+                    }
                     if (400..<500).contains(lastStatus) && lastStatus != 429 {
                         throw HLSIngestError.playlistUnreachable(status: lastStatus)
                     }
                     retryAfter = (response as? HTTPURLResponse)?
                         .value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init)
-                case .failed(let error, let didStream):
+                case .failed(let error):
                     if Task.isCancelled || (error as? URLError)?.code == .cancelled { throw error }
-                    // Once partial bytes of segment 0 reached the FIFO, retrying from byte 0 would
-                    // inject duplicate packets mid-stream; surface the transport error instead.
-                    if didStream { throw StreamedPartialSegmentFailure(underlying: error) }
                     lastFailure = error
                 }
             } catch let admission as BudgetAdmissionTimeoutError {
@@ -2508,14 +2535,16 @@ private enum ProgressiveJoinOutcome: Sendable {
     case closedFIFO
     case buffered(Data, URLResponse)
     case refused(URLResponse)
-    case failed(Error, streamedAny: Bool)
+    case rangeUnsupported
+    case failed(Error)
 }
 
 private enum ProgressiveTSSegmentEvent: Sendable {
     case chunk(Data)
-    case completedStreamed(URLResponse?)
+    case completedStreamed(URLResponse?, expectedTotal: Int64?)
     case completedBuffered(Data, URLResponse)
     case refused(URLResponse)
+    case rangeUnsupported
     case exceeded
     case failed(Error)
 }
@@ -2523,34 +2552,41 @@ private enum ProgressiveTSSegmentEvent: Sendable {
 /// URLSessionDataDelegate for progressive delivery of clear `.mainVideo` join segment 0.
 /// Buffers the first `probeBytes` (4 KB) to verify TS sync (`0x47`) + PAT/PMT; once verified,
 /// yields chunks immediately to the consumer task (without blocking URLSession's delegate queue).
+/// When `resumeOffset > 0`, validates `206` `Content-Range` starting at `resumeOffset` and streams
+/// remaining bytes directly without re-probing.
 /// Reuses `EngineTLS.RedirectScrubbingDelegate` and `EngineTLS.resolve` for redirects and TLS.
 private final class ProgressiveTSSegmentDelegate: EngineTLS.RedirectScrubbingDelegate, URLSessionDataDelegate,
     @unchecked Sendable
 {
     private enum Verdict {
         case refused
+        case rangeUnsupported
         case exceeded
     }
 
     private let limit: Int
     private let probeBytes: Int
+    private let resumeOffset: Int
     private let trace: SourceNetworkDiagnostics.Trace
     private let continuation: AsyncStream<ProgressiveTSSegmentEvent>.Continuation
     private var prefixBuffer = Data()
     private var totalBytes = 0
     private var probeDecided = false
     private var streaming = false
+    private var expectedResumeTotal: Int64?
     private var response: URLResponse?
     private var verdict: Verdict?
 
     init(
         limit: Int,
         probeBytes: Int,
+        resumeOffset: Int = 0,
         context: SourceNetworkDiagnostics.Context?,
         continuation: AsyncStream<ProgressiveTSSegmentEvent>.Continuation
     ) {
         self.limit = limit
         self.probeBytes = probeBytes
+        self.resumeOffset = resumeOffset
         self.trace = .init(role: .hlsSegment, context: context)
         self.continuation = continuation
         super.init(mergesIsolatedCookieJar: true)
@@ -2574,7 +2610,43 @@ private final class ProgressiveTSSegmentDelegate: EngineTLS.RedirectScrubbingDel
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
         self.response = response
         trace.response(task: dataTask, response: response)
-        let status = (response as? HTTPURLResponse)?.statusCode ?? -1
+        let http = response as? HTTPURLResponse
+        let status = http?.statusCode ?? -1
+        if resumeOffset > 0 {
+            if status == 206 {
+                guard let header = http?.value(forHTTPHeaderField: "Content-Range"),
+                      let cr = ContentRange(header),
+                      cr.start == Int64(resumeOffset) else {
+                    verdict = .rangeUnsupported
+                    completionHandler(.cancel)
+                    return
+                }
+                let declared = response.expectedContentLength
+                if let total = cr.total, total > Int64(resumeOffset) + Int64(limit) {
+                    verdict = .exceeded
+                    completionHandler(.cancel)
+                    return
+                }
+                guard declared <= Int64(limit) else {
+                    verdict = .exceeded
+                    completionHandler(.cancel)
+                    return
+                }
+                expectedResumeTotal = cr.total
+                probeDecided = true
+                streaming = true
+                completionHandler(.allow)
+                return
+            }
+            if (200..<300).contains(status) {
+                verdict = .rangeUnsupported
+                completionHandler(.cancel)
+                return
+            }
+            verdict = .refused
+            completionHandler(.cancel)
+            return
+        }
         guard (200..<300).contains(status) else {
             verdict = .refused
             completionHandler(.cancel)
@@ -2627,13 +2699,15 @@ private final class ProgressiveTSSegmentDelegate: EngineTLS.RedirectScrubbingDel
             } else {
                 continuation.yield(.failed(URLError(.badServerResponse)))
             }
+        case .rangeUnsupported?:
+            continuation.yield(.rangeUnsupported)
         case .exceeded?:
             continuation.yield(.exceeded)
         case nil:
             if let error {
                 continuation.yield(.failed(error))
             } else if streaming {
-                continuation.yield(.completedStreamed(response))
+                continuation.yield(.completedStreamed(response, expectedTotal: expectedResumeTotal))
             } else if let response {
                 continuation.yield(.completedBuffered(prefixBuffer, response))
             } else {

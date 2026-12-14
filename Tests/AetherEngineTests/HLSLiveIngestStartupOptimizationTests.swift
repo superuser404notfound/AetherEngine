@@ -38,25 +38,74 @@ struct HLSLiveIngestStartupOptimizationTests {
         #expect(!HLSLiveIngestReader.passesProgressiveTSProbe(prefix))
     }
 
-    @Test("A truncated join segment cannot replay packets already delivered")
-    func partialJoinFailure() async throws {
-        let body = Self.joinPrefix()
-        let origin = try #require(GatedHLSOrigin(routes: [
-            "/video.m3u8": .init(status: 200, body: Self.twoSegmentVideoPlaylist),
-            "/v1.ts": .init(status: 200, body: body, truncateAfterBody: true),
-            "/v2.ts": .init(status: 200, body: body)
-        ], hold: ["/v1.ts.end"]))
+    @Test("A truncated join segment resumes by Range without duplicating delivered packets")
+    func partialJoinResumesWithRange() async throws {
+        let prefix = Self.joinPrefix()
+        let tail = Self.makeTSSegment(tag: 0x20, packets: 8)
+        let fullV1 = prefix + tail
+        let v2 = Self.makeTSSegment(tag: 0x30, packets: 8)
+        let origin = try #require(GatedHLSOrigin(
+            routes: [
+                "/video.m3u8": .init(status: 200, body: Self.twoSegmentVideoPlaylist),
+                "/v2.ts": .init(status: 200, body: v2)
+            ],
+            queuedRoutes: [
+                "/v1.ts": [
+                    .init(status: 200, body: prefix, truncateAfterBody: true, declaredLength: fullV1.count),
+                    .init(
+                        status: 206,
+                        body: tail,
+                        contentRange: "bytes \(prefix.count)-\(fullV1.count - 1)/\(fullV1.count)"
+                    )
+                ]
+            ],
+            hold: ["/v1.ts.end"]
+        ))
         defer { origin.stop() }
         let reader = HLSLiveIngestReader(playlistURL: origin.url("/video.m3u8"))
         defer { reader.invalidateTransport() }
         let drain = AsyncDrain(reader)
-        try await waitFor { drain.data.count >= body.count || drain.isDone }
-        try #require(drain.data == body)
+        try await waitFor { drain.data.count >= prefix.count || drain.isDone }
+        try #require(drain.data == prefix)
         origin.release("/v1.ts.end")
-        try await waitFor { drain.isDone || origin.hitCount(for: "/v1.ts") > 1 }
+        try await waitFor { drain.isDone }
+        #expect(reader.terminalFailure == nil)
+        #expect(drain.data == fullV1 + v2)
+        #expect(origin.hitCount(for: "/v1.ts") == 2)
+        #expect(origin.rangeHeaders(for: "/v1.ts") == [nil, "bytes=\(prefix.count)-"])
+    }
+
+    @Test("A truncated join segment fails terminally when the retry origin ignores Range")
+    func partialJoinFallsBackWhenRangeIgnored() async throws {
+        let prefix = Self.joinPrefix()
+        let tail = Self.makeTSSegment(tag: 0x20, packets: 8)
+        let fullV1 = prefix + tail
+        let v2 = Self.makeTSSegment(tag: 0x30, packets: 8)
+        let origin = try #require(GatedHLSOrigin(
+            routes: [
+                "/video.m3u8": .init(status: 200, body: Self.twoSegmentVideoPlaylist),
+                "/v2.ts": .init(status: 200, body: v2)
+            ],
+            queuedRoutes: [
+                "/v1.ts": [
+                    .init(status: 200, body: prefix, truncateAfterBody: true, declaredLength: fullV1.count),
+                    .init(status: 200, body: fullV1)
+                ]
+            ],
+            hold: ["/v1.ts.end"]
+        ))
+        defer { origin.stop() }
+        let reader = HLSLiveIngestReader(playlistURL: origin.url("/video.m3u8"))
+        defer { reader.invalidateTransport() }
+        let drain = AsyncDrain(reader)
+        try await waitFor { drain.data.count >= prefix.count || drain.isDone }
+        try #require(drain.data == prefix)
+        origin.release("/v1.ts.end")
+        try await waitFor { drain.isDone }
         #expect(reader.terminalFailure != nil)
-        #expect(drain.data == body)
-        #expect(origin.hitCount(for: "/v1.ts") == 1)
+        #expect(drain.data == prefix)
+        #expect(origin.hitCount(for: "/v1.ts") == 2)
+        #expect(origin.rangeHeaders(for: "/v1.ts") == [nil, "bytes=\(prefix.count)-"])
     }
 
     // MARK: - Loopback origin
@@ -69,6 +118,8 @@ struct HLSLiveIngestStartupOptimizationTests {
             var status: Int
             var body: Data
             var truncateAfterBody = false
+            var declaredLength: Int? = nil
+            var contentRange: String? = nil
         }
 
         let port: UInt16
@@ -78,6 +129,7 @@ struct HLSLiveIngestStartupOptimizationTests {
         private var queuedRoutes: [String: [Route]]
         private var held: Set<String>
         private var hits: [String: Int] = [:]
+        private var ranges: [String: [String?]] = [:]
         private var stopped = false
 
         init?(routes: [String: Route], queuedRoutes: [String: [Route]] = [:], hold: Set<String> = []) {
@@ -104,6 +156,12 @@ struct HLSLiveIngestStartupOptimizationTests {
             condition.lock()
             defer { condition.unlock() }
             return hits[path] ?? 0
+        }
+
+        func rangeHeaders(for path: String) -> [String?] {
+            condition.lock()
+            defer { condition.unlock() }
+            return ranges[path] ?? []
         }
 
         func isHeld(_ path: String) -> Bool {
@@ -151,14 +209,21 @@ struct HLSLiveIngestStartupOptimizationTests {
                 request.append(contentsOf: buf[0..<n])
                 if request.count > 64 * 1024 { return }
             }
-            guard let head = String(data: request, encoding: .utf8),
-                  let requestLine = head.components(separatedBy: "\r\n").first else { return }
+            guard let head = String(data: request, encoding: .utf8) else { return }
+            let lines = head.components(separatedBy: "\r\n")
+            guard let requestLine = lines.first else { return }
             let parts = requestLine.components(separatedBy: " ")
             guard parts.count >= 2 else { return }
             let path = parts[1]
+            var rangeHeader: String?
+            for line in lines.dropFirst() where line.lowercased().hasPrefix("range:") {
+                rangeHeader = line.dropFirst(6).trimmingCharacters(in: .whitespaces)
+                break
+            }
 
             condition.lock()
             hits[path, default: 0] += 1
+            ranges[path, default: []].append(rangeHeader)
             while held.contains(path), !stopped {
                 condition.wait()
             }
@@ -176,9 +241,11 @@ struct HLSLiveIngestStartupOptimizationTests {
 
             let status = route?.status ?? 404
             let body = route?.body ?? Data()
-            let reason = status == 200 ? "OK" : (status == 404 ? "Not Found" : "Error")
+            let reason = status == 200 ? "OK" : (status == 206 ? "Partial Content" : (status == 404 ? "Not Found" : "Error"))
             let truncate = route?.truncateAfterBody == true
-            let header = "HTTP/1.1 \(status) \(reason)\r\nContent-Length: \(body.count + (truncate ? 188 : 0))\r\nConnection: close\r\n\r\n"
+            let declaredLength = route?.declaredLength ?? (body.count + (truncate ? 188 : 0))
+            let contentRangeLine = route?.contentRange.map { "Content-Range: \($0)\r\n" } ?? ""
+            let header = "HTTP/1.1 \(status) \(reason)\r\nContent-Length: \(declaredLength)\r\n\(contentRangeLine)Connection: close\r\n\r\n"
             _ = header.withCString { write(conn, $0, strlen($0)) }
             body.withUnsafeBytes { raw in
                 guard let base = raw.baseAddress else { return }

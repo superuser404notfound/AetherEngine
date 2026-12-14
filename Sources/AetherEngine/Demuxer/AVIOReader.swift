@@ -6036,7 +6036,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     }
 
     /// Leases the shared chunk URLSession so speculative prewarms reuse the same keep-alive
-    /// TCP/TLS connection pool that `AVIOReader` uses on `load()`.
+    /// TCP/TLS connection pool used by AVIOReader detour and tail fetches.
     static func leaseChunkSession() -> EngineNetwork.Lease {
         chunkSession.lease()
     }
