@@ -14,7 +14,7 @@ import AetherLibavcodec
 import AetherLibavutil
 @testable import AetherEngine
 
-@Suite("Audio tail padding (#847)", .offCooperativePoolOneLane)
+@Suite("Audio tail padding (#847)", .offCooperativePool)
 struct AudioTailPaddingTests {
 
     // MARK: - Span

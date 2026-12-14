@@ -41,7 +41,7 @@ struct DoviPinTestTests {
         #expect(failures.count == 1, "Expected exactly 1 disarm log line, got: \(failures)")
     }
 
-    @Test("a threshold rule the title never reaches gives up after the scan limit", .offCooperativePoolOneLane)
+    @Test("a threshold rule the title never reaches gives up after the scan limit", .offCooperativePool)
     func thresholdRuleGivesUpAfterScanLimit() throws {
         let nal = DoviComposedFrameRpuTests.felNAL
         let hit = DoviPinTest(emit: { _ in })
