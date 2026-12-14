@@ -581,6 +581,7 @@ Notes:
 | `DoviRpuConverter.swift` | libdovi RPU surgery for both routes. See note. |
 | `DoviRpuGapFiller.swift` | Native path: appends the last RPU to Dolby Vision frames that carry none, which Apple's decoder drops along with every frame that references them. |
 | `DoviRpuConverter+Probe.swift` | Diagnostic DV-conversion probe (`doviConvertProbe` / `DoviConvertProbeResult`); backs `aetherctl dovitest`. |
+| `HEVCParameterSets.swift` | The VPS, SPS and PPS of an Annex-B HEVC random access point and the picture size its SPS declares, for the versioned init when a live feed switches from H.264 to HEVC on the same PID (AE#1269). |
 | `HEVCPictureOrderCount.swift` | H.265 picture order count (8.3.1) of one layer from parameter sets and first slice headers, without decoding; nil for anything it cannot follow (#702). |
 | `DoviDisplayMetadata.swift` | Software FEL path (`DualLayerDolbyVision` trait): sets `DolbyVisionRPUData` (the Profile 8.1 RPU without its NAL header) and `DolbyCompatibilityID` (the CFString "1", never a number) on every emitted buffer, or clears both. tvOS consumes them in backboardd. |
 | `DoviDisplayMetadataDebug.swift` | DEBUG-only pin test (`DualLayerDolbyVision` trait): swaps in a captured RPU on a duty cycle, the on-device consumption test. |
