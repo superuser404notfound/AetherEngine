@@ -33,6 +33,24 @@ struct DetourBlockCacheTests {
         #expect(cache.fetchedResidentCount == 1)
     }
 
+    @Test("A spill takes free room or an older spill's place, never a fetched block's")
+    func spillKeepsFetchedBlocks() {
+        let cache = DetourBlockCache(blockSize: 16, maxBlocks: 2)
+        cache.insert(7, patternBlock(base: 112))
+        cache.insertSpilled(1, patternBlock(base: 16))
+        cache.insertSpilled(2, patternBlock(base: 32))
+        #expect(cache.block(7) == patternBlock(base: 112))
+        #expect(cache.block(1) == nil)
+        #expect(cache.block(2) == patternBlock(base: 32))
+
+        let full = DetourBlockCache(blockSize: 16, maxBlocks: 2)
+        full.insert(7, patternBlock(base: 112))
+        full.insert(8, patternBlock(base: 128))
+        full.insertSpilled(3, patternBlock(base: 48))
+        #expect(full.block(3) == nil)
+        #expect(full.fetchedResidentCount == 2)
+    }
+
     /// A 16-byte block whose byte i holds (base + i) & 0xFF, so a copied range is identifiable.
     private func patternBlock(base: Int, count: Int = 16) -> Data {
         Data((0..<count).map { UInt8((base + $0) & 0xFF) })

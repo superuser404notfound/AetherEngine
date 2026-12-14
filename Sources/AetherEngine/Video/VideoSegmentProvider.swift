@@ -913,6 +913,9 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
     /// Measured EWMA source delivery throughput (bytes/s) for bootstrapping march-rate decisions
     /// before the first segment completions land (`Demuxer.measuredBytesPerSecond`).
     private let sourceBytesPerSecond: (() -> Double)?
+    /// Source bytes the reader already holds ahead of its position. The bootstrap leaves them out of
+    /// the march estimate, because marching through them costs no network time.
+    private let sourceResidentBytesAhead: (() -> Int64)?
     /// Indexed keyframe byte offsets keyed by segment `startPts`, used with `sourceBytesPerSecond`
     /// to estimate march time when `MarchRateTracker` is still unmeasured.
     private let keyframeBytePositions: [Int64: Int64]
@@ -1185,6 +1188,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         producerFinished: (() -> Bool)? = nil,
         sourceBytesFetched: (() -> Int64)? = nil,
         sourceBytesPerSecond: (() -> Double)? = nil,
+        sourceResidentBytesAhead: (() -> Int64)? = nil,
         keyframeBytePositions: [Int64: Int64] = [:],
         decidesForwardWaitByMarchRate: Bool = true,
         segmentsStartOnRandomAccess: Bool = false,
@@ -1248,6 +1252,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         self.producerFinished = producerFinished
         self.sourceBytesFetched = sourceBytesFetched
         self.sourceBytesPerSecond = sourceBytesPerSecond
+        self.sourceResidentBytesAhead = sourceResidentBytesAhead
         self.keyframeBytePositions = keyframeBytePositions
         self.decidesForwardWaitByMarchRate = decidesForwardWaitByMarchRate
         self.segmentsStartOnRandomAccess = segmentsStartOnRandomAccess
@@ -2592,15 +2597,16 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         let writing = highWater >= restartIndex ? highWater + 1 : restartIndex
         guard let estimate else {
             let measuredBps = sourceBytesPerSecond?() ?? 0
+            let resident = sourceResidentBytesAhead?() ?? 0
             if let byteDelta = keyframeByteDelta(from: writing, to: index),
                let marchSeconds = MarchRateTracker.bootstrapMarchSeconds(
-                   byteDelta: byteDelta, measuredBytesPerSecond: measuredBps) {
+                   byteDelta: byteDelta, residentBytes: resident, measuredBytesPerSecond: measuredBps) {
                 let (verdict, restartCostEstimate) = MarchRateTracker.bootstrapVerdict(
                     marchSeconds: marchSeconds, lastRestartCost: lastRestartCost)
                 if verdict == .restart {
                     EngineLog.emit(
                         "[HLSVideoEngine] seg\(index): march-rate bootstrap restart "
-                        + "(front=\(front) writing=\(writing) byteDelta=\(byteDelta)B "
+                        + "(front=\(front) writing=\(writing) byteDelta=\(byteDelta)B resident=\(resident)B "
                         + "rate=\(Int(measuredBps))B/s eta=\(String(format: "%.1f", marchSeconds))s "
                         + "budget=\(String(format: "%.2f", restartCostEstimate))s) branch=\(branch)",
                         category: .session)

@@ -25,6 +25,13 @@ struct ForwardWaitMarchRateTests {
         #expect(provider.keyframeByteDelta(from: 2, to: 5) == nil)
         #expect(MarchRateTracker.bootstrapMarchSeconds(byteDelta: 3000, measuredBytesPerSecond: 0) == nil)
         #expect(MarchRateTracker.bootstrapMarchSeconds(byteDelta: 3000, measuredBytesPerSecond: 2000) == 1.5)
+        // Bytes already in the reader's window are no download: only the rest is timed.
+        #expect(MarchRateTracker.bootstrapMarchSeconds(
+            byteDelta: 3000, residentBytes: 1000, measuredBytesPerSecond: 2000) == 1)
+        #expect(MarchRateTracker.bootstrapMarchSeconds(
+            byteDelta: 3000, residentBytes: 3000, measuredBytesPerSecond: 2000) == nil)
+        #expect(MarchRateTracker.bootstrapMarchSeconds(
+            byteDelta: 3000, residentBytes: -5, measuredBytesPerSecond: 2000) == 1.5)
         #expect(MarchRateTracker.bootstrapRestartCostEstimateSeconds == 1.5)
         #expect(MarchRateTracker.bootstrapVerdict(marchSeconds: 1.5, lastRestartCost: nil).verdict == .march)
         #expect(MarchRateTracker.bootstrapVerdict(marchSeconds: 1.6, lastRestartCost: nil).verdict == .restart)

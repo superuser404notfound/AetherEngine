@@ -763,11 +763,13 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         bytesPerSecond: Double,
         ttfbSeconds: Double,
         heldConnection: Bool,
-        requiresSerialRequests: Bool
+        requiresSerialRequests: Bool,
+        paced: Bool = false
     ) -> Int64 {
         let ceiling = Int64(seekKeepForwardLimit)
+        // A paced origin already answered 429 or 503: every extra reconnect there buys more of them.
         guard bytesPerSecond > 0, bytesPerSecond.isFinite,
-              !heldConnection, !requiresSerialRequests else {
+              !heldConnection, !requiresSerialRequests, !paced else {
             return ceiling
         }
         let ttfb = ttfbSeconds.isFinite && ttfbSeconds > 0 ? ttfbSeconds : 0
@@ -1293,6 +1295,15 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         winCond.lock()
         defer { winCond.unlock() }
         return throughput.ewmaBytesPerSecond
+    }
+
+    /// Window bytes from the read position to the frontier. 0 when the position is outside the window.
+    var residentBytesAhead: Int64 {
+        winCond.lock()
+        defer { winCond.unlock() }
+        let frontier = winStart + Int64(window.count)
+        guard position >= winStart, position < frontier else { return 0 }
+        return frontier - position
     }
     private var throughput = DeliveryRate()
     private var lastConnectTTFBSeconds: Double = 0
@@ -2814,6 +2825,8 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         var totalRead = 0
         sweepIdleDetourBlocks()
         var serialOrigin = originRequiresSerialRequests
+        // Sampled outside `winCond` like `serialOrigin`, since the budget takes a lock of its own.
+        var pacedOrigin = OriginRequestBudget.shared.isPaced(requestURL())
 
         // #93 restart latency: accumulate where THIS read spends its time; one summary line fires
         // on completion when the whole call exceeded the threshold (see SlowReadDiagnostics).
@@ -2835,6 +2848,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             if seek { seekReconnect(at: offset) } else { startPersistentConnection(at: offset) }
             diag.recordConnect(ms: msSince(connectStart))
             serialOrigin = originRequiresSerialRequests
+            pacedOrigin = OriginRequestBudget.shared.isPaced(requestURL())
         }
         winCond.lock()
         let diagEntryPosition = position
@@ -3303,7 +3317,8 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                 bytesPerSecond: throughput.ewmaBytesPerSecond,
                 ttfbSeconds: lastConnectTTFBSeconds,
                 heldConnection: heldConnectionEnabled,
-                requiresSerialRequests: serialOrigin)
+                requiresSerialRequests: serialOrigin,
+                paced: pacedOrigin)
             let preserveByteZeroNearEOF = (openPhaseActive || indexPassActive)
                 && boundedInitialFetch == nil
                 && !heldConnectionEnabled
@@ -6064,12 +6079,6 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         return URLSession(configuration: config, delegate: EngineTLS.sessionDelegate, delegateQueue: AVIOReader.makePlaybackDelegateQueue())
     }
 
-    /// Leases the shared chunk URLSession so speculative prewarms reuse the same keep-alive
-    /// TCP/TLS connection pool used by AVIOReader detour and tail fetches.
-    static func leaseChunkSession() -> EngineNetwork.Lease {
-        chunkSession.lease()
-    }
-
     /// #220: long-lived session for the persistent streaming path, paired with a per-task
     /// `PersistentReadDelegate`. Bounded ranges end a connection every `persistentRangeBytes`,
     /// and a session per connection would make each of those a fresh TLS handshake against the
@@ -6473,21 +6482,22 @@ final class DetourBlockCache: @unchecked Sendable {
     }
 
     /// Demotes a complete aligned block from the discarded sliding window into the detour cache.
-    /// Does not grow `currentCapacity` beyond its active cap.
+    /// Takes free room or the place of an older spilled block, never a fetched one: those are the
+    /// regions a parser revisits, and a far seek must not cost them. Does not grow `currentCapacity`.
     func insertSpilled(_ idx: Int64, _ data: Data) {
         lock.lock(); defer { lock.unlock() }
-        if blocks[idx] == nil {
-            lru.append(idx)
-            spilled.insert(idx)
-        }
-        blocks[idx] = data
-        lastHit[idx] = now()
-        while lru.count > currentCapacity {
-            let evicted = lru.removeFirst()
+        guard blocks[idx] == nil else { return }
+        if lru.count >= currentCapacity {
+            guard let i = lru.firstIndex(where: { spilled.contains($0) }) else { return }
+            let evicted = lru.remove(at: i)
             blocks.removeValue(forKey: evicted)
             spilled.remove(evicted)
             lastHit[evicted] = nil
         }
+        lru.append(idx)
+        spilled.insert(idx)
+        blocks[idx] = data
+        lastHit[idx] = now()
     }
 
     /// Drops every block nothing has read or filled for `seconds`, and returns how many went. The

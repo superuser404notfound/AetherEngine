@@ -33,6 +33,16 @@ enum SourcePrewarmFetcher {
     static let defaultByteBudget = 8 * 1024 * 1024
     static let earlySeekHeadThresholdBytes = 64 * 1024
 
+    /// Rebuilt when `EngineNetwork.proxyConfigurations` changes (AE#1196). A pool of its own: the
+    /// reader's chunk session allows two connections per host for every playing reader's detour and
+    /// tail fetches, and a warm's head with its early tail would take both.
+    private static let session = EngineNetwork.SharedSession {
+        URLSession(
+            configuration: AVIOReader.makeSessionConfig(),
+            delegate: EngineTLS.sessionDelegate,
+            delegateQueue: AVIOReader.makePlaybackDelegateQueue())
+    }
+
     /// One warm at a time, process-wide.
     ///
     /// The origin slot a warm takes is held for its whole body, not just for the round trip, so a
@@ -58,9 +68,8 @@ enum SourcePrewarmFetcher {
         }
         await queue.acquire()
         defer { Task { await queue.release() } }
-        // Share AVIOReader's chunk URLSession so keep-alive TCP/TLS connections established during
-        // prewarm are reused by AVIOReader detour and tail fetches.
-        let lease = AVIOReader.leaseChunkSession()
+        // One session for the whole warm, head and tail, kept valid until both requests are made.
+        let lease = Self.session.lease()
         defer { withExtendedLifetime(lease) {} }
         let session = lease.session
 
@@ -135,7 +144,10 @@ enum SourcePrewarmFetcher {
             } onCancel: {
                 earlyTail.cancel()
             }
-        } else if !earlyTail.isCancelled {
+        }
+        // The early tail only tries for an origin slot while the head holds one, so it can come back
+        // empty. The head has let its slot go by now: ask the sequential way once more.
+        if tail == nil, !earlyTail.isCancelled, !Task.isCancelled {
             switch SourcePrewarmPlan.trailing(head: head.body, total: head.total) {
             case .none:
                 break

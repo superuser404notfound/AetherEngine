@@ -580,6 +580,9 @@ public final class Demuxer: @unchecked Sendable {
     /// Measured throughput of recent source reads in bytes per second, or 0 when unavailable.
     var measuredBytesPerSecond: Double { avioProvider?.measuredBytesPerSecond ?? 0 }
 
+    /// Source bytes already held ahead of the read position (`AVIOProvider.residentBytesAhead`).
+    var residentBytesAhead: Int64 { avioProvider?.residentBytesAhead ?? 0 }
+
     // Forward-only custom sources report false.
     var isSourceSeekable: Bool { avioProvider?.isSeekable ?? true }
 

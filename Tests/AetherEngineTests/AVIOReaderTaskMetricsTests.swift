@@ -11,9 +11,9 @@ struct AVIOReaderTaskMetricsTests {
             rate.record(bytes: 400_000, at: ms * 1_000_000, windowBytes: full ? 1_000_000 : 400_000,
                         highWater: 1_000_000, flowControlled: paused)
         }
-        func limit(_ bps: Double, held: Bool = false, serial: Bool = false) -> Int64 {
+        func limit(_ bps: Double, held: Bool = false, serial: Bool = false, paced: Bool = false) -> Int64 {
             AVIOReader.effectiveForwardLimit(bytesPerSecond: bps, ttfbSeconds: 0.25,
-                                            heldConnection: held, requiresSerialRequests: serial)
+                                            heldConnection: held, requiresSerialRequests: serial, paced: paced)
         }
         deliver(0)
         deliver(100)
@@ -30,6 +30,7 @@ struct AVIOReaderTaskMetricsTests {
         #expect(limit(0) == 8 * 1024 * 1024)
         #expect(limit(1, held: true) == 8 * 1024 * 1024)
         #expect(limit(1, serial: true) == 8 * 1024 * 1024)
+        #expect(limit(1, paced: true) == 8 * 1024 * 1024)
     }
 
     @Test("a slow task lists host-only hops in order and rounds milliseconds")

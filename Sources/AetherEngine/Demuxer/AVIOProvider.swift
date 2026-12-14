@@ -85,6 +85,9 @@ protocol AVIOProvider: AnyObject {
     /// Measured throughput of recent source reads in bytes per second, or 0 when unavailable.
     var measuredBytesPerSecond: Double { get }
 
+    /// Bytes already held ahead of the read position, so a march through them costs no network time.
+    var residentBytesAhead: Int64 { get }
+
     /// Wake any currently blocked read so the demuxer can promptly unwind and release its lock
     /// without permanently closing the provider. Default no-op.
     func interruptActiveRead()
@@ -101,6 +104,7 @@ extension AVIOProvider {
     var currentSourceOffset: Int64? { nil }
     var sourceSurvivesReopen: Bool { false }
     var measuredBytesPerSecond: Double { 0 }
+    var residentBytesAhead: Int64 { 0 }
     func interruptActiveRead() {}
     func clearReadInterrupt() {}
 }

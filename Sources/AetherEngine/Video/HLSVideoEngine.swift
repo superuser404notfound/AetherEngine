@@ -3178,6 +3178,9 @@ public final class HLSVideoEngine: @unchecked Sendable {
             sourceBytesPerSecond: isLiveSession ? nil : { [weak self] in
                 self?.demuxerMeasuredBytesPerSecond ?? 0
             },
+            sourceResidentBytesAhead: isLiveSession ? nil : { [weak self] in
+                self?.demuxerResidentBytesAhead ?? 0
+            },
             keyframeBytePositions: keyframeBytePositions,
             // #93 residual: the first producer may be anchored at the resume segment; without this
             // the cold-start rule (an empty-cache index below lastRestartIndex, or more than 2 past it)
@@ -3676,6 +3679,9 @@ public final class HLSVideoEngine: @unchecked Sendable {
     }
     var demuxerMeasuredBytesPerSecond: Double {
         subsystemSnapshot().demuxer?.measuredBytesPerSecond ?? 0
+    }
+    var demuxerResidentBytesAhead: Int64 {
+        subsystemSnapshot().demuxer?.residentBytesAhead ?? 0
     }
     var segmentCacheTotalBytes: Int { subsystemSnapshot().cache?.totalBytes ?? 0 }
     /// On-disk segment bytes (freshly stat-ed). Used by `aetherctl live --report-cache-bytes`.
