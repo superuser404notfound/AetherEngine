@@ -165,6 +165,55 @@ struct PoolFramesSkipTheCopyUnderAStageTests {
         try await waitFor { weakOwner == nil }
     }
 
+    private final class Flag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: Bool?
+        func set(_ v: Bool) { lock.lock(); value = v; lock.unlock() }
+        var get: Bool? { lock.lock(); defer { lock.unlock() }; return value }
+    }
+
+    private final class WeakOwner: @unchecked Sendable {
+        private let lock = NSLock()
+        private weak var owner: Owner?
+        func set(_ o: Owner) { lock.lock(); owner = o; lock.unlock() }
+        var isAlive: Bool { lock.lock(); defer { lock.unlock() }; return owner != nil }
+    }
+
+    /// The path playback takes: the upscaler's GPU work reads the original, so the hold has to outlast the
+    /// command buffer's completion.
+    @Test("a frame the GPU reads keeps its hold through the completion, then lets it go")
+    func holdLastsThroughGPUWork() async throws {
+        let queue = try #require(MTLCreateSystemDefaultDevice()?.makeCommandQueue())
+        let delivered = Delivered()
+        let heldAtCompletion = Flag()
+        let output = UncheckedSendable(Self.frame(0x66))
+        let watched = WeakOwner()
+        let pipeline = PipelinedFrameStage(deliver: { pb, _, _ in delivered.add(pb) },
+                                           takeHold: { PoolFrameCopier.takeHold(for: $0) },
+                                           begin: { _, _, _ in
+            let work = EncodedGPUWork(commandBuffer: queue.makeCommandBuffer()!, textures: nil) { _, _ in
+                NSError(domain: "test", code: 1)
+            }
+            return .gpu(work) { _ in
+                heldAtCompletion.set(watched.isAlive)
+                return output.value
+            }
+        })
+        let pb = Self.frame(0x33)
+        do {
+            let owner = Owner()
+            watched.set(owner)
+            PoolFrameCopier.hold(owner, for: pb)
+            PoolFrameCopier.mark(pb)
+        }
+        pipeline.submit(pb, pts: .zero, hdr10Plus: nil)
+        pipeline.settle()
+        try #require(delivered.buffers.count == 1)
+        #expect(delivered.buffers[0] === output.value)
+        #expect(heldAtCompletion.get == true, "the hold lasts until the GPU work completed")
+        try await waitFor { !watched.isAlive }
+    }
+
     @Test("a frame from before a seek lets its hold go at once")
     func staleFrameDropsHold() async throws {
         let pipeline = PipelinedFrameStage(isCurrent: { _ in false },

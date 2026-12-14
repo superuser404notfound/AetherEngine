@@ -874,11 +874,13 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
             // A graph frame is handed over only with a reference to it that the stage keeps: FFmpeg's pool
             // reuses the buffer as soon as the last one goes, and `emitFilteredFramesLocked` unrefs `f`
             // right after this returns.
-            let graphHold = handsPoolFramesToStage && fromGraph ? HeldFrame(cloning: f) : nil
+            let srcFormat = CVPixelBufferGetPixelFormatType(src)
+            let ownFormat = OutputFormat(tenBit: use10Bit, fullRange: false).pixelFormatType
+            let graphHold = handsPoolFramesToStage && fromGraph && srcFormat == ownFormat
+                ? HeldFrame(cloning: f) : nil
             let handsOver = Self.handsOverUncopied(
                 stageFollows: handsPoolFramesToStage, fromGraph: fromGraph, graphFrameHeld: graphHold != nil,
-                format: CVPixelBufferGetPixelFormatType(src),
-                ownFormat: OutputFormat(tenBit: use10Bit, fullRange: false).pixelFormatType)
+                format: srcFormat, ownFormat: ownFormat)
             if handsOver {
                 if let graphHold {
                     PoolFrameCopier.hold(graphHold, for: src)
