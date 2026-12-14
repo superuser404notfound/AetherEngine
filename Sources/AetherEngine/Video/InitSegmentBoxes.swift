@@ -200,7 +200,8 @@ struct InitSegmentBoxes {
         while p + 8 <= end, out.count < maxCount {
             guard let box = boxHeader(bytes, at: p) else { break }
             let size = box.size == 0 ? Int64(end - p) : box.size
-            guard size >= Int64(box.headerSize), Int64(p) + size <= Int64(end) else { break }
+            // A largesize near Int64.max overflowed `p + size` and trapped on network input.
+            guard size >= Int64(box.headerSize), size <= Int64(end - p) else { break }
             out.append((box.type, (p + box.headerSize)..<(p + Int(size))))
             p += Int(size)
         }
