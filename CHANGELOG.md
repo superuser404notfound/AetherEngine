@@ -94,7 +94,7 @@ the public-API contract.
   previous segment up to five eighths of a frame, then moves on one slot once. A producer started inside that
   stretch opens the band on the later slot. And when the band moves on at a cut, the fragment's first decode time
   now continues the previous one, because movenc otherwise pulled that frame a slot back onto its neighbour. A
-  150 s window across the move on a 60 fps file drifting 50 ppm went from 4,280 of 9,356 steps off a frame, two of
+  150 s window across the move on a 60 fps file drifting 50 ppm went from 4,291 of 9,356 steps off a frame, two of
   them two frames on one time, to a single two-frame step. A model of his 2 ppm file restarted at 55, 60, 69 and 75
   minutes snaps from the second frame on (`CFRFrameGridTests`).
 
