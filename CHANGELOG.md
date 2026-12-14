@@ -76,6 +76,14 @@ the public-API contract.
 
 ### Fixed
 
+- **A live channel that switches video codec mid-stream keeps its picture (AE#1269, reported with a repro by @Sharo0s).**
+  Some IPTV feeds change from HEVC to H.264 (or back) on the same PID without closing the connection. The producer
+  kept writing the new slices into the old track, so audio went on and the picture froze on the last frame until the
+  app reloaded. It now spots the other codec's parameter sets on a keyframe and rotates to a versioned init in the
+  new codec, the same seam an SSAI ad takes, and logs `same-PID codec change`. Measured on the reporter's
+  HEVC 1080p50 to H.264 720p25 stream: the largest gap between two shown frames is 60 ms at the switch. See
+  [Formats › Live feeds that change video codec](docs/formats.md#live-feeds-that-change-video-codec).
+
 - **Re-encoded TrueHD no longer drifts ahead of the picture when the decoder skips short stretches (AE#1268, reported
   with a full analysis by @imbenjamin).** On a Blu-ray remux of *Incredibles 2* the TrueHD decoder skipped 16
   stretches of 11 to 103 ms ("Stream parameters not seen") while the packets ran on without a gap. Each was too short

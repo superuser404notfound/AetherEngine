@@ -2342,6 +2342,17 @@ Some channels carry AC-3 2.0 during ads and 5.1 during the programme on the same
 - Until that keyframe, the frames in the new layout stay in the segment on the old init.
 - A bridged track is untouched: its encoder output keeps one layout.
 
+### Live feeds that change video codec
+
+Some IPTV channels switch to another feed behind the same connection, and the video codec changes on the same PID (HEVC 1080p50 to H.264 720p25, for example). The fMP4 sample entry (`hvc1` or `avc1`, with its parameter sets) is written once per init segment, so the new slices cannot be decoded against the old one. Before AE#1269 the audio played on and the picture froze on the last frame of the old feed.
+
+- On a live MPEG-TS source the producer looks at each keyframe for the in-band parameter sets of the other codec: an H.264 SPS, PPS and IDR on an HEVC track, or an HEVC VPS, SPS, PPS and IRAP picture on an H.264 track.
+- On a match it cuts there, marks the segment with `#EXT-X-DISCONTINUITY` and gives it a versioned `#EXT-X-MAP` built from those parameter sets, with the new codec's sample entry and picture size. It is the same rotation as the SSAI program switch. The log line is `same-PID codec change`.
+- Only H.264 and HEVC switch into each other. Another codec (MPEG-2 among them) is never checked, because its start codes can read as an H.264 SPS, PPS and IDR.
+- The switch is found through the keyframe flag the demuxer sets, which needs the channel's PMT to announce the new stream type, as it does when the source changes. A channel that changes codec without a new PMT is not covered.
+- What the old codec carried (a Dolby Vision record, colour or extradata overrides) does not carry over to the new init.
+- The master playlist keeps the `CODECS` it was opened with. AVPlayer on macOS plays across the switch in both directions (measured with `aetherctl play --live` against a real-time origin). On tvOS this is not yet confirmed on a device.
+
 ## Known limitations
 
 Things that work today but have a documented edge case, or are deferred behind an upstream dependency.
