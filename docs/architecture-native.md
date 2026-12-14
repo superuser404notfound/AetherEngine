@@ -341,11 +341,35 @@ A segment counts toward such a run only when all of this holds:
 
 The run ends at the first hole or at the first segment that does not count. That segment is evicted while the consumer has not asked for it yet, so the consumer misses there and the provider restarts a producer at it, instead of serving it as the continuation of the kept run.
 
-The pump parks only when the run reaches at least 8 segments past its head, or the last plan index. That is the depth the provider uses to keep a producer for a resident backward target. When the consumer plays past the run's end, the provider restarts a producer there.
+The pump parks only when the run reaches at least 8 segments past its head, or the last plan index (the provider's forward-wait window). When the consumer plays past the run's end, the provider restarts a producer there.
 
 The park lets go only for a gap in those 8 segments that the consumer has not reached yet. The provider waits on the active producer for an index that close to its restart point instead of restarting, so nobody else would fill it. A gap behind the consumer is an eviction behind the playhead, and cutting there would pull the band through a second time.
 
 The reader's open window still drains after the pump parks, a few MB in the measurements. On a 597 MB file resumed at 300 s and rewound to 0, the source traffic after the seek fell from 569 MB to 301 MB, and the 0 to 300 s stretch that had never been fetched is about 298 MB of that.
+
+**A seek onto a resident band moves the producer to the band's gap.** A band left on disk by an earlier producer ends in a gap, and after a seek into it the active producer is still where the viewer was. Two failures followed from that:
+
+- **Forward.** The producer sits below the new target, so no backpressure stops it, and it kept fetching the region the viewer left. The gap was asked for only when AVPlayer reached it, a few seconds before the band ran out, which is less time than one long segment takes to arrive. Playback froze well after the seek had landed.
+- **Backward.** The producer restarted at the target and cut the band a second time at link speed, while the band was all there was to play. A band of 8 segments or more kept the old producer instead, which is the forward failure.
+
+Now `VideoSegmentProvider.aimProducerPastResidentTarget` restarts the producer at the first missing segment after the band, in both directions, so the band plays while the gap fills. The restart:
+
+- Starts after the band, so nothing on disk is fetched again.
+- Runs off the thread serving the target, which is served from disk meanwhile.
+- Is not published as a seek, because the picture is not moving there.
+- Still runs when it was queued behind another restart and the consumer has meanwhile reached the gap (a band served from disk is read in moments). It also runs while the consumer waits on a segment up to 8 past the gap that is not on disk, because the serve path waits on the queued restart for that window.
+- Is dropped when a newer restart has taken over or the consumer has jumped off the band. The producer's restart point then goes back to the last restart that actually ran, never to another queued one. A jump decided while it was queued read that point as the producer's march, so it is decided again.
+- Is skipped when the active producer's march reaches the gap, when the band reaches the end of the title, and on live and sequential origins. A march that reaches the gap covers a short skip inside the producer's own output, and the Continuous-Audio handover refetch about 7 to 10 segments back into what the pump is still writing, where a restart re-arms the FLAC bridge and glitches the audio. While a restart runs, the engine has no producer installed, so the one being started counts as sitting at its restart point. A second jump onto the same band therefore does not queue a second restart at the same gap.
+- Is skipped when the gap is an index a pump folded away (#358). Rebuilding it is what the fold path avoids: the consumer playing on into it is moved past the damage instead.
+
+The seek-deadline check (`activeMarchCovers`) counts a resident target whose band reaches the producer's restart point as covered, so a slow landing on such a target does not re-anchor the producer back onto the band. It counts only while a producer really is at that point or on its way there (installed there, restarting, or a gap restart queued for it). A restart the engine fires on its own does not move the provider's restart point.
+
+Measured with `aetherctl play` on a 300 s 1080p file at 15 Mbps with 10 s GOPs, through `Scripts/slowrange.py` at 22 Mbps and 100 ms:
+
+| Seeks | Band | Before | After |
+|---|---|---|---|
+| Start 120 s, to 30 s, forward to 120 s | resident through 170 s | landed in 0.2 s, then froze 30 s at 169.9 s | no stall, about 60 s buffered ahead at 170 s |
+| Start 120 s, to 250 s, back to 120 s | resident through 190 s | band fetched again (126 MB), buffered edge stuck at 190 s for 55 s, lead down to 11 s | no refetch, buffered edge 190 s to 230 s in the next 35 s, lead about 80 s |
 
 **Stopping the previous producer.** A restart interrupts an outstanding source read before waiting for the producer to stop. It clears the interrupt after the wait so the new producer can use the same reader.
 
