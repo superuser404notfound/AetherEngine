@@ -76,7 +76,31 @@ the public-API contract.
 
 ### Fixed
 
-- **Bitmap subtitles cropped tightly to their text are read in full when Vision falls back to its fast reader.**
+- **A live channel that switches video codec mid-stream keeps its picture (AE#1269, reported with a repro by @Sharo0s).**
+  Some IPTV feeds change from HEVC to H.264 (or back) on the same PID without closing the connection. The producer
+  kept writing the new slices into the old track, so audio went on and the picture froze on the last frame until the
+  app reloaded. It now spots the other codec's parameter sets on a keyframe and rotates to a versioned init in the
+  new codec, the same seam an SSAI ad takes, and logs `same-PID codec change`. Measured on the reporter's
+  HEVC 1080p50 to H.264 720p25 stream: the largest gap between two shown frames is 60 ms at the switch. See
+  [Formats › Live feeds that change video codec](docs/formats.md#live-feeds-that-change-video-codec).
+
+- **Re-encoded TrueHD no longer drifts ahead of the picture when the decoder skips short stretches (AE#1268, reported
+  with a full analysis by @imbenjamin).** On a Blu-ray remux of *Incredibles 2* the TrueHD decoder skipped 16
+  stretches of 11 to 103 ms ("Stream parameters not seen") while the packets ran on without a gap. Each was too short
+  for the AE#1208 fill, so the channel bridge's sound ended 1.06 s ahead by the end of the film. The bridge now
+  fills such a skip to the sample whenever packets went in and gave no audio, and logs `AE#1268 decoder skipped`.
+  Timestamp jitter without a silent packet is still left alone.
+
+- **A software live session with `liveEdgeCushionSeconds` no longer freezes for good after a stall (AE#1267, reported by @Tevilo-dev).**
+  The cushion's packet ring is the cushion plus 15 s deep (21 s for 6 s), but the rebuffer's resume target grows
+  with the source's delivery unit, and a 40 s stall made it 43.2 s. The ring evicted the held cursor before that
+  much stood ahead, and a cushion-only ring had nowhere to put it back, so the picture stood still at 110 % CPU
+  until the player closed. The target is now capped 2 s under the ring's depth, an evicted cursor lands inside the ring at
+  the join lead behind the newest media (a long pause hit the same dead end), and the feeder waits for that
+  recovery instead of asking again in a loop. See
+  [API › `liveEdgeCushionSeconds`](docs/api.md#liveedgecushionseconds).
+
+- **Bitmap subtitles cropped tightly to their text are read in full when Vision falls back to its fast reader (PR #1270 by @nulltuple).**
   Where the accurate model is unavailable (#552), the fast reader lost glyphs at the edge of the picture: a cue
   cropped to the ink of "He left at 9:30 today" read as "e left at 9:30 toda", and "HELLO 123" as nothing usable.
   The fast pass now reads a copy with an opaque black border, and the boxes still refer to the cue's own picture. See
