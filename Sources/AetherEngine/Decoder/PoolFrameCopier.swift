@@ -22,6 +22,32 @@ final class PoolFrameCopier: @unchecked Sendable {
         CVBufferCopyAttachment(buffer, markKey, nil) != nil
     }
 
+    /// What keeps a handed-over buffer from being reused while the stage still reads it, keyed by the
+    /// buffer. A deinterlace graph frame comes from FFmpeg's `AVBufferPool`, which hands its buffer to the
+    /// next field once the last `AVFrame` reference is gone, whatever else retains the `CVPixelBuffer`. The
+    /// decoder parks a reference to the frame here before delivery; the stage takes it for as long as it
+    /// holds the frame. Not an attachment: the frame owns the buffer, so that would be a cycle.
+    private static let holdsLock = NSLock()
+    nonisolated(unsafe) private static var holds: [UnsafeMutableRawPointer: AnyObject] = [:]
+
+    private static func key(_ buffer: CVPixelBuffer) -> UnsafeMutableRawPointer {
+        Unmanaged.passUnretained(buffer).toOpaque()
+    }
+
+    static func hold(_ owner: AnyObject, for buffer: CVPixelBuffer) {
+        holdsLock.lock(); holds[key(buffer)] = owner; holdsLock.unlock()
+    }
+
+    /// The hold parked for `buffer`, removed from the table. The decoder calls it again after delivery,
+    /// so a hold nothing took does not outlive the frame's delivery.
+    static func takeHold(for buffer: CVPixelBuffer) -> AnyObject? {
+        holdsLock.lock(); defer { holdsLock.unlock() }
+        return holds.removeValue(forKey: key(buffer))
+    }
+
+    /// Holds parked and not yet taken (tests).
+    static var parkedHolds: Int { holdsLock.lock(); defer { holdsLock.unlock() }; return holds.count }
+
     private let lock = NSLock()
     private var session: VTPixelTransferSession?
     private var pool: CVPixelBufferPool?

@@ -669,8 +669,23 @@ Current rule: [architecture-software.md › Hardware decode for H.264 and HEVC](
 - The copy is synchronous on that thread, so its whole time comes off it. AE#1112 measured the same copy at about 1.9 ms per 1080i output field on an M1, which suggests a fixed cost per call rather than one that scales with the GPU.
 - Every frame hashed the same with and without the copy (312 of 312 upscaled, Lanczos and EWA, both sizes). With the stage forced to pass every frame through, all 312 went out copied, none from FFmpeg's pool.
 - Heavier clips (testsrc2 with noise, 47 and 111 Mbit/s) saved the same 1.1 to 2.3 ms in absolute terms, a smaller share of a slower decode.
-- Interlaced frames keep the copy. A 1080i H.264 clip (200 fields through bwdif, upscaled) gave a different digest when the deinterlace graph's frames were handed over too, because FFmpeg's pool reuses a field's buffer for the next one. With the copy kept for them, the digest matches main's.
+- A 1080i H.264 clip (200 fields through bwdif, upscaled) gave a different digest when the deinterlace graph's frames were handed over without a reference to them, because FFmpeg's pool reuses a field's buffer for the next one. Deinterlaced frames now go over with a held reference (below).
 - On an Apple TV 4K (A15, tvOS 27.2.1) on 2026-12-13, a 1080p H.264 episode played 22 minutes upscaled to 2160p (Lanczos) with seeks, no frozen picture and no lost frames. The copy's own time on the device was not measured, since no log line times it for progressive frames.
+
+**Deinterlaced frames, with a held reference.** Measured on a Mac (M1 Max, macOS 27.2.1) on 2026-12-13 with the same harness, the GPU graph (`bwdif_videotoolbox` at field rate) and Lanczos to 3840x2160, back to back (not paced). **Holding the graph's frame instead of copying it took the decoder's thread from 9.6 to 2.1 ms per 1080i input frame and from 6.3 to 0.9 ms per 480i input frame, and every delivered frame was byte-identical.**
+
+| Source (MPEG-2, 29.97i) | pull | transfer | decode | Decoder thread held, copy | Held reference |
+|---|---|---|---|---|---|
+| 1080i broadcast, 18 s | 2.66 to 1.57 | 4.91 to 0.01 | 1.84 to 0.47 | 9.58 ms | 2.05 ms |
+| 480i DVD, 20 s | 2.15 to 0.80 | 3.47 to 0.00 | 0.92 to 0.13 | 6.55 ms | 0.93 ms |
+| 480i broadcast (704x480), 20 s | 2.18 to 0.80 | 3.60 to 0.00 | 0.57 to 0.09 | 6.32 ms | 0.89 ms |
+
+- Columns are the `[Deinterlace] timing` line, ms per input frame, median of three runs (two windows each, the first window of a run left out), copy and held runs interleaved.
+- The copy cost about the same per call at 480i as at 1080i (1.7 to 1.8 ms against 2.3 to 2.5 ms per field), so most of it is a fixed cost per call.
+- `pull` and `decode` fell too. Not explained by a measurement; the likely reading is that the graph's command buffers and libavcodec's threads no longer wait behind the transfer's GPU work.
+- Byte checks, each against the copy run: 1080i H.264 (200 fields), 1080i MPEG-2 synthetic (600), 1080i broadcast (1066, Lanczos and EWA Lanczos), 480i DVD (1210), 480i broadcast (1182), and hard-telecined 480i through the GPU inverse telecine (320 frames out of 400). Every one matched. With the stage forced to pass every frame through (1080i broadcast, 1066 fields), the copies on the way out matched too. Without the held reference, every Lanczos case differed while still upscaling every frame.
+- Peak memory footprint rose about 8 to 12 MB at 1080i (three or four more buffers in FFmpeg's pool while two frames are in flight).
+- No Apple TV figure yet.
 
 ### Two frames in flight on the A12 (AE#957)
 
