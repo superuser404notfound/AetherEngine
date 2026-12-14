@@ -5,7 +5,7 @@ import AetherLibavutil
 
 /// Audit AUD-203, AUD-207, AUD-R202, AUD-R204: one shaping stage for the bridge and the software
 /// decoder, which follows a source layout change instead of keeping the layout it started with.
-@Suite("AUD-R202 audio shaping stage", .serialized, .offCooperativePoolOneLane)
+@Suite("AUD-R202 audio shaping stage", .serialized, .offCooperativePool)
 struct AudioShapingStageTests {
 
     private static let rate: Int32 = 48_000

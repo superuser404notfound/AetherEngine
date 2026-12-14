@@ -7,7 +7,7 @@ import AetherLibavutil
 /// shaping graph. A steady stereo sine of peak amplitude A reads 20*log10(A) LUFS (the K-weighting
 /// adds +0.69 dB at 1 kHz, which BS.1770's -0.691 offset takes back out), so a level in and a level
 /// out compare directly.
-@Suite("AE#1036 loudness target and plain gain", .serialized, .offCooperativePoolOneLane)
+@Suite("AE#1036 loudness target and plain gain", .serialized, .offCooperativePool)
 struct LoudnessTargetTests {
 
     private static let rate: Int32 = 48_000

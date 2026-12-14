@@ -8,7 +8,7 @@ import AetherLibavutil
 
 /// Audit AUD-205, AUD-206, AUD-208, AUD-209: what the software PCM path does at the end of a
 /// source, and the bounds around the tail fill.
-@Suite("Audio tail and clock audit fixes", .serialized, .offCooperativePoolOneLane)
+@Suite("Audio tail and clock audit fixes", .serialized, .offCooperativePool)
 struct AudioDecoderTailTests {
 
     private func makeWAV(frames: Int) -> Data {

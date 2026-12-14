@@ -8,7 +8,7 @@ import Dovi
 /// floats) against a reference written out here from the definition, not from the table code. The kernels
 /// index these tables instead of recomputing per sample, so a wrong entry is a wrong picture;
 /// `DoviCpuModelTests` and `DoviGpuEdgeCaseTests` compare the composed pixels with the CPU model.
-@Suite(.offCooperativePoolOneLane)
+@Suite(.offCooperativePool)
 struct DoviFrameTablesTests {
 
     private static func fixtureParams() throws -> DoviMetalParams {
