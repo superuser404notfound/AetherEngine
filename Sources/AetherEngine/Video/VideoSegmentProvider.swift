@@ -2065,16 +2065,24 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
             // A restart queued behind a slow one can find the consumer already at the gap: the band
             // was served from disk meanwhile. That is what it is for, so it still runs. It is dropped
             // only when a newer restart took the anchor, or the consumer jumped off this band.
+            let consumerTarget = self.cache.targetIndex
             let stillAimed = Self.queuedGapRestartStillAimed(
                 gap: gap, jumpTarget: index, anchor: self.lastRestartIndex,
-                consumerTarget: self.cache.targetIndex)
+                consumerTarget: consumerTarget)
             guard stillAimed else {
                 self.stateLock.lock()
-                if self._lastRestartIndex == gap { self._lastRestartIndex = replacedAnchor }
+                let rolledBack = self._lastRestartIndex == gap
+                if rolledBack { self._lastRestartIndex = replacedAnchor }
                 self.stateLock.unlock()
                 self.requestRunLock.lock()
                 self.readAheadRestarts.remove(gap)
                 self.requestRunLock.unlock()
+                // A jump decided while this restart was queued read its gap as the producer's march
+                // and kept it. Now that the march is back where it really is, decide that jump again.
+                if rolledBack, consumerTarget >= 0, self.cache.peekURL(index: consumerTarget) != nil {
+                    self.aimProducerPastResidentTarget(
+                        consumerTarget, jump: "re-aim at seg\(consumerTarget) after a dropped gap restart")
+                }
                 return
             }
             restart(gap)

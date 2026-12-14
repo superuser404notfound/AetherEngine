@@ -299,11 +299,12 @@ struct ResidentJumpTargetTests {
         #expect(recorder.all == [136, 171])
     }
 
-    @Test("a dropped gap restart gives the anchor back")
-    func droppedGapRestartRestoresTheAnchor() async throws {
-        // The second jump's restart (171) queues behind the first (136), then the consumer jumps on
-        // to a third band. The producer never went to 171, so the anchor goes back to 136, and the
-        // seek-deadline check no longer reads 171 as covered.
+    @Test("a dropped gap restart gives the anchor back and decides the consumer's band again")
+    func droppedGapRestartRestoresTheAnchorAndReaims() async throws {
+        // PR #1282 review: three quick skips. The second jump's restart (171) queues behind the first
+        // (136), and the third jump onto 175-176 reads 171 as the march, which would reach its gap
+        // (177), so it queues nothing. When 171 is dropped the anchor goes back to 136, and the third
+        // jump is decided again: its gap is far from a march at 136, so the producer goes to 177.
         let cache = cache(band: 120...135, march: 15...23, otherBands: [160...170, 175...176])
         defer { cache.close() }
         let recorder = Recorder()
@@ -318,10 +319,12 @@ struct ResidentJumpTargetTests {
         #expect(await Self.onOwnThread { provider.mediaSegment(at: 165) != nil })
         #expect(await Self.onOwnThread { provider.mediaSegment(at: 175) != nil })
         gate.release()
+        try await waitFor { recorder.all.count >= 2 }
         await Self.onOwnThread { provider.drainResidentGapRestartsForTesting() }
-        #expect(recorder.all == [136])
+        #expect(recorder.all == [136, 177])
+        #expect(provider.takeReadAheadRestart(177))
         #expect(!provider.activeMarchCovers(171))
-        #expect(provider.activeMarchCovers(140))
+        #expect(provider.activeMarchCovers(175))
     }
 
     // MARK: - Pure rules
