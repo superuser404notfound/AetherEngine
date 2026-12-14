@@ -94,15 +94,38 @@ struct LiveCodecSwitchTests {
                                   [Self.hevcVPS, Self.hevcSPS, Self.hevcPPS, Self.hevcIDR]) == nil)
     }
 
-    @Test("A track rebuilt in another codec takes that codec's sample entry, one in the same codec keeps the route's")
+    @Test("A track without the programme's signaling takes its codec's plain tag, one with it keeps the route's")
     func sampleEntryTag() {
-        #expect(HLSSegmentProducer.videoCodecTag(sourceOverride: "hvc1", sourceCodec: AV_CODEC_ID_HEVC,
-                                                 reconstructedCodec: AV_CODEC_ID_H264) == "avc1")
-        #expect(HLSSegmentProducer.videoCodecTag(sourceOverride: "avc1", sourceCodec: AV_CODEC_ID_H264,
-                                                 reconstructedCodec: AV_CODEC_ID_HEVC) == "hvc1")
-        #expect(HLSSegmentProducer.videoCodecTag(sourceOverride: "avc1", sourceCodec: AV_CODEC_ID_H264,
-                                                 reconstructedCodec: AV_CODEC_ID_H264) == "avc1")
-        #expect(HLSSegmentProducer.videoCodecTag(sourceOverride: "hvc1", sourceCodec: AV_CODEC_ID_HEVC,
-                                                 reconstructedCodec: nil) == "hvc1")
+        // HEVC programme to H.264, and an H.264 ad creative on an HEVC programme.
+        #expect(HLSSegmentProducer.videoCodecTag(sourceOverride: "hvc1", reconstructedCodec: AV_CODEC_ID_H264,
+                                                 dropsProgramSignaling: true) == "avc1")
+        #expect(HLSSegmentProducer.videoCodecTag(sourceOverride: "avc1", reconstructedCodec: AV_CODEC_ID_HEVC,
+                                                 dropsProgramSignaling: true) == "hvc1")
+        // Back to HEVC on a Dolby Vision route: the rebuilt init carries no DV record, so no dvh1.
+        #expect(HLSSegmentProducer.videoCodecTag(sourceOverride: "dvh1", reconstructedCodec: AV_CODEC_ID_HEVC,
+                                                 dropsProgramSignaling: true) == "hvc1")
+        // A same-PID SPS change in the source codec keeps the route's tag.
+        #expect(HLSSegmentProducer.videoCodecTag(sourceOverride: "avc1", reconstructedCodec: AV_CODEC_ID_H264,
+                                                 dropsProgramSignaling: false) == "avc1")
+        #expect(HLSSegmentProducer.videoCodecTag(sourceOverride: "hvc1", reconstructedCodec: nil,
+                                                 dropsProgramSignaling: false) == "hvc1")
+    }
+
+    @Test("A rebuilt live producer registers its own init when the session init no longer describes its segments")
+    func rebuiltProducerInit() {
+        // The session's first producer always writes init.mp4.
+        #expect(!HLSSegmentProducer.firstInitIsVersioned(isLive: true, sessionHasInit: false,
+                                                          versionInEffect: 0, joinedOnCodecChange: true))
+        // Rebuilt on the session's codec with no rotation behind it: init.mp4 still holds.
+        #expect(!HLSSegmentProducer.firstInitIsVersioned(isLive: true, sessionHasInit: true,
+                                                          versionInEffect: 0, joinedOnCodecChange: false))
+        // Rebuilt after the channel changed codec, or while a versioned init is in effect.
+        #expect(HLSSegmentProducer.firstInitIsVersioned(isLive: true, sessionHasInit: true,
+                                                         versionInEffect: 0, joinedOnCodecChange: true))
+        #expect(HLSSegmentProducer.firstInitIsVersioned(isLive: true, sessionHasInit: true,
+                                                         versionInEffect: 2, joinedOnCodecChange: false))
+        // VOD restarts never rotate inits.
+        #expect(!HLSSegmentProducer.firstInitIsVersioned(isLive: false, sessionHasInit: true,
+                                                          versionInEffect: 2, joinedOnCodecChange: true))
     }
 }

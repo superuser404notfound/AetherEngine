@@ -398,6 +398,8 @@ final class HLSSegmentProducer: @unchecked Sendable {
     /// and moves with every reconstructed rotation, so a feed that switched codec is watched in its new one.
     private var muxerVideoCodec: AVCodecID
     private var liveCodecSwitchCount = 0
+    /// AE#1269: the join gate opened on a keyframe of another codec than the session probed.
+    private var pendingJoinIsCodecChange = false
 
     /// Ad creative's video config from in-band SPS/PPS (mid-stream demuxer codecpar has width/height == 0).
     private var pendingAdVideoConfig: ReconstructedVideoConfig?
@@ -2007,6 +2009,23 @@ final class HLSSegmentProducer: @unchecked Sendable {
             // from in-band SPS/PPS because the probe left codecpar at 0x0. Consumed once, here.
             let joinConfig = pendingJoinVideoConfig
             pendingJoinVideoConfig = nil
+            let joinedOnCodecChange = pendingJoinIsCodecChange
+            pendingJoinIsCodecChange = false
+            // AE#1269: a live producer rebuilt inside a running session (a reopen, an in-place rebuild)
+            // must not write its init over `init.mp4`: AVPlayer already holds that one, and when the
+            // channel changed codec since, or a versioned init is in effect at this segment, the old
+            // init does not describe what this producer writes. It registers a version of its own, and
+            // the playlist puts a new EXT-X-MAP in front of its first segment.
+            if Self.firstInitIsVersioned(isLive: isLive,
+                                         sessionHasInit: cache.initData(versionID: 0) != nil,
+                                         versionInEffect: cache.initVersionID(forSegment: effectiveIdx),
+                                         joinedOnCodecChange: joinedOnCodecChange) {
+                return allocateMuxer(initialSegmentIndex: effectiveIdx,
+                                     reconstructedVideoConfig: joinConfig,
+                                     versionedInit: true,
+                                     reason: joinedOnCodecChange ? "rebuilt producer, switched codec"
+                                         : "rebuilt producer under a versioned init")
+            }
             return allocateMuxer(initialSegmentIndex: effectiveIdx, reconstructedVideoConfig: joinConfig)
         }
         // SSAI program switch: new video codec params need a fresh muxer (versioned EXT-X-MAP).
@@ -2211,12 +2230,35 @@ final class HLSSegmentProducer: @unchecked Sendable {
     /// The sample entry tag of a muxer's video track. A track rebuilt in the source's codec keeps the
     /// route's tag; one rebuilt in another codec (AE#1269, or an H.264 ad creative on an HEVC programme)
     /// takes that codec's own, or movenc would label H.264 samples `hvc1`.
-    static func videoCodecTag(sourceOverride: String?, sourceCodec: AVCodecID,
-                              reconstructedCodec: AVCodecID?) -> String? {
-        guard let reconstructedCodec, reconstructedCodec != sourceCodec else { return sourceOverride }
+    static func videoCodecTag(sourceOverride: String?, reconstructedCodec: AVCodecID?,
+                              dropsProgramSignaling: Bool) -> String? {
+        // A route tag can name signaling the rebuilt track no longer carries (`dvh1` without its DV
+        // record, after a return from H.264), so a track without the programme's signaling takes the
+        // plain tag of its codec.
+        guard let reconstructedCodec, dropsProgramSignaling else { return sourceOverride }
         if reconstructedCodec == AV_CODEC_ID_H264 { return "avc1" }
         if reconstructedCodec == AV_CODEC_ID_HEVC { return "hvc1" }
         return nil
+    }
+
+    /// AE#1269: whether a producer's first init goes in as a version of its own instead of `init.mp4`.
+    /// Only a live producer that is not the session's first one (the session init exists) and whose
+    /// segments the session init would not describe: it joined on a codec change, or a versioned init
+    /// from an earlier producer is in effect at its first segment.
+    static func firstInitIsVersioned(isLive: Bool, sessionHasInit: Bool, versionInEffect: Int,
+                                     joinedOnCodecChange: Bool) -> Bool {
+        isLive && sessionHasInit && (joinedOnCodecChange || versionInEffect != 0)
+    }
+
+    /// AE#1269: the per-codec state follows the track once a muxer in another codec is in place, not
+    /// at detection, so the last frame of the old codec is still written as what it is. The Dolby
+    /// Vision P7 conversion and the RPU filler belong to the source's HEVC and do not come back.
+    private func adoptMuxerVideoCodec(_ codec: AVCodecID) {
+        guard codec != muxerVideoCodec else { return }
+        muxerVideoCodec = codec
+        convertP7Active = false
+        rpuGapFiller = nil
+        a53CodecKind = codec == AV_CODEC_ID_HEVC ? .hevc : codec == AV_CODEC_ID_H264 ? .h264 : nil
     }
 
     private func extractAdVideoConfig(_ packet: UnsafeMutablePointer<AVPacket>) -> ReconstructedVideoConfig? {
@@ -2589,20 +2631,26 @@ final class HLSSegmentProducer: @unchecked Sendable {
             videoCodecpar = videoConfig.codecpar
         }
 
+        // AE#1269: a track rebuilt in another codec than the source's carries none of the programme's
+        // signaling either, whatever asked for the rotation (a codec change, a later SPS change in that
+        // codec, a reopen that joined on it): the route's overrides describe the codec that is gone.
+        let sourceCodec = videoConfig.codecpar.pointee.codec_id
+        let dropsProgramSignaling = isAdCreative
+            || (reconstructedVideoConfig.map { $0.codec != sourceCodec } ?? false)
         let muxerVideo = MP4SegmentMuxer.VideoConfig(
             codecpar: videoCodecpar,
             timeBase: frameGrid?.outputTimeBase ?? videoConfig.timeBase,
             codecTagOverride: Self.videoCodecTag(sourceOverride: videoConfig.codecTagOverride,
-                                                 sourceCodec: videoConfig.codecpar.pointee.codec_id,
-                                                 reconstructedCodec: reconstructedVideoConfig?.codec),
+                                                 reconstructedCodec: reconstructedVideoConfig?.codec,
+                                                 dropsProgramSignaling: dropsProgramSignaling),
             // Ad creative carries its own signaling; don't force the program's overrides onto it. A same-PID
             // parameter-set change is still the same program, so it keeps them (isAdCreative false).
-            doviConfig: isAdCreative ? .keep : videoConfig.doviConfig,
-            colorOverride: isAdCreative ? nil : videoConfig.colorOverride,
-            extradataOverride: isAdCreative ? nil : videoConfig.extradataOverride,
-            convertsAnnexBSamples: isAdCreative ? false : videoConfig.convertsAnnexBSamples,
-            nalFramingLatch: isAdCreative ? nil : videoConfig.nalFramingLatch,
-            stereo: isAdCreative ? nil : videoConfig.stereo,
+            doviConfig: dropsProgramSignaling ? .keep : videoConfig.doviConfig,
+            colorOverride: dropsProgramSignaling ? nil : videoConfig.colorOverride,
+            extradataOverride: dropsProgramSignaling ? nil : videoConfig.extradataOverride,
+            convertsAnnexBSamples: dropsProgramSignaling ? false : videoConfig.convertsAnnexBSamples,
+            nalFramingLatch: dropsProgramSignaling ? nil : videoConfig.nalFramingLatch,
+            stereo: dropsProgramSignaling ? nil : videoConfig.stereo,
             // A reconstructed init (live only: SSAI, a #133 join, a same-PID SPS change) has no colour or
             // crop to gate on, so it never declares one; the engine passes no area to a live session anyway.
             declaredPictureArea: reconstructedVideoConfig != nil ? nil : videoConfig.declaredPictureArea
@@ -2673,7 +2721,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
             // Every allocation is primed with the last accepted frame, so its sample entry already
             // carries the newest layout.
             self.currentMuxerVideoSource = (reconstructedVideoConfig, isAdCreative)
-            self.muxerVideoCodec = reconstructedVideoConfig?.codec ?? videoConfig.codecpar.pointee.codec_id
+            self.adoptMuxerVideoCodec(reconstructedVideoConfig?.codec ?? sourceCodec)
             self.muxerAudioLayout = audioMoovPrimeFrame.flatMap { AC3FrameLayout(packet: $0) }
             self.audioLayoutGate.reset()
             self.pendingAudioLayoutReinit = false
@@ -4028,6 +4076,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                     lastSeenVideoExtradata = nil
                     pendingVideoProgramSwitch = true
                     pendingReinitIsAdCreative = true  // new PID carries its own DV/color signaling; drop program overrides
+                    pendingReinitIsCodecChange = false
                     pendingAdVideoConfig = adConfig
                     activeMuxerVideoExtradata = adConfig.extradata  // #133 follow-up: rebaseline for same-PID PS-change detection
                     convertP7Active = false  // ad creatives are H.264
@@ -4516,8 +4565,18 @@ final class HLSSegmentProducer: @unchecked Sendable {
                         // it never received (green frames) or, when the probe joined before any SPS and left codecpar at 0x0, the first muxer alloc gets 0x0
                         // dimensions and avformat_write_header fails -22, dead-ending the channel. The bounded
                         // live timeout below covers the miss (keyframeStarvation -> reopen), unlike muxerFailed.
-                        let joinConfig = (liveH264AnnexBJoin && isKey && targetSatisfied)
-                            ? extractJoinVideoConfig(packet) : nil
+                        // AE#1269: a producer rebuilt after a reopen starts from the codec the session
+                        // probed, while the channel may have switched since. A keyframe of the other
+                        // codec opens the gate and builds the first init in that codec.
+                        let joinSwitch: ReconstructedVideoConfig? = (isLive && isKey && targetSatisfied
+                            && a53NALFraming == .annexB)
+                            ? packet.pointee.data.flatMap { data in
+                                Self.liveCodecSwitch(
+                                    from: videoConfig.codecpar.pointee.codec_id,
+                                    accessUnit: UnsafeBufferPointer(start: data, count: Int(packet.pointee.size)))
+                            } : nil
+                        let joinConfig = joinSwitch ?? ((liveH264AnnexBJoin && isKey && targetSatisfied)
+                            ? extractJoinVideoConfig(packet) : nil)
                         let joinGateSatisfied = !liveH264AnnexBJoin || joinConfig != nil
                         guard isKey, targetSatisfied, joinGateSatisfied else {
                             if isKey {
@@ -4605,14 +4664,23 @@ final class HLSSegmentProducer: @unchecked Sendable {
                         // config from the gating IDR's in-band SPS/PPS so avformat_write_header gets real
                         // dimensions instead of failing -22.
                         if let joinConfig,
-                           videoConfig.codecpar.pointee.width == 0 || videoConfig.codecpar.pointee.height == 0 {
+                           joinSwitch != nil
+                            || videoConfig.codecpar.pointee.width == 0 || videoConfig.codecpar.pointee.height == 0 {
+                            if let joinSwitch {
+                                EngineLog.emit(
+                                    "[HLSSegmentProducer] AE#1269 joined on a codec change: the source now sends "
+                                    + "\(String(cString: avcodec_get_name(joinSwitch.codec))) "
+                                    + "\(joinSwitch.width)x\(joinSwitch.height), first init built in it",
+                                    category: .session)
+                            }
                             pendingJoinVideoConfig = joinConfig
-                            EngineLog.emit(
+                            pendingJoinIsCodecChange = joinSwitch != nil
+                            if joinSwitch == nil { EngineLog.emit(
                                 "[HLSSegmentProducer] live join: reconstructed video config "
                                 + "\(joinConfig.width)x\(joinConfig.height) from in-band SPS/PPS "
                                 + "(probe codecpar was 0x0)",
                                 category: .session
-                            )
+                            ) }
                         }
                         firstActualVideoDts = packet.pointee.dts
                         markVideoGateOpened()
@@ -4765,9 +4833,6 @@ final class HLSSegmentProducer: @unchecked Sendable {
                             pendingReinitIsCodecChange = true
                             pendingAdVideoConfig = incoming
                             activeMuxerVideoExtradata = incoming.extradata
-                            convertP7Active = false
-                            rpuGapFiller = nil
-                            a53CodecKind = incoming.codec == AV_CODEC_ID_HEVC ? .hevc : .h264
                         }
                     }
                 }
