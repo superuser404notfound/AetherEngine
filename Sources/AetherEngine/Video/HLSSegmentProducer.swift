@@ -256,9 +256,6 @@ final class HLSSegmentProducer: @unchecked Sendable {
     /// the append playlist whose EXTINF must match the media actually muxed. Set only for
     /// sequential-origin sessions; nil keeps the historical VOD behavior byte-identical.
     var onSequentialSegmentFinalized: (@Sendable (Int, Double) -> Void)?
-    /// Fired once when the pump reaches true source EOF (not a stop/teardown): the append
-    /// playlist completes with ENDLIST.
-    var onSequentialSourceEnded: (@Sendable () -> Void)?
     /// Item-axis start (seconds) per VOD segment, recorded at the #65 ledger site as each
     /// segment opens. Pump-thread only.
     private var vodSegmentStartByIndex: [Int: Double] = [:]

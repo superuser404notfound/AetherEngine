@@ -9176,10 +9176,6 @@ public final class AetherEngine: ObservableObject {
     /// host load that supersedes it: both enter while the flag is still up.
     private var rebuildEnteringLoad = false
 
-    /// Master attempts on a wireless AirPlay hop before the media fallback (#227). Two, matching the #35
-    /// gate: the first attempt is what makes a Match-Dynamic-Range receiver switch its output to HDR, and
-    /// the second is the one that can be accepted once it has.
-    static let airPlayMasterAttempts = 2
     private var airPlayProgressWatchdog: Task<Void, Never>?
 
     private var displayModeDiagnostic: Task<Void, Never>?

@@ -3905,9 +3905,8 @@ public final class Demuxer: @unchecked Sendable {
     /// the source's own end of file.
     ///
     /// Audit SEG-104: the abort of a parked read (`markClosed()`) reaches some demuxers as end of
-    /// file, and "the source ended" is a verdict every consumer acts on (tail adopt, bridge flush,
-    /// `onSequentialSourceEnded`). A closed demuxer has no verdict to give, so an EOF it reports is
-    /// the abort, and it says so.
+    /// file, and "the source ended" is a verdict every consumer acts on (tail adopt, bridge flush).
+    /// A closed demuxer has no verdict to give, so an EOF it reports is the abort, and it says so.
     static func readFailureCode(_ ret: Int32, closeRequested: Bool) -> Int32? {
         guard ret == FFmpegErr.eof else { return ret }
         return closeRequested ? FFmpegErr.exit : nil

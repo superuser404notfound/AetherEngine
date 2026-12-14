@@ -237,12 +237,6 @@ final class DoviFelComposer: @unchecked Sendable {
             return SharedPipelines(luma: luma, chroma: chroma, chroma422: chroma422, chroma444: chroma444,
                                    lumaInPlace: lumaInPlace, chromaInPlace: chromaInPlace, probe: probe)
         }
-
-        #if DEBUG
-        static func resetCacheForTesting() {
-            shared.removeAll()
-        }
-        #endif
     }
 
     /// Lazily resolves or compiles the process-shared Metal compute pipelines (dolby-vision-fel.md §5.6).

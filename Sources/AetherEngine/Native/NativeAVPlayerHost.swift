@@ -306,9 +306,8 @@ final class NativeAVPlayerHost {
     static let carriageProbeReadinessTickSeconds = 0.05
     static let carriageProbeReadinessTicks = 400
 
-    /// #334: budget for the bypass's readiness deadline, nil on every path that has its own terminal
-    /// state (the loopback's live-reload watchdog, VOD). Set per load from `load(readinessDeadline:)`.
-    private var readinessDeadlineSeconds: Double?
+    /// #334: readiness deadline task for the bypass path; nil on every path that has its own terminal
+    /// state (the loopback's live-reload watchdog, VOD).
     private var readinessDeadlineTask: Task<Void, Never>?
 
     /// #35 (Sodalite) cold-DV-master startup-readiness gate. While the engine drives the bounded
@@ -699,7 +698,6 @@ final class NativeAVPlayerHost {
         let armIngestFallback = contract.armIngestFallback
         self.surfaceEndFailures = contract.surfaceEndFailures
         self.ingestFallbackArmed = armIngestFallback
-        self.readinessDeadlineSeconds = contract.readinessDeadline
         self.isLiveSession = contract.isLive
         // AE#440: per load, and only ever armed for a live session. The player is reused across loads,
         // so an override left armed from a live zap would meet the next VOD title's cold start.
@@ -3076,7 +3074,6 @@ final class NativeAVPlayerHost {
         // #334: the deadline belongs to the outgoing item too.
         readinessDeadlineTask?.cancel()
         readinessDeadlineTask = nil
-        readinessDeadlineSeconds = nil
         // Re-arm #50 hasEverPlayed: reused host must not inherit prior session's established state.
         hasEverPlayed = false
         // #93 recovery reload: same content, same position, playback must continue. Skip the
