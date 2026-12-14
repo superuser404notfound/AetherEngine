@@ -1971,8 +1971,8 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         }
 
         if previousTarget >= 0, index < previousTarget - 2, let restart = restartHandler {
-            // Cache gate: backwardWindow=20 covers Continuous-Audio handover refetches (~7-10 segments
-            // backward); unconditional proactive restart re-armed the FLAC bridge and caused audible glitches.
+            // A resident target is served from disk; where the producer goes is decided by its band
+            // (`aimProducerPastResidentTarget`), not by an unconditional restart at the target.
             if cache.peekURL(index: index) != nil {
                 // A sequential origin has no restart to offer (its pump can only read from byte 0)
                 // and keeps every segment it cut, so a resident target is served from the cache.
@@ -1987,25 +1987,8 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
                     )
                     return
                 }
-                let frontier = cache.contiguousForwardFrontier(from: index)
-                let front = activeMarchFront
-                if Self.residentBackwardTargetKeepsProducer(
-                    index: index, residentFrontier: frontier, activeMarchFront: front,
-                    prefetchDepth: Self.forwardWaitWindow
-                ) {
-                    EngineLog.emit(
-                        "[HLSVideoEngine] declareTarget backward jump \(previousTarget) -> \(index): "
-                        + "resident through seg\(frontier) (march front \(front)), no restart",
-                        category: .session
-                    )
-                    return
-                }
-                EngineLog.emit(
-                    "[HLSVideoEngine] declareTarget backward jump \(previousTarget) -> \(index): resident "
-                    + "only through seg\(frontier), which is below the march front \(front), so the band "
-                    + "ends in a gap nothing is producing",
-                    category: .session
-                )
+                aimProducerPastResidentTarget(index, jump: "backward jump \(previousTarget) -> \(index)")
+                return
             }
             EngineLog.emit(
                 "[HLSVideoEngine] declareTarget backward jump \(previousTarget) → \(index), proactively restarting producer",
@@ -2015,6 +1998,89 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
             restart(index)
             cache.resetHighWaterForRestart()
         }
+
+        if previousTarget >= 0, index > previousTarget + 2, cache.peekURL(index: index) != nil {
+            aimProducerPastResidentTarget(index, jump: "forward jump \(previousTarget) -> \(index)")
+        }
+    }
+
+    /// A jump, either way, onto a resident segment. The band it lands in ends in a gap, and the
+    /// active producer is somewhere else: where the consumer used to be.
+    ///
+    /// - Forward, the producer sits below the new target, so no backpressure stops it, and it went on
+    ///   fetching the region the viewer had left. The gap was asked for only when AVPlayer reached
+    ///   it, a few seconds before the band ran out, so playback froze well after a seek that had
+    ///   landed at once.
+    /// - Backward, the producer used to restart at the target and cut the band a second time, at link
+    ///   speed, while the band was the only thing playing (AE#408 took that over leaving the pump
+    ///   where it was). A deep band kept the old producer instead, which is the forward shape.
+    ///
+    /// Measured with `aetherctl play` on a 300 s 1080p file at 15 Mbps with 10 s GOPs, through
+    /// `Scripts/slowrange.py` at 22 Mbps and 100 ms. Start at 120 s, seek to 30 s, then forward to
+    /// 120 s, resident through 170 s: the seek landed in 0.2 s, then playback froze 30 s at 169.9 s.
+    /// Start at 120 s, seek to 250 s, then back to 120 s, resident through 190 s: the band was fetched
+    /// again (126 MB) and the buffered edge stood at 190 s for 55 s while the lead fell to 11 s.
+    ///
+    /// The producer restarts at the first missing segment after the band, so nothing on disk is
+    /// fetched again and the band plays while the gap fills. The restart runs off the serve thread,
+    /// because it stops the old pump and seeks the source, and the resident target is served
+    /// meanwhile. It continues the consumer's run rather than moving the picture, so it is not
+    /// published as a seek.
+    ///
+    /// The producer stays where it is when its own march reaches the gap. That is a short skip inside
+    /// its output, and the Continuous-Audio handover refetch (~7-10 segments back into what the active
+    /// pump is still writing), where a restart re-arms the FLAC bridge and glitches the audio.
+    private func aimProducerPastResidentTarget(_ index: Int, jump: String) {
+        guard !isLive, !sequentialAppendPlaylist, restartHandler != nil else { return }
+        let frontier = cache.contiguousForwardFrontier(from: index)
+        let gap = frontier + 1
+        let reachesGap = activeProducerCovers(gap) && !(producerFinished?() ?? false)
+        guard Self.residentTargetNeedsProducerAtGap(
+            gap: gap, segmentCount: currentSegmentCount, producerReachesGap: reachesGap
+        ) else {
+            EngineLog.emit(
+                "[HLSVideoEngine] declareTarget \(jump): resident through seg\(frontier) "
+                + "(march front \(activeMarchFront)), no restart",
+                category: .session
+            )
+            return
+        }
+        EngineLog.emit(
+            "[HLSVideoEngine] declareTarget \(jump): resident through seg\(frontier), and the active "
+            + "producer (march front \(activeMarchFront)) will not reach seg\(gap); restarting it at the gap",
+            category: .session
+        )
+        lastRestartIndex = gap
+        requestRunLock.lock()
+        if readAheadRestarts.count > 32 { readAheadRestarts.removeAll() }
+        readAheadRestarts.insert(gap)
+        requestRunLock.unlock()
+        residentGapRestartQueue.async { [weak self] in
+            guard let self, let restart = self.restartHandler else { return }
+            // A newer jump or restart has moved on from this band: its own decision stands.
+            let target = self.cache.targetIndex
+            guard self.lastRestartIndex == gap, target >= index, target < gap else {
+                self.requestRunLock.lock()
+                self.readAheadRestarts.remove(gap)
+                self.requestRunLock.unlock()
+                return
+            }
+            restart(gap)
+            self.cache.resetHighWaterForRestart()
+        }
+    }
+
+    /// Returns once every gap restart queued so far has run or been dropped.
+    func drainResidentGapRestartsForTesting() {
+        residentGapRestartQueue.sync {}
+    }
+
+    /// Whether a jump onto a resident run has to move the producer to the run's first gap: there is
+    /// one before the end of the title, and the active producer's march will not reach it.
+    static func residentTargetNeedsProducerAtGap(
+        gap: Int, segmentCount: Int, producerReachesGap: Bool
+    ) -> Bool {
+        gap < segmentCount && !producerReachesGap
     }
 
     func mediaSegment(at index: Int) -> Data? {
@@ -2055,6 +2121,9 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
     private var lastRequestIndex: Int?
     private var continuingRequests = Set<Int>()
     private var readAheadRestarts = Set<Int>()
+    /// Runs the restart at the gap after a resident jump target, off the thread serving the target.
+    private let residentGapRestartQueue = DispatchQueue(
+        label: "AetherEngine.VideoSegmentProvider.residentGapRestart", qos: .userInitiated)
 
     private func noteRequest(_ index: Int) {
         requestRunLock.lock()
@@ -2669,33 +2738,6 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         return source
     }
 
-    /// AE#408 pure decision: a backward target jump landed on a segment that is still resident. May the
-    /// producer stay anchored where it is?
-    ///
-    /// The residency gate exists for the Continuous-Audio handover refetch (~7-10 segments backward into
-    /// content the ACTIVE pump is still writing): restarting there re-arms the FLAC bridge and glitches
-    /// the audio. Residency of the target segment alone does not carry that, because a scrub band left by
-    /// an EARLIER pump is resident too, and it ends. Nothing else aims the producer at the new target, so
-    /// the band running out is what finally does it: the consumer asks for the first index above it, the
-    /// out-of-range restart fires, and the whole re-anchor is paid at the one moment the buffer is empty.
-    /// Measured on the `aetherctl play` repro (backward seek to seg38 into a 3-segment band, pump anchored
-    /// at seg99): the ask for seg41 arrived 4 s later with 5 s of buffer left. With a longer band the pump
-    /// instead sat parked for 24 s until the #65 backpressure wedge breaker moved it.
-    ///
-    /// Two shapes still keep the producer:
-    ///
-    /// - The resident run reaches the active march front. There is no gap to fall into: the band carries
-    ///   the consumer straight back into the pump's own output. This is the handover case.
-    /// - The run is at least a prefetch window deep. AVPlayer asks for a segment 5-7 ahead of what it is
-    ///   playing, so the existing out-of-range restart runs with a full cushion, and re-anchoring early
-    ///   would re-produce content that is already on disk.
-    static func residentBackwardTargetKeepsProducer(
-        index: Int, residentFrontier: Int, activeMarchFront: Int, prefetchDepth: Int
-    ) -> Bool {
-        if residentFrontier >= activeMarchFront { return true }
-        return residentFrontier - index >= prefetchDepth
-    }
-
     /// Whether the active producer's march reaches `index`: at or past its base, and no further than
     /// the forward-wait window ahead of its write front. Measured from the base, as it was, a producer
     /// that had marched more than eight segments disowned every next index, so a request inside a
@@ -2722,8 +2764,16 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
     /// re-anchor: at or behind its anchor-to-front span, or within the forward-wait window
     /// ahead of the front. The engine's seek-deadline backstop asks this before preserving a
     /// "progressing" producer whose march would never reach the pending seek target.
+    ///
+    /// A resident index below the anchor counts when its run reaches the anchor: the band hands the
+    /// consumer straight to the producer, which is where a forward jump onto a resident band aims it
+    /// (`aimProducerPastResidentTarget`).
     func activeMarchCovers(_ index: Int) -> Bool {
-        index >= lastRestartIndex && index <= activeMarchFront + Self.forwardWaitWindow
+        let anchor = lastRestartIndex
+        if index < anchor {
+            return cache.contiguousForwardFrontier(from: index) + 1 >= anchor
+        }
+        return index <= activeMarchFront + Self.forwardWaitWindow
     }
 
     private var currentSegmentCount: Int {

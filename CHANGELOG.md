@@ -17,6 +17,18 @@ the public-API contract.
   not be told apart from a missing codec. A `#1281 subtitle decoder refused` line now names the step and, for an open
   that failed, FFmpeg's error text. At most one line per stream and reason every 30 s.
 
+### Fixed
+
+- **A seek into cached video no longer stalls or refetches when the cached part runs out.** After a seek onto a band
+  an earlier producer had left on disk, the active producer stayed where the viewer had been. Forward, it went on
+  fetching the region the viewer left, and the gap after the band was asked for only a few seconds before the
+  buffer ran dry: on a 15 Mbps file with 10 s GOPs over a 22 Mbps link, playback froze 30 s at the band's end 50 s
+  after a seek that landed in 0.2 s. Backward, it restarted at the target and fetched the band again (126 MB on
+  the same file, the lead falling from 70 s to 11 s), or for a band of 8 segments or more stayed where it was. The
+  producer now restarts at the band's gap when the seek lands, in both directions, without fetching the band
+  again and without publishing a seek. See
+  [Architecture › Native](docs/architecture-native.md#seeks-and-the-segment-cache).
+
 ## [7.83.0] - 2026-12-14
 
 ### Added

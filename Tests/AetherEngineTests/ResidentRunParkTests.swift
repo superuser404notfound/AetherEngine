@@ -138,17 +138,14 @@ struct ResidentRunParkTests {
 
     // MARK: - When the pump stops, and when it goes back to cutting
 
-    @Test("AE#1109: a run reaching the minimum depth past the head holds the pump, like the provider's rule",
+    @Test("AE#1109: a run reaching the minimum depth past the head holds the pump",
           .timeLimit(.minutes(3)))
     func depthMatchesTheProvider() {
         let depth = HLSSegmentProducer.residentRunMinimumDepth
         #expect(HLSSegmentProducer.residentRunHoldsPump(head: 34, frontier: 34 + depth, lastIndex: 500))
         #expect(!HLSSegmentProducer.residentRunHoldsPump(head: 34, frontier: 34 + depth - 1, lastIndex: 500))
-        // The same boundary the provider keeps a producer on for a resident backward target.
-        #expect(VideoSegmentProvider.residentBackwardTargetKeepsProducer(
-            index: 34, residentFrontier: 34 + depth, activeMarchFront: 1000, prefetchDepth: depth))
-        #expect(!VideoSegmentProvider.residentBackwardTargetKeepsProducer(
-            index: 34, residentFrontier: 34 + depth - 1, activeMarchFront: 1000, prefetchDepth: depth))
+        // The provider's forward-wait window, which this depth is defined as.
+        #expect(depth == VideoSegmentProvider.forwardWaitWindow)
     }
 
     @Test("AE#1109: a run that reaches the last segment holds the pump at any depth",

@@ -2922,8 +2922,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
     /// AE#1109: how far a kept run has to reach past the pump's head before the pump stops in front
     /// of it. The consumer reaching its end asks for an index the provider restarts at, and AVPlayer
     /// asks a few segments ahead of what it plays, so a run this deep hands that restart a full
-    /// cushion. Same depth and same measure as the provider's rule for keeping a producer on a
-    /// resident backward target (`residentBackwardTargetKeepsProducer`).
+    /// cushion. The provider's forward-wait window, the same measure.
     static let residentRunMinimumDepth = VideoSegmentProvider.forwardWaitWindow
 
     /// AE#1109: whether a run of kept segments from `head` through `frontier` lets the pump stop in
