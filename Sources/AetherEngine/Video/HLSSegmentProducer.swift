@@ -2916,8 +2916,9 @@ final class HLSSegmentProducer: @unchecked Sendable {
     private func takeLineage(audioLeadIn: Double) -> SegmentLineage? {
         let opensEpoch = !adoptedFirstSegment
         adoptedFirstSegment = true
+        let contested = frameGrid?.bandWasContested(segment: currentMuxerSegmentIndex) ?? false
         return writtenAxis.map {
-            SegmentLineage(axis: $0, opensEpoch: opensEpoch, audioLeadInSeconds: audioLeadIn)
+            SegmentLineage(axis: $0, opensEpoch: opensEpoch, gridContested: contested, audioLeadInSeconds: audioLeadIn)
         }
     }
 
@@ -2956,7 +2957,9 @@ final class HLSSegmentProducer: @unchecked Sendable {
     /// ahead. A segment that ends the run without qualifying is evicted, so the consumer misses there
     /// and the provider restarts a producer at it.
     private func awaitResidentRunHandover(head: Int) -> Bool {
-        guard let axis = writtenAxis,
+        // AE#1273: while this producer's band sits on a slot a continuous producer may not have taken,
+        // its next segment is not interchangeable with an earlier producer's either.
+        guard let axis = writtenAxis, !(frameGrid?.bandWasContested(segment: head - 1) ?? false),
               let run = cache.keepableResidentRun(from: head, axis: axis)
         else { return true }
         let lastIndex = baseIndex + max(0, segmentBoundaries.count - 2)

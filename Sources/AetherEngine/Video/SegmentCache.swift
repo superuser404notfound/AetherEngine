@@ -1466,14 +1466,15 @@ final class SegmentCache: @unchecked Sendable {
     ///
     /// A segment written on another axis, or one that opened its epoch (a gate that opened below its
     /// boundary and dropped the leading pictures before its keyframe), is not what this producer
-    /// would write there. Neither is a segment of unknown lineage.
+    /// would write there. Neither is a segment whose frame-grid slot a restart may pick differently
+    /// (AE#1273), nor one of unknown lineage.
     func keepableResidentRun(from index: Int, axis: SegmentLineage.Axis,
                              through limit: Int = .max) -> KeepableRun? {
         condition.lock()
         defer { condition.unlock() }
         func qualifies(_ k: Int) -> Bool {
             guard let lineage = lineages[k] else { return false }
-            return !lineage.opensEpoch && lineage.axis == axis
+            return !lineage.opensEpoch && !lineage.gridContested && lineage.axis == axis
         }
         guard entries[index] != nil, qualifies(index) else { return nil }
         var k = index + 1
@@ -1906,6 +1907,9 @@ struct SegmentLineage: Equatable, Sendable {
     /// The producer's first segment. Its gate may have opened below the boundary, and its leading
     /// pictures before the keyframe were dropped, so it is not what continuous production writes.
     let opensEpoch: Bool
+    /// AE#1273: the frame grid's band sat more than half a slot from its slot, where a producer restarted
+    /// at this segment may take the neighbouring slot. Not what another producer would write there.
+    var gridContested = false
     /// AE#1211: how far after its first video frame this segment's first audio sample presents, never
     /// negative, the host's audio delay included. AVPlayer reports a run as held from where both
     /// tracks have samples, so a run that opens on this segment reads that much late in

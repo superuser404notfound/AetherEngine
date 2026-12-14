@@ -254,11 +254,21 @@ struct CFRFrameGridTests {
         let uneven = steps.filter { $0 != 1000 }
         #expect(uneven.count == 2)
         #expect(uneven.reduce(0, +) == 1000)
-        // A track that runs fast is restarted on the same slots as its continuous twin, only the first frame of
-        // a restart inside the carry may keep its own time.
+        // Every segment opens on a snapped frame: movenc pulls a fragment's first sample onto the previous
+        // sample's end, so an opener at its own time would land a frame on a neighbour (review of AE#1273).
+        let grid = anchored.trackingCopy()
+        for n in Int64(0)..<total {
+            grid.beginSegment(Int(n / 120))
+            let placed = grid.snap(fast(n))
+            if n % 120 == 0 { #expect(placed != nil, "segment at frame \(n)") }
+        }
+        // A track that runs fast is restarted on the same slots as its continuous twin. Only the first frame of
+        // a restart inside the carry may keep its own time, and at the move the continuous producer's second
+        // frame does, where the restarted one has no previous segment to step around.
         for start in stride(from: Int64(0), to: total, by: 120) {
             let restarted = timeline(anchored.trackingCopy(), start..<start + 120, perSegment: 120, pts: fast)
-            for (i, time) in restarted.enumerated().dropFirst() {
+            let moves = continuous[Int(start)..<Int(start) + 120].contains { $0 % 1000 != 0 }
+            for (i, time) in restarted.enumerated().dropFirst(moves ? 2 : 1) {
                 #expect(time == continuous[Int(start) + i], "frame \(start + Int64(i))")
             }
         }
@@ -291,6 +301,39 @@ struct CFRFrameGridTests {
         for n in firstFullSegment..<10_000 { #expect(placed[Int(n)] == n * 1001, "frame \(n)") }
         // Frames before the edit stayed on the grid too.
         for n in 0..<edit { #expect(placed[Int(n)] == n * 1001, "frame \(n)") }
+    }
+
+    // An edit at a cut that moves the track back by most of a frame. The new segment's first frame would land
+    // on the previous segment's last slot and keeps its own time; the frames after it snap, because the
+    // spacing across the cut is not this segment's own (review of AE#1273: it held them back for 32 frames).
+    @Test("An edit at a cut does not hold the next segment off the grid")
+    func editAtACutSnapsFromTheSecondFrame() throws {
+        let anchored = try #require(CFRFrameGrid.make(sourceTimeBase: ms, frameRate: AVRational(num: 24000, den: 1001), startPts: 0))
+        let cut = segmentFrames * 10
+        func edited(_ n: Int64) -> Int64 { matroskaPts(n, rate: 24000.0 / 1001.0) - (n >= cut ? 35 : 0) }
+        let placed = produce(anchored.trackingCopy(), 0..<cut + segmentFrames, pts: edited)
+        for n in cut + 1..<cut + segmentFrames {
+            #expect(placed[Int(n)] != nil, "frame \(n)")
+        }
+        #expect(placed[Int(cut)] != placed[Int(cut - 1)])
+    }
+
+    @Test("Only a band past half a slot marks its segment contested")
+    func contestedSegments() throws {
+        let anchored = try #require(CFRFrameGrid.make(sourceTimeBase: ms, frameRate: AVRational(num: 60, den: 1), startPts: 0))
+        func slow(_ n: Int64) -> Int64 { Int64((Double(n) * (1000.0 / 60.0 + 0.0005)).rounded()) }
+        let grid = anchored.trackingCopy()
+        var contested: [Int] = []
+        for n in Int64(0)..<30_000 {
+            let segment = Int(n / 120)
+            if n % 120 == 0, segment > 0, grid.bandWasContested(segment: segment - 1) { contested.append(segment - 1) }
+            grid.beginSegment(segment)
+            _ = grid.snap(slow(n))
+        }
+        // Half a slot (8.33 ms) near frame 16,700, the move near 20,800: only the segments in between.
+        #expect(!contested.isEmpty)
+        #expect(contested.allSatisfy { (138...174).contains($0) }, "\(contested)")
+        #expect(!anchored.bandWasContested(segment: 150))
     }
 
     // A segment's first frame is its keyframe, and one keyframe can sit off the grid (an edit point, a muxer
