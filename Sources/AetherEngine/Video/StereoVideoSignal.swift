@@ -154,12 +154,9 @@ enum StereoVideoSignal: Equatable, Sendable {
     /// then `pack { pkin }` with `side` or `over`. Byte for byte what AVAssetWriter writes for
     /// ViewPackingKind + HasLeftStereoEyeView + HasRightStereoEyeView (macOS 27, 2026-10-16).
     static func viewPackingBox(_ packing: FramePacking) -> [UInt8] {
-        func box(_ type: String, _ payload: [UInt8]) -> [UInt8] {
-            bigEndian(UInt32(8 + payload.count)) + Array(type.utf8) + payload
-        }
-        let stri = box("stri", [0, 0, 0, 0, UInt8(packing.reversed ? 0x08 : 0) | 0x03])
-        let pkin = box("pkin", [0, 0, 0, 0] + Array((packing.kind == .sideBySide ? "side" : "over").utf8))
-        return box("vexu", box("eyes", stri) + box("pack", pkin))
+        let stri = InitSegmentBoxes.box("stri", [0, 0, 0, 0, UInt8(packing.reversed ? 0x08 : 0) | 0x03])
+        let pkin = InitSegmentBoxes.box("pkin", [0, 0, 0, 0] + Array((packing.kind == .sideBySide ? "side" : "over").utf8))
+        return InitSegmentBoxes.box("vexu", InitSegmentBoxes.box("eyes", stri) + InitSegmentBoxes.box("pack", pkin))
     }
 
     /// `initBytes` with `viewPackingBox(packing)` appended to the video track's visual sample entry, or nil
@@ -167,67 +164,27 @@ enum StereoVideoSignal: Equatable, Sendable {
     /// unchanged: the film plays 2D instead of failing). A `vexu` or `st3d` already in the entry is replaced,
     /// so the source's own partial claim (movenc writes `st3d` from a Matroska StereoMode) never sits beside it.
     static func installingViewPacking(_ packing: FramePacking, in initBytes: Data) -> Data? {
-        let b = [UInt8](initBytes)
-        let n = b.count
-        func u32(_ o: Int) -> UInt32? {
-            guard o >= 0, o + 4 <= n else { return nil }
-            return (UInt32(b[o]) << 24) | (UInt32(b[o + 1]) << 16) | (UInt32(b[o + 2]) << 8) | UInt32(b[o + 3])
-        }
-        func fourcc(_ o: Int) -> String? {
-            guard o >= 0, o + 4 <= n else { return nil }
-            return String(bytes: b[o..<o + 4], encoding: .ascii)
-        }
-        struct Box { let start: Int; let type: String; let payload: Int; let end: Int }
-        func boxes(_ start: Int, _ end: Int) -> [Box] {
-            var out: [Box] = []
-            var o = start
-            while o + 8 <= end {
-                guard let size = u32(o), size != 1, let t = fourcc(o + 4) else { break }
-                let boxSize = size == 0 ? (end - o) : Int(size)
-                guard boxSize >= 8, o + boxSize <= end else { break }
-                out.append(Box(start: o, type: t, payload: o + 8, end: o + boxSize))
-                o += boxSize
-            }
-            return out
-        }
-        func child(_ parent: Box, _ type: String) -> Box? {
-            boxes(parent.payload, parent.end).first { $0.type == type }
-        }
-
-        guard let moov = boxes(0, n).first(where: { $0.type == "moov" }) else { return nil }
-        for trak in boxes(moov.payload, moov.end) where trak.type == "trak" {
-            guard let mdia = child(trak, "mdia"),
-                  let hdlr = child(mdia, "hdlr"),
-                  fourcc(hdlr.payload + 8) == "vide",   // hdlr: version/flags(4) + pre_defined(4) + handler_type
-                  let minf = child(mdia, "minf"),
-                  let stbl = child(minf, "stbl"),
-                  let stsd = child(stbl, "stsd"),
+        let walk = InitSegmentBoxes(initBytes)
+        guard let moov = walk.moov else { return nil }
+        for (trak, mdia) in walk.videoTracks(in: moov) {
+            guard let minf = walk.child(mdia, "minf"),
+                  let stbl = walk.child(minf, "stbl"),
+                  let stsd = walk.child(stbl, "stsd"),
                   // stsd: version/flags(4) + entry_count(4), then the entries.
-                  let entry = boxes(stsd.payload + 8, stsd.end).first,
+                  let entry = walk.boxes(stsd.payload + 8, stsd.end).first,
                   // A VisualSampleEntry's fixed fields take 78 bytes after its header; its boxes follow.
                   entry.payload + 78 <= entry.end
             else { continue }
 
-            let kept = boxes(entry.payload + 78, entry.end).filter { $0.type != "vexu" && $0.type != "st3d" }
+            let kept = walk.boxes(entry.payload + 78, entry.end).filter { $0.type != "vexu" && $0.type != "st3d" }
             var children: [UInt8] = []
-            for box in kept { children += b[box.start..<box.end] }
+            for box in kept { children += walk.bytes[box.start..<box.end] }
             children += viewPackingBox(packing)
-            let newEntry = bigEndian(UInt32(78 + 8 + children.count)) + Array(b[entry.start + 4..<entry.payload + 78])
+            let newEntry = InitSegmentBoxes.bigEndian(UInt32(78 + 8 + children.count))
+                + Array(walk.bytes[entry.start + 4..<entry.payload + 78])
                 + children
-            var out = Array(b[0..<entry.start]) + newEntry + Array(b[entry.end..<n])
-            let delta = newEntry.count - (entry.end - entry.start)
-            // Every ancestor's header precedes the entry, so its offset is the same in `out`.
-            for ancestor in [stsd, stbl, minf, mdia, trak, moov] {
-                let old = Int(u32(ancestor.start)!)
-                if old == 0 { continue }   // "to the end of the file" stays true
-                out.replaceSubrange(ancestor.start..<ancestor.start + 4, with: bigEndian(UInt32(old + delta)))
-            }
-            return Data(out)
+            return walk.splice(entry.start..<entry.end, with: newEntry, ancestors: [stsd, stbl, minf, mdia, trak, moov])
         }
         return nil
-    }
-
-    private static func bigEndian(_ v: UInt32) -> [UInt8] {
-        [UInt8(v >> 24 & 0xFF), UInt8(v >> 16 & 0xFF), UInt8(v >> 8 & 0xFF), UInt8(v & 0xFF)]
     }
 }

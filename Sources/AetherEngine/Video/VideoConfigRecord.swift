@@ -238,26 +238,14 @@ enum VideoConfigRecord {
     /// First payload of a top-level-or-nested box with this four-character code. The probe header is
     /// a few hundred bytes and has exactly one such box, so a linear scan is both sufficient and the
     /// only thing that stays correct if movenc ever changes where it nests the sample entry.
-    private static func extractBox(
+    static func extractBox(
         fourCC: [UInt8], from bytes: UnsafePointer<UInt8>, count: Int
     ) -> [UInt8]? {
-        guard count > 8 else { return nil }
-        var i = 4
-        while i + 4 <= count {
-            if bytes[i] == fourCC[0], bytes[i + 1] == fourCC[1],
-               bytes[i + 2] == fourCC[2], bytes[i + 3] == fourCC[3] {
-                let sizeOffset = i - 4
-                let size = (Int(bytes[sizeOffset]) << 24) | (Int(bytes[sizeOffset + 1]) << 16)
-                    | (Int(bytes[sizeOffset + 2]) << 8) | Int(bytes[sizeOffset + 3])
-                let payloadStart = i + 4
-                guard size > 8, sizeOffset + size <= count else { return nil }
-                let payloadCount = size - 8
-                guard payloadCount > 0 else { return nil }
-                return [UInt8](UnsafeBufferPointer(start: bytes + payloadStart, count: payloadCount))
-            }
-            i += 1
-        }
-        return nil
+        let buffer = UnsafeBufferPointer(start: bytes, count: count)
+        guard let boxRange = InitSegmentBoxes.scanBox(
+            fourCC, in: buffer, range: 0..<count, minSize: 9, stopOnMalformedMatch: true
+        ) else { return nil }
+        return [UInt8](buffer[(boxRange.lowerBound + 8)..<boxRange.upperBound])
     }
 
     private static var mkTagHVC1: UInt32 { mkTag(0x68, 0x76, 0x63, 0x31) }   // "hvc1"

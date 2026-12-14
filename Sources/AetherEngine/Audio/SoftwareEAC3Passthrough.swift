@@ -146,47 +146,10 @@ final class SoftwareEAC3Passthrough: SoftwareAudioProducing, @unchecked Sendable
     /// four-character code, checked against the size in front of it and returned whole. Looking only
     /// inside `moov` keeps payload bytes that happen to spell the code from being taken for a box.
     static func findBox(_ type: String, in bytes: UnsafeBufferPointer<UInt8>) -> Data? {
-        let code = Array(type.utf8)
-        guard code.count == 4, let moov = topLevelPayload("moov", in: bytes) else { return nil }
-        var i = moov.lowerBound + 4
-        while i + 4 <= moov.upperBound {
-            if Array(bytes[i..<(i + 4)]) == code {
-                let start = i - 4
-                let size = Int(boxSize(bytes, at: start))
-                if size >= 8, start >= moov.lowerBound, start + size <= moov.upperBound {
-                    return Data(bytes[start..<(start + size)])
-                }
-            }
-            i += 1
-        }
-        return nil
-    }
-
-    private static func boxSize(_ bytes: UnsafeBufferPointer<UInt8>, at i: Int) -> UInt32 {
-        (UInt32(bytes[i]) << 24) | (UInt32(bytes[i + 1]) << 16) | (UInt32(bytes[i + 2]) << 8) | UInt32(bytes[i + 3])
-    }
-
-    /// The payload range of the first top-level box of `type`.
-    private static func topLevelPayload(_ type: String, in bytes: UnsafeBufferPointer<UInt8>) -> Range<Int>? {
-        let code = Array(type.utf8)
-        var i = 0
-        while i + 8 <= bytes.count {
-            let size32 = boxSize(bytes, at: i)
-            var header = 8
-            var size = Int(size32)
-            if size32 == 1 {
-                guard i + 16 <= bytes.count else { return nil }
-                size = 0
-                for k in 8..<16 { size = (size << 8) | Int(bytes[i + k]) }
-                header = 16
-            } else if size32 == 0 {
-                size = bytes.count - i
-            }
-            guard size >= header, i + size <= bytes.count else { return nil }
-            if Array(bytes[(i + 4)..<(i + 8)]) == code { return (i + header)..<(i + size) }
-            i += size
-        }
-        return nil
+        guard let moov = InitSegmentBoxes.topLevelPayload("moov", in: bytes),
+              let boxRange = InitSegmentBoxes.scanBox(Array(type.utf8), in: bytes, range: moov)
+        else { return nil }
+        return Data(bytes[boxRange])
     }
 
     // MARK: - SoftwareAudioProducing

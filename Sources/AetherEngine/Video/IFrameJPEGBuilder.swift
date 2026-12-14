@@ -127,21 +127,13 @@ final class IFrameJPEGBuilder {
 
     // MARK: - ISO BMFF
 
-    private static func box(_ type: String, _ body: Data) -> Data {
-        var out = Data()
-        out.append(be32(UInt32(8 + body.count)))
-        out.append(contentsOf: Array(type.utf8))
-        out.append(body)
-        return out
-    }
+    private static func box(_ type: String, _ body: Data) -> Data { InitSegmentBoxes.box(type, body) }
     private static func fullBox(_ type: String, version: UInt8, flags: UInt32, _ body: Data) -> Data {
-        var head = be32(flags & 0x00FF_FFFF)
-        head[head.startIndex] = version
-        return box(type, cat([head, body]))
+        InitSegmentBoxes.fullBox(type, version: version, flags: flags, body)
     }
-    private static func be16(_ v: UInt16) -> Data { withUnsafeBytes(of: v.bigEndian) { Data($0) } }
-    private static func be32(_ v: UInt32) -> Data { withUnsafeBytes(of: v.bigEndian) { Data($0) } }
-    private static func be64(_ v: UInt64) -> Data { withUnsafeBytes(of: v.bigEndian) { Data($0) } }
+    private static func be16(_ v: UInt16) -> Data { Data(InitSegmentBoxes.bigEndian16(v)) }
+    private static func be32(_ v: UInt32) -> Data { Data(InitSegmentBoxes.bigEndian(v)) }
+    private static func be64(_ v: UInt64) -> Data { Data(InitSegmentBoxes.bigEndian64(v)) }
     private static func zeros(_ n: Int) -> Data { Data(count: n) }
     private static let unityMatrix: Data = [0x0001_0000, 0, 0, 0, 0x0001_0000, 0, 0, 0, 0x4000_0000]
         .reduce(into: Data()) { $0.append(be32($1)) }
