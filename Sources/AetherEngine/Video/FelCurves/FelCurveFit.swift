@@ -20,7 +20,6 @@ struct FelCurveSamples: Sendable {
 /// platform decoder, and the chroma residual adds nothing measurable on top of it. Nothing here evaluates
 /// the stream's mapping on a pixel.
 enum FelCurveFit {
-    static let lumaPieces = 8
     /// A piece with fewer samples gets no residual.
     static let minimumSamplesPerPiece = 30
 

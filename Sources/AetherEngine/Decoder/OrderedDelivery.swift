@@ -330,13 +330,6 @@ final class OrderedDelivery: @unchecked Sendable {
         return peak
     }
 
-    /// Current count of pending frames waiting in the delivery queue without blocking `queue`.
-    var currentPendingCount: Int {
-        pendingCountLock.lock()
-        defer { pendingCountLock.unlock() }
-        return pendingCount
-    }
-
     // MARK: - Test seams
 
     /// `queue.sync` reads for `DualLayerVideoDecoder.stateSnapshotForTesting`

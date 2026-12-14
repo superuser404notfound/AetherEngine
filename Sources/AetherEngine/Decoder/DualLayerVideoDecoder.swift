@@ -2899,8 +2899,6 @@ final class DualLayerVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         primaryDecoderInitialized = true
     }
 
-    /// Whether a deadline sweep is armed, and how many access units are noted as having no enhancement layer.
-    var deadlineSweepArmedForTesting: Bool { lock.lock(); defer { lock.unlock() }; return deadlineSweepScheduled }
     /// The uptime the armed sweep fires at, nil when none is armed.
     var armedSweepFireUptimeForTesting: TimeInterval? {
         lock.lock(); defer { lock.unlock() }

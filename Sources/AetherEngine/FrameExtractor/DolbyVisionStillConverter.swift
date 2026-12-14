@@ -211,15 +211,6 @@ enum DolbyVisionStillConverter {
         let curves = parseReshapeCurves(mapping: mapping, coefDenom: coefDenom, pivotScale: maxVal)
         let needsReshape = curves.count == 3 && !curves.allSatisfy { $0.isIdentity }
 
-        if ProcessInfo.processInfo.environment["AETHER_DV_DUMP"] != nil {
-            EngineLog.emit("[DVStill] srcPQ min=\(colorMeta.source_min_pq) max=\(colorMeta.source_max_pq) coefDenom=\(coefDenom) reshape=\(needsReshape)", category: .swPlayback)
-            EngineLog.emit("[DVStill] offset=\(offset) ycc2rgb=\(nonlinear)", category: .swPlayback)
-            for (i, c) in curves.enumerated() {
-                let nm = i == 0 ? "I" : (i == 1 ? "Ct" : "Cp")
-                EngineLog.emit("[DVStill] curve[\(nm)] pivots=\(c.pivots.map { String(format: "%.4f", $0) }) mmr=\(c.isMMR) poly=\(c.poly.map { $0.map { String(format: "%.5f", $0) } }) identity=\(c.isIdentity)", category: .swPlayback)
-            }
-        }
-
         let srcW = Int(frame.pointee.width)
         let srcH = Int(frame.pointee.height)
         guard srcW > 0, srcH > 0,

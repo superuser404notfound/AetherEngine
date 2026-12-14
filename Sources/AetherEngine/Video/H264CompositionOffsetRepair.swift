@@ -989,8 +989,6 @@ final class H264CompositionOffsetRepairSession {
         }
     }
 
-    var hasHeldPackets: Bool { !held.isEmpty }
-
     /// True once the sample has produced a verdict; until then no consumer may read an axis from
     /// this demuxer, because the repair may still be about to move it.
     var isDecided: Bool { phase != .sampling }
