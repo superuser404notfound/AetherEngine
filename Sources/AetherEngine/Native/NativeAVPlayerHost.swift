@@ -725,9 +725,9 @@ final class NativeAVPlayerHost {
                 category: .engine
             )
         }
-        // Per load like the two above. The mount is the first landing. An in-place swap is the engine's
-        // own recovery (#65, #93, the readiness gate, the media fallback): it follows a stall or a failed
-        // start, and a stall is AVPlayer's to answer, so it opens none.
+        // Per load like the two above. The mount is the first landing. An in-place swap opens none: it is
+        // the engine's recovery after a stall or a failed start (#65, #93, the readiness gate, the media
+        // fallback), which is AVPlayer's to answer, or an AirPlay hand-over onto another route.
         self.vodPromptStart = VODPromptStart(isEnabled: contract.vodStartsPromptly && !contract.isLive)
         if !inPlaceSwap { self.vodPromptStart.beganLanding(at: mountedStartPosition) }
         self.liveJoinImmediateStartSpent = false
