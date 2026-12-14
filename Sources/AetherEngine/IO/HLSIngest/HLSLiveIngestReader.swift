@@ -2554,8 +2554,8 @@ private enum ProgressiveTSSegmentEvent: Sendable {
 /// yields chunks immediately to the consumer task (without blocking URLSession's delegate queue).
 /// When `resumeOffset > 0`, validates `206` `Content-Range` starting at `resumeOffset` and streams
 /// remaining bytes directly without re-probing.
-/// Reuses `EngineTLS.RedirectScrubbingDelegate` and `EngineTLS.resolve` for redirects and TLS.
-private final class ProgressiveTSSegmentDelegate: EngineTLS.RedirectScrubbingDelegate, URLSessionDataDelegate,
+/// Reuses `EngineTLS.TaskDelegate` for redirects, TLS trust, and network trace metrics.
+private final class ProgressiveTSSegmentDelegate: EngineTLS.TaskDelegate, URLSessionDataDelegate,
     @unchecked Sendable
 {
     private enum Verdict {
@@ -2567,7 +2567,6 @@ private final class ProgressiveTSSegmentDelegate: EngineTLS.RedirectScrubbingDel
     private let limit: Int
     private let probeBytes: Int
     private let resumeOffset: Int
-    private let trace: SourceNetworkDiagnostics.Trace
     private let continuation: AsyncStream<ProgressiveTSSegmentEvent>.Continuation
     private var prefixBuffer = Data()
     private var totalBytes = 0
@@ -2587,29 +2586,17 @@ private final class ProgressiveTSSegmentDelegate: EngineTLS.RedirectScrubbingDel
         self.limit = limit
         self.probeBytes = probeBytes
         self.resumeOffset = resumeOffset
-        self.trace = .init(role: .hlsSegment, context: context)
         self.continuation = continuation
-        super.init(mergesIsolatedCookieJar: true)
-    }
-
-    func urlSession(_ session: URLSession, task: URLSessionTask,
-                    didReceive challenge: URLAuthenticationChallenge,
-                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
-        EngineTLS.resolve(challenge, completionHandler: completionHandler)
-    }
-
-    override func urlSession(_ session: URLSession, task: URLSessionTask,
-                             willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
-                             completionHandler: @escaping (URLRequest?) -> Void) {
-        trace.redirect(task: task, response: response, request: request)
-        super.urlSession(session, task: task, willPerformHTTPRedirection: response,
-                         newRequest: request, completionHandler: completionHandler)
+        super.init(
+            mergesIsolatedCookieJar: true,
+            sourceTrace: .init(role: .hlsSegment, context: context)
+        )
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
         self.response = response
-        trace.response(task: dataTask, response: response)
+        sourceTrace?.response(task: dataTask, response: response)
         let http = response as? HTTPURLResponse
         let status = http?.statusCode ?? -1
         if resumeOffset > 0 {
@@ -2690,8 +2677,8 @@ private final class ProgressiveTSSegmentDelegate: EngineTLS.RedirectScrubbingDel
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        trace.completed(task: task, error: verdict == nil ? error : nil,
-                        phase: verdict == .exceeded ? .bodyLimitExceeded : .completed)
+        sourceTrace?.completed(task: task, error: verdict == nil ? error : nil,
+                               phase: verdict == .exceeded ? .bodyLimitExceeded : .completed)
         switch verdict {
         case .refused?:
             if let response {
@@ -2715,9 +2702,5 @@ private final class ProgressiveTSSegmentDelegate: EngineTLS.RedirectScrubbingDel
             }
         }
         continuation.finish()
-    }
-
-    func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
-        trace.metrics(task: task, metrics: metrics)
     }
 }

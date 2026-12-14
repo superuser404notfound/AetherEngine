@@ -133,7 +133,7 @@ enum BoundedFetchReserve {
     static let ceiling = 256 * 1024
 }
 
-private final class BoundedBodyDelegate: EngineTLS.RedirectScrubbingDelegate, URLSessionDataDelegate,
+private final class BoundedBodyDelegate: EngineTLS.TaskDelegate, URLSessionDataDelegate,
     @unchecked Sendable
 {
     enum Outcome {
@@ -149,16 +149,10 @@ private final class BoundedBodyDelegate: EngineTLS.RedirectScrubbingDelegate, UR
     }
 
     private let limit: Int
-    private let trace: SourceNetworkDiagnostics.Trace
     private var buffer = Data()
     private var response: URLResponse?
     private var verdict: Verdict?
-
-    /// Guards the handoff between the caller, which installs the handler, and the session's delegate
-    /// queue, which produces the outcome. Either can be first.
-    private let handoff = NSLock()
-    private var onOutcome: ((Outcome) -> Void)?
-    private var landed: Outcome?
+    private let outcomeHandoff = OneShotOutcomeHandoff<Outcome>()
 
     init(
         limit: Int,
@@ -167,44 +161,20 @@ private final class BoundedBodyDelegate: EngineTLS.RedirectScrubbingDelegate, UR
         mergesIsolatedCookieJar: Bool = false
     ) {
         self.limit = limit
-        trace = .init(role: role, context: context)
-        super.init(mergesIsolatedCookieJar: mergesIsolatedCookieJar)
+        super.init(
+            mergesIsolatedCookieJar: mergesIsolatedCookieJar,
+            sourceTrace: .init(role: role, context: context)
+        )
     }
 
     func installOutcomeHandler(_ handler: @escaping (Outcome) -> Void) {
-        handoff.lock()
-        if let landed {
-            self.landed = nil
-            handoff.unlock()
-            handler(landed)
-            return
-        }
-        onOutcome = handler
-        handoff.unlock()
-    }
-
-    private func deliver(_ outcome: Outcome) {
-        handoff.lock()
-        guard let handler = onOutcome else {
-            landed = outcome
-            handoff.unlock()
-            return
-        }
-        onOutcome = nil
-        handoff.unlock()
-        handler(outcome)
-    }
-
-    func urlSession(_ session: URLSession, task: URLSessionTask,
-                    didReceive challenge: URLAuthenticationChallenge,
-                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void) {
-        EngineTLS.resolve(challenge, completionHandler: completionHandler)
+        outcomeHandoff.install(handler)
     }
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
         self.response = response
-        trace.response(task: dataTask, response: response)
+        sourceTrace?.response(task: dataTask, response: response)
         let status = (response as? HTTPURLResponse)?.statusCode ?? -1
         guard (200..<300).contains(status) else {
             verdict = .refused
@@ -237,33 +207,21 @@ private final class BoundedBodyDelegate: EngineTLS.RedirectScrubbingDelegate, UR
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         // Refusal/body limits deliberately cancel the task; do not report that as user cancellation.
-        trace.completed(task: task, error: verdict == nil ? error : nil,
-                        phase: verdict == .exceeded ? .bodyLimitExceeded : .completed)
+        sourceTrace?.completed(task: task, error: verdict == nil ? error : nil,
+                               phase: verdict == .exceeded ? .bodyLimitExceeded : .completed)
         switch verdict {
         case .refused?:
-            if let response { deliver(.refused(response)) } else { deliver(.failed(URLError(.badServerResponse))) }
+            if let response { outcomeHandoff.deliver(.refused(response)) } else { outcomeHandoff.deliver(.failed(URLError(.badServerResponse))) }
         case .exceeded?:
-            deliver(.exceeded)
+            outcomeHandoff.deliver(.exceeded)
         case nil:
             if let error {
-                deliver(.failed(error))
+                outcomeHandoff.deliver(.failed(error))
             } else if let response {
-                deliver(.body(buffer, response))
+                outcomeHandoff.deliver(.body(buffer, response))
             } else {
-                deliver(.failed(URLError(.badServerResponse)))
+                outcomeHandoff.deliver(.failed(URLError(.badServerResponse)))
             }
         }
-    }
-
-    override func urlSession(_ session: URLSession, task: URLSessionTask,
-                             willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
-                             completionHandler: @escaping (URLRequest?) -> Void) {
-        trace.redirect(task: task, response: response, request: request)
-        super.urlSession(session, task: task, willPerformHTTPRedirection: response,
-                         newRequest: request, completionHandler: completionHandler)
-    }
-
-    func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
-        trace.metrics(task: task, metrics: metrics)
     }
 }

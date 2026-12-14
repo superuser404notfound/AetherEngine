@@ -592,7 +592,7 @@ final class HTTPDiscIOReader: IOReader, SourceTransferCounting, @unchecked Senda
 
 /// One range request's delivery. The decision is made at the response head, where nothing of the body
 /// has been taken yet, and the body is capped at the range that was asked for.
-private final class RangeFetchDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+private final class RangeFetchDelegate: EngineTLS.TaskDelegate, URLSessionDataDelegate, @unchecked Sendable {
     private let offset: Int64
     private let length: Int
     private(set) var response: HTTPURLResponse?
@@ -603,15 +603,7 @@ private final class RangeFetchDelegate: NSObject, URLSessionDataDelegate, @unche
     init(offset: Int64, length: Int) {
         self.offset = offset
         self.length = length
-    }
-
-    func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        didReceive challenge: URLAuthenticationChallenge,
-        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
-    ) {
-        EngineTLS.resolve(challenge, completionHandler: completionHandler)
+        super.init()
     }
 
     func urlSession(

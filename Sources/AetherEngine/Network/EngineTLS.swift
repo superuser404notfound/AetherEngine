@@ -67,13 +67,23 @@ public enum EngineTLS {
     /// `X-Emby-Token`, `Cookie`, `Range` and `Referer` all reached a cross-host
     /// target), so without this a 302 took the host's token wherever it
     /// pointed. A task delegate that implements its own redirect method
-    /// (AVIOReader, SourcePrewarmFetcher) still answers for its task; one that
-    /// does not (the relay's pump) falls back to this.
+    /// still answers for its task; one that does not falls back to this.
     class RedirectScrubbingDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+        let extraHeaders: [String: String]
         let mergesIsolatedCookieJar: Bool
+        let recordsOriginRedirect: Bool
+        let sourceTrace: SourceNetworkDiagnostics.Trace?
 
-        init(mergesIsolatedCookieJar: Bool = false) {
+        init(
+            extraHeaders: [String: String] = [:],
+            mergesIsolatedCookieJar: Bool = false,
+            recordsOriginRedirect: Bool = false,
+            sourceTrace: SourceNetworkDiagnostics.Trace? = nil
+        ) {
+            self.extraHeaders = extraHeaders
             self.mergesIsolatedCookieJar = mergesIsolatedCookieJar
+            self.recordsOriginRedirect = recordsOriginRedirect
+            self.sourceTrace = sourceTrace
             super.init()
         }
 
@@ -84,23 +94,29 @@ public enum EngineTLS {
             newRequest request: URLRequest,
             completionHandler: @escaping (URLRequest?) -> Void
         ) {
+            sourceTrace?.redirect(task: task, response: response, request: request)
             let original = task.originalRequest
             // CFNetwork strips Authorization / Proxy-Authorization before calling willPerformHTTPRedirection
-            // even on same-origin 302s; pass them as extraHeaders so RedirectHeaderPolicy keeps them on
-            // same-origin redirects and scrubs them on cross-origin hops.
-            var originalAuthHeaders: [String: String] = [:]
-            if let auth = original?.value(forHTTPHeaderField: "Authorization") {
-                originalAuthHeaders["Authorization"] = auth
-            }
-            if let proxyAuth = original?.value(forHTTPHeaderField: "Proxy-Authorization") {
-                originalAuthHeaders["Proxy-Authorization"] = proxyAuth
+            // even on same-origin 302s; include them in extraHeaders if not already supplied so
+            // RedirectHeaderPolicy keeps them on same-origin redirects and scrubs them cross-origin.
+            var mergedHeaders = extraHeaders
+            for field in ["Authorization", "Proxy-Authorization"] {
+                if !mergedHeaders.keys.contains(where: { $0.caseInsensitiveCompare(field) == .orderedSame }),
+                   let value = original?.value(forHTTPHeaderField: field) {
+                    mergedHeaders[field] = value
+                }
             }
             var redirected = RedirectHeaderPolicy.redirectRequest(
                 request,
                 originalURL: original?.url,
                 redirectedBy: response.url,
                 originalRange: original?.value(forHTTPHeaderField: "Range"),
-                extraHeaders: originalAuthHeaders)
+                extraHeaders: mergedHeaders)
+            // #388: record the redirect after the policy runs so an https-upgraded hop (#954)
+            // books the origin it actually reaches.
+            if recordsOriginRedirect, let from = original?.url, let to = redirected.url {
+                OriginRequestBudget.shared.noteRedirect(from: from, to: to)
+            }
             if mergesIsolatedCookieJar,
                session.configuration.httpShouldSetCookies,
                session.configuration.httpCookieAcceptPolicy != .never,
@@ -130,9 +146,41 @@ public enum EngineTLS {
         }
     }
 
+    /// Shared per-task delegate base handling TLS trust resolution, redirect header scrubbing,
+    /// optional origin redirect budgeting, and optional network diagnostic trace forwarding.
+    class TaskDelegate: RedirectScrubbingDelegate, @unchecked Sendable {
+        func urlSession(
+            _ session: URLSession,
+            task: URLSessionTask,
+            didReceive challenge: URLAuthenticationChallenge,
+            completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?)
+                -> Void
+        ) {
+            EngineTLS.resolve(challenge, completionHandler: completionHandler)
+        }
+
+        func urlSession(
+            _ session: URLSession,
+            task: URLSessionTask,
+            didFinishCollecting metrics: URLSessionTaskMetrics
+        ) {
+            sourceTrace?.metrics(task: task, metrics: metrics)
+        }
+    }
+
     final class SessionTrustDelegate: RedirectScrubbingDelegate, @unchecked Sendable {
-        override init(mergesIsolatedCookieJar: Bool = false) {
-            super.init(mergesIsolatedCookieJar: mergesIsolatedCookieJar)
+        override init(
+            extraHeaders: [String: String] = [:],
+            mergesIsolatedCookieJar: Bool = false,
+            recordsOriginRedirect: Bool = false,
+            sourceTrace: SourceNetworkDiagnostics.Trace? = nil
+        ) {
+            super.init(
+                extraHeaders: extraHeaders,
+                mergesIsolatedCookieJar: mergesIsolatedCookieJar,
+                recordsOriginRedirect: recordsOriginRedirect,
+                sourceTrace: sourceTrace
+            )
         }
 
         func urlSession(
@@ -143,5 +191,38 @@ public enum EngineTLS {
         ) {
             EngineTLS.resolve(challenge, completionHandler: completionHandler)
         }
+    }
+}
+
+/// Thread-safe one-shot handoff between a caller installing an outcome handler and a
+/// URLSession delegate queue delivering the outcome. Whichever arrives second invokes
+/// the handler exactly once.
+final class OneShotOutcomeHandoff<Outcome>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var handler: ((Outcome) -> Void)?
+    private var landed: Outcome?
+
+    func install(_ handler: @escaping (Outcome) -> Void) {
+        lock.lock()
+        if let landed {
+            self.landed = nil
+            lock.unlock()
+            handler(landed)
+            return
+        }
+        self.handler = handler
+        lock.unlock()
+    }
+
+    func deliver(_ outcome: Outcome) {
+        lock.lock()
+        guard let handler else {
+            landed = outcome
+            lock.unlock()
+            return
+        }
+        self.handler = nil
+        lock.unlock()
+        handler(outcome)
     }
 }

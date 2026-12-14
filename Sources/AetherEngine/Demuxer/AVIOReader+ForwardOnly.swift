@@ -255,8 +255,7 @@ extension AVIOReader {
 
 // MARK: - Streaming Delegate
 
-private final class StreamingDelegate: NSObject, URLSessionDataDelegate {
-    private let sourceTrace: SourceNetworkDiagnostics.Trace
+private final class StreamingDelegate: EngineTLS.TaskDelegate, URLSessionDataDelegate, @unchecked Sendable {
     let onData: @Sendable (Data) -> Void
     let onComplete: @Sendable (Error?) -> Void
     /// Response hook (advisory Content-Length capture on the sequential-origin path).
@@ -266,10 +265,6 @@ private final class StreamingDelegate: NSObject, URLSessionDataDelegate {
     /// that answered, redirects followed: on a source that 302s to an edge target, the refusing
     /// host is not the one the request named (#377).
     let onRefused: (@Sendable (Int, URL?) -> Void)?
-    /// Re-applied across cross-host redirects like every other delegate in this file;
-    /// IPTV origins routinely 302 twice (portal -> panel -> archive host) and the final
-    /// host must still see the caller's User-Agent / auth headers.
-    let extraHeaders: [String: String]
 
     init(
         diagnosticContext: SourceNetworkDiagnostics.Context?,
@@ -279,33 +274,15 @@ private final class StreamingDelegate: NSObject, URLSessionDataDelegate {
         onData: @escaping @Sendable (Data) -> Void,
         onComplete: @escaping @Sendable (Error?) -> Void
     ) {
-        self.extraHeaders = extraHeaders
-        self.sourceTrace = .init(role: .streaming, context: diagnosticContext)
         self.onResponse = onResponse
         self.onRefused = onRefused
         self.onData = onData
         self.onComplete = onComplete
-    }
-
-    func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        willPerformHTTPRedirection response: HTTPURLResponse,
-        newRequest request: URLRequest,
-        completionHandler: @escaping (URLRequest?) -> Void
-    ) {
-        sourceTrace.redirect(task: task, response: response, request: request)
-        completionHandler(redirectPreservingHeaders(
-            task: task, response: response, newRequest: request, extraHeaders: extraHeaders))
-    }
-
-    func urlSession(
-        _ session: URLSession,
-        task: URLSessionTask,
-        didReceive challenge: URLAuthenticationChallenge,
-        completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
-    ) {
-        EngineTLS.resolve(challenge, completionHandler: completionHandler)
+        super.init(
+            extraHeaders: extraHeaders,
+            recordsOriginRedirect: true,
+            sourceTrace: .init(role: .streaming, context: diagnosticContext)
+        )
     }
 
     func urlSession(
@@ -314,7 +291,7 @@ private final class StreamingDelegate: NSObject, URLSessionDataDelegate {
         didReceive response: URLResponse,
         completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
     ) {
-        sourceTrace.response(task: dataTask, response: response)
+        sourceTrace?.response(task: dataTask, response: response)
         // Redirects never reach here (willPerformHTTPRedirection follows them), so anything but
         // a 200/206 is the origin's verdict, not media: a 401/403 refusal, a 404, a 429, a 5xx.
         // Hang up at the header so the error page never enters the stream buffer, where FFmpeg
@@ -334,7 +311,7 @@ private final class StreamingDelegate: NSObject, URLSessionDataDelegate {
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        sourceTrace.completed(task: task, error: error)
+        sourceTrace?.completed(task: task, error: error)
         #if DEBUG
         if let error {
             EngineLog.emit("[AVIOReader] Stream error: \(error.localizedDescription)", category: .demux)
@@ -342,8 +319,4 @@ private final class StreamingDelegate: NSObject, URLSessionDataDelegate {
         #endif
         onComplete(error)
     }
-    func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
-        sourceTrace.metrics(task: task, metrics: metrics)
-    }
-
 }
