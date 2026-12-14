@@ -815,6 +815,11 @@ final class DualLayerVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
     // MARK: - Lifecycle
 
     func open(stream: UnsafeMutablePointer<AVStream>, onFrame: @escaping DecodedFrameHandler) throws {
+        // Single use: refuse before touching `stream`. `prepareOpen` checks again under the same lock.
+        lock.lock()
+        let closed = isClosed
+        lock.unlock()
+        guard !closed else { throw VideoDecoderError.decoderClosed }
         let avgRate = stream.pointee.avg_frame_rate
         let frameRate: Double? = avgRate.num > 0 && avgRate.den > 0 ? Double(avgRate.num) / Double(avgRate.den) : nil
         let hasHVCC = try prepareOpen(
