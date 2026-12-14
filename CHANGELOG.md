@@ -10,6 +10,10 @@ the public-API contract.
 
 ## [Unreleased]
 
+_Nothing yet._
+
+## [7.83.0] - 2026-12-14
+
 ### Added
 
 - **Four per-load options for faster VOD starts and seeks, all off by default.** On a high-bitrate file over a link
