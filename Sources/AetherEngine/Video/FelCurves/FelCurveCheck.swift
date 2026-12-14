@@ -256,8 +256,11 @@ enum FelCheckMetric {
         // One accumulator per worker chunk, not per row: each holds a histogram per candidate.
         let chunks = min(rows.count, max(1, ProcessInfo.processInfo.activeProcessorCount * 2))
         let partials = (0..<chunks).map { _ in Partial(others.count, bins: bins) }
+        // The pictures are locked and only read here, so every worker may share them.
+        let pictures = UncheckedSendable((ref: ref, others: others))
         DispatchQueue.concurrentPerform(iterations: chunks) { c in
           let part = partials[c]
+          let (ref, others) = pictures.value
           for r in stride(from: c, to: rows.count, by: chunks) {
             let y = rows[r]
             let inside = r >= top && r < bottom

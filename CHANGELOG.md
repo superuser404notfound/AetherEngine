@@ -241,6 +241,9 @@ _Nothing yet._
   decoder's memory. The simulator's Metal driver shares such a buffer through `xpc_shmem_create`, which traps
   on memory from `malloc`, so a 4K 10-bit AV1 file stopped the app on its first frames. A simulator now copies
   the picture into the staging buffer first. Devices and the Mac keep reading it in place.
+- **A build with every optional component no longer shows compiler warnings.** Four warnings in the DTS:X
+  decoder, the dual-layer output route and the FEL fold check showed only with the traits on, in an adopter's
+  own build.
 - **The package builds for Mac Catalyst again (AE#1250).** `NormalizationTap` and `BinauralRenderer` use
   `UnsafeMutableAudioBufferListPointer`, which comes from the CoreAudio overlay. iOS and tvOS pull it in through
   AVFoundation and AudioToolbox, Catalyst does not, so both files now import CoreAudio like the other audio files.
