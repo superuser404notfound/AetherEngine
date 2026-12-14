@@ -50,6 +50,9 @@ protocol SoftwareNowPlayingTransport: AnyObject {
     func togglePlayPauseFromRemote()
     /// Next or previous track, answered by the host's handler.
     func performTrackCommand(next: Bool)
+    /// True while a pause command can only mean resume: the session is paused, yet the process still
+    /// plays audio the system counts, so tvOS sends the remote's Play/Pause button as `pause` (AE#1284).
+    var pauseCommandMeansPlay: Bool { get }
     /// The host's chance to answer a command itself. True: handled, the engine does nothing more.
     func interceptRemoteCommand(_ command: NowPlayingRemoteCommand) -> Bool
 }
@@ -60,6 +63,7 @@ extension SoftwareNowPlayingTransport {
     func playFromRemote() { play() }
     func togglePlayPauseFromRemote() { togglePlayPause() }
     func performTrackCommand(next: Bool) {}
+    var pauseCommandMeansPlay: Bool { false }
 }
 
 extension AetherEngine: SoftwareNowPlayingTransport {}
@@ -146,6 +150,11 @@ enum SoftwareNowPlayingPolicy {
 
     @MainActor
     static func perform(_ command: NowPlayingRemoteCommand, on transport: any SoftwareNowPlayingTransport) {
+        var command = command
+        if command == .pause, transport.pauseCommandMeansPlay {
+            EngineLog.emit("[NowPlaying] pause while paused with the Atmos stream held, resuming (AE#1284)", category: .engine)
+            command = .play
+        }
         if transport.interceptRemoteCommand(command) { return }
         switch command {
         case .play: transport.playFromRemote()
