@@ -19,6 +19,11 @@ the public-API contract.
 
 ### Fixed
 
+- **Play/Pause on the Siri Remote resumes again in the first minute of a pause on an Atmos session (AE#1284).** On a
+  tvOS session that keeps the receiver in Dolby Atmos with a silent stream, that stream plays on for 60 s after a pause
+  (#848), and tvOS then sends the button as a pause command. The paused session ignored it, so only Select resumed.
+  The engine now treats a pause that arrives while it is paused and the stream still plays as play.
+
 - **A seek into cached video no longer stalls or refetches when the cached part runs out.** After a seek onto a band
   an earlier producer had left on disk, the active producer stayed where the viewer had been. Forward, it went on
   fetching the region the viewer left, and the gap after the band was asked for only a few seconds before the
