@@ -274,6 +274,56 @@ struct ResidentJumpTargetTests {
         #expect(!provider.takeReadAheadRestart(171), "the dropped restart leaves no read-ahead mark")
     }
 
+    @Test("a queued gap restart still runs when the consumer has reached the gap")
+    func queuedGapRestartRunsWhenTheConsumerReachedTheGap() async throws {
+        // PR #1282 review: two skips onto resident content. The first gap restart (136) is still
+        // restarting when the second jump queues 171, and band 160-170 is served from disk at once,
+        // so AVPlayer asks for 171 before the queue frees up. That request is what the restart is
+        // for; dropping it left the anchor on a restart that never ran and parked the request.
+        let cache = cache(band: 120...135, march: 15...23, otherBands: [160...170])
+        defer { cache.close() }
+        let recorder = Recorder()
+        let gate = Gate()
+        let entered = Recorder()
+        let provider = makeProvider(cache: cache, recorder: recorder, producerBase: 15,
+                                    beforeRestart: { entered.record(0); gate.wait() })
+
+        #expect(await Self.onOwnThread { provider.mediaSegment(at: 23) != nil })
+        #expect(await Self.onOwnThread { provider.mediaSegment(at: 120) != nil })
+        try await waitFor { entered.all.count == 1 }
+        #expect(await Self.onOwnThread { provider.mediaSegment(at: 165) != nil })
+        let gapServe = Task { await Self.onOwnThread { provider.mediaSegment(at: 171) != nil } }
+        try await waitFor { cache.targetIndex == 171 }
+        gate.release()
+        #expect(await gapServe.value)
+        #expect(recorder.all == [136, 171])
+    }
+
+    @Test("a dropped gap restart gives the anchor back")
+    func droppedGapRestartRestoresTheAnchor() async throws {
+        // The second jump's restart (171) queues behind the first (136), then the consumer jumps on
+        // to a third band. The producer never went to 171, so the anchor goes back to 136, and the
+        // seek-deadline check no longer reads 171 as covered.
+        let cache = cache(band: 120...135, march: 15...23, otherBands: [160...170, 175...176])
+        defer { cache.close() }
+        let recorder = Recorder()
+        let gate = Gate()
+        let entered = Recorder()
+        let provider = makeProvider(cache: cache, recorder: recorder, producerBase: 15,
+                                    beforeRestart: { entered.record(0); gate.wait() })
+
+        #expect(await Self.onOwnThread { provider.mediaSegment(at: 23) != nil })
+        #expect(await Self.onOwnThread { provider.mediaSegment(at: 120) != nil })
+        try await waitFor { entered.all.count == 1 }
+        #expect(await Self.onOwnThread { provider.mediaSegment(at: 165) != nil })
+        #expect(await Self.onOwnThread { provider.mediaSegment(at: 175) != nil })
+        gate.release()
+        await Self.onOwnThread { provider.drainResidentGapRestartsForTesting() }
+        #expect(recorder.all == [136])
+        #expect(!provider.activeMarchCovers(171))
+        #expect(provider.activeMarchCovers(140))
+    }
+
     // MARK: - Pure rules
 
     @Test("the decision: a gap before the end that the march will not reach")
@@ -284,6 +334,18 @@ struct ResidentJumpTargetTests {
             gap: 131, segmentCount: 200, producerReachesGap: true))
         #expect(!VideoSegmentProvider.residentTargetNeedsProducerAtGap(
             gap: 200, segmentCount: 200, producerReachesGap: false))
+    }
+
+    @Test("a queued gap restart runs while the consumer is on the band or reading into the gap")
+    func queuedRestartRule() {
+        // Band from 120, gap 136, anchor still 136.
+        #expect(VideoSegmentProvider.queuedGapRestartStillAimed(gap: 136, jumpTarget: 120, anchor: 136, consumerTarget: 125))
+        #expect(VideoSegmentProvider.queuedGapRestartStillAimed(gap: 136, jumpTarget: 120, anchor: 136, consumerTarget: 136))
+        #expect(VideoSegmentProvider.queuedGapRestartStillAimed(gap: 136, jumpTarget: 120, anchor: 136, consumerTarget: 138))
+        #expect(!VideoSegmentProvider.queuedGapRestartStillAimed(gap: 136, jumpTarget: 120, anchor: 136, consumerTarget: 139))
+        #expect(!VideoSegmentProvider.queuedGapRestartStillAimed(gap: 136, jumpTarget: 120, anchor: 136, consumerTarget: 119))
+        // A newer restart took the anchor.
+        #expect(!VideoSegmentProvider.queuedGapRestartStillAimed(gap: 136, jumpTarget: 120, anchor: 60, consumerTarget: 125))
     }
 
     @Test("march coverage below the anchor needs a resident run that reaches it")

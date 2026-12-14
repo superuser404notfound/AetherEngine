@@ -2050,16 +2050,28 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
             + "producer (march front \(activeMarchFront)) will not reach seg\(gap); restarting it at the gap",
             category: .session
         )
-        lastRestartIndex = gap
+        // Set before the restart runs, so a request for the gap meanwhile rides it instead of
+        // firing its own. The anchor it replaces comes back if the restart is dropped.
+        stateLock.lock()
+        let replacedAnchor = _lastRestartIndex
+        _lastRestartIndex = gap
+        stateLock.unlock()
         requestRunLock.lock()
         if readAheadRestarts.count > 32 { readAheadRestarts.removeAll() }
         readAheadRestarts.insert(gap)
         requestRunLock.unlock()
         residentGapRestartQueue.async { [weak self] in
             guard let self, let restart = self.restartHandler else { return }
-            // A newer jump or restart has moved on from this band: its own decision stands.
-            let target = self.cache.targetIndex
-            guard self.lastRestartIndex == gap, target >= index, target < gap else {
+            // A restart queued behind a slow one can find the consumer already at the gap: the band
+            // was served from disk meanwhile. That is what it is for, so it still runs. It is dropped
+            // only when a newer restart took the anchor, or the consumer jumped off this band.
+            let stillAimed = Self.queuedGapRestartStillAimed(
+                gap: gap, jumpTarget: index, anchor: self.lastRestartIndex,
+                consumerTarget: self.cache.targetIndex)
+            guard stillAimed else {
+                self.stateLock.lock()
+                if self._lastRestartIndex == gap { self._lastRestartIndex = replacedAnchor }
+                self.stateLock.unlock()
                 self.requestRunLock.lock()
                 self.readAheadRestarts.remove(gap)
                 self.requestRunLock.unlock()
@@ -2068,6 +2080,13 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
             restart(gap)
             self.cache.resetHighWaterForRestart()
         }
+    }
+
+    /// Whether a queued gap restart still runs: no newer restart has taken the anchor, and the
+    /// consumer is still on the band or reading on into its gap (the read-on bound of
+    /// `requestContinuesRun`).
+    static func queuedGapRestartStillAimed(gap: Int, jumpTarget: Int, anchor: Int, consumerTarget: Int) -> Bool {
+        anchor == gap && consumerTarget >= jumpTarget && consumerTarget <= gap + 2
     }
 
     /// Returns once every gap restart queued so far has run or been dropped.

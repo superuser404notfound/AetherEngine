@@ -357,6 +357,7 @@ Now `VideoSegmentProvider.aimProducerPastResidentTarget` restarts the producer a
 - Starts after the band, so nothing on disk is fetched again.
 - Runs off the thread serving the target, which is served from disk meanwhile.
 - Is not published as a seek, because the picture is not moving there.
+- Still runs when it was queued behind another restart and the consumer has meanwhile reached the gap (a band served from disk is read in moments). It is dropped when a newer restart has taken over or the consumer has jumped off the band, and the producer's restart point goes back to what it was.
 - Is skipped when the active producer's march reaches the gap, when the band reaches the end of the title, and on live and sequential origins. A march that reaches the gap covers a short skip inside the producer's own output, and the Continuous-Audio handover refetch about 7 to 10 segments back into what the pump is still writing, where a restart re-arms the FLAC bridge and glitches the audio.
 
 The seek-deadline check (`activeMarchCovers`) counts a resident target whose band reaches the producer's restart point as covered, so a slow landing on such a target does not re-anchor the producer back onto the band.
