@@ -312,6 +312,7 @@ struct OriginRequestBudgetAbortTests {
             ))
         }
         try await waitFor { budget.snapshot(for: videoCDN)?.waiting == 1 || videoOutcome.done }
+        try #require(!videoOutcome.done, "the video waiter left before it parked")
         // Portal must NOT be held idle while video waits on videoCDN.
         #expect(budget.snapshot(for: portal)?.inflight == 0)
         let companionRefresh = budget.tryAcquire(for: portal, label: "companion-playlist")
@@ -391,6 +392,7 @@ struct OriginRequestBudgetAbortTests {
             ))
         }
         try await waitFor { tokenBudget.snapshot(for: url)?.waiting == 1 || waiterRes.done }
+        try #require(!waiterRes.done, "the waiter left before it parked")
         slotAbort.abort()
         try await waitFor { waiterRes.done }
         #expect(waiterRes.ticket == nil)
@@ -670,6 +672,7 @@ struct OriginRequestBudgetAbortTests {
             multiDone.set()
         }
         try await waitFor { budget.snapshot(for: cdn)?.waiting == 1 || multiDone.value }
+        try #require(!multiDone.value, "the MultiWaiter left before it parked")
 
         // The waiter saw the portal free when it queued; it sees the CDN free on this release while
         // the portal is busy, so it has now seen every head free.
