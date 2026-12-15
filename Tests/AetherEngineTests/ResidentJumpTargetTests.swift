@@ -308,10 +308,14 @@ struct ResidentJumpTargetTests {
         #expect(await Self.onOwnThread { provider.mediaSegment(at: 120) != nil })
         try await waitFor { entered.all.count == 1 }
         #expect(await Self.onOwnThread { provider.mediaSegment(at: 165) != nil })
-        let gapServe = Task { await Self.onOwnThread { provider.mediaSegment(at: 171) != nil } }
-        try await waitFor { cache.targetIndex == 171 }
-        gate.release()
-        #expect(await gapServe.value)
+        // The serve for 171 rides the held restart for repositionRideCapSeconds (5 s here). Releasing
+        // from a waitFor on the cooperative pool missed that window in the full suite on a
+        // one-thread pool (119-154 s runs in CI), so the release waits on a thread of its own.
+        Thread.detachNewThread {
+            while cache.targetIndex != 171 { usleep(1_000) }
+            gate.release()
+        }
+        #expect(await Self.onOwnThread { provider.mediaSegment(at: 171) != nil })
         #expect(recorder.all == [136, 171])
     }
 
