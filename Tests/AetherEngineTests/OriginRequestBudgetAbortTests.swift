@@ -336,10 +336,12 @@ struct OriginRequestBudgetAbortTests {
         let r1 = MultiResult()
         Thread.detachNewThread {
             r1.finish(redirectBudget.acquireAll(
-                for: cdnC, parents: [portalB], label: "r1", timeout: 5, overcommit: .pacerOnly
+                for: cdnC, parents: [portalB], label: "r1", timeout: 60, overcommit: .pacerOnly
             ))
         }
-        try await waitFor { redirectBudget.snapshot(for: cdnC)?.waiting == 1 }
+        // 60 s and the `done` exit for the reason in fifoArrivalOrderPreventsMutualWaiterStarvation: a
+        // starved poll must not outlast the waiter and then wait for a `waiting == 1` that never comes.
+        try await waitFor { redirectBudget.snapshot(for: cdnC)?.waiting == 1 || r1.done }
         // Fold cdnC under portalA while r1 is parked, then release tempC so 1 slot per chain is free.
         redirectBudget.noteRedirect(from: portalA, to: cdnC)
         redirectBudget.release(tempC)
@@ -446,7 +448,11 @@ struct OriginRequestBudgetAbortTests {
 
         // The waiters' timeouts only bound a real starvation: the barging loops keep running until the
         // waiter is served, so a starved waiter still fails at its timeout. At 0.5 and 0.6 s a loaded CI
-        // runner ran past them between steps and failed a fair grant (CI, 2026-12-12).
+        // runner ran past them between steps and failed a fair grant (CI, 2026-12-12). At 5 s the
+        // one-thread pool left the `waiting == 1` poll unscheduled until the waiter had timed out, and
+        // the poll then waited forever (extended CI, main 8c8300064). Two waits of 60 s stay inside the
+        // suite's 3 min limit, and each poll also ends once its waiter is done.
+        let waiterTimeout: TimeInterval = 60
         let budget = OriginRequestBudget()
         let portal = URL(string: "https://portal.fair.example/master.m3u8")!
         let cdn = URL(string: "https://cdn.fair.example/seg.ts")!
@@ -460,10 +466,10 @@ struct OriginRequestBudgetAbortTests {
         let playlistDone = FlagBox(false)
         Thread.detachNewThread {
             playlistTicketsBox.value = budget.acquireAll(
-                for: portal, parents: [portal], label: "playlist", timeout: 5, overcommit: .pacerOnly)
+                for: portal, parents: [portal], label: "playlist", timeout: waiterTimeout, overcommit: .pacerOnly)
             playlistDone.value = true
         }
-        try await waitFor { budget.snapshot(for: portal)?.waiting == 1 }
+        try await waitFor { budget.snapshot(for: portal)?.waiting == 1 || playlistDone.value }
 
         let stopLoop = FlagBox(false)
         for idx in 0..<2 {
@@ -477,7 +483,7 @@ struct OriginRequestBudgetAbortTests {
                 }
             }
         }
-        try await waitFor { (budget.snapshot(for: portal)?.waiting ?? 0) >= 2 }
+        try await waitFor { (budget.snapshot(for: portal)?.waiting ?? 0) >= 2 || playlistDone.value }
         budget.release(seed)
 
         try await waitFor { playlistDone.value }
@@ -496,10 +502,10 @@ struct OriginRequestBudgetAbortTests {
         let multiDone = FlagBox(false)
         Thread.detachNewThread {
             multiResultBox.value = budget.acquireAll(
-                for: cdn, parents: [portal], label: "multi", timeout: 5, overcommit: .pacerOnly)
+                for: cdn, parents: [portal], label: "multi", timeout: waiterTimeout, overcommit: .pacerOnly)
             multiDone.value = true
         }
-        try await waitFor { budget.snapshot(for: cdn)?.waiting == 1 }
+        try await waitFor { budget.snapshot(for: cdn)?.waiting == 1 || multiDone.value }
 
         let stopSingles = FlagBox(false)
         let portalBarged = FlagBox(0)
