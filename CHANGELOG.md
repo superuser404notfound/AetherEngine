@@ -24,6 +24,10 @@ the public-API contract.
 
 ### Fixed
 
+- **RealVideo B pictures play at their own time (FFmpegBuild 4.1.4).** The `.rm` / `.rmvb` demuxer asks for
+  timestamp parsing, but FFmpegBuild left the `rv34` parser out, so a B picture carried the time of the reference
+  picture after it plus 1 to 3 ms, and several pictures competed for one refresh. FFmpegBuild 4.1.4 builds the
+  parser in (FFmpegBuild#17).
 - **On the software route, a seek made while the previous one is still loading no longer waits for it.** The read for
   the old position held the demuxer's lock until its first bytes arrived, and only then could the new seek reposition.
   A cache-miss seek now ends that packet read first, and the read lifts the interrupt as it returns. A reposition or
