@@ -26,9 +26,10 @@ the public-API contract.
 
 - **On the software route, a seek made while the previous one is still loading no longer waits for it.** The read for
   the old position held the demuxer's lock until its first bytes arrived, and only then could the new seek reposition.
-  A cache-miss seek now ends that read first (`interruptActiveRead()`, as the native restart already does), and the
-  reposition lifts the interrupt. Measured with `aetherctl --sw --host-calls rescrub` against an origin that holds
-  every new range 6 s: playing again at the second target after 2.9 to 3.0 s, instead of 9.2 to 9.5 s.
+  A cache-miss seek now ends that packet read first, and the read lifts the interrupt as it returns. A reposition or
+  Matroska Cues load in progress is never cut, and a queued seek that a newer one replaced no longer runs. Measured
+  with `aetherctl --sw --host-calls rescrub` against an origin that holds every new range 6 s: playing again at the
+  second target after 2.9 to 3.0 s, instead of 9.2 to 9.5 s.
 
 ## [7.83.1] - 2026-12-15
 
