@@ -1946,9 +1946,9 @@ final class SoftwarePlaybackHost {
         refreshSnapKeyframes()
         // AE#395: the route this session plays into, the counterpart of the native host's line. Without
         // it a silent software session on a long-latency route and an audible one on HDMI log the same.
-        if let route = AudioRouteDescription.current() {
-            EngineLog.emit("[SoftwarePlaybackHost] audioRoute \(route) (session start, live=\(isLive))",
-                           category: .swPlayback)
+        // Read off the main actor (AE#1287).
+        AudioRouteDescription.log(category: .swPlayback) { [isLive] in
+            "[SoftwarePlaybackHost] audioRoute \($0) (session start, live=\(isLive))"
         }
 
         // Reset the live feeder state for the new session.

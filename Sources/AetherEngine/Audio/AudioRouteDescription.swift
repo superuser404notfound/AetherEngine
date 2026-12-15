@@ -37,7 +37,44 @@ enum AudioRouteDescription {
         #endif
     }
 
+    /// AE#1287: every route read for a log line runs here, never on the main actor. The session
+    /// getters are synchronous XPC calls to the audio server, and right after a load (or a return to
+    /// the foreground) the HDMI or AirPlay route is renegotiating and the server takes 2 to 5 s to
+    /// answer. Field hang reports caught the main thread blocked in `current()` that long. Serial, so
+    /// one read is outstanding at a time and the lines keep their order.
+    static let readQueue = DispatchQueue(label: "com.aetherengine.audioroute.read", qos: .utility)
+
+    /// Reads the route on `readQueue` and logs the line `line` builds from it. Returns at once.
+    static func log(
+        category: EngineLog.Category,
+        read: @escaping @Sendable () -> String? = { current() },
+        _ line: @escaping @Sendable (String) -> String
+    ) {
+        readQueue.async {
+            guard let route = read() else { return }
+            EngineLog.emit(line(route), category: category)
+        }
+    }
+
     #if os(iOS) || os(tvOS)
+    /// The channel counts the native host's downmix warnings compare a track against.
+    struct Channels: Sendable {
+        /// The first port's channel count or the session's output count, whichever is larger.
+        let current: Int
+        let maximum: Int
+    }
+
+    /// `Channels`, read on `readQueue` (AE#1287).
+    static func channels() async -> Channels {
+        await AVFoundationOffMain.read((), on: readQueue) { _ in
+            let session = AVAudioSession.sharedInstance()
+            return Channels(
+                current: max(session.currentRoute.outputs.first?.channels?.count ?? 0,
+                             session.outputNumberOfChannels),
+                maximum: session.maximumOutputNumberOfChannels)
+        }
+    }
+
     private static func portDescription(_ port: AVAudioSessionPortDescription) -> String {
         var fields = ["ch=\(port.channels?.count ?? -1)"]
         if let labels = port.channels?.map(\.channelLabel), !labels.isEmpty {
@@ -72,16 +109,15 @@ enum AudioRouteDescription {
         _ = NotificationCenter.default.addObserver(
             forName: AVAudioSession.routeChangeNotification, object: session, queue: nil
         ) { note in
+            // `queue: nil` runs this on the posting thread, which can be main (AE#1287): read on `readQueue`.
             let reason = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt).map(String.init) ?? "?"
-            guard let route = current() else { return }
-            EngineLog.emit("[AetherEngine] audioRoute changed reason=\(reason) \(route)", category: .engine)
+            AudioRouteDescription.log(category: .engine) { "[AetherEngine] audioRoute changed reason=\(reason) \($0)" }
         }
         for (name, what) in [(AVAudioSession.renderingModeChangeNotification, "rendering mode"),
                              (AVAudioSession.renderingCapabilitiesChangeNotification, "rendering capabilities"),
                              (AVAudioSession.spatialPlaybackCapabilitiesChangedNotification, "spatial playback")] {
             _ = NotificationCenter.default.addObserver(forName: name, object: session, queue: nil) { _ in
-                guard let route = current() else { return }
-                EngineLog.emit("[AetherEngine] audioRoute \(what) changed \(route)", category: .engine)
+                AudioRouteDescription.log(category: .engine) { "[AetherEngine] audioRoute \(what) changed \($0)" }
             }
         }
     }()

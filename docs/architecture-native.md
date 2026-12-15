@@ -32,7 +32,7 @@ Contents:
 - [Native route variants](#native-route-variants): remote HLS bypass, HLS ingest, MPEG-DASH
 - [Trick play and scrub stills](#trick-play-and-scrub-stills)
 - [Subtitle cue pipeline](#subtitle-cue-pipeline): harvest, prefetch, PGS ends, holes, landings
-- [Audio routes and object audio](#audio-routes-and-object-audio)
+- [Audio routes and object audio](#audio-routes-and-object-audio) and [audio route lines](#audio-route-lines)
 - [App backgrounding](#app-backgrounding)
 - [Now Playing routes](#now-playing-routes)
 - [Source connections](#source-connections)
@@ -973,6 +973,14 @@ Terms in the table: JOC is the object-audio extension of E-AC-3 (Atmos in stream
 - **Gates.** It needs the `TrueHDObjectAudio` / `DTSXObjectAudio` package traits (off by default), 48 kHz and OS 26 or later. TrueHD must be marked Atmos by FFmpeg, and DTS-HD MA must decode as DTS:X. Anything else, or any failure to start, keeps the bridge (or the PCM decode).
 
 See [TrueHD Atmos with heights](formats.md#truehd-atmos-with-heights) and [DTS:X with heights](formats.md#dtsx-with-heights).
+
+### Audio route lines
+
+**The route is never read on the main actor for a log line.** The `audioRoute` lines (native `readyToPlay` and `settled`, the software session start, every route, rendering-mode and spatial change) and the route counts the native downmix warnings compare against all go through `AudioRouteDescription.readQueue`, one serial utility queue.
+
+The reason is the audio server. Every `AVAudioSession` getter is a synchronous XPC call to it, and right after a load or a return to the foreground the HDMI or AirPlay route is renegotiating. Field hang reports caught the main thread blocked 2.5 to 5.5 s in these reads, mostly on Apple TV 4K (AE#1287).
+
+The queue is serial, so one read is outstanding at a time and the lines keep their order. Use `AudioRouteDescription.log` for a new route line, and `AudioRouteDescription.channels()` when code needs the counts.
 
 ## App backgrounding
 

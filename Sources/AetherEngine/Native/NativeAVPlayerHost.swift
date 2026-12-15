@@ -3628,11 +3628,7 @@ final class NativeAVPlayerHost {
             }
         }
         guard isFLAC, trackChannels > 2 else { return }
-        let session = AVAudioSession.sharedInstance()
-        let routeChannels = max(
-            session.currentRoute.outputs.first?.channels?.count ?? 0,
-            session.outputNumberOfChannels
-        )
+        let routeChannels = await AudioRouteDescription.channels().current
         guard routeChannels > 0, routeChannels < trackChannels else { return }
         EngineLog.emit(
             "[NativeAVPlayerHost] #\(sid) WARNING: FLAC bridge produced \(trackChannels)-channel "
@@ -3679,14 +3675,11 @@ final class NativeAVPlayerHost {
             }
         }
         guard !codecID.isEmpty else { return }
-        let session = AVAudioSession.sharedInstance()
-        let routeChannels = max(
-            session.currentRoute.outputs.first?.channels?.count ?? 0,
-            session.outputNumberOfChannels
-        )
+        let route = await AudioRouteDescription.channels()
+        let routeChannels = route.current
         guard surroundDownmixSuspected(
             trackChannels: trackChannels, routeChannels: routeChannels,
-            maximumRouteChannels: session.maximumOutputNumberOfChannels
+            maximumRouteChannels: route.maximum
         ) else { return }
         EngineLog.emit(
             "[NativeAVPlayerHost] #\(sid) WARNING: \(codecID) \(trackChannels)-channel "
@@ -3717,8 +3710,8 @@ final class NativeAVPlayerHost {
     /// Dump audio route channel capability post-load (route renegotiates on asset load; pre-load poll is stale). outputNumberOfChannels is the actual LPCM limit; EAC3/Atmos bypasses it via bitstream tunnel.
     nonisolated private static func dumpAudioRoute(sid: Int, phase: String) {
         // AE#684: the route's own latency rides on the line, per item, beside the item's start.
-        guard let route = AudioRouteDescription.current() else { return }
-        EngineLog.emit("[NativeAVPlayerHost] #\(sid) audioRoute \(route) (\(phase))", category: .engine)
+        // AE#1287: read off the main actor, these are the moments the route renegotiates.
+        AudioRouteDescription.log(category: .engine) { "[NativeAVPlayerHost] #\(sid) audioRoute \($0) (\(phase))" }
     }
 
     /// Read sr/ch/bits/layoutTag from CMAudioFormatDescription. Layout tag diagnoses where downmix occurs: unknown/stereo tag = AVPlayer parse layer; correct 7.1 tag = route/soundbar layer.
