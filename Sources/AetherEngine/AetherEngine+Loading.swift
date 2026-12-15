@@ -2362,7 +2362,7 @@ extension AetherEngine {
             writeRendererChannelPreference(wanted: prefCh, maxOutput: maxCh, reason: "renderer activation")
         }
         // The latency an active session reports is the one the clock start needs (AE#1287).
-        AudioRouteDescription.outputLatency.store(session.outputLatency)
+        AudioRouteDescription.routeCache.storeOutputLatency(session.outputLatency)
         EngineLog.emit("[AetherEngine] renderer audio session active: sourceCh=\(sourceChannels?.formatted() ?? "unknown") maxChannels=\(maxCh) preferred=\(session.preferredOutputNumberOfChannels) output=\(session.outputNumberOfChannels)", category: .engine)
     }
     #endif

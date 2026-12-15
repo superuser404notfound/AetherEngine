@@ -982,10 +982,10 @@ The reason is the audio server. Every `AVAudioSession` getter is a synchronous X
 
 The queue is serial, so one read is outstanding at a time and the lines keep their order. Use `AudioRouteDescription.log` for a new route line, and `AudioRouteDescription.channels()` when code needs the counts.
 
-Two reads that steer playback follow the same rule:
+Two reads that steer playback follow the same rule. They go through one shared cache, `AudioRouteDescription.routeCache`. It reads the ports and the output latency on that queue, holds them in memory and reads again on every route change. It is first filled at engine setup.
 
-- **`AtmosOutputActivator`** reads the route's ports on that queue when it attaches and on every route change, and acts when they land. Play and pause use the ports it already has. Until the first read lands the route counts as empty, so the silent Atmos stream stays off, as it does for a route in transition.
-- **The renderer's clock start** (`AudioOutput`) needs the route's output latency to choose a start on the host clock or an unscheduled one. It reads a cache (`AudioRouteDescription.outputLatency`) instead of the session. The cache is filled when the renderer session goes active and refreshed on the queue at every route change. With no value yet the start is unscheduled, which is correct on every route.
+- **`AtmosOutputActivator`** takes the route's ports from the cache, so a play right after attach still starts the silent Atmos stream inside that call. It runs again whenever a read lands, which is how it follows a route change. Before the very first read the route counts as empty and the stream stays off, as for a route in transition.
+- **The renderer's clock start** (`AudioOutput`) needs the route's output latency to choose a start on the host clock or an unscheduled one. It takes it from the cache. When the renderer session goes active, `applyRendererAudioSession` stores the active session's value, and a read queued before that cannot overwrite it. With no value yet the start is unscheduled, which is correct on every route.
 
 ## App backgrounding
 

@@ -52,7 +52,7 @@ final class AudioOutput: @unchecked Sendable {
 
     init(outputLatency: @escaping @Sendable () -> Double? = AudioOutput.sessionOutputLatency) {
         self.outputLatency = outputLatency
-        AudioRouteDescription.outputLatency.refresh()
+        AudioRouteDescription.routeCache.refresh()
         renderer = AVSampleBufferAudioRenderer()
         synchronizer = AVSampleBufferRenderSynchronizer()
         synchronizer.addRenderer(renderer)
@@ -754,7 +754,7 @@ final class AudioOutput: @unchecked Sendable {
     /// resume, on the main actor, while the session getter can wait seconds on the audio server.
     static let sessionOutputLatency: @Sendable () -> Double? = {
         #if os(iOS) || os(tvOS)
-        AudioRouteDescription.outputLatency.seconds
+        AudioRouteDescription.routeCache.outputLatency
         #else
         0
         #endif

@@ -56,47 +56,96 @@ enum AudioRouteDescription {
         }
     }
 
-    /// AE#1287: the route's output latency for the renderer's clock start, which runs under
-    /// `AudioOutput`'s lock and, on a seek or resume, on the main actor. Stored when the renderer
-    /// session goes active (`applyRendererAudioSession`, already off the main actor) and refreshed on
-    /// `readQueue` at every route change, so a start only reads memory. nil until the first read.
-    static let outputLatency = OutputLatencyCache()
+    /// AE#1287: the route as the engine's playback decisions need it, read on `readQueue` and kept in
+    /// memory, so a decision on the main actor or under a lock never waits on the audio server. The
+    /// shared cache starts observing route changes on its first `refresh()` and re-reads on each, then
+    /// posts `didRefresh` on the main queue. Its users: `AtmosOutputActivator` (the ports) and the
+    /// renderer's clock start in `AudioOutput` (the output latency).
+    static let routeCache = RouteCache()
 
-    final class OutputLatencyCache: @unchecked Sendable {
+    final class RouteCache: @unchecked Sendable {
+        /// Posted on the main queue after a read landed, with the cache as the object.
+        static let didRefresh = Notification.Name("AetherEngine.AudioRouteDescription.RouteCache.didRefresh")
+
+        private let readPorts: @Sendable () -> [String]
+        private let readLatency: @Sendable () -> Double?
+        private let observesRouteChanges: Bool
         private let lock = NSLock()
-        private var value: Double?
+        private var ports: [String]?
+        private var latency: Double?
+        /// Bumped by `storeOutputLatency`: a read queued before it must not land over the value it stored.
+        private var latencyEpoch: UInt64 = 0
         private var observing = false
 
-        /// The last latency read, in seconds.
-        var seconds: Double? { lock.withLock { value } }
-
-        func store(_ seconds: Double) {
-            lock.withLock { value = seconds }
+        init(readPorts: @escaping @Sendable () -> [String] = RouteCache.sessionPorts,
+             readLatency: @escaping @Sendable () -> Double? = RouteCache.sessionLatency,
+             observesRouteChanges: Bool = true) {
+            self.readPorts = readPorts
+            self.readLatency = readLatency
+            self.observesRouteChanges = observesRouteChanges
         }
 
-        /// Reads the latency on `readQueue`, and from the first call on also after every route change.
-        func refresh() {
-            #if os(iOS) || os(tvOS)
-            let install = lock.withLock {
+        /// The output port types as last read, nil before the first read landed.
+        var outputPortTypes: [String]? { lock.withLock { ports } }
+
+        /// The output latency in seconds as last read or stored, nil before either.
+        var outputLatency: Double? { lock.withLock { latency } }
+
+        /// For a caller that is already off the main actor and has just read the session, the way
+        /// `applyRendererAudioSession` reads it right after activation.
+        func storeOutputLatency(_ seconds: Double) {
+            lock.withLock {
+                latency = seconds
+                latencyEpoch &+= 1
+            }
+        }
+
+        /// Reads the route on `readQueue`, posts `didRefresh`, then calls `then` on the main queue.
+        func refresh(then: (@MainActor @Sendable () -> Void)? = nil) {
+            let install = observesRouteChanges && lock.withLock {
                 defer { observing = true }
                 return !observing
             }
+            #if os(iOS) || os(tvOS)
             if install {
                 _ = NotificationCenter.default.addObserver(
                     forName: AVAudioSession.routeChangeNotification, object: nil, queue: nil
-                ) { [weak self] _ in self?.read() }
+                ) { [weak self] _ in self?.refresh() }
             }
-            read()
+            #else
+            _ = install
+            #endif
+            let epoch = lock.withLock { latencyEpoch }
+            readQueue.async { [self] in
+                let ports = readPorts()
+                let latency = readLatency()
+                lock.withLock {
+                    self.ports = ports
+                    if latencyEpoch == epoch, let latency { self.latency = latency }
+                }
+                // `main.async`, not a Task: landings keep the order of their reads.
+                DispatchQueue.main.async {
+                    NotificationCenter.default.post(name: Self.didRefresh, object: self)
+                    if let then { MainActor.assumeIsolated(then) }
+                }
+            }
+        }
+
+        static let sessionPorts: @Sendable () -> [String] = {
+            #if os(iOS) || os(tvOS)
+            AVAudioSession.sharedInstance().currentRoute.outputs.map(\.portType.rawValue)
+            #else
+            []
             #endif
         }
 
-        #if os(iOS) || os(tvOS)
-        private func read() {
-            readQueue.async { [weak self] in
-                self?.store(AVAudioSession.sharedInstance().outputLatency)
-            }
+        static let sessionLatency: @Sendable () -> Double? = {
+            #if os(iOS) || os(tvOS)
+            AVAudioSession.sharedInstance().outputLatency
+            #else
+            0
+            #endif
         }
-        #endif
     }
 
     #if os(iOS) || os(tvOS)
