@@ -317,6 +317,15 @@ So the feeder watches a resume with the join's rule (`SoftwareLiveJoinPolicy`, m
 
 Why: the resume and the catch-up used to move the clock twice within a moment, a start and then a flush with a 2.5 s jump. On a Belkin Soundform 2 over AirPlay the pause had just torn the receiver's stream down, and the second move landed while it was still coming back. The speaker stayed silent with 3 to 4 s of audio queued and the clock running. HDMI played on.
 
+**A clock that runs and does not move is restarted (AE#1261).** After a second resume over the same AirPlay route, the synchronizer read rate 1.00 and stayed at one time for six seconds, with 4 s of audio queued. No frame was shown, because frames wait for the clock. The AE#549 check in `RendererClockResume` only sees a clock whose rate fell to zero, so nothing noticed. `RendererClockStallWatch` now watches the live feeder's clock readings:
+
+- If the rate is above zero, the clock has not moved for `stallSeconds` (3 s) and at least 0.5 s of audio is queued, the clock is stopped where it stands.
+- Half a second later it is started again at the same place, the way a pause and play by hand brought the reported session back.
+- If the clock is running again by then (a host play landed in between), there is no second start. A doubled start is what once left an AirPlay synchronizer 43 s stale.
+- A clock that is still stuck after three restarts is left alone, with one log line.
+
+The 3 s wait is longer than the 2 s output latency an AirPlay route reports, so a slow but normal start is not counted. The log lines start with `[SWHost] AE#1261:`.
+
 Diagnose with `aetherctl play --audio-stats` (see [cli.md](cli.md)).
 
 ### Software renderer retirement

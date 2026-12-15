@@ -278,3 +278,91 @@ enum SoftwareLiveResumeStart {
         now - heldSince >= maximumHoldSeconds
     }
 }
+
+/// AE#1261: a master clock that runs at a rate above zero and does not move.
+///
+/// `RendererClockResume` (AE#549) only catches a clock whose rate fell to zero. Field log (NowSeen 2.7,
+/// Apple TV 4K, tvOS 27.3, Belkin Soundform 2 over AirPlay): the second resume of a live rebuffer set
+/// rate 1 at 10779.719 s, CoreMedia re-anchored the timebase at 15.721 s, and the synchronizer then read
+/// rate 1.00 and 10779.72 s for six seconds with 4 s of audio queued. No frame was displayed and nothing
+/// noticed. A pause and play by hand brought the session back, so this does the same: stop the clock,
+/// wait `parkSeconds`, start it again where it stands.
+///
+/// The wait before acting is longer than an AirPlay route's 2 s output latency, so an ordinary start on
+/// that route is never mistaken for a stall. The attempts per stall are capped: a clock that will not
+/// move after that has a cause a restart does not reach, and the log says so instead of looping.
+struct RendererClockStallWatch {
+
+    enum Action: Equatable {
+        case none
+        /// Stop the clock where it stands.
+        case park
+        /// Start the clock it stopped, where it stands.
+        case restart(attempt: Int)
+        /// The last attempt did not move the clock either. Reported once per stall.
+        case gaveUp
+    }
+
+    static let stallSeconds: TimeInterval = 3
+    static let parkSeconds: TimeInterval = 0.5
+    static let minimumLeadSeconds = 0.5
+    static let maximumAttempts = 3
+    /// A clock reading that moved less than this since the last one has not moved.
+    static let movementEpsilon = 0.01
+
+    private var lastClock = Double.nan
+    private var stillSince: TimeInterval?
+    private var parkedAt: TimeInterval?
+    private var attempts = 0
+    private var reportedGivingUp = false
+
+    /// - Parameters:
+    ///   - eligible: the clock is armed and nobody else owns its rate (no host pause, no rebuffer hold).
+    ///   - rate: the synchronizer's own rate.
+    mutating func observe(clockSeconds clock: Double, rate: Float, leadSeconds lead: Double,
+                          eligible: Bool, now: TimeInterval) -> Action {
+        guard eligible else {
+            self = RendererClockStallWatch()
+            return .none
+        }
+        if let parkedAt {
+            guard now - parkedAt >= Self.parkSeconds else { return .none }
+            self.parkedAt = nil
+            attempts += 1
+            lastClock = clock
+            stillSince = now
+            // A clock that runs again was started by someone else meanwhile (a host play after a
+            // pause). A second start on top of theirs is the doubled start that left an AirPlay
+            // synchronizer 43 s stale. The rate is read a park later than the stop, so it has landed.
+            return rate == 0 ? .restart(attempt: attempts) : .none
+        }
+        guard rate > 0, clock.isFinite else {
+            lastClock = .nan
+            stillSince = nil
+            return .none
+        }
+        guard lastClock.isFinite else {
+            lastClock = clock
+            stillSince = now
+            return .none
+        }
+        if abs(clock - lastClock) > Self.movementEpsilon {
+            // Only a clock that really moved ends the stall and its count; a rate that read 0 for a
+            // moment after a restart does not.
+            lastClock = clock
+            stillSince = now
+            attempts = 0
+            reportedGivingUp = false
+            return .none
+        }
+        guard let stillSince, now - stillSince >= Self.stallSeconds,
+              lead.isFinite, lead >= Self.minimumLeadSeconds else { return .none }
+        guard attempts < Self.maximumAttempts else {
+            if reportedGivingUp { return .none }
+            reportedGivingUp = true
+            return .gaveUp
+        }
+        parkedAt = now
+        return .park
+    }
+}

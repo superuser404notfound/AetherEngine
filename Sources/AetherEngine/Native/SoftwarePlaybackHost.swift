@@ -3969,6 +3969,8 @@ final class SoftwarePlaybackHost {
         // AE#1261: when the resume left the clock stopped for the catch-up to start it (see
         // `SoftwareLiveResumeStart`). The rebuffer flag stays up until the clock runs.
         var resumeHeldSince: TimeInterval? = nil
+        // AE#1261: restarts a clock that runs at a rate and does not move (`RendererClockStallWatch`).
+        var clockStallWatch = RendererClockStallWatch()
         // Audio look-ahead pump (#107 audio chopping): feed audio packets ahead of the
         // combined cursor so the audio renderer holds AudioLookaheadPolicy.targetLeadSeconds
         // of decoded audio regardless of video decode pace. Without it audio lead is capped
@@ -4184,6 +4186,43 @@ final class SoftwarePlaybackHost {
                         }
                     }
                 }
+                watchClockStall(aOut, clock: clock, lead: lead)
+            } else {
+                _ = clockStallWatch.observe(clockSeconds: .nan, rate: 0, leadSeconds: .nan,
+                                            eligible: false, now: ProcessInfo.processInfo.systemUptime)
+            }
+        }
+
+        func watchClockStall(_ aOut: AudioOutput, clock: Double, lead: Double) {
+            switch clockStallWatch.observe(
+                clockSeconds: clock, rate: aOut.rate, leadSeconds: lead,
+                eligible: !rebuffering && resumeHeldSince == nil,
+                now: ProcessInfo.processInfo.systemUptime
+            ) {
+            case .none:
+                break
+            case .park:
+                EngineLog.emit(
+                    "[SWHost] AE#1261: the clock runs at rate \(aOut.rate) but has stood at "
+                    + "\(String(format: "%.3f", clock))s for \(Int(RendererClockStallWatch.stallSeconds))s "
+                    + "with \(String(format: "%.2f", lead))s of audio queued; stopping it to restart",
+                    category: .swPlayback
+                )
+                aOut.pause()
+            case .restart(let attempt):
+                let at = aOut.currentTime
+                EngineLog.emit(
+                    "[SWHost] AE#1261: restarting the stalled clock at \(String(format: "%.3f", at.seconds))s "
+                    + "(attempt \(attempt)/\(RendererClockStallWatch.maximumAttempts))",
+                    category: .swPlayback
+                )
+                aOut.seekClock(to: at, rate: currentRate())
+            case .gaveUp:
+                EngineLog.emit(
+                    "[SWHost] AE#1261: the clock still stands at \(String(format: "%.3f", clock))s after "
+                    + "\(RendererClockStallWatch.maximumAttempts) restarts; leaving it",
+                    category: .swPlayback
+                )
             }
         }
 
@@ -4193,6 +4232,7 @@ final class SoftwarePlaybackHost {
             // lands after the cursor this iteration reads (audit DEC-106).
             let audioEpoch = audioOutput?.epoch ?? 0
             if !isPlaying() {
+                clockStallWatch = RendererClockStallWatch()
                 condition.lock()
                 while !isPlaying() && !stopRequested() {
                     autoreleasepool {
@@ -4212,6 +4252,7 @@ final class SoftwarePlaybackHost {
                 rebuffering = false
                 resumePlacement = nil
                 resumeHeldSince = nil
+                clockStallWatch = RendererClockStallWatch()
                 liveJoinPending = false
                 liveJoinAlignSince = nil
             }

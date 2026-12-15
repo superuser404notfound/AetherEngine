@@ -177,6 +177,11 @@ the public-API contract.
   stream after the pause and stayed silent until the app reloaded; HDMI played on. When the catch-up is certain,
   the clock now stays held and starts once, at the new place. See
   [Software architecture › Resume after a source pause](docs/architecture-software.md#live-audio-look-ahead-and-edge-rebuffer).
+- **A live picture no longer freezes after a second rebuffer on AirPlay (AE#1261, log from the NowSeen developer).**
+  The clock was restarted at the resume, read rate 1 afterwards and never moved: no frame for six seconds with 4 s
+  of audio queued, until the app was closed. A clock that runs at a rate and stands still for 3 s with audio in hand
+  is now stopped and started again where it stands, up to three times per stall. See
+  [Software architecture › Resume after a source pause](docs/architecture-software.md#live-audio-look-ahead-and-edge-rebuffer).
 - **A live channel that switches video codec mid-stream keeps its picture (AE#1269, reported with a repro by @Sharo0s).**
   Some IPTV feeds change from HEVC to H.264 (or back) on the same PID without closing the connection. The producer
   kept writing the new slices into the old track, so audio went on and the picture froze on the last frame until the
