@@ -18,6 +18,11 @@ the public-API contract.
   reposition lifts the interrupt. Measured with `aetherctl --sw --host-calls rescrub` against an origin that holds
   every new range 6 s: playing again at the second target after 2.9 to 3.0 s, instead of 9.2 to 9.5 s.
 
+### Added
+
+- **`aetherctl --host-calls rescrub`**: a second seek one second after the first, while that one still loads. It
+  reports how long until playback runs at the second target. See [docs/cli.md](docs/cli.md).
+
 ## [7.83.1] - 2026-12-15
 
 ### Added
