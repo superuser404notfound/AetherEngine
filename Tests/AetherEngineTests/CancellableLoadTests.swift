@@ -45,7 +45,8 @@ struct CancellableLoadTests {
     enum Outcome: Equatable { case returned, cancelled, failed(String) }
 
     final class OutcomeBox {
-        var outcome: Outcome?
+        var outcome: Outcome? { didSet { endedAt = .now } }
+        private(set) var endedAt: ContinuousClock.Instant?
     }
 
     private static func start(_ engine: AetherEngine, _ source: MediaSource,
@@ -70,13 +71,17 @@ struct CancellableLoadTests {
     /// "a timeout ended it". 1.5 s was a guess at the quiet-machine time and a loaded runner took 2 s.
     static let ceiling: Duration = .seconds(4)
 
-    /// The same bound for a URL source whose origin takes ranges, where the open never sends the HEAD:
-    /// the held requests are the pump's open GET (20 s stall timeout) and the tail range probe (25 s
-    /// budget), so 8 s still tells the cancel from a timeout. The end of `load()` needs the main actor,
-    /// and on the one-thread extended run a busy main actor alone took 4.5 s in both jobs while the
-    /// cancel itself lands in 0.02 to 0.15 s locally. The test checks that no HEAD went out, which is
-    /// what keeps the shortest timeout at 20 s.
-    static let rangedURLCeiling: Duration = .seconds(8)
+    /// For a URL source whose origin takes ranges, no timeout ends the load sooner than 40 s after
+    /// its first request: the open waits 15 s for the first byte (`SourceOpenPolicy.firstByteTimeout`),
+    /// sends a second GET, and gives up only after another 25 s (`sizeProbeTimeout`). The 20 s stall
+    /// watchdog re-arms while the open waits, the 4 s tail request only logs, and a HEAD could go out
+    /// only after that whole wait. So an end within 30 s of the first held request, stamped where it
+    /// arrives at the origin, is the cancel's, with 10 s to spare for a late stamp.
+    ///
+    /// Timed from the cancel instead, with 8 s, it failed at 12.3 s on the one-thread extended run
+    /// (main 8c8300064) while neighbouring tests stalled for the same 12.5 s: the wait for the
+    /// outcome sat on the starved pool. The cancel itself lands in 0.02 to 0.15 s locally.
+    static let cancelEndsTheLoadWithin: Duration = .seconds(30)
 
     /// A custom source has no timeout to tell the cancel from: the only other end of a parked read
     /// is the reader's own fallback (`ParkedReader` and `RetainedReader` both wait 120 s), so the
@@ -128,7 +133,10 @@ struct CancellableLoadTests {
         let elapsed = try await Self.cancelAndTime(task, box)
         #expect(box.outcome == .cancelled, "ended \(String(describing: box.outcome)) after \(elapsed)")
         #expect(origin.requests.allSatisfy { $0.method != "HEAD" }, "a HEAD went out, \(origin.requests)")
-        #expect(elapsed < Self.rangedURLCeiling)
+        let firstRequest = try #require(origin.requests.first)
+        let endedAt = try #require(box.endedAt)
+        #expect(endedAt - firstRequest.arrivedAt < Self.cancelEndsTheLoadWithin,
+                "ended \(elapsed) after the cancel")
         origin.stop()
         await task.value
         #expect(engine.state == .idle)
