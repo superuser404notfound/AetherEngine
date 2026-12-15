@@ -976,7 +976,7 @@ See [TrueHD Atmos with heights](formats.md#truehd-atmos-with-heights) and [DTS:X
 
 ### Audio route lines
 
-**The route is never read on the main actor for a log line.** The `audioRoute` lines (native `readyToPlay` and `settled`, the software session start, every route, rendering-mode and spatial change) and the route counts the native downmix warnings compare against all go through `AudioRouteDescription.readQueue`, one serial utility queue.
+**The route is never read on the main actor for a log line.** The `audioRoute` lines (native `readyToPlay` and `settled`, the software session start, every route, rendering-mode and spatial change), the `otherAudio` and `silenceHint` fields of the interruption lines, and the route counts the native downmix warnings compare against all go through `AudioRouteDescription.readQueue`, one serial utility queue.
 
 The reason is the audio server. Every `AVAudioSession` getter is a synchronous XPC call to it, and right after a load or a return to the foreground the HDMI or AirPlay route is renegotiating. Field hang reports caught the main thread blocked 2.5 to 5.5 s in these reads, mostly on Apple TV 4K (AE#1287).
 

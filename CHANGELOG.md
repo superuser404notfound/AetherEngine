@@ -28,7 +28,7 @@ the public-API contract.
   (AE#1287, reported by @l984-451).** The `audioRoute` log lines read `AVAudioSession` on the main actor at
   `readyToPlay`, 2.5 s after the first `.playing`, at a software session's start and on every route change. Those
   are the moments HDMI or AirPlay renegotiates, and the audio server then takes seconds to answer. All of these
-  reads, and the route reads of the two native downmix warnings, now run on one serial background queue. The lines
+  reads, the session reads of the interruption lines and the route reads of the two native downmix warnings, now run on one serial background queue. The lines
   are unchanged. See
   [Architecture › Audio route lines](docs/architecture-native.md#audio-route-lines).
 

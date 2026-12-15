@@ -15,7 +15,8 @@ struct AudioRouteOffMainTests {
         let started = Date()
         AudioRouteDescription.log(category: .engine, read: {
             probe.record(onMain: Thread.isMainThread)
-            release.wait()
+            // Bounded, so a read that went back onto the main actor fails the test instead of hanging the run.
+            _ = release.wait(timeout: .now() + 5)
             return nil
         }) { $0 }
         #expect(Date().timeIntervalSince(started) < 0.5, "log must not wait for the audio server")
