@@ -32,6 +32,12 @@ the public-API contract.
   are unchanged. See
   [Architecture › Audio route lines](docs/architecture-native.md#audio-route-lines).
 
+- **The silent Atmos stream and the software path's clock start no longer read the audio route on the main actor
+  (AE#1287).** `AtmosOutputActivator` read the route's ports on every play, pause and route change, and a software
+  seek or resume read the output latency while holding the audio output's lock. Both happen while HDMI
+  renegotiates. The activator now reads on the route queue and acts when the answer lands. The clock start reads a
+  latency cache that is filled when the session goes active and refreshed on every route change.
+
 - **RealVideo B pictures play at their own time (FFmpegBuild 4.1.4).** The `.rm` / `.rmvb` demuxer asks for
   timestamp parsing, but FFmpegBuild left the `rv34` parser out, so a B picture carried the time of the reference
   picture after it plus 1 to 3 ms, and several pictures competed for one refresh. FFmpegBuild 4.1.4 builds the

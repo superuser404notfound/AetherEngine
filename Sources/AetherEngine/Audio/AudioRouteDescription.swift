@@ -56,6 +56,49 @@ enum AudioRouteDescription {
         }
     }
 
+    /// AE#1287: the route's output latency for the renderer's clock start, which runs under
+    /// `AudioOutput`'s lock and, on a seek or resume, on the main actor. Stored when the renderer
+    /// session goes active (`applyRendererAudioSession`, already off the main actor) and refreshed on
+    /// `readQueue` at every route change, so a start only reads memory. nil until the first read.
+    static let outputLatency = OutputLatencyCache()
+
+    final class OutputLatencyCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value: Double?
+        private var observing = false
+
+        /// The last latency read, in seconds.
+        var seconds: Double? { lock.withLock { value } }
+
+        func store(_ seconds: Double) {
+            lock.withLock { value = seconds }
+        }
+
+        /// Reads the latency on `readQueue`, and from the first call on also after every route change.
+        func refresh() {
+            #if os(iOS) || os(tvOS)
+            let install = lock.withLock {
+                defer { observing = true }
+                return !observing
+            }
+            if install {
+                _ = NotificationCenter.default.addObserver(
+                    forName: AVAudioSession.routeChangeNotification, object: nil, queue: nil
+                ) { [weak self] _ in self?.read() }
+            }
+            read()
+            #endif
+        }
+
+        #if os(iOS) || os(tvOS)
+        private func read() {
+            readQueue.async { [weak self] in
+                self?.store(AVAudioSession.sharedInstance().outputLatency)
+            }
+        }
+        #endif
+    }
+
     #if os(iOS) || os(tvOS)
     /// The channel counts the native host's downmix warnings compare a track against.
     struct Channels: Sendable {

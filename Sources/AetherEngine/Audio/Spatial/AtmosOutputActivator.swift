@@ -53,7 +53,14 @@ final class AtmosOutputActivator {
     private var observations: [NSKeyValueObservation] = []
     private var selectionObserver: NSObjectProtocol?
     private var routeObserver: NSObjectProtocol?
-    private let outputPortTypes: @MainActor () -> [String]
+    /// Injected by tests: answers the ports synchronously. nil in production, where the ports come
+    /// from `readPortTypes` on `AudioRouteDescription.readQueue` and land in `portTypes` (AE#1287).
+    private let outputPortTypes: (@MainActor () -> [String])?
+    private let readPortTypes: @Sendable () -> [String]
+    /// The route's ports as last read; nil until the first read after an attach lands.
+    private var portTypes: [String]?
+    /// Bumped by `detach`, so a read that lands after it is dropped.
+    private var portReadGeneration: UInt64 = 0
     private var loggedRouteVerdict: Bool?
     private let pauseGrace: Duration
     private var pauseAfterGrace: Task<Void, Never>?
@@ -61,10 +68,12 @@ final class AtmosOutputActivator {
     nonisolated static let defaultPauseGrace: Duration = .seconds(60)
 
     init(
-        outputPortTypes: @escaping @MainActor () -> [String] = AtmosOutputActivator.currentOutputPortTypes,
+        outputPortTypes: (@MainActor () -> [String])? = nil,
+        readPortTypes: @escaping @Sendable () -> [String] = AtmosOutputActivator.currentOutputPortTypes,
         pauseGrace: Duration = AtmosOutputActivator.defaultPauseGrace
     ) {
         self.outputPortTypes = outputPortTypes
+        self.readPortTypes = readPortTypes
         self.pauseGrace = pauseGrace
     }
 
@@ -77,7 +86,7 @@ final class AtmosOutputActivator {
     /// `AVAudioSession.Port.HDMI.rawValue`, spelled out so the rule is testable where there is no session.
     nonisolated static let hdmiPortType = "HDMIOutput"
 
-    static func currentOutputPortTypes() -> [String] {
+    nonisolated static func currentOutputPortTypes() -> [String] {
         #if os(iOS) || os(tvOS)
         AVAudioSession.sharedInstance().currentRoute.outputs.map(\.portType.rawValue)
         #else
@@ -101,6 +110,7 @@ final class AtmosOutputActivator {
             },
         ]
         observeRoute()
+        refreshPortTypes()
     }
 
     /// Follows a renderer path that plays object audio. `isPlaying` answers true while it plays or waits
@@ -111,6 +121,7 @@ final class AtmosOutputActivator {
         rendererIsPlaying = isPlaying
         observeRoute()
         update()
+        refreshPortTypes()
     }
 
     /// Re-reads the renderer path's transport (see `attachRenderer`). A no-op for an attached player.
@@ -124,9 +135,33 @@ final class AtmosOutputActivator {
         routeObserver = NotificationCenter.default.addObserver(
             forName: AVAudioSession.routeChangeNotification, object: nil, queue: nil
         ) { [weak self] _ in
-            Self.onMain { self?.update() }
+            Self.onMain { self?.refreshPortTypes() }
         }
         #endif
+    }
+
+    /// AE#1287: `currentRoute` is a synchronous call to the audio server, which takes seconds to answer
+    /// while HDMI renegotiates, and that is when attach, play and route changes happen. So the ports are
+    /// read on the route queue and `update` runs when they land. Until the first read lands the route
+    /// counts as empty, which keeps the stream off, as for a route in transition.
+    private func refreshPortTypes() {
+        guard outputPortTypes == nil else {
+            update()
+            return
+        }
+        let generation = portReadGeneration
+        let read = readPortTypes
+        AudioRouteDescription.readQueue.async { [weak self] in
+            let ports = read()
+            // `main.async`, not a Task: landings keep the order of their reads.
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self, self.portReadGeneration == generation else { return }
+                    self.portTypes = ports
+                    self.update()
+                }
+            }
+        }
     }
 
     func detach() {
@@ -137,6 +172,8 @@ final class AtmosOutputActivator {
         host = nil
         rendererIsPlaying = nil
         loggedRouteVerdict = nil
+        portTypes = nil
+        portReadGeneration &+= 1
         follow(nil)
     }
 
@@ -168,7 +205,7 @@ final class AtmosOutputActivator {
             }
             playing = host.timeControlStatus != .paused
         }
-        let ports = outputPortTypes()
+        let ports = outputPortTypes?() ?? portTypes ?? []
         let routeTakesIt = Self.routeTakesActivator(outputPortTypes: ports)
         if loggedRouteVerdict != routeTakesIt {
             loggedRouteVerdict = routeTakesIt
