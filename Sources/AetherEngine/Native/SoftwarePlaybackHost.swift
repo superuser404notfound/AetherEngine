@@ -2955,6 +2955,10 @@ final class SoftwarePlaybackHost {
             // existing frontier; seeking it too would duplicate or skip already retained packets.
             outcome = .landed
         } else {
+            // The read in flight is for a position this seek replaced, and its result is already
+            // stale. Without the interrupt, a seek made while the previous one was still loading
+            // waited on the demuxer's lock until that old position's first bytes arrived.
+            dem.interruptActiveRead()
             outcome = await reposition(dem, sourceSeconds, Self.seekBudgetSeconds, seekQueue,
                 { [weak self] in
                     self?.seekGeneration != generation || (self?.stopRequested ?? true)

@@ -4258,6 +4258,11 @@ public final class Demuxer: @unchecked Sendable {
     /// session). Cleared before every reposition, and after one that ran under a deadline. A closed or
     /// stopped source keeps its error, so a real teardown still wins. Caller holds `accessLock`.
     private func clearLatchedReadStateLocked(_ ctx: UnsafeMutablePointer<AVFormatContext>) {
+        // A reposition owns the read position from here, so an `interruptActiveRead()` aimed at the
+        // read it replaced must not fail its own reads. Under `accessLock`, so the interrupted read
+        // has already returned: clearing any earlier (for example as the seek is queued) lets that
+        // read sleep on through the wake.
+        avioProvider?.clearReadInterrupt()
         guard !isCloseRequested, probeControl?.isStopped != true, let pb = ctx.pointee.pb else { return }
         pb.pointee.eof_reached = 0
         pb.pointee.error = 0
