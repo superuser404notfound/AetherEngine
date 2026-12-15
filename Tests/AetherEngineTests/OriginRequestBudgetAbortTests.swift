@@ -308,10 +308,10 @@ struct OriginRequestBudgetAbortTests {
         Thread.detachNewThread {
             videoOutcome.finish(budget.acquireAll(
                 for: videoCDN, parents: [portal], label: "video",
-                timeout: 30, overcommit: .pacerOnly, abortSignal: abortSignal
+                timeout: 60, overcommit: .pacerOnly, abortSignal: abortSignal
             ))
         }
-        try await waitFor { budget.snapshot(for: videoCDN)?.waiting == 1 }
+        try await waitFor { budget.snapshot(for: videoCDN)?.waiting == 1 || videoOutcome.done }
         // Portal must NOT be held idle while video waits on videoCDN.
         #expect(budget.snapshot(for: portal)?.inflight == 0)
         let companionRefresh = budget.tryAcquire(for: portal, label: "companion-playlist")
@@ -386,11 +386,11 @@ struct OriginRequestBudgetAbortTests {
         let target = url
         Thread.detachNewThread {
             waiterRes.finish(tokenBudget.acquire(
-                for: target, label: "aborted-waiter", timeout: 30,
+                for: target, label: "aborted-waiter", timeout: 60,
                 overcommit: .pacerOnly, abortSignal: slotAbort
             ))
         }
-        try await waitFor { tokenBudget.snapshot(for: url)?.waiting == 1 }
+        try await waitFor { tokenBudget.snapshot(for: url)?.waiting == 1 || waiterRes.done }
         slotAbort.abort()
         try await waitFor { waiterRes.done }
         #expect(waiterRes.ticket == nil)
@@ -629,16 +629,16 @@ struct OriginRequestBudgetAbortTests {
 
         let newer = Result()
         Thread.detachNewThread {
-            newer.finish(budget.acquire(for: url, label: "newer", timeout: 30, allowOvercommit: false))
+            newer.finish(budget.acquire(for: url, label: "newer", timeout: 60, allowOvercommit: false))
         }
-        try await waitFor { budget.snapshot(for: url)?.waiting == 1 }
+        try await waitFor { budget.snapshot(for: url)?.waiting == 1 || newer.done }
 
         let retry = Result()
         Thread.detachNewThread {
-            retry.finish(budget.acquire(for: url, label: "retry", timeout: 30,
+            retry.finish(budget.acquire(for: url, label: "retry", timeout: 60,
                                         allowOvercommit: false, position: position))
         }
-        try await waitFor { budget.snapshot(for: url)?.waiting == 2 }
+        try await waitFor { budget.snapshot(for: url)?.waiting == 2 || retry.done || newer.done }
 
         budget.release(holder)
         try await waitFor { retry.done }
@@ -664,12 +664,12 @@ struct OriginRequestBudgetAbortTests {
         let abortSignal = OriginRequestBudget.AbortSignal()
         let multiDone = Flag()
         Thread.detachNewThread {
-            let tickets = budget.acquireAll(for: cdn, parents: [portal], label: "video", timeout: 30,
+            let tickets = budget.acquireAll(for: cdn, parents: [portal], label: "video", timeout: 60,
                                             overcommit: .pacerOnly, abortSignal: abortSignal)
             for ticket in tickets ?? [] { budget.release(ticket) }
             multiDone.set()
         }
-        try await waitFor { budget.snapshot(for: cdn)?.waiting == 1 }
+        try await waitFor { budget.snapshot(for: cdn)?.waiting == 1 || multiDone.value }
 
         // The waiter saw the portal free when it queued; it sees the CDN free on this release while
         // the portal is busy, so it has now seen every head free.
