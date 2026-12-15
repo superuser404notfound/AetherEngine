@@ -94,6 +94,8 @@ extension AetherEngine {
 
         #if os(iOS) || os(tvOS)
         AudioRouteDescription.changeLogger
+        // Primed at engine setup, so the first attach of the Atmos activator already knows the route (AE#1287).
+        AudioRouteDescription.routeCache.refresh()
         #endif
 
         #if os(iOS) || os(tvOS)

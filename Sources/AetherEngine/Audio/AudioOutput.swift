@@ -50,8 +50,9 @@ final class AudioOutput: @unchecked Sendable {
         return _epoch
     }
 
-    init(outputLatency: @escaping @Sendable () -> Double = AudioOutput.sessionOutputLatency) {
+    init(outputLatency: @escaping @Sendable () -> Double? = AudioOutput.sessionOutputLatency) {
         self.outputLatency = outputLatency
+        AudioRouteDescription.routeCache.refresh()
         renderer = AVSampleBufferAudioRenderer()
         synchronizer = AVSampleBufferRenderSynchronizer()
         synchronizer.addRenderer(renderer)
@@ -745,12 +746,15 @@ final class AudioOutput: @unchecked Sendable {
         outputLatency <= prerollStartLead
     }
 
-    /// The route's output latency, read per start: the route can change inside a session.
-    private let outputLatency: @Sendable () -> Double
+    /// The route's output latency, asked per start: the route can change inside a session. nil while
+    /// no read has landed yet.
+    private let outputLatency: @Sendable () -> Double?
 
-    static let sessionOutputLatency: @Sendable () -> Double = {
+    /// Memory only, never the session itself (AE#1287): a start runs under `lock` and, on a seek or
+    /// resume, on the main actor, while the session getter can wait seconds on the audio server.
+    static let sessionOutputLatency: @Sendable () -> Double? = {
         #if os(iOS) || os(tvOS)
-        AVAudioSession.sharedInstance().outputLatency
+        AudioRouteDescription.routeCache.outputLatency
         #else
         0
         #endif
@@ -759,7 +763,12 @@ final class AudioOutput: @unchecked Sendable {
     /// Starts the clock `prerollStartLead` from now, or at once on a route that plays later than the
     /// lead. Called with `lock` held.
     private func startAfterPreroll(rate: Float, time: CMTime) {
-        let latency = outputLatency()
+        guard let latency = outputLatency() else {
+            // No read has landed yet, so the route may be a buffered one: the start that is safe on every route.
+            EngineLog.emit("[AudioOutput] route latency not read yet; starting unscheduled", category: .swPlayback)
+            commandRate(rate, time: timeline.rendererTime(forSource: time))
+            return
+        }
         guard Self.prerollStartsAtHostTime(outputLatency: latency) else {
             EngineLog.emit("[AudioOutput] route latency \(String(format: "%.0f", latency * 1000)) ms exceeds the "
                            + "preroll lead; starting unscheduled", category: .swPlayback)

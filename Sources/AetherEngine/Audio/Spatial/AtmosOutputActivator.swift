@@ -53,7 +53,10 @@ final class AtmosOutputActivator {
     private var observations: [NSKeyValueObservation] = []
     private var selectionObserver: NSObjectProtocol?
     private var routeObserver: NSObjectProtocol?
-    private let outputPortTypes: @MainActor () -> [String]
+    /// Injected by tests: answers the ports synchronously. nil in production, where they come from
+    /// `routeCache` (AE#1287).
+    private let outputPortTypes: (@MainActor () -> [String])?
+    private let routeCache: AudioRouteDescription.RouteCache
     private var loggedRouteVerdict: Bool?
     private let pauseGrace: Duration
     private var pauseAfterGrace: Task<Void, Never>?
@@ -61,10 +64,12 @@ final class AtmosOutputActivator {
     nonisolated static let defaultPauseGrace: Duration = .seconds(60)
 
     init(
-        outputPortTypes: @escaping @MainActor () -> [String] = AtmosOutputActivator.currentOutputPortTypes,
+        outputPortTypes: (@MainActor () -> [String])? = nil,
+        routeCache: AudioRouteDescription.RouteCache = AudioRouteDescription.routeCache,
         pauseGrace: Duration = AtmosOutputActivator.defaultPauseGrace
     ) {
         self.outputPortTypes = outputPortTypes
+        self.routeCache = routeCache
         self.pauseGrace = pauseGrace
     }
 
@@ -76,14 +81,6 @@ final class AtmosOutputActivator {
 
     /// `AVAudioSession.Port.HDMI.rawValue`, spelled out so the rule is testable where there is no session.
     nonisolated static let hdmiPortType = "HDMIOutput"
-
-    static func currentOutputPortTypes() -> [String] {
-        #if os(iOS) || os(tvOS)
-        AVAudioSession.sharedInstance().currentRoute.outputs.map(\.portType.rawValue)
-        #else
-        []
-        #endif
-    }
 
     /// Follows `host`: its item, its audio selection and whether it is playing.
     func attach(to host: AVPlayer, playsAPAC: @escaping @MainActor (AVPlayerItem) -> Bool) {
@@ -119,14 +116,18 @@ final class AtmosOutputActivator {
         update()
     }
 
+    /// AE#1287: `currentRoute` is a call to the audio server, which takes seconds to answer while HDMI
+    /// renegotiates, and that is when attach, play and route changes happen. So the ports come from the
+    /// shared route cache, which reads on the route queue, and a landed read runs `update` again. The
+    /// cache outlives the session, so a play right after attach still starts the stream inside that
+    /// call. The refresh here only catches a route that moved while nobody watched it.
     private func observeRoute() {
-        #if os(iOS) || os(tvOS)
         routeObserver = NotificationCenter.default.addObserver(
-            forName: AVAudioSession.routeChangeNotification, object: nil, queue: nil
+            forName: AudioRouteDescription.RouteCache.didRefresh, object: routeCache, queue: nil
         ) { [weak self] _ in
             Self.onMain { self?.update() }
         }
-        #endif
+        if outputPortTypes == nil { routeCache.refresh() }
     }
 
     func detach() {
@@ -168,9 +169,11 @@ final class AtmosOutputActivator {
             }
             playing = host.timeControlStatus != .paused
         }
-        let ports = outputPortTypes()
+        // nil: no read has landed yet, an empty route until it does. Not logged as one.
+        let known = outputPortTypes?() ?? routeCache.outputPortTypes
+        let ports = known ?? []
         let routeTakesIt = Self.routeTakesActivator(outputPortTypes: ports)
-        if loggedRouteVerdict != routeTakesIt {
+        if known != nil, loggedRouteVerdict != routeTakesIt {
             loggedRouteVerdict = routeTakesIt
             EngineLog.emit(
                 "[AtmosOutputActivator] \(routeTakesIt ? "active" : "off") on route ports=[\(ports.joined(separator: ", "))]",
