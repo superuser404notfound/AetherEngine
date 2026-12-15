@@ -568,8 +568,8 @@ Other lines `play` prints:
 | 2 | The session goes to `.error` (for example the declining arm of `--no-sw-escalation`). |
 | 3 | The `--subs` track was never found, or a selected subtitle track produces no cues. |
 | 3 | A requested `--record` was refused, produced no bytes, or ended `.failed`. |
-| 4 | An `overlapseek` drill failed, a reload drill (`pausereload`, `playreload`, `extplayreload`) moved the clock when it should not or stood still when it should not, `ratehold` lost the rate at the resume or later, or `stallclock` reproduced AE#549. |
-| 5 | An `overlapseek`, `ratehold` or `stallclock` drill was inconclusive, a reload drill ran shorter than about 20 s, or the `still` drill's session ended before its first aim. |
+| 4 | An `overlapseek` drill failed, the `rescrub` drill never played on from its second target, a reload drill (`pausereload`, `playreload`, `extplayreload`) moved the clock when it should not or stood still when it should not, `ratehold` lost the rate at the resume or later, or `stallclock` reproduced AE#549. |
+| 5 | An `overlapseek`, `ratehold` or `stallclock` drill was inconclusive, the `rescrub` drill did not run, a reload drill ran shorter than about 20 s, or the `still` drill's session ended before its first aim. |
 | 6 | The `still` drill: nothing hit. |
 | 64 | A flag the build cannot honour: `--cycle-el` without the `DualLayerDolbyVision` trait, `--dv-pin` in a release build or without the trait, or a `--dv-pin` spec with no capture rule. |
 
@@ -724,6 +724,7 @@ A misspelt call is not an error: it prints `HOSTCALL unknown '<call>'` and the r
 | `seekback` | Rewinds 20 s into the DVR window at t=15, returns to the live edge at t=30. |
 | `seekfar` / `seekfar@N` | Seeks past the produced window at t=15 (or t=N), so the landing needs a producer restart (#433). |
 | `overlapseek` | Three transport calls inside a seek's reposition window (#292). See [overlapseek](#overlapping-seeks---host-calls-overlapseek). |
+| `rescrub` | A second seek while the first is still loading. See [rescrub](#a-second-seek-while-the-first-loads---host-calls-rescrub). |
 | `pausehold` | Pause at t=10 and hold. See below. |
 | `pauseseek` | Pause at t=12, seek at t=15 while paused, resume at t=20. The seek goes to the first `--seek-pattern` value, else 20 s ahead of the playhead (at most 90% of the duration). |
 | `still` | Asks for scrub stills at three aims (#544, AE#605). See below. |
@@ -848,6 +849,15 @@ Pair it with `--sw`. It runs three drills at t=8. Each makes a transport call wh
 `seektest` cannot reach this, because it awaits every seek, so its bursts are strictly serial.
 
 Each drill first heals the session with pause + play, so a defect one drill provokes is not inherited by the next. Each reports its own PASS / FAIL / INCONCLUSIVE. `inWindow=NO` means the call arrived after the landing and the run proves nothing. Exit 4 when any drill fails, 5 when any is inconclusive. The defect reading (before #292): A and C landed the clock at `rate=0.0` while the engine reported `.playing`, and B silently kept playing through the pause.
+
+### A second seek while the first loads (`--host-calls rescrub`)
+
+A viewer's second scrub. At t=8 it seeks to the first `--seek-pattern` target, then one second later, while that seek still loads, to the second. Without a pattern the targets are 30% and 60% of the duration.
+
+- It prints how long the second `seek(to:)` took and how long until the clock ran 0.5 s past its target. The second number is the one a viewer feels.
+- Pair it with an origin that holds every new range a few seconds, so the first seek is still loading.
+- `inWindow=NO` means the first seek had already landed when the second was made.
+- It cannot be combined with `overlapseek`, which also seeks at t=8; aetherctl refuses the pair (exit 64).
 
 ### Live loads
 

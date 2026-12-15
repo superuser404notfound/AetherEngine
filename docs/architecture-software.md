@@ -754,6 +754,8 @@ The cache frontier is how far ahead of the playhead the cache provably holds pla
 - When that point comes before the video keyframe in the spool, the restore starts there and the consumer drops the video records in between, so the decoder does not run a GOP it would throw away. Otherwise the restore is the keyframe's, as before.
 - No usable audio point means a cache miss and a source seek, never a silent hit. libavformat flags every packet of an intra-only audio codec as a key packet, TrueHD only on a major sync, so this only turns away audio that really cannot restart there.
 - A cache miss clears coverage and repositions the demuxer. Discarding the spool is the worker's job, not the seek's: removing every retained chunk costs more the longer the session has kept them, and no seek waits on it.
+- A cache miss first ends the read in flight with `interruptActiveRead()`. That read is for a position the seek replaced, and it holds the demuxer's lock for all of `av_read_frame`. Without the interrupt, a second seek made while the first was still loading waited until the first position's bytes arrived before it could reposition.
+- The reposition lifts the interrupt under the demuxer's lock, after the interrupted read has returned, so the new position's reads run normally. Lifted any earlier, the parked read sleeps on through the wake.
 - Consumer generations and source epochs are separate counters. A cached seek must not discard a producer packet in flight, and a superseded consumer must not steal the first packet of a new source epoch.
 - Admission applies equally to packet, EOF, error and delayed end-of-media callbacks.
 - At EOF the VOD consumer parks until a new seek or stop.

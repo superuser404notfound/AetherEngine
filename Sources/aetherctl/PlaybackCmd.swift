@@ -444,6 +444,46 @@ private final class AudioContinuityMonitor {
     }
 }
 
+/// A viewer's second scrub: seek far, and one second later, while that seek is still loading, seek
+/// somewhere else. Reports how long the second seek took from its own call to its landing, which is
+/// the number a viewer feels. On an origin that holds every new range for a few seconds, the second
+/// seek used to wait out the first one's download (its parked read held the demuxer), then pay its
+/// own. `inWindow` is the precondition, as in `seekIntentDrill`.
+@MainActor
+private func rescrubDrill(engine: AetherEngine, targets: [Double]) async -> String {
+    // `--seek-pattern A,B` names the two targets; a source whose duration is not known yet needs it.
+    let targetA = targets.count >= 2 ? targets[0] : engine.duration * 0.3
+    let targetB = targets.count >= 2 ? targets[1] : engine.duration * 0.6
+    guard targetA > 0, targetB > 0 else { return "INCONCLUSIVE: no duration; pass --seek-pattern A,B" }
+    print(String(format: "  RESCRUB seek(to: %.2f), then seek(to: %.2f) after 1 s", targetA, targetB))
+    let first = Task { @MainActor in await engine.seek(to: targetA) }
+    try? await Task.sleep(nanoseconds: 1_000_000_000)
+    let inWindow = engine.isSeeking
+    let began = DispatchTime.now()
+    await engine.seek(to: targetB)
+    let ms = Double(DispatchTime.now().uptimeNanoseconds - began.uptimeNanoseconds) / 1e6
+    _ = await first.value
+    // What the viewer waits for: the picture moving again at the new spot, which on the software route
+    // comes after `seek(to:)` returns (the reposition lands before the first bytes arrive).
+    var playingMs: Double?
+    for _ in 0..<600 {
+        if engine.currentTime >= targetB + 0.5 {
+            playingMs = Double(DispatchTime.now().uptimeNanoseconds - began.uptimeNanoseconds) / 1e6
+            break
+        }
+        try? await Task.sleep(nanoseconds: 50_000_000)
+    }
+    let clock = engine.currentTime
+    print(String(format: "  RESCRUB inWindow=%@ second seek landed in %.0fms, playing again after %@, clock=%.2f (target %.2f)",
+                 inWindow ? "yes" : "NO", ms, playingMs.map { String(format: "%.0fms", $0) } ?? "never (30 s)",
+                 clock, targetB))
+    guard let playingMs, abs(clock - targetB) < 40 else {
+        return String(format: "FAIL: never played on from the second target %.2f (clock %.2f)", targetB, clock)
+    }
+    return String(format: "PASS: playing again at the second target %.0fms after it was asked for%@",
+                  playingMs, inWindow ? "" : " (the first seek had already landed)")
+}
+
 /// #292 drill: issue a seek and make a transport call while its reposition is still in flight, then
 /// report what the landing did with that intent.
 ///
@@ -982,8 +1022,8 @@ private func playSmokeTest(url: URL, seconds: Double, live: Bool, forceSoftware:
             // exists (the foreground retune's hold-paused policy). Resumed at tick 8.
             print("  HOSTCALL pause() right after load")
             engine.pause()
-        case "reloadlive", "reloadnext", "seekback", "overlapseek", "pauseseek", "pausehold", "still", "stallclock", "pausereload", "playreload", "extplayreload":
-            break  // reloadlive handled at load time, seekback/overlapseek/pauseseek in the telemetry loop
+        case "reloadlive", "reloadnext", "seekback", "overlapseek", "rescrub", "pauseseek", "pausehold", "still", "stallclock", "pausereload", "playreload", "extplayreload":
+            break  // reloadlive and reloadnext handled at load time, the rest in the telemetry loop
         case "nativesubs":
             break  // Sodalite#156, read at load time into LoadOptions.prepareNativeSubtitles
         case "subsatload":
@@ -993,7 +1033,7 @@ private func playSmokeTest(url: URL, seconds: Double, live: Bool, forceSoftware:
             || call.hasPrefix("stopreopen"):
             break  // #433 / Sodalite#156, all in the telemetry loop; `@N` picks the tick
         default:
-            print("  HOSTCALL unknown '\(call)' (use play,extractor,setrate,ratehold,pausestart,reloadlive,reloadnext,seekback,seekfar,overlapseek,pauseseek,pausehold,still,stallclock,pausereload,playreload,extplayreload,nativesubs,nativerender,subsoff,subson,subsatload,lanreload,stopreopen)")
+            print("  HOSTCALL unknown '\(call)' (use play,extractor,setrate,ratehold,pausestart,reloadlive,reloadnext,seekback,seekfar,overlapseek,rescrub,pauseseek,pausehold,still,stallclock,pausereload,playreload,extplayreload,nativesubs,nativerender,subsoff,subson,subsatload,lanreload,stopreopen)")
         }
     }
     defer { if let frameExtractor { Task { await frameExtractor.shutdown() } } }
@@ -1190,6 +1230,7 @@ private func playSmokeTest(url: URL, seconds: Double, live: Bool, forceSoftware:
     }
     defer { seekEventSub?.cancel() }
     var overlapVerdicts: [String] = []
+    var rescrubVerdict: String?
 
     // #353: sampled during the session, because the engine clears the size with the session and the
     // summary below prints after teardown. Paired with the coded dimensions read at the same moment.
@@ -1564,6 +1605,11 @@ private func playSmokeTest(url: URL, seconds: Double, live: Bool, forceSoftware:
                 engine.play()
             }
         }
+        // A second far seek while the first is still loading: the newer target must not wait for
+        // the older one's download (pair with a slow origin, where a new range takes seconds to start).
+        if hostCalls.contains("rescrub"), tick == 8 {
+            rescrubVerdict = await rescrubDrill(engine: engine, targets: seekPattern)
+        }
         // #292: three transport calls that can land inside a seek's reposition window. A is the
         // reported case (a scrub arriving as two same-target seeks, the second superseding the first);
         // B and C are its siblings, a pause and a play issued while the reposition is still running.
@@ -1822,6 +1868,17 @@ private func playSmokeTest(url: URL, seconds: Double, live: Bool, forceSoftware:
         if atEnd <= beforeResume + 0.25 {
             print("VERDICT: AE#549 reproduced (play() could not restart a clock the host did not stop)")
             return 4
+        }
+    }
+    if hostCalls.contains("rescrub") {
+        print("rescrub drill: \(rescrubVerdict ?? "not run (session ended before tick 8)")")
+        if rescrubVerdict?.hasPrefix("FAIL") == true {
+            print("VERDICT: the session never played on from the second seek's target")
+            return 4
+        }
+        if rescrubVerdict == nil || rescrubVerdict?.hasPrefix("INCONCLUSIVE") == true {
+            print("VERDICT: rescrub drill did not run (no duration and no --seek-pattern, or the session ended first)")
+            return 5
         }
     }
     if hostCalls.contains("overlapseek") {
