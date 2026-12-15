@@ -1023,7 +1023,7 @@ private func playSmokeTest(url: URL, seconds: Double, live: Bool, forceSoftware:
             print("  HOSTCALL pause() right after load")
             engine.pause()
         case "reloadlive", "reloadnext", "seekback", "overlapseek", "rescrub", "pauseseek", "pausehold", "still", "stallclock", "pausereload", "playreload", "extplayreload":
-            break  // reloadlive handled at load time, seekback/overlapseek/pauseseek in the telemetry loop
+            break  // reloadlive and reloadnext handled at load time, the rest in the telemetry loop
         case "nativesubs":
             break  // Sodalite#156, read at load time into LoadOptions.prepareNativeSubtitles
         case "subsatload":

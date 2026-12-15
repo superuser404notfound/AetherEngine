@@ -938,6 +938,11 @@ if first == "play" {
     let dvrWindow = takeDoubleFlag("--dvr-window", from: &rest)
     let subsPick = takeStringFlag("--subs", from: &rest)
     let hostCalls = takeStringFlag("--host-calls", from: &rest).map { $0.split(separator: ",").map(String.init) } ?? []
+    // Both drills seek at tick 8, so together each one's verdict would depend on the other's seeks.
+    if hostCalls.contains("rescrub"), hostCalls.contains("overlapseek") {
+        print("ERROR: --host-calls rescrub and overlapseek both seek at t=8; run them separately")
+        exit(64)
+    }
     let audioStats = takeFlag("--audio-stats", from: &rest)
     // AE#1100: answers `liveReopenURL` by rewriting this query parameter to a fresh value per reopen,
     // the way a host mints a new HDHomeRun SessionID.

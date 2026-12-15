@@ -857,6 +857,7 @@ A viewer's second scrub. At t=8 it seeks to the first `--seek-pattern` target, t
 - It prints how long the second `seek(to:)` took and how long until the clock ran 0.5 s past its target. The second number is the one a viewer feels.
 - Pair it with an origin that holds every new range a few seconds, so the first seek is still loading.
 - `inWindow=NO` means the first seek had already landed when the second was made.
+- It cannot be combined with `overlapseek`, which also seeks at t=8; aetherctl refuses the pair (exit 64).
 
 ### Live loads
 
