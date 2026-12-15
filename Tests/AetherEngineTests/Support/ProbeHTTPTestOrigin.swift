@@ -8,6 +8,8 @@ final class ProbeHTTPTestOrigin: @unchecked Sendable {
     struct Request: Sendable {
         let method: String
         let range: String?
+        /// Read on the origin's own thread, so a starved cooperative pool does not move it.
+        var arrivedAt: ContinuousClock.Instant = .now
     }
 
     private struct State {
