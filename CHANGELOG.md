@@ -10,7 +10,11 @@ the public-API contract.
 
 ## [Unreleased]
 
-_Nothing yet._
+### Fixed
+
+- RV40 video in RealMedia files could look choppy even when the decoder kept up.
+  On builds without the FFmpeg `rv34` parser, the demuxer now restores B-picture
+  display times from the video stream.
 
 ## [7.83.1] - 2026-12-15
 

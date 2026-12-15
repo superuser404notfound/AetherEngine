@@ -549,6 +549,9 @@ public final class Demuxer: @unchecked Sendable {
     }
     private var generatedPTSStreams: Set<Int32> = []
 
+    /// One reference clock per RV40 track. Like the packet reader, protected by accessLock.
+    private var realVideoTiming: [Int32: RealVideoTiming] = [:]
+
     /// #112 round 11: whether `seekByteEstimate` has what it needs (a resolved byte size and a positive
     /// duration). The side reader caps the timestamp-seek attempt tight when this is true, because the
     /// verified estimate is a cheaper, bounded way to position on an index-less source.
@@ -1577,6 +1580,7 @@ public final class Demuxer: @unchecked Sendable {
     }
 
     private func probeStreams(_ ctx: UnsafeMutablePointer<AVFormatContext>) throws {
+        configureRealVideoTiming(ctx)
         unresolvableAudioStreams = []
         unnamedAttachmentsParked = 0
         // #87: the subtitle side demuxer opts out of find_stream_info. avformat_open_input already
@@ -3900,11 +3904,30 @@ public final class Demuxer: @unchecked Sendable {
         }
     }
 
-    /// #651: drop half-joined subpicture units along with libavformat's own parser state.
-    private func resetSubpictureAssembly() {
+    private func configureRealVideoTiming(_ ctx: UnsafeMutablePointer<AVFormatContext>) {
+        realVideoTiming.removeAll()
+        guard let name = ctx.pointee.iformat?.pointee.name, String(cString: name) == "rm" else { return }
+        // A build with the native parser already timestamps each picture in av_read_frame.
+        if let parser = parserInit(AV_CODEC_ID_RV40) {
+            av_parser_close(parser)
+            return
+        }
+        for index in 0..<Int(ctx.pointee.nb_streams) {
+            guard let stream = ctx.pointee.streams[index],
+                  stream.pointee.codecpar?.pointee.codec_id == AV_CODEC_ID_RV40,
+                  stream.pointee.time_base.num == 1, stream.pointee.time_base.den == 1000 else { continue }
+            realVideoTiming[stream.pointee.index] = RealVideoTiming()
+            EngineLog.emit("[Demuxer] RV40 stream=\(index) using slice presentation times (no rv34 parser)",
+                           category: .demux)
+        }
+    }
+
+    /// Clear per-stream parser state whenever libavformat flushes its own parsers.
+    private func resetPacketParsersLocked() {
         // Every caller is a place libavformat just dropped its read state (a seek, a flush): a base-layer picture
         // held for its enhancement unit belongs to the old position too.
         dropHeldDolbyVisionBaseLocked()
+        for key in realVideoTiming.keys { realVideoTiming[key] = RealVideoTiming() }
         for key in subpictureAssemblers.keys { subpictureAssemblers[key]?.reset() }
     }
 
@@ -3990,6 +4013,12 @@ public final class Demuxer: @unchecked Sendable {
             throw DemuxerError.encryptedWithoutKey
         }
         if let pkt = packet { boundTimestampsLocked(pkt) }
+        // Repair before the packet reaches the read-ahead cache or decoder. Leave DTS and order alone.
+        if !realVideoTiming.isEmpty, let pkt = packet, let data = pkt.pointee.data,
+           let time = realVideoTiming[pkt.pointee.stream_index]?.presentationTime(
+               pkt.pointee.pts, packet: UnsafeRawBufferPointer(start: data, count: max(0, Int(pkt.pointee.size)))) {
+            pkt.pointee.pts = time
+        }
         // #407: before anything reads a timestamp off this packet. The PTS on these streams was
         // invented by `+genpts` out of decode order and transposes every B/P pair; dropping it leaves
         // the decoder's own reorder to place the picture. See `VFWDecodeOrderPTSRepair`.
@@ -4196,7 +4225,7 @@ public final class Demuxer: @unchecked Sendable {
     private func finishByteSpaceRepositionLocked(_ ctx: UnsafeMutablePointer<AVFormatContext>) {
         avformat_flush(ctx)  // prevents assertion failures in matroskadec.c
         clearLatchedReadStateLocked(ctx)
-        resetSubpictureAssembly()  // #651: libavformat just dropped the parsers this stands in for
+        resetPacketParsersLocked()  // #651: libavformat just dropped the parsers this stands in for
         lastReadClipIdx = -1  // AE#105: post-seek reads may land mid-clip; require a fresh clean crossing
     }
 
@@ -4246,7 +4275,7 @@ public final class Demuxer: @unchecked Sendable {
             pb.pointee.error = 0
         }
         avformat_flush(ctx)
-        resetSubpictureAssembly()  // #651: libavformat just dropped the parsers this stands in for
+        resetPacketParsersLocked()  // #651: libavformat just dropped the parsers this stands in for
         lastReadClipIdx = -1
     }
 
@@ -4703,7 +4732,7 @@ public final class Demuxer: @unchecked Sendable {
         EngineLog.emit("[Demuxer] EP map seek: source=\(String(format: "%.3f", seconds))s -> clip \(hit.clip) keyframe "
                        + "\(String(format: "%.3f", hit.keyframeSec))s on its clock, byte \(hit.offset)", category: .demux)
         avformat_flush(ctx)
-        resetSubpictureAssembly()  // #651
+        resetPacketParsersLocked()  // #651
         lastReadClipIdx = -1  // AE#105: a landing mid-clip is not a clean crossing
         return true
     }
@@ -4721,7 +4750,7 @@ public final class Demuxer: @unchecked Sendable {
         EngineLog.emit("[Demuxer] DVD time map seek: title=\(String(format: "%.3f", titleSeconds))s -> byte \(offset)",
                        category: .demux)
         avformat_flush(ctx)
-        resetSubpictureAssembly()  // #651
+        resetPacketParsersLocked()  // #651
         lastReadClipIdx = -1  // landing mid-cell; its offset comes from the next navigation pack
         return true
     }

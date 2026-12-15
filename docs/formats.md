@@ -318,6 +318,7 @@ VC-1 and WMV3 decode with frame threads since FFmpegBuild 3.18.0 (AE#1107). Befo
 #### 2000s codecs (FFmpegBuild 3.8.0)
 
 - **RealMedia:** the `rm` demuxer, RealVideo 1 to 4 (`rv10` / `rv20` / `rv30` / `rv40`; an `.rmvb` is almost always RV40), and every RealAudio such a file carries (Cook, ATRAC3, Sipro, RealAudio Lossless, the 14.4 / 28.8 speech codecs), routed as one `realAudio` family.
+  Some RealMedia files stamp several RV40 B pictures just after their reference picture, only a millisecond apart. On a build without the FFmpeg `rv34` parser the demuxer reads the display times from the slice headers before caching the packets. A build that includes the parser uses its timestamps directly.
 - **Feature-phone 3GP / 3G2:** H.263 with AMR narrowband or wideband speech (`amr`), in the `mov` demuxer that was already here.
 - **Theora**, the video of `.ogv`.
 - **DVD LPCM** (`pcm_dvd`), which routes as `.pcm`.
