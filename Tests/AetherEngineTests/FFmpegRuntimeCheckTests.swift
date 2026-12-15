@@ -22,11 +22,13 @@ final class FFmpegRuntimeCheckTests: XCTestCase {
 
     // MARK: - The report
 
-    private func library(_ name: String, compiled: UInt32, loaded: (UInt32, UInt32, UInt32)) -> FFmpegRuntimeCheck.Library {
+    private func library(_ name: String, compiled: UInt32, loaded: (UInt32, UInt32, UInt32),
+                         image: String? = nil) -> FFmpegRuntimeCheck.Library {
         FFmpegRuntimeCheck.Library(
             name: name,
             compiledMajor: compiled,
-            loadedVersion: (loaded.0 << 16) | (loaded.1 << 8) | loaded.2)
+            loadedVersion: (loaded.0 << 16) | (loaded.1 << 8) | loaded.2,
+            loadedImage: image)
     }
 
     func testReportIsNilWhenEveryMajorMatches() {
@@ -77,7 +79,56 @@ final class FFmpegRuntimeCheckTests: XCTestCase {
         XCTAssertTrue(report.contains("--enable-encoder=eac3"), report)
     }
 
+    // MARK: - Same major, someone else's binary (AE#1281)
+
+    func testReportIsNilWhenTheEnginesFrameworkServesTheCall() {
+        let libs = [library("libavcodec", compiled: 62, loaded: (62, 28, 102), image: "AetherLibavcodec")]
+        XCTAssertNil(FFmpegRuntimeCheck.mismatchReport(for: libs, configuration: nil))
+    }
+
+    /// AE#1281: VLCKit 4 exported an FFmpeg with the same majors and no libzvbi. The version check
+    /// passed and every teletext track came back without a decoder.
+    func testReportFiresOnAForeignImageEvenWhenTheMajorMatches() throws {
+        let libs = [
+            library("libavcodec", compiled: 62, loaded: (62, 11, 100), image: "VLCKit"),
+            library("libavutil", compiled: 60, loaded: (60, 13, 100), image: "AetherLibavutil"),
+        ]
+        let report = try XCTUnwrap(FFmpegRuntimeCheck.mismatchReport(for: libs, configuration: nil))
+        XCTAssertTrue(report.contains("served by VLCKit"), report)
+        XCTAssertTrue(report.contains("AetherLibavcodec"), "the report must name the framework it expected: \(report)")
+        XCTAssertFalse(report.contains("compiled against"),
+                       "a matching major is not the problem here and must not read as one: \(report)")
+        XCTAssertFalse(report.contains("libavutil"), report)
+    }
+
+    func testReportFiresWhenTheExecutableItselfDefinesTheSymbol() throws {
+        // A force-loaded static FFmpeg: the definition sits in the app binary.
+        let libs = [library("libavformat", compiled: 62, loaded: (62, 6, 100), image: "MyIPTVApp")]
+        let report = try XCTUnwrap(FFmpegRuntimeCheck.mismatchReport(for: libs, configuration: nil))
+        XCTAssertTrue(report.contains("served by MyIPTVApp instead of AetherEngine's AetherLibavformat"), report)
+    }
+
+    func testUnknownImageFallsBackToTheVersionCheck() {
+        let libs = [library("libavcodec", compiled: 62, loaded: (62, 28, 102), image: nil)]
+        XCTAssertNil(FFmpegRuntimeCheck.mismatchReport(for: libs, configuration: nil))
+    }
+
+    func testIdentityNamesAForeignImage() {
+        let identity = FFmpegRuntimeCheck.identity(
+            of: library("libavcodec", compiled: 62, loaded: (62, 11, 100), image: "VLCKit"))
+        XCTAssertEqual(identity, "libavcodec 62.11.100, served by VLCKit, NOT AetherEngine's framework")
+    }
+
     // MARK: - The process this test runs in
+
+    func testEveryLibraryIsServedByTheEnginesOwnFramework() {
+        for lib in FFmpegRuntimeCheck.loadedLibraries {
+            let image = lib.loadedImage
+            XCTAssertNotNil(image, "dladdr found no image for \(lib.name)")
+            XCTAssertTrue(lib.servedByEngineFramework,
+                          "\(lib.name) is served by \(image ?? "?"), not an AetherLib framework")
+        }
+    }
 
     func testLoadedLibrariesCoverEveryFFmpegLibraryTheEngineLinks() {
         let names = Set(FFmpegRuntimeCheck.loadedLibraries.map(\.name))

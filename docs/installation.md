@@ -141,7 +141,12 @@ The first `AetherEngine()` in the process logs which FFmpeg answered, once. Inst
 [FFmpeg] libavcodec 62.28.102, libavformat 62.6.100, libavutil 60.13.100, libswresample 6.0.100
 ```
 
-When a major version does not match the headers the engine compiled against, that line becomes an `ERROR:` naming the mismatch, the likely cause, and the two commands that show it:
+The line becomes an `ERROR:` in two cases. Each names what is wrong, the likely cause, and the two commands that show it:
+
+- A library's major version does not match the headers the engine compiled against.
+- A library is served by an image other than FFmpegBuild's `AetherLib*` framework, even with a matching major. The engine asks dyld (`dladdr`) which binary its `<lib>_version()` call landed in.
+
+The second case exists because a matching major says nothing about which codecs the other build includes. Example (AE#1281): an app linking VLCKit 4 got an FFmpeg with the same majors but without libzvbi, so every DVB teletext track ended in `noDecoderRegistered`, and the version check stayed quiet.
 
 ```
 $ nm -m <executable> | grep _avcodec_find_encoder     # which binary wins
