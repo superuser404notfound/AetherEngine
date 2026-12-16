@@ -679,33 +679,60 @@ final class FrameDecodeContext: @unchecked Sendable {
         // context is frame-threaded, so the last GOP's frames only emit after the flush. Without
         // this, a snapshot/thumbnail targeting the final frames returned nil (blank preview).
         var draining = false
+        // A decode returns as soon as it has its frame, so the decoder can still hold frames, and a packet
+        // parked in its input slot that makes the next send answer EAGAIN (HEVC's output queue, dav1d,
+        // frame threads). A resumed decode takes those frames first; a refused packet is kept and sent
+        // again after a receive, never dropped.
+        var receiveFirst = step == .resume
+        var refusedPacket: UnsafeMutablePointer<AVPacket>?
+        defer {
+            if let packet = refusedPacket {
+                av_packet_unref(packet)
+                av_packet_free_safe(packet)
+            }
+        }
         while true {
             if isCancelled() { return nil }
             if residentTarget != nil || bounded, (ContinuousClock.now >= deadline || packetCount >= 900) { return nil }
 
-            if !draining {
-                let packetOrNil: UnsafeMutablePointer<AVPacket>?
-                do {
-                    packetOrNil = try demuxer.readPacket()
-                } catch {
-                    return nil
+            if receiveFirst {
+                receiveFirst = false
+            } else if !draining {
+                let packet: UnsafeMutablePointer<AVPacket>
+                let isRetry = refusedPacket != nil
+                if let refused = refusedPacket {
+                    packet = refused
+                    refusedPacket = nil
+                } else {
+                    let packetOrNil: UnsafeMutablePointer<AVPacket>?
+                    do {
+                        packetOrNil = try demuxer.readPacket()
+                    } catch {
+                        return nil
+                    }
+                    guard let read = packetOrNil else {
+                        avcodec_send_packet(ctx, nil)
+                        draining = true
+                        continue
+                    }
+                    packetCount += 1
+                    if read.pointee.stream_index != videoStreamIndex {
+                        av_packet_unref(read)
+                        av_packet_free_safe(read)
+                        continue
+                    }
+                    packet = read
                 }
-                guard let packet = packetOrNil else {
-                    avcodec_send_packet(ctx, nil)
-                    draining = true
-                    continue
-                }
-                packetCount += 1
-                if packet.pointee.stream_index != videoStreamIndex {
+                let sendRet = avcodec_send_packet(ctx, packet)
+                // A decoder that refuses the same packet again after a receive is not going to take it:
+                // drop it as before rather than spin.
+                if sendRet == FFmpegErr.eagain, !isRetry {
+                    refusedPacket = packet
+                } else {
                     av_packet_unref(packet)
                     av_packet_free_safe(packet)
-                    continue
+                    guard sendRet >= 0 else { continue }
                 }
-                // Receive loop below drains before each send, so send-side EAGAIN cannot occur here.
-                let sendRet = avcodec_send_packet(ctx, packet)
-                av_packet_unref(packet)
-                av_packet_free_safe(packet)
-                guard sendRet >= 0 else { continue }
             }
 
             while true {
@@ -767,8 +794,9 @@ final class FrameDecodeContext: @unchecked Sendable {
                 let decodedPTS = f.pointee.pts == Int64.min ? nil
                     : Optional(Double(f.pointee.pts) * Double(timeBase.num) / Double(timeBase.den))
                 let decodedSeconds = decodedPTS.flatMap { $0.isFinite ? $0 : nil }
-                if let image, mode.isFrameAccurate, !draining, residentTarget == nil, offsetSeconds == nil,
-                   f.pointee.pts != Int64.min {
+                // A packet still held here was read but never reached the decoder: resuming would skip it.
+                if let image, mode.isFrameAccurate, !draining, refusedPacket == nil, residentTarget == nil,
+                   offsetSeconds == nil, f.pointee.pts != Int64.min {
                     forwardPosition = ForwardPosition(
                         mode: mode, lastPTS: f.pointee.pts, previousPTS: previousReceivedPTS,
                         lastSeconds: decodedSeconds, image: image, targetWidth: targetWidth, maxSize: maxSize)
