@@ -366,8 +366,7 @@ extension AetherEngine {
         // FFmpeg has a minimum probe size. The input seam still enforces smaller caller limits.
         profile.probesize = max(32, min(profile.probesize, limits.maxInputBytes))
         profile.auditsRecordlessDolbyVision = false
-        profile.readerLabel = "probe"
-        return profile
+        return profile.asSideReader(label: "probe")
     }
 
     /// Flip `isAtmos` to `true` on exactly the one confirmed audio track, leaving everything else identical.

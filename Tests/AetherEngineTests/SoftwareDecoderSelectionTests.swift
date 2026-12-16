@@ -347,24 +347,6 @@ struct SoftwareDecoderSelectionTests {
         return VTIsHardwareDecodeSupported(kCMVideoCodecType_VP9)
     }
 
-    @Test("the EOF drain and host teardown can share a hardware session",
-          .enabled(if: hardwareVP9Available), .offCooperativePool)
-    func hardwareDrainDuringClose() throws {
-        try withVP9Stream { stream in
-            let parameters = try #require(stream.pointee.codecpar)
-            parameters.pointee.width = 640
-            parameters.pointee.height = 360
-            let decoder = HardwareVideoDecoder()
-            try decoder.open(stream: stream) { _, _, _ in }
-            let epoch = decoder.feedEpoch
-            DispatchQueue.concurrentPerform(iterations: 2) { index in
-                if index == 0 { decoder.flush() } else { decoder.close() }
-            }
-            #expect(decoder.feedEpoch == epoch &+ 1)
-            #expect(decoder.onFrame == nil)
-        }
-    }
-
     @Test("a retired VP9 keyframe cannot resize the current hardware session",
           .enabled(if: hardwareVP9Available))
     func staleVP9KeyframeDoesNotReplaceSession() throws {

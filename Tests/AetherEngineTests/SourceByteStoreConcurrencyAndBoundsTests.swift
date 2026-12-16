@@ -586,7 +586,7 @@ struct SourceByteStoreConcurrencyAndBoundsTests {
 
         let pump = AVIOReader(
             url: URL(string: "http://127.0.0.1:\(origin.port)/seq.mkv")!,
-            label: "pump", sequentialOnly: true, sourceByteStore: store)
+            label: "pump", sequentialOnly: true, sourceByteStore: store, storePriority: .playback)
         try pump.open()
         try await waitFor { store.status.claims == 1 }
 
@@ -610,7 +610,7 @@ struct SourceByteStoreConcurrencyAndBoundsTests {
 
         let store = SourceByteStore(hostDescription: "test", memoryBudgetBytes: 8 * Int(Self.block))
         defer { store.end() }
-        let reader = AVIOReader(url: url, label: "pump", sourceByteStore: store)
+        let reader = AVIOReader(url: url, label: "pump", sourceByteStore: store, storePriority: .playback)
         defer { reader.markClosed(); reader.close() }
         try reader.open()
 
@@ -650,7 +650,7 @@ struct SourceByteStoreConcurrencyAndBoundsTests {
         // Use deterministic 4 MiB chunk reads so each block completes and spills cleanly without
         // an asynchronous persistent window outrunning the 1-block staging cap under heavy load.
         let pump = AVIOReader(url: url, label: "pump", chunkSize: Int(Self.block),
-                              prefetchEnabled: false, sourceByteStore: store)
+                              prefetchEnabled: false, sourceByteStore: store, storePriority: .playback)
         try pump.open()
         for step in 0..<4 {
             let start = Int64(step) * Self.block

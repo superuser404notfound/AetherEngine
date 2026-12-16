@@ -1108,7 +1108,7 @@ extension AetherEngine {
     ) async -> SubtitleForwardPrefetcher.Outcome {
         let demuxer = Demuxer()
         let openProfile = DemuxerOpenProfile.subtitleSideDemuxer(
-            callerProbesize: callerProbesize, callerMaxAnalyzeDuration: callerMaxAnalyzeDuration).withReaderLabel("prefetch")
+            callerProbesize: callerProbesize, callerMaxAnalyzeDuration: callerMaxAnalyzeDuration).asSideReader(label: "prefetch")
             .withRequestHeaders(headerStore)
             // The prefetcher and its landing reader read the pump's bytes instead of fetching them again.
             .withSourceByteStore(sourceByteStore)
@@ -2466,7 +2466,7 @@ extension AetherEngine {
     ) async -> NativeSubtitleReaderOutcome {
         let demuxer = Demuxer()
         let openProfile = DemuxerOpenProfile.subtitleSideDemuxer(
-            callerProbesize: callerProbesize, callerMaxAnalyzeDuration: callerMaxAnalyzeDuration).withReaderLabel("nativesubs")
+            callerProbesize: callerProbesize, callerMaxAnalyzeDuration: callerMaxAnalyzeDuration).asSideReader(label: "nativesubs")
             .withRequestHeaders(headerStore)
             // Shared source bytes: the native readers read the pump's bytes, as the
             // forward prefetcher does. A custom reader has no store.

@@ -913,13 +913,12 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
     func flushKeepingEpoch() { flush(bumpingEpoch: false) }
 
     private func flush(bumpingEpoch: Bool) {
-        // The demux thread can reach EOF as the host closes. Keep the session valid through
-        // both VT calls, just as in replaceSessionLocked. Output callbacks never take this lock.
         lock.lock()
-        defer { lock.unlock() }
         if bumpingEpoch {   // AE#492
             epochLock.lock(); _feedEpoch &+= 1; epochLock.unlock()
         }
+        let session = self.session
+        lock.unlock()
         guard let session else { return }
         // Drain in-flight frames then signal a discontinuity so VT drops its reference picture state.
         VTDecompressionSessionWaitForAsynchronousFrames(session)

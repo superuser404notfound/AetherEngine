@@ -76,7 +76,7 @@ Other byte holders:
 
 ## Opening a reader: the plumbing seam
 
-- `struct DemuxerOpenProfile` (`Demuxer/Demuxer.swift:26`) carries every per-open setting. Chainable modifiers already exist: `withReaderLabel`, `withProbeBudget`, `withSequentialOrigin`, `withHeldSourceConnection`, `skippingAttachments`, `withRequestHeaders` (`:191`), `withDecryption`. Add `withSourceByteStore(_:)` the same way.
+- `struct DemuxerOpenProfile` (`Demuxer/Demuxer.swift:26`) carries every per-open setting. Chainable modifiers already exist: `withReaderLabel`, `asSideReader(label:)`, `withProbeBudget`, `withSequentialOrigin`, `withHeldSourceConnection`, `skippingAttachments`, `withRequestHeaders` (`:191`), `withDecryption`. Add `withSourceByteStore(_:)` the same way. `sourceStorePriority` says how the profile's reader ranks in the store: only `playback` (and the pump profiles made from it) is `.playback`, and `asSideReader(label:)` is the one way to make a side reader from it. `openHTTPStream` passes it to `AVIOReader(storePriority:)`; the label is only for the log.
 - `Demuxer.open(url:extraHeaders:profile:isLive:...)` (`:914`) leads to `openHTTPStream` (`:1170`), which builds the `AVIOReader` from the profile. Pass the store there.
 - The session builds the pump's profile in `AetherEngine.basePlaybackOpenProfile` (`AetherEngine+Loading.swift:16`), and `HLSVideoEngine` keeps it for reopens. Create the store where the session is created and chain it on there.
 

@@ -1603,8 +1603,10 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     /// The session's source byte store, nil when the session does not share source bytes.
     let sourceByteStore: SourceByteStore?
     private(set) var storeReaderID: UInt64 = 0
-    /// The pump outranks every side reader in the store's claims.
-    var storePriority: SourceByteStore.Priority { label == "pump" ? .playback : .side }
+    /// How this reader ranks in the store: the pump (`.playback`) outranks every side reader in its
+    /// claims. Set by whoever builds the reader (`DemuxerOpenProfile.sourceStorePriority`), never
+    /// derived from `label`.
+    let storePriority: SourceByteStore.Priority
     /// The current generation's claim on its range, when it fetches from the origin. Guarded by `winCond`.
     private var connClaim: SourceByteStore.Claim?
     /// The current generation reads the store (resident bytes, or a connection another reader has
@@ -1646,7 +1648,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     /// AE#927: grows a controlled probe's sequential ranges. Demux thread only, like `position`.
     private var probeRangeGrowth: ProbeRangeGrowth?
 
-    init(url: URL, extraHeaders: [String: String] = [:], label: String = "source", chunkSize: Int = 4 * 1024 * 1024, prefetchEnabled: Bool = true, isLive: Bool = false, chunkRequestTimeout: TimeInterval = 35, chunkMaxRetries: Int = 3, boundedInitialFetch: Int64? = nil, sequentialOnly: Bool = false, connStallTimeout: TimeInterval = AVIOReader.connStallTimeoutDefault, trickleFloorBytes: Int64? = nil, windowHighWater: Int? = nil, streamHighWater: Int? = nil, detourIdleSeconds: TimeInterval? = nil, detourFetchBudget: TimeInterval? = nil, detourBlockCap: TimeInterval? = nil, tailPrefetchBytes: Int? = nil, heldConnection: Bool = false, probeControl: ProbeControl? = nil, probeRequestSession: URLSession? = nil, probeRangeCeiling: Int? = nil, sourceOpenPolicy: SourceOpenPolicy = .init(), requestHeaderStore: RequestHeaderStore? = nil, backoffScale: Double = 1, pinIdleSeconds: TimeInterval = AVIOReader.pinIdleRepinSecondsDefault, liveRefusalRetryBudget: TimeInterval = AVIOReader.liveRefusalRetryBudget, persistentRequestSession: URLSession? = nil, diagnosticContext: SourceNetworkDiagnostics.Context? = SourceNetworkDiagnostics.context, routesDiscMediaType: Bool = false, liveReopenURL: (@Sendable (URL) -> URL?)? = nil, sourceByteStore: SourceByteStore? = nil) {
+    init(url: URL, extraHeaders: [String: String] = [:], label: String = "source", chunkSize: Int = 4 * 1024 * 1024, prefetchEnabled: Bool = true, isLive: Bool = false, chunkRequestTimeout: TimeInterval = 35, chunkMaxRetries: Int = 3, boundedInitialFetch: Int64? = nil, sequentialOnly: Bool = false, connStallTimeout: TimeInterval = AVIOReader.connStallTimeoutDefault, trickleFloorBytes: Int64? = nil, windowHighWater: Int? = nil, streamHighWater: Int? = nil, detourIdleSeconds: TimeInterval? = nil, detourFetchBudget: TimeInterval? = nil, detourBlockCap: TimeInterval? = nil, tailPrefetchBytes: Int? = nil, heldConnection: Bool = false, probeControl: ProbeControl? = nil, probeRequestSession: URLSession? = nil, probeRangeCeiling: Int? = nil, sourceOpenPolicy: SourceOpenPolicy = .init(), requestHeaderStore: RequestHeaderStore? = nil, backoffScale: Double = 1, pinIdleSeconds: TimeInterval = AVIOReader.pinIdleRepinSecondsDefault, liveRefusalRetryBudget: TimeInterval = AVIOReader.liveRefusalRetryBudget, persistentRequestSession: URLSession? = nil, diagnosticContext: SourceNetworkDiagnostics.Context? = SourceNetworkDiagnostics.context, routesDiscMediaType: Bool = false, liveReopenURL: (@Sendable (URL) -> URL?)? = nil, sourceByteStore: SourceByteStore? = nil, storePriority: SourceByteStore.Priority = .side) {
         self.diagnosticContext = diagnosticContext
         self.routesDiscMediaType = routesDiscMediaType
         self.sourceOpenPolicy = sourceOpenPolicy
@@ -1686,6 +1688,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         // Live has no fixed bytes. A held or sequential origin is one request by contract: its playback
         // reader writes into the store and side readers read only from it (`readsStoreOnly`).
         self.sourceByteStore = isLive ? nil : sourceByteStore
+        self.storePriority = storePriority
         if let store = self.sourceByteStore {
             storeReaderID = store.registerReader(priority: storePriority)
         }

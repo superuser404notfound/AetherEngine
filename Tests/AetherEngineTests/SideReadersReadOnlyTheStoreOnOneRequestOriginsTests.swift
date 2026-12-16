@@ -211,7 +211,7 @@ struct SideReadersReadOnlyTheStoreOnOneRequestOriginsTests {
         defer { store.end() }
         store.forbidSideFetches()
 
-        let pump = AVIOReader(url: Self.url(origin), label: "pump", heldConnection: true, sourceByteStore: store)
+        let pump = AVIOReader(url: Self.url(origin), label: "pump", heldConnection: true, sourceByteStore: store, storePriority: .playback)
         defer { pump.markClosed(); pump.close() }
         try pump.open()
         #expect(Self.read(pump, at: 0, count: 8 * Self.mb).0 == data.prefix(8 * Self.mb))
@@ -257,7 +257,7 @@ struct SideReadersReadOnlyTheStoreOnOneRequestOriginsTests {
         let store = SourceByteStore(hostDescription: "test")
         defer { store.end() }
 
-        let pump = AVIOReader(url: Self.url(origin), label: "pump", sequentialOnly: true, sourceByteStore: store)
+        let pump = AVIOReader(url: Self.url(origin), label: "pump", sequentialOnly: true, sourceByteStore: store, storePriority: .playback)
         defer { pump.markClosed(); pump.close() }
         try pump.open()
         #expect(!store.sideFetchesAllowed, "the reader's one GET did not forbid side fetches")

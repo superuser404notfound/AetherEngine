@@ -13,9 +13,10 @@ struct ReadersShareSourceBytesTests {
         Data((0..<size).map { UInt8(truncatingIfNeeded: $0 &* 31 &+ $0 >> 11) ^ seed })
     }
 
-    static func reader(_ origin: KeepAliveRangeOrigin, label: String, store: SourceByteStore?) -> AVIOReader {
+    static func reader(_ origin: KeepAliveRangeOrigin, label: String, store: SourceByteStore?,
+                       priority: SourceByteStore.Priority = .side) -> AVIOReader {
         AVIOReader(url: URL(string: "http://127.0.0.1:\(origin.port)/movie.mkv")!, label: label,
-                   sourceByteStore: store)
+                   sourceByteStore: store, storePriority: priority)
     }
 
     /// Reads `count` bytes at `offset` and returns them.
@@ -37,6 +38,24 @@ struct ReadersShareSourceBytesTests {
         origin.servedRanges.filter { $0.start < size - 1 * mb }
     }
 
+    @Test("only the pump's profiles rank as the playback reader in the store, whatever their label")
+    func storePriorityIsSetWhereProfilesAreBuilt() {
+        for profile in [DemuxerOpenProfile.playback, .livePlayback, .restartReopen] {
+            #expect(profile.sourceStorePriority == .playback, "\(profile.readerLabel)")
+        }
+        let sides: [DemuxerOpenProfile] = [
+            .attachmentSideReader, .stillExtraction, .iFrameSideDemuxer,
+            .subtitleSideDemuxer(callerProbesize: nil, callerMaxAnalyzeDuration: nil),
+            .subtitleSideDemuxer(callerProbesize: nil, callerMaxAnalyzeDuration: nil).asSideReader(label: "prefetch"),
+            .atmosConfirmationDemuxer(callerProbesize: nil, callerMaxAnalyzeDuration: nil),
+            .dolbyVisionRecordAuditDemuxer(callerProbesize: nil, callerMaxAnalyzeDuration: nil),
+        ]
+        for profile in sides { #expect(profile.sourceStorePriority == .side, "\(profile.readerLabel)") }
+        // A side reader named like the pump is still a side reader: the label is only for the log.
+        #expect(DemuxerOpenProfile.playback.asSideReader(label: "pump").sourceStorePriority == .side)
+        #expect(AVIOReader(url: URL(string: "http://127.0.0.1:9/a.mkv")!, label: "pump").storePriority == .side)
+    }
+
     @Test("a reopened reader reads the head and the delivered range from the store, not the origin")
     func reopenReadsFromTheStore() throws {
         let size = 24 * Self.mb
@@ -46,12 +65,12 @@ struct ReadersShareSourceBytesTests {
         let store = SourceByteStore(hostDescription: "test")
         defer { store.end() }
 
-        let pump = Self.reader(origin, label: "pump", store: store)
+        let pump = Self.reader(origin, label: "pump", store: store, priority: .playback)
         try pump.open()
         #expect(Self.read(pump, at: 0, count: 8 * Self.mb) == data.prefix(8 * Self.mb))
         pump.markClosed(); pump.close()
 
-        let reopen = Self.reader(origin, label: "pump", store: store)
+        let reopen = Self.reader(origin, label: "pump", store: store, priority: .playback)
         defer { reopen.markClosed(); reopen.close() }
         try reopen.open()
         #expect(Self.read(reopen, at: 0, count: 8 * Self.mb) == data.prefix(8 * Self.mb))
@@ -70,7 +89,7 @@ struct ReadersShareSourceBytesTests {
         defer { store.end() }
         origin.holdBodies(after: Self.mb)
 
-        let pump = Self.reader(origin, label: "pump", store: store)
+        let pump = Self.reader(origin, label: "pump", store: store, priority: .playback)
         defer { pump.markClosed(); pump.close() }
         try pump.open()                     // 1 MiB arrived, the rest of the range is held on the wire
         let side = Self.reader(origin, label: "subs", store: store)
@@ -100,7 +119,7 @@ struct ReadersShareSourceBytesTests {
         try side.open()
         #expect(Self.read(side, at: 0, count: 12 * Self.mb) == data.prefix(12 * Self.mb))
 
-        let pump = Self.reader(origin, label: "pump", store: store)
+        let pump = Self.reader(origin, label: "pump", store: store, priority: .playback)
         defer { pump.markClosed(); pump.close() }
         try pump.open()
         #expect(Self.read(pump, at: 0, count: 20 * Self.mb) == data.prefix(20 * Self.mb))
@@ -122,7 +141,7 @@ struct ReadersShareSourceBytesTests {
         defer { store.end() }
         origin.holdBodies(after: 64 * 1024)
 
-        let pump = Self.reader(origin, label: "pump", store: store)
+        let pump = Self.reader(origin, label: "pump", store: store, priority: .playback)
         defer { pump.markClosed(); pump.close() }
         try pump.open()                         // 64 KiB in; the pump's range runs to the end of the file
         let side = Self.reader(origin, label: "subs", store: store)
@@ -148,7 +167,7 @@ struct ReadersShareSourceBytesTests {
         origin.holdBodies(after: Self.mb)
         defer { origin.releaseBodies() }
 
-        let pump = Self.reader(origin, label: "pump", store: store)
+        let pump = Self.reader(origin, label: "pump", store: store, priority: .playback)
         defer { pump.markClosed(); pump.close() }
         try pump.open()                     // 1 MiB arrived, the rest of the range is held on the wire
         let side = Self.reader(origin, label: "subs", store: store)
@@ -210,7 +229,7 @@ struct ReadersShareSourceBytesTests {
         defer { origin.stop() }
         let store = SourceByteStore(hostDescription: "test")
         defer { store.end() }
-        let pump = Self.reader(origin, label: "pump", store: store)
+        let pump = Self.reader(origin, label: "pump", store: store, priority: .playback)
         try pump.open()
         #expect(Self.read(pump, at: 0, count: 8 * Self.mb) == data.prefix(8 * Self.mb))
         pump.markClosed(); pump.close()
@@ -272,7 +291,7 @@ struct ReadersShareSourceBytesTests {
         defer { origin.stop() }
         let store = SourceByteStore(hostDescription: "test")
         defer { store.end() }
-        let pump = Self.reader(origin, label: "pump", store: store)
+        let pump = Self.reader(origin, label: "pump", store: store, priority: .playback)
         defer { pump.markClosed(); pump.close() }
         try pump.open()
         #expect(Self.read(pump, at: 0, count: 14 * Self.mb) == data.prefix(14 * Self.mb))
@@ -295,7 +314,7 @@ struct ReadersShareSourceBytesTests {
         defer { store.end() }
         func tailRequests() -> Int { origin.servedRanges.filter { $0.start >= size - tail }.count }
 
-        let pump = Self.reader(origin, label: "pump", store: store)
+        let pump = Self.reader(origin, label: "pump", store: store, priority: .playback)
         defer { pump.markClosed(); pump.close() }
         try pump.open()
         // The pump's open sends the tail prefetch beside its data connection and writes the answer.
@@ -320,7 +339,7 @@ struct ReadersShareSourceBytesTests {
         let log = EngineLogCapture()
         defer { log.end() }
 
-        let pump = Self.reader(origin, label: "pump", store: store)
+        let pump = Self.reader(origin, label: "pump", store: store, priority: .playback)
         defer { pump.markClosed(); pump.close() }
         try pump.open()
         #expect(Self.read(pump, at: 0, count: 2 * Self.mb) == data.prefix(2 * Self.mb))
@@ -346,7 +365,7 @@ struct ReadersShareSourceBytesTests {
         let store = SourceByteStore(hostDescription: "test")
         defer { store.end() }
 
-        let pump = Self.reader(origin, label: "pump", store: store)
+        let pump = Self.reader(origin, label: "pump", store: store, priority: .playback)
         defer { pump.close() }
         try pump.open()
         try await waitFor { store.status.claims == 1 }
@@ -366,7 +385,7 @@ struct ReadersShareSourceBytesTests {
         let store = SourceByteStore(hostDescription: "test")
         defer { store.end() }
 
-        let pump = Self.reader(origin, label: "pump", store: store)
+        let pump = Self.reader(origin, label: "pump", store: store, priority: .playback)
         defer { pump.markClosed(); pump.close() }
         try pump.open()
         #expect(Self.read(pump, at: 0, count: size) == data)
@@ -406,7 +425,7 @@ struct ReadersShareSourceBytesTests {
         defer { store.end() }
         store.forbidSideFetches()
 
-        let pump = AVIOReader(url: url, label: "pump", sourceByteStore: store)
+        let pump = AVIOReader(url: url, label: "pump", sourceByteStore: store, storePriority: .playback)
         defer { pump.markClosed(); pump.close() }
         try pump.open()
         #expect(store.residentRun(from: 0) >= Int64(headLen))
@@ -438,7 +457,7 @@ struct ReadersShareSourceBytesTests {
         func run(store: SourceByteStore?) throws -> [String] {
             let origin = try #require(KeepAliveRangeOrigin(data: data))
             defer { origin.stop() }
-            let reader = Self.reader(origin, label: "pump", store: store)
+            let reader = Self.reader(origin, label: "pump", store: store, priority: .playback)
             try reader.open()
             reader.markOpenPhaseFinished()
             #expect(Self.read(reader, at: 0, count: size) == data)

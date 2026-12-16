@@ -26,32 +26,16 @@ the public-API contract.
   origin's own log. `Scripts/slowrange.py` now names the start offset of a body the client closed, so unique bytes can
   be counted from its log.
 
-- **`LoadOptions.sharesSourceBytes` (default off) reuses buffered source ranges.** The session keeps one
-  in-memory store of the source bytes it fetched, and the playback reader, the subtitle forward prefetcher, the scrub
-  restart and every reopen read from it before asking the origin. Range readers can share a request. Simultaneous
-  random-access misses may fetch twice. Playback never waits on a side reader.
-  Bounded by `sourceByteStoreMemoryBytes` (64 MiB on iOS,
-  tvOS and visionOS, 256 MiB on macOS). A changed source (length, strong `ETag`, `Last-Modified`) turns the store off
-  for the session. Off, every request is exactly as before. `aetherctl play --shares-source-bytes` turns it on and the
-  memprobe line reports `store=`. With it on, a subtitle side reader yields the link only for reads that would fetch:
-  reads the store serves go through, a waiting side reader ends its own request instead of filling its window, and the
-  60 s link valve fires only while the video has 30 s buffered.
-  The native subtitle readers, the attachment read, the Atmos confirmation pass, the I-frame reader and the session's frame extractor
-  (`makeFrameExtractor()`) share the store too: a keyframe or chunk the session holds costs no request, a fetched one
-  is there for the others, and a random-access open takes the source length from the store instead of a size probe.
-  Every open also takes the source's tail from the store (the 64 KB suffix prefetch, and the trailing span a
-  Matroska SeekHead points at) when another reader already fetched it, and a fetched tail is written into the store:
-  before, each reopen and each side reader's open asked the origin for the tail again.
-  A complete 4 MiB block that memory lets go of moves asynchronously to the session's segment cache folder, inside the
-  session cache budget, where the segments come first. Every buffer the store holds, one on its way to disk included,
-  stays inside `sourceByteStoreMemoryBytes` (one block over at the 4 MiB minimum). Disk reads run off the store lock, feed delivery never blocks playback,
-  and a changed source turns the store off atomically. `SessionCacheStatus` reports the store:
-  `sourceStoreResidentBytes` (memory), `sourceStoreDiskBytes`, `sourceStoreHitBytes` and `sourceStoreNetworkBytes`.
-  On an origin that takes one request by contract (`heldSourceConnection`, `sequentialOrigin`) the store is kept
-  too: the held connection, or the one unranged GET, writes what it brings into it, and the side readers read only
-  from it. A side reader waits for bytes the playback reader is still on its way to, and gives up on any other
-  (end of file for that reader), so it never sends a request of its own there. Before, such a session got no store
-  and its subtitle side readers kept their own requests.
+- **`LoadOptions.sharesSourceBytes` (default off): one download per source byte.** Every reader of a session downloads
+  its own copy of the source. At the default subtitle reach, an embedded subtitle on a remote file still downloads the
+  video a second time (#1015; reach 0 avoids it only by turning the forward prefetch off), and the attachment read,
+  the Atmos pass, the I-frame reader and every reopen add more. With the option on, the session keeps the bytes it
+  fetched and every reader reads them before it asks the origin. On a held connection at 18 Mbit/s with subtitles and
+  seeks, a session fetches 210 MB instead of 290 MB and rebuffers 9.2 s instead of 27.0 s. Memory stays inside
+  `sourceByteStoreMemoryBytes` (64 MiB on iOS, tvOS and visionOS, 256 MiB on macOS), and evicted blocks move into the
+  session cache folder, inside its budget. With the option off nothing changes. See
+  [docs/api.md](docs/api.md#sharessourcebytes).
+
 - **`aetherctl --host-calls rescrub`**: a second seek one second after the first, while that one still loads. It
   reports how long until playback runs at the second target. See [docs/cli.md](docs/cli.md).
 
@@ -68,15 +52,6 @@ the public-API contract.
   it is not FFmpegBuild's `AetherLib*` framework.
 
 ### Fixed
-
-- **Stopping at the end of playback could crash VideoToolbox.** The hardware decoder now
-  finishes draining delayed frames before teardown can invalidate the session.
-
-- **Native VOD restarts and keyframe reads now use the shared source bytes.** With
-  `sharesSourceBytes` on, the native session lost the store after the initial open, so these
-  readers fetched again and the disk tier never attached. Sessions with a hard storage limit
-  or free-space reserve keep source bytes in memory only. A changed source stays excluded
-  across a reload. Subtitle readers stop waiting when playback passes missing bytes or closes.
 
 - **The player no longer freezes for 2 to 5 s right after playback starts while the audio route comes up
   (AE#1287, reported by @l984-451).** The `audioRoute` log lines read `AVAudioSession` on the main actor at

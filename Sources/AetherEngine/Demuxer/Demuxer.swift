@@ -91,6 +91,13 @@ struct DemuxerOpenProfile: Sendable {
     /// one reader's generation counter as several concurrent connections, because nothing in the line
     /// distinguished them. Defaults to the pump, since every other path builds its profile explicitly.
     var readerLabel: String = "pump"
+
+    /// How this profile's reader ranks in the session's source byte store. A `.playback` reader takes
+    /// a side reader's range over, never reads store-only on a one-request origin, and is the reader
+    /// `playbackWillReach` waits for. Only `playback` sets it, and the profiles made from it for the
+    /// pump (`livePlayback`, `restartReopen`, the probe without limits) keep it. Every side reader
+    /// made from `playback` goes through `asSideReader(label:)`. Never derived from `readerLabel`.
+    var sourceStorePriority: SourceByteStore.Priority = .side
     var sourceOpenPolicy: SourceOpenPolicy = .init()
 
     /// `LoadOptions.detourBlockBudgetSeconds`: the load's cap on one detour block fetch, for every reader
@@ -211,22 +218,36 @@ struct DemuxerOpenProfile: Sendable {
     /// disposable still extractor.
     var auditsRecordlessDolbyVision: Bool = true
 
-    /// A copy of `self` under a different reader name, for two call sites that share a profile.
+    /// A copy of `self` under a different reader name, for two call sites that share a profile. The
+    /// name is only for the log: the copy keeps `sourceStorePriority`. A side reader uses `asSideReader(label:)`.
     func withReaderLabel(_ label: String) -> DemuxerOpenProfile {
         var copy = self
         copy.readerLabel = label
         return copy
     }
 
-    static let playback = DemuxerOpenProfile(
-        probesize: 50 * 1024 * 1024,
-        maxAnalyzeDuration: 60 * 1_000_000,
-        avioPrefetch: true,
-        avioChunkSize: 4 * 1024 * 1024,
-        avioRequestTimeout: 35,
-        avioMaxRetries: 3,
-        skipStreamInfo: false
-    )
+    /// A copy of `self` for a side reader: its own name in the log, and `.side` in the session's
+    /// source byte store. The one way a profile made from `playback` stops being the pump's.
+    func asSideReader(label: String) -> DemuxerOpenProfile {
+        var copy = self
+        copy.readerLabel = label
+        copy.sourceStorePriority = .side
+        return copy
+    }
+
+    static let playback: DemuxerOpenProfile = {
+        var profile = DemuxerOpenProfile(
+            probesize: 50 * 1024 * 1024,
+            maxAnalyzeDuration: 60 * 1_000_000,
+            avioPrefetch: true,
+            avioChunkSize: 4 * 1024 * 1024,
+            avioRequestTimeout: 35,
+            avioMaxRetries: 3,
+            skipStreamInfo: false
+        )
+        profile.sourceStorePriority = .playback
+        return profile
+    }()
 
     /// Live playback open profile for sources that may join mid-GOP. This includes raw streams,
     /// custom readers, and HLS ingest: joining at a segment boundary does not guarantee an IDR.
@@ -270,7 +291,7 @@ struct DemuxerOpenProfile: Sendable {
     /// AE#682: the I-frame rendition's side reader. Reads one keyframe per request, so it takes the
     /// still extractor's tuning under a name of its own (#240: a connection line without a name
     /// cannot say which reader opened it).
-    static let iFrameSideDemuxer = stillExtraction.withReaderLabel("iframe")
+    static let iFrameSideDemuxer = stillExtraction.asSideReader(label: "iframe")
 
     /// Readers that fetch single keyframes and publish no timestamp axis, so the #409 repair's
     /// sample window would be packets read for nothing.
@@ -347,11 +368,10 @@ struct DemuxerOpenProfile: Sendable {
     /// SeekHead wherever it sits), so the stream analysis is skipped. Keeps the playback AVIO tuning:
     /// the attachments are one sequential read of up to tens of megabytes.
     static let attachmentSideReader: DemuxerOpenProfile = {
-        var profile = playback
+        var profile = playback.asSideReader(label: "attachments")
         profile.skipStreamInfo = true
         profile.skipsAttachments = false
         profile.auditsRecordlessDolbyVision = false
-        profile.readerLabel = "attachments"
         return profile
     }()
 
@@ -373,9 +393,9 @@ struct DemuxerOpenProfile: Sendable {
         let probesize = min(callerProbesize ?? probeCeiling, probeCeiling)
         let analyze = min(callerMaxAnalyzeDuration ?? analyzeCeiling, analyzeCeiling)
         var profile = playback.withProbeBudget(probesize: probesize, maxAnalyzeDuration: analyze)
+            .asSideReader(label: "subs")
         profile.skipStreamInfo = true
         profile.skipsAttachments = true
-        profile.readerLabel = "subs"
         return profile
     }
 
@@ -1210,7 +1230,8 @@ public final class Demuxer: @unchecked Sendable {
             diagnosticContext: openProfile.diagnosticContext,
             routesDiscMediaType: routesDiscMediaType,
             liveReopenURL: isLive ? openProfile.liveReopenURL : nil,
-            sourceByteStore: openProfile.sourceByteStore
+            sourceByteStore: openProfile.sourceByteStore,
+            storePriority: openProfile.sourceStorePriority
         )
         reader.onNetworkPhaseChanged = onNetworkPhaseChanged
         reader.playIntentProvider = playIntentProvider

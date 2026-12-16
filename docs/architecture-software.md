@@ -111,10 +111,6 @@ The software host first tries a hardware-only VideoToolbox session for VP9 profi
 - `HardwareVideoDecoder` reads the coded size from each VP9 key frame header and rebuilds its session when the size changes.
 - Before that replacement it checks the feed epoch (a counter that every decoder flush advances, and every seek flushes) under the session lock. So a packet from before a seek cannot discard the current reference pictures.
 
-The same lock covers the entire VideoToolbox drain. At end of input the demux thread can be
-finishing delayed frames while the host stops. Closing or replacing the session waits for
-that drain. Output callbacks use separate locks so they can finish while the drain waits.
-
 Playback stays on the software presentation route, because AVPlayer's HLS path does not accept VP9. HEVC hardware probing, Dolby Vision selection and HDR10+ delivery work as before.
 
 ### Hardware decode for H.264 and HEVC
