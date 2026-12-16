@@ -31,7 +31,7 @@ Which file owns what, folder by folder. Paths are relative to `Sources/AetherEng
 | `FrameTimeSequence.swift` | Process-wide monotonic allocator behind `NativeVideoFrameTime.epoch` and `SoftwareVideoFrameTime.generation` (#314), so ordering holds across a `load()`, not only inside one session. |
 | `RebufferProgress.swift` | `RebufferProgress` and the engine's fold behind `rebufferProgress`: how far a rebuffer is from resuming, per backend (AE#1168). |
 | `PlayerState.swift` | `PlaybackState`, `PlaybackPhase`, `VideoFormat`, `PlaybackBackend`, `LoadOptions`, `DolbyVisionConversion`, `DolbyVisionFoldState`, `SourceProbe`, `TrackInfo`, `FontAttachment`, `MediaMetadata`, `SubtitleCue`, `SubtitleImage`. |
-| `LiveReloadPolicy.swift` | Pure decisions for live reloads: rejoin at the live edge (no stale resume position), skip the pre-readiness zero seek. |
+| `LiveReloadPolicy.swift` | Pure decisions for live reloads: rejoin at the live edge (no stale resume position), skip the pre-readiness zero seek. Where a live join's first playlist leaves AVPlayer (`FirstLiveWindowPlacement`, and the `FirstLiveWindowCandidate` a response carries until it is written). |
 | `TransportControllable.swift` | Common transport surface of the four playback hosts (single active-host dispatch). |
 | `FFmpegErrorConstants.swift` | AVERROR sentinels Swift cannot import from the C macros. |
 | `AetherEngine+LiveReopenURL.swift` | AE#1100: asks the host's `liveReopenURL` before a live URL is opened again, and publishes an in-place live audio switch. |
@@ -641,7 +641,7 @@ Notes:
 | `LivePacketReplayGuard.swift` | Removes packets a live origin resends after a reconnect, matched on timestamps and payload. |
 | `LiveReplayPacketReader.swift` | Demux-thread admission through that guard, before clock folding, recording and DVR storage. |
 | `LiveTimelineFold.swift` | AE#1053: the software path's timestamp-jump fold, per stream, with the second stream of a splice adopting the first one's offset. |
-| `LiveReadHead.swift` | AE#936: how far and how fast the cutter reads into the open live segment, for the fastZap grace. |
+| `LiveReadHead.swift` | AE#936: how far and how fast the cutter reads into the open live segment, for the fastZap grace and the connect-backlog hold of a live join. |
 | `LiveDVRLimits.swift` | `LiveDVRLimits`: caller-selected DVR retention (window, bytes, free-space floor), and its policy. |
 | `SoftwareDVRRetentionOptions.swift` | `SoftwareDVRRetentionOptions`: opt-in storage bounds for a software live spool. |
 | `NoCutStallWatchdog.swift` | AE#406: the live no-cut stall decision, held off the read thread it judges. |

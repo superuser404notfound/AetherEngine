@@ -29,6 +29,23 @@ the public-API contract.
 
 ### Fixed
 
+- **A `.fastZap` live join of a raw stream that opens with a backlog starts near the live point again.** Since 7.71.0
+  the first manifest could go out at two segments while an IPTV panel's connect backlog was still landing. AVPlayer
+  started at the window's head, the rest of the backlog landed ahead of it, and the session played the backlog minus
+  the holdback behind the live point for good (an 18 s backlog: 10.2 s behind and off the edge at the first 1 Hz
+  reading, against 6.2 s on 7.70.0). The first serve now waits while the source is read faster than 1.5 x real time,
+  for at most 1.5 s in total. The mount seek then waits for the first playlist the item receives: when the entries
+  after its head hold the holdback, AVPlayer places the item a holdback behind the newest segment, as a rejoin already
+  does, instead of being seeked to the head. On fast links with 2 s segments, an 18 s or 30 s backlog then read 2.2 s
+  behind at its first reading, at the edge, and stayed there. That is one segment further back than it could be: the
+  wait can end before the segment holding the end of the burst is cut. A backlog the wait ends before it has landed
+  starts from what had landed. The first frame comes about 0.35 s later on a test stream whose backlog lands at once,
+  and about 1.2 s later on two IPTV channels. Starting near the live point also leaves less received media to play
+  through a source freeze: the same runway a host's Jump to Live (`seekToLiveEdge()`) leaves today. A source that
+  sends in real time, and a backlog that lands too slowly to move the start within the wait, start as before. The
+  backlog stays in the DVR window. See
+  [Architecture › Joining after a connect backlog](docs/architecture-native.md#joining-after-a-connect-backlog).
+
 - **The player no longer freezes for 2 to 5 s right after playback starts while the audio route comes up
   (AE#1287, reported by @l984-451).** The `audioRoute` log lines read `AVAudioSession` on the main actor at
   `readyToPlay`, 2.5 s after the first `.playing`, at a software session's start and on every route change. Those

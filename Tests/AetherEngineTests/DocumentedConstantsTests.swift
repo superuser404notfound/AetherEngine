@@ -308,6 +308,24 @@ final class DocumentedConstantsTests: XCTestCase {
         assertDocumented("`SoftwareLiveJoinPolicy.leadSeconds` (4 s) behind the newest media", try documentation())
     }
 
+    /// docs/api.md and docs/architecture-native.md quote the connect-backlog hold of a `.fastZap` live join.
+    func testConnectBacklogHoldMatchesDocumentation() throws {
+        XCTAssertEqual(LiveEdgePolicy.connectBacklogRateRatio, 1.5)
+        XCTAssertEqual(LiveEdgePolicy.connectBacklogMaximumHoldSeconds, 1.5)
+        XCTAssertEqual(LiveEdgePolicy.connectBacklogCalmWindowSeconds, 0.25)
+        XCTAssertEqual(LiveEdgePolicy.connectBacklogCalmWindowSeconds, SoftwareLiveJoinPolicy.calmWindowSeconds,
+                       "the docs say the software host judges its burst calm over the same span")
+        XCTAssertEqual(LiveEdgePolicy.connectBacklogPaceWindowSeconds, 1.0)
+        XCTAssertEqual(VideoSegmentProvider.graceReadHeadPollSeconds, 0.05)
+        let docs = try documentation()
+        assertDocumented("read faster than 1.5 x real time, for at most 1.5 s", docs)
+        assertDocumented("the newest reading at least 0.25 s old", docs)
+        assertDocumented("averaged over the read head's last 1 s", docs)
+        assertDocumented("plus the 0.25 s it takes to see the read rate calm", docs)
+        assertDocumented("looks again every 50 ms", docs)
+        assertDocumented("or 1.5 s after the first moment it could have served", docs)
+    }
+
     /// docs/formats.md quotes the segmented holdback of a live HLS ingest on the software path (AE#813).
     func testSoftwareLiveHoldbackMatchesDocumentation() throws {
         XCTAssertEqual(SoftwareLiveHoldback(deliveryUnitSeconds: 2).joinLeadSeconds, 4)

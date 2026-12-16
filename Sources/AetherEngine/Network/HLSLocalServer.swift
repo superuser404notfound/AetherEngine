@@ -187,8 +187,18 @@ protocol HLSSegmentProvider: AnyObject {
 
     /// AE#446 round 5: tell the provider which segment this build listed first, so the item loading it
     /// gets its axis from the manifest that placed it rather than from a later reconstruction. Every
-    /// live build, not only the ones that also carry a rejoin placement.
+    /// live build, not only the ones that also carry a rejoin placement, except while the item waits
+    /// on its placement: its axis then comes with the response that places it
+    /// (`publishFirstLiveWindow`).
     func noteServedLiveItemAxis(firstVisible: Int)
+
+    /// The attach whose item waits on its live placement
+    /// (`VideoSegmentProvider.requestFirstLiveWindowPlacement`), nil when no item does.
+    var firstLiveWindowAttach: Int? { get }
+
+    /// A video media playlist response for that item has been written in full: publish what it listed
+    /// as the item's placement and axis.
+    func publishFirstLiveWindow(_ candidate: FirstLiveWindowCandidate)
 
     /// Upper bound on how long a blocking reload may hold before the 503. Production providers derive
     /// it from the sealed TARGETDURATION (3 x TD, the HOLD-BACK depth) so a fastZap session (TD=2)
@@ -247,6 +257,8 @@ extension HLSSegmentProvider {
     var liveRejoinStart: (segmentIndex: Int, secondsIntoSegment: Double)? { nil }
     func noteServedLiveRejoinPlacement(timeOffset: Double, firstVisible: Int) {}
     func noteServedLiveItemAxis(firstVisible: Int) {}
+    var firstLiveWindowAttach: Int? { nil }
+    func publishFirstLiveWindow(_ candidate: FirstLiveWindowCandidate) {}
     var liveBlockingReloadEnabled: Bool { true }
     var liveTargetDurationFloorSeconds: Double? { nil }
     func liveTargetDurationSeconds(maxSegmentDuration: Double) -> Int {
@@ -951,6 +963,17 @@ final class HLSLocalServer: @unchecked Sendable {
     }
 
     #if DEBUG
+    /// A media playlist write as a test sees it: the accepted socket, the request line (`GET /media.m3u8`)
+    /// and the write itself, whose result the seam returns.
+    typealias MediaPlaylistWrite = @Sendable (_ fd: Int32, _ request: String, _ write: () -> Bool) -> Bool
+    private var _mediaPlaylistWriteForTesting: MediaPlaylistWrite?
+    /// TEST-ONLY: wraps every media playlist write (video and audio, GET and HEAD) on the connection's
+    /// thread, so a test can hold one write and read each one's result. Nil unless a test sets it.
+    var mediaPlaylistWriteForTesting: MediaPlaylistWrite? {
+        get { stateLock.lock(); defer { stateLock.unlock() }; return _mediaPlaylistWriteForTesting }
+        set { stateLock.lock(); _mediaPlaylistWriteForTesting = newValue; stateLock.unlock() }
+    }
+
     /// TEST-ONLY: close the listener behind the accept loop, as iOS does to a suspended app.
     func reclaimListenerForTesting() {
         stateLock.lock()
@@ -1494,7 +1517,10 @@ final class HLSLocalServer: @unchecked Sendable {
                 // surfaces the failure instead of hanging).
                 _ = p.waitForSequentialStartupSegments(timeout: 30.0)
             }
-            let body = buildMediaPlaylist(generation: route.generation)
+            // The audio rendition is the same list, and only the video playlist places the item.
+            let response = buildMediaPlaylist(generation: route.generation,
+                                              placesItem: route.path != "/audio.m3u8")
+            let body = response.text
             stateLock.lock()
             let firstTime = !loggedMediaPlaylist
             if firstTime { loggedMediaPlaylist = true }
@@ -1511,9 +1537,23 @@ final class HLSLocalServer: @unchecked Sendable {
                 EngineLog.emit("[HLSLocalServer] media.m3u8 tail:\n\(tail)",
                                category: .hlsServer, level: .verbose)
             }
-            return send200(fd: fd, path: normalizedPath,
-                           data: Data(body.utf8),
-                           contentType: "application/vnd.apple.mpegurl")
+            let write = {
+                self.send200(fd: fd, path: normalizedPath, data: Data(body.utf8),
+                             contentType: "application/vnd.apple.mpegurl")
+            }
+            #if DEBUG
+            let written = mediaPlaylistWriteForTesting.map { $0(fd, "\(parts[0]) \(route.path)", write) }
+                ?? write()
+            #else
+            let written = write()
+            #endif
+            // AVPlayer placed its item against the playlist it received, so the placement is published
+            // only once a GET has written it whole. A write that failed, or a HEAD, leaves the request
+            // armed for the next response.
+            if written, parts[0] == "GET", let candidate = response.firstLiveWindow {
+                provider?.publishFirstLiveWindow(candidate)
+            }
+            return written
 
         case let p where p.hasPrefix("/subs_") && p.hasSuffix(".m3u8"):
             // #15: windowed subtitle media playlist, one WebVTT segment per video segment.
@@ -2210,11 +2250,12 @@ final class HLSLocalServer: @unchecked Sendable {
                                              variant: variant)
     }
 
-    private func buildMediaPlaylist(generation: Int) -> String {
-        guard let provider = provider else { return "#EXTM3U\n" }
-        return Self.buildMediaPlaylistText(provider: provider,
-                                            subResourceBaseURL: subResourceBaseURL,
-                                            generation: generation)
+    private func buildMediaPlaylist(generation: Int, placesItem: Bool)
+        -> (text: String, firstLiveWindow: FirstLiveWindowCandidate?) {
+        guard let provider = provider else { return ("#EXTM3U\n", nil) }
+        return Self.buildMediaPlaylistResponse(provider: provider,
+                                               subResourceBaseURL: subResourceBaseURL,
+                                               generation: generation, placesItem: placesItem)
     }
 
     /// Parse ?_HLS_msn=N from the request query. _HLS_part ignored (segment-level blocking only, no partial segments). Returns nil for absent or unparseable (treated as plain reload).
@@ -2538,7 +2579,19 @@ final class HLSLocalServer: @unchecked Sendable {
     }
 
     static func buildMediaPlaylistText(provider: HLSSegmentProvider,
-                                        subResourceBaseURL: URL? = nil, generation: Int? = nil) -> String {
+                                        subResourceBaseURL: URL? = nil, generation: Int? = nil,
+                                        placesItem: Bool = true) -> String {
+        buildMediaPlaylistResponse(provider: provider, subResourceBaseURL: subResourceBaseURL,
+                                   generation: generation, placesItem: placesItem).text
+    }
+
+    /// The media playlist, and for the item waiting on its live placement
+    /// (`HLSSegmentProvider.firstLiveWindowAttach`) what it lists, to publish once it is written.
+    /// `placesItem`: this is the video media playlist, the one AVPlayer places a live item against.
+    static func buildMediaPlaylistResponse(provider: HLSSegmentProvider,
+                                           subResourceBaseURL: URL? = nil, generation: Int? = nil,
+                                           placesItem: Bool = true)
+        -> (text: String, firstLiveWindow: FirstLiveWindowCandidate?) {
         // Atomic snapshot from notePlaylistBuild(); a separate lock acquisition for visibleCount vs firstVisible let a concurrent window slide produce a trapping range.
         let snapshot = provider.notePlaylistBuild()
         let requestedGeneration = generation ?? provider.livePlaylistGeneration
@@ -2582,6 +2635,9 @@ final class HLSLocalServer: @unchecked Sendable {
         var lines: [String] = []
         lines.append("#EXTM3U")
         lines.append("#EXT-X-VERSION:7")
+        // Computed once for the HOLD-BACK line and for the first-playlist placement below.
+        let holdBack = LiveEdgePolicy.holdBackSeconds(targetDuration: targetDuration,
+                                                      edgeCushionSeconds: provider.liveEdgeCushionSeconds)
         if typeIsLive {
             var serverControl: [String] = []
             // CAN-BLOCK-RELOAD: AVPlayer sends ?_HLS_msn=N and the server holds the response until that segment is cut (see waitForLiveSegment), so AVPlayer gets each segment the instant it exists instead of a poll-interval late. Segment-level only (no EXT-X-PART). Gated on liveBlockingReloadEnabled: bursty sources can't honor the contract (-15410 and periodic stalls on device repro 2026-06-11); they fall back to plain reloads with a raised TARGETDURATION.
@@ -2594,8 +2650,6 @@ final class HLSLocalServer: @unchecked Sendable {
             // edge (AE#189: 5.76s long-GOP segments -> TD=6 -> 18s holdback vs a 9.6s startup window). The
             // startup cushion is built to exactly this depth, so the advertised value is always satisfiable.
             // A host's `liveEdgeCushionSeconds` raises both together.
-            let holdBack = LiveEdgePolicy.holdBackSeconds(targetDuration: targetDuration,
-                                                          edgeCushionSeconds: provider.liveEdgeCushionSeconds)
             serverControl.append("HOLD-BACK=\(String(format: "%.3f", holdBack))")
             lines.append("#EXT-X-SERVER-CONTROL:\(serverControl.joined(separator: ","))")
         }
@@ -2604,8 +2658,24 @@ final class HLSLocalServer: @unchecked Sendable {
         // AE#446 round 5: the axis this build places the item on, stated where it is known exactly.
         // MEDIA-SEQUENCE above is the same fact addressed by index; this records the seconds it stands
         // for, and only an item's FIRST playlist decides (the latch is armed once per item attach).
+        var firstLiveWindow: FirstLiveWindowCandidate?
         if (typeIsLive || liveOutage) && retiredEnd == nil {
-            provider.noteServedLiveItemAxis(firstVisible: firstVisible)
+            if let attach = provider.firstLiveWindowAttach {
+                // AVPlayer places a live item once, against the playlist it receives: what this one lists,
+                // as printed, goes out with it, and the item's axis with it too (not from the audio
+                // rendition's build). A window served as finite has no holdback: AVPlayer starts it at
+                // its head. An empty window places nothing, so the request waits for one that lists media.
+                if placesItem, firstVisible < count {
+                    firstLiveWindow = FirstLiveWindowCandidate(
+                        attach: attach, generation: requestedGeneration, firstVisible: firstVisible,
+                        entryMilliseconds: (firstVisible..<count).map {
+                            LiveEdgePolicy.servedMilliseconds(provider.segmentDuration(at: $0))
+                        },
+                        holdBackMilliseconds: typeIsLive ? LiveEdgePolicy.servedMilliseconds(holdBack) : nil)
+                }
+            } else {
+                provider.noteServedLiveItemAxis(firstVisible: firstVisible)
+            }
         }
         if typeIsLive || liveOutage {
             // RFC 8216 §6.2.2: EXT-X-DISCONTINUITY-SEQUENCE must advance when discontinuity-tagged segments slide out of the window; omitting it shifts AVPlayer's discontinuity numbering one window after each program boundary.
@@ -2701,7 +2771,7 @@ final class HLSLocalServer: @unchecked Sendable {
         if !typeIsLive && (snapshot.endlistAdded || !typeIsEvent || liveOutage) {
             lines.append("#EXT-X-ENDLIST")
         }
-        return lines.joined(separator: "\n") + "\n"
+        return (lines.joined(separator: "\n") + "\n", firstLiveWindow)
     }
 }
 

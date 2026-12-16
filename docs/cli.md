@@ -203,6 +203,11 @@ On a 30 fps H.264 + AAC fixture the source's own alignment is +21.8 ms. `--audio
 
 The default `.fastZap` first serve goes out once the window holds the full holdback (how far behind the live edge the first manifest starts) or two finalized segments, whichever comes first.
 
+**A source that opens with a backlog** (`live --preroll`, or a real IPTV channel through `play --live`). An initial `.fastZap` join with no start position and no `--live-cushion` first waits for the backlog to land ([api.md › A raw stream that opens with a backlog](api.md#a-raw-stream-that-opens-with-a-backlog)). Read:
+
+- the first-serve line (AE#374), which says how long it held (`held 0.295s for the connect backlog to land (read 0.9x)`), or that it did not wait, or stopped waiting, for a backlog landing too slowly to move the start, or that the source stopped during the hold,
+- the `live join: first playlist` line, which says whether AVPlayer places the item or the engine seeks to the playlist's head, decided from the first playlist the server delivered to the item. A host seek made before that playlist retires the mount seek instead: the host logs `mount seek retired`, and this line is not written.
+
 **`--startup-grace SECONDS`** sets `LoadOptions.liveStartupGraceSeconds`, an extra wait for a deeper first window. It ends early once the source reads at 1x and the open segment cannot reach its next keyframe inside it (AE#936). **`--single-segment-min SECONDS`** sets `LoadOptions.liveStartupSingleSegmentMinimumSeconds`.
 
 **Reading a start.** `live` prints every startup checkpoint and every `playbackPhase` change to the millisecond from load start (`STARTUP +0.193s routed`, `PHASE +0.221s playing`). The 1 Hz `JOIN` line is quantized to a second; use these to compare against a stopwatch.
