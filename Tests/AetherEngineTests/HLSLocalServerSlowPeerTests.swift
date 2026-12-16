@@ -67,15 +67,23 @@ struct HLSLocalServerSlowPeerTests {
 
         var held: [Int32] = []
         defer { held.forEach { close($0) } }
-        for _ in 0 ..< HLSLocalServer.maxConcurrentConnections + 2 {
-            if let fd = Self.connect(port: server.port, host: lanIP) { held.append(fd) }
+        // One connect at a time, each counted before the next. A burst overflows the listen queue
+        // when a loaded runner starves the accept thread, and the kernel drops the overflow although
+        // those connects succeeded, so the server never saw its full LAN share (AE#1295).
+        // The waits are bounded under the suite's limit only to say which step stalled.
+        for i in 0 ..< HLSLocalServer.maxNonLoopbackConnections {
+            let fd = try #require(Self.connect(port: server.port, host: lanIP), "LAN connect \(i + 1) failed")
+            held.append(fd)
+            let counted = try await waitFor(upTo: .seconds(50)) { server.activeConnectionCount == i + 1 }
+            try #require(counted, "LAN connect \(i + 1) was not counted, server counts \(server.activeConnectionCount)")
         }
-        // Both waits are bounded under the suite's limit only to say which one stalled: CI ran this
-        // test into the limit once (2026-11-08) with nothing to read, and it does not reproduce locally.
-        let lanShareTaken = try await waitFor(upTo: .seconds(50)) {
-            server.activeConnectionCount >= HLSLocalServer.maxNonLoopbackConnections
+        // Past the share a LAN peer is refused: the server closes it instead of giving it a slot.
+        for i in 0 ..< 2 {
+            let fd = try #require(Self.connect(port: server.port, host: lanIP))
+            held.append(fd)
+            #expect(await Self.onOwnThread { Self.peerCloses(fd: fd, within: 50) },
+                    "LAN peer \(i + 1) past the share kept a slot")
         }
-        try #require(lanShareTaken, "\(held.count) LAN connects succeeded, server counts \(server.activeConnectionCount)")
         #expect(server.activeConnectionCount == HLSLocalServer.maxNonLoopbackConnections)
 
         let fd = try #require(Self.connect(port: server.port, host: "127.0.0.1"))
