@@ -273,12 +273,16 @@ struct DoviComposeAsyncTests {
 
     /// Every frame composed, except one whose command buffer ended in error: that one delivers nil by design
     /// (the caller shows the base layer), and a loaded machine can fault a command buffer (AE#1292). A nil
-    /// with no GPU error behind it, such as a refused or lost frame, still fails.
+    /// with no GPU error behind it, such as a refused or lost frame, still fails. So does a fault on more
+    /// than a quarter of the frames: that is a broken composer, not an occasional fault under load.
     private static func expectEveryFrameComposed(_ counter: Counter, frames: Int, composer: DoviFelComposer,
                                                  sourceLocation: SourceLocation = #_sourceLocation) {
         let failures = composer.commandBufferFailures
         #expect(counter.nonNil + failures.count == frames,
                 "\(frames - counter.nonNil) nil of \(frames), \(failures.count) command buffer errors, last: \(failures.lastError ?? "none")",
+                sourceLocation: sourceLocation)
+        #expect(failures.count <= frames / 4,
+                "\(failures.count) of \(frames) command buffers failed, last: \(failures.lastError ?? "none")",
                 sourceLocation: sourceLocation)
     }
 
