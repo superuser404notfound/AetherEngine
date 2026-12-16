@@ -777,7 +777,7 @@ swift test --filter "Dovi|DualLayer|OrderedDelivery|FrameSideDataRing"
 | Suite | Covers |
 |---|---|
 | `DualLayerVideoDecoderTests` | pairing in both arrival orders, jitter tolerance, missing-RPU bypass, ordered delivery across async composition, DV metadata per frame, flush and close, bounded queues |
-| `DoviComposeAsyncTests` | async output identical to blocking compose, exactly-once completion, bounded in-flight work, the lock re-entrancy deadlock |
+| `DoviComposeAsyncTests` | async output identical to blocking compose, exactly-once completion, bounded in-flight work, the lock re-entrancy deadlock. A frame whose command buffer ended in error completes with nil by design; the frame-count checks subtract the composer's `commandBufferFailures` and print its last error (AE#1292) |
 | `DoviGpuCurveSweepTests` | bit-exact identity round trip and curve sweeps on the GPU |
 | `DoviFelMathTests` | NLQ, pivots, MMR, polynomial precision, a real RPU composed on the GPU |
 | `DoviDitherTests` | dither pattern, Cb / Cr phase offset, zero mean bias |

@@ -466,7 +466,7 @@ final class DoviFelComposer: @unchecked Sendable {
         #endif
         if let failure = Self.commandBufferFailure(work.commandBuffer, forced: forcedCommandBufferFailure.withLock { $0 }) {
             // The GPU did not finish writing the destination: it is not a frame, so no frame is returned.
-            Self.logOnce("[DoviFelComposer] Command buffer error: \(failure)")
+            recordCommandBufferFailure(failure)
             return nil
         }
         withExtendedLifetime(work.textures) {}
@@ -484,6 +484,28 @@ final class DoviFelComposer: @unchecked Sendable {
     /// Test seam: makes every command buffer count as failed, so a test can drive the failure path without
     /// a GPU fault. Read once per command buffer; a plain unfair lock, never held across anything.
     let forcedCommandBufferFailure = OSAllocatedUnfairLock(initialState: false)
+
+    /// Command buffers that ended in error, and the last error's text. A caller that counts frames tells a GPU
+    /// fault (nil by design) from a lost or refused frame with it (AE#1292). A frame that could not be set up
+    /// is not counted here.
+    struct CommandBufferFailures: Sendable, Equatable {
+        var count = 0
+        var lastError: String?
+    }
+
+    private let commandBufferFailureStorage = OSAllocatedUnfairLock(initialState: CommandBufferFailures())
+
+    /// The command buffer failures so far. An asynchronous failure is counted before its `completion` runs.
+    var commandBufferFailures: CommandBufferFailures { commandBufferFailureStorage.withLock { $0 } }
+
+    /// Counts a failed command buffer and logs its error once per distinct text.
+    private func recordCommandBufferFailure(_ error: String) {
+        commandBufferFailureStorage.withLock {
+            $0.count += 1
+            $0.lastError = error
+        }
+        Self.logOnce("[DoviFelComposer] Command buffer error: \(error)")
+    }
 
     /// The command buffer's error, as text, or nil when it completed cleanly.
     private static func commandBufferFailure(_ cb: MTLCommandBuffer, forced: Bool) -> String? {
@@ -699,7 +721,11 @@ final class DoviFelComposer: @unchecked Sendable {
             let composer = self
             deliveryQueue.async {
                 if let errorDescription {
-                    Self.logOnce("[DoviFelComposer] Command buffer error: \(errorDescription)")
+                    if let composer {
+                        composer.recordCommandBufferFailure(errorDescription)
+                    } else {
+                        Self.logOnce("[DoviFelComposer] Command buffer error: \(errorDescription)")
+                    }
                 }
                 composer?.recordGPUTime(ms: gpuMs)
                 os_signpost(.end, log: Self.signpostLog, name: "Compose", signpostID: signpostID)

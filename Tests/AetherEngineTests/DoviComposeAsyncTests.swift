@@ -77,10 +77,13 @@ struct DoviComposeAsyncTests {
             }
         }
         #expect(!delivered)
+        // Both failures are counted, the asynchronous one before its completion ran.
+        #expect(composer.commandBufferFailures == .init(count: 2, lastError: "forced failure (test)"))
 
         // The slot and the pool were given back: composing works again once the fault is gone.
         composer.forcedCommandBufferFailure.withLock { $0 = false }
         #expect(composer.compose(baseBuffer: bl, enhancementBuffer: el, params: params, frameIndex: 2) != nil)
+        #expect(composer.commandBufferFailures.count == 2, "a clean command buffer was counted as failed")
     }
 
     @Test("after releaseOutputPool a composition is refused, its slot is returned and no pool is rebuilt",
@@ -210,7 +213,7 @@ struct DoviComposeAsyncTests {
 
         try await waitFor { counter.completed == frames }
         #expect(counter.completed == frames)
-        #expect(counter.nonNil == frames)
+        Self.expectEveryFrameComposed(counter, frames: frames, composer: composer)
         let peakSlots = composer.takePeakSlotsInUse()
         #expect(peakSlots >= 1)
         #expect(peakSlots <= DoviFelComposer.maxFramesInFlight)
@@ -265,7 +268,18 @@ struct DoviComposeAsyncTests {
 
         try await waitFor { counter.completed == frames }
         #expect(counter.completed == frames)
-        #expect(counter.nonNil == frames)
+        Self.expectEveryFrameComposed(counter, frames: frames, composer: composer)
+    }
+
+    /// Every frame composed, except one whose command buffer ended in error: that one delivers nil by design
+    /// (the caller shows the base layer), and a loaded machine can fault a command buffer (AE#1292). A nil
+    /// with no GPU error behind it, such as a refused or lost frame, still fails.
+    private static func expectEveryFrameComposed(_ counter: Counter, frames: Int, composer: DoviFelComposer,
+                                                 sourceLocation: SourceLocation = #_sourceLocation) {
+        let failures = composer.commandBufferFailures
+        #expect(counter.nonNil + failures.count == frames,
+                "\(frames - counter.nonNil) nil of \(frames), \(failures.count) command buffer errors, last: \(failures.lastError ?? "none")",
+                sourceLocation: sourceLocation)
     }
 
     /// Hands the test's two buffers to the issuing thread; nothing else touches them meanwhile.
