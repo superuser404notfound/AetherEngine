@@ -494,6 +494,8 @@ extension AetherEngine {
             category: .engine)
         let teardownStart = DispatchTime.now()
         stopInternal(resetDisplayCriteria: false, keepNativeHost: true, keepCustomReader: true)
+        // A suspended app holds no source bytes; the rebuild on return starts an empty store.
+        endSourceByteStore(keepsSharing: true)
         closeLiveIngestForBackground()
         releaseRemoteHLSStandInForBackground()
         // Session torn down; host will reload + repause on foreground return.
@@ -632,6 +634,7 @@ extension AetherEngine {
             EngineLog.emit("[AetherEngine] background grace assertion expired early, synchronous teardown (#127)", category: .engine)
             captureBackgroundTeardownSelection()   // #357, as in teardownVideoForBackground
             stopInternal(resetDisplayCriteria: false, keepNativeHost: true, keepCustomReader: true)
+            endSourceByteStore(keepsSharing: true)
             closeLiveIngestForBackground()
             releaseRemoteHLSStandInForBackground()
             state = .paused

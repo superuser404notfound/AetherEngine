@@ -73,6 +73,40 @@ struct Issue240SideReaderLinkPriorityTests {
             yieldedSeconds: SideReaderLinkPolicy.maxYieldSeconds))
     }
 
+    /// Shared source bytes, rule 3: with a store the valve fires only while the video has its
+    /// still-ladder floor buffered, so a stall is not met with half the link going to subtitles.
+    @Test("with a store the valve waits for the video's buffered floor; unknown or no store keeps it")
+    func valveNeedsTheVideoFloorWithAStore() {
+        let cap = SideReaderLinkPolicy.maxYieldSeconds
+        let floor = SideReaderLinkPolicy.valveVideoLeadFloorSeconds
+        #expect(floor == KeyframeStillLadder.minimumForwardBufferSeconds)
+        func yields(_ floor: Double?, _ ahead: Double?) -> Bool {
+            SideReaderLinkPolicy.shouldYield(
+                seeking: false, videoProducing: true, inAnchorGrace: false, yieldedSeconds: cap,
+                valveVideoLeadFloor: floor, videoBufferedAheadSeconds: ahead)
+        }
+        #expect(yields(floor, floor - 1), "a starved video keeps the link past the cap")
+        #expect(!yields(floor, floor), "at the floor the valve fires")
+        #expect(!yields(floor, nil), "an unknown lead keeps today's valve")
+        #expect(!yields(nil, 0), "no store keeps today's valve")
+    }
+
+    @Test("the gate reports the video lead it was last given")
+    func gateCarriesTheVideoLead() {
+        let gate = SideReaderLinkGate()
+        #expect(gate.videoBufferedAheadSeconds == nil)
+        gate.setVideoBufferedAhead(12)
+        var a = SideReaderLinkArbiter(gate: gate)
+        a.maxYieldSeconds = 1
+        a.valveVideoLeadFloor = 30
+        #expect(!a.valveFires(yieldedSeconds: 2))
+        gate.setVideoBufferedAhead(31)
+        #expect(a.valveFires(yieldedSeconds: 2))
+        gate.setVideoBufferedAhead(nil)
+        #expect(a.valveFires(yieldedSeconds: 2))
+        #expect(!a.valveFires(yieldedSeconds: 0.5))
+    }
+
     // MARK: - The gate
 
     /// A restart overlaps an exiting pump with a starting one. A flag would let the old pump's
@@ -222,6 +256,89 @@ struct Issue240SideReaderLinkPriorityTests {
                 "the same yield budget must buy more than one packet at a time")
     }
 
+    // MARK: - Shared source bytes (rule 1: the yield gates network fetches only)
+
+    @Test("a read the store serves goes through a seek and a busy pump without waiting")
+    func sharedReadIsNotHeld() async {
+        var grant: DispatchTime?
+        let waited = await SideReaderLoop.yieldLink(
+            Self.arbiter(seeking: true, videoProducing: true), valveGrantedUntil: &grant,
+            inAnchorGrace: { false }, nextReadShared: { true }, playhead: { 0 })
+        #expect(waited?.shared == true)
+        #expect(waited?.seconds == 0)
+        #expect(waited?.tookValve == false)
+        #expect(grant == nil, "a shared read is not a valve grant")
+    }
+
+    @Test("a waiting reader goes on once the pump brings its next bytes")
+    func waitEndsWhenTheNextReadBecomesShared() async {
+        let calls = CallBudget(limit: 1000)
+        let asks = AskCounter()
+        var grant: DispatchTime?
+        let waited = await SideReaderLoop.yieldLink(
+            Self.arbiter(videoProducing: true), valveGrantedUntil: &grant,
+            inAnchorGrace: { false },
+            nextReadShared: { asks.next() > 3 },
+            playhead: { await calls.next() ? 0 : nil })
+        #expect(waited?.shared == true)
+        #expect((waited?.seconds ?? 0) > 0, "it waited while its next read needed the link")
+        #expect(waited?.tookValve == false)
+    }
+
+    /// Rule 3 can hold a reader past the cap; a wait that then ends because the pump parked is not the
+    /// valve, and must not open a grant window.
+    @Test("a wait held past the cap that ends because the pump parked is not a valve grant")
+    func pumpParkingPastTheCapIsNotTheValve() async {
+        let polls = AskCounter()
+        var a = SideReaderLinkArbiter(state: { (false, polls.next() < 8) })
+        a.maxYieldSeconds = 0.002
+        a.pollNanoseconds = 1_000_000
+        a.anchorGraceSeconds = 0
+        a.valveVideoLeadFloor = SideReaderLinkPolicy.valveVideoLeadFloorSeconds
+        a.videoBufferedAhead = { 5 }
+        var grant: DispatchTime?
+        let waited = await SideReaderLoop.yieldLink(
+            a, valveGrantedUntil: &grant, inAnchorGrace: { false }, playhead: { 0 })
+        #expect((waited?.seconds ?? 0) >= a.maxYieldSeconds, "the starved video held it past the cap")
+        #expect(waited?.tookValve == false)
+        #expect(grant == nil)
+    }
+
+    @Test("a wait parks the reader's connection once; a shared read or a valve grant parks nothing")
+    func waitParksTheConnectionOnce() async {
+        func parks(shared: Bool, granted: Bool) async -> Int {
+            let parked = AskCounter()
+            let calls = CallBudget(limit: 5)
+            var grant: DispatchTime? = granted ? DispatchTime.now() + 3600 : nil
+            _ = await SideReaderLoop.yieldLink(
+                Self.arbiter(videoProducing: true), valveGrantedUntil: &grant,
+                inAnchorGrace: { false }, nextReadShared: { shared },
+                parkConnection: { _ = parked.next() },
+                playhead: { await calls.next() ? 0 : nil })
+            return parked.next() - 1
+        }
+        #expect(await parks(shared: false, granted: false) == 1, "one park for a wait of several polls")
+        #expect(await parks(shared: true, granted: false) == 0)
+        #expect(await parks(shared: false, granted: true) == 0)
+    }
+
+    @Test("with a store a starved video holds the reader past the cap; a buffered one lets the valve fire")
+    func valveWaitsForTheVideoFloor() async {
+        func run(ahead: Double) async -> SideReaderLoop.LinkYield? {
+            var a = Self.arbiter(videoProducing: true, maxYieldSeconds: 0.002)
+            a.valveVideoLeadFloor = SideReaderLinkPolicy.valveVideoLeadFloorSeconds
+            a.videoBufferedAhead = { ahead }
+            let calls = CallBudget(limit: 20)
+            var grant: DispatchTime?
+            return await SideReaderLoop.yieldLink(
+                a, valveGrantedUntil: &grant, inAnchorGrace: { false },
+                playhead: { await calls.next() ? 0 : nil })
+        }
+        #expect(await run(ahead: 5) == nil, "below the floor the reader waits until the engine is gone")
+        let buffered = await run(ahead: 45)
+        #expect(buffered?.tookValve == true)
+    }
+
     // MARK: - In-place re-anchor
 
     /// A playhead jump used to tear the session down and build a new one: fresh open, Matroska
@@ -335,6 +452,13 @@ struct Issue240SideReaderLinkPriorityTests {
 
 /// Bounded playhead source: hands out a fixed playhead for `limit` calls, then nil, which is the
 /// loop's engine-gone exit. Lets a yielding loop terminate without a timeout.
+/// Counts synchronous asks (the yield's `nextReadShared` is not async).
+private final class AskCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    func next() -> Int { lock.withLock { count += 1; return count } }
+}
+
 private actor CallBudget {
     private var remaining: Int
     private(set) var used = 0

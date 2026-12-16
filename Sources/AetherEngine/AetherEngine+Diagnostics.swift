@@ -376,6 +376,9 @@ extension AetherEngine {
                     // `avioFetchedMB` does not see at all, so without it the one path doing the
                     // reading is the one path with no counter.
                     + (discFetchedMB > 0 ? "discFetchedMB=\(discFetchedMB) " : "")
+                    // `LoadOptions.sharesSourceBytes`: memory the store holds now and at its peak, and
+                    // what it served instead of the link. Absent when the session has no store.
+                    + Self.sourceByteStoreFragment(self.sourceByteStore?.status)
                     + "cacheCount=\(cacheCount) cacheMB=\(cacheMB) "
                     + "packetsWritten=\(packetsWritten) "
                     + "audioFifo=\(audioFifo) "
@@ -535,7 +538,7 @@ extension AetherEngine {
     func acceptSessionCacheStatus(_ status: SessionCacheStatus, token: UInt64) {
         guard token == sessionCacheStatusToken else { return }
         guard status.cleanupResult != .notRun || nativeVideoSession != nil else { return }
-        diagnostics.sessionCacheStatus = status
+        diagnostics.sessionCacheStatus = status.withSourceStore(sourceByteStore?.status)
     }
 
     /// Read the cache ledger off-main. An old tick must never overwrite a new session or cleanup.
@@ -543,7 +546,10 @@ extension AetherEngine {
         guard let session = nativeVideoSession else { return }
         let token = sessionCacheStatusToken
         let generation = loadGeneration
-        let status = await BlockingWork.detached(priority: .utility) { session.sessionCacheStatus() }.value
+        let byteStore = sourceByteStore
+        let status = await BlockingWork.detached(priority: .utility) {
+            session.sessionCacheStatus().withSourceStore(byteStore?.status)
+        }.value
         guard !Task.isCancelled, sessionCacheStatusToken == token, loadGeneration == generation,
               nativeVideoSession === session else { return }
         diagnostics.sessionCacheStatus = status

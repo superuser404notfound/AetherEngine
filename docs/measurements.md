@@ -475,6 +475,89 @@ Measured with `aetherctl play` on a Mac (M3, macOS 27) against a synthetic DASH 
 - Over 60 s of the 480p title: 50 requests and 10.0 MB after, 12 requests and 21.5 MB before (the old path fetched far ahead in long ranges).
 - Without any block cache, one video file took 1,042 requests for 45 s; the 1 MiB block cache brought that to 65.
 
+### play: shared source bytes
+
+Measured: what [`sharesSourceBytes`](api.md#sharessourcebytes) buys when side readers read the same source as the pump, on ranged and one-request origins, and that it costs nothing without subtitles. It is why the option exists, why a side reader shares the link as it does (see [Sharing the link with video](architecture-native.md#sharing-the-link-with-video)), and why the store stays on for one-request origins (see [the spec › One-request origins](notes/shared-source-bytes-spec.md#one-request-origins)).
+
+Current rule: [api.md › sharesSourceBytes](api.md#sharessourcebytes).
+
+Setup for both tables: `aetherctl play --seconds 150 --start-position 30` (debug build) on a Mac, against `Scripts/slowrange.py` (one rate shared by every connection, 100 ms per request). Source: a 180 s 1080p H.264 Matroska with AAC and an English SRT track (`motion`, keyframes every 10 s; `motion2s`, every 2 s). Subtitle cells select English (`--subs eng`) at the default forward reach (60 s) or at reach 0 (`--subtitle-advance-reach 0`); seek cells seek to 90, 60 and 120 s, 25 s apart. Two runs per cell; the tables give their mean. "Off" is the option off, "on" the option on. Compare rows within one table: the two were taken on different days.
+
+**Ranged origins, pump and subtitle prefetcher (2026-12-15).** Taken on an earlier commit of this change, where the store served the pump and the subtitle forward prefetcher. Origin bytes are what `slowrange.py` sent; the ratio is origin over distinct bytes.
+
+| Cell | Option | Origin MB | Origin / distinct | Position s | Rebuffer s | Seek wait s | First playing s |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| motion 18 Mbit/s no subs | off | 218 | 1.00 | 179.0 | 0.0 | 0.0 | 5.1 |
+| motion 18 Mbit/s no subs | on | 218 | 1.00 | 178.9 | 0.0 | 0.0 | 5.1 |
+| motion 18 Mbit/s no subs seeks | off | 212 | 1.00 | 180.0 | 9.2 | 12.3 | 5.0 |
+| motion 18 Mbit/s no subs seeks | on | 212 | 1.00 | 180.0 | 9.2 | 12.4 | 4.9 |
+| motion 18 Mbit/s subs reach 0 | off | 218 | 1.00 | 179.5 | 0.0 | 0.0 | 5.0 |
+| motion 18 Mbit/s subs reach 0 | on | 218 | 1.00 | 179.0 | 0.0 | 0.0 | 5.1 |
+| motion 18 Mbit/s subs reach 0 seeks | off | 210 | 1.00 | 180.0 | 9.5 | 12.6 | 5.0 |
+| motion 18 Mbit/s subs reach 0 seeks | on | 212 | 1.00 | 180.0 | 9.2 | 12.3 | 5.0 |
+| motion 18 Mbit/s subs | off | 272 | 1.11 | 171.3 | 8.2 | 0.0 | 5.0 |
+| motion 18 Mbit/s subs | on | 247 | 1.00 | 179.3 | 0.0 | 0.0 | 5.0 |
+| motion 18 Mbit/s subs seeks | off | 293 | 1.31 | 180.0 | 27.3 | 16.5 | 5.0 |
+| motion 18 Mbit/s subs seeks | on | 227 | 1.00 | 180.0 | 10.8 | 15.6 | 4.9 |
+| motion 3 Mbit/s no subs | off | 54 | 1.01 | 64.8 | 96.7 | 0.0 | 22.8 |
+| motion 3 Mbit/s no subs | on | 54 | 1.01 | 64.8 | 97.2 | 0.0 | 22.8 |
+| motion 3 Mbit/s no subs seeks | off | 66 | 1.01 | 134.8 | 124.6 | 84.0 | 22.9 |
+| motion 3 Mbit/s no subs seeks | on | 65 | 1.01 | 134.8 | 126.0 | 85.1 | 23.2 |
+| motion 3 Mbit/s subs reach 0 | off | 52 | 1.01 | 63.9 | 98.6 | 0.0 | 23.5 |
+| motion 3 Mbit/s subs reach 0 | on | 52 | 1.01 | 63.9 | 98.6 | 0.0 | 23.4 |
+| motion 3 Mbit/s subs reach 0 seeks | off | 64 | 1.01 | 134.8 | 128.7 | 85.9 | 23.5 |
+| motion 3 Mbit/s subs reach 0 seeks | on | 64 | 1.01 | 134.8 | 129.1 | 86.3 | 23.5 |
+| motion 3 Mbit/s subs | off | 56 | 1.01 | 46.9 | 92.6 | 0.0 | 36.9 |
+| motion 3 Mbit/s subs | on | 54 | 1.01 | 62.6 | 96.8 | 0.0 | 27.4 |
+| motion 3 Mbit/s subs seeks | off | 69 | 1.01 | 123.9 | 116.4 | 99.2 | 63.2 |
+| motion 3 Mbit/s subs seeks | on | 63 | 1.01 | 134.9 | 105.0 | 88.9 | 76.4 |
+| motion2s 3 Mbit/s no subs | off | 52 | 1.01 | 58.8 | 80.5 | 0.0 | 35.3 |
+| motion2s 3 Mbit/s no subs | on | 52 | 1.01 | 58.8 | 80.5 | 0.0 | 35.3 |
+| motion2s 3 Mbit/s subs | off | 56 | 1.02 | 42.8 | 58.5 | 0.0 | 58.5 |
+| motion2s 3 Mbit/s subs | on | 52 | 1.01 | 58.8 | 80.5 | 0.0 | 39.7 |
+
+- **Subtitles at the default reach** are where it pays. The forward prefetcher's copy of the pump's bytes is gone (18 Mbit/s with seeks: 293 MB to 227 MB, ratio 1.31 to 1.00; without seeks 272 MB to 247 MB), and the link it took goes to video: rebuffering at 18 Mbit/s falls from 27.3 s to 10.8 s with seeks and from 8.2 s to none without; at 3 Mbit/s playback gets 15.7 s further with keyframes every 10 s (62.6 s against 46.9 s; 64.8 s without subtitles) and 16 s further with keyframes every 2 s (58.8 s, as far as without subtitles).
+- **The first frame at 3 Mbit/s with subtitles** comes at 27.4 s against 36.9 s off, still behind 22.8 s without subtitles. Two fixes for the rest were measured and rejected (see [the spec › Measured and rejected](notes/shared-source-bytes-spec.md#measured-and-rejected)).
+- **Without subtitles or at reach 0** the option changes nothing: on and off agree within run-to-run noise in every such cell.
+- **Baseline drift.** Some option-off cells moved between the baseline runs (the build before the store, early 2026-12-15) and these, by the same amount with the option on and off: reach 0 at 3 Mbit/s (first frame 22.8 s to 23.5 s) and 18 Mbit/s seeks without subtitles (seek wait 10.3 s to 12.3 s) and the 2 s keyframe fixture without subtitles (position 61.7 s to 58.8 s). That build itself, rerun after the matrix, reproduces the new numbers exactly, so the drift is the machine, not the code. The table therefore compares off and on from the same day's runs.
+- **"First playing" in seek cells** is the first `playing` phase, which comes after the first seek (about 27.7 s in) when the first frame has not beaten it: 63.2 s and 76.4 s at 3 Mbit/s with subtitles are that, not slow starts.
+
+**Every reader and one-request origins (2026-12-16).** Taken once the attachment reader, the open's tail prefetches and the one-request side readers read the store too. One-request cells add `--held-connection` or `--sequential-origin` against the same ranged origin. In these runs the native session still rebuilt its open profile without the store, so they measure the playback reader and subtitle sharing, not disk savings, restart reuse or I-frame reuse. The native session now carries the store (`SessionSharesSourceBytesOnlyWhenAskedTests.nativePlaybackStore`); the native disk-tier entry below measures it.
+
+- **Network MB** is what `aetherctl` counted on the network for every reader (`network=` in its `bytes:` line). The origin's log records only requests that finished, so it misses a request still open at the end, such as the one GET of a sequential origin.
+- **Seek wait** is the time in the `seeking` phase only. A seek that lands into a stall is counted as rebuffering, so these seek waits are shorter than the ranged table's.
+
+| Cell | Option | Network MB | Position s | Rebuffer s | Seek wait s | First playing s | Cues | Store peak MB |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 18 Mbit/s no subs seeks | off | 212 | 180.0 | 9.2 | 3.2 | 5.1 | 0 | 0 |
+| 18 Mbit/s no subs seeks | on | 212 | 180.0 | 9.2 | 3.2 | 5.0 | 0 | 224 |
+| 3 Mbit/s no subs | off | 52 | 63.3 | 100.7 | 0.0 | 23.5 | 0 | 0 |
+| 3 Mbit/s no subs | on | 52 | 63.3 | 101.3 | 0.0 | 22.7 | 0 | 60 |
+| 3 Mbit/s subs reach 0 | off | 52 | 63.3 | 100.3 | 0.0 | 23.6 | 7 | 0 |
+| 3 Mbit/s subs reach 0 | on | 52 | 63.3 | 101.1 | 0.0 | 22.7 | 8 | 60 |
+| 3 Mbit/s subs | off | 56 | 46.9 | 103.7 | 0.0 | 36.9 | 4 | 0 |
+| 3 Mbit/s subs | on | 52 | 63.0 | 97.8 | 0.0 | 26.6 | 7 | 60 |
+| 3 Mbit/s subs seeks | off | 69 | 123.9 | 91.8 | 71.6 | 63.8 | 7 | 0 |
+| 3 Mbit/s subs seeks | on | 65 | 134.8 | 106.3 | 41.8 | 26.8 | 10 | 88 |
+| 3 Mbit/s subs seeks, 16 MiB store | on | 65 | 134.8 | 106.4 | 41.7 | 26.8 | 10 | 16 |
+| 3 Mbit/s subs, held connection | off | 56 | 46.9 | 105.0 | 0.0 | 35.8 | 4 | 0 |
+| 3 Mbit/s subs, held connection | on | 52 | 63.9 | 100.3 | 0.0 | 22.6 | 8 | 60 |
+| 18 Mbit/s subs seeks, held connection | off | 290 | 180.0 | 27.0 | 3.5 | 5.1 | 25 | 0 |
+| 18 Mbit/s subs seeks, held connection | on | 210 | 180.0 | 9.2 | 3.2 | 5.0 | 25 | 224 |
+| 18 Mbit/s subs seeks, sequential origin | off | 275 | 136.1 | 5.1 | 0.0 | 13.7 | 31 | 0 |
+| 18 Mbit/s subs seeks, sequential origin | on | 246 | 143.2 | 0.1 | 0.0 | 11.9 | 34 | 240 |
+
+- **One-request origins are where the store pays most.** On a held connection the subtitle side readers used to send their own requests beside the pump's; with the store they read only what the pump's one connection brought. At 18 Mbit/s with seeks the session fetches 210 MB against 290 MB, and rebuffering falls from 27.0 s to 9.2 s. At 3 Mbit/s the first frame comes at 22.6 s against 35.8 s, playback gets 17 s further (63.9 s against 46.9 s, as far as without subtitles) and twice the cues are published. On a sequential origin the session fetches 246 MB against 275 MB, starts 1.8 s sooner, plays 7 s further and publishes 3 more cues.
+- **Ranged origins without subtitles or at reach 0** change nothing but the start, which comes about 1 s sooner at 3 Mbit/s (22.7 s against 23.5 s), most likely because the attachment reader and the side readers' tail prefetches read the store instead of the link. With subtitles at the default reach the first frame comes at 26.6 s against 36.9 s.
+- **The 3 Mbit/s seek cells race the first seek.** With the option on, the first frame (26.8 s) beats the first seek (about 27.8 s) in every run, so playback shows the start position for a second, then seeks and rebuffers. With it off the first frame loses the race, so its "first playing" (63.8 s) is the end of the first seek, not a slow start. The race, not the store, decides those cells' rebuffering and "first playing".
+- **A 16 MiB store costs nothing here**: the 16 MiB row matches its default row (64 MiB on iOS and tvOS, 256 MiB on macOS, where this bench ran). Every cell stays at or under its budget.
+- **A sequential origin on a link slower than the video does not start, with or without the store.** At 3 Mbit/s, both `--sequential-origin` cells failed every run: AVPlayer's playlist load gives up after about 42 s with `resource unavailable` before the first segment exists. So this is not a store regression, and the table leaves those cells out.
+- **Live backing buffers stay inside the budget (2026-12-16).** A test probe counts at the store's allocate and free sites, apart from its counters. Before the fix, one 16 MiB write into an 8 MiB store with the disk tier on peaked at 16 MiB live while `peakAllocatedBytes` said 8 MiB, and a spill's commit or cancel let the next block in at 12 MiB live: a dropped or spilled buffer gave up its share of the budget before it was freed. Each buffer is now freed in the critical section that gives up its share (`SourceByteStoreConcurrencyAndBoundsTests`). Freeing a touched 4 MiB buffer took under 1 us at p50 and 3 us at worst (300 runs on an Apple silicon Mac), so the free stays under the lock.
+- **Disk eviction keeps its `unlink` under the store lock.** Unlinking a 4 MiB block file took 60 to 85 us at p50 and under 150 us at worst (300 runs, same Mac). It happens once per 4 MiB of disk-tier churn, about every 2 s at 18 Mbit/s. Moving it out of the lock would need a unique file per spill generation, which this cost does not justify. Apple TV storage is not measured.
+- **Native sessions and the disk tier (2026-12-16).** With the store attached to native sessions, and disk reads, spill writes and feed drains off the store lock and the playback threads, a 12-cell macOS matrix on the 12 Mbit/s fixture (45 s runs at 18 Mbit/s with seeks, 55 s runs at 3 Mbit/s) confirmed: no regression without subtitles (88.1 MB vs 88.2 MB, 1st play 4.39 s vs 4.48 s, rebuffer 8.09 s vs 8.05 s); held-connection subtitles at 18 Mbit/s with seeks cut network bytes from 102.5 MB to 86.9 MB (-15.2%) and rebuffering from 15.33 s to 8.09 s (-47.2%); 3 Mbit/s subtitles reached 1st play in 26.45 s vs 36.38 s ranged (22.42 s vs 35.65 s held) and played 5 to 6 s further; a 16 MiB store held peak store memory strictly at 16 MB (process peak RSS 136.2 MB vs 132.8 MB off); and a native seek-back cell (`10 s -> 130 s -> 20 s`, `--source-store-mb 16`, `--subs eng`) confirmed direct native disk-tier reuse of **35 MB** (`served 38MB`, `diskHit 35MB`, `peakDisk 48MB`, `peak 16MB`, process RSS 161.3 MB, 79 ms return seek).
+
+Smoke test (2026-12-16). A synthetic 14 s H.264/AAC Matroska file (7,879,646 bytes, three English SRT cues) ran to the end on loopback at 20 Mbit/s and 50 ms per request. With `aetherctl play --subs eng --subtitle-advance-reach 0`, the readers received 8,272,862 network bytes with sharing off and 8,207,326 with `--shares-source-bytes --source-store-mb 4`. The attachment reader reused the 65,536-byte suffix. With `--host-calls subsatload` and sharing on, the cues appeared at 0.50, 4.00 and 9.00 s and cleared at 3.00, 7.00 and 12.00 s. This short run checks cue delivery and tail reuse. It does not measure long-session disk savings.
+
 ## Engine architecture
 
 Measurements behind [architecture.md](architecture.md), [architecture-native.md](architecture-native.md) and [architecture-software.md](architecture-software.md).

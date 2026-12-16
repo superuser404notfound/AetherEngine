@@ -5,7 +5,7 @@ import CoreMedia
 import AVFoundation
 import ImageIO
 import UniformTypeIdentifiers
-import AetherEngine
+@_spi(Diagnostics) import AetherEngine
 import os
 import Vision
 #if canImport(AppKit)
@@ -213,6 +213,10 @@ private func networkTelemetryFragment(_ telemetry: LiveTelemetry?) -> String {
     if let mbps = telemetry.networkThroughputMbps { out += String(format: " net=%.2fMbps", mbps) }
     if let rx = telemetry.networkTransferredBytes { out += String(format: " rx=%.1fMB", Double(rx) / 1_048_576) }
     out += String(format: " origin=%.1fMB", Double(telemetry.demuxerBytesFetched) / 1_048_576)
+    // Shared source bytes: every reader's network MB by label (`pump`, `subs`, ...), with
+    // the MB the session source byte store served it after a slash.
+    let perReader = SourceReaderByteLedger.shared.snapshot()
+    if !perReader.isEmpty { out += " bytes=[" + SourceReaderByteLedger.describe(perReader) + "]" }
     if let ahead = telemetry.readerWindowAheadBytes { out += String(format: " ahead=%.1fMB", Double(ahead) / 1_048_576) }
     if let cushion = telemetry.displayCushionSeconds { out += String(format: " cushion=%.2fs", cushion) }
     if let fwd = telemetry.forwardBufferSeconds { out += String(format: " fwd=%.1fs", fwd) }
@@ -1794,6 +1798,12 @@ private func playSmokeTest(url: URL, seconds: Double, live: Bool, forceSoftware:
         print("active subtitle: \(finalActiveSubtitle.map(String.init) ?? "none")")
     }
     print("settled \(settledSource)")
+    let readerBytes = SourceReaderByteLedger.shared.snapshot()
+    print("bytes: " + (readerBytes.isEmpty ? "none" : readerBytes.keys.sorted().map { label in
+        let c = readerBytes[label]!
+        return "\(label)=\(c.network)" + (c.store > 0 ? " \(label).store=\(c.store)" : "")
+    }.joined(separator: " ")) + " network=\(SourceReaderByteLedger.shared.totalNetworkBytes)"
+        + " store=\(SourceReaderByteLedger.shared.totalStoreBytes)")
     print("audio tracks: \(settledAudio.isEmpty ? "none" : settledAudio) active=\(settledActiveAudio.map(String.init) ?? "none")")
     print("final t=\(String(format: "%.2f", finalTime))s state=\(String(describing: endState)) cues=\(cueCount)")
     let closingWindow = await MainActor.run { lastCues }
@@ -2188,11 +2198,15 @@ enum PlayStartOverrides {
     nonisolated(unsafe) static var vodStartsPromptly = false
     nonisolated(unsafe) static var sourceTailPrefetchBytes: Int?
     nonisolated(unsafe) static var boundsResumedHeadFetch = false
+    nonisolated(unsafe) static var sharesSourceBytes = false
+    nonisolated(unsafe) static var sourceByteStoreMemoryBytes: Int?
 
     static func apply(to options: inout LoadOptions) {
         options.vodSegmentDuration = vodSegmentDuration
         options.vodStartsPromptly = vodStartsPromptly
         options.sourceTailPrefetchBytes = sourceTailPrefetchBytes
         options.boundsResumedHeadFetch = boundsResumedHeadFetch
+        options.sharesSourceBytes = sharesSourceBytes
+        options.sourceByteStoreMemoryBytes = sourceByteStoreMemoryBytes
     }
 }

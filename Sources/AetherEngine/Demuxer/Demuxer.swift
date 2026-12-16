@@ -188,6 +188,17 @@ struct DemuxerOpenProfile: Sendable {
         return copy
     }
 
+    /// Shared source bytes: the session's source byte store. Every reader opened with it reads the
+    /// store before the origin and writes what it fetches into it. nil (the default) is the reader as
+    /// it was before the store existed.
+    var sourceByteStore: SourceByteStore? = nil
+
+    func withSourceByteStore(_ store: SourceByteStore?) -> DemuxerOpenProfile {
+        var copy = self
+        copy.sourceByteStore = store
+        return copy
+    }
+
     func withRequestHeaders(_ store: RequestHeaderStore?) -> DemuxerOpenProfile {
         var copy = self
         copy.requestHeaders = store
@@ -616,6 +627,18 @@ public final class Demuxer: @unchecked Sendable {
     /// Forwarded to the network reader (`AVIOReader.setRangeSizeCap`); a no-op for other providers.
     func capSourceRangeSize(_ bytes: Int?) {
         (avioProvider as? AVIOReader)?.setRangeSizeCap(bytes)
+    }
+
+    /// Shared source bytes: the next bytes this demuxer reads cost the link nothing (see
+    /// `AVIOReader.nextReadIsShared`). False for every provider without a store.
+    var nextSourceReadIsShared: Bool {
+        (avioProvider as? AVIOReader)?.nextReadIsShared ?? false
+    }
+
+    /// Shared source bytes: end this side demuxer's request on the link while it waits for the video
+    /// path (`AVIOReader.parkForLinkYield`). A no-op for every provider without a store.
+    func parkSourceForLinkYield() {
+        (avioProvider as? AVIOReader)?.parkForLinkYield()
     }
 
     /// Timestamp of last unplanned reconnect (drop/stall, not a seek).
@@ -1186,7 +1209,8 @@ public final class Demuxer: @unchecked Sendable {
             requestHeaderStore: openProfile.requestHeaders,
             diagnosticContext: openProfile.diagnosticContext,
             routesDiscMediaType: routesDiscMediaType,
-            liveReopenURL: isLive ? openProfile.liveReopenURL : nil
+            liveReopenURL: isLive ? openProfile.liveReopenURL : nil,
+            sourceByteStore: openProfile.sourceByteStore
         )
         reader.onNetworkPhaseChanged = onNetworkPhaseChanged
         reader.playIntentProvider = playIntentProvider

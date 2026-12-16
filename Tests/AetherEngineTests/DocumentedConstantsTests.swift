@@ -904,6 +904,23 @@ final class DocumentedConstantsTests: XCTestCase {
         assertDocumented("once sixteen units agreed", try felDocument())
     }
 
+    /// docs/api.md › `sharesSourceBytes` quotes the store's block size, budgets and claim rules.
+    func testSourceByteStoreNumbersMatchDocumentation() throws {
+        XCTAssertEqual(SourceByteStore.blockSize, 4 * 1024 * 1024)
+        XCTAssertEqual(SourceByteStore.mobileMemoryBudgetBytes, 64 * 1024 * 1024)
+        XCTAssertEqual(SourceByteStore.macOSMemoryBudgetBytes, 256 * 1024 * 1024)
+        XCTAssertEqual(SourceByteStore.skipRunBytes, 8 * 1024 * 1024)
+        XCTAssertEqual(SourceByteStore.pumpAnchorBytes, 24 * 1024 * 1024)
+        XCTAssertEqual(SourceByteStore.pumpAheadBytes, 32 * 1024 * 1024)
+        XCTAssertEqual(SourceByteStore.sideFollowSeconds, 10)
+        let docs = try documentation()
+        assertDocumented("one in-memory store of source bytes in 4 MiB blocks", docs)
+        assertDocumented("(64 MiB on iOS, tvOS and visionOS, 256 MiB on macOS)", docs)
+        assertDocumented("as long as the claim gets there within 10 s", docs)
+        assertDocumented("once the next 8 MiB are already held", docs)
+        assertDocumented("the 24 MiB behind and 32 MiB ahead of the playback reader", docs)
+    }
+
     // MARK: - Projection (docs/api.md, Projection)
 
     func testFrontHalfBoundToleranceMatchesDocumentation() throws {

@@ -924,6 +924,7 @@ extension AetherEngine {
         if isCustom, customReader == nil { return }
         let headers = loadedOptions.httpHeaders
         let headerStore = sessionRequestHeaders
+        let sourceByteStore = self.sourceByteStore
         let decryption = loadedOptions.decryption
         let formatHint = customFormatHint
         let probesize = loadedOptions.probesize
@@ -932,7 +933,8 @@ extension AetherEngine {
         subtitleForwardPrefetchActiveLead = lead
         subtitleForwardPrefetchActiveRole = role
         subtitlePrefetchLandingRequestedAt = (anchor, currentSeekGeneration)
-        let link = SideReaderLinkArbiter(gate: sideReaderLinkGate)
+        var link = SideReaderLinkArbiter(gate: sideReaderLinkGate)
+        if sourceByteStore != nil { link.valveVideoLeadFloor = SideReaderLinkPolicy.valveVideoLeadFloorSeconds }
         subtitleForwardPrefetchTask = BlockingWork.detached(priority: .utility) { [weak self] in
             // #231: the loop used to end on the first failed read and only a seek or producer
             // re-anchor could bring it back, so a viewer who does not seek lost every cue beyond
@@ -978,7 +980,8 @@ extension AetherEngine {
                 guard let self else { return }
                 let outcome = await self.runSubtitleForwardPrefetchSession(
                     url: url, reader: attemptReader, formatHint: formatHint, headers: headers,
-                    headerStore: headerStore, decryption: decryption, startAt: resumeAt, callerProbesize: probesize,
+                    headerStore: headerStore, sourceByteStore: sourceByteStore,
+                    decryption: decryption, startAt: resumeAt, callerProbesize: probesize,
                     callerMaxAnalyzeDuration: maxAnalyzeDuration,
                     selectTitleID: titleID, store: store, leadSeconds: lead,
                     landingWindow: landingWindow, link: link)
@@ -1097,7 +1100,7 @@ extension AetherEngine {
     /// packets to the SubtitlePacketStore instead of decoded cues to native stores.
     nonisolated private func runSubtitleForwardPrefetchSession(
         url: URL, reader: IOReader?, formatHint: String?, headers: [String: String],
-        headerStore: RequestHeaderStore?, decryption: ClearKeyDecryption?,
+        headerStore: RequestHeaderStore?, sourceByteStore: SourceByteStore?, decryption: ClearKeyDecryption?,
         startAt: Double, callerProbesize: Int64?, callerMaxAnalyzeDuration: Int64?,
         selectTitleID: Int?, store: SubtitlePacketStore, leadSeconds: Double,
         landingWindow: SubtitleForwardPrefetcher.LandingWindow,
@@ -1107,6 +1110,8 @@ extension AetherEngine {
         let openProfile = DemuxerOpenProfile.subtitleSideDemuxer(
             callerProbesize: callerProbesize, callerMaxAnalyzeDuration: callerMaxAnalyzeDuration).withReaderLabel("prefetch")
             .withRequestHeaders(headerStore)
+            // The prefetcher and its landing reader read the pump's bytes instead of fetching them again.
+            .withSourceByteStore(sourceByteStore)
             // AE#1180: the pacing stream is video, whose samples are encrypted too.
             .withDecryption(decryption)
         let registered = await MainActor.run { [weak self] () -> Bool in
@@ -2312,8 +2317,10 @@ extension AetherEngine {
         let probesize = loadedOptions.probesize
         let maxAnalyzeDuration = loadedOptions.maxAnalyzeDuration
         let titleID = activeDiscTitleID
-        let link = SideReaderLinkArbiter(gate: sideReaderLinkGate)
+        var link = SideReaderLinkArbiter(gate: sideReaderLinkGate)
+        if sourceByteStore != nil { link.valveVideoLeadFloor = SideReaderLinkPolicy.valveVideoLeadFloorSeconds }
         let isCustom = isCustomSource
+        let sourceByteStore = self.sourceByteStore
         nativeSubtitleReadersTask = BlockingWork.detached(priority: .utility) { [weak self] in
             // SUB-201: a read error used to look like EOF. Restart on one, bounded, with the same
             // budget the #151 prefetcher uses (#231); only a real EOF finishes the stores.
@@ -2329,7 +2336,8 @@ extension AetherEngine {
                     url: url, reader: attemptReader, formatHint: formatHint, headers: headers,
                     headerStore: headerStore, decryption: decryption, pairs: pairs, startAt: resumeAt, videoWidth: w, videoHeight: h,
                     callerProbesize: probesize, callerMaxAnalyzeDuration: maxAnalyzeDuration,
-                    selectTitleID: titleID, readToEOF: readToEOF, link: link
+                    selectTitleID: titleID, readToEOF: readToEOF, link: link,
+                    sourceByteStore: sourceByteStore
                 )
                 switch Self.nativeReaderDisposition(
                     outcome, readToEOF: readToEOF, budget: &budget, cancelled: Task.isCancelled) {
@@ -2453,12 +2461,16 @@ extension AetherEngine {
         startAt: Double, videoWidth: Int32, videoHeight: Int32,
         callerProbesize: Int64? = nil, callerMaxAnalyzeDuration: Int64? = nil,
         selectTitleID: Int? = nil, readToEOF: Bool = false,
-        link: SideReaderLinkArbiter? = nil
+        link: SideReaderLinkArbiter? = nil,
+        sourceByteStore: SourceByteStore? = nil
     ) async -> NativeSubtitleReaderOutcome {
         let demuxer = Demuxer()
         let openProfile = DemuxerOpenProfile.subtitleSideDemuxer(
             callerProbesize: callerProbesize, callerMaxAnalyzeDuration: callerMaxAnalyzeDuration).withReaderLabel("nativesubs")
             .withRequestHeaders(headerStore)
+            // Shared source bytes: the native readers read the pump's bytes, as the
+            // forward prefetcher does. A custom reader has no store.
+            .withSourceByteStore(reader == nil ? sourceByteStore : nil)
             .withDecryption(decryption)
         let registered = await MainActor.run { [weak self] () -> Bool in
             guard !Task.isCancelled, let self else { return false }
@@ -2601,6 +2613,8 @@ extension AetherEngine {
                 guard let waited = await SideReaderLoop.yieldLink(
                     link, valveGrantedUntil: &valveGrantedUntil,
                     inAnchorGrace: { DispatchTime.now() < anchorGraceUntil },
+                    nextReadShared: { demuxer.nextSourceReadIsShared },
+                    parkConnection: { demuxer.parkSourceForLinkYield() },
                     playhead: { await MainActor.run { [weak self] in self?.sourceTime } })
                 else { break readLoop }
                 if let fresh = waited.playhead { playheadSnapshot = fresh }

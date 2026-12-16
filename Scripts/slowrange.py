@@ -122,7 +122,7 @@ class Handler(BaseHTTPRequestHandler):
                 except (BrokenPipeError, ConnectionResetError):
                     # Said out loud: a body that ends quietly is indistinguishable from a
                     # client-side stall and gets read as one.
-                    sys.stderr.write("CLOSED after %d of %d bytes\n" % (sent, length))
+                    sys.stderr.write("CLOSED after %d of %d bytes (start %d)\n" % (sent, length, start))
                     return
                 sent += len(buf)
         sys.stderr.write("SERVED %d-%d (%d bytes)\n" % (start, end, sent))
