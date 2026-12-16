@@ -2507,6 +2507,7 @@ await frames.shutdown()                            // prompt teardown of the dec
 - `maxSize` bounds apply after sample-aspect correction, so anamorphic stills fit both dimensions. HDR tone mapping uses the same square-pixel dimensions and native-width cap as SDR.
 - Preview and snapshot decoding keep full reconstruction and bicubic scaling (HDR tone mapping included; the `DolbyVisionStillReshaping` converter still samples nearest-neighbour).
 - Cache entries include the requested dimensions, so one extractor may serve several sizes. Thumbnails reuse their position bucket. Previews (with their own cache, bounded by count) and snapshots reuse only an identical requested time, so requests for neighbouring frames stay distinct.
+- A preview or snapshot up to 2 s after the one before it, in the same mode, keeps decoding from where that one stopped instead of seeking back to the keyframe. A request that lands on the frame handed out last gets that frame again without a decode. This is what makes a slow scrub cheap: each step decodes only the frames between the two positions. Stepping backwards, changing mode or a longer jump seeks as before, and the result is the same frame either way.
 - On uncached requests, previews step aside while `yieldWhile` reports that playback is starving. A newer extraction or `shutdown()` cancels them.
 - This API uses the ordinary extraction cancellation and HTTP read timeouts. When the caller needs a total deadline of its own, use `boundedSnapshot`.
 

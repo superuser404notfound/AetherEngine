@@ -126,7 +126,7 @@ struct FrameDecodeContextHardwareTests {
     /// Eight 32x32 MPEG-4 Part 2 frames at 4 fps; only the first is a keyframe.
     /// ffmpeg -f lavfi -i testsrc2=size=32x32:rate=4:duration=2 -c:v mpeg4 -g 100
     ///   -sc_threshold 1000000000 -q:v 12 -pix_fmt yuv420p -movflags +faststart preview.mp4
-    private static let previewFixtureBase64 = """
+    static let previewFixtureBase64 = """
         AAAAHGZ0eXBpc29tAAACAGlzb21pc28ybXA0MQAAA3Ntb292AAAAbG12aGQAAAAAAAAAAAAAAAAAAAPoAAAH0AABAAABAAAA
         AAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAC
         AAACnnRyYWsAAABcdGtoZAAAAAMAAAAAAAAAAAAAAAEAAAAAAAAH0AAAAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAA

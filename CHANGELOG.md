@@ -17,6 +17,11 @@ the public-API contract.
 
 ### Changed
 
+- **A frame-accurate still just ahead of the last one no longer re-decodes the whole GOP (AetherPlayer#21).**
+  `FrameExtractor.preview` and `snapshot` flushed the decoder and sought back to the keyframe for every request, so a
+  slow scrub through a file with a long GOP decoded the same frames again at each step. A request up to 2 s after
+  the previous one in the same mode now keeps decoding from there, and one that lands on the last frame returns it
+  without a decode. Backwards and longer jumps seek as before.
 - **The startup `[FFmpeg]` check now catches a second FFmpeg with the same major version (AE#1281).** It used to
   compare only major versions, so an app linking VLCKit 4 (same majors, no libzvbi) passed, and teletext tracks
   silently got no decoder. The check now also asks dyld which binary serves each library and logs an `ERROR:` when

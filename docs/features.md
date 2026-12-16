@@ -202,7 +202,7 @@ How to wire it: [guide.md › Picture in Picture](guide.md#picture-in-picture). 
 
 ## Frames, metadata and the audio tap
 
-- **Frames:** the off-playback `FrameExtractor` has `thumbnail` (scrub preview) and `snapshot` (frame-accurate).
+- **Frames:** the off-playback `FrameExtractor` has `thumbnail` (keyframe, cheap), `preview` (frame-accurate, scaled) and `snapshot` (frame-accurate, full size). A preview a little ahead of the last one keeps decoding from there, so a slow scrub through a long GOP stays fast.
 - **Bars painted into the picture:** `PictureAreaScanner` finds where the picture sits inside a letterboxed or pillarboxed frame, and `setFillPictureArea(_:scaling:animated:)` zooms it to cover the view, or with `.fit` as far as it goes without cutting any of it off. See [api.md › Filling past bars in the picture](api.md#filling-past-bars-in-the-picture).
 - **Bars handed to AVKit:** with `LoadOptions.declaredPictureArea` the native route writes the picture area into the init segment as a clean aperture, on SDR. AVPlayer then presents the film at its real size, and AVKit's own zoom, the tvOS double-tap and `.resizeAspectFill` work on it. See [api.md › Declaring the picture area to AVKit](api.md#declaring-the-picture-area-to-avkit).
 - **Probing without playing:** `AetherEngine.probe(url:)` / `probe(source:)` read tracks, HDR and Dolby Vision format, container and disc titles without starting a session, with optional byte and time limits and cancellation. Opt-in passes settle Atmos, HDR10+ and the Dolby Vision enhancement layer. See [api.md › Probing without playing](api.md#probing-without-playing).
