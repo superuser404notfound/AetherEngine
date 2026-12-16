@@ -2,7 +2,7 @@ import Testing
 import Foundation
 @testable import AetherEngine
 
-@Suite("Session cache status reports the source byte store")
+@Suite("Session cache status reports the source byte store", .timeLimit(.minutes(3)))
 struct SessionCacheStatusReportsTheSourceStoreTests {
     @Test("the store's figures ride on the status; without a store they stay 0 and nothing else moves")
     func storeFiguresRideOnTheStatus() {

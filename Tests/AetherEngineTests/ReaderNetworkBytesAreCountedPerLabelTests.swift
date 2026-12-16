@@ -9,7 +9,7 @@ import Foundation
 struct ReaderNetworkBytesAreCountedPerLabelTests {
 
     private static func blob(_ size: Int) -> Data {
-        Data((0..<size).map { UInt8(truncatingIfNeeded: $0 &* 31 &+ $0 >> 9) })
+        PatternBytes.data(count: size, multiplier: 31, shift: 9)
     }
 
     @Test("a reader's network bytes land under its label and match what the origin served")

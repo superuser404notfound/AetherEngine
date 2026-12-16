@@ -4,11 +4,11 @@ import Foundation
 
 /// Disk tier: a complete block memory evicts moves to a file in the session folder and is
 /// read back from there, within its own byte budget; an incomplete block is dropped as before.
-@Suite("Source byte store spills complete blocks to disk")
+@Suite("Source byte store spills complete blocks to disk", .offCooperativePool, .timeLimit(.minutes(3)))
 struct SourceByteStoreSpillsBlocksToDiskTests {
 
     static let block = SourceByteStore.blockSize
-    static func byte(_ i: Int64) -> UInt8 { UInt8(truncatingIfNeeded: i &* 7 &+ i >> 13) }
+    static func bytes(_ range: Range<Int64>) -> [UInt8] { PatternBytes.bytes(range, multiplier: 7, shift: 13) }
 
     /// A store with one block of memory, so the second block written evicts the first.
     static func store(diskBlocks: Int) -> (SourceByteStore, URL) {
@@ -20,8 +20,8 @@ struct SourceByteStoreSpillsBlocksToDiskTests {
     }
 
     static func write(_ store: SourceByteStore, _ range: Range<Int64>, waitForSpills: Bool = true) {
-        let bytes = range.map(byte)
-        bytes.withUnsafeBytes { _ = store.write($0, at: range.lowerBound, claim: nil) }
+        let data = bytes(range)
+        data.withUnsafeBytes { _ = store.write($0, at: range.lowerBound, claim: nil) }
         if waitForSpills { store.waitForSpillsForTesting() }
     }
 
@@ -49,8 +49,8 @@ struct SourceByteStoreSpillsBlocksToDiskTests {
         #expect(status.diskBytes == Int(Self.block))
         #expect(status.residentBytes == 2 * Self.block, "both blocks are held, in one tier or the other")
         let r = Self.blockRange(2)
-        #expect(Self.read(store, at: r.lowerBound, count: Int(Self.block)) == r.map(Self.byte))
-        #expect(Self.read(store, at: r.lowerBound + 12_345, count: 777) == ((r.lowerBound + 12_345)..<(r.lowerBound + 13_122)).map(Self.byte))
+        #expect(Self.read(store, at: r.lowerBound, count: Int(Self.block)) == Self.bytes(r))
+        #expect(Self.read(store, at: r.lowerBound + 12_345, count: 777) == Self.bytes((r.lowerBound + 12_345)..<(r.lowerBound + 13_122)))
         #expect(Self.files(folder) == ["block-2.bin"])
     }
 
@@ -64,7 +64,7 @@ struct SourceByteStoreSpillsBlocksToDiskTests {
         let feed = store.subscribe(at: Self.blockRange(2).lowerBound, label: "t", followsClaims: false,
                                    deliver: { data, _ in got.mutate { $0 += data }; return true }, ended: {})
         _ = try #require(feed)
-        #expect(got.value == (Self.blockRange(2).lowerBound..<Self.blockRange(3).upperBound).map(Self.byte))
+        #expect(got.value == Self.bytes(Self.blockRange(2).lowerBound..<Self.blockRange(3).upperBound))
     }
 
     @Test("an incomplete block leaving memory is dropped, not spilled")
@@ -88,7 +88,7 @@ struct SourceByteStoreSpillsBlocksToDiskTests {
         Self.write(store, Self.blockRange(4))   // 3 -> disk, 2 dropped for room
         #expect(store.status.diskBytes == Int(Self.block))
         #expect(Self.read(store, at: Self.blockRange(2).lowerBound, count: 16).isEmpty)
-        #expect(Self.read(store, at: Self.blockRange(3).lowerBound, count: 16) == Self.blockRange(3).prefix(16).map(Self.byte))
+        #expect(Self.read(store, at: Self.blockRange(3).lowerBound, count: 16) == Self.bytes(Self.blockRange(3).prefix(16)))
         #expect(Self.files(folder) == ["block-3.bin"])
     }
 
@@ -102,7 +102,7 @@ struct SourceByteStoreSpillsBlocksToDiskTests {
         Self.write(store, Self.blockRange(2))
         #expect(store.status.allocatedBytes == before.allocatedBytes)
         #expect(store.status.diskBytes == before.diskBytes)
-        #expect(Self.read(store, at: Self.blockRange(2).lowerBound, count: 64) == Self.blockRange(2).prefix(64).map(Self.byte))
+        #expect(Self.read(store, at: Self.blockRange(2).lowerBound, count: 64) == Self.bytes(Self.blockRange(2).prefix(64)))
     }
 
     @Test("a disk block that cannot be read back is dropped, and the read returns nothing for it")
@@ -145,7 +145,7 @@ struct SourceByteStoreSpillsBlocksToDiskTests {
         Self.write(store, Self.blockRange(3))
         let s = seen.value
         #expect(s?.locked == false, "the file write ran under the store lock")
-        #expect(s?.bytes == ((r.lowerBound + 100)..<(r.lowerBound + 132)).map(Self.byte))
+        #expect(s?.bytes == Self.bytes((r.lowerBound + 100)..<(r.lowerBound + 132)))
         #expect(s?.onDisk == 0, "the hook runs before the file exists")
         #expect(Self.files(folder) == ["block-2.bin"])
         #expect(store.status.diskBytes == Int(Self.block))
@@ -173,7 +173,7 @@ struct SourceByteStoreSpillsBlocksToDiskTests {
         #expect(Self.files(folder).isEmpty)
         #expect(store.status.diskBytes == 0)
         #expect(Self.read(store, at: Self.blockRange(2).lowerBound, count: 16).isEmpty)
-        #expect(Self.read(store, at: Self.blockRange(3).lowerBound, count: 16) == Self.blockRange(3).prefix(16).map(Self.byte),
+        #expect(Self.read(store, at: Self.blockRange(3).lowerBound, count: 16) == Self.bytes(Self.blockRange(3).prefix(16)),
                 "the block in memory is untouched")
     }
 
@@ -209,7 +209,7 @@ struct SourceByteStoreSpillsBlocksToDiskTests {
         }
         Self.write(store, (16 * Self.block)..<(16 * Self.block + 64))
         #expect(Self.files(folder) == ["block-2.bin"])
-        #expect(Self.read(store, at: Self.blockRange(2).lowerBound, count: 64) == Self.blockRange(2).prefix(64).map(Self.byte))
+        #expect(Self.read(store, at: Self.blockRange(2).lowerBound, count: 64) == Self.bytes(Self.blockRange(2).prefix(64)))
         #expect(store.status.diskBytes == Int(Self.block))
         #expect(store.status.peakAllocatedBytes <= 16 * Int(Self.block))
     }

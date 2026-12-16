@@ -10,7 +10,7 @@ struct ReadersShareSourceBytesTests {
     static let mb = 1024 * 1024
 
     static func blob(_ size: Int, seed: UInt8 = 0) -> Data {
-        Data((0..<size).map { UInt8(truncatingIfNeeded: $0 &* 31 &+ $0 >> 11) ^ seed })
+        PatternBytes.data(count: size, multiplier: 31, shift: 11, seed: seed)
     }
 
     static func reader(_ origin: KeepAliveRangeOrigin, label: String, store: SourceByteStore?,
@@ -233,14 +233,15 @@ struct ReadersShareSourceBytesTests {
         try pump.open()
         #expect(Self.read(pump, at: 0, count: 8 * Self.mb) == data.prefix(8 * Self.mb))
         pump.markClosed(); pump.close()
-        let before = origin.servedRanges.count
+        // The pump's tail probe can reach the origin late; "no second tail request" is its own test.
+        let before = Self.dataRequests(origin, size: size).count
 
         let still = Self.chunkReader(origin, store: store)
         defer { still.markClosed(); still.close() }
         try still.open()
         #expect(Self.read(still, at: 2 * Int64(Self.mb), count: 3 * Self.mb) == data[(2 * Self.mb)..<(5 * Self.mb)])
-        #expect(origin.servedRanges.count == before,
-                "the open and the reads went to the origin: \(origin.servedRanges.dropFirst(before))")
+        #expect(Self.dataRequests(origin, size: size).count == before,
+                "the open and the reads went to the origin: \(origin.servedRanges)")
     }
 
     @Test("a random-access reader writes what it fetches into the store, and stops a fetch where held bytes begin")
@@ -389,7 +390,8 @@ struct ReadersShareSourceBytesTests {
         defer { pump.markClosed(); pump.close() }
         try pump.open()
         #expect(Self.read(pump, at: 0, count: size) == data)
-        let requests = origin.servedRanges.count
+        // The pump's tail probe can reach the origin late; "no second tail request" is its own test.
+        let requests = Self.dataRequests(origin, size: size).count
 
         let log = EngineLogCapture()
         defer { log.end() }
@@ -399,7 +401,7 @@ struct ReadersShareSourceBytesTests {
         defer { side.markClosed(); side.close() }
         try side.open()
         #expect(Self.read(side, at: 0, count: 6 * Self.mb) == data.prefix(6 * Self.mb))
-        #expect(origin.servedRanges.count == requests)
+        #expect(Self.dataRequests(origin, size: size).count == requests, "\(origin.servedRanges)")
         #expect(!log.lines.contains { $0.contains("audit DMX-1") }, "a store feed must not trip the HTTP range-end check")
     }
 

@@ -216,14 +216,16 @@ struct SideReadersReadOnlyTheStoreOnOneRequestOriginsTests {
         try pump.open()
         #expect(Self.read(pump, at: 0, count: 8 * Self.mb).0 == data.prefix(8 * Self.mb))
         #expect(store.residentRun(from: 0) >= Int64(8 * Self.mb))
-        let requests = origin.servedRanges.count
+        // The pump's tail probe can reach the origin late, so it is left out of the count.
+        let requests = ReadersShareSourceBytesTests.dataRequests(origin, size: data.count).count
 
         let side = Self.side(origin, store: store)
         defer { side.markClosed(); side.close() }
         try side.open()
         #expect(Self.read(side, at: Int64(2 * Self.mb), count: 4 * Self.mb).0
                 == data.subdata(in: (2 * Self.mb)..<(6 * Self.mb)))
-        #expect(origin.servedRanges.count == requests, "a side reader asked the origin: \(origin.servedRanges)")
+        #expect(ReadersShareSourceBytesTests.dataRequests(origin, size: data.count).count == requests,
+                "a side reader asked the origin: \(origin.servedRanges)")
     }
 
     @Test("a seekable store-only side reader misses immediately without sleeping through chunk retries")

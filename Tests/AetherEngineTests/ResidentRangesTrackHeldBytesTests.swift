@@ -2,7 +2,7 @@ import Testing
 @testable import AetherEngine
 
 /// Shared source bytes: the interval set that says which bytes of a source the store holds.
-@Suite("Resident ranges track held bytes")
+@Suite("Resident ranges track held bytes", .timeLimit(.minutes(3)))
 struct ResidentRangesTrackHeldBytesTests {
 
     @Test("inserts merge overlapping and adjacent ranges, and keep gaps")

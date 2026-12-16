@@ -5,7 +5,7 @@ import Testing
 /// `LoadOptions.sharesSourceBytes` decides at load whether the session gets a byte store, and the
 /// store is the one thing the readers look for. Off, or on a source the store cannot serve, there
 /// is none and every reader fetches exactly as before.
-@Suite("A session shares source bytes only when asked and when it can")
+@Suite("A session shares source bytes only when asked and when it can", .timeLimit(.minutes(3)))
 struct SessionSharesSourceBytesOnlyWhenAskedTests {
     private let vod = URL(string: "https://media.example.test:8443/movie.mkv?token=secret")!
 

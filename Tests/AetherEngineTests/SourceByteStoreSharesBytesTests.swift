@@ -4,13 +4,12 @@ import Foundation
 
 /// Shared source bytes: the session store on its own (no network). Bytes, identity, claims,
 /// feeds and the memory budget.
-@Suite("Source byte store shares bytes between readers")
+@Suite("Source byte store shares bytes between readers", .offCooperativePool, .timeLimit(.minutes(3)))
 struct SourceByteStoreSharesBytesTests {
     let block = Int(SourceByteStore.blockSize)
 
-    /// Byte i of the synthetic source.
-    static func byte(_ i: Int64) -> UInt8 { UInt8(truncatingIfNeeded: i &* 7 &+ i >> 13) }
-    static func bytes(_ range: Range<Int64>) -> [UInt8] { range.map(byte) }
+    /// The synthetic source over `range`.
+    static func bytes(_ range: Range<Int64>) -> [UInt8] { PatternBytes.bytes(range, multiplier: 7, shift: 13) }
 
     static func store(length: Int64, budget: Int? = nil) -> SourceByteStore {
         let s = SourceByteStore(hostDescription: "test", memoryBudgetBytes: budget)

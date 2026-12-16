@@ -12,11 +12,11 @@ import Foundation
 @Suite("Source byte store concurrency, bounds and isolation", .offCooperativePool, .timeLimit(.minutes(3)))
 struct SourceByteStoreConcurrencyAndBoundsTests {
     static let block = SourceByteStore.blockSize
-    static func byte(_ i: Int64) -> UInt8 { UInt8(truncatingIfNeeded: i &* 13 &+ i >> 11) }
+    static func bytes(_ range: Range<Int64>) -> [UInt8] { PatternBytes.bytes(range, multiplier: 13, shift: 11) }
     static func blockRange(_ index: Int64) -> Range<Int64> { (index * block)..<((index + 1) * block) }
 
     static func write(_ store: SourceByteStore, _ range: Range<Int64>, claim: SourceByteStore.Claim? = nil) {
-        let data = range.map(byte)
+        let data = bytes(range)
         data.withUnsafeBytes { _ = store.write($0, at: range.lowerBound, claim: claim) }
     }
 
@@ -138,9 +138,9 @@ struct SourceByteStoreConcurrencyAndBoundsTests {
         #expect(backing.live == s.allocatedBytes)
         #expect(s.peakAllocatedBytes <= budget)
         #expect(Self.read(store, at: Self.blockRange(2).lowerBound, count: 4096)
-            == Self.blockRange(2).prefix(4096).map(Self.byte))
+            == Self.bytes(Self.blockRange(2).prefix(4096)))
         #expect(Self.read(store, at: Self.blockRange(5).lowerBound, count: 4096)
-            == Self.blockRange(5).prefix(4096).map(Self.byte))
+            == Self.bytes(Self.blockRange(5).prefix(4096)))
 
         spillGate.open()
         store.waitForSpillsForTesting()
@@ -149,7 +149,7 @@ struct SourceByteStoreConcurrencyAndBoundsTests {
         #expect(backing.peak <= budget)
         #expect(backing.live == store.status.allocatedBytes)
         #expect(Self.read(store, at: Self.blockRange(2).upperBound - 4096, count: 4096)
-            == Self.blockRange(2).suffix(4096).map(Self.byte))
+            == Self.bytes(Self.blockRange(2).suffix(4096)))
 
         store.end()
         #expect(backing.live == 0)
@@ -188,7 +188,7 @@ struct SourceByteStoreConcurrencyAndBoundsTests {
         #expect(store.status.diskBytes == 2 * Int(Self.block))
         for index: Int64 in [2, 3, 4] {
             #expect(Self.read(store, at: Self.blockRange(index).lowerBound + 100, count: 4096)
-                == Array(Self.blockRange(index).dropFirst(100).prefix(4096).map(Self.byte)), "block \(index)")
+                == Array(Self.bytes(Self.blockRange(index).dropFirst(100).prefix(4096))), "block \(index)")
         }
         store.end()
         #expect(backing.live == 0)
@@ -239,7 +239,7 @@ struct SourceByteStoreConcurrencyAndBoundsTests {
         #expect(Self.read(store, at: Self.blockRange(2).lowerBound, count: 1).isEmpty)
         for index: Int64 in [3, 4] {
             #expect(Self.read(store, at: Self.blockRange(index).lowerBound, count: 4096)
-                == Array(Self.blockRange(index).prefix(4096).map(Self.byte)), "block \(index)")
+                == Array(Self.bytes(Self.blockRange(index).prefix(4096))), "block \(index)")
         }
         let remainingFiles = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
         #expect(remainingFiles.isEmpty, "cancelled spill left files behind: \(remainingFiles)")
@@ -288,7 +288,7 @@ struct SourceByteStoreConcurrencyAndBoundsTests {
         let planOK = StoreFeedFlag()
         Thread.detachNewThread {
             let mem = Self.read(store, at: Self.blockRange(3).lowerBound, count: 1024)
-            if mem == ((Self.blockRange(3).lowerBound)..<(Self.blockRange(3).lowerBound + 1024)).map(Self.byte) {
+            if mem == Self.bytes((Self.blockRange(3).lowerBound)..<(Self.blockRange(3).lowerBound + 1024)) {
                 memoryReadOK.set()
             }
             if case .fetch(let claim) = store.plan(at: 10 * Self.block, end: nil, label: "pump",
@@ -304,7 +304,7 @@ struct SourceByteStoreConcurrencyAndBoundsTests {
         #expect(planOK.isSet)
 
         diskGate.open()
-        let expected = ((Self.blockRange(2).lowerBound + 512)..<(Self.blockRange(2).lowerBound + 4608)).map(Self.byte)
+        let expected = Self.bytes((Self.blockRange(2).lowerBound + 512)..<(Self.blockRange(2).lowerBound + 4608))
         #expect(sideBytes.value() == expected)
     }
 
@@ -371,9 +371,12 @@ struct SourceByteStoreConcurrencyAndBoundsTests {
 
         // Drop old block-2.bin, re-write block 2 and re-spill it to a new inode while the old read
         // is parked before open(). Writing block 2 spills block 3, and writing block 4 spills block 2.
+        // The staging budget holds one spill, so block 3's spill must land before block 4 is
+        // written, or block 2 is dropped instead of spilled.
         store.setDiskAllowance(0)
         store.setDiskAllowance(4 * Int(Self.block))
         Self.write(store, Self.blockRange(2))
+        store.waitForSpillsForTesting()
         Self.write(store, Self.blockRange(4))
         store.waitForSpillsForTesting()
         #expect(store.status.diskBytes == 2 * Int(Self.block))
@@ -383,7 +386,7 @@ struct SourceByteStoreConcurrencyAndBoundsTests {
         #expect(staleRead.value().isEmpty, "stale-generation disk read must return a miss on inode mismatch")
         #expect(store.status.diskBytes == 2 * Int(Self.block), "stale miss must not drop the newer generation disk block")
         let fresh = Self.read(store, at: Self.blockRange(2).lowerBound, count: 1024)
-        #expect(fresh == ((Self.blockRange(2).lowerBound)..<(Self.blockRange(2).lowerBound + 1024)).map(Self.byte))
+        #expect(fresh == Self.bytes((Self.blockRange(2).lowerBound)..<(Self.blockRange(2).lowerBound + 1024)))
         #expect(store.status.diskHitBytes == 1024)
     }
 
@@ -457,7 +460,7 @@ struct SourceByteStoreConcurrencyAndBoundsTests {
         // (because pump moved past 16384 and released its claim).
         feedGate.open()
         try await waitFor { endedA.isSet && endedB.isSet }
-        let expected = (0..<Int64(16384)).map(Self.byte)
+        let expected = Self.bytes(0..<Int64(16384))
         #expect(receivedA.value == expected)
         #expect(receivedB.value == expected)
         #expect(store.status.feeds == 0)

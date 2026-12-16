@@ -4,7 +4,7 @@ import Foundation
 
 /// The store's disk tier lives in the segment cache's session folder and holds only what
 /// the segments leave of the session's retention budget. Segments come first.
-@Suite("Source byte store disk tier shares the segment cache's budget")
+@Suite("Source byte store disk tier shares the segment cache's budget", .offCooperativePool, .timeLimit(.minutes(3)))
 struct SourceByteStoreDiskSharesTheSegmentBudgetTests {
 
     static let block = SourceByteStore.blockSize
