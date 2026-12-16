@@ -1053,6 +1053,13 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         return streamFailureCause
     }
 
+    /// Bytes of the file head kept for the open phase (#281). Zero once a post-open read released it.
+    var headSpanBytesForTesting: Int {
+        winCond.lock()
+        defer { winCond.unlock() }
+        return headSpan.count
+    }
+
     /// Detour blocks currently resident (network-fetched).
     var detourResidentBlocksForTesting: Int { detourCache.fetchedResidentCount }
     /// All detour blocks currently resident (network-fetched plus window-spilled).
