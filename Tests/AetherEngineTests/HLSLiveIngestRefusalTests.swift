@@ -334,17 +334,16 @@ struct HLSLiveIngestRefusalTests {
         let reader = HLSLiveIngestReader(playlistURL: origin.url("/media.m3u8"))
         defer { reader.close() }
 
-        let startedAt = Date()
         let joined = (1..<8).map(Self.segment).reduce(Data(), +)
         _ = try await drain(reader, expectedBytes: joined.count + 1)
         #expect(reader.terminalError == .playlistUnreachable(status: 502))
         // Refreshes are paced at a fixed interval and the deadline is wall time, so a starved runner
-        // can only lower this count; the minute a refusal gets would roughly quintuple it.
+        // can only lower this count; the minute a refusal gets would roughly quintuple it. The test
+        // checks no elapsed time of its own: a starved runner overran one by minutes (AE#1291).
         let failedRefreshes = origin.requestCount("/media.m3u8") - 1
         let shortBudgetAttempts = Int(HLSLiveIngestReader.unreachableRetryBudget
             / HLSLiveIngestReader.refusedRefreshRetryInterval) + 1
         #expect(failedRefreshes <= shortBudgetAttempts)
-        #expect(Date().timeIntervalSince(startedAt) < HLSLiveIngestReader.refreshRetryBudget)
     }
 
     @Test("only a refusal gets the long retry budget")
