@@ -2350,7 +2350,7 @@ extension AetherEngine {
 
     /// Whether this load's active audio track will take the bitstream passthrough route.
     func bitstreamPassthroughCandidate(audioSourceStreamIndex: Int32? = nil) -> Bool {
-        guard loadedOptions.audioBitstreamPassthrough, BitstreamOutput.routeIsHDMI else { return false }
+        guard loadedOptions.audioBitstreamPassthrough, BitstreamOutput.routeTakesBitstream else { return false }
         let lookupIndex = audioSourceStreamIndex.flatMap { Int(exactly: $0) } ?? activeAudioTrackIndex
         guard let index = lookupIndex, let track = audioTracks.first(where: { $0.id == index }) else { return false }
         return Self.bitstreamPassthroughCodec(track) != nil
@@ -2371,13 +2371,11 @@ extension AetherEngine {
         switch track.codec.lowercased() {
         case "ac3": return .ac3
         case "eac3": return .eac3
-        case "truehd": return .trueHD
-        case "dts", "dca":
-            let profile = (track.profile ?? "").uppercased()
-            return track.isDTSX || profile.contains("HD") ? .dtsHD : .dts
+        case "dts", "dca": return .dts
         default: return nil
         }
     }
+
 
     /// Kept platform-independent so the ownership gate can be exercised without an audio session.
     func performRendererAudioSessionActivation(_ operation: @escaping @Sendable () async -> Void) async {

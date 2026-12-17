@@ -36,16 +36,16 @@ final class SoftwareBitstreamPassthrough: SoftwareAudioProducing, @unchecked Sen
     private var silentFramesLeft = 0
     private lazy var silentFramesAtStart = Int(AudioOutput.burstResumeSilence * Double(outputSampleRate))
 
-    /// The codec this route can carry, nil for any other. DTS with an HD extension goes whole (type IV).
+    /// The codec this route sends, nil for any other. DTS goes as its core: every DTS receiver decodes
+    /// that, while a DTS-HD burst (type IV) left both Sonos silent, and a lossless DTS:X stream is too
+    /// large for the 192 kHz stereo transport anyway. TrueHD stays decoded (the object renderer takes
+    /// Atmos): its transport needs eight PCM channels at 192 kHz, which neither test route passed. The
+    /// muxer packs both (`SpdifMuxer.Codec.dtsHD`, `.trueHD`) for when a route can be shown to carry them.
     static func codec(for codecID: AVCodecID, profile: Int32 = AV_PROFILE_UNKNOWN) -> SpdifMuxer.Codec? {
         switch codecID {
         case AV_CODEC_ID_AC3: return .ac3
         case AV_CODEC_ID_EAC3: return .eac3
-        case AV_CODEC_ID_TRUEHD: return .trueHD
-        case AV_CODEC_ID_DTS:
-            let hd: Set<Int32> = [AV_PROFILE_DTS_HD_MA, AV_PROFILE_DTS_HD_HRA, AV_PROFILE_DTS_HD_MA_X,
-                                  AV_PROFILE_DTS_HD_MA_X_IMAX]
-            return hd.contains(profile) ? .dtsHD : .dts
+        case AV_CODEC_ID_DTS: return .dts
         default: return nil
         }
     }

@@ -127,11 +127,11 @@ struct SpdifMuxerTests {
         for (a, b) in zip(stamps, stamps.dropFirst()) { #expect(a.start + Int64(a.frames) == b.start) }
     }
 
-    @Test("the passthrough codec follows codec and DTS profile")
+    @Test("the passthrough sends AC-3, E-AC-3 and the DTS core, and leaves TrueHD decoded")
     func codecChoice() {
         #expect(SoftwareBitstreamPassthrough.codec(for: AV_CODEC_ID_DTS, profile: AV_PROFILE_DTS) == .dts)
-        #expect(SoftwareBitstreamPassthrough.codec(for: AV_CODEC_ID_DTS, profile: AV_PROFILE_DTS_HD_MA) == .dtsHD)
-        #expect(SoftwareBitstreamPassthrough.codec(for: AV_CODEC_ID_TRUEHD) == .trueHD)
+        #expect(SoftwareBitstreamPassthrough.codec(for: AV_CODEC_ID_DTS, profile: AV_PROFILE_DTS_HD_MA) == .dts)
+        #expect(SoftwareBitstreamPassthrough.codec(for: AV_CODEC_ID_TRUEHD) == nil)
         #expect(SoftwareBitstreamPassthrough.codec(for: AV_CODEC_ID_AAC) == nil)
         #expect(SpdifMuxer.Codec.eac3.outputSampleRate(sourceSampleRate: 48_000) == 192_000)
         #expect(SpdifMuxer.Codec.trueHD.channels == 8)

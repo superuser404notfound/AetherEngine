@@ -32,6 +32,22 @@ enum BitstreamOutput {
     private static let savedRate = OSAllocatedUnfairLock<Double?>(initialState: nil)
 
     /// Whether every output port is HDMI: on any other route the bursts would play as noise.
+    /// Why the current route cannot take bursts, nil when it can. Besides a route that is not HDMI-only:
+    /// Continuous Audio Connection (Settings > Video and Audio > Audio Format). With it on, tvOS wraps
+    /// every output in Dolby MAT and the bursts reach the receiver as PCM. The setting itself is not
+    /// readable, but with it on the session reports 32 output channels whatever the preference (2, 6, 8
+    /// or 0, measured on tvOS 27.3), and with it off at most 8.
+    static var routeRefusal: String? {
+        guard routeIsHDMI else { return "the route is not HDMI" }
+        #if os(tvOS)
+        let channels = AVAudioSession.sharedInstance().outputNumberOfChannels
+        if channels > 8 { return "Continuous Audio Connection is on (the session reports \(channels) output channels)" }
+        #endif
+        return nil
+    }
+
+    static var routeTakesBitstream: Bool { routeRefusal == nil }
+
     static var routeIsHDMI: Bool {
         #if os(tvOS)
         let outputs = AVAudioSession.sharedInstance().currentRoute.outputs

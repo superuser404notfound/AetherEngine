@@ -6484,7 +6484,7 @@ public final class AetherEngine: ObservableObject {
             } ?? false
             // AVPlayer decodes; only the FFmpeg host can hand the receiver the undecoded stream.
             let passthroughTakesFFmpeg = options.audioBitstreamPassthrough
-                && SoftwareBitstreamPassthrough.codec(for: audioCodecID) != nil && BitstreamOutput.routeIsHDMI
+                && SoftwareBitstreamPassthrough.codec(for: audioCodecID) != nil && BitstreamOutput.routeTakesBitstream
             let useNativeAudio = !passthroughTakesFFmpeg && Self.audioOnlyUsesAVPlayer(
                 codecID: audioCodecID, isCustomSource: isCustomSource,
                 flacBlocksTooSmall: flacBlocksTooSmall, flacFramesMistimed: flacFramesMistimed,
@@ -7304,7 +7304,7 @@ public final class AetherEngine: ObservableObject {
         // Bitstream passthrough needs the software host: AVPlayer decodes every codec it carries. Not for
         // a picture only the native route can show (a Dolby Vision layer the software path drops).
         if options.audioBitstreamPassthrough, !useSoftwarePath, !options.isLive, videoTranscodeCodec == nil,
-           probeOpened, resolvedInitialAudio >= 0, BitstreamOutput.routeIsHDMI,
+           probeOpened, resolvedInitialAudio >= 0, BitstreamOutput.routeTakesBitstream,
            let aStream = probe.stream(at: resolvedInitialAudio), let apar = aStream.pointee.codecpar,
            let passthroughCodec = SoftwareBitstreamPassthrough.codec(
                for: apar.pointee.codec_id, profile: apar.pointee.profile) {

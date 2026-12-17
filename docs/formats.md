@@ -1487,20 +1487,24 @@ Those runs predate the decoder in FFmpeg. The activator still runs for a rendere
 
 ### Bitstream passthrough to the receiver (tvOS, experimental)
 
-`LoadOptions.audioBitstreamPassthrough` sends AC-3, E-AC-3, DTS and TrueHD to the receiver undecoded, so the receiver decodes the original track and shows its format. Off by default.
+`LoadOptions.audioBitstreamPassthrough` sends AC-3, E-AC-3 and DTS to the receiver undecoded, so the receiver decodes the original track and shows its format. Off by default. TrueHD stays decoded by the engine (see the table).
 
 **How it works.** tvOS has no API for a compressed HDMI stream, but it passes PCM to HDMI unchanged. FFmpeg's `spdif` muxer (FFmpegBuild 4.2.0) wraps each frame into an IEC 61937 burst, which is the compressed stream disguised as PCM. The receiver finds the burst's sync words and decodes what is inside. The bursts go to the sample-buffer renderer as 16-bit PCM:
 
 | Codec | Sent as |
 | --- | --- |
-| AC-3, DTS (core only) | stereo at the source rate |
+| AC-3 | stereo at the source rate |
 | E-AC-3, with or without Atmos (JOC) | stereo at four times the source rate (192 kHz) |
-| DTS-HD MA / HRA, DTS:X | stereo at 192 kHz (type IV). A frame too large for it goes as its core for a while, so the receiver shows DTS |
-| TrueHD, with or without Atmos | eight channels at 192 kHz, in Dolby MAT frames. Packed, but no receiver has shown it yet |
+| DTS, DTS-HD MA / HRA, DTS:X | the DTS core, stereo at the source rate. The receiver shows DTS 5.1 |
+| TrueHD, with or without Atmos | not sent. The engine decodes it as without the option, and its object renderer takes Atmos |
+
+**Why DTS goes as its core.** The muxer can pack DTS-HD (type IV, stereo at 192 kHz), but neither Sonos decodes it, and the core is what every DTS receiver understands. A lossless DTS:X stream is usually larger than the 192 kHz stereo transport (about 6 Mbit/s) anyway, so the muxer would fall back to the core for much of it.
+
+**Why TrueHD stays decoded.** Its transport is a Dolby MAT frame of fixed size, 24.5 Mbit/s whatever the track's own rate, which needs eight PCM channels at 192 kHz reaching the receiver bit for bit. tvOS grants as many PCM channels as the HDMI sink reports. Behind a TV on eARC that was 6 (Sonos Arc), and on the Beam the 8 granted channels arrived as "Multichannel PCM 5.1, no audio", although the Beam itself decodes TrueHD from other sources. The muxer keeps the packing (`SpdifMuxer.Codec.trueHD`) for a route that can be shown to carry it.
 
 **Route.** A load with the option and one of these codecs on an HDMI-only route takes the FFmpeg host: the audio-only host without a picture, the software host under one. A picture that only the native route can show (a Dolby Vision layer the software path drops) keeps the native route and decodes its audio. Any other route (AirPlay, Bluetooth, the TV's speakers) decodes as before, because there the bursts would play as noise.
 
-**What the user has to set.** Continuous Audio Connection off (Settings > Video and Audio > Audio Format). With it on, tvOS wraps every output in Dolby MAT and no burst reaches the receiver. Nothing an app can read says how it is set.
+**What the user has to set.** Continuous Audio Connection off (Settings > Video and Audio > Audio Format). With it on, tvOS wraps every output in Dolby MAT and no burst reaches the receiver. The setting itself is not readable, but with it on the session reports 32 output channels whatever the channel preference, and with it off at most 8. So the engine decodes as before whenever the session reports more than 8 (`BitstreamOutput.routeRefusal`).
 
 **What the session has to do.** Measured on an Apple TV 4K (tvOS 27.3) into a Sonos Beam and a Sonos Arc, both behind a TV on eARC:
 
@@ -1508,7 +1512,7 @@ Those runs predate the decoder in FFmpeg. The activator still runs for a rendere
 - A few seconds of Dolby MAT first. After the HDMI link renegotiated over PCM (a wake from sleep, a channel change) the bursts arrived as PCM, and nothing the app can read tells the two states apart. The engine plays the silent Atmos stream for 4 s, then waits 2 s: bursts that started right after it left the receiver on "No audio" for the whole stream.
 - The sample rate last, after the MAT detour. 192 kHz set before it gave "No audio" for E-AC-3.
 
-**Holes in the stream.** A gap between two frames (up to 1 s, in AC-3, E-AC-3 and DTS) goes out as IEC 61937 pause bursts instead of PCM silence. A pause burst tells the receiver to hold its decoder, so it does not fall back to PCM and search for the format again. TrueHD's eight-channel transport gets none yet.
+**Holes in the stream.** A gap between two frames (up to 1 s) goes out as IEC 61937 pause bursts instead of PCM silence. A pause burst tells the receiver to hold its decoder, so it does not fall back to PCM and search for the format again.
 
 **Seeks and pauses.** The sample-buffer renderer fades its output in and out: over about 25 ms when the clock stops, over more than 100 ms when it starts, and over about 1 ms where a flush cuts. Measured through a loopback device (BlackHole) on a Mac. A fade over a burst destroys it. So the passthrough route does three things:
 
@@ -1516,11 +1520,11 @@ Those runs predate the decoder in FFmpeg. The activator still runs for a rendere
 - A pause cuts the renderer's queue 300 ms ahead at a burst boundary and stops the clock once that point has played. On tvOS the renderer had already pulled further than that and refused the cut, so the fade-out still lands on a burst there. The Beam then shows "No audio", not PCM.
 - The bursts it had queued go back in after the stop, behind 300 ms of pause bursts.
 
-A pause costs about 350 ms of sound. On the Beam, Dolby Digital Plus came back about 4 s after a resume, without "PCM 2.0" in between. AC-3 at 48 kHz still showed "PCM 2.0" for a few seconds after a start or a seek before "Dolby 5.1".
+A pause costs about 350 ms of sound. On the Beam, Dolby Digital Plus came back about 4 s after a resume, without "PCM 2.0" in between. Pause bursts played through the whole pause on a second renderer did not shorten that: the Beam showed "No audio" for them as well. AC-3 at 48 kHz still showed "PCM 2.0" for a few seconds after a start or a seek before "Dolby 5.1".
 
 So the first sound comes about 6 s after the load, and the session's sample rate preference is handed back when the engine leaves the renderer paths.
 
-**Measured.** AC-3 showed as Dolby 5.1 on both Sonos, E-AC-3 (7.1 and JOC) as Dolby Digital Plus 5.1, the DTS core as DTS 5.1 on the Arc (that one from a test app, not yet through the engine). A Sonos does not show Atmos for E-AC-3 JOC sent this way, and neither has a DTS-HD decoder. After a seek the Beam reported "PCM 2.0" for about 5 s before Dolby Digital Plus came back.
+**Measured.** AC-3 showed as Dolby 5.1 on both Sonos, E-AC-3 (7.1 and JOC) as Dolby Digital Plus 5.1, the DTS core as DTS 5.1 on the Arc (that one from a test app, not yet through the engine). A Sonos does not show Atmos for E-AC-3 JOC sent this way. After a seek the Beam reported "PCM 2.0" for about 5 s before Dolby Digital Plus came back.
 
 ## Subtitles
 

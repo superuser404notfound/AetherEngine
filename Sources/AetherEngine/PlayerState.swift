@@ -865,11 +865,11 @@ public struct LoadOptions: Sendable, Equatable {
     /// a DTS:X track for its heights.
     public var rendersDTSXObjectAudio: Bool = true
 
-    /// tvOS, experimental: AC-3, E-AC-3, DTS and TrueHD go to an HDMI receiver undecoded, wrapped into
-    /// IEC 61937 bursts, so the receiver shows and decodes the original format. Takes the FFmpeg host,
-    /// also under a picture. Needs
-    /// Continuous Audio Connection off in the tvOS settings: with it on, tvOS wraps every output in Dolby
-    /// MAT and the receiver gets no burst. Off by default.
+    /// tvOS, experimental: AC-3, E-AC-3 and DTS (as its core) go to an HDMI receiver undecoded, wrapped
+    /// into IEC 61937 bursts, so the receiver shows and decodes the original format. TrueHD stays decoded.
+    /// Takes the FFmpeg host, also under a picture. Needs Continuous Audio Connection off in the tvOS
+    /// settings: with it on, tvOS wraps every output in Dolby MAT, so the engine detects it and decodes as
+    /// before. Off by default.
     public var audioBitstreamPassthrough: Bool = false
 
     /// How a 3D source is presented where the system shows stereo (visionOS; elsewhere every source plays
