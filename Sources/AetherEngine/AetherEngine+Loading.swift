@@ -2328,6 +2328,7 @@ extension AetherEngine {
         // `activeAudioTrackIndex` is temporarily nil (cleared by stopInternal), so the
         // published property cannot be relied on here.
         if let track = bitstreamTrack(audioSourceStreamIndex: audioSourceStreamIndex) {
+            await resolveBitstreamContinuousAudio()
             await checkBitstreamTransport(for: bitstreamPolicy.candidate(for: track),
                                           sourceSampleRate: track.sampleRate > 0 ? track.sampleRate : 48_000)
         }
@@ -2369,9 +2370,23 @@ extension AetherEngine {
     /// rewriting samples, and on live sessions, which the factory always decodes.
     var bitstreamPolicy: BitstreamPassthroughPolicy {
         guard loadedOptions.audioBitstreamPassthrough, !loadedOptions.isLive, !loadedOptions.audioShaping.isActive,
-              (desiredRate ?? 1) == 1, BitstreamOutput.routeTakesBitstream else { return .off }
+              (desiredRate ?? 1) == 1, BitstreamOutput.routeIsHDMI,
+              !(bitstreamContinuousAudio ?? BitstreamOutput.reportsMoreThanEightChannels) else { return .off }
         return BitstreamPassthroughPolicy(enabled: true, lossless: loadedOptions.audioBitstreamPassthroughLossless,
                                           checkedTransports: bitstreamCheckedTransports)
+    }
+
+    /// Rules on Continuous Audio Connection for this load (`BitstreamOutput.continuousAudioIsOn`), before
+    /// anything reads the policy. Not during the MAT detour, whose own link reads like the setting.
+    func resolveBitstreamContinuousAudio() async {
+        guard loadedOptions.audioBitstreamPassthrough, !loadedOptions.isLive, !bitstreamPrepareInFlight,
+              BitstreamOutput.routeIsHDMI else { return }
+        let result = OSAllocatedUnfairLock(initialState: false)
+        await performRendererAudioSessionActivation {
+            let on = BitstreamOutput.continuousAudioIsOn()
+            result.withLock { $0 = on }
+        }
+        bitstreamContinuousAudio = result.withLock { $0 }
     }
 
     /// Asks tvOS once per load whether it grants a multichannel transport (TrueHD's eight channels), before

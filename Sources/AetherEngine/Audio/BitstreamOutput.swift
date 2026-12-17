@@ -31,22 +31,47 @@ enum BitstreamOutput {
 
     private static let savedRate = OSAllocatedUnfairLock<Double?>(initialState: nil)
 
-    /// Whether every output port is HDMI: on any other route the bursts would play as noise.
-    /// Why the current route cannot take bursts, nil when it can. Besides a route that is not HDMI-only:
     /// Continuous Audio Connection (Settings > Video and Audio > Audio Format). With it on, tvOS wraps
     /// every output in Dolby MAT and the bursts reach the receiver as PCM. The setting itself is not
-    /// readable, but with it on the session reports 32 output channels whatever the preference (2, 6, 8
-    /// or 0, measured on tvOS 27.3), and with it off at most 8.
-    static var routeRefusal: String? {
-        guard routeIsHDMI else { return "the route is not HDMI" }
+    /// readable. With it on the session reports 32 output channels whatever the preference (2, 6, 8 or 0,
+    /// measured on tvOS 27.3). With it off it reports at most 8, except for a few seconds after Atmos
+    /// played (a trailer, a backdrop video): tvOS holds that MAT link and reports 32 too. Measured in the
+    /// living room, a load right after one decoded for that reason.
+    ///
+    /// So 32 alone is not the answer: this asks for two channels and reads again. A held MAT link gives
+    /// way, Continuous Audio does not. The preference goes back to what it was. Runs on the session
+    /// transition queue, never during the MAT detour, which holds a MAT link of its own.
+    nonisolated static func continuousAudioIsOn() -> Bool {
         #if os(tvOS)
-        let channels = AVAudioSession.sharedInstance().outputNumberOfChannels
-        if channels > 8 { return "Continuous Audio Connection is on (the session reports \(channels) output channels)" }
+        let session = AVAudioSession.sharedInstance()
+        let reported = session.outputNumberOfChannels
+        guard reported > 8 else { return false }
+        let previous = session.preferredOutputNumberOfChannels
+        ChannelPreferenceLedger.shared.noteBeforeWrite(preferredNow: previous)
+        try? session.setPreferredOutputNumberOfChannels(2)
+        let asked = session.outputNumberOfChannels
+        ChannelPreferenceLedger.shared.noteBeforeWrite(preferredNow: session.preferredOutputNumberOfChannels)
+        try? session.setPreferredOutputNumberOfChannels(previous)
+        let on = asked > 8
+        EngineLog.emit("[Passthrough] the session reports \(reported) channels; asked for 2 it reports \(asked): "
+                       + (on ? "Continuous Audio Connection is on" : "a MAT link still held from earlier audio"),
+                       category: .engine)
+        return on
+        #else
+        return false
         #endif
-        return nil
     }
 
-    static var routeTakesBitstream: Bool { routeRefusal == nil }
+    /// The raw reading, for when `continuousAudioIsOn` has not run on this load.
+    static var reportsMoreThanEightChannels: Bool {
+        #if os(tvOS)
+        return AVAudioSession.sharedInstance().outputNumberOfChannels > 8
+        #else
+        return false
+        #endif
+    }
+
+    /// Whether every output port is HDMI: on any other route the bursts would play as noise.
 
     static var routeIsHDMI: Bool {
         #if os(tvOS)

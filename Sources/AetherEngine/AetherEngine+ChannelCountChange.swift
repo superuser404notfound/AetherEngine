@@ -57,8 +57,11 @@ extension AetherEngine {
             object: AVAudioSession.sharedInstance(), queue: .main
         ) { [weak self] _ in
             Task { @MainActor in
-                self?.refreshRendererChannelPreference(reason: "route change")
-                self?.reconcileBitstreamRoute(reason: "route change")
+                guard let self else { return }
+                // A session that sends bursts asks again: Continuous Audio turned on mid-title.
+                if self.sessionSendsBitstream { await self.resolveBitstreamContinuousAudio() }
+                self.refreshRendererChannelPreference(reason: "route change")
+                self.reconcileBitstreamRoute(reason: "route change")
             }
         }
         retainLifecycleObserver(observer)
