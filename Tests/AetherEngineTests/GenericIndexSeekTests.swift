@@ -9,6 +9,15 @@ import AetherLibavcodec
 @Suite("A seek in a generic-index file keeps its landing timestamp")
 struct GenericIndexSeekTests {
 
+    @Test("only a landed time seek on a generic-index demuxer skips the trailing flush")
+    func flushDecision() {
+        #expect(Demuxer.keepsLandingTimestamps(landedTimestampSeek: true, genericIndex: true))
+        // A failed seek, or a scan the read deadline cut short, may leave packets and parser state behind.
+        #expect(!Demuxer.keepsLandingTimestamps(landedTimestampSeek: false, genericIndex: true))
+        #expect(!Demuxer.keepsLandingTimestamps(landedTimestampSeek: true, genericIndex: false))
+        #expect(!Demuxer.keepsLandingTimestamps(landedTimestampSeek: false, genericIndex: false))
+    }
+
     @Test("the first packet after a seek carries the target's time", .timeLimit(.minutes(3)),
           arguments: ["mp3", "wav"])
     func seekLandsAtTarget(kind: String) async throws {

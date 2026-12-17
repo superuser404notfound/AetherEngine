@@ -530,7 +530,18 @@ Forced onto the FFmpeg host (`--path software`):
 
 **MP3 on the FFmpeg host played from the start** (`--lead 60 --capture 9`). At the time a seek in a raw `.mp3` on that host ended the item at once, on `main` too. MP3 in Matroska seeked there normally.
 
-The cause was in the demuxer, not the join. After `avformat_seek_file` it called `avformat_flush` once more. Raw MP3, AAC, AC-3, E-AC-3, DTS and WAV sit on libavformat's generic index: their packets carry no timestamps, and the demuxer numbers them from the timestamp the seek leaves on the stream. The second flush reset that, so the first packet after a seek to 30 s read 0 s while its byte position was right. Measured on 60 s files from `ffmpeg -f lavfi -i sine`: MP3 with and without a Xing header, AAC (ADTS) and AC-3 all read pts 0 after a seek to 30 s, and 29.97 to 29.99 s with the fix. FLAC, whose parser stamps every frame itself, read 29.98 s either way. A seek to a time now skips the second flush on generic-index formats (`Demuxer.seekKeepsLandingTimestamps`); every other reposition keeps it.
+The cause was in the demuxer, not the join. After `avformat_seek_file` it called `avformat_flush` once more. Raw MP3, AAC, AC-3, E-AC-3, DTS and WAV sit on libavformat's generic index: their packets carry no timestamps, and the demuxer numbers them from the timestamp the seek leaves on the stream. The second flush reset that, so the first packet after a seek to 30 s read 0 s while its byte position was right. Measured on 60 s files from `ffmpeg -f lavfi -i sine`: MP3 with and without a Xing header, AAC (ADTS) and AC-3 all read pts 0 after a seek to 30 s, and 29.97 to 29.99 s with the fix. FLAC, whose parser stamps every frame itself, read 29.98 s either way. A time seek that landed now skips the second flush on generic-index formats (`Demuxer.keepsLandingTimestamps`). A seek that failed or that the read deadline cut short keeps it, because a scan cut in the middle can leave packets and parser state behind. Every other reposition keeps it too.
+
+The generic index also covers raw TrueHD/MLP and the raw video elementary streams (H.264, HEVC, VC-1, MPEG-1/2, MPEG-4 Part 2, AV1 OBU). Measured on 20 s files from `ffmpeg -f lavfi -i testsrc2` and `sine`, a seek to 10 s, old flush against new:
+
+| File | Demuxer, first packet after the seek | Engine |
+| --- | --- | --- |
+| Raw H.264 (`.h264`) | Seek does not land either way (no duration, no timestamps to search), so the flush still runs | Native remux refuses the file (zero duration), software path ends at once. Same old and new |
+| Raw HEVC (`.hevc`) | Same as H.264 | Same as H.264 |
+| MPEG-2 ES (`.m2v`) | Old pts 0.04 s, new 10.04 s, same byte position | Plays on the software path. Duration reads 0, so the engine clamps the seek. Same old and new |
+| Raw TrueHD (`.thd`) | Old pts 0.00 s, new 10.00 s, same byte position | Audio host, duration 0, seek clamped. Same old and new |
+
+So no path got worse, and the demuxer's timestamps after a seek are right where they were wrong before. The MLP file ffmpeg wrote did not open, so MLP is not measured.
 
 ## Engine architecture
 

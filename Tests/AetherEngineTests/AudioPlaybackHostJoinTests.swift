@@ -216,7 +216,6 @@ struct AudioPlaybackHostJoinTests {
         #expect(!host.pendingNextIsBuiltForTesting)
         // The demux loop closes it on its own thread, on its next pass.
         try await waitFor { opened.isCloseRequestedForTesting }
-        let seekMark = log.all.count
         try await waitFor { host.joinCommitsForTesting == 2 }
         #expect(host.aheadDemuxerForTesting !== opened)
         let rejoined = try #require(host.joinTimelineForTesting)
@@ -224,7 +223,12 @@ struct AudioPlaybackHostJoinTests {
         try await waitFor { crossings.value > 0 || host.didReachEnd }
         #expect(crossings.value == 1)
         try await waitFor { host.didReachEnd }
-        expectContiguous(Array(log.all.dropFirst(seekMark)))
+        // Found by the jump back to 1 s, not by a count taken later. The loop can enqueue all of the 7.5 s
+        // after the seek inside its 8 s lead before the test reads the log, and a count taken then left
+        // one buffer to check (seen once in a run of the three suites).
+        let all = log.all
+        let seekStart = all.indices.dropFirst().last { all[$0].pts < all[$0 - 1].end - 0.5 } ?? 0
+        expectContiguous(Array(all[seekStart...]))
     }
 
     @Test("seekRevertingAParkedReopenRead: a seek takes back a network item whose read is parked, playback goes on",

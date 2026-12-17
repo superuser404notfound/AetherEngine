@@ -124,7 +124,8 @@ struct PreloadNextEndOfItemTests {
         let gate = Gate()
         defer { gate.release() }
         engine.beforePreloadPreparationSettlesForTesting = { await gate.wait() }
-        let nextURL = try GaplessAudioFixture.writeFLAC(seconds: 2)
+        // 6 s, so it still plays when the last check runs. A 2 s item had ended there in a full-suite run.
+        let nextURL = try GaplessAudioFixture.writeFLAC(seconds: 6)
         engine.preloadNext(PreloadItem(url: nextURL, token: "b"))
         try await waitFor { gate.isWaiting }
         engine.play()
