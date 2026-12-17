@@ -475,6 +475,59 @@ Measured with `aetherctl play` on a Mac (M3, macOS 27) against a synthetic DASH 
 - Over 60 s of the 480p title: 50 requests and 10.0 MB after, 12 requests and 21.5 MB before (the old path fetched far ahead in long ranges).
 - Without any block cache, one video file took 1,042 requests for 45 s; the 1 MiB block cache brought that to 65.
 
+### Gapless joins (`aetherctl gapless`, AE#1288)
+
+Measured on 2026-12-17 on an M1 Mac (macOS 27.2.1) with a debug `aetherctl` on the AE#1288 branch (`4a5cb5fc4`). It showed every format joining sample-exact on the FFmpeg host, and a gap on the AVPlayer host that the host's own end-of-item path causes. The summary is in [formats › Gapless joins](formats.md#gapless-joins-between-audio-only-tracks-ae1288).
+
+**The signal.** `Scripts/gapless-fixtures.sh` writes one 441 Hz sine, 44.1 kHz stereo, 12 s, and cuts it at sample 264637 into two tracks. One period is exactly 100 samples, and the cut is not a multiple of any codec's frame (AAC 1024, MP3 1152, Opus 960), so every encoder pads the end of track 1. Each half is encoded as FLAC (`flac`), ALAC and AAC in `.m4a` (`afconvert`), MP3 with and without the LAME header (`lame`, `lame -t`) and Opus (ffmpeg `libopus`).
+
+**The capture.** `aetherctl gapless` loads track 1 audio-only, preloads track 2, seeks to 3 s before the end and plays. A CoreAudio process tap on its own process records the mixed output (48 kHz here) and mutes the speakers while it runs. The same tap covers both hosts, because the AVPlayer host renders inside AVFoundation where the engine's audio tap cannot see.
+
+**The check**, on the recording without its first and last 100 ms:
+
+- `silent_samples`: samples in runs of at least four below 1% of the sine's level. The sine never stays that low for two samples in a row.
+- `dip_ms`: time the level stays below half.
+- `phase_jump_samples`: the largest jump of the sine's phase between 20 ms windows, in source samples. Lost or doubled samples show here, modulo one period.
+- `step_ratio`: the largest step between two samples against the sine's own largest step. A click is well above 1.
+
+`aetherctl gapless --analyze ref-<format>.wav` runs the same check on the offline reference the script writes.
+
+Offline reference (ffmpeg decode, both halves end to end, 44.1 kHz except Opus at 48 kHz):
+
+| Format | silent | dip ms | phase jump | step ratio |
+| --- | --- | --- | --- | --- |
+| FLAC, ALAC | 0 | 0 | 0.00 | 1.00 |
+| AAC | 0 | 0 | -0.08 | 1.03 |
+| MP3 with LAME header | 0 | 0 | 0.00 | 3.59 |
+| MP3 without LAME header | 1269 | 31.7 | 27.79 | 10.43 |
+| Opus | 0 | 0 | -0.73 | 2.78 |
+
+Through the engine, routing left to the engine (`--path auto`):
+
+| Format | Host | silent | dip ms | phase jump | step ratio |
+| --- | --- | --- | --- | --- | --- |
+| FLAC | FFmpeg | 0 | 0 | 0.04 | 1.00 |
+| Opus | FFmpeg | 0 | 0 | -0.39 | 2.31 |
+| ALAC, run 1 / 2 / 3 | AVPlayer | 4082 / 0 / 3059 | 95.4 / 0 / 74.9 | 42.28 / 0.04 / -24.00 | 2.71 / 1.00 / 7.63 |
+| AAC, run 1 / 2 / 3 | AVPlayer | 3056 / 3574 / 3058 | 72.7 / 84.0 / 72.7 | -11.98 / -44.63 / -23.10 | 12.47 / 1.88 / 10.47 |
+| MP3 with LAME header, run 1 / 2 / 3 | AVPlayer | 3571 / 3559 / 3573 | 84.0 / 86.3 / 84.0 | 39.38 / -48.89 / -29.75 | 10.42 / 8.99 / 10.87 |
+| MP3 without LAME header, run 1 / 2 / 3 | AVPlayer | 5173 / 4745 / 1404 | 124.9 / 111.3 / 31.8 | 29.02 / 41.82 / 26.59 | 10.23 / 10.47 / 10.39 |
+
+Forced onto the FFmpeg host (`--path software`):
+
+| Format | silent | dip ms | phase jump | step ratio |
+| --- | --- | --- | --- | --- |
+| FLAC | 0 | 0 | 0.04 | 1.00 |
+| ALAC | 0 | 0 | 0.04 | 1.00 |
+| AAC | 0 | 0 | 0.12 | 1.02 |
+| MP3 with LAME header | 0 | 0 | 0.05 | 3.10 |
+| MP3 without LAME header | 1384 | 31.8 | 23.83 | 10.46 |
+| Opus | 0 | 0 | -0.69 | 2.09 |
+
+**Why the AVPlayer runs scatter.** Every AVPlayer run with a gap logged `moved on to an item queued after the end`, and the two clean ones (ALAC run 2, the MP3 run with only the reference's 1404) did not. That line is the host's end-of-item path. When the end notification reaches the host, the queue player still names the old item, so the host removes both items and inserts the next one alone, which starts it cold. A local build that returns early there while the next item is still listed found the player still on the old item at rate 1, and the player moved on by itself every time. Its joins were ALAC 0 silent samples (step 1.00), AAC 0 (1.03), MP3 with LAME header 0 (3.05), and MP3 without it 1396, which is the reference's padding.
+
+**MP3 on the FFmpeg host played from the start** (`--lead 60 --capture 9`). A seek in a raw `.mp3` on that host ends the item at once. That happens on `main` too and has nothing to do with the join. MP3 in Matroska seeks there normally.
+
 ## Engine architecture
 
 Measurements behind [architecture.md](architecture.md), [architecture-native.md](architecture-native.md) and [architecture-software.md](architecture-software.md).

@@ -6,6 +6,8 @@ import AetherLibavcodec
 /// The next track of an audio-only playlist, handed to the engine while the current one still plays.
 public struct PreloadItem: @unchecked Sendable {
     public var url: URL
+    /// Empty (the default) inherits the session's request headers. Non-empty headers are the item's own.
+    /// It opens with them, and they replace the session's headers once it plays.
     public var httpHeaders: [String: String]
     public var normalizationGainDB: Double?
     public var nowPlayingInfo: [String: any Sendable]?

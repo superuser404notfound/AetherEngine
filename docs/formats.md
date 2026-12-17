@@ -903,6 +903,36 @@ See [architecture › Audio-only pipeline](architecture.md#audio-only-pipeline-m
 
 **PCM shapes the bridge decodes.** Signed 8, 16, 24 and 32-bit integer and 32 / 64-bit float PCM, each little and big endian where the shape has an order, plus unsigned 8-bit, G.711 A-law / mu-law, Blu-ray LPCM and DVD LPCM. That covers the 24-bit big-endian PCM camera MOVs record (QuickTime `in24`) and 32-bit WAV. MPEG-1 Layer I (`mp1`) bridges like MP2. All of these need FFmpegBuild 3.15.0; with an older build a track in one of the newer shapes plays silent inside a video file (`audioDelivery` reads `.droppedNoPipeline`).
 
+### Gapless joins between audio-only tracks (AE#1288)
+
+With `preloadNext(_:)` the engine moves from one audio-only track to the next without a fresh load ([api › Handing over the next audio track](api.md#handing-over-the-next-audio-track)). How clean that join is depends on the host and the format.
+
+**On the FFmpeg audio host every format joins sample-exact.** No silence and no jump in the signal is added at the join. What is left is the format's own seam, such as padding the file cannot describe, or a codec that needs a few milliseconds to settle on a new stream. A decoder that knows the file can do no better.
+
+**On the AVPlayer audio host most joins currently leave 64 to 108 ms of silence.** The cause is in the engine, not in `AVQueuePlayer`. When the end-of-item notification reaches the host, the queue player is often still on the old item, and the host then rebuilds the queue around the next one instead of letting the player move on. In the runs where the player moved on first, and in a local build that leaves the move to the player, ALAC and AAC joined clean and both MP3 variants matched the reference below. Until that is fixed, expect a short gap on this host.
+
+Measured on a Mac with `aetherctl gapless`, which plays the last 3 s of track 1 with track 2 preloaded and records what the process sends to the speakers. Each pair is one 441 Hz sine cut in two, so a clean join is invisible in the recording. Silent samples are counted at the output's 48 kHz (48 samples are 1 ms). The reference column is the same check on both halves decoded by ffmpeg and laid end to end.
+
+| Format | Host the engine picked | Join | Silent samples at the join | Signal at the join | Reference (offline) |
+| --- | --- | --- | --- | --- | --- |
+| FLAC (raw `.flac`) | FFmpeg | gapless | 0 | Clean | Clean |
+| ALAC (`.m4a`) | AVPlayer | gapless | 4082, 0, 3059 in three runs | Gap of up to 95 ms | Clean |
+| AAC (`.m4a` from `afconvert`, priming in the file) | AVPlayer | gapless | 3056, 3574, 3058 | Gap of 64 to 84 ms | Clean |
+| MP3 with LAME header | AVPlayer | gapless | 3571, 3559, 3573 | Gap of about 85 ms | Small encoder seam, no lost samples |
+| MP3 without LAME header | AVPlayer | gapless | 5173, 4745, 1404 | Gap of 29 to 108 ms | 29 ms of padding the file cannot describe |
+| Opus (`.opus`) | FFmpeg | gapless | 0 | Small seam, as in the reference | Small codec seam (Opus restarts its decoder) |
+
+The same pairs forced onto the FFmpeg host (`preferredDecodePath = .software`):
+
+| Format | Silent samples at the join | Signal at the join |
+| --- | --- | --- |
+| ALAC | 0 | Clean |
+| AAC | 0 | Clean |
+| MP3 with LAME header | 0 | The reference's encoder seam, no lost samples |
+| MP3 without LAME header | 1384 | The reference's 29 ms of padding |
+
+Per-run numbers and the method: [measurements › Gapless joins](measurements.md#gapless-joins-aetherctl-gapless-ae1288). To repeat them, write the pairs with `Scripts/gapless-fixtures.sh <dir>` and run [`aetherctl gapless`](cli.md#gapless) on each.
+
 ### Audio bridge modes
 
 Non-streamable codecs route through `AudioBridge` in one of two modes (`LoadOptions.audioBridgeMode`):

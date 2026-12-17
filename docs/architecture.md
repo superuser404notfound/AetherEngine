@@ -128,7 +128,7 @@ These cases take the libavcodec route even when the codec is on the whitelist:
 
 **Atmos without a picture (AE#781).** The libavcodec host takes its producer from the same `SoftwareAudioProducerFactory` as the software video host. With `objectAudioRendering` on, a TrueHD Atmos or DTS:X track is rendered into the speaker bed (`SpatialAudioBridge` behind `SoftwareAPACProducer`) instead of being decoded to its 7.1 presentation, and an E-AC-3 JOC track in a container AVPlayer cannot open reaches the system's Atmos decoder. A Blu-ray audio rip in an `.mka` keeps its heights this way. With the option off nothing changes.
 
-`audioOnlyUsesAVPlayer` holds the whole decision. Transport calls (`play` / `pause` / `seek`) go to the active host. `stopInternal` tears it down, so the next load can hand over cleanly to the video path.
+`audioOnlyUsesAVPlayer` holds the whole decision, and `audioOnlyRoute` (`AetherEngine+AudioOnlyRoute.swift`) runs it on an opened probe, for a load and for a preloaded next item alike. Transport calls (`play` / `pause` / `seek`) go to the active host. `stopInternal` tears it down, so the next load can hand over cleanly to the video path.
 
 ```
 audioOnly == true
@@ -137,6 +137,25 @@ audioOnly == true
 ```
 
 (AVR: the AV receiver.) The AVPlayer audio host survives across tracks and does not pause when the app goes to the background. Now Playing for both audio hosts is under [Now Playing routes](architecture-native.md#now-playing-routes).
+
+#### Joining the next track (AE#1288)
+
+A host can stage the next track with `preloadNext(_:)` (contract: [api › Handing over the next audio track](api.md#handing-over-the-next-audio-track)). `AetherEngine+PreloadNext.swift` owns the slot. It probes the item off the main actor with `audioOnlyRoute`, compares its sample rate and channel layout with the playing item's, and decides `.gapless` or `.fallback`. A gapless item goes to the running host. A fallback item gets a `prewarm` and is loaded with an ordinary `load()` when the current one ends.
+
+**On the FFmpeg host the join happens in the demux loop** (`AudioPlaybackHost+Join.swift`, `AudioJoinChain.swift`):
+
+1. The loop reads the current item to its end of file and drains the decoder, as before.
+2. It opens the next item if it is a network item (a local file is still open from the probe), builds its decoder and decodes the first buffers.
+3. It compares their output format with the last buffer's. A bridge or Atmos route can decode two matching sources into different output, which only shows here. A mismatch ends the current item without a join, and the engine falls back to a load.
+4. It commits. That is one locked step, so a `cancelPreloadedNext()` at the same moment either comes first or is refused. From here the join is final.
+5. Every buffer of the next item is shifted so its first sample lands right after the last one already queued (`AudioJoinTimeline`). The renderer's clock runs on, nothing is re-anchored, and no `.ended` fires.
+
+The loop runs up to 8 s ahead of the clock, so the reader joins long before you hear it. The 250 ms time tick reports the crossing when the clock passes the boundary. Then `currentTime` restarts at 0, `duration` and the track list describe the new item, and the engine sends `didAdvanceToPreloaded`.
+
+A seek before the crossing that lands in the current item gives the join back to the chain. The loop rewinds the next item and joins it again at the end. After the crossing a seek targets the new item, converted through `AudioJoinTimeline`.
+
+**On the AVPlayer host the next item waits in the queue.** `AudioAVPlayerHost` owns an `AVQueuePlayer`. A gapless item is built like a loaded one (headers, gain tap, Now Playing info) and inserted after the current item. The player's move to it is the crossing, so the host keeps its `MPNowPlayingSession` and its remote commands. When the end notification arrives while the player still names the old item, the host rebuilds the queue around the next one. That path starts it cold and leaves a gap, measured in [formats › Gapless joins](formats.md#gapless-joins-between-audio-only-tracks-ae1288).
+
 
 ## Published state
 

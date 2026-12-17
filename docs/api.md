@@ -41,6 +41,7 @@ The host contracts come first. A mistake there costs a shipped app a bug report,
 | [The engine moves a refused session onto the software path](#the-engine-moves-a-refused-session-onto-the-software-path) | Observe `softwarePathEscalations`, or opt out |
 | [A host that watches its own items](#a-host-that-watches-its-own-items) | Ask `failureDisposition(of:event:)` before acting on an item failure |
 | [The audio tap ends with its session](#the-audio-tap-ends-with-its-session) | Re-install the tap when its stream ends |
+| [Handing over the next audio track](#handing-over-the-next-audio-track) | On `didAdvanceToPreloaded`, move your queue and do not call `load()` for that item |
 | [Correcting a `LoadOption` without restarting the item](#correcting-a-loadoption-without-restarting-the-item) | Use `reloadAtCurrentPosition(applying:)`, handle its refusals |
 | [Rotating a credential without a rebuild](#rotating-a-credential-without-a-rebuild) | Call `updateRequestHeaders(_:)`, watch `sourceAuthorizationRefused` |
 | [Overriding the decode path](#overriding-the-decode-path) | Set `preferredDecodePath = .software` when a native session shows nothing |
@@ -966,10 +967,13 @@ Warms run one at a time across the process. A second `prewarm` while one is in f
 ### Handing over the next audio track
 
 ```swift
-engine.preloadNext(PreloadItem(url: nextURL, token: "track-7", httpHeaders: headers))
+engine.preloadNext(PreloadItem(url: nextURL, token: "track-7", normalizationGainDB: gain,
+                               nowPlayingInfo: info))
 ```
 
-An audio-only host calls this while the current track plays, so an album can move on without waiting for a fresh `load()`. When the current item ends, the engine moves to the preloaded one by itself and `didAdvanceToPreloaded` fires with its token. The host then updates its own queue and UI. It must not call `load()` for that item.
+An audio-only host hands the engine the next track while the current one plays. When the current track ends, the engine moves on by itself, with no `.ended` and no fresh `load()`. On the FFmpeg audio host the next track starts on the sample after the last one. The measured joins per format are in [formats › Gapless joins](formats.md#gapless-joins-between-audio-only-tracks-ae1288).
+
+There is one slot. The host keeps its own queue and hands over one item at a time.
 
 | Symbol | Contract |
 | --- | --- |
@@ -977,14 +981,39 @@ An audio-only host calls this while the current track plays, so an album can mov
 | `AetherEngine.cancelPreloadedNext()` | Drops the staged item and returns `true` (discardable). Safe at any time. Returns `false`, changing nothing, once the engine committed to the staged item. |
 | `AetherEngine.preloadedNext` | `PreloadState`, published. `.none`, `.preparing(token:)`, `.ready(token:join:)` or `.failed(token:)`. |
 | `AetherEngine.didAdvanceToPreloaded` | `AnyPublisher<String, Never>`. Sends the token once the engine has moved to the preloaded item. Never sends for an item a later `load()` or `stop()` replaced. |
-| `PreloadItem` | `url`, `token`, `httpHeaders`, `normalizationGainDB`, `nowPlayingInfo`, `externalMetadata`. The token is the host's own key and comes back unchanged. Empty `httpHeaders` (the default) means the item uses the session's headers. Non-empty headers are the item's own, it opens with them, and they become the session's headers once it plays. |
-| `PreloadJoin` | `.gapless` (the next item starts on the sample after the last) or `.fallback` (the engine loads it when the current one ends, so a short gap is possible). |
+| `PreloadItem` | `url`, `token`, `httpHeaders`, `normalizationGainDB`, `nowPlayingInfo`, `externalMetadata`. The token is the host's own key and comes back unchanged. For `httpHeaders` see the header rule below. |
+| `PreloadJoin` | `.gapless` (the running host continues into the item) or `.fallback` (the engine loads it when the current one ends, so a short gap is possible). |
 
-The engine commits to the next item in the last seconds of the current one on the FFmpeg audio host, and on the AVPlayer audio host once its queue player has made the item current. It has also committed once the current item has ended and the engine is loading the staged item itself. From then on `cancelPreloadedNext()` and a replacing `preloadNext(_:)` return `false`, and the staged item plays.
+**What the host does on `didAdvanceToPreloaded`.** Move its own queue to the item with that token, report the old track as stopped and the new one as started, update its UI, and preload the track after it. It must not call `load()` for that item. The engine already plays it. `duration`, `audioTracks` and Now Playing describe the new item when the event fires, and `currentTime` counts from the new item's start.
+
+**The header rule.** Empty `httpHeaders` (the default) means the item uses the session's headers. Non-empty headers are the item's own. The item opens with them, and they become the session's headers once it plays. A host whose queue spans servers or tokens passes them, one that stays on one server passes nothing.
+
+The session decides everything else. Options such as `audioBridgeMode`, `objectAudioRendering` and `preferredDecodePath` come from the running session and cannot change per item. An item without its own `nowPlayingInfo` or `externalMetadata` keeps the current item's.
+
+#### When the join is gapless
+
+The engine probes the item off the main actor, with the same routing a `load()` would use, and sets `.ready(join:)`:
+
+- **`.gapless`** when the item plays on the host that plays the current one, and on the FFmpeg host only if its sample rate and channel layout match too. The FFmpeg host's renderer would need a flush to change either, and a flush is a gap.
+- **`.fallback`** in every other case. The commonest is a pair split across hosts. A raw `.flac` always plays on the FFmpeg host, for example, while a `.m4a` usually plays on AVPlayer ([Audio-only files](formats.md#audio)).
+
+On the FFmpeg host a local file stays open from the probe on. A network item is closed after the probe and opened again when the current item reaches its end of file, so it holds no connection while the current track plays.
+
+#### When the engine commits
+
+The engine commits to the staged item at a point where taking it back would cost a gap:
+
+- **FFmpeg host:** when its reader reaches the current item's end of file. The reader runs up to 8 s ahead of what you hear, so this happens in the last seconds of the track.
+- **AVPlayer host:** when its `AVQueuePlayer` has made the item current.
+- **Either host:** when the current item has ended and the engine is loading the staged item itself (a pending fallback).
+
+From then on `cancelPreloadedNext()` and a replacing `preloadNext(_:)` return `false`, and the staged item plays. A seek back into the current item before the crossing keeps the committed item and plays into it again.
 
 Every `load()` and `stop()` clears the slot, a committed item included. A `load()` the engine issues to continue the same session (a rebuild or reroute) keeps the item and prepares it again for the rebuilt host. The slot reads `.preparing` until then.
 
-**What happens when the current item ends** depends on the slot. Exactly one side moves on. The engine does when the slot holds an item, the host does otherwise.
+#### What happens when the current item ends
+
+Exactly one side moves on. The engine does when the slot holds an item, the host does otherwise.
 
 | Slot at the end | What the engine does |
 | --- | --- |
@@ -994,8 +1023,6 @@ Every `load()` and `stop()` clears the slot, a committed item included. A `load(
 | `.failed` or `.none` | `.ended`, as without a preload. The host advances with its own `load()`. |
 
 A fallback load that fails is published like any failed load (`.error`). The slot then reads `.failed` and no event fires.
-
-An item without its own `nowPlayingInfo` or `externalMetadata` keeps the current item's.
 
 ## Custom byte sources (`IOReader`)
 
