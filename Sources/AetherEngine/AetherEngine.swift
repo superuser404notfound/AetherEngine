@@ -3028,6 +3028,8 @@ public final class AetherEngine: ObservableObject {
     var preloadPreparationCounter: UInt64 = 0
     /// Sample rate and layout of the audio-only item that is playing, recorded at its route decision.
     var currentAudioOnlyFormat: PreloadAudioFormat?
+    /// The next item the FFmpeg audio host holds for a gapless join, until it crosses into it.
+    var audioJoinHandover: AudioJoinHandover?
     var preloadPreparationObserverForTesting: (@Sendable (PreloadPreparationStep) -> Void)?
 
     /// Separates cache lifecycle callbacks from superseding sessions.

@@ -2814,6 +2814,14 @@ extension AetherEngine {
             didReachEnd: host.$didReachEnd,
             storeIn: &audioCancellables
         )
+        // AE#1288: the host continued into a handed-over item on the same renderer.
+        host.$crossedIntoNext
+            .dropFirst()
+            .sink { [weak self, weak host] _ in
+                guard let self, let host else { return }
+                self.audioHostCrossedIntoNext(host)
+            }
+            .store(in: &audioCancellables)
 
         // Reuse probe demuxer (required for custom sources; no URL to reopen). Detach so @MainActor keeps ticking.
         // Caller's probe budget (#68) captured before the detach; only used on the fallback open (probe absent).
@@ -2822,6 +2830,7 @@ extension AetherEngine {
         let networkPhaseSink: @Sendable (ReaderNetworkPhase) -> Void = { [weak self] phase in
             self?.hop(for: generation) { [weak self] in self?.setReaderNetworkPhase(phase) }   // audit Vcore-101
         }
+        host.networkPhaseSink = networkPhaseSink
         if loadGeneration == generation { recordStartupCheckpoint(.sessionConstructed) }   // #361
         let handedOffDemuxer = unconsumedDemuxer
         unconsumedDemuxer = nil

@@ -1,0 +1,230 @@
+import Foundation
+import CoreMedia
+
+/// One item the FFmpeg audio host plays: its demuxer, its producer and where its samples sit on the
+/// renderer timeline (AE#1288).
+struct AudioHostItem: @unchecked Sendable {
+    let demuxer: Demuxer
+    let producer: any SoftwareAudioProducing
+    let streamIndex: Int32
+    let route: SoftwareAtmosRoute
+    let takesAtmosActivator: Bool
+    let duration: Double
+    let normalizationGainDB: Double?
+    /// nil for the item the session opened with, which publishes time through the session zero.
+    let timeline: AudioJoinTimeline?
+    /// `timeline.ptsOffsetSeconds` as the exact shift the demux loop stamps on every buffer.
+    let ptsShift: CMTime
+}
+
+/// A producer the host built for an item, with the route it took.
+struct AudioProducerBuild: @unchecked Sendable {
+    let producer: any SoftwareAudioProducing
+    let route: SoftwareAtmosRoute
+    let takesAtmosActivator: Bool
+}
+
+/// Where the next item comes from.
+enum AudioNextSourceOrigin: @unchecked Sendable {
+    /// Opened by the preparation (a local file) or by an earlier join a seek gave back.
+    case demuxer(Demuxer)
+    /// A network item, opened by the demux loop when the current item reaches its end of file.
+    case reopen(PreloadReopen)
+}
+
+/// The next item the host continues into at the current one's end of file.
+struct AudioNextSource: @unchecked Sendable {
+    var origin: AudioNextSourceOrigin
+    let audioStreamIndex: Int32
+    let normalizationGainDB: Double?
+    /// Kept when a seek gives a join back, so the retake reuses it.
+    var build: AudioProducerBuild?
+    /// The demuxer was read past its start by a join a seek gave back.
+    var needsRewind = false
+
+    /// Closes what this source holds open. The demuxer is only marked here; `close()` runs detached.
+    func close() {
+        build?.producer.close()
+        if case .demuxer(let demuxer) = origin {
+            demuxer.markClosed()
+            BlockingWork.detached { demuxer.close() }
+        }
+    }
+}
+
+extension AudioHostItem {
+    /// A buffer of this item, moved onto the renderer timeline.
+    func shifted(_ buffer: CMSampleBuffer) -> CMSampleBuffer {
+        ptsShift == .zero ? buffer : AudioOutput.retimed(buffer, by: ptsShift)
+    }
+
+    func close() {
+        producer.close()
+        demuxer.markClosed()
+        let demuxer = demuxer
+        BlockingWork.detached { demuxer.close() }
+    }
+}
+
+/// The items of one FFmpeg audio host session, shared by the main actor and the demux thread.
+///
+/// `active` is the item the clock plays and the published time describes. `ahead` is the item the demux
+/// loop switched to at `active`'s end of file while the renderer still plays `active`'s queued tail; the
+/// 250 ms tick promotes it once the clock passes its boundary. `pending` is the next item nobody has
+/// taken yet. Every transition happens under one lock, so a seek and the loop agree on who reads what.
+final class AudioJoinChain: @unchecked Sendable {
+
+    enum CommitResult { case committed, supersededBySeek, cancelled }
+
+    private let lock = NSLock()
+    private var _active: AudioHostItem?
+    private var _ahead: AudioHostItem?
+    private var _pending: AudioNextSource?
+    /// Bumped by every set or clear from the engine, so the loop can tell a source it took was withdrawn.
+    private var _serial: UInt64 = 0
+    private var _inFlight: Demuxer?
+    /// The pending source's producer is being built on the main actor; the loop leaves it alone until then.
+    private var _buildRunning = false
+    private var _stopped = false
+    private var _commitCount = 0
+    private var _lastCommittedTimeline: AudioJoinTimeline?
+
+    private func locked<T>(_ body: () -> T) -> T {
+        lock.lock(); defer { lock.unlock() }
+        return body()
+    }
+
+    var active: AudioHostItem? { locked { _active } }
+    /// What the demux loop reads: the item it switched to, else the one the clock plays.
+    var reading: AudioHostItem? { locked { _ahead ?? _active } }
+    var hasAhead: Bool { locked { _ahead != nil } }
+    var hasPending: Bool { locked { _pending != nil } }
+    var pendingHoldsOpenDemuxer: Bool {
+        locked {
+            if case .demuxer = _pending?.origin { return true }
+            return false
+        }
+    }
+    var commitCount: Int { locked { _commitCount } }
+    var lastCommittedTimeline: AudioJoinTimeline? { locked { _lastCommittedTimeline } }
+
+    func setActive(_ item: AudioHostItem) { locked { _active = item } }
+
+    /// Returns the source it replaced, or the given one when the session already stopped, for closing,
+    /// and the serial `attachBuild` names. With `building`, the loop waits for `attachBuild`.
+    func setPending(_ source: AudioNextSource, building: Bool) -> (closing: AudioNextSource?, serial: UInt64) {
+        locked {
+            if _stopped { return (source, _serial) }
+            _serial &+= 1
+            let replaced = _pending
+            _pending = source
+            _buildRunning = building
+            return (replaced, _serial)
+        }
+    }
+
+    /// Hands the pending source the producer built for it (nil when that failed, the loop then builds
+    /// one itself). False when the source was replaced, withdrawn or taken meanwhile: the caller closes it.
+    func attachBuild(_ build: AudioProducerBuild?, serial: UInt64) -> Bool {
+        locked {
+            guard serial == _serial, _buildRunning, _pending != nil else { return false }
+            _pending?.build = build
+            _buildRunning = false
+            return true
+        }
+    }
+
+    var pendingIsBuilt: Bool { locked { _pending?.build != nil } }
+
+    func clearPending() -> AudioNextSource? {
+        locked {
+            _buildRunning = false
+            _serial &+= 1
+            defer { _pending = nil }
+            return _pending
+        }
+    }
+
+    /// The pending source, once the item the loop reads is the one the clock plays. Never while an
+    /// `ahead` item waits for its crossing: one join in flight at a time.
+    func takePending() -> (source: AudioNextSource, serial: UInt64)? {
+        locked {
+            guard !_stopped, _ahead == nil, !_buildRunning, let source = _pending else { return nil }
+            _pending = nil
+            return (source, _serial)
+        }
+    }
+
+    /// Registers a demuxer the loop is opening, so a stop can unblock it. Returns false after a stop.
+    @discardableResult
+    func setInFlight(_ demuxer: Demuxer?) -> Bool {
+        locked {
+            _inFlight = demuxer
+            return !_stopped
+        }
+    }
+
+    func commit(_ item: AudioHostItem, serial: UInt64, seekIsCurrent: () -> Bool) -> CommitResult {
+        locked {
+            if _stopped || serial != _serial { return .cancelled }
+            if !seekIsCurrent() { return .supersededBySeek }
+            _ahead = item
+            _commitCount += 1
+            _lastCommittedTimeline = item.timeline
+            return .committed
+        }
+    }
+
+    /// Puts a taken source back after a seek superseded its join. False when it was withdrawn or
+    /// replaced meanwhile, or the session stopped: the caller closes it then.
+    func giveBack(_ source: AudioNextSource, serial: UInt64) -> Bool {
+        locked {
+            guard !_stopped, serial == _serial, _pending == nil else { return false }
+            _pending = source
+            _buildRunning = false
+            return true
+        }
+    }
+
+    /// A seek before the crossing: the loop goes back to `active`, and the item it had switched to is
+    /// pending again, to be rewound and retaken at `active`'s end. Returns a pending source this
+    /// displaced, for closing.
+    func revertAhead() -> (reverted: Bool, displaced: AudioNextSource?) {
+        locked {
+            guard let ahead = _ahead else { return (false, nil) }
+            _ahead = nil
+            _buildRunning = false
+            let displaced = _pending
+            _pending = AudioNextSource(
+                origin: .demuxer(ahead.demuxer), audioStreamIndex: ahead.streamIndex,
+                normalizationGainDB: ahead.normalizationGainDB,
+                build: AudioProducerBuild(producer: ahead.producer, route: ahead.route,
+                                          takesAtmosActivator: ahead.takesAtmosActivator),
+                needsRewind: true)
+            return (true, displaced)
+        }
+    }
+
+    /// Promotes `ahead` once the clock reached its boundary (any clock when `force`). Returns the item
+    /// it replaced, for closing, and the new active one.
+    func cross(clock: Double, force: Bool = false) -> (old: AudioHostItem?, new: AudioHostItem)? {
+        locked {
+            guard let ahead = _ahead, let timeline = ahead.timeline,
+                  force || timeline.hasCrossed(timeline: clock) else { return nil }
+            let old = _active
+            _active = ahead
+            _ahead = nil
+            return (old, ahead)
+        }
+    }
+
+    /// Ends the chain. Returns everything besides `active` that is still open; the in-flight demuxer
+    /// is returned only to be marked closed, the loop closes it once its open returns.
+    func stop() -> (ahead: AudioHostItem?, pending: AudioNextSource?, inFlight: Demuxer?) {
+        locked {
+            _stopped = true
+            defer { _ahead = nil; _pending = nil }
+            return (_ahead, _pending, _inFlight)
+        }
+    }
+}

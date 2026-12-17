@@ -1,0 +1,262 @@
+import Foundation
+import CoreMedia
+import AetherLibavcodec
+
+/// What the demux loop has handed the renderer so far, on the renderer timeline.
+struct AudioEnqueueMark {
+    /// Timeline seconds of the last sample's end.
+    var end: Double = 0
+    /// The format the renderer was last fed; a joined item has to match it (AE#1288).
+    var format: CMFormatDescription?
+
+    mutating func note(_ last: CMSampleBuffer) {
+        let end = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(last))
+            + CMTimeGetSeconds(CMSampleBufferGetDuration(last))
+        if end.isFinite, end > self.end { self.end = end }
+        format = CMSampleBufferGetFormatDescription(last)
+    }
+}
+
+enum AudioJoinOutcome { case joined, notJoined, supersededBySeek, stopped }
+
+/// AE#1288: the FFmpeg audio host continues into a handed-over next item at the current item's end of
+/// file, on the same renderer and the same clock, its first sample on the sample after the last one.
+extension AudioPlaybackHost {
+
+    /// Hands the host the item to continue into at the current item's end of file. The host owns the
+    /// source from here on and closes it on stop, on `clearNextSource()` or when a join cannot use it.
+    func setNextSource(_ origin: AudioNextSourceOrigin, audioStreamIndex: Int32, normalizationGainDB: Double?) {
+        guard case .demuxer(let demuxer) = origin else {
+            chain.setPending(AudioNextSource(origin: origin, audioStreamIndex: audioStreamIndex,
+                                             normalizationGainDB: normalizationGainDB), building: false).closing?.close()
+            return
+        }
+        let set = chain.setPending(AudioNextSource(origin: origin, audioStreamIndex: audioStreamIndex,
+                                                   normalizationGainDB: normalizationGainDB), building: true)
+        set.closing?.close()
+        // An open item gets its producer now, while the current one plays: built at its end of file, the
+        // main actor would sit between the last sample and the next one, and a busy main actor there is
+        // a gap (measured on a loaded test runner: 0.89 s).
+        let chain = chain
+        Task { @MainActor [weak self] in
+            let build = await self?.buildJoinProducer(demuxer: demuxer, streamIndex: audioStreamIndex,
+                                                      normalizationGainDB: normalizationGainDB)
+            if !chain.attachBuild(build, serial: set.serial) { build?.producer.close() }
+        }
+    }
+
+    func setNextSource(demuxer: Demuxer, audioStreamIndex: Int32, normalizationGainDB: Double?) {
+        setNextSource(.demuxer(demuxer), audioStreamIndex: audioStreamIndex, normalizationGainDB: normalizationGainDB)
+    }
+
+    /// Withdraws a next item the loop has not switched to yet. Returns its demuxer for closing (nil for
+    /// a network item not opened yet). Once the loop switched, the join stands and this returns nil.
+    func clearNextSource() -> Demuxer? {
+        guard let source = chain.clearPending() else { return nil }
+        source.build?.producer.close()
+        if case .demuxer(let demuxer) = source.origin { return demuxer }
+        return nil
+    }
+
+    /// The next item's producer and, for the compressed E-AC-3 JOC route, the primer wait `load` does too.
+    /// Nil after a stop or when the decoder does not open.
+    func buildJoinProducer(demuxer: Demuxer, streamIndex: Int32, normalizationGainDB gain: Double?) async
+        -> AudioProducerBuild? {
+        guard !stopRequested else { return nil }
+        do {
+            let build = try await makeProducer(demuxer: demuxer, streamIndex: streamIndex, normalizationGainDB: gain)
+            await SoftwarePlaybackHost.awaitAtmosPrimer(for: build.route, wait: atmosPrimerWait)
+            return build
+        } catch {
+            EngineLog.emit("[AudioHost] AE#1288 next item's decoder did not open: \(error)", category: .swPlayback)
+            return nil
+        }
+    }
+
+    /// Builds the next item's producer on the main actor for the demux thread, which waits for it there:
+    /// a network item opened at the join, or an open one whose early build failed. The thread has
+    /// nothing else to do, the current item is read to its end and the renderer still holds its tail.
+    func makeJoinProducerBuilder() -> @Sendable (Demuxer, Int32, Double?) -> AudioProducerBuild? {
+        { [weak self] demuxer, streamIndex, gain in
+            let box = JoinBuildBox()
+            let done = DispatchSemaphore(value: 0)
+            Task { @MainActor [weak self] in
+                defer { done.signal() }
+                guard let build = await self?.buildJoinProducer(
+                    demuxer: demuxer, streamIndex: streamIndex, normalizationGainDB: gain) else { return }
+                if !box.deliver(build) { build.producer.close() }
+            }
+            while done.wait(timeout: .now() + 0.1) == .timedOut {
+                if self?.stopRequested ?? true { return box.abandon() }
+            }
+            return box.abandon()
+        }
+    }
+
+    /// Runs on the demux thread at the current item's end of file, after its decoder drained.
+    nonisolated static func joinPendingItem(
+        chain: AudioJoinChain,
+        audioOutput: AudioOutput?,
+        buildProducer: @Sendable (Demuxer, Int32, Double?) -> AudioProducerBuild?,
+        networkPhaseSink: (@Sendable (ReaderNetworkPhase) -> Void)?,
+        generation: UInt64,
+        stopRequested: @Sendable () -> Bool,
+        seekGeneration: @Sendable () -> UInt64,
+        clockArmed: @Sendable () -> Bool,
+        mark: inout AudioEnqueueMark
+    ) -> AudioJoinOutcome {
+        guard let aOut = audioOutput, let taken = chain.takePending() else { return .notJoined }
+        var source = taken.source
+        let serial = taken.serial
+
+        func giveBack() -> AudioJoinOutcome {
+            if !chain.giveBack(source, serial: serial) { source.close() }
+            return .supersededBySeek
+        }
+
+        let demuxer: Demuxer
+        switch source.origin {
+        case .demuxer(let open):
+            demuxer = open
+        case .reopen(let reopen):
+            // Opened on the demux thread on purpose: the current item is read to its end, and the renderer
+            // still plays up to the loop's lead of it while this open runs.
+            let opened = Demuxer()
+            guard chain.setInFlight(opened) else {
+                opened.close()
+                return .stopped
+            }
+            do {
+                try opened.open(url: reopen.url, extraHeaders: reopen.httpHeaders, profile: reopen.profile)
+            } catch {
+                chain.setInFlight(nil)
+                opened.close()
+                EngineLog.emit("[AudioHost] AE#1288 next item did not open (\(error)); the current item ends without a join",
+                               category: .swPlayback)
+                return stopRequested() ? .stopped : .notJoined
+            }
+            chain.setInFlight(nil)
+            opened.onNetworkPhaseChanged = networkPhaseSink
+            source.origin = .demuxer(opened)
+            demuxer = opened
+            if stopRequested() {
+                source.close()
+                return .stopped
+            }
+        }
+        if source.needsRewind {
+            // A seek gave this join back after the loop had read into the item, so it starts over.
+            _ = demuxer.seek(to: 0)
+            source.build?.producer.flush()
+            source.needsRewind = false
+        }
+        let build: AudioProducerBuild
+        if let existing = source.build {
+            build = existing
+        } else {
+            guard let made = buildProducer(demuxer, source.audioStreamIndex, source.normalizationGainDB) else {
+                source.close()
+                if stopRequested() { return .stopped }
+                EngineLog.emit("[AudioHost] AE#1288 no decoder for the next item; the current item ends without a join",
+                               category: .swPlayback)
+                return .notJoined
+            }
+            build = made
+            source.build = made
+        }
+
+        // The first buffers decide the format check and where the item lands, so they are decoded
+        // before anything is committed.
+        var primed: [CMSampleBuffer] = []
+        while primed.isEmpty, !stopRequested(), seekGeneration() == generation {
+            let packet: UnsafeMutablePointer<AVPacket>?
+            do { packet = try demuxer.readPacket() } catch { packet = nil }
+            guard let packet else { break }
+            source.needsRewind = true
+            if packet.pointee.stream_index == source.audioStreamIndex {
+                primed = build.producer.decode(packet: packet)
+            }
+            av_packet_unref(packet)
+            av_packet_free_safe(packet)
+        }
+        if stopRequested() {
+            source.close()
+            return .stopped
+        }
+        if seekGeneration() != generation { return giveBack() }
+        guard let first = primed.first, CMSampleBufferGetPresentationTimeStamp(first).isNumeric else {
+            EngineLog.emit("[AudioHost] AE#1288 next item produced no audio; the current item ends without a join",
+                           category: .swPlayback)
+            source.close()
+            return .notJoined
+        }
+        // The renderer takes no new format without a flush (`rendererAcceptsFormatChange`). The
+        // preparation compared source parameters; a bridge or Atmos route can still decode two sources
+        // that match there into different output, which only shows here.
+        if let previous = mark.format, let next = CMSampleBufferGetFormatDescription(first),
+           !CMAudioFormatDescriptionEqual(
+               previous, otherFormatDescription: next,
+               equalityMask: kCMAudioFormatDescriptionMask_StreamBasicDescription
+                   | kCMAudioFormatDescriptionMask_ChannelLayout,
+               equalityMaskOut: nil) {
+            EngineLog.emit("[AudioHost] AE#1288 next item decodes to another output format; the current item ends without a join",
+                           category: .swPlayback)
+            source.close()
+            return .notJoined
+        }
+
+        let firstPTS = CMSampleBufferGetPresentationTimeStamp(first)
+        // An empty queue (an open that outlasted the queued tail) starts the item where the clock stands.
+        let clockNow = aOut.currentTimeSeconds
+        let boundary = clockArmed() && clockNow.isFinite ? max(mark.end, clockNow) : mark.end
+        let scale = firstPTS.timescale >= 1000 ? firstPTS.timescale : 90000
+        let shift = CMTimeSubtract(CMTime(seconds: boundary, preferredTimescale: scale), firstPTS)
+        let item = AudioHostItem(
+            demuxer: demuxer, producer: build.producer, streamIndex: source.audioStreamIndex,
+            route: build.route, takesAtmosActivator: build.takesAtmosActivator, duration: demuxer.duration,
+            normalizationGainDB: source.normalizationGainDB,
+            timeline: AudioJoinTimeline.make(lastEnqueuedEnd: boundary, nextFirstPTS: firstPTS.seconds),
+            ptsShift: shift)
+        let epoch = aOut.epoch
+        switch chain.commit(item, serial: serial, seekIsCurrent: { seekGeneration() == generation }) {
+        case .cancelled:
+            source.close()
+            return stopRequested() ? .stopped : .notJoined
+        case .supersededBySeek:
+            return giveBack()
+        case .committed:
+            break
+        }
+        EngineLog.emit("[AudioHost] AE#1288 joined the next item at \(String(format: "%.3f", boundary))s "
+                       + "(first PTS \(String(format: "%.3f", firstPTS.seconds))s)", category: .swPlayback)
+        for buffer in primed {
+            let out = item.shifted(buffer)
+            // A seek's flush retired the epoch; that seek also gave the join back, and the loop reads on.
+            guard aOut.enqueue(sampleBuffer: out, ifEpoch: epoch) else { return .joined }
+            mark.note(out)
+        }
+        return .joined
+    }
+}
+
+/// Hands a producer built on the main actor to the demux thread. A thread that gave up waiting
+/// (`abandon`) makes a late delivery fail, so the builder closes what nobody will take.
+private final class JoinBuildBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var build: AudioProducerBuild?
+    private var abandoned = false
+
+    func deliver(_ value: AudioProducerBuild) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard !abandoned else { return false }
+        build = value
+        return true
+    }
+
+    func abandon() -> AudioProducerBuild? {
+        lock.lock(); defer { lock.unlock() }
+        abandoned = true
+        defer { build = nil }
+        return build
+    }
+}

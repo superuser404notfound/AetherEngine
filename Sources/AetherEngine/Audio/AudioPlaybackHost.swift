@@ -26,6 +26,8 @@ final class AudioPlaybackHost {
     /// #376: carries the classification with the message, so the engine can publish both.
     @Published private(set) var failure: PlaybackErrorInfo?
     @Published private(set) var didReachEnd: Bool = false
+    /// AE#1288: bumps once per crossing into a joined item, after `duration` and the route describe it.
+    @Published private(set) var crossedIntoNext: Int = 0
 
     // MARK: - Internals
 
@@ -61,6 +63,12 @@ final class AudioPlaybackHost {
     private nonisolated let transport = RendererTransportFlags()
 
     private var audioStreamIndex: Int32 = -1
+
+    /// The items this session plays and the next one it was handed, shared with the demux loop (AE#1288).
+    nonisolated let chain = AudioJoinChain()
+
+    /// Reports the network phase of a next item the loop opens at the join, as `load` did for the first.
+    var networkPhaseSink: (@Sendable (ReaderNetworkPhase) -> Void)?
 
     /// 250 ms mirror of currentTimeSeconds into published currentTime (matches SoftwarePlaybackHost).
     private var timeTimer: AnyCancellable?
@@ -179,17 +187,8 @@ final class AudioPlaybackHost {
         )
 
         // The peeks behind an Atmos route read the head of the file, so this runs before the resume seek.
-        let made = try await SoftwareAudioProducerFactory(
-            objectAudioRendering: objectAudioRendering,
-            rendersDTSXObjectAudio: rendersDTSXObjectAudio,
-            audioShaping: audioShaping,
-            audioBridgeMode: audioBridgeMode,
-            normalizationGainDB: normalizationGainDB,
-            dualLayerRoute: false,
-            logPrefix: "[AudioHost]",
-            isStopped: { [weak self] in self?.stopRequested ?? true },
-            atmosPrimerWait: atmosPrimerWait
-        ).make(demuxer: dem, streamIndex: resolvedAudioIdx, isLive: false)
+        let made = try await makeProducer(demuxer: dem, streamIndex: resolvedAudioIdx,
+                                          normalizationGainDB: normalizationGainDB)
         // A stop() can land on the suspensions above. It closed the demuxer, not the new producer.
         guard !stopRequested else {
             made.producer.close()
@@ -197,9 +196,12 @@ final class AudioPlaybackHost {
         }
         self.audioDecoder = made.producer
         self.audioRoute = made.route
-        self.audioRouteTakesAtmosActivator = made.route.takesAtmosOutputActivator(
-            decodesWidePCM: WidePCMLayout.decodesWide(aStream.pointee.codecpar, shaping: audioShaping, mode: audioBridgeMode))
+        self.audioRouteTakesAtmosActivator = made.takesAtmosActivator
         self.audioStreamIndex = resolvedAudioIdx
+        chain.setActive(AudioHostItem(
+            demuxer: dem, producer: made.producer, streamIndex: resolvedAudioIdx, route: made.route,
+            takesAtmosActivator: made.takesAtmosActivator, duration: dem.duration,
+            normalizationGainDB: normalizationGainDB, timeline: nil, ptsShift: .zero))
         self.audioOutput = AudioOutput()
         self.audioOutput?.volume = volume
 
@@ -218,10 +220,36 @@ final class AudioPlaybackHost {
         // Only the compressed E-AC-3 JOC route waits here; the first enqueue is after load().
         await SoftwarePlaybackHost.awaitAtmosPrimer(for: made.route, wait: atmosPrimerWait)
         guard !stopRequested else { return }
+        #if DEBUG
+        audioOutput?.enqueueObserverForTesting = enqueueObserverForTesting
+        #endif
 
         startTimeUpdates()
         isReady = true
         // Demux loop only spins up once play() fires.
+    }
+
+    /// The producer for one item, the same for the item a session opens with and for every item it
+    /// joins (AE#1288): same factory, same shaping, bridge and object-audio options.
+    func makeProducer(demuxer dem: Demuxer, streamIndex: Int32,
+                              normalizationGainDB gain: Double?) async throws -> AudioProducerBuild {
+        let made = try await SoftwareAudioProducerFactory(
+            objectAudioRendering: objectAudioRendering,
+            rendersDTSXObjectAudio: rendersDTSXObjectAudio,
+            audioShaping: audioShaping,
+            audioBridgeMode: audioBridgeMode,
+            normalizationGainDB: gain,
+            dualLayerRoute: false,
+            logPrefix: "[AudioHost]",
+            isStopped: { [weak self] in self?.stopRequested ?? true },
+            atmosPrimerWait: atmosPrimerWait
+        ).make(demuxer: dem, streamIndex: streamIndex, isLive: false)
+        let decodesWide = dem.stream(at: streamIndex)?.pointee.codecpar.map {
+            WidePCMLayout.decodesWide($0, shaping: audioShaping, mode: audioBridgeMode)
+        } ?? false
+        return AudioProducerBuild(
+            producer: made.producer, route: made.route,
+            takesAtmosActivator: made.route.takesAtmosOutputActivator(decodesWidePCM: decodesWide))
     }
 
     // MARK: - Transport
@@ -327,6 +355,13 @@ final class AudioPlaybackHost {
         bumpSeekGeneration()
         let generation = seekGeneration
         didParkClockAtEnd = false
+        // AE#1288, a seek before the crossing: the loop may already read the next item. It goes back
+        // to the item the clock plays, and the next one waits again, rewound, for that item's end.
+        let reverted = chain.revertAhead()
+        reverted.displaced?.close()
+        if reverted.reverted {
+            EngineLog.emit("[AudioHost] AE#1288 seek before the join: the next item is pending again", category: .swPlayback)
+        }
         // #292: inside another seek's window `isPlaying` is that seek's parked flag, not the transport's
         // intent. Inherit what it captured, and hand the same value on to whoever supersedes this one.
         let wasPlaying = SeekResumeIntent.resolve(isPlaying: isPlaying,
@@ -339,9 +374,18 @@ final class AudioPlaybackHost {
         audioOutput?.flush()
 
         // `seconds` is the published axis; the demuxer and the synchronizer clock speak the source's own
-        // timestamps, so the target is carried over before it reaches either (audit DEC-102).
-        let sourceSeconds = SWClockAnchorPolicy.sourceSeconds(
-            forSession: seconds, sessionZeroSeconds: sessionZeroSeconds)
+        // timestamps, so the target is carried over before it reaches either (audit DEC-102). A joined
+        // item publishes its own time, and its samples sit shifted on the renderer timeline (AE#1288).
+        let sourceSeconds: Double
+        let clockSeconds: Double
+        if let timeline = chain.active?.timeline {
+            sourceSeconds = timeline.sourceSeconds(itemTime: seconds)
+            clockSeconds = timeline.timelineSeconds(itemTime: seconds)
+        } else {
+            sourceSeconds = SWClockAnchorPolicy.sourceSeconds(
+                forSession: seconds, sessionZeroSeconds: sessionZeroSeconds)
+            clockSeconds = sourceSeconds
+        }
         currentTime = seconds
         seekInFlight = true
         let outcome = await dem.seekBounded(
@@ -358,7 +402,7 @@ final class AudioPlaybackHost {
         }
         currentTime = seconds
 
-        let targetTime = CMTime(seconds: sourceSeconds, preferredTimescale: 90000)
+        let targetTime = CMTime(seconds: clockSeconds, preferredTimescale: 90000)
         guard demuxLoopStarted else {
             // Cold seek (no play() yet): stash target so the loop's first decoded packet anchors there, not at .zero.
             initialClockTime = targetTime
@@ -388,6 +432,12 @@ final class AudioPlaybackHost {
     func stopDetachingDemuxer() -> Demuxer? {
         demuxer?.markClosed()
         stopRequested = true
+        // AE#1288: the host owns every next item it was handed, so they close with it. A demuxer the
+        // loop is still opening is only unblocked here; the loop closes it once the open returns.
+        let joined = chain.stop()
+        joined.inFlight?.markClosed()
+        joined.ahead?.close()
+        joined.pending?.close()
         isPlaying = false
         seekInFlight = false
         timeTimer?.cancel()
@@ -460,10 +510,11 @@ final class AudioPlaybackHost {
     // MARK: - Demux loop
 
     private func startDemuxLoop() {
-        guard let dem = demuxer else { return }
-        let aDec = audioDecoder
+        guard demuxer != nil else { return }
         let aOut = audioOutput
-        let aIdx = audioStreamIndex
+        let joinChain = chain
+        let buildProducer = makeJoinProducerBuilder()
+        let phaseSink = networkPhaseSink
         let condition = transport.condition
         let initialClock = initialClockTime
         // Read when the clock arms, not when the loop starts: a host setRate between play() and the
@@ -483,6 +534,10 @@ final class AudioPlaybackHost {
         let onEnd: @Sendable (UInt64, Double) -> Void = { [weak self] generation, lastEnqueuedEnd in
             Task { @MainActor [weak self] in
                 guard let self, self.seekGeneration == generation else { return }
+                // A joined item shorter than a tick can end before the tick saw the clock cross into it.
+                if let crossing = self.chain.cross(clock: 0, force: true) {
+                    self.didCross(crossing.old, into: crossing.new, clock: self.audioOutput?.currentTimeSeconds ?? 0)
+                }
                 self.parkClockAtEndOfMedia(lastEnqueuedEnd: lastEnqueuedEnd)
                 self.didReachEnd = true
                 self.isPlaying = false
@@ -491,10 +546,10 @@ final class AudioPlaybackHost {
 
         demuxQueue.async {
             Self.runDemuxLoop(
-                demuxer: dem,
-                audioDecoder: aDec,
+                chain: joinChain,
                 audioOutput: aOut,
-                audioStreamIndex: aIdx,
+                buildProducer: buildProducer,
+                networkPhaseSink: phaseSink,
                 condition: condition,
                 initialClockTime: initialClock,
                 armingRate: armingRate,
@@ -535,12 +590,13 @@ final class AudioPlaybackHost {
     }
 
     /// Audio-only demux loop: reads packets, decodes audio, enqueues CMSampleBuffers, anchors the clock once on
-    /// the first decoded packet. Non-audio discarded; EOF flushes decoder and signals end.
+    /// the first decoded packet. Non-audio discarded; EOF flushes decoder, then joins the next item (AE#1288)
+    /// or signals end.
     nonisolated private static func runDemuxLoop(
-        demuxer: Demuxer,
-        audioDecoder: (any SoftwareAudioProducing)?,
+        chain: AudioJoinChain,
         audioOutput: AudioOutput?,
-        audioStreamIndex: Int32,
+        buildProducer: @escaping @Sendable (Demuxer, Int32, Double?) -> AudioProducerBuild?,
+        networkPhaseSink: (@Sendable (ReaderNetworkPhase) -> Void)?,
         condition: NSCondition,
         initialClockTime: CMTime,
         armingRate: @Sendable () -> Float,
@@ -562,11 +618,44 @@ final class AudioPlaybackHost {
         // of the renderer, and the host advances early. Pacing to maxBufferAhead lands demuxer-EOF near actual
         // playback end and bounds decoded-PCM memory in the renderer.
         let maxBufferAhead: Double = 8.0
-        // Source-time seconds of the last sample handed to the renderer. lastEnqueuedEnd and currentTimeSeconds
-        // share the source-PTS timeline (the clock is anchored on the source axis, see `clockAnchor`), so their
-        // difference is seconds queued ahead.
-        var lastEnqueuedEnd: Double = 0
+        // Timeline seconds of the last sample handed to the renderer. `mark.end` and currentTimeSeconds
+        // share one axis (the clock is anchored on the source axis, see `clockAnchor`, and a joined item's
+        // buffers are shifted onto it), so their difference is seconds queued ahead.
+        var mark = AudioEnqueueMark()
         var seenSeekGeneration = seekGeneration()
+
+        func joinNext() -> AudioJoinOutcome {
+            joinPendingItem(chain: chain, audioOutput: audioOutput, buildProducer: buildProducer,
+                            networkPhaseSink: networkPhaseSink, generation: seenSeekGeneration,
+                            stopRequested: stopRequested, seekGeneration: seekGeneration,
+                            clockArmed: clockArmed, mark: &mark)
+        }
+
+        /// End of file of the item the loop reads: join the next one, or wait for the clock and signal end.
+        func finishItem() -> Bool {
+            while !stopRequested() {
+                // A seek during the drain re-positions the demuxer so EOF no longer holds. Without this check
+                // the drain played silence up to the stale high-water mark then fired onEnd(), skipping the seek.
+                if seekGeneration() != seenSeekGeneration { return true }
+                // Polled while the tail plays out, so a next item handed over late still joins. A joined item
+                // is read on at once, without the play-through wait.
+                switch joinNext() {
+                case .joined, .supersededBySeek: return true
+                case .stopped: return false
+                case .notJoined: break
+                }
+                // Demuxer EOF is NOT end-of-track: renderer still has up to maxBufferAhead seconds queued.
+                // Wait for the clock to play through before signaling end, else host advances seconds early.
+                if (audioOutput?.currentTimeSeconds ?? mark.end) >= mark.end - 0.25 { break }
+                autoreleasepool {
+                    Thread.sleep(forTimeInterval: 0.1)
+                }
+            }
+            if stopRequested() { return false }
+            if seekGeneration() != seenSeekGeneration { return true }
+            onEnd(seenSeekGeneration, mark.end)
+            return false
+        }
 
         func demuxIteration() -> Bool {
             if !isPlaying() {
@@ -585,14 +674,14 @@ final class AudioPlaybackHost {
             let gen = seekGeneration()
             if gen != seenSeekGeneration {
                 seenSeekGeneration = gen
-                lastEnqueuedEnd = 0
+                mark.end = 0
             }
 
             // Back-pressure: once the clock runs, don't outrun it by more than maxBufferAhead. Skipped until
             // the clock is armed so the initial buffer can prime.
             if clockArmed(), let aOut = audioOutput {
                 while !stopRequested() && isPlaying()
-                    && (lastEnqueuedEnd - aOut.currentTimeSeconds) > maxBufferAhead {
+                    && (mark.end - aOut.currentTimeSeconds) > maxBufferAhead {
                     autoreleasepool {
                         Thread.sleep(forTimeInterval: 0.05)
                     }
@@ -600,15 +689,17 @@ final class AudioPlaybackHost {
                 if stopRequested() { return false }
             }
 
+            // Read per iteration: a join switches it, a seek before the crossing switches it back.
+            guard let item = chain.reading else { return false }
             // Audit DEC-106: read before the packet, so a flush landing anywhere after this retires every
             // buffer decided on below, inside `enqueue`, where the comparison is atomic with the enqueue.
             let epochBeforeRead = audioOutput?.epoch ?? 0
             // The same for the producer: the APAC one anchors a whole run on the packet it takes first,
             // so a packet read before a seek's flush must not reach it after (AE#492 for audio).
-            let feedEpochBeforeRead = audioDecoder?.feedEpoch ?? 0
+            let feedEpochBeforeRead = item.producer.feedEpoch
             let packet: UnsafeMutablePointer<AVPacket>?
             do {
-                packet = try demuxer.readPacket()
+                packet = try item.demuxer.readPacket()
             } catch {
                 // Audit SEG-104: a stop closes the demuxer, which aborts a parked read. That is the
                 // stop arriving, not a playback failure.
@@ -622,45 +713,18 @@ final class AudioPlaybackHost {
                 // Drain decoder-delay frames + the sub-threshold tail and enqueue them before flush()
                 // discards pending; extend the high-water mark so the playthrough wait below covers the
                 // tail. flush() alone dropped the final ~21ms+ of every audio-only title.
-                if let aDec = audioDecoder, let aOut = audioOutput,
-                   seekGeneration() == seenSeekGeneration {
+                if let aOut = audioOutput, seekGeneration() == seenSeekGeneration {
                     // Audit DEC-2: a seek's flush can land inside the drain, as in `decode` below.
-                    let drained = aDec.endOfStream()
+                    let drained = item.producer.endOfStream()
                     let tail = seekGeneration() == seenSeekGeneration ? drained : []
-                    var tailAccepted = true
-                    for buf in tail {
-                        guard aOut.enqueue(sampleBuffer: buf, ifEpoch: epochBeforeRead) else {
-                            tailAccepted = false
-                            break
-                        }
-                    }
-                    if tailAccepted, let last = tail.last {
-                        let end = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(last))
-                            + CMTimeGetSeconds(CMSampleBufferGetDuration(last))
-                        if end.isFinite, end > lastEnqueuedEnd { lastEnqueuedEnd = end }
+                    for raw in tail {
+                        let buf = item.shifted(raw)
+                        guard aOut.enqueue(sampleBuffer: buf, ifEpoch: epochBeforeRead) else { break }
+                        mark.note(buf)
                     }
                 }
-                audioDecoder?.flush()
-                // Demuxer EOF is NOT end-of-track: renderer still has up to maxBufferAhead seconds queued.
-                // Wait for the clock to play through before signaling end, else host advances seconds early.
-                var seekedAway = false
-                while !stopRequested()
-                    && (audioOutput?.currentTimeSeconds ?? lastEnqueuedEnd) < lastEnqueuedEnd - 0.25 {
-                    autoreleasepool {
-                        // A seek during the drain re-positions the demuxer so EOF no longer holds. Without this check
-                        // the drain played silence up to the stale high-water mark then fired onEnd(), skipping the seek.
-                        if seekGeneration() != seenSeekGeneration {
-                            seekedAway = true
-                        } else {
-                            Thread.sleep(forTimeInterval: 0.1)
-                        }
-                    }
-                    if seekedAway { break }
-                }
-                if seekedAway { return true }
-                if seekGeneration() != seenSeekGeneration { return true }
-                onEnd(seenSeekGeneration, lastEnqueuedEnd)
-                return false
+                item.producer.flush()
+                return finishItem()
             }
 
             // A seek landed while this packet was in flight: it predates the seek's renderer flush, so enqueueing
@@ -671,9 +735,8 @@ final class AudioPlaybackHost {
                 return true
             }
 
-            if packet.pointee.stream_index == audioStreamIndex,
-               let aDec = audioDecoder, let aOut = audioOutput {
-                let buffers = aDec.decode(packet: packet, epoch: feedEpochBeforeRead)
+            if packet.pointee.stream_index == item.streamIndex, let aOut = audioOutput {
+                let decoded = item.producer.decode(packet: packet, epoch: feedEpochBeforeRead)
                 // Audit DEC-2 (the AE#491 rule on the audio-only host): the seek's flush can land
                 // inside `decode`, so the buffers are checked out again.
                 if seekGeneration() != seenSeekGeneration {
@@ -681,6 +744,7 @@ final class AudioPlaybackHost {
                     av_packet_free_safe(packet)
                     return true
                 }
+                let buffers = decoded.map { item.shifted($0) }
                 for buf in buffers {
                     guard aOut.enqueue(sampleBuffer: buf, ifEpoch: epochBeforeRead) else {
                         av_packet_unref(packet)
@@ -688,11 +752,7 @@ final class AudioPlaybackHost {
                         return true
                     }
                 }
-                if let last = buffers.last {
-                    let end = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(last))
-                        + CMTimeGetSeconds(CMSampleBufferGetDuration(last))
-                    if end.isFinite, end > lastEnqueuedEnd { lastEnqueuedEnd = end }
-                }
+                if let last = buffers.last { mark.note(last) }
                 if !clockArmed(), !buffers.isEmpty {
                     let resolved = clockAnchor(
                         initialClockTime: initialClockTime,
@@ -766,11 +826,52 @@ final class AudioPlaybackHost {
                 // still on the pre-seek anchor and would drag the published position backwards.
                 guard !self.seekInFlight else { return }
                 let t = aOut.currentTimeSeconds
-                if t.isFinite, t >= 0 {
+                guard t.isFinite, t >= 0 else { return }
+                // AE#1288: the join is when the clock passes the boundary, not when the loop, which
+                // runs up to 8 s ahead, switched items.
+                if let crossing = self.chain.cross(clock: t) { self.didCross(crossing.old, into: crossing.new, clock: t) }
+                if let timeline = self.chain.active?.timeline {
+                    self.currentTime = timeline.itemTime(timeline: t)
+                } else {
                     self.currentTime = Self.publishedTime(raw: t, sessionZeroSeconds: self.sessionZeroSeconds)
                 }
             }
     }
+
+    // MARK: - Join (AE#1288)
+
+    /// The audio tracks of the item the clock plays, read from its demuxer.
+    var activeAudioTrackInfos: [TrackInfo] { demuxer?.audioTrackInfos() ?? [] }
+    var activeAudioStreamIndex: Int32 { audioStreamIndex }
+
+    private func didCross(_ old: AudioHostItem?, into new: AudioHostItem, clock: Double) {
+        demuxer = new.demuxer
+        audioDecoder = new.producer
+        audioStreamIndex = new.streamIndex
+        audioRoute = new.route
+        audioRouteTakesAtmosActivator = new.takesAtmosActivator
+        normalizationGainDB = new.normalizationGainDB
+        duration = new.duration
+        // Before the bump, so a sink reacting to the crossing already reads the new item's time.
+        if let timeline = new.timeline, clock.isFinite { currentTime = timeline.itemTime(timeline: clock) }
+        old?.close()
+        EngineLog.emit("[AudioHost] AE#1288 crossed into the joined item at "
+                       + "\(String(format: "%.3f", new.timeline?.boundarySeconds ?? 0))s", category: .swPlayback)
+        crossedIntoNext &+= 1
+    }
+
+    #if DEBUG
+    private var enqueueObserverForTesting: (@Sendable (CMSampleBuffer) -> Void)?
+    func setEnqueueObserverForTesting(_ observer: @escaping @Sendable (CMSampleBuffer) -> Void) {
+        enqueueObserverForTesting = observer
+        audioOutput?.enqueueObserverForTesting = observer
+    }
+    var joinTimelineForTesting: AudioJoinTimeline? { chain.lastCommittedTimeline }
+    var joinCommitsForTesting: Int { chain.commitCount }
+    var hasPendingNextForTesting: Bool { chain.hasPending }
+    var pendingNextIsBuiltForTesting: Bool { chain.pendingIsBuilt }
+    var pendingNextHoldsOpenDemuxerForTesting: Bool { chain.pendingHoldsOpenDemuxer }
+    #endif
 
     // MARK: - Errors
 
@@ -784,3 +885,4 @@ final class AudioPlaybackHost {
         }
     }
 }
+

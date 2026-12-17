@@ -101,6 +101,14 @@ private struct PreloadProbeOutcome: @unchecked Sendable {
     let format: PreloadAudioFormat?
 }
 
+/// A next item handed to the FFmpeg audio host. `generation` is the `loadGeneration` at the handover,
+/// so a crossing after a newer load or a stop advances nothing.
+struct AudioJoinHandover {
+    let item: PreloadItem
+    let generation: UInt64
+    let format: PreloadAudioFormat
+}
+
 /// What the engine does when the current item reaches its end.
 enum EndOfItemAction: Equatable {
     case publishEnded
@@ -141,6 +149,11 @@ extension AetherEngine {
         if let prepared = preparedNext {
             preparedNext = nil
             Self.discard(prepared.demuxer, token: prepared.item.token, observer: preloadPreparationObserverForTesting)
+        }
+        if let handover = audioJoinHandover {
+            audioJoinHandover = nil
+            Self.discard(audioHost?.clearNextSource(), token: handover.item.token,
+                         observer: preloadPreparationObserverForTesting)
         }
         preloadedNext = .none
     }
@@ -214,6 +227,7 @@ extension AetherEngine {
                 audioStreamIndex: outcome.audioStreamIndex, sampleRate: format.sampleRate,
                 channelLayout: format.channelLayout)
             self.preloadedNext = .ready(token: item.token, join: join)
+            self.handPreparedNextToAudioHost()
         }
         preloadPreparation = PreloadPreparationHandle(id: id, token: item.token, probe: probe, task: task)
     }
@@ -277,6 +291,41 @@ extension AetherEngine {
             demuxer.close()
             observer?(.discarded(token: token))
         }
+    }
+
+    /// A gapless FFmpeg item goes to the running FFmpeg audio host, which continues into it at the current
+    /// item's end of file. The host owns its demuxer from here on, so `preparedNext` lets go of it.
+    func handPreparedNextToAudioHost() {
+        guard let prepared = preparedNext, prepared.join == .gapless, prepared.hostKind == .ffmpeg,
+              playbackBackend == .audio, !audioAVPlayerActive, let host = audioHost else { return }
+        let origin: AudioNextSourceOrigin
+        if let demuxer = prepared.demuxer {
+            origin = .demuxer(demuxer)
+        } else if let reopen = prepared.reopen {
+            origin = .reopen(reopen)
+        } else {
+            return
+        }
+        preparedNext = nil
+        host.setNextSource(origin, audioStreamIndex: prepared.audioStreamIndex,
+                           normalizationGainDB: prepared.item.normalizationGainDB)
+        audioJoinHandover = AudioJoinHandover(
+            item: prepared.item, generation: loadGeneration,
+            format: PreloadAudioFormat(sampleRate: prepared.sampleRate, channelLayout: prepared.channelLayout))
+    }
+
+    /// The FFmpeg audio host's clock passed into the handed-over item: the engine now describes it.
+    func audioHostCrossedIntoNext(_ host: AudioPlaybackHost) {
+        guard audioHost === host, let handover = audioJoinHandover else { return }
+        if host.duration > 0 { duration = host.duration }
+        audioTracks = host.activeAudioTrackInfos
+        activeAudioDecoder = Self.softwareAudioDecoderLabel(
+            audioTracks: audioTracks, activeIndex: host.activeAudioStreamIndex, route: host.audioRoute)
+        currentAudioOnlyFormat = handover.format
+        if let metadata = handover.item.externalMetadata { setExternalMetadata(metadata) }
+        if let info = handover.item.nowPlayingInfo { setAudioNowPlayingInfo(info.mapValues { $0 as Any }) }
+        refreshSoftwareNowPlaying()
+        advanceToPreloaded(token: handover.item.token, generation: handover.generation)
     }
 
     /// Fires with the token of the preloaded item once the engine has moved to it. Fires after the

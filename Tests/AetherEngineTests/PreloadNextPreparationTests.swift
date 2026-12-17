@@ -109,14 +109,13 @@ struct PreloadNextPreparationTests {
         let next = try GaplessAudioFixture.writeFLAC(seconds: 1)
         engine.preloadNext(PreloadItem(url: next, token: "b"))
         #expect(try await settledSlot(engine) == .ready(token: "b", join: .gapless))
-        let prepared = try #require(engine.preparedNext)
-        #expect(prepared.item.token == "b")
-        #expect(prepared.hostKind == .ffmpeg)
-        #expect(prepared.demuxer != nil)
-        #expect(prepared.reopen == nil)
-        #expect(prepared.audioStreamIndex >= 0)
-        #expect(prepared.sampleRate == 44100)
-        #expect(prepared.channelLayout.channels == 2)
+        // The running FFmpeg host took the item for its join, with the demuxer still open (Task 4).
+        #expect(engine.preparedNext == nil)
+        let handover = try #require(engine.audioJoinHandover)
+        #expect(handover.item.token == "b")
+        #expect(handover.format.sampleRate == 44100)
+        #expect(handover.format.channelLayout.channels == 2)
+        #expect(engine.audioHost?.pendingNextHoldsOpenDemuxerForTesting == true)
     }
 
     @Test("formatChangeDecidesJoinKind: 44.1 kHz playing, 48 kHz preloaded", .timeLimit(.minutes(3)))
@@ -216,7 +215,7 @@ struct PreloadNextPreparationTests {
         try await waitFor(log, .discarded(token: "a"))
         #expect(!seen.contains { if case .ready(token: "a", _) = $0 { true } else { false } })
         #expect(!seen.contains(.failed(token: "a")))
-        #expect(engine.preparedNext?.item.token == "b")
+        #expect(engine.audioJoinHandover?.item.token == "b")
     }
 
     @Test("cancelPreloadedNext closes a prepared demuxer", .timeLimit(.minutes(3)))
