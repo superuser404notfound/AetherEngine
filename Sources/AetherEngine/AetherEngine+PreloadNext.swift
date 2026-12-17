@@ -157,7 +157,7 @@ extension AetherEngine {
     /// Returns true when the item was staged.
     @discardableResult
     public func preloadNext(_ item: PreloadItem) -> Bool {
-        guard withdrawHandedOverItem() else {
+        guard !fallbackAdvanceCommitted, withdrawHandedOverItem() else {
             EngineLog.emit("[AetherEngine] preloadNext refused: the engine already committed to the staged item (token=\(item.token))", category: .engine)
             return false
         }
@@ -177,7 +177,7 @@ extension AetherEngine {
     /// engine committed to the item in the last seconds of the current one. That item then plays.
     @discardableResult
     public func cancelPreloadedNext() -> Bool {
-        guard withdrawHandedOverItem() else {
+        guard !fallbackAdvanceCommitted, withdrawHandedOverItem() else {
             EngineLog.emit("[AetherEngine] cancelPreloadedNext refused: the engine already committed to the staged item", category: .engine)
             return false
         }
@@ -185,6 +185,13 @@ extension AetherEngine {
         // An end that waited for this item ends now.
         resolveEndOfItemWait()
         return true
+    }
+
+    /// The current item ended and the engine is about to load the staged one itself. That counts as a
+    /// commit like a join, because the ended item has nothing left to fall back to.
+    var fallbackAdvanceCommitted: Bool {
+        guard let hop = fallbackAdvanceHop else { return false }
+        return hop.generation == loadGeneration
     }
 
     /// Takes a handed-over item back from the FFmpeg audio host. False, with the handover and the slot
@@ -626,8 +633,15 @@ extension AetherEngine {
             #endif
             guard let self else { return }
             guard let hop = self.fallbackAdvanceHop, hop.generation == generation, hop.token == item.token,
-                  self.loadGeneration == generation, self.slotToken == item.token else {
+                  self.loadGeneration == generation else {
                 EngineLog.emit("[AetherEngine] AE#1288 fallback load of \(item.token) dropped, a stop or load came first", category: .engine)
+                return
+            }
+            guard self.slotToken == item.token else {
+                // Cancel and replace are refused during the hop, so this should not happen.
+                EngineLog.emit("[AetherEngine] AE#1288 fallback load of \(item.token) dropped, the slot holds \(self.slotToken ?? "nothing") now", category: .engine)
+                self.fallbackAdvanceHop = nil
+                self.state = .ended
                 return
             }
             self.fallbackAdvanceHop = nil

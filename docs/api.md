@@ -980,7 +980,7 @@ An audio-only host calls this while the current track plays, so an album can mov
 | `PreloadItem` | `url`, `token`, `httpHeaders`, `normalizationGainDB`, `nowPlayingInfo`, `externalMetadata`. The token is the host's own key and comes back unchanged. Empty `httpHeaders` (the default) means the item uses the session's headers. Non-empty headers are the item's own, it opens with them, and they become the session's headers once it plays. |
 | `PreloadJoin` | `.gapless` (the next item starts on the sample after the last) or `.fallback` (the engine loads it when the current one ends, so a short gap is possible). |
 
-The engine commits to the next item in the last seconds of the current one on the FFmpeg audio host, and on the AVPlayer audio host once its queue player has made the item current. From then on `cancelPreloadedNext()` and a replacing `preloadNext(_:)` return `false`, and the staged item plays.
+The engine commits to the next item in the last seconds of the current one on the FFmpeg audio host, and on the AVPlayer audio host once its queue player has made the item current. It has also committed once the current item has ended and the engine is loading the staged item itself. From then on `cancelPreloadedNext()` and a replacing `preloadNext(_:)` return `false`, and the staged item plays.
 
 Every `load()` and `stop()` clears the slot, a committed item included. A `load()` the engine issues to continue the same session (a rebuild or reroute) keeps the item and prepares it again for the rebuilt host. The slot reads `.preparing` until then.
 

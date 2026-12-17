@@ -361,6 +361,41 @@ struct PreloadNextEndOfItemTests {
     @MainActor
     private final class Box<T> { var value: T? }
 
+    @Test("a cancel in the fallback's turn is refused and the staged item still plays",
+          .timeLimit(.minutes(3)))
+    func cancelInFallbackHopIsRefused() async throws {
+        let (engine, nextURL) = try await fallbackReadySession()
+        defer { engine.stop() }
+        let rec = Recorder(engine)
+        let result = Box<Bool>()
+        engine.beforeFallbackAdvanceRunsForTesting = { result.value = engine.cancelPreloadedNext() }
+        engine.play()
+        try await waitFor { !rec.advanced.isEmpty || rec.ended || rec.failed }
+        #expect(result.value == false)
+        #expect(rec.advanced == ["b"])
+        #expect(engine.loadedURL == nextURL)
+        #expect(!rec.ended)
+    }
+
+    @Test("a replacing preloadNext in the fallback's turn is refused and the staged item still plays",
+          .timeLimit(.minutes(3)))
+    func replaceInFallbackHopIsRefused() async throws {
+        let (engine, nextURL) = try await fallbackReadySession()
+        defer { engine.stop() }
+        let rec = Recorder(engine)
+        let otherURL = try GaplessAudioFixture.writeWAV(seconds: 1)
+        let result = Box<Bool>()
+        engine.beforeFallbackAdvanceRunsForTesting = {
+            result.value = engine.preloadNext(PreloadItem(url: otherURL, token: "c"))
+        }
+        engine.play()
+        try await waitFor { !rec.advanced.isEmpty || rec.ended || rec.failed }
+        #expect(result.value == false)
+        #expect(rec.advanced == ["b"])
+        #expect(engine.loadedURL == nextURL)
+        #expect(!rec.ended)
+    }
+
     @Test("an item queued after the AVPlayer end advances through the crossing, never hangs",
           .timeLimit(.minutes(3)))
     func enqueueInEndGapCrosses() async throws {
