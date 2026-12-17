@@ -905,21 +905,23 @@ See [architecture › Audio-only pipeline](architecture.md#audio-only-pipeline-m
 
 ### Gapless joins between audio-only tracks (AE#1288)
 
-With `preloadNext(_:)` the engine moves from one audio-only track to the next without a fresh load ([api › Handing over the next audio track](api.md#handing-over-the-next-audio-track)). How clean that join is depends on the host and the format.
+With `preloadNext(_:)` the engine moves from one audio-only track to the next without a fresh load ([api › Handing over the next audio track](api.md#handing-over-the-next-audio-track)). On both audio hosts the join adds nothing to what the format itself leaves at the seam.
 
-**On the FFmpeg audio host every format joins sample-exact.** No silence and no jump in the signal is added at the join. What is left is the format's own seam, such as padding the file cannot describe, or a codec that needs a few milliseconds to settle on a new stream. A decoder that knows the file can do no better.
+**On the FFmpeg audio host every measured format joins sample-exact.** No silence and no jump in the signal is added at the join. What is left is the format's own seam, such as padding the file cannot describe, or a codec that needs a few milliseconds to settle on a new stream. A decoder that knows the file can do no better.
 
-**On the AVPlayer audio host most joins currently leave 64 to 108 ms of silence.** The cause is in the engine, not in `AVQueuePlayer`. When the end-of-item notification reaches the host, the queue player is often still on the old item, and the host then rebuilds the queue around the next one instead of letting the player move on. In the runs where the player moved on first, and in a local build that leaves the move to the player, ALAC and AAC joined clean and both MP3 variants matched the reference below. Until that is fixed, expect a short gap on this host.
+**On the AVPlayer audio host the joins match the offline reference.** `AVQueuePlayer` moves on to the queued item by itself. ALAC and AAC join without a silent sample, MP3 with a LAME header keeps only its encoder seam, and MP3 without one keeps the 29 ms of padding the file cannot describe.
 
-Measured on a Mac with `aetherctl gapless`, which plays the last 3 s of track 1 with track 2 preloaded and records what the process sends to the speakers. Each pair is one 441 Hz sine cut in two, so a clean join is invisible in the recording. Silent samples are counted at the output's 48 kHz (48 samples are 1 ms). The reference column is the same check on both halves decoded by ffmpeg and laid end to end.
+These are local files on a Mac. Network items, iOS and tvOS were not measured.
+
+Measured with `aetherctl gapless`, which plays the last 3 s of track 1 with track 2 preloaded and records what the process sends to the speakers. Each pair is one 441 Hz sine cut in two, so a clean join is invisible in the recording. Silent samples are counted at the output's 48 kHz (48 samples are 1 ms). The reference column is the same check on both halves decoded by ffmpeg and laid end to end.
 
 | Format | Host the engine picked | Join | Silent samples at the join | Signal at the join | Reference (offline) |
 | --- | --- | --- | --- | --- | --- |
 | FLAC (raw `.flac`) | FFmpeg | gapless | 0 | Clean | Clean |
-| ALAC (`.m4a`) | AVPlayer | gapless | 4082, 0, 3059 in three runs | Gap of up to 95 ms | Clean |
-| AAC (`.m4a` from `afconvert`, priming in the file) | AVPlayer | gapless | 3056, 3574, 3058 | Gap of 64 to 84 ms | Clean |
-| MP3 with LAME header | AVPlayer | gapless | 3571, 3559, 3573 | Gap of about 85 ms | Small encoder seam, no lost samples |
-| MP3 without LAME header | AVPlayer | gapless | 5173, 4745, 1404 | Gap of 29 to 108 ms | 29 ms of padding the file cannot describe |
+| ALAC (`.m4a`) | AVPlayer | gapless | 0 in three runs | Clean | Clean |
+| AAC (`.m4a` from `afconvert`, priming in the file) | AVPlayer | gapless | 0 in three runs | Clean | Clean |
+| MP3 with LAME header | AVPlayer | gapless | 0 in three runs | The reference's encoder seam, no lost samples | Small encoder seam, no lost samples |
+| MP3 without LAME header | AVPlayer | gapless | 1397, 1380, 1403 | The reference's 29 ms of padding | 29 ms of padding the file cannot describe |
 | Opus (`.opus`) | FFmpeg | gapless | 0 | Small seam, as in the reference | Small codec seam (Opus restarts its decoder) |
 
 The same pairs forced onto the FFmpeg host (`preferredDecodePath = .software`):

@@ -477,7 +477,7 @@ Measured with `aetherctl play` on a Mac (M3, macOS 27) against a synthetic DASH 
 
 ### Gapless joins (`aetherctl gapless`, AE#1288)
 
-Measured on 2026-12-17 on an M1 Mac (macOS 27.2.1) with a debug `aetherctl` on the AE#1288 branch (`4a5cb5fc4`). It showed every format joining sample-exact on the FFmpeg host, and a gap on the AVPlayer host that the host's own end-of-item path causes. The summary is in [formats › Gapless joins](formats.md#gapless-joins-between-audio-only-tracks-ae1288).
+Measured on 2026-12-17 on an M1 Mac (macOS 27.2.1) with a debug `aetherctl` on the AE#1288 branch (`4a5cb5fc4`). It showed every format joining sample-exact on the FFmpeg host. On the AVPlayer host it first found a gap of 64 to 108 ms, caused by the host's own end-of-item path, and after the fix (`6cceb375e`) joins that match the offline reference. The summary is in [formats › Gapless joins](formats.md#gapless-joins-between-audio-only-tracks-ae1288).
 
 **The signal.** `Scripts/gapless-fixtures.sh` writes one 441 Hz sine, 44.1 kHz stereo, 12 s, and cuts it at sample 264637 into two tracks. One period is exactly 100 samples, and the cut is not a multiple of any codec's frame (AAC 1024, MP3 1152, Opus 960), so every encoder pads the end of track 1. Each half is encoded as FLAC (`flac`), ALAC and AAC in `.m4a` (`afconvert`), MP3 with and without the LAME header (`lame`, `lame -t`) and Opus (ffmpeg `libopus`).
 
@@ -508,10 +508,12 @@ Through the engine, routing left to the engine (`--path auto`):
 | --- | --- | --- | --- | --- | --- |
 | FLAC | FFmpeg | 0 | 0 | 0.04 | 1.00 |
 | Opus | FFmpeg | 0 | 0 | -0.39 | 2.31 |
-| ALAC, run 1 / 2 / 3 | AVPlayer | 4082 / 0 / 3059 | 95.4 / 0 / 74.9 | 42.28 / 0.04 / -24.00 | 2.71 / 1.00 / 7.63 |
-| AAC, run 1 / 2 / 3 | AVPlayer | 3056 / 3574 / 3058 | 72.7 / 84.0 / 72.7 | -11.98 / -44.63 / -23.10 | 12.47 / 1.88 / 10.47 |
-| MP3 with LAME header, run 1 / 2 / 3 | AVPlayer | 3571 / 3559 / 3573 | 84.0 / 86.3 / 84.0 | 39.38 / -48.89 / -29.75 | 10.42 / 8.99 / 10.87 |
-| MP3 without LAME header, run 1 / 2 / 3 | AVPlayer | 5173 / 4745 / 1404 | 124.9 / 111.3 / 31.8 | 29.02 / 41.82 / 26.59 | 10.23 / 10.47 / 10.39 |
+| ALAC, run 1 / 2 / 3 | AVPlayer | 0 / 0 / 0 | 0 / 0 / 0 | -0.01 / -0.02 / -0.02 | 1.00 / 1.00 / 1.00 |
+| AAC, run 1 / 2 / 3 | AVPlayer | 0 / 0 / 0 | 0 / 0 / 0 | -0.09 / -0.10 / -0.08 | 1.03 / 1.03 / 1.02 |
+| MP3 with LAME header, run 1 / 2 / 3 | AVPlayer | 0 / 0 / 0 | 0 / 0 / 0 | -0.02 / -0.02 / -0.02 | 2.50 / 3.14 / 2.47 |
+| MP3 without LAME header, run 1 / 2 / 3 | AVPlayer | 1397 / 1380 / 1403 | 29.5 / 31.8 / 31.8 | 25.03 / 24.53 / 24.45 | 9.86 / 10.08 / 10.43 |
+
+The AVPlayer rows were measured on `6cceb375e`. Every run logged one crossing into the queued item and no queue rebuild. The MP3 without a header loses about 1400 samples at 48 kHz, the reference's 1269 at 44.1 kHz.
 
 Forced onto the FFmpeg host (`--path software`):
 
@@ -524,7 +526,7 @@ Forced onto the FFmpeg host (`--path software`):
 | MP3 without LAME header | 1384 | 31.8 | 23.83 | 10.46 |
 | Opus | 0 | 0 | -0.69 | 2.09 |
 
-**Why the AVPlayer runs scatter.** Every AVPlayer run with a gap logged `moved on to an item queued after the end`, and the two clean ones (ALAC run 2, the MP3 run with only the reference's 1404) did not. That line is the host's end-of-item path. When the end notification reaches the host, the queue player still names the old item, so the host removes both items and inserts the next one alone, which starts it cold. A local build that returns early there while the next item is still listed found the player still on the old item at rate 1, and the player moved on by itself every time. Its joins were ALAC 0 silent samples (step 1.00), AAC 0 (1.03), MP3 with LAME header 0 (3.05), and MP3 without it 1396, which is the reference's padding.
+**Before the fix the AVPlayer joins left 64 to 108 ms of silence** (on `4a5cb5fc4`, 3000 to 5200 silent samples in 10 of 12 runs). Every run with a gap logged `moved on to an item queued after the end`. When the end notification reached the host, the queue player still named the old item at rate 1, about to move on by itself, and the host removed both items and inserted the next one alone, which started it cold. `6cceb375e` rebuilds the queue only when the player has really stopped at the end.
 
 **MP3 on the FFmpeg host played from the start** (`--lead 60 --capture 9`). A seek in a raw `.mp3` on that host ends the item at once. That happens on `main` too and has nothing to do with the join. MP3 in Matroska seeks there normally.
 

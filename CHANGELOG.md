@@ -17,7 +17,8 @@ the public-API contract.
   `didAdvanceToPreloaded` sends its token once it plays. At the end the engine moves on by itself, with no `.ended`.
   The FFmpeg audio host continues into the next track on the same renderer, sample-exact (FLAC, ALAC, AAC, MP3 and
   Opus measured with no added silence). The AVPlayer audio host queues it on an `AVQueuePlayer` and keeps its Now
-  Playing session, but still leaves 64 to 108 ms of silence at most joins. A pair split across the two hosts, or a
+  Playing session, and its joins measured the same as an offline decode (ALAC, AAC and MP3 with a LAME header
+  without a silent sample). A pair split across the two hosts, or a
   change of sample rate or channel layout on the FFmpeg host, is loaded at the end instead. See
   [docs/api.md](docs/api.md#handing-over-the-next-audio-track) and
   [docs/formats.md](docs/formats.md#gapless-joins-between-audio-only-tracks-ae1288).

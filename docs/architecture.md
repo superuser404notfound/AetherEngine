@@ -154,7 +154,7 @@ The loop runs up to 8 s ahead of the clock, so the reader joins long before you 
 
 A seek before the crossing that lands in the current item gives the join back to the chain. The loop rewinds the next item and joins it again at the end. After the crossing a seek targets the new item, converted through `AudioJoinTimeline`.
 
-**On the AVPlayer host the next item waits in the queue.** `AudioAVPlayerHost` owns an `AVQueuePlayer`. A gapless item is built like a loaded one (headers, gain tap, Now Playing info) and inserted after the current item. The player's move to it is the crossing, so the host keeps its `MPNowPlayingSession` and its remote commands. When the end notification arrives while the player still names the old item, the host rebuilds the queue around the next one. That path starts it cold and leaves a gap, measured in [formats › Gapless joins](formats.md#gapless-joins-between-audio-only-tracks-ae1288).
+**On the AVPlayer host the next item waits in the queue.** `AudioAVPlayerHost` owns an `AVQueuePlayer`. A gapless item is built like a loaded one (headers, gain tap, Now Playing info) and inserted after the current item. The player's move to it is the crossing, so the host keeps its `MPNowPlayingSession` and its remote commands. At a normal end the host leaves the queue alone, because the player moves on by itself. Only a player that stopped at the end (rate 0, or the item dropped from its queue) gets the queue rebuilt around the next item, which then starts cold. Measured joins: [formats › Gapless joins](formats.md#gapless-joins-between-audio-only-tracks-ae1288).
 
 
 ## Published state
