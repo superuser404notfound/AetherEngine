@@ -270,6 +270,42 @@ struct AudioPlaybackHostJoinTests {
         #expect(host.currentTime < 4)
     }
 
+    @Test("a next item on another audio route is not joined, the current one ends", .timeLimit(.minutes(3)))
+    func otherRouteIsNotJoined() async throws {
+        let (host, crossings, cancellables) = try await makeHost(reopen: true)
+        defer { host.stop(); _ = cancellables }
+        // Built at the join, so the route shows only there.
+        host.joinRouteOverrideForTesting = (.pcm, true)
+        host.play()
+        try await waitFor { host.didReachEnd || crossings.value > 0 }
+        #expect(crossings.value == 0)
+        #expect(host.joinCommitsForTesting == 0)
+        #expect(host.didReachEnd)
+    }
+
+    @Test("a network next item whose origin dropped to one request is not opened at the join",
+          .timeLimit(.minutes(3)))
+    func serialOriginIsNotReopened() async throws {
+        let origin = try #require(RangeFilesOrigin())
+        defer { origin.stop() }
+        origin.serve("/next.flac", try Data(contentsOf: try GaplessAudioFixture.writeFLAC(seconds: 1.5)),
+                     contentType: "audio/flac")
+        let url = try #require(URL(string: "\(origin.baseURL)/next.flac"))
+        let host = AudioPlaybackHost()
+        try await host.load(demuxer: try openFLAC(seconds: 2), startPosition: nil, audioSourceStreamIndex: nil)
+        defer { host.stop() }
+        host.setNextSource(.reopen(PreloadReopen(url: url, httpHeaders: [:], profile: .playback)),
+                           audioStreamIndex: 0, normalizationGainDB: nil)
+        // As a 429 on the playing item would leave it, after the preparation chose the reopen.
+        OriginRequestBudget.shared.setHostLimit(1, for: url)
+        defer { OriginRequestBudget.shared.setHostLimit(nil, for: url) }
+        host.play()
+        try await waitFor { host.didReachEnd || host.joinCommitsForTesting > 0 }
+        #expect(host.joinCommitsForTesting == 0)
+        #expect(host.didReachEnd)
+        #expect(origin.requests(to: "/next.flac").isEmpty)
+    }
+
     @Test("seekAfterCrossing: a seek in the joined item lands at its own time and at boundary plus it",
           .timeLimit(.minutes(3)))
     func seekAfterCrossing() async throws {

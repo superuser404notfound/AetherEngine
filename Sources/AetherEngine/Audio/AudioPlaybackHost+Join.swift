@@ -51,9 +51,26 @@ extension AudioPlaybackHost {
         Task { @MainActor [weak self] in
             let build = await self?.buildJoinProducer(demuxer: demuxer, streamIndex: audioStreamIndex,
                                                       normalizationGainDB: normalizationGainDB)
-            if !chain.attachBuild(build, serial: set.serial) { build?.producer.close() }
+            guard chain.attachBuild(build, serial: set.serial) else {
+                build?.producer.close()
+                return
+            }
+            // The join would refuse this item at the end of file, so the engine learns it now and stages
+            // it as a fallback instead.
+            if let build, !Self.joinKeepsOutputRoute(current: chain.reading, next: build) {
+                self?.nextItemJoinsAsFallback?(token)
+            }
         }
         return true
+    }
+
+    /// Whether the next item leaves the output as the current one set it up. A join keeps the renderer and
+    /// never runs the engine's `followAtmosOutput()`, so an item on another route would leave HDMI in or
+    /// out of Atmos (a TrueHD Atmos bed followed by a 7.1 FLAC decodes both to 8 channels at 48 kHz). The
+    /// HDMI mode change is a gap anyway, so such an item loads as a fallback.
+    nonisolated static func joinKeepsOutputRoute(current: AudioHostItem?, next: AudioProducerBuild) -> Bool {
+        guard let current else { return true }
+        return current.route == next.route && current.takesAtmosActivator == next.takesAtmosActivator
     }
 
     @discardableResult
@@ -93,6 +110,12 @@ extension AudioPlaybackHost {
         do {
             let build = try await makeProducer(demuxer: demuxer, streamIndex: streamIndex, normalizationGainDB: gain)
             await SoftwarePlaybackHost.awaitAtmosPrimer(for: build.route, wait: atmosPrimerWait)
+            #if DEBUG
+            if let route = joinRouteOverrideForTesting {
+                return AudioProducerBuild(producer: build.producer, route: route.route,
+                                          takesAtmosActivator: route.takesAtmosActivator)
+            }
+            #endif
             return build
         } catch {
             EngineLog.emit("[AudioHost] AE#1288 next item's decoder did not open: \(error)", category: .swPlayback)
@@ -155,6 +178,14 @@ extension AudioPlaybackHost {
         case .demuxer(let open):
             demuxer = open
         case .reopen(let reopen):
+            // The origin dropped to one request at a time since the preparation (a 429 or 503 on the
+            // playing item). Every side reader declines such an origin, and so does this open.
+            if OriginRequestBudget.shared.requiresSerialRequests(reopen.url) {
+                abandon()
+                EngineLog.emit("[AudioHost] AE#1288 the next item's origin allows one request at a time; the current item ends without a join",
+                               category: .swPlayback)
+                return .notJoined
+            }
             // Opened on the demux thread on purpose. The current item is read to its end, and the renderer
             // still plays up to the loop's lead of it while this open runs.
             let opened = Demuxer()
@@ -201,6 +232,12 @@ extension AudioPlaybackHost {
             }
             build = made
             source.build = made
+        }
+        if !joinKeepsOutputRoute(current: chain.reading, next: build) {
+            EngineLog.emit("[AudioHost] AE#1288 next item plays on another audio route; the current item ends without a join",
+                           category: .swPlayback)
+            abandon()
+            return .notJoined
         }
 
         // The first buffers decide the format check and where the item lands, so they are decoded

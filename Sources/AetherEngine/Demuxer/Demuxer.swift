@@ -4105,7 +4105,7 @@ public final class Demuxer: @unchecked Sendable {
             EngineLog.emit("[Demuxer] Seek to \(seconds)s failed: \(ret)", category: .demux)
             #endif
         }
-        finishByteSpaceRepositionLocked(ctx)
+        finishByteSpaceRepositionLocked(ctx, timestampSeek: true)
         return ret >= 0
     }
 
@@ -4190,7 +4190,7 @@ public final class Demuxer: @unchecked Sendable {
                 category: .demux
             )
         }
-        finishByteSpaceRepositionLocked(ctx)
+        finishByteSpaceRepositionLocked(ctx, timestampSeek: true)
         return ret >= 0
     }
 
@@ -4208,11 +4208,28 @@ public final class Demuxer: @unchecked Sendable {
     /// The steps every `avformat_seek_file` reposition ends with. The second `clearLatchedReadStateLocked`
     /// matters for the ones that ran under a read deadline: a read the deadline cut must not outlive it
     /// (AE#944). Caller holds `accessLock`.
-    private func finishByteSpaceRepositionLocked(_ ctx: UnsafeMutablePointer<AVFormatContext>) {
-        avformat_flush(ctx)  // prevents assertion failures in matroskadec.c
+    ///
+    /// `timestampSeek` is set after an `avformat_seek_file` to a time. libavformat flushed its read state
+    /// itself before that seek, and a demuxer on the generic index (raw MP3, AAC, AC-3, E-AC-3, DTS) then
+    /// set the stream's running timestamp to where it landed. Its packets carry no timestamps of their
+    /// own and are numbered from that value, so a second flush restarted them at 0 at the landing. On
+    /// the audio-only host a seek to 30 s then read the rest of the file as already played and ended
+    /// the item at once (AE#1288). Every other reposition keeps the flush.
+    private func finishByteSpaceRepositionLocked(_ ctx: UnsafeMutablePointer<AVFormatContext>,
+                                                 timestampSeek: Bool = false) {
+        if !(timestampSeek && Self.seekKeepsLandingTimestamps(ctx)) {
+            avformat_flush(ctx)  // prevents assertion failures in matroskadec.c
+        }
         clearLatchedReadStateLocked(ctx)
         resetSubpictureAssembly()  // #651: libavformat just dropped the parsers this stands in for
         lastReadClipIdx = -1  // AE#105: post-seek reads may land mid-clip; require a fresh clean crossing
+    }
+
+    /// Whether the demuxer numbers its packets from the timestamp a seek leaves behind, as the formats on
+    /// libavformat's generic index do. Matroska, MP4 and MPEG-TS stamp their own packets.
+    static func seekKeepsLandingTimestamps(_ ctx: UnsafeMutablePointer<AVFormatContext>) -> Bool {
+        guard let format = ctx.pointee.iformat else { return false }
+        return format.pointee.flags & AVFMT_GENERIC_INDEX != 0
     }
 
     /// A disc title seeks by its tables (Blu-ray EP maps, DVD time map) whichever entry point asks.
@@ -4511,7 +4528,7 @@ public final class Demuxer: @unchecked Sendable {
             return completed ? .landed : .stalled
         }
         let ret = avformat_seek_file(ctx, anchor, Int64.min, timestamp, Int64.max, 0)
-        finishByteSpaceRepositionLocked(ctx)
+        finishByteSpaceRepositionLocked(ctx, timestampSeek: true)
         // matroska may return success with a partial index after abort; deadline flag
         // is authoritative, not ret.
         let capped = avioProvider?.readDeadlineFired ?? false

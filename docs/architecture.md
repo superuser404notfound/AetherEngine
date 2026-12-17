@@ -140,13 +140,13 @@ audioOnly == true
 
 #### Joining the next track (AE#1288)
 
-A host can stage the next track with `preloadNext(_:)` (contract: [api › Handing over the next audio track](api.md#handing-over-the-next-audio-track)). `AetherEngine+PreloadNext.swift` owns the slot. It probes the item off the main actor with `audioOnlyRoute`, compares its sample rate and channel layout with the playing item's, and decides `.gapless` or `.fallback`. A gapless item goes to the running host. A fallback item gets a `prewarm` and is loaded with an ordinary `load()` when the current one ends.
+A host can stage the next track with `preloadNext(_:)` (contract: [api › Handing over the next audio track](api.md#handing-over-the-next-audio-track)). `AetherEngine+PreloadNext.swift` owns the slot. It probes the item off the main actor with `audioOnlyRoute`, compares its sample rate and channel layout with the playing item's, and decides `.gapless` or `.fallback`. A gapless item goes to the running host. A fallback item gets a `prewarm` and is loaded with an ordinary `load()` when the current one ends. An item on an origin limited to one request (`preloadDeclineReason`, the rule `atmosConfirmationDeclineReason` applies to every side reader) is not probed or warmed at all and is staged as `.fallback` straight away.
 
 **On the FFmpeg host the join happens in the demux loop** (`AudioPlaybackHost+Join.swift`, `AudioJoinChain.swift`):
 
 1. The loop reads the current item to its end of file and drains the decoder, as before.
-2. It opens the next item if it is a network item (a local file is still open from the probe), builds its decoder and decodes the first buffers.
-3. It compares their output format with the last buffer's. A bridge or Atmos route can decode two matching sources into different output, which only shows here. A mismatch ends the current item without a join, and the engine falls back to a load.
+2. It opens the next item if it is a network item (a local file is still open from the probe), builds its decoder and decodes the first buffers. It skips the open when the origin dropped to one request at a time since the preparation.
+3. It compares the decoder's audio route and Atmos activator need with the current item's (`joinKeepsOutputRoute`), then the output format of the first buffers with the last buffer's. A join keeps the renderer and never runs `followAtmosOutput()`, so a route change would leave HDMI in the wrong mode. For a local file the route check already runs when the decoder is built right after the handover, and the engine takes the item back and stages it as `.fallback`. A bridge or Atmos route can decode two matching sources into different output, which only shows here. A mismatch ends the current item without a join, and the engine falls back to a load.
 4. It commits. That is one locked step, so a `cancelPreloadedNext()` at the same moment either comes first or is refused. From here the join is final.
 5. Every buffer of the next item is shifted so its first sample lands right after the last one already queued (`AudioJoinTimeline`). The renderer's clock runs on, nothing is re-anchored, and no `.ended` fires.
 

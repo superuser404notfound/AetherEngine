@@ -303,6 +303,18 @@ extension AetherEngine {
         let profile = itemHeaders.map { playbackOpenProfile(options: options).withRequestHeaders($0) }
             ?? playbackOpenProfile(options: options)
         let observer = preloadPreparationObserverForTesting
+        if let reason = Self.preloadDeclineReason(url: item.url, options: options) {
+            // No probe, no reopen and no warm. Each is one more request on an origin that takes one at a
+            // time, and it would take the slot the playing item streams through. `load` opens it at the end.
+            EngineLog.emit("[AetherEngine] preloadNext: \(reason), so the item loads at the end (join=fallback, token=\(item.token))", category: .engine)
+            preparedNext = PreparedNext(
+                item: item, hostKind: currentHost, join: .fallback, demuxer: nil, reopen: nil,
+                audioStreamIndex: -1, sampleRate: 0, channelLayout: PreloadChannelLayout(channels: 0, mask: 0),
+                requestHeaders: itemHeaders, audioTracks: [], description: .empty)
+            preloadedNext = .ready(token: item.token, join: .fallback)
+            resolveEndOfItemWait()
+            return
+        }
         let task = Task { @MainActor [weak self] in
             let outcome = await Self.probePreload(item: item, probe: probe, profile: profile, options: options,
                                                   observer: observer)
@@ -356,6 +368,16 @@ extension AetherEngine {
             self.handPreparedNextToAudioHost()
         }
         preloadPreparation = PreloadPreparationHandle(id: id, item: item, probe: probe, task: task)
+    }
+
+    /// Why the preparation must not open a second reader on the item's origin, or nil when it may. The
+    /// same rule every side reader follows (`atmosConfirmationDeclineReason`): an origin limited to one
+    /// request at a time, or one the session declared sequential or held. A local file has no origin.
+    nonisolated static func preloadDeclineReason(url: URL, options: LoadOptions) -> String? {
+        guard !url.isFileURL else { return nil }
+        return atmosConfirmationDeclineReason(
+            originSerial: OriginRequestBudget.shared.requiresSerialRequests(url),
+            sequentialOrigin: options.sequentialOrigin, heldSourceConnection: options.heldSourceConnection)
     }
 
     /// Whether a prepared demuxer may stay open until the join. Only for a local file: an open network
@@ -495,6 +517,23 @@ extension AetherEngine {
         adoptCrossedNowPlaying(handover)
         refreshSoftwareNowPlaying()
         advanceToPreloaded(token: handover.item.token, generation: handover.generation)
+    }
+
+    /// The FFmpeg audio host built the handed-over item's producer and found it on another audio route than
+    /// the item before it (`AudioPlaybackHost.joinKeepsOutputRoute`). The engine takes it back and stages it
+    /// as a fallback, which `load` plays with the output set up for its route. A host that already committed
+    /// refuses the take-back and refuses the join itself at the end of file.
+    func audioHostNextItemJoinsAsFallback(_ host: AudioPlaybackHost, token: String?) {
+        guard audioHost === host, let handover = audioJoinHandover, handover.hostKind == .ffmpeg,
+              handover.item.token == token, case .ready(_, .gapless) = preloadedNext,
+              withdrawHandedOverItem() else { return }
+        EngineLog.emit("[AetherEngine] AE#1288 next item plays on another audio route; staged as a fallback (token=\(handover.item.token))", category: .engine)
+        preparedNext = PreparedNext(
+            item: handover.item, hostKind: .ffmpeg, join: .fallback, demuxer: nil, reopen: nil,
+            audioStreamIndex: handover.audioStreamIndex, sampleRate: handover.format.sampleRate,
+            channelLayout: handover.format.channelLayout, requestHeaders: handover.requestHeaders,
+            audioTracks: handover.audioTracks, description: handover.description)
+        preloadedNext = .ready(token: handover.item.token, join: .fallback)
     }
 
     /// The AVPlayer audio host's queue player moved on to the queued item. Its Now Playing came with the

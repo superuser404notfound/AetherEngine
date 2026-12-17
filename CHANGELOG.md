@@ -19,8 +19,9 @@ the public-API contract.
   The FFmpeg audio host continues into the next track on the same renderer, sample-exact (FLAC, ALAC, AAC, MP3 and
   Opus measured with no added silence). The AVPlayer audio host queues it on an `AVQueuePlayer` and keeps its Now
   Playing session, and its joins measured the same as an offline decode (ALAC, AAC and MP3 with a LAME header
-  without a silent sample). A pair split across the two hosts, or a
-  change of sample rate or channel layout on the FFmpeg host, is loaded at the end instead. See
+  without a silent sample). A pair split across the two hosts, a
+  change of sample rate, channel layout or audio route on the FFmpeg host, or an item on an origin that allows one
+  request at a time, is loaded at the end instead. See
   [docs/api.md](docs/api.md#handing-over-the-next-audio-track) and
   [docs/formats.md](docs/formats.md#gapless-joins-between-audio-only-tracks-ae1288).
 - **`aetherctl gapless`** plays into a preloaded audio-only track and checks the join in what the process sends to
@@ -43,6 +44,10 @@ the public-API contract.
 
 ### Fixed
 
+- **A seek in a raw MP3, AAC, AC-3 or WAV file on the software path lands where it was asked to.** It used to land
+  at 0 s on the item's clock, so the audio-only FFmpeg host read the rest of the file as already played and ended
+  the item at once (found with AE#1288). The demuxer flushed libavformat's read state a second time after the seek,
+  and these formats number their packets from the timestamp the seek leaves behind. A seek to a time now keeps it.
 - **The player no longer freezes for 2 to 5 s right after playback starts while the audio route comes up
   (AE#1287, reported by @l984-451).** The `audioRoute` log lines read `AVAudioSession` on the main actor at
   `readyToPlay`, 2.5 s after the first `.playing`, at a software session's start and on every route change. Those

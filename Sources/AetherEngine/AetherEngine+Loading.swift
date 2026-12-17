@@ -2823,6 +2823,10 @@ extension AetherEngine {
                 self.audioHostCrossedIntoNext(host)
             }
             .store(in: &audioCancellables)
+        host.nextItemJoinsAsFallback = { [weak self, weak host] token in
+            guard let self, let host else { return }
+            self.audioHostNextItemJoinsAsFallback(host, token: token)
+        }
 
         // Reuse probe demuxer (required for custom sources; no URL to reopen). Detach so @MainActor keeps ticking.
         // Caller's probe budget (#68) captured before the detach; only used on the fallback open (probe absent).

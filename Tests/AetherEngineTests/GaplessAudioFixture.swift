@@ -62,6 +62,22 @@ enum GaplessAudioFixture {
         return url
     }
 
+    /// Raw MPEG-1 Layer III, mono, 44.1 kHz, 128 kbit/s, no ID3 or Xing header. Every frame is a header and
+    /// zeroed side info, which decodes to silence, so no encoder is needed. FFmpeg's demuxer for it, like
+    /// raw AAC, AC-3 and WAV, stamps its packets from the stream's running timestamp.
+    static func writeSilentMP3(seconds: Double) throws -> URL {
+        let frames = max(1, Int((seconds * 44100 / 1152).rounded(.up)))
+        // 144 * 128000 / 44100, without the padding byte.
+        var frame = Data([0xFF, 0xFB, 0x90, 0xC0])
+        frame.append(Data(count: 417 - 4))
+        var out = Data()
+        for _ in 0..<frames { out.append(frame) }
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("gapless-fixture-\(UUID().uuidString).mp3")
+        try out.write(to: url)
+        return url
+    }
+
     /// A PCM WAV of the same sine. A raw FLAC file routes to FFmpeg on its own (CoreMedia misplaces
     /// its seeks), so a test that needs the AVPlayer answer opens this instead. `title` goes into a
     /// LIST INFO chunk ahead of the samples.

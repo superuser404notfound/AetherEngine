@@ -528,7 +528,9 @@ Forced onto the FFmpeg host (`--path software`):
 
 **Before the fix the AVPlayer joins left 64 to 108 ms of silence** (on `4a5cb5fc4`, 3000 to 5200 silent samples in 10 of 12 runs). Every run with a gap logged `moved on to an item queued after the end`. When the end notification reached the host, the queue player still named the old item at rate 1, about to move on by itself, and the host removed both items and inserted the next one alone, which started it cold. `6cceb375e` rebuilds the queue only when the player has really stopped at the end.
 
-**MP3 on the FFmpeg host played from the start** (`--lead 60 --capture 9`). A seek in a raw `.mp3` on that host ends the item at once. That happens on `main` too and has nothing to do with the join. MP3 in Matroska seeks there normally.
+**MP3 on the FFmpeg host played from the start** (`--lead 60 --capture 9`). At the time a seek in a raw `.mp3` on that host ended the item at once, on `main` too. MP3 in Matroska seeked there normally.
+
+The cause was in the demuxer, not the join. After `avformat_seek_file` it called `avformat_flush` once more. Raw MP3, AAC, AC-3, E-AC-3, DTS and WAV sit on libavformat's generic index: their packets carry no timestamps, and the demuxer numbers them from the timestamp the seek leaves on the stream. The second flush reset that, so the first packet after a seek to 30 s read 0 s while its byte position was right. Measured on 60 s files from `ffmpeg -f lavfi -i sine`: MP3 with and without a Xing header, AAC (ADTS) and AC-3 all read pts 0 after a seek to 30 s, and 29.97 to 29.99 s with the fix. FLAC, whose parser stamps every frame itself, read 29.98 s either way. A seek to a time now skips the second flush on generic-index formats (`Demuxer.seekKeepsLandingTimestamps`); every other reposition keeps it.
 
 ## Engine architecture
 

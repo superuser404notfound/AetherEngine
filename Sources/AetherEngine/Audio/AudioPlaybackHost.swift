@@ -30,6 +30,9 @@ final class AudioPlaybackHost {
     @Published private(set) var crossedIntoNext: Int = 0
     /// The handover token of the item the last crossing went into, set before `crossedIntoNext` bumps.
     private(set) var lastCrossedToken: String?
+    /// Called with the handover token when an open next item turns out to need another audio route than
+    /// the item before it (`joinKeepsOutputRoute`). The engine takes it back and stages it as a fallback.
+    var nextItemJoinsAsFallback: ((String?) -> Void)?
 
     // MARK: - Internals
 
@@ -930,6 +933,8 @@ final class AudioPlaybackHost {
         audioOutput?.enqueueObserverForTesting = observer
     }
     var joinTimelineForTesting: AudioJoinTimeline? { chain.lastCommittedTimeline }
+    /// Stands in for the route a next item's producer chose, so a test can stage an item on another route.
+    var joinRouteOverrideForTesting: (route: SoftwareAtmosRoute, takesAtmosActivator: Bool)?
     var joinCommitsForTesting: Int { chain.commitCount }
     var hasPendingNextForTesting: Bool { chain.hasPending }
     var aheadForTesting: Bool { chain.hasAhead }

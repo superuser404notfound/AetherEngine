@@ -250,6 +250,80 @@ struct PreloadNextEndOfItemTests {
         #expect(!rec.ended)
     }
 
+    @Test("a seek into the middle of a raw MP3 with a staged item plays on there, no early advance",
+          .timeLimit(.minutes(3)))
+    func midItemSeekNeverAdvancesEarly() async throws {
+        let engine = try await session(try GaplessAudioFixture.writeSilentMP3(seconds: 8))
+        defer { engine.stop() }
+        let rec = Recorder(engine)
+        engine.preloadNext(PreloadItem(url: try GaplessAudioFixture.writeFLAC(seconds: 2, channels: 1), token: "b"))
+        try await settled(engine, token: "b")
+        engine.play()
+        try await waitFor { engine.currentTime > 0.3 }
+        await engine.seek(to: 4)
+        // A seek that landed at 0 s on the item's clock read the rest of the file as played, and the end
+        // of file it hit started the join within a few hundred ms.
+        try await Task.sleep(for: .milliseconds(1500))
+        #expect(rec.advanced.isEmpty)
+        #expect(!rec.ended)
+        #expect(engine.currentTime > 3.5 && engine.currentTime < 7.5, "currentTime \(engine.currentTime)")
+    }
+
+    @Test("an item on another audio route is staged as a fallback and loaded at the end",
+          .timeLimit(.minutes(3)), arguments: [0, 1])
+    func otherRouteStagesFallback(variant: Int) async throws {
+        let engine = try await session(try GaplessAudioFixture.writeFLAC(seconds: 2))
+        defer { engine.stop() }
+        let rec = Recorder(engine)
+        let host = try #require(engine.audioHost)
+        // The playing FLAC decodes on `.pcm` without the Atmos activator. One variant only changes the
+        // activator need, the other the route.
+        host.joinRouteOverrideForTesting = variant == 0 ? (.pcm, true) : (.compressedEAC3JOC, false)
+        let nextURL = try GaplessAudioFixture.writeFLAC(seconds: 1)
+        engine.preloadNext(PreloadItem(url: nextURL, token: "b"))
+        // The engine takes the item back in the same main-actor turn the build lands in, so a pending item
+        // that stays built means the host kept it.
+        try await waitFor {
+            engine.preloadedNext == .ready(token: "b", join: .fallback) || host.pendingNextIsBuiltForTesting
+        }
+        #expect(engine.preloadedNext == .ready(token: "b", join: .fallback))
+        #expect(engine.audioJoinHandover == nil)
+        #expect(!host.hasPendingNextForTesting)
+        engine.play()
+        try await waitFor { !rec.advanced.isEmpty || rec.ended || rec.failed }
+        #expect(rec.advanced == ["b"])
+        #expect(rec.urlAtAdvance == nextURL)
+        #expect(host.joinCommitsForTesting == 0)
+        #expect(!rec.ended)
+    }
+
+    @Test("an item on an origin that takes one request at a time is not probed and loads at the end",
+          .timeLimit(.minutes(3)))
+    func serialOriginStagesFallbackWithoutRequests() async throws {
+        let origin = try #require(RangeFilesOrigin())
+        defer { origin.stop() }
+        origin.serve("/next.flac", try Data(contentsOf: try GaplessAudioFixture.writeFLAC(seconds: 1)),
+                     contentType: "audio/flac")
+        let nextURL = try #require(URL(string: "\(origin.baseURL)/next.flac"))
+        OriginRequestBudget.shared.setHostLimit(1, for: nextURL)
+        defer { OriginRequestBudget.shared.setHostLimit(nil, for: nextURL) }
+        let engine = try await session(try GaplessAudioFixture.writeFLAC(seconds: 1))
+        defer { engine.stop() }
+        let rec = Recorder(engine)
+        let log = StepLog()
+        engine.preloadPreparationObserverForTesting = { log.append($0) }
+        #expect(engine.preloadNext(PreloadItem(url: nextURL, token: "b")))
+        #expect(engine.preloadedNext == .ready(token: "b", join: .fallback))
+        try await Task.sleep(for: .milliseconds(300))
+        // No warm, no probe and no fallback rewarm.
+        #expect(log.all.isEmpty)
+        #expect(origin.requests(to: "/next.flac").isEmpty)
+        engine.play()
+        try await waitFor { !rec.advanced.isEmpty || rec.ended || rec.failed }
+        #expect(rec.advanced == ["b"])
+        #expect(rec.urlAtAdvance == nextURL)
+    }
+
     // MARK: - AVPlayer host
 
     @Test("an AVPlayer session joins the queued item with one event and no end", .timeLimit(.minutes(3)))
