@@ -74,6 +74,32 @@ struct PreloadNextPreparationTests {
                                          formatChange: true, rendererAcceptsFormatChange: false) == .gapless)
     }
 
+    // MARK: - Keep or reopen, stream pick
+
+    @Test("only a local file keeps its demuxer open until the join", .timeLimit(.minutes(3)))
+    func keepOrReopenByScheme() {
+        #expect(AetherEngine.preloadKeepsOpenDemuxer(url: URL(fileURLWithPath: "/tmp/a.flac")))
+        #expect(!AetherEngine.preloadKeepsOpenDemuxer(url: URL(string: "http://10.0.0.2:8096/Audio/a/stream.flac")!))
+        #expect(!AetherEngine.preloadKeepsOpenDemuxer(url: URL(string: "https://music.example/a.flac")!))
+    }
+
+    @Test("the preload picks the audio stream a load would pick", .timeLimit(.minutes(3)))
+    func streamPickFollowsLoadPreferences() {
+        let tracks = [
+            TrackInfo(id: 0, name: "a0", codec: "flac", language: "eng", channels: 2, isDefault: true),
+            TrackInfo(id: 1, name: "a1", codec: "flac", language: "deu", channels: 2, isDefault: false),
+        ]
+        var options = LoadOptions()
+        #expect(AetherEngine.preloadAudioStreamIndex(tracks: tracks, defaultIndex: 0, options: options) == 0)
+        options.preferredAudioLanguages = ["de"]
+        let picked = AetherEngine.preloadAudioStreamIndex(tracks: tracks, defaultIndex: 0, options: options)
+        #expect(picked == 1)
+        #expect(picked == AetherEngine.selectAudioIndex(
+            tracks: tracks, override: nil, preferredLanguages: options.preferredAudioLanguages,
+            prefersObjectAudio: AetherEngine.prefersObjectAudio(options),
+            rendersDTSX: options.rendersDTSXObjectAudio, defaultIndex: 0))
+    }
+
     // MARK: - Preparation
 
     @Test("a same-format FLAC on the FFmpeg host is ready gapless with its demuxer kept", .timeLimit(.minutes(3)))
@@ -87,6 +113,7 @@ struct PreloadNextPreparationTests {
         #expect(prepared.item.token == "b")
         #expect(prepared.hostKind == .ffmpeg)
         #expect(prepared.demuxer != nil)
+        #expect(prepared.reopen == nil)
         #expect(prepared.audioStreamIndex >= 0)
         #expect(prepared.sampleRate == 44100)
         #expect(prepared.channelLayout.channels == 2)

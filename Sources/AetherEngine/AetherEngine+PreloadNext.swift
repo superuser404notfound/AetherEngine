@@ -57,12 +57,22 @@ struct PreparedNext: @unchecked Sendable {
     let item: PreloadItem
     let hostKind: AudioOnlyHostKind
     let join: PreloadJoin
-    /// Kept only for a gapless join on the FFmpeg host, opened with its audio stream picked. Every other
-    /// join reopens the item, through AVQueuePlayer or through `load`.
+    /// Kept only for a gapless join on the FFmpeg host from a local file. Every other join reopens the
+    /// item, through AVQueuePlayer, through `load`, or through `reopen` at the join.
     let demuxer: Demuxer?
+    /// Set for a gapless FFmpeg join from a network source: the demux loop opens this at the current
+    /// item's end of file instead of a demuxer held open for the whole track.
+    let reopen: PreloadReopen?
     let audioStreamIndex: Int32
     let sampleRate: Int32
     let channelLayout: PreloadChannelLayout
+}
+
+/// What the demux loop needs to open a network item at the join, the way the preparation opened it.
+struct PreloadReopen: Sendable {
+    let url: URL
+    let httpHeaders: [String: String]
+    let profile: DemuxerOpenProfile
 }
 
 /// Where a preparation is. Reported to `preloadPreparationObserverForTesting` only.
@@ -169,10 +179,13 @@ extension AetherEngine {
         let currentHost: AudioOnlyHostKind = audioAVPlayerActive ? .avPlayer : .ffmpeg
         let currentIsCustomOrLive = customReader != nil || isLive
         let currentFormat = currentAudioOnlyFormat
-        let preferred = loadedOptions.preferredDecodePath
+        let options = loadedOptions
+        // The same profile `load` opens with (probe budget, sequential origin, decryption, session headers).
+        let profile = playbackOpenProfile(options: options)
         let observer = preloadPreparationObserverForTesting
         let task = Task { @MainActor [weak self] in
-            let outcome = await Self.probePreload(item: item, probe: probe, preferred: preferred, observer: observer)
+            let outcome = await Self.probePreload(item: item, probe: probe, profile: profile, options: options,
+                                                  observer: observer)
             guard let self, self.preloadPreparation?.id == id, !Task.isCancelled else {
                 Self.discard(probe, token: item.token, observer: observer)
                 return
@@ -190,11 +203,14 @@ extension AetherEngine {
                 currentHost: currentHost, nextHost: route.hostKind,
                 currentIsCustomOrLive: currentIsCustomOrLive, formatChange: formatChange,
                 rendererAcceptsFormatChange: Self.rendererAcceptsFormatChange)
-            let keepsDemuxer = join == .gapless && route.hostKind == .ffmpeg
+            let opensAtJoin = join == .gapless && route.hostKind == .ffmpeg
+            let keepsDemuxer = opensAtJoin && Self.preloadKeepsOpenDemuxer(url: item.url)
             if !keepsDemuxer { Self.discard(probe, token: item.token, observer: observer) }
+            let reopen = opensAtJoin && !keepsDemuxer
+                ? PreloadReopen(url: item.url, httpHeaders: item.httpHeaders, profile: profile) : nil
             EngineLog.emit("[AetherEngine] preloadNext ready: codec=\(route.audioCodecID.rawValue) -> \(route.hostKind == .avPlayer ? "AVPlayer" : "FFmpeg")\(route.dispatchLogNote), \(format.sampleRate) Hz \(format.channelLayout.channels) ch, join=\(join)\(formatChange ? " (format differs from the playing item)" : "") (token=\(item.token))", category: .engine)
             self.preparedNext = PreparedNext(
-                item: item, hostKind: route.hostKind, join: join, demuxer: keepsDemuxer ? probe : nil,
+                item: item, hostKind: route.hostKind, join: join, demuxer: keepsDemuxer ? probe : nil, reopen: reopen,
                 audioStreamIndex: outcome.audioStreamIndex, sampleRate: format.sampleRate,
                 channelLayout: format.channelLayout)
             self.preloadedNext = .ready(token: item.token, join: join)
@@ -202,10 +218,28 @@ extension AetherEngine {
         preloadPreparation = PreloadPreparationHandle(id: id, token: item.token, probe: probe, task: task)
     }
 
+    /// Whether a prepared demuxer may stay open until the join. Only for a local file: an open network
+    /// reader keeps its pump running, reads up to `streamHighWaterDefault` ahead and holds an
+    /// `OriginRequestBudget` ticket, which would take the playing item's uplink for the whole track.
+    /// AVIOReader has no way to park a reader after its probe, so a network item reopens at the join.
+    nonisolated static func preloadKeepsOpenDemuxer(url: URL) -> Bool {
+        url.isFileURL
+    }
+
+    /// The audio stream a `load` of the item would start on: the session's language and object-audio
+    /// preferences, no per-load override, else the container default.
+    nonisolated static func preloadAudioStreamIndex(tracks: [TrackInfo], defaultIndex: Int32,
+                                                    options: LoadOptions) -> Int32 {
+        selectAudioIndex(
+            tracks: tracks, override: nil, preferredLanguages: options.preferredAudioLanguages,
+            prefersObjectAudio: prefersObjectAudio(options), rendersDTSX: options.rendersDTSXObjectAudio,
+            defaultIndex: defaultIndex) ?? defaultIndex
+    }
+
     /// The warm, the open and the route check, all off the main actor. The open runs on the blocking
     /// executor, never on the playing host's demux queue, whose block does not return while it plays.
     private nonisolated static func probePreload(
-        item: PreloadItem, probe: Demuxer, preferred: DecodePath,
+        item: PreloadItem, probe: Demuxer, profile: DemuxerOpenProfile, options: LoadOptions,
         observer: (@Sendable (PreloadPreparationStep) -> Void)?
     ) async -> PreloadProbeOutcome {
         let failed = PreloadProbeOutcome(opened: false, route: nil, audioStreamIndex: -1, format: nil)
@@ -217,14 +251,15 @@ extension AetherEngine {
         return await BlockingWork.detached(priority: .utility) { [probe] in
             observer?(.probeOpening(token: item.token, queue: String(cString: __dispatch_queue_get_label(nil))))
             do {
-                try probe.open(url: item.url, extraHeaders: item.httpHeaders)
+                try probe.open(url: item.url, extraHeaders: item.httpHeaders, profile: profile)
             } catch {
                 return failed
             }
-            let index = probe.audioStreamIndex
+            let index = preloadAudioStreamIndex(
+                tracks: probe.audioTrackInfos(), defaultIndex: probe.audioStreamIndex, options: options)
             let route = audioOnlyRoute(
                 probe: probe, probeOpened: true, streamIndex: index, isCustomSource: false,
-                url: item.url, preferred: preferred)
+                url: item.url, preferred: options.preferredDecodePath)
             return PreloadProbeOutcome(
                 opened: true, route: route, audioStreamIndex: index,
                 format: preloadAudioFormat(demuxer: probe, streamIndex: index))
