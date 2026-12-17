@@ -3021,6 +3021,14 @@ public final class AetherEngine: ObservableObject {
     /// has no stored properties in extensions; the API lives in AetherEngine+PreloadNext.swift.
     @Published public internal(set) var preloadedNext: PreloadState = .none
     let didAdvanceSubject = PassthroughSubject<String, Never>()
+    /// The opened next item while the slot is `.ready`. The demux loop or the queue player takes it at the join.
+    var preparedNext: PreparedNext?
+    /// The preparation in flight, if any. Its id tells a finishing preparation whether it still owns the slot.
+    var preloadPreparation: PreloadPreparationHandle?
+    var preloadPreparationCounter: UInt64 = 0
+    /// Sample rate and layout of the audio-only item that is playing, recorded at its route decision.
+    var currentAudioOnlyFormat: PreloadAudioFormat?
+    var preloadPreparationObserverForTesting: (@Sendable (PreloadPreparationStep) -> Void)?
 
     /// Separates cache lifecycle callbacks from superseding sessions.
     var sessionCacheStatusToken: UInt64 = 0
@@ -5546,7 +5554,7 @@ public final class AetherEngine: ObservableObject {
         settleHeldExternalPlaybackEdgeBeforeFreshLoad(enteredAsRebuild: enteredAsRebuild)
         loadKeepsDynamicRange = keepsDynamicRange
         // A rebuild or reroute continues the same session, so its prepared next item stays valid.
-        if !keepsDynamicRange { preloadedNext = .none }
+        if !keepsDynamicRange { dropPreload() }
         let attempt = LoadAttempt()
         defer { if let gen = attempt.generation { waitingLoadGenerations.remove(gen) } }
         do {
@@ -6453,6 +6461,8 @@ public final class AetherEngine: ObservableObject {
             let route = Self.audioOnlyRoute(
                 probe: probe, probeOpened: probeOpened, streamIndex: resolvedInitialAudio,
                 isCustomSource: isCustomSource, url: url, preferred: options.preferredDecodePath)
+            currentAudioOnlyFormat = probeOpened
+                ? Self.preloadAudioFormat(demuxer: probe, streamIndex: resolvedInitialAudio) : nil
             let useNativeAudio = route.useNativeAudio
             EngineLog.emit("[AetherEngine] audio dispatch: codec=\(route.audioCodecID.rawValue) -> \(useNativeAudio ? "AVPlayer" : "FFmpeg")\(route.dispatchLogNote)", category: .engine)
             // A preserved video NativeAVPlayerHost from a native->native reload must be released before an audio
@@ -8895,7 +8905,7 @@ public final class AetherEngine: ObservableObject {
 
     public func stop(resetDisplayCriteria: Bool = true, finalTeardown: Bool? = nil) {
         cancelPendingAudioSelection()
-        preloadedNext = .none
+        dropPreload()
         releaseHeldPicture(reason: "stop")
         releaseOutgoingPicture(reason: "stop")
         nextLoadRequestsInPlaceItemHandover = false

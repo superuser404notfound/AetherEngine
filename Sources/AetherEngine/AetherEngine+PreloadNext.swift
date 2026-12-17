@@ -1,6 +1,7 @@
 import Foundation
 import AVFoundation
 import Combine
+import AetherLibavcodec
 
 /// The next track of an audio-only playlist, handed to the engine while the current one still plays.
 public struct PreloadItem: @unchecked Sendable {
@@ -39,6 +40,57 @@ public enum PreloadState: Equatable, Sendable {
     case failed(token: String)
 }
 
+/// The channel count and, for a native-order layout, its speaker mask (0 otherwise).
+struct PreloadChannelLayout: Equatable, Sendable {
+    var channels: Int32
+    var mask: UInt64
+}
+
+/// What the renderer would be asked to play for an audio-only item, read from its codec parameters.
+struct PreloadAudioFormat: Equatable, Sendable {
+    var sampleRate: Int32
+    var channelLayout: PreloadChannelLayout
+}
+
+/// The next item once its preparation finished. Held by the engine while the slot is `.ready`.
+struct PreparedNext: @unchecked Sendable {
+    let item: PreloadItem
+    let hostKind: AudioOnlyHostKind
+    let join: PreloadJoin
+    /// Kept only for a gapless join on the FFmpeg host, opened with its audio stream picked. Every other
+    /// join reopens the item, through AVQueuePlayer or through `load`.
+    let demuxer: Demuxer?
+    let audioStreamIndex: Int32
+    let sampleRate: Int32
+    let channelLayout: PreloadChannelLayout
+}
+
+/// Where a preparation is. Reported to `preloadPreparationObserverForTesting` only.
+enum PreloadPreparationStep: Equatable, Sendable {
+    case prewarmStarted(token: String)
+    case prewarmFinished(token: String)
+    /// `queue` is the label of the dispatch queue the open ran on.
+    case probeOpening(token: String, queue: String)
+    case discarded(token: String)
+}
+
+/// The preparation in flight. `probe` is marked closed on cancel; the task itself closes it once its
+/// open has returned, so a close never races an open that is still blocking.
+struct PreloadPreparationHandle {
+    let id: UInt64
+    let token: String
+    let probe: Demuxer
+    let task: Task<Void, Never>
+}
+
+/// What the off-main half of a preparation found.
+private struct PreloadProbeOutcome: @unchecked Sendable {
+    let opened: Bool
+    let route: AudioOnlyRouteDecision?
+    let audioStreamIndex: Int32
+    let format: PreloadAudioFormat?
+}
+
 /// What the engine does when the current item reaches its end.
 enum EndOfItemAction: Equatable {
     case publishEnded
@@ -54,15 +106,142 @@ extension AetherEngine {
     public func preloadNext(_ item: PreloadItem) {
         guard playbackBackend == .audio, !isLive, customReader == nil else {
             EngineLog.emit("[AetherEngine] preloadNext refused: not an audio-only VOD session (token=\(item.token))", category: .engine)
+            dropPreload()
             preloadedNext = .failed(token: item.token)
             return
         }
+        dropPreload()
         preloadedNext = .preparing(token: item.token)
+        startPreparation(item)
     }
 
     /// Drops the preloaded item. Safe to call at any time.
     public func cancelPreloadedNext() {
+        dropPreload()
+    }
+
+    /// Cancels a preparation in flight, closes a prepared demuxer and empties the slot.
+    func dropPreload() {
+        if let running = preloadPreparation {
+            preloadPreparation = nil
+            // Unblocks the open; the preparation's own task closes the probe once the open has returned.
+            running.probe.markClosed()
+            running.task.cancel()
+        }
+        if let prepared = preparedNext {
+            preparedNext = nil
+            Self.discard(prepared.demuxer, token: prepared.item.token, observer: preloadPreparationObserverForTesting)
+        }
         preloadedNext = .none
+    }
+
+    /// Whether `AudioOutput` can take a new sample rate or channel layout without a flush.
+    ///
+    /// No. `AudioOutput` hands every buffer straight to one `AVSampleBufferAudioRenderer` and never looks at
+    /// its format. The renderer configures the output for the format it was first fed, and its header says
+    /// that when the content no longer matches, the client should flush and re-enqueue so the hardware is
+    /// set up again (`AVSampleBufferAudioRendererOutputConfigurationDidChangeNotification`). Nothing here
+    /// observes that, so a mid-stream change would play on the old configuration or flush itself (AE#549).
+    nonisolated static let rendererAcceptsFormatChange = false
+
+    nonisolated static func preloadJoin(currentHost: AudioOnlyHostKind, nextHost: AudioOnlyHostKind,
+                                        currentIsCustomOrLive: Bool, formatChange: Bool,
+                                        rendererAcceptsFormatChange: Bool) -> PreloadJoin {
+        if currentIsCustomOrLive || currentHost != nextHost { return .fallback }
+        // AVQueuePlayer builds a render chain per item, so only the FFmpeg host's shared renderer cares.
+        if currentHost == .ffmpeg, formatChange, !rendererAcceptsFormatChange { return .fallback }
+        return .gapless
+    }
+
+    nonisolated static func preloadAudioFormat(demuxer: Demuxer, streamIndex: Int32) -> PreloadAudioFormat? {
+        guard streamIndex >= 0, let par = demuxer.stream(at: streamIndex)?.pointee.codecpar else { return nil }
+        let layout = par.pointee.ch_layout
+        let mask = layout.order == AV_CHANNEL_ORDER_NATIVE ? layout.u.mask : 0
+        return PreloadAudioFormat(
+            sampleRate: par.pointee.sample_rate,
+            channelLayout: PreloadChannelLayout(channels: layout.nb_channels, mask: mask))
+    }
+
+    private func startPreparation(_ item: PreloadItem) {
+        preloadPreparationCounter &+= 1
+        let id = preloadPreparationCounter
+        let probe = Demuxer()
+        let currentHost: AudioOnlyHostKind = audioAVPlayerActive ? .avPlayer : .ffmpeg
+        let currentIsCustomOrLive = customReader != nil || isLive
+        let currentFormat = currentAudioOnlyFormat
+        let preferred = loadedOptions.preferredDecodePath
+        let observer = preloadPreparationObserverForTesting
+        let task = Task { @MainActor [weak self] in
+            let outcome = await Self.probePreload(item: item, probe: probe, preferred: preferred, observer: observer)
+            guard let self, self.preloadPreparation?.id == id, !Task.isCancelled else {
+                Self.discard(probe, token: item.token, observer: observer)
+                return
+            }
+            self.preloadPreparation = nil
+            guard outcome.opened, let route = outcome.route, outcome.audioStreamIndex >= 0,
+                  let format = outcome.format else {
+                EngineLog.emit("[AetherEngine] preloadNext failed: \(item.url.lastPathComponent) did not open as audio (token=\(item.token))", category: .engine)
+                Self.discard(probe, token: item.token, observer: observer)
+                self.preloadedNext = .failed(token: item.token)
+                return
+            }
+            let formatChange = currentFormat != format
+            let join = Self.preloadJoin(
+                currentHost: currentHost, nextHost: route.hostKind,
+                currentIsCustomOrLive: currentIsCustomOrLive, formatChange: formatChange,
+                rendererAcceptsFormatChange: Self.rendererAcceptsFormatChange)
+            let keepsDemuxer = join == .gapless && route.hostKind == .ffmpeg
+            if !keepsDemuxer { Self.discard(probe, token: item.token, observer: observer) }
+            EngineLog.emit("[AetherEngine] preloadNext ready: codec=\(route.audioCodecID.rawValue) -> \(route.hostKind == .avPlayer ? "AVPlayer" : "FFmpeg")\(route.dispatchLogNote), \(format.sampleRate) Hz \(format.channelLayout.channels) ch, join=\(join)\(formatChange ? " (format differs from the playing item)" : "") (token=\(item.token))", category: .engine)
+            self.preparedNext = PreparedNext(
+                item: item, hostKind: route.hostKind, join: join, demuxer: keepsDemuxer ? probe : nil,
+                audioStreamIndex: outcome.audioStreamIndex, sampleRate: format.sampleRate,
+                channelLayout: format.channelLayout)
+            self.preloadedNext = .ready(token: item.token, join: join)
+        }
+        preloadPreparation = PreloadPreparationHandle(id: id, token: item.token, probe: probe, task: task)
+    }
+
+    /// The warm, the open and the route check, all off the main actor. The open runs on the blocking
+    /// executor, never on the playing host's demux queue, whose block does not return while it plays.
+    private nonisolated static func probePreload(
+        item: PreloadItem, probe: Demuxer, preferred: DecodePath,
+        observer: (@Sendable (PreloadPreparationStep) -> Void)?
+    ) async -> PreloadProbeOutcome {
+        let failed = PreloadProbeOutcome(opened: false, route: nil, audioStreamIndex: -1, format: nil)
+        observer?(.prewarmStarted(token: item.token))
+        // Declines on its own when the origin has no free request slot, and does nothing for a file URL.
+        _ = await prewarm(url: item.url, httpHeaders: item.httpHeaders)
+        observer?(.prewarmFinished(token: item.token))
+        guard !Task.isCancelled else { return failed }
+        return await BlockingWork.detached(priority: .utility) { [probe] in
+            observer?(.probeOpening(token: item.token, queue: String(cString: __dispatch_queue_get_label(nil))))
+            do {
+                try probe.open(url: item.url, extraHeaders: item.httpHeaders)
+            } catch {
+                return failed
+            }
+            let index = probe.audioStreamIndex
+            let route = audioOnlyRoute(
+                probe: probe, probeOpened: true, streamIndex: index, isCustomSource: false,
+                url: item.url, preferred: preferred)
+            return PreloadProbeOutcome(
+                opened: true, route: route, audioStreamIndex: index,
+                format: preloadAudioFormat(demuxer: probe, streamIndex: index))
+        }.value
+    }
+
+    private nonisolated static func discard(_ demuxer: Demuxer?, token: String,
+                                            observer: (@Sendable (PreloadPreparationStep) -> Void)?) {
+        guard let demuxer else {
+            observer?(.discarded(token: token))
+            return
+        }
+        demuxer.markClosed()
+        BlockingWork.detached {
+            demuxer.close()
+            observer?(.discarded(token: token))
+        }
     }
 
     /// Fires with the token of the preloaded item once the engine has moved to it. Fires after the
@@ -90,7 +269,8 @@ extension AetherEngine {
         case .none:
             return
         }
-        preloadedNext = .none
+        // The join has taken `preparedNext` by now if it needed it; whatever is left is dropped.
+        dropPreload()
         didAdvanceSubject.send(token)
     }
 }
