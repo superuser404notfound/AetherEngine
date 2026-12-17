@@ -2380,7 +2380,12 @@ extension AetherEngine {
     /// anything reads the policy. Not during the MAT detour, whose own link reads like the setting.
     func resolveBitstreamContinuousAudio() async {
         guard loadedOptions.audioBitstreamPassthrough, !loadedOptions.isLive, !bitstreamPrepareInFlight,
-              BitstreamOutput.routeIsHDMI else { return }
+              !bitstreamContinuousAudioCheckRunning, BitstreamOutput.routeIsHDMI else { return }
+        bitstreamContinuousAudioCheckRunning = true
+        defer {
+            bitstreamContinuousAudioCheckRunning = false
+            bitstreamContinuousAudioCheckedAt = Date()
+        }
         let result = OSAllocatedUnfairLock(initialState: false)
         await performRendererAudioSessionActivation {
             let on = BitstreamOutput.continuousAudioIsOn()

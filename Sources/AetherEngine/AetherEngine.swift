@@ -3195,6 +3195,8 @@ public final class AetherEngine: ObservableObject {
     var bitstreamCheckedTransports: [BitstreamTransport: Bool] = [:]
     /// This load's ruling on Continuous Audio Connection, nil until made (`resolveBitstreamContinuousAudio`).
     var bitstreamContinuousAudio: Bool?
+    var bitstreamContinuousAudioCheckRunning = false
+    var bitstreamContinuousAudioCheckedAt: Date?
 
     /// #364: the one narrow write into `loadedOptions` outside a load, so a mid-session teletext page
     /// change survives the internal reopens that replay these options (audio switch, background
