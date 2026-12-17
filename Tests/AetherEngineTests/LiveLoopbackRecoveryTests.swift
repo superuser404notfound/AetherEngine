@@ -1,4 +1,5 @@
 import AVFoundation
+import Combine
 import Darwin
 import Foundation
 import Testing
@@ -187,6 +188,9 @@ struct LiveLoopbackRecoveryTests {
         options.suppressDisplayCriteria = true
         try await engine.load(source: .custom(feed, formatHint: "flv"), options: options)
         let host = try #require(engine.nativeHost)
+        var moves: [LiveResumeClamp] = []
+        let subscription = engine.liveResumeClamped.sink { moves.append($0) }
+        defer { subscription.cancel() }
         let item = host.itemGeneration
         if !outage {
             // Refresh the source finalize clock once playback is rolling so slow startup cannot
@@ -196,7 +200,11 @@ struct LiveLoopbackRecoveryTests {
         } else {
             try await waitFor { host.renderedTime > 1 }
         }
-        try await waitFor { outage ? engine.liveOutageResumeWatcher != nil : engine.isBuffering }
+        // A slow playlist refresh can briefly stall at the first gate (3.99 s on CI).
+        // Drain the segment released above before handing the producer its backlog.
+        try await waitFor {
+            outage ? engine.liveOutageResumeWatcher != nil : engine.isBuffering && host.renderedTime > 5
+        }
         let held = host.renderedTime
         let seekGenBefore = engine.currentSeekGeneration
         let duration = try #require(engine.liveTargetDurationSeconds)
@@ -207,6 +215,9 @@ struct LiveLoopbackRecoveryTests {
             host.timeControlStatus == .playing && !host.seekInFlight && host.renderedTime > held + advance
         }
         let landed = host.avPlayer.currentTime().seconds
+        // Generations are allocated across all hosts, including other tests on this runner.
+        let landedItem = host.itemGeneration
+        #expect((landedItem != item) == outage)
         let edgeAtLanding = try #require(engine.nativeVideoSession?.residentCeilingOutputSeconds())
         let itemEdgeAtLanding = host.seekableEnd
         let expected = mode == .liveOnly ? edgeAtLanding - 3 * duration : held
@@ -225,10 +236,18 @@ struct LiveLoopbackRecoveryTests {
             + "expected=\(String(format: "%.2f", expected)) landed=\(String(format: "%.2f", landed)) "
             + "settled=\(String(format: "%.2f", settled)) jumps=\(jumps) pendingAfter=\(pendingAfter)"
         )
-        #expect(host.itemGeneration == item + (outage ? 1 : 0))
+        #expect(host.itemGeneration == landedItem)
         #expect(abs(landed - expected) < 2)
         let expectedJumps: UInt64 = (!outage && mode == .liveOnly) ? 1 : 0
         #expect(jumps == expectedJumps)
+        if mode == .liveOnly {
+            let move = try #require(moves.first)
+            #expect(moves.count == 1)
+            #expect(abs(move.skippedSeconds - (expected - held)) < duration)
+            #expect(move.behindLiveSeconds == 0)
+        } else {
+            #expect(moves.isEmpty)
+        }
         #expect(!pendingAfter)
         #expect(settled - landed < 3.5, "no second catch-up jump after fresh segments arrive")
     }
@@ -249,7 +268,7 @@ struct LiveLoopbackRecoveryTests {
         let item = host.itemGeneration
         try await waitFor { host.renderedTime > 2.5 }
         origin.release(upTo: stage1Refresh)
-        try await waitFor { engine.isBuffering }
+        try await waitFor { engine.isBuffering && host.renderedTime > 5 }
         let held = host.renderedTime
         let seekGenBefore = engine.currentSeekGeneration
         let duration = try #require(engine.liveTargetDurationSeconds)

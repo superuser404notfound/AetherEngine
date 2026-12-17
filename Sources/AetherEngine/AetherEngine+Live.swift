@@ -590,8 +590,13 @@ extension AetherEngine {
                   self.currentSeekGeneration == pending.seek, self.shouldCatchUpLive,
                   self.state == .playing, host.timeControlStatus == .playing, !host.seekInFlight,
                   let edge = self.currentItemLiveEdgeTime, min(edge, target) > self.currentTime else { return }
-            // The source can keep gaining on the playlist throughout a reconnect.
-            await self.seekToLiveEdge(offsetSeconds: max(0, edge - target))
+            let from = self.currentTime
+            let offset = max(0, edge - target)
+            await self.seekToLiveEdge(offsetSeconds: offset)
+            guard self.nativeHost === host, host.itemGeneration == pending.item,
+                  self.currentSeekGeneration == pending.seek &+ 1, self.currentTime > from else { return }
+            self.liveResumeClamped.send(LiveResumeClamp(
+                skippedSeconds: self.currentTime - from, behindLiveSeconds: offset))
         }
     }
 

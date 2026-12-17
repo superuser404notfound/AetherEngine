@@ -318,13 +318,13 @@ Once a session has verified replay, a later source-open exhaustion keeps this sa
 
 ### Live: a resume that had to move
 
-**What the host must do:** subscribe to `liveResumeClamped` and tell the viewer that the resume moved, or set `clampsLiveResumeToWindow = false` and own the decision.
+**What the host must do:** subscribe to `liveResumeClamped` and tell the viewer when the resume moves. Hosts that manage their own position can disable the pause clamp and stall recovery independently.
 
 ```swift
 player.liveResumeClamped          // PassthroughSubject<LiveResumeClamp, Never>; one subscription per engine, no replay
 
 public struct LiveResumeClamp {
-    public let skippedSeconds: Double      // content the sliding window took while the session was paused
+    public let skippedSeconds: Double      // content skipped by the resume
     public let behindLiveSeconds: Double   // where the resume landed; 0 for an edge snap
 }
 ```
@@ -333,7 +333,9 @@ A session paused for longer than its DVR depth has lost the position it was park
 
 It exists so the host can tell the viewer; without it, the resume moves silently ([measurements.md › Live resume clamp](measurements.md#live-resume-clamp)). Both fields are ready to show, with no arithmetic against a window the host cannot see: "you missed fourteen seconds", or "continuing twenty-five seconds behind live".
 
-A host that owns the decision sets `LoadOptions.clampsLiveResumeToWindow = false` instead. It gets a log line naming the deferral, and nothing fires.
+`LoadOptions.clampsLiveResumeToWindow = false` leaves pause recovery to the host. The engine logs the deferral.
+
+[Live-only catch-up](#catching-up-after-a-stall) also sends this event. An outage swap reports the target when the engine replaces the item. The playlist may grow during the swap and AVPlayer can start on a segment boundary. `behindLiveSeconds` is zero for a join at the item's live edge. Set `LoadOptions.rejoinsLiveEdgeAfterStall = false` to keep the held position after buffering and outages.
 
 ### The system asks for captions
 
@@ -1783,7 +1785,7 @@ Hosts can supply other positive limits. Ordinary subtitle selection behaves as b
 | `liveSourceReset` | The [retune contract](#live-the-retune-request). |
 | `liveReopenURL` | `(@Sendable (URL) -> URL?)?`. The URL to open when the engine opens a live URL source again inside one session. See [Live: a one-shot live URL](#live-a-one-shot-live-url). |
 | `liveSourceReplayExhausted` | Verified replay exhausted one bounded recovery round. Cached DVR stays readable; retry via `retryLiveSourceRecovery()` under the host's backoff without losing packet history. See [exhausted verified replay](#live-exhausted-verified-replay). |
-| `liveResumeClamped`, `LiveResumeClamp` | A resume that found the playhead outside the window and moved it; see [a resume that had to move](#live-a-resume-that-had-to-move). |
+| `liveResumeClamped`, `LiveResumeClamp` | Reports a forward move after a pause, stall or outage. See [a resume that had to move](#live-a-resume-that-had-to-move). |
 | `liveScrubThumbnail(atSessionSeconds:maxWidth:)` | Still on the live session axis, decoded from what the session already holds. A native session reads its DVR segment cache; a software session reads its DVR packet ring (#544). So a tuner channel the box decodes in software has a scrub preview too. |
 | `$playlistShiftSeconds` | Seconds the producer subtracted from source PTS. Published values already add it back; it is exposed for hosts pairing their own samples against AVPlayer's raw clock. |
 | `HLSLiveIngestReader(playlistURL:)`, `HLSLiveIngestReader(playlistURL:httpHeaders:diagnosticContext:)` | The ready-made `IOReader` for ingesting an upstream HLS playlist directly (MPEG-TS or fMP4 segments), with AES-128 clear-key and SSAI handling. See below. |

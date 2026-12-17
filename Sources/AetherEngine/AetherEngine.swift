@@ -2249,8 +2249,7 @@ public final class AetherEngine: ObservableObject {
         return true
     }
 
-    /// AE#444 follow-up (Sodalite#104): fires when a resume found the playhead outside the DVR window
-    /// and moved it forward.
+    /// Fires when a resume moves forward after a pause (AE#444) or live-only stall (AE#1304).
     ///
     /// The clamp itself has been right since AE#444 and is the only sane thing to do: a session paused
     /// for longer than its own buffer depth has had the position it was parked on evicted by the
@@ -4443,6 +4442,8 @@ public final class AetherEngine: ObservableObject {
         if session.liveOutageProductionResumed {
             // ENDLIST makes the old item's edge the held frame. Only the producer
             // can say how much new media is available before we replace that item.
+            // AE#446 measured recoveryRejoinPosition reading zero distance here,
+            // joining the edge and discarding the rewind the viewer had kept.
             // When fresh media already clears HOLD-BACK past the held frame, drop the
             // override so AVPlayer joins the latest edge minus HOLD-BACK on load instead
             // of pinning a mid-burst snapshot. Otherwise keep the held frame so DVR,
@@ -4459,8 +4460,15 @@ public final class AetherEngine: ObservableObject {
             session.clearLiveOutageEndlist()
             liveRejoinAuditUntil = Date().addingTimeInterval(20)
             liveRejoinAuditLastEmit = nil
+            let oldItem = nativeHost?.itemGeneration
             reloadStalledConsumerItem(position: heldPosition, allowPausedConsumer: true,
                                       liveRejoinOverride: overridePosition)
+            if let catchUpTarget, let host = nativeHost, host.itemGeneration != oldItem {
+                // The new playlist can grow during the swap. Report the target at
+                // hand-off, just as the pause clamp reports its requested position.
+                liveResumeClamped.send(LiveResumeClamp(
+                    skippedSeconds: catchUpTarget - heldPosition, behindLiveSeconds: 0))
+            }
             return true
         }
         guard liveOutageResumeWatcher == nil else { return true }
@@ -11044,11 +11052,10 @@ public final class AetherEngine: ObservableObject {
     }
 }
 
-/// AE#444 follow-up (Sodalite#104): what a resume after a long pause had to do, for a host that wants
-/// to say so.
+/// How far a resume moved after a pause or a live-only interruption.
 public struct LiveResumeClamp: Sendable, Equatable {
-    /// Seconds the playhead was moved FORWARD: the content the sliding window took while the session
-    /// was paused, which is what the viewer does not get to see.
+    /// Seconds skipped by the resume. An outage swap reports the target at hand-off,
+    /// before the replacement item chooses its starting segment.
     public let skippedSeconds: Double
     /// How far behind the live edge the resumed position is. Zero when the clamp was an edge snap,
     /// which is what a live-only session with no DVR window gets.

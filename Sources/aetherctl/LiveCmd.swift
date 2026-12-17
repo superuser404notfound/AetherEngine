@@ -875,7 +875,8 @@ private func liveFreezeTest(url: URL, seconds playSeconds: Double, dvrWindow: Do
     // the closed window to its end while the source, once it returns, has moved a backlog ahead of it.
     options.dvrWindowSeconds = liveOnly ? nil : dvrWindow
     if liveOnly {
-        print("  live-only: LoadOptions.dvrWindowSeconds = nil (the session advertises no rewind)")
+        options.rejoinsLiveEdgeAfterStall = false
+        print("  live-only: no DVR window, host owns rewind (rejoinsLiveEdgeAfterStall = false)")
     }
     // AE#454: the master route is the DEVICE default for a live session with any subtitle track (and
     // on tvOS for every HEVC one), and it is the route the harness never exercised: `useMaster=false`
