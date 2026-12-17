@@ -1487,20 +1487,23 @@ Those runs predate the decoder in FFmpeg. The activator still runs for a rendere
 
 ### Bitstream passthrough to the receiver (tvOS, experimental)
 
-`LoadOptions.audioBitstreamPassthrough` sends AC-3, E-AC-3 and DTS to the receiver undecoded, so the receiver decodes the original track and shows its format. Off by default. TrueHD stays decoded by the engine (see the table).
+`LoadOptions.audioBitstreamPassthrough` sends AC-3, E-AC-3 and DTS to the receiver undecoded, so the receiver decodes the original track and shows its format. Off by default. `audioBitstreamPassthroughLossless` adds TrueHD and DTS-HD whole, for an AV receiver on the Apple TV's own HDMI output.
 
 **How it works.** tvOS has no API for a compressed HDMI stream, but it passes PCM to HDMI unchanged. FFmpeg's `spdif` muxer (FFmpegBuild 4.2.0) wraps each frame into an IEC 61937 burst, which is the compressed stream disguised as PCM. The receiver finds the burst's sync words and decodes what is inside. The bursts go to the sample-buffer renderer as 16-bit PCM:
 
-| Codec | Sent as |
-| --- | --- |
-| AC-3 | stereo at the source rate |
-| E-AC-3, with or without Atmos (JOC) | stereo at four times the source rate (192 kHz) |
-| DTS, DTS-HD MA / HRA, DTS:X | the DTS core, stereo at the source rate. The receiver shows DTS 5.1 |
-| TrueHD, with or without Atmos | not sent. The engine decodes it as without the option, and its object renderer takes Atmos |
+| Codec | Sent as | With `audioBitstreamPassthroughLossless` |
+| --- | --- | --- |
+| AC-3 | stereo at the source rate | same |
+| E-AC-3, with or without Atmos (JOC) | stereo at four times the source rate (192 kHz) | same |
+| DTS core | stereo at the source rate | same |
+| DTS-HD MA / HRA, DTS:X | its DTS core, so the receiver shows DTS 5.1 | whole, as type IV at 192 kHz stereo. A frame too large for that goes as its core |
+| TrueHD, with or without Atmos | not sent: the engine decodes it, its object renderer takes Atmos | whole, in Dolby MAT frames over eight channels at 192 kHz, if tvOS grants eight channels |
 
-**Why DTS goes as its core.** The muxer can pack DTS-HD (type IV, stereo at 192 kHz), but neither Sonos decodes it, and the core is what every DTS receiver understands. A lossless DTS:X stream is usually larger than the 192 kHz stereo transport (about 6 Mbit/s) anyway, so the muxer would fall back to the core for much of it.
+**Why DTS goes as its core by default.** The muxer packs DTS-HD (type IV, stereo at 192 kHz), but neither Sonos decodes it, and the core is what every DTS receiver understands. A lossless DTS:X stream is usually larger than the 192 kHz stereo transport (about 6 Mbit/s) anyway, so the muxer would fall back to the core for much of it.
 
-**Why TrueHD stays decoded.** Its transport is a Dolby MAT frame of fixed size, 24.5 Mbit/s whatever the track's own rate, which needs eight PCM channels at 192 kHz reaching the receiver bit for bit. tvOS grants as many PCM channels as the HDMI sink reports. Behind a TV on eARC that was 6 (Sonos Arc), and on the Beam the 8 granted channels arrived as "Multichannel PCM 5.1, no audio", although the Beam itself decodes TrueHD from other sources. The muxer keeps the packing (`SpdifMuxer.Codec.trueHD`) for a route that can be shown to carry it.
+**Why TrueHD stays decoded by default.** Its transport is a Dolby MAT frame of fixed size, 24.5 Mbit/s whatever the track's own rate, which needs eight PCM channels at 192 kHz reaching the receiver bit for bit. tvOS grants as many PCM channels as the HDMI sink reports. Behind a TV on eARC that was 6 (Sonos Arc), and on the Beam the 8 granted channels arrived as "Multichannel PCM 5.1, no audio", although the Beam itself decodes TrueHD from other sources. Plain eight-channel PCM (a tone on each channel) arrived at the Beam as "Multichannel PCM 5.1" too, and at 192 kHz as "5.1, no audio", so the mixdown happens behind the Apple TV, in the TV or the soundbar. A TV's audio passthrough setting does not change it: it applies to a stream the source marks as compressed, and an app can only send PCM.
+
+**The lossless option.** Built for an AV receiver connected to the Apple TV directly, which none of the test setups had, so it is untested on the hardware it is for. Before the producer is built, the engine asks tvOS for eight output channels (`BitstreamOutput.grantsEightChannels`) and clears the preference again. Fewer than eight (6 behind the Arc's TV) proves the transport cannot get through, and TrueHD decodes as without the option. Eight does not prove it can: on the Beam they were granted and mixed down after. So the option stays a user's choice, and the log names the grant (`eight-channel check: tvOS grants N`). DTS-HD needs no extra channels; both Sonos stayed silent on its bursts. TrueHD's eight-channel transport gets no pause bursts in holes.
 
 **Route.** A load with the option and one of these codecs on an HDMI-only route takes the FFmpeg host: the audio-only host without a picture, the software host under one. A picture that only the native route can show (a Dolby Vision layer the software path drops) keeps the native route and decodes its audio. Any other route (AirPlay, Bluetooth, the TV's speakers) decodes as before, because there the bursts would play as noise.
 
@@ -1508,7 +1511,7 @@ Those runs predate the decoder in FFmpeg. The activator still runs for a rendere
 
 **What the session has to do.** Measured on an Apple TV 4K (tvOS 27.3) into a Sonos Beam and a Sonos Arc, both behind a TV on eARC:
 
-- No channel preference. `setPreferredOutputNumberOfChannels(2)`, the bursts' own count, turned them into plain "PCM 2.0" at the receiver; with the preference cleared to 0 the same bursts arrived as Dolby 5.1.
+- No channel preference. `setPreferredOutputNumberOfChannels(2)`, the bursts' own count, turned them into plain "PCM 2.0" at the receiver; with the preference cleared to 0 the same bursts arrived as Dolby 5.1. TrueHD's transport asks for eight, after the sample rate.
 - A few seconds of Dolby MAT first. After the HDMI link renegotiated over PCM (a wake from sleep, a channel change) the bursts arrived as PCM, and nothing the app can read tells the two states apart. The engine plays the silent Atmos stream for 4 s, then waits 2 s: bursts that started right after it left the receiver on "No audio" for the whole stream.
 - The sample rate last, after the MAT detour. 192 kHz set before it gave "No audio" for E-AC-3.
 

@@ -60,7 +60,7 @@ enum BitstreamOutput {
     #if os(tvOS)
     /// Channel count, MAT detour, sample rate, in that order. Runs before the renderer's first sample.
     @MainActor
-    static func prepare(sampleRate: Int) async {
+    static func prepare(sampleRate: Int, channels: Int = 2) async {
         let session = AVAudioSession.sharedInstance()
         let started = Date()
         clearChannelPreference(session)
@@ -71,12 +71,38 @@ enum BitstreamOutput {
         do { try session.setPreferredSampleRate(Double(sampleRate)) } catch {
             EngineLog.emit("[Passthrough] sample rate \(sampleRate) refused: \(error)", category: .engine)
         }
+        // TrueHD's transport: eight channels, asked after the rate (the order that landed 8 at 192 kHz).
+        // Two-channel bursts keep no preference at all (`clearChannelPreference`).
+        if channels > 2 {
+            ChannelPreferenceLedger.shared.noteBeforeWrite(preferredNow: session.preferredOutputNumberOfChannels)
+            do { try session.setPreferredOutputNumberOfChannels(channels) } catch {
+                EngineLog.emit("[Passthrough] \(channels) channels refused: \(error)", category: .engine)
+            }
+        }
         try? await Task.sleep(nanoseconds: UInt64(settleSeconds * 1_000_000_000))
         EngineLog.emit(
             "[Passthrough] output ready in \(Int(Date().timeIntervalSince(started) * 1000))ms: "
             + "rate \(session.sampleRate) (asked \(sampleRate)) channels \(session.outputNumberOfChannels) "
             + "ports \(session.currentRoute.outputs.map(\.portName))",
             category: .engine)
+    }
+
+    /// Asks for eight output channels and reads what tvOS grants, then clears the preference again.
+    /// Runs on the session transition queue, before the passthrough producer is built. Fewer than eight
+    /// (6 behind a TV that reports 5.1 PCM) proves TrueHD's transport cannot get through; eight does not
+    /// prove it can.
+    nonisolated static func grantsEightChannels() -> Bool {
+        let session = AVAudioSession.sharedInstance()
+        do { try session.setActive(true) } catch {
+            EngineLog.emit("[Passthrough] eight-channel check: activation failed: \(error)", category: .engine)
+        }
+        ChannelPreferenceLedger.shared.noteBeforeWrite(preferredNow: session.preferredOutputNumberOfChannels)
+        try? session.setPreferredOutputNumberOfChannels(8)
+        let granted = session.outputNumberOfChannels
+        clearChannelPreference(session)
+        EngineLog.emit("[Passthrough] eight-channel check: tvOS grants \(granted) "
+                       + (granted >= 8 ? "(TrueHD goes whole)" : "(TrueHD decodes)"), category: .engine)
+        return granted >= 8
     }
 
     /// "No preference" (0). A preference of 2, the bursts' own count, still reached a Sonos Arc and Beam

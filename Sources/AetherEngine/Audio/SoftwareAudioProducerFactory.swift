@@ -15,9 +15,8 @@ import AetherLibavutil
 @MainActor
 struct SoftwareAudioProducerFactory {
     var objectAudioRendering: ObjectAudioRendering
-    /// From `LoadOptions.audioBitstreamPassthrough`: AC-3, E-AC-3 and DTS go to an HDMI receiver as
-    /// IEC 61937 bursts instead of any decode.
-    var bitstreamPassthrough: Bool = false
+    /// The codecs that go to an HDMI receiver as IEC 61937 bursts instead of any decode.
+    var bitstreamPassthrough: BitstreamPassthroughPolicy = .off
     /// From `LoadOptions.rendersDTSXObjectAudio`: false keeps DTS on the PCM decode (AE#1060).
     var rendersDTSXObjectAudio: Bool
     var audioShaping: AudioShaping
@@ -38,7 +37,7 @@ struct SoftwareAudioProducerFactory {
         guard let stream = dem.stream(at: streamIndex), let par = stream.pointee.codecpar else {
             throw AudioDecoderError.noCodecParameters
         }
-        if bitstreamPassthrough, !isLive, let codec = SoftwareBitstreamPassthrough.codec(for: par.pointee.codec_id, profile: par.pointee.profile) {
+        if !isLive, let codec = bitstreamPassthrough.codec(for: par.pointee.codec_id, profile: par.pointee.profile) {
             if let refusal = BitstreamOutput.routeRefusal {
                 EngineLog.emit("\(logPrefix) audio: bitstream passthrough asked for, but \(refusal); decoding",
                                category: .swPlayback)

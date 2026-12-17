@@ -1,4 +1,5 @@
 import Foundation
+import os
 import AVFoundation
 import Combine
 import AetherLibavformat
@@ -2333,8 +2334,9 @@ extension AetherEngine {
             await performRendererAudioSessionActivation {
                 AetherEngine.applyRendererAudioSessionWithoutChannelPreference()
             }
-            if let rate = bitstreamPassthroughOutputRate(audioSourceStreamIndex: audioSourceStreamIndex) {
-                await BitstreamOutput.prepare(sampleRate: rate)
+            if let (codec, sourceRate) = bitstreamPassthroughCodec(audioSourceStreamIndex: audioSourceStreamIndex) {
+                await BitstreamOutput.prepare(sampleRate: codec.outputSampleRate(sourceSampleRate: sourceRate),
+                                              channels: codec.channels)
             }
             return
         }
@@ -2348,34 +2350,46 @@ extension AetherEngine {
         #endif
     }
 
+    /// This load's passthrough codecs, off on a route that cannot take bursts.
+    var bitstreamPolicy: BitstreamPassthroughPolicy {
+        guard loadedOptions.audioBitstreamPassthrough, BitstreamOutput.routeTakesBitstream else { return .off }
+        return BitstreamPassthroughPolicy(enabled: true, lossless: loadedOptions.audioBitstreamPassthroughLossless,
+                                          eightChannels: bitstreamEightChannelGrant ?? false)
+    }
+
+    /// Asks tvOS for eight output channels once per load, and only when a lossless policy would send this
+    /// codec as TrueHD's eight-channel transport. Before the producer is built, so a refused grant
+    /// decodes the track instead of sending bursts the route would mix down.
+    func resolveBitstreamEightChannelGrant(codecID: AVCodecID) async {
+        guard bitstreamEightChannelGrant == nil, loadedOptions.audioBitstreamPassthrough,
+              loadedOptions.audioBitstreamPassthroughLossless, BitstreamOutput.routeTakesBitstream,
+              BitstreamPassthroughPolicy.wantsEightChannels(codecID: codecID) else { return }
+        #if os(tvOS)
+        let result = OSAllocatedUnfairLock(initialState: false)
+        await performRendererAudioSessionActivation {
+            let granted = BitstreamOutput.grantsEightChannels()
+            result.withLock { $0 = granted }
+        }
+        bitstreamEightChannelGrant = result.withLock { $0 }
+        #else
+        bitstreamEightChannelGrant = false
+        #endif
+    }
+
     /// Whether this load's active audio track will take the bitstream passthrough route.
     func bitstreamPassthroughCandidate(audioSourceStreamIndex: Int32? = nil) -> Bool {
-        guard loadedOptions.audioBitstreamPassthrough, BitstreamOutput.routeTakesBitstream else { return false }
+        bitstreamPassthroughCodec(audioSourceStreamIndex: audioSourceStreamIndex) != nil
+    }
+
+    /// The passthrough codec of this load's audio track, nil off that route.
+    func bitstreamPassthroughCodec(audioSourceStreamIndex: Int32? = nil) -> (codec: SpdifMuxer.Codec, sampleRate: Int)? {
+        let policy = bitstreamPolicy
+        guard policy.enabled else { return nil }
         let lookupIndex = audioSourceStreamIndex.flatMap { Int(exactly: $0) } ?? activeAudioTrackIndex
-        guard let index = lookupIndex, let track = audioTracks.first(where: { $0.id == index }) else { return false }
-        return Self.bitstreamPassthroughCodec(track) != nil
+        guard let index = lookupIndex, let track = audioTracks.first(where: { $0.id == index }),
+              let codec = policy.codec(for: track) else { return nil }
+        return (codec, track.sampleRate > 0 ? track.sampleRate : 48_000)
     }
-
-    /// The PCM rate the passthrough bursts of this load's audio track play at, nil off that route.
-    func bitstreamPassthroughOutputRate(audioSourceStreamIndex: Int32? = nil) -> Int? {
-        guard bitstreamPassthroughCandidate(audioSourceStreamIndex: audioSourceStreamIndex) else { return nil }
-        let lookupIndex = audioSourceStreamIndex.flatMap { Int(exactly: $0) } ?? activeAudioTrackIndex
-        guard let track = audioTracks.first(where: { $0.id == lookupIndex }) else { return nil }
-        guard let codec = Self.bitstreamPassthroughCodec(track) else { return nil }
-        return codec.outputSampleRate(sourceSampleRate: track.sampleRate > 0 ? track.sampleRate : 48_000)
-    }
-
-    /// The passthrough codec for a published track, read off its codec name and profile the way the
-    /// producer reads them off the stream.
-    nonisolated static func bitstreamPassthroughCodec(_ track: TrackInfo) -> SpdifMuxer.Codec? {
-        switch track.codec.lowercased() {
-        case "ac3": return .ac3
-        case "eac3": return .eac3
-        case "dts", "dca": return .dts
-        default: return nil
-        }
-    }
-
 
     /// Kept platform-independent so the ownership gate can be exercised without an audio session.
     func performRendererAudioSessionActivation(_ operation: @escaping @Sendable () async -> Void) async {
@@ -2545,7 +2559,7 @@ extension AetherEngine {
         host.videoProcessingPlan = processingRebuild.plan
         host.elType = elType ?? sourceElType
         host.objectAudioRendering = loadedOptions.objectAudioRendering
-        host.bitstreamPassthrough = loadedOptions.audioBitstreamPassthrough
+        host.bitstreamPassthrough = bitstreamPolicy
         host.rendersDTSXObjectAudio = loadedOptions.rendersDTSXObjectAudio
         host.setAudioDelay(loadedOptions.audioDelaySeconds)   // AE#464: before the decoder opens
         host.audioShaping = loadedOptions.audioShaping        // AE#923: likewise
@@ -2841,7 +2855,7 @@ extension AetherEngine {
         host.normalizationGainDB = loadedOptions.normalizationGainDB
         host.objectAudioRendering = loadedOptions.objectAudioRendering
         host.rendersDTSXObjectAudio = loadedOptions.rendersDTSXObjectAudio
-        host.bitstreamPassthrough = loadedOptions.audioBitstreamPassthrough
+        host.bitstreamPassthrough = bitstreamPolicy
         self.audioHost = host
         startNowPlayingPublisher(.audioFFmpeg, sessionCenter: nil)
         applyDesiredVolume(to: host)

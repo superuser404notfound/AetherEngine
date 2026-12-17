@@ -3186,6 +3186,10 @@ public final class AetherEngine: ObservableObject {
         didSet { recomputeVideoRoute(); recomputeAudioDelivery() }
     }
 
+    /// Whether tvOS granted TrueHD's eight passthrough channels on this load, nil until asked
+    /// (`resolveBitstreamEightChannelGrant`). Cleared with every load, since the route can change between.
+    var bitstreamEightChannelGrant: Bool?
+
     /// #364: the one narrow write into `loadedOptions` outside a load, so a mid-session teletext page
     /// change survives the internal reopens that replay these options (audio switch, background
     /// reload). Without it the page would silently revert to the load-time value on the next reopen,
@@ -5787,6 +5791,7 @@ public final class AetherEngine: ObservableObject {
         }
         loadedURL = url
         loadedOptions = options
+        bitstreamEightChannelGrant = nil
         // AE#792: a fresh store per load, so a header rotated on the previous session can never reach
         // this one through a reader that outlived it.
         sessionRequestHeaders = RequestHeaderStore(options.httpHeaders)
@@ -6483,8 +6488,10 @@ public final class AetherEngine: ObservableObject {
                 } ?? false
             } ?? false
             // AVPlayer decodes; only the FFmpeg host can hand the receiver the undecoded stream.
-            let passthroughTakesFFmpeg = options.audioBitstreamPassthrough
-                && SoftwareBitstreamPassthrough.codec(for: audioCodecID) != nil && BitstreamOutput.routeTakesBitstream
+            await resolveBitstreamEightChannelGrant(codecID: audioCodecID)
+            let audioProfile = probe.stream(at: resolvedInitialAudio)?.pointee.codecpar?.pointee.profile
+                ?? AV_PROFILE_UNKNOWN
+            let passthroughTakesFFmpeg = bitstreamPolicy.codec(for: audioCodecID, profile: audioProfile) != nil
             let useNativeAudio = !passthroughTakesFFmpeg && Self.audioOnlyUsesAVPlayer(
                 codecID: audioCodecID, isCustomSource: isCustomSource,
                 flacBlocksTooSmall: flacBlocksTooSmall, flacFramesMistimed: flacFramesMistimed,
@@ -7303,11 +7310,15 @@ public final class AetherEngine: ObservableObject {
         sessionVideoTranscodeCodec = videoTranscodeCodec
         // Bitstream passthrough needs the software host: AVPlayer decodes every codec it carries. Not for
         // a picture only the native route can show (a Dolby Vision layer the software path drops).
+        let initialAudioPar = probeOpened && resolvedInitialAudio >= 0
+            ? probe.stream(at: resolvedInitialAudio)?.pointee.codecpar : nil
         if options.audioBitstreamPassthrough, !useSoftwarePath, !options.isLive, videoTranscodeCodec == nil,
-           probeOpened, resolvedInitialAudio >= 0, BitstreamOutput.routeTakesBitstream,
-           let aStream = probe.stream(at: resolvedInitialAudio), let apar = aStream.pointee.codecpar,
-           let passthroughCodec = SoftwareBitstreamPassthrough.codec(
-               for: apar.pointee.codec_id, profile: apar.pointee.profile) {
+           let initialAudioPar {
+            await resolveBitstreamEightChannelGrant(codecID: initialAudioPar.pointee.codec_id)
+        }
+        if options.audioBitstreamPassthrough, !useSoftwarePath, !options.isLive, videoTranscodeCodec == nil,
+           let apar = initialAudioPar,
+           let passthroughCodec = bitstreamPolicy.codec(for: apar.pointee.codec_id, profile: apar.pointee.profile) {
             let vStream = probe.stream(at: probe.videoStreamIndex)
             let cannotRepresent = vStream.flatMap { Self.dvConfig(stream: $0) }.map {
                 VideoRoutingPolicy.softwarePathCannotRepresent(

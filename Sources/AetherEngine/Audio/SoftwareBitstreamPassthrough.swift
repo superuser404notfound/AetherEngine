@@ -5,7 +5,7 @@ import AetherLibavformat
 import AetherLibavcodec
 import AetherLibavutil
 
-/// AC-3, E-AC-3, DTS and TrueHD sent to the receiver undecoded (`LoadOptions.audioBitstreamPassthrough`):
+/// AC-3, E-AC-3, DTS and TrueHD sent to the receiver undecoded (`BitstreamPassthroughPolicy` picks which):
 /// FFmpeg's spdif muxer wraps the frames into IEC 61937 bursts (`SpdifMuxer`), which go to the renderer
 /// as 16-bit PCM, stereo or (TrueHD) eight channels. tvOS passes PCM to HDMI unchanged, so the receiver finds the sync words and decodes the
 /// original stream itself.
@@ -35,20 +35,6 @@ final class SoftwareBitstreamPassthrough: SoftwareAudioProducing, @unchecked Sen
     /// back to PCM. Counted in output frames.
     private var silentFramesLeft = 0
     private lazy var silentFramesAtStart = Int(AudioOutput.burstResumeSilence * Double(outputSampleRate))
-
-    /// The codec this route sends, nil for any other. DTS goes as its core: every DTS receiver decodes
-    /// that, while a DTS-HD burst (type IV) left both Sonos silent, and a lossless DTS:X stream is too
-    /// large for the 192 kHz stereo transport anyway. TrueHD stays decoded (the object renderer takes
-    /// Atmos): its transport needs eight PCM channels at 192 kHz, which neither test route passed. The
-    /// muxer packs both (`SpdifMuxer.Codec.dtsHD`, `.trueHD`) for when a route can be shown to carry them.
-    static func codec(for codecID: AVCodecID, profile: Int32 = AV_PROFILE_UNKNOWN) -> SpdifMuxer.Codec? {
-        switch codecID {
-        case AV_CODEC_ID_AC3: return .ac3
-        case AV_CODEC_ID_EAC3: return .eac3
-        case AV_CODEC_ID_DTS: return .dts
-        default: return nil
-        }
-    }
 
     init(stream: UnsafeMutablePointer<AVStream>, codec: SpdifMuxer.Codec) throws {
         let par = stream.pointee.codecpar!
