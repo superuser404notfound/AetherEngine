@@ -144,7 +144,7 @@ enum BitstreamOutput {
     }
     #else
     @MainActor
-    static func prepare(sampleRate: Int) async {}
+    static func prepare(sampleRate: Int, channels: Int = 2) async {}
     nonisolated static func restoreSampleRate() {}
     #if os(iOS)
     nonisolated static func clearChannelPreference(_ session: AVAudioSession) {}
