@@ -152,4 +152,17 @@ struct PreloadNextSlotTests {
         #expect(seen.isEmpty)
         #expect(engine.preloadedNext == .none)
     }
+
+    @Test("a stale generation drops the advance and leaves the slot alone", .timeLimit(.minutes(3)))
+    func staleGenerationDropsAdvance() async throws {
+        let engine = try await engineWithAudioSession()
+        defer { engine.stop() }
+        var seen: [String] = []
+        let sub = engine.didAdvanceToPreloaded.sink { seen.append($0) }
+        defer { sub.cancel() }
+        engine.preloadNext(item("a"))
+        engine.advanceToPreloaded(token: "a", generation: engine.loadGeneration &- 1)
+        #expect(seen.isEmpty)
+        #expect(engine.preloadedNext == .preparing(token: "a"))
+    }
 }
