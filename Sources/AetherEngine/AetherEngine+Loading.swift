@@ -2350,9 +2350,12 @@ extension AetherEngine {
         #endif
     }
 
-    /// This load's passthrough codecs, off on a route that cannot take bursts.
+    /// This load's passthrough codecs, off on a route that cannot take bursts. Also off when the load asks
+    /// for shaping (night mode, dialogue boost, a speaker downmix): a burst cannot be shaped, and the
+    /// asked change would silently do nothing.
     var bitstreamPolicy: BitstreamPassthroughPolicy {
-        guard loadedOptions.audioBitstreamPassthrough, BitstreamOutput.routeTakesBitstream else { return .off }
+        guard loadedOptions.audioBitstreamPassthrough, !loadedOptions.audioShaping.isActive,
+              BitstreamOutput.routeTakesBitstream else { return .off }
         return BitstreamPassthroughPolicy(enabled: true, lossless: loadedOptions.audioBitstreamPassthroughLossless,
                                           eightChannels: bitstreamEightChannelGrant ?? false)
     }
@@ -2361,8 +2364,8 @@ extension AetherEngine {
     /// codec as TrueHD's eight-channel transport. Before the producer is built, so a refused grant
     /// decodes the track instead of sending bursts the route would mix down.
     func resolveBitstreamEightChannelGrant(codecID: AVCodecID) async {
-        guard bitstreamEightChannelGrant == nil, loadedOptions.audioBitstreamPassthrough,
-              loadedOptions.audioBitstreamPassthroughLossless, BitstreamOutput.routeTakesBitstream,
+        let policy = bitstreamPolicy
+        guard bitstreamEightChannelGrant == nil, policy.enabled, policy.lossless,
               BitstreamPassthroughPolicy.wantsEightChannels(codecID: codecID) else { return }
         #if os(tvOS)
         let result = OSAllocatedUnfairLock(initialState: false)
