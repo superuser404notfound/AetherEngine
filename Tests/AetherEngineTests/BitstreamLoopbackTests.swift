@@ -31,15 +31,15 @@ private func fixture(_ name: String) -> URL {
 private let ffmpegPath = ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"]
     .first { FileManager.default.isExecutableFile(atPath: $0) }
 
-@Suite("Bitstream passthrough survives the renderer (loopback)", .timeLimit(.minutes(3)),
+@Suite("Bitstream passthrough survives the renderer (loopback)", .serialized, .timeLimit(.minutes(3)),
        .enabled(if: loopbackDevice != nil && loopbackCapture != nil && ffmpegPath != nil
                  && AVCaptureDevice.authorizationStatus(for: .audio) == .authorized,
                 "set AE_LOOPBACK_DEVICE and AE_LOOPBACK_CAPTURE, install ffmpeg, grant microphone access"))
 @MainActor
 struct BitstreamLoopbackTests {
 
-    @Test("AC-3 frames come back out of the recording byte for byte")
-    func ac3RoundTrip() async throws {
+    @Test("AC-3 frames come back out of the recording byte for byte", arguments: [false, true])
+    func ac3RoundTrip(withHole: Bool) async throws {
         let source = fixture("loop51.ac3")
         if !FileManager.default.fileExists(atPath: source.path) {
             try run([ffmpegPath!, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
@@ -58,12 +58,18 @@ struct BitstreamLoopbackTests {
         try demuxer.open(url: source)
         let index = demuxer.audioStreamIndex
         let stream = try #require(demuxer.stream(at: index))
+        let tb = stream.pointee.time_base
+        // With a hole: 200 ms cut out after the first second, which the producer fills with pause bursts.
+        let shift = Int64(0.2 * Double(tb.den) / Double(tb.num))
+        var packets = 0
         let producer = try SoftwareBitstreamPassthrough(stream: stream, codec: .ac3)
         var buffers: [CMSampleBuffer] = []
         while let pkt = try demuxer.readPacket() {
             var p: UnsafeMutablePointer<AVPacket>? = pkt
             defer { trackedPacketFree(&p) }
             guard pkt.pointee.stream_index == index else { continue }
+            packets += 1
+            if withHole, packets > 31 { pkt.pointee.pts += shift; pkt.pointee.dts += shift }
             buffers += producer.decode(packet: pkt)
         }
         #expect(buffers.count > 100)
@@ -85,6 +91,17 @@ struct BitstreamLoopbackTests {
         if recorder.isRunning { recorder.terminate() }
         try #require(FileManager.default.fileExists(atPath: capture.path), "the capture never started")
 
+        let pause = Data([0x72, 0xF8, 0x1F, 0x4E, 0x03, 0x00, 0x20, 0x00])
+        var raw = try Data(contentsOf: capture)
+        var pauses = 0
+        // FFmpeg's spdif demuxer stops at a data type it does not know, and pause (3) is one, so the
+        // recording is read with its pause bursts blanked.
+        while let hit = raw.range(of: pause) {
+            raw.replaceSubrange(hit.lowerBound..<hit.lowerBound + 12, with: Data(count: 12))
+            pauses += 1
+        }
+        #expect((pauses > 0) == withHole, "\(pauses) pause bursts in the recording")
+        try raw.write(to: capture)
         try run([ffmpegPath!, "-hide_banner", "-loglevel", "error", "-y", "-f", "spdif", "-i", capture.path,
                  "-c", "copy", "-f", "ac3", recovered.path])
         let original = try Data(contentsOf: source)
@@ -95,6 +112,7 @@ struct BitstreamLoopbackTests {
         let start = try #require(original.range(of: probe)?.lowerBound, "first recovered frame not in the source")
         let slice = original[start..<min(original.endIndex, start + back.count)]
         #expect(Data(slice) == back.prefix(slice.count))
+
     }
 
     private func run(_ args: [String]) throws {

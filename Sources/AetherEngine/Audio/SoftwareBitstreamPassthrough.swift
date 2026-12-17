@@ -16,6 +16,7 @@ final class SoftwareBitstreamPassthrough: SoftwareAudioProducing, @unchecked Sen
 
     let codec: SpdifMuxer.Codec
     let outputSampleRate: Int
+    private let sourceSampleRate: Int
 
     private let formatDescription: CMAudioFormatDescription
     private let timeBase: AVRational
@@ -53,6 +54,7 @@ final class SoftwareBitstreamPassthrough: SoftwareAudioProducing, @unchecked Sen
         self.codec = codec
         self.muxer = try SpdifMuxer(codec: codec, codecpar: par)
         self.outputSampleRate = muxer.outputSampleRate
+        self.sourceSampleRate = rate
         self.timeBase = stream.pointee.time_base
         self.tap = LazyTapDecoder(stream: stream)
         guard let description = Self.formatDescription(sampleRate: outputSampleRate, channels: codec.channels) else {
@@ -116,20 +118,53 @@ final class SoftwareBitstreamPassthrough: SoftwareAudioProducing, @unchecked Sen
         // (a cut in the stream, over 5 ms) re-anchors.
         let rate = Int64(outputSampleRate)
         let measured = Int64((start * Double(rate)).rounded())
+        var out: [CMSampleBuffer] = []
         let frame: Int64
         if let expected = nextFrame, abs(measured - expected) <= rate / 200 {
             frame = expected
+        } else if let expected = nextFrame, measured > expected, measured - expected <= rate,
+                  let pause = Self.pauseBursts(frames: Int(measured - expected), channels: codec.channels,
+                                               gapSourceSamples: Int((measured - expected) * Int64(sourceSampleRate) / rate)),
+                  let filler = makeBuffer(pause, at: expected, frames: Int(measured - expected)) {
+            // A hole inside the stream goes out as IEC 61937 pause bursts, which tell the receiver to
+            // hold its decoder instead of dropping to PCM and searching for a format again.
+            out.append(filler)
+            frame = measured
         } else {
             frame = measured
         }
         nextFrame = frame + Int64(frames)
         nextSeconds = Double(frame + Int64(frames)) / Double(rate)
-        let buffer = bytes.withUnsafeBytes { bytes in
+        if let buffer = makeBuffer(bytes, at: frame, frames: frames) { out.append(buffer) }
+        return out
+    }
+
+    private func makeBuffer(_ bytes: [UInt8], at frame: Int64, frames: Int) -> CMSampleBuffer? {
+        bytes.withUnsafeBytes { bytes in
             AudioSampleBuffers.make(
                 bytes: bytes, time: CMTime(value: frame, timescale: CMTimeScale(outputSampleRate)),
                 formatDescription: formatDescription, sampleCount: frames, compressedPacket: false)
         }
-        return buffer.map { [$0] } ?? []
+    }
+
+    /// IEC 61937 pause bursts (data type 3) filling `frames` output frames: one burst every three
+    /// sampling periods, each Pa Pb Pc Pd plus the gap length in source samples and a zero word, as Kodi
+    /// writes them. Stereo only; an eight-channel (HBR) stream gets none and keeps re-anchoring.
+    static func pauseBursts(frames: Int, channels: Int, gapSourceSamples: Int) -> [UInt8]? {
+        guard channels == 2, frames > 0 else { return nil }
+        let period = 3
+        var bytes = [UInt8](repeating: 0, count: frames * 4)
+        let gap = UInt16(clamping: gapSourceSamples)
+        let words: [UInt16] = [0xF872, 0x4E1F, 0x0003, 0x0020, gap, 0]
+        var offset = 0
+        while offset + period * 4 <= bytes.count {
+            for (i, word) in words.enumerated() {
+                bytes[offset + 2 * i] = UInt8(word & 0xFF)
+                bytes[offset + 2 * i + 1] = UInt8(word >> 8)
+            }
+            offset += period * 4
+        }
+        return bytes
     }
 
     func flush() {

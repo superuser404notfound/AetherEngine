@@ -1508,6 +1508,8 @@ Those runs predate the decoder in FFmpeg. The activator still runs for a rendere
 - A few seconds of Dolby MAT first. After the HDMI link renegotiated over PCM (a wake from sleep, a channel change) the bursts arrived as PCM, and nothing the app can read tells the two states apart. The engine plays the silent Atmos stream for 4 s, then waits 2 s: bursts that started right after it left the receiver on "No audio" for the whole stream.
 - The sample rate last, after the MAT detour. 192 kHz set before it gave "No audio" for E-AC-3.
 
+**Holes in the stream.** A gap between two frames (up to 1 s, in AC-3, E-AC-3 and DTS) goes out as IEC 61937 pause bursts instead of PCM silence. A pause burst tells the receiver to hold its decoder, so it does not fall back to PCM and search for the format again. TrueHD's eight-channel transport gets none yet. A seek is not such a hole: the renderer is flushed and plays nothing until the new position.
+
 So the first sound comes about 6 s after the load, and the session's sample rate preference is handed back when the engine leaves the renderer paths.
 
 **Measured.** AC-3 showed as Dolby 5.1 on both Sonos, E-AC-3 (7.1 and JOC) as Dolby Digital Plus 5.1, the DTS core as DTS 5.1 on the Arc (that one from a test app, not yet through the engine). A Sonos does not show Atmos for E-AC-3 JOC sent this way, and neither has a DTS-HD decoder. After a seek the Beam reported "PCM 2.0" for about 5 s before Dolby Digital Plus came back.

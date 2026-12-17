@@ -2,6 +2,7 @@ import Testing
 import Foundation
 @testable import AetherEngine
 import AetherLibavcodec
+import CoreMedia
 
 /// Local-only, like the other media suites: the inputs and `ffmpeg -c copy -f spdif` output live under
 /// `Fixtures/user/iec61937`. Regenerate with:
@@ -79,6 +80,50 @@ struct SpdifMuxerTests {
             outputs.append(try muxer.write(pkt).count)
         }
         #expect(outputs.allSatisfy { $0 == 0 || $0 == 24576 })
+    }
+
+    @Test("a pause burst is Pa Pb Pc=3 Pd=32, the gap, and zeros up to the next one")
+    func pauseBurstLayout() throws {
+        let bytes = try #require(SoftwareBitstreamPassthrough.pauseBursts(frames: 7, channels: 2, gapSourceSamples: 480))
+        #expect(bytes.count == 28)
+        #expect(Array(bytes[0..<12]) == [0x72, 0xF8, 0x1F, 0x4E, 0x03, 0x00, 0x20, 0x00, 0xE0, 0x01, 0x00, 0x00])
+        #expect(Array(bytes[12..<24]) == Array(bytes[0..<12]))
+        #expect(Array(bytes[24...]) == [0, 0, 0, 0])
+        #expect(SoftwareBitstreamPassthrough.pauseBursts(frames: 7, channels: 8, gapSourceSamples: 480) == nil)
+    }
+
+    @Test("a hole in the stream goes out as pause bursts, and the bursts after it stay in place")
+    func holeBecomesPause() throws {
+        let demuxer = Demuxer()
+        defer { demuxer.close() }
+        try demuxer.open(url: iecFixture("tone51.ac3"))
+        let index = demuxer.audioStreamIndex
+        let stream = try #require(demuxer.stream(at: index))
+        let tb = stream.pointee.time_base
+        let producer = try SoftwareBitstreamPassthrough(stream: stream, codec: .ac3)
+        // 100 ms cut out after the fourth frame.
+        let shift = Int64(0.1 * Double(tb.den) / Double(tb.num))
+        var stamps: [(start: Int64, frames: Int, firstWord: UInt16)] = []
+        var count = 0
+        while let pkt = try demuxer.readPacket(), count < 8 {
+            var p: UnsafeMutablePointer<AVPacket>? = pkt
+            defer { trackedPacketFree(&p) }
+            guard pkt.pointee.stream_index == index else { continue }
+            if count >= 4 { pkt.pointee.pts += shift; pkt.pointee.dts += shift }
+            for buffer in producer.decode(packet: pkt) {
+                let block = try #require(CMSampleBufferGetDataBuffer(buffer))
+                var head = [UInt8](repeating: 0, count: 6)
+                CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: 6, destination: &head)
+                stamps.append((CMSampleBufferGetPresentationTimeStamp(buffer).value,
+                               CMSampleBufferGetNumSamples(buffer), UInt16(head[4]) | UInt16(head[5]) << 8))
+            }
+            count += 1
+        }
+        #expect(stamps.count == 9)
+        let pause = try #require(stamps.first { $0.firstWord == 3 })
+        #expect(pause.start == 4 * 1536)
+        #expect(pause.frames == 4800)
+        for (a, b) in zip(stamps, stamps.dropFirst()) { #expect(a.start + Int64(a.frames) == b.start) }
     }
 
     @Test("the passthrough codec follows codec and DTS profile")
