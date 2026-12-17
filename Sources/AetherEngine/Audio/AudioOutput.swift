@@ -529,8 +529,22 @@ final class AudioOutput: @unchecked Sendable {
         // A play that came in the meantime keeps the clock running.
         if pause.revision == _clockCommandRevision { synchronizer.setRate(0, time: stopAt) }
         burstPause!.stoppedAt = stopAt
-        if pause.cutDone != nil { finishBurstPauseLocked(stopAt: stopAt) }
+        if pause.cutDone != nil { finishBurstPauseLocked(stopAt: stopAt); return }
+        // A flush that never answers must not hold the feeder's buffers for good: past this wait the
+        // cut counts as refused, and the renderer is taken to still hold what it had.
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + Self.burstCutAnswerWait) { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            defer { self.lock.unlock() }
+            guard epoch == self._epoch, self.burstPause?.stoppedAt == stopAt, self.burstPause?.cutDone == nil else { return }
+            EngineLog.emit("[AudioOutput] bitstream pause: the queue cut never answered; taken as refused",
+                           category: .swPlayback)
+            self.burstPause!.cutDone = false
+            self.finishBurstPauseLocked(stopAt: stopAt)
+        }
     }
+
+    static let burstCutAnswerWait = 0.5
 
     /// With the cut done, the bursts it removed go back behind pause bursts; with it refused, the renderer
     /// still holds them. What the feeder delivered meanwhile follows either way.
