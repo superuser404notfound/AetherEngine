@@ -897,6 +897,10 @@ A source that states its priming (an MP4 edit list, a Matroska `CodecDelay`) has
 - Everything else, every custom `IOReader` source and `preferredDecodePath = .software` go to the FFmpeg host.
 - FLAC also leaves AVPlayer in the two cases above, and when its frames carry fewer samples than `STREAMINFO`'s `max_blocksize` (AVPlayer mistimes those, AE#946).
 
+**MP3 seeking (AE#1299).** On the FFmpeg audio host, the first packet after a seek keeps the time
+the MP3 demuxer assigned at the landing. This keeps the audio and the playback clock on the same
+timeline, including for variable bitrate files without a seek table.
+
 **Atmos in an audio-only file (AE#781).** TrueHD and DTS always take the FFmpeg host. With `objectAudioRendering` on, a TrueHD Atmos or DTS:X track there is rendered into the speaker bed as under a picture ([TrueHD Atmos with heights](#truehd-atmos-with-heights)), and E-AC-3 JOC in a container AVPlayer cannot open (Matroska) reaches the system's Atmos decoder, unless a loudness gain (`normalizationGainDB`) keeps it on the PCM decode. Before, the FFmpeg host decoded TrueHD Atmos to its 7.1 presentation and the heights were lost, so a Blu-ray audio rip in an `.mka` played as 7.1 or 5.1. A file with several tracks prefers the Atmos one, as a video load does.
 
 See [architecture › Audio-only pipeline](architecture.md#audio-only-pipeline-music-podcasts-audiobooks).

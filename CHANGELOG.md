@@ -29,6 +29,11 @@ the public-API contract.
 
 ### Fixed
 
+- **Seeking halfway through an MP3 on the FFmpeg audio host no longer ends the track (AE#1299).**
+  The seek reached the right bytes but a second flush reset the packet times to zero. The audio clock
+  was already at the target, so playback skipped ahead or ran straight to the end. MP3 packets now
+  keep their source time after a seek.
+
 - **The player no longer freezes for 2 to 5 s right after playback starts while the audio route comes up
   (AE#1287, reported by @l984-451).** The `audioRoute` log lines read `AVAudioSession` on the main actor at
   `readyToPlay`, 2.5 s after the first `.playing`, at a software session's start and on every route change. Those
