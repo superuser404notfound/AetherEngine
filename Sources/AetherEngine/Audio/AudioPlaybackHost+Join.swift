@@ -145,7 +145,8 @@ extension AudioPlaybackHost {
         }
 
         func giveBack() -> AudioJoinOutcome {
-            if !chain.giveBack(source, serial: serial) { source.close() }
+            let parked = source.givenBack()
+            if !chain.giveBack(parked, serial: serial) { parked.close() }
             return .supersededBySeek
         }
 
@@ -253,7 +254,7 @@ extension AudioPlaybackHost {
             route: build.route, takesAtmosActivator: build.takesAtmosActivator, duration: demuxer.duration,
             normalizationGainDB: source.normalizationGainDB,
             timeline: AudioJoinTimeline.make(lastEnqueuedEnd: boundary, nextFirstPTS: firstPTS.seconds),
-            ptsShift: shift, token: source.token)
+            ptsShift: shift, token: source.token, reopen: source.reopen)
         let epoch = aOut.epoch
         // A seek still repositioning may have left this end of file stale, so the seek wins.
         switch chain.commit(item, serial: serial, seekIsCurrent: {

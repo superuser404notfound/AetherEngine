@@ -2,6 +2,7 @@ import Testing
 import Foundation
 import Combine
 import CoreMedia
+import AVFoundation
 @testable import AetherEngine
 
 /// AE#1288: the FFmpeg audio host continues into a handed-over next item on the same renderer
@@ -30,11 +31,20 @@ struct AudioPlaybackHostJoinTests {
     }
 
     /// A loaded host playing a FLAC (2 s by default) with a 1.5 s FLAC handed over as its next item.
-    private func joiningHost(firstSeconds: Double, log: EnqueueLog?) async throws -> AudioPlaybackHost {
+    /// With `reopen`, the next item is handed over the way a network item is: as a URL the demux loop
+    /// opens at the join, here a local file so the test needs no server.
+    private func joiningHost(firstSeconds: Double, nextSeconds: Double = 1.5, reopen: Bool = false,
+                             log: EnqueueLog?) async throws -> AudioPlaybackHost {
         let host = AudioPlaybackHost()
         try await host.load(demuxer: try openFLAC(seconds: firstSeconds), startPosition: nil, audioSourceStreamIndex: nil)
         if let log { host.setEnqueueObserverForTesting { log.append($0) } }
-        let next = try openFLAC(seconds: 1.5)
+        if reopen {
+            let url = try GaplessAudioFixture.writeFLAC(seconds: nextSeconds)
+            host.setNextSource(.reopen(PreloadReopen(url: url, httpHeaders: [:], profile: .playback)),
+                               audioStreamIndex: 0, normalizationGainDB: nil)
+            return host
+        }
+        let next = try openFLAC(seconds: nextSeconds)
         host.setNextSource(demuxer: next, audioStreamIndex: next.audioStreamIndex, normalizationGainDB: nil)
         // An open item's producer is built ahead of the join, on the main actor.
         try await waitFor { host.pendingNextIsBuiltForTesting }
@@ -49,10 +59,12 @@ struct AudioPlaybackHostJoinTests {
         var clockAtCrossing: Double?
     }
 
-    private func makeHost(firstSeconds: Double = 2, log: EnqueueLog? = nil)
+    private func makeHost(firstSeconds: Double = 2, nextSeconds: Double = 1.5, reopen: Bool = false,
+                          log: EnqueueLog? = nil)
         async throws -> (AudioPlaybackHost, Counter, Set<AnyCancellable>) {
         var cancellables = Set<AnyCancellable>()
-        let host = try await joiningHost(firstSeconds: firstSeconds, log: log)
+        let host = try await joiningHost(firstSeconds: firstSeconds, nextSeconds: nextSeconds, reopen: reopen,
+                                         log: log)
         let counter = Counter()
         host.$crossedIntoNext.dropFirst().sink { [weak host] _ in
             counter.value += 1
@@ -151,6 +163,91 @@ struct AudioPlaybackHostJoinTests {
         try await waitFor { crossings.value > 0 || host.didReachEnd }
         #expect(crossings.value == 1)
         try await waitFor { host.didReachEnd }
+        #expect(crossings.value == 1)
+    }
+
+    /// No hole and no overlap anywhere in what the renderer was handed.
+    private func expectContiguous(_ entries: [EnqueueLog.Entry]) {
+        #expect(entries.count > 1)
+        let oneSample = 1.0 / 44100
+        for i in entries.indices.dropFirst() {
+            #expect(abs(entries[i - 1].end - entries[i].pts) <= oneSample, "hole or overlap before buffer \(i)")
+        }
+    }
+
+    @Test("reopenJoinIsGapless: a network-style item the loop opens at the join follows without a gap",
+          .timeLimit(.minutes(3)))
+    func reopenJoinIsGapless() async throws {
+        let log = EnqueueLog()
+        let (host, crossings, cancellables) = try await makeHost(reopen: true, log: log)
+        defer { host.stop(); _ = cancellables }
+        #expect(host.hasPendingNextForTesting)
+        #expect(!host.pendingNextHoldsOpenDemuxerForTesting)
+        host.play()
+        try await waitFor { crossings.value > 0 || host.didReachEnd }
+        #expect(crossings.value == 1)
+        let timeline = try #require(host.joinTimelineForTesting)
+        #expect(abs(timeline.boundarySeconds - 22.0 * 4096 / 44100) <= 1.0 / 44100)
+        expectContiguous(log.all)
+        try await waitFor { host.didReachEnd }
+        #expect(crossings.value == 1)
+    }
+
+    @Test("reopenGivenBackBySeekClosesReader: a seek gives a reopened item back as a reopen, closed",
+          .timeLimit(.minutes(3)))
+    func reopenGivenBackBySeekClosesReader() async throws {
+        // 7 s, read in one burst, so the loop opens and commits to the next item long before the crossing.
+        let log = EnqueueLog()
+        let (host, crossings, cancellables) = try await makeHost(firstSeconds: 7, reopen: true, log: log)
+        defer { host.stop(); _ = cancellables }
+        host.play()
+        try await waitFor { host.joinCommitsForTesting == 1 }
+        #expect(crossings.value == 0)
+        let opened = try #require(host.aheadDemuxerForTesting)
+        let firstBoundary = try #require(host.joinTimelineForTesting).boundarySeconds
+        await host.seek(to: 1.0)
+        // Pending again as a URL to open at the join. The reader the loop opened holds no connection.
+        #expect(host.hasPendingNextForTesting)
+        #expect(!host.pendingNextHoldsOpenDemuxerForTesting)
+        #expect(!host.pendingNextIsBuiltForTesting)
+        #expect(opened.isCloseRequestedForTesting)
+        let seekMark = log.all.count
+        try await waitFor { host.joinCommitsForTesting == 2 }
+        #expect(host.aheadDemuxerForTesting !== opened)
+        let rejoined = try #require(host.joinTimelineForTesting)
+        #expect(abs(rejoined.boundarySeconds - firstBoundary) < 1.0 / 44100)
+        try await waitFor { crossings.value > 0 || host.didReachEnd }
+        #expect(crossings.value == 1)
+        try await waitFor { host.didReachEnd }
+        expectContiguous(Array(log.all.dropFirst(seekMark)))
+    }
+
+    @Test("seekAfterCrossing: a seek in the joined item lands at its own time and at boundary plus it",
+          .timeLimit(.minutes(3)))
+    func seekAfterCrossing() async throws {
+        let log = EnqueueLog()
+        let (host, crossings, cancellables) = try await makeHost(nextSeconds: 4, log: log)
+        defer { host.stop(); _ = cancellables }
+        host.play()
+        try await waitFor { crossings.value > 0 || host.didReachEnd }
+        #expect(crossings.value == 1)
+        let timeline = try #require(host.joinTimelineForTesting)
+        let target = 2.0
+        let seekMark = log.all.count
+        await host.seek(to: target)
+        #expect(host.currentTime == target)
+        // The clock and the first buffer after the seek sit on the renderer timeline, item 2 shifted by
+        // its boundary. A FLAC seek lands on a frame start at or before the target, one block at most.
+        let clock = try #require(host.clockSecondsForTesting)
+        #expect(abs(clock - (timeline.boundarySeconds + target)) < 0.1)
+        try await waitFor { log.all.count > seekMark }
+        let first = log.all[seekMark]
+        let block = 4096.0 / 44100
+        #expect(first.pts <= timeline.boundarySeconds + target + 1.0 / 44100)
+        #expect(first.pts >= timeline.boundarySeconds + target - block - 1.0 / 44100)
+        // Published time stays item-relative after the seek.
+        try await waitFor { host.currentTime > target + 0.3 || host.didReachEnd }
+        #expect(host.currentTime < 4.2)
         #expect(crossings.value == 1)
     }
 
@@ -258,6 +355,55 @@ struct AudioPlaybackHostJoinTests {
         #expect(engine.sessionRequestHeaders.current == expectedHeaders)
         // The item that just started is not reported as thrown away.
         #expect(!discarded.all.contains(.discarded(token: "b")))
+    }
+
+    @Test("the crossing publishes the new item's tags, chapters, container and track", .timeLimit(.minutes(3)))
+    func crossingPublishesItemDescription() async throws {
+        let first = try GaplessAudioFixture.writeFLAC(seconds: 2, comments: [
+            "TITLE=A", "CHAPTER001=00:00:00.000", "CHAPTER001NAME=A1", "CHAPTER002=00:00:01.000", "CHAPTER002NAME=A2"])
+        let engine = try await engineSession(first, autoplay: false)
+        defer { engine.stop() }
+        #expect(engine.metadata?.title == "A")
+        #expect(engine.mediaChapters.map(\.name) == ["A1", "A2"])
+        // The previous item's card, which an item bringing only its dictionary must not inherit.
+        engine.setExternalMetadata([Self.titleItem("A")])
+        var advanced: [String] = []
+        var cancellables = Set<AnyCancellable>()
+        // What a sink reacting to the advance reads.
+        var titleAtAdvance: String?
+        var chaptersAtAdvance: [String] = []
+        engine.didAdvanceToPreloaded.sink { [unowned engine] in
+            advanced.append($0)
+            titleAtAdvance = engine.metadata?.title
+            chaptersAtAdvance = engine.mediaChapters.map(\.name)
+        }.store(in: &cancellables)
+        let next = try GaplessAudioFixture.writeFLAC(seconds: 1.5, comments: [
+            "TITLE=B", "CHAPTER001=00:00:00.000", "CHAPTER001NAME=B1", "CHAPTER002=00:00:00.400",
+            "CHAPTER002NAME=B2", "CHAPTER003=00:00:00.900", "CHAPTER003NAME=B3"])
+        engine.preloadNext(PreloadItem(url: next, token: "b", nowPlayingInfo: ["title": "B"]))
+        try await waitFor { engine.preloadedNext != .preparing(token: "b") }
+        #expect(engine.preloadedNext == .ready(token: "b", join: .gapless))
+        engine.play()
+        try await waitFor { !advanced.isEmpty || engine.state == .ended }
+        #expect(advanced == ["b"])
+        #expect(titleAtAdvance == "B")
+        #expect(chaptersAtAdvance == ["B1", "B2", "B3"])
+        let chapters = engine.mediaChapters
+        #expect(chapters.count == 3)
+        for (chapter, start) in zip(chapters, [0, 0.4, 0.9]) { #expect(abs(chapter.startSeconds - start) < 0.001) }
+        // The last chapter runs to item 2's end, not item 1's.
+        #expect(abs((chapters.last.map { $0.startSeconds + $0.durationSeconds } ?? 0) - 17.0 * 4096 / 44100) < 0.05)
+        #expect(engine.sourceContainerFormat == "flac")
+        #expect(engine.activeAudioTrackIndex == 0)
+        #expect(engine.pendingExternalMetadata.isEmpty)
+        #expect(engine.pendingAudioNowPlayingInfo["title"] as? String == "B")
+    }
+
+    private static func titleItem(_ title: String) -> AVMetadataItem {
+        let item = AVMutableMetadataItem()
+        item.identifier = .commonIdentifierTitle
+        item.value = title as NSString
+        return item
     }
 
     // MARK: - A committed join is final

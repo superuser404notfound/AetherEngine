@@ -2878,7 +2878,7 @@ extension AetherEngine {
         httpHeaders: [String: String],
         generation: UInt64
     ) async throws {
-        // Reuse the persistent host (MPNowPlayingSession survives across tracks). host.load() swaps the item via replaceCurrentItem.
+        // Reuse the persistent host (MPNowPlayingSession survives across tracks). host.load() swaps the queue player's items.
         await activateRendererAudioSession()
         try checkLoadCurrent(generation)
         let ownsNowPlaying = Self.ownsNowPlaying(hostOptIn: true, role: loadedOptions.sharedOutputRole)
@@ -2943,7 +2943,7 @@ extension AetherEngine {
             }
             .store(in: &audioNativeCancellables)
 
-        // No detached hop: AudioAVPlayerHost.load is MainActor + replaceCurrentItem-based (no blocking I/O), and the host is SHARED. Detaching opened a reorder window where a superseded load A's body ran after successor B, putting A's item back on the shared AVPlayer.
+        // No detached hop: AudioAVPlayerHost.load is MainActor and only swaps the queue player's items (no blocking I/O), and the host is SHARED. Detaching opened a reorder window where a superseded load A's body ran after successor B, putting A's item back on the shared AVPlayer.
         try checkLoadCurrent(generation)
         recordStartupCheckpoint(.sessionConstructed)   // #361, past the guard above
         host.normalizationGainDB = loadedOptions.normalizationGainDB   // Sodalite#242

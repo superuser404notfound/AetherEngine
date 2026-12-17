@@ -377,9 +377,10 @@ final class AudioPlaybackHost {
         let generation = seekGeneration
         didParkClockAtEnd = false
         // AE#1288. Before the crossing the loop may already read the next item. A seek sends it back
-        // to the item the clock plays, and the next one waits again, rewound, for that item's end.
+        // to the item the clock plays, and the next one waits again for that item's end.
         let reverted = chain.revertAhead()
         reverted.displaced?.close()
+        reverted.closing?.close()
         if reverted.reverted {
             EngineLog.emit("[AudioHost] AE#1288 seek before the join: the next item is pending again", category: .swPlayback)
         }
@@ -904,6 +905,7 @@ final class AudioPlaybackHost {
     var joinCommitsForTesting: Int { chain.commitCount }
     var hasPendingNextForTesting: Bool { chain.hasPending }
     var aheadForTesting: Bool { chain.hasAhead }
+    var aheadDemuxerForTesting: Demuxer? { chain.aheadDemuxer }
     var pendingNextIsBuiltForTesting: Bool { chain.pendingIsBuilt }
     var pendingNextHoldsOpenDemuxerForTesting: Bool { chain.pendingHoldsOpenDemuxer }
     #endif

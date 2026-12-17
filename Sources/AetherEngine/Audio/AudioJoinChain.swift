@@ -17,6 +17,8 @@ struct AudioHostItem: @unchecked Sendable {
     let ptsShift: CMTime
     /// The handover token of a joined item, nil for the item the session opened with.
     let token: String?
+    /// How a network item was opened at the join, so a seek that gives it back can close it.
+    var reopen: PreloadReopen? = nil
 }
 
 /// A producer the host built for an item, with the route it took.
@@ -28,7 +30,7 @@ struct AudioProducerBuild: @unchecked Sendable {
 
 /// Where the next item comes from.
 enum AudioNextSourceOrigin: @unchecked Sendable {
-    /// Opened by the preparation (a local file) or by an earlier join a seek gave back.
+    /// An open demuxer: a local file the preparation opened, or a network item the loop opened at the join.
     case demuxer(Demuxer)
     /// A network item, opened by the demux loop when the current item reaches its end of file.
     case reopen(PreloadReopen)
@@ -37,6 +39,8 @@ enum AudioNextSourceOrigin: @unchecked Sendable {
 /// The next item the host continues into at the current one's end of file.
 struct AudioNextSource: @unchecked Sendable {
     var origin: AudioNextSourceOrigin
+    /// Set for a network item and kept after the loop opened it, so a give-back can close it again.
+    let reopen: PreloadReopen?
     let audioStreamIndex: Int32
     let normalizationGainDB: Double?
     /// The engine's handover token, reported back at the crossing.
@@ -47,6 +51,28 @@ struct AudioNextSource: @unchecked Sendable {
     var build: AudioProducerBuild?
     /// The demuxer was read past its start by a join a seek gave back.
     var needsRewind = false
+
+    init(origin: AudioNextSourceOrigin, audioStreamIndex: Int32, normalizationGainDB: Double?, token: String?,
+         committed: Bool = false, build: AudioProducerBuild? = nil, needsRewind: Bool = false) {
+        self.origin = origin
+        if case .reopen(let reopen) = origin { self.reopen = reopen } else { self.reopen = nil }
+        self.audioStreamIndex = audioStreamIndex
+        self.normalizationGainDB = normalizationGainDB
+        self.token = token
+        self.committed = committed
+        self.build = build
+        self.needsRewind = needsRewind
+    }
+
+    /// The source as a seek gives it back. A network item lets go of its reader and producer and opens
+    /// again at the join, so it holds no connection while the current item plays. A local file keeps
+    /// its open demuxer and is rewound at the retake.
+    func givenBack() -> AudioNextSource {
+        guard let reopen, case .demuxer = origin else { return self }
+        close()
+        return AudioNextSource(origin: .reopen(reopen), audioStreamIndex: audioStreamIndex,
+                               normalizationGainDB: normalizationGainDB, token: token, committed: committed)
+    }
 
     /// Closes what this source holds open. The demuxer is only marked here; `close()` runs detached.
     func close() {
@@ -106,6 +132,7 @@ final class AudioJoinChain: @unchecked Sendable {
     /// What the demux loop reads. That is the item it switched to, else the one the clock plays.
     var reading: AudioHostItem? { locked { _ahead ?? _active } }
     var hasAhead: Bool { locked { _ahead != nil } }
+    var aheadDemuxer: Demuxer? { locked { _ahead?.demuxer } }
     var hasPending: Bool { locked { _pending != nil } }
     var pendingHoldsOpenDemuxer: Bool {
         locked {
@@ -216,21 +243,28 @@ final class AudioJoinChain: @unchecked Sendable {
     }
 
     /// A seek before the crossing sends the loop back to `active`. The item it had switched to is
-    /// pending again, still committed, to be rewound and retaken at `active`'s end. Returns a pending
-    /// source this displaced, for closing.
-    func revertAhead() -> (reverted: Bool, displaced: AudioNextSource?) {
+    /// pending again, still committed, to be retaken at `active`'s end. A local file keeps its demuxer
+    /// and is rewound then. A network item is pending as a reopen again and returned in `closing`, so it
+    /// holds no connection while `active` plays. `displaced` is a pending source this replaced.
+    func revertAhead() -> (reverted: Bool, displaced: AudioNextSource?, closing: AudioHostItem?) {
         locked {
-            guard let ahead = _ahead else { return (false, nil) }
+            guard let ahead = _ahead else { return (false, nil, nil) }
             _ahead = nil
             _buildRunning = false
             let displaced = _pending
+            if let reopen = ahead.reopen {
+                _pending = AudioNextSource(
+                    origin: .reopen(reopen), audioStreamIndex: ahead.streamIndex,
+                    normalizationGainDB: ahead.normalizationGainDB, token: ahead.token, committed: true)
+                return (true, displaced, ahead)
+            }
             _pending = AudioNextSource(
                 origin: .demuxer(ahead.demuxer), audioStreamIndex: ahead.streamIndex,
                 normalizationGainDB: ahead.normalizationGainDB, token: ahead.token, committed: true,
                 build: AudioProducerBuild(producer: ahead.producer, route: ahead.route,
                                           takesAtmosActivator: ahead.takesAtmosActivator),
                 needsRewind: true)
-            return (true, displaced)
+            return (true, displaced, nil)
         }
     }
 

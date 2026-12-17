@@ -150,7 +150,7 @@ A host can stage the next track with `preloadNext(_:)` (contract: [api › Handi
 4. It commits. That is one locked step, so a `cancelPreloadedNext()` at the same moment either comes first or is refused. From here the join is final.
 5. Every buffer of the next item is shifted so its first sample lands right after the last one already queued (`AudioJoinTimeline`). The renderer's clock runs on, nothing is re-anchored, and no `.ended` fires.
 
-The loop runs up to 8 s ahead of the clock, so the reader joins long before you hear it. The 250 ms time tick reports the crossing when the clock passes the boundary. Then `currentTime` restarts at 0, `duration` and the track list describe the new item, and the engine sends `didAdvanceToPreloaded`.
+The loop runs up to 8 s ahead of the clock, so the reader joins long before you hear it. The 250 ms time tick reports the crossing when the clock passes the boundary. Then `currentTime` restarts at 0, `duration`, `metadata`, the chapters and the track list describe the new item, and the engine sends `didAdvanceToPreloaded`.
 
 A seek before the crossing that lands in the current item gives the join back to the chain. The loop rewinds the next item and joins it again at the end. After the crossing a seek targets the new item, converted through `AudioJoinTimeline`.
 

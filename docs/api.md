@@ -985,11 +985,13 @@ There is one slot. The host keeps its own queue and hands over one item at a tim
 | `PreloadItem` | `url`, `token`, `httpHeaders`, `normalizationGainDB`, `nowPlayingInfo`, `externalMetadata`. The token is the host's own key and comes back unchanged. `nowPlayingInfo` is the same `[String: Any]` dictionary `setAudioNowPlayingInfo(_:)` takes, artwork included. For `httpHeaders` see the header rule below. |
 | `PreloadJoin` | `.gapless` (the running host continues into the item) or `.fallback` (the engine loads it when the current one ends, so a short gap is possible). |
 
-**What the host does on `didAdvanceToPreloaded`.** Move its own queue to the item with that token, report the old track as stopped and the new one as started, update its UI, and preload the track after it. It must not call `load()` for that item. The engine already plays it. `duration`, `audioTracks` and Now Playing describe the new item when the event fires, and `currentTime` counts from the new item's start.
+**What the host does on `didAdvanceToPreloaded`.** Move its own queue to the item with that token, report the old track as stopped and the new one as started, update its UI, and preload the track after it. It must not call `load()` for that item. The engine already plays it. `duration`, `metadata`, `mediaChapters`, `sourceContainerFormat`, `audioTracks`, `activeAudioTrackIndex` and Now Playing describe the new item when the event fires, and `currentTime` counts from the new item's start.
 
 **The header rule.** Empty `httpHeaders` (the default) means the item uses the session's headers. Non-empty headers are the item's own. The item opens with them, and they become the session's headers once it plays. A host whose queue spans servers or tokens passes them, one that stays on one server passes nothing.
 
 The session decides everything else. Options such as `audioBridgeMode`, `objectAudioRendering` and `preferredDecodePath` come from the running session and cannot change per item. An item without its own `nowPlayingInfo` or `externalMetadata` keeps the current item's.
+
+An item that brings only one of the two replaces both. The other one is cleared, so no key of the previous track shows on the new track's card.
 
 #### When the join is gapless
 
@@ -998,7 +1000,7 @@ The engine probes the item off the main actor, with the same routing a `load()` 
 - **`.gapless`** when the item plays on the host that plays the current one, and on the FFmpeg host only if its sample rate and channel layout match too. The FFmpeg host's renderer would need a flush to change either, and a flush is a gap.
 - **`.fallback`** in every other case. The commonest is a pair split across hosts. A raw `.flac` always plays on the FFmpeg host, for example, while a `.m4a` usually plays on AVPlayer ([Audio-only files](formats.md#audio)).
 
-On the FFmpeg host a local file stays open from the probe on. A network item is closed after the probe and opened again when the current item reaches its end of file, so it holds no connection while the current track plays.
+On the FFmpeg host a local file stays open from the probe on. A network item is closed after the probe and opened again when the current item reaches its end of file, so it holds no connection while the current track plays. A seek back into the current track in its last seconds closes such an item again after the engine opened it, and it opens once more at the end.
 
 #### When the engine commits
 

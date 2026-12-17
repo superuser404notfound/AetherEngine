@@ -57,11 +57,13 @@ struct PreloadNextEndOfItemTests {
         var failed: Bool { states.contains { if case .error = $0 { true } else { false } } }
     }
 
-    private func session(_ url: URL, software: Bool = true, autoplay: Bool = false) async throws -> AetherEngine {
+    private func session(_ url: URL, software: Bool = true, autoplay: Bool = false,
+                         declaredDuration: Double? = nil) async throws -> AetherEngine {
         let engine = try AetherEngine()
         var options = LoadOptions()
         options.audioOnly = true
         options.autoplay = autoplay
+        options.declaredDurationSeconds = declaredDuration
         if software { options.preferredDecodePath = .software }
         _ = try await engine.load(url: url, options: options)
         #expect(engine.playbackBackend == .audio)
@@ -278,6 +280,29 @@ struct PreloadNextEndOfItemTests {
         #expect(rec.advanced == ["b"])
     }
 
+    @Test("an AVPlayer crossing describes the new item and drops the declared duration", .timeLimit(.minutes(3)))
+    func avPlayerCrossingDescribesNewItem() async throws {
+        let engine = try await session(try GaplessAudioFixture.writeWAV(seconds: 1, title: "A"), software: false,
+                                       declaredDuration: 1)
+        defer { engine.stop() }
+        #expect(engine.audioAVPlayerActive)
+        #expect(engine.metadata?.title == "A")
+        let rec = Recorder(engine)
+        let host = try #require(engine.audioAVPlayerHost)
+        engine.preloadNext(PreloadItem(url: try GaplessAudioFixture.writeWAV(seconds: 3, title: "B"), token: "b"))
+        try await settled(engine, token: "b")
+        try await waitFor { host.queuedItemForTesting != nil }
+        engine.play()
+        try await waitFor { !rec.advanced.isEmpty || rec.ended || rec.failed }
+        #expect(rec.advanced == ["b"])
+        #expect(engine.metadata?.title == "B")
+        #expect(engine.sourceContainerFormat == "wav")
+        #expect(engine.loadedOptions.declaredDurationSeconds == nil)
+        // The promoted item's status observer reports readyToPlay again. Its duration must stand.
+        try await waitFor { engine.currentTime > 0.6 || rec.ended }
+        #expect(abs(engine.duration - 3) < 0.05)
+    }
+
     @Test("cancelPreloadedNext takes a queued AVPlayer item back", .timeLimit(.minutes(3)))
     func avPlayerCancelRemovesQueuedItem() async throws {
         let engine = try await session(try GaplessAudioFixture.writeWAV(seconds: 3), software: false)
@@ -439,7 +464,9 @@ struct PreloadNextEndOfItemTests {
             try? await waitFor { host.queuedItemForTesting != nil }
         }
         defer { host.beforeItemEndHandledForTesting = nil }
-        let nextURL = try GaplessAudioFixture.writeWAV(seconds: 1)
+        // Long enough that a main actor the full suite starves for a second cannot see it end before the
+        // last check. At 1 s it did (`!rec.ended` failed once in a full run).
+        let nextURL = try GaplessAudioFixture.writeWAV(seconds: 4)
         engine.preloadNext(PreloadItem(url: nextURL, token: "b"))
         try await waitFor { gate.isWaiting }
         let crossingsBefore = host.crossedIntoNext

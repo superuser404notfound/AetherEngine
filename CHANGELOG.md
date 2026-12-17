@@ -14,7 +14,8 @@ the public-API contract.
 
 - **Gapless albums on audio-only sessions (AE#1288, asked for by @imbenjamin).** `preloadNext(_:)` stages the next
   track while one plays, `cancelPreloadedNext()` drops it, `preloadedNext` says how it will join and
-  `didAdvanceToPreloaded` sends its token once it plays. At the end the engine moves on by itself, with no `.ended`.
+  `didAdvanceToPreloaded` sends its token once it plays, or `didFailAdvanceToPreloaded` when it could not be loaded
+  at the end. At the end the engine moves on by itself, with no `.ended`.
   The FFmpeg audio host continues into the next track on the same renderer, sample-exact (FLAC, ALAC, AAC, MP3 and
   Opus measured with no added silence). The AVPlayer audio host queues it on an `AVQueuePlayer` and keeps its Now
   Playing session, and its joins measured the same as an offline decode (ALAC, AAC and MP3 with a LAME header

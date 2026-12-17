@@ -700,7 +700,7 @@ public final class AetherEngine: ObservableObject {
     // internal(set): the disc title-switch reload republishes the new title's tracks from AetherEngine+Loading.
     @Published public internal(set) var subtitleTracks: [TrackInfo] = []
     /// Container metadata (tags + cover). Populated from the probe demuxer before backend dispatch; nil while idle.
-    @Published public private(set) var metadata: MediaMetadata?
+    @Published public internal(set) var metadata: MediaMetadata?
     /// Active audio stream index (matches TrackInfo.id), or nil when no audio is wired. Updated synchronously
     /// on `selectAudioTrack` reload so the picker reflects the actual muxed track.
     @Published public internal(set) var activeAudioTrackIndex: Int?
@@ -2833,7 +2833,8 @@ public final class AetherEngine: ObservableObject {
     /// Combine subscriptions mirroring audioHost's @Published. Cleared in stopInternal.
     var audioCancellables = Set<AnyCancellable>()
 
-    /// AVPlayer audio host. Kept alive for the engine's lifetime and reused across tracks via replaceCurrentItem:
+    /// AVPlayer audio host. Kept alive for the engine's lifetime and reused across tracks, each load swapping the
+    /// items of its queue player:
     /// its MPNowPlayingSession must persist for stable system Now-Playing across a playlist. `audioAVPlayerActive`
     /// gates whether this is the active backend.
     var audioAVPlayerHost: AudioAVPlayerHost?
@@ -3238,6 +3239,10 @@ public final class AetherEngine: ObservableObject {
 
     /// Sodalite#242: the narrow write for `setNormalizationGain`, same reason as the delay above.
     func setLoadedNormalizationGain(_ gainDB: Double?) { loadedOptions.normalizationGainDB = gainDB }
+
+    /// AE#1288: a gapless crossing into a preloaded item. The declared duration described the item that
+    /// ended, and the new one brings none.
+    func clearLoadedDeclaredDuration() { loadedOptions.declaredDurationSeconds = nil }
 
     /// AE#464 round 2: the fourth narrow write, and the one that makes a session-preserving reload
     /// preserve the session's transport. `autoplay` describes a MOUNT, and a rebuild is not a mount;
@@ -10864,7 +10869,7 @@ public final class AetherEngine: ObservableObject {
         audioHost = nil
 
         // AVPlayer audio host is KEPT alive (MPNowPlayingSession must persist). Mark inactive; next audio load
-        // reuses via replaceCurrentItem.
+        // reuses it and swaps the items of its queue player.
         audioNativeCancellables.removeAll()
         audioAVPlayerActive = false
         audioAVPlayerHost?.stop()

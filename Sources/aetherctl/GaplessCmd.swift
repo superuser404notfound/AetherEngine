@@ -4,7 +4,7 @@ import AVFoundation
 import Combine
 import CoreAudio
 
-// MARK: - gapless (AE#1288): measure the join between a track and its preloaded successor.
+// MARK: - gapless (AE#1288), measure the join between a track and its preloaded successor.
 
 /// Plays the last seconds of `url1` with `url2` preloaded and records what the process actually sends
 /// to the speakers across the join. The capture is a CoreAudio process tap on this process, so the

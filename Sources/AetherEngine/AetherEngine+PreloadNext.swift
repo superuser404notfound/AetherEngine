@@ -72,6 +72,17 @@ struct PreparedNext: @unchecked Sendable {
     let requestHeaders: RequestHeaderStore?
     /// The probe's audio tracks, published at an AVPlayer crossing, which has no demuxer to ask.
     let audioTracks: [TrackInfo]
+    /// What a `load` of the item would publish from its probe, published at the crossing.
+    let description: PreloadItemDescription
+}
+
+/// The item-scoped values a `load` publishes from its probe, read by the preparation's probe instead.
+struct PreloadItemDescription: Equatable, Sendable {
+    var metadata: MediaMetadata?
+    var chapterSource: Demuxer.ContainerChapterSource?
+    var containerFormat: String?
+
+    static let empty = PreloadItemDescription(metadata: nil, chapterSource: nil, containerFormat: nil)
 }
 
 /// What the demux loop needs to open a network item at the join, the way the preparation opened it.
@@ -109,6 +120,7 @@ private struct PreloadProbeOutcome: @unchecked Sendable {
     let audioStreamIndex: Int32
     let format: PreloadAudioFormat?
     let audioTracks: [TrackInfo]
+    let description: PreloadItemDescription
 }
 
 /// A next item handed to the running audio host, the FFmpeg host's join or the AVPlayer host's queue.
@@ -123,6 +135,7 @@ struct AudioJoinHandover {
     let requestHeaders: RequestHeaderStore?
     let audioTracks: [TrackInfo]
     let audioStreamIndex: Int32
+    let description: PreloadItemDescription
 }
 
 /// The current item ended while the slot was still `.preparing`. `resumesPlaying` follows `play()` and
@@ -323,7 +336,8 @@ extension AetherEngine {
             self.preparedNext = PreparedNext(
                 item: item, hostKind: route.hostKind, join: join, demuxer: keepsDemuxer ? probe : nil, reopen: reopen,
                 audioStreamIndex: outcome.audioStreamIndex, sampleRate: format.sampleRate,
-                channelLayout: format.channelLayout, requestHeaders: itemHeaders, audioTracks: outcome.audioTracks)
+                channelLayout: format.channelLayout, requestHeaders: itemHeaders, audioTracks: outcome.audioTracks,
+                description: outcome.description)
             self.preloadedNext = .ready(token: item.token, join: join)
             if join == .fallback {
                 observer?(.fallbackRewarmStarted(token: item.token))
@@ -368,7 +382,8 @@ extension AetherEngine {
         item: PreloadItem, probe: Demuxer, profile: DemuxerOpenProfile, options: LoadOptions,
         observer: (@Sendable (PreloadPreparationStep) -> Void)?
     ) async -> PreloadProbeOutcome {
-        let failed = PreloadProbeOutcome(opened: false, route: nil, audioStreamIndex: -1, format: nil, audioTracks: [])
+        let failed = PreloadProbeOutcome(opened: false, route: nil, audioStreamIndex: -1, format: nil, audioTracks: [],
+                                         description: .empty)
         observer?(.prewarmStarted(token: item.token))
         // Declines on its own when the origin has no free request slot, and does nothing for a file URL.
         _ = await prewarm(url: item.url, httpHeaders: item.httpHeaders)
@@ -387,9 +402,15 @@ extension AetherEngine {
             let route = audioOnlyRoute(
                 probe: probe, probeOpened: true, streamIndex: index, isCustomSource: false,
                 url: item.url, preferred: options.preferredDecodePath)
+            // The same reads `load` makes of its probe, so the crossing publishes what a load would.
+            let description = PreloadItemDescription(
+                metadata: probe.mediaMetadata(),
+                chapterSource: probe.discTitleInfos().isEmpty ? probe.containerChapterSource() : nil,
+                containerFormat: probe.containerFormatName)
             return PreloadProbeOutcome(
                 opened: true, route: route, audioStreamIndex: index,
-                format: preloadAudioFormat(demuxer: probe, streamIndex: index), audioTracks: tracks)
+                format: preloadAudioFormat(demuxer: probe, streamIndex: index), audioTracks: tracks,
+                description: description)
         }.value
     }
 
@@ -422,10 +443,11 @@ extension AetherEngine {
             Task { @MainActor [weak self, weak host] in
                 guard let self, let host, self.loadGeneration == generation,
                       self.audioJoinHandover?.item.token == item.token else { return }
-                await host.enqueueNext(url: item.url, httpHeaders: headers,
+                let nowPlaying = Self.itemNowPlaying(item)
+            await host.enqueueNext(url: item.url, httpHeaders: headers,
                                        normalizationGainDB: item.normalizationGainDB,
-                                       nowPlayingInfo: item.nowPlayingInfo,
-                                       externalMetadata: item.externalMetadata)
+                                       nowPlayingInfo: nowPlaying?.info,
+                                       externalMetadata: nowPlaying?.externalMetadata)
             }
             return
         }
@@ -453,7 +475,7 @@ extension AetherEngine {
             item: prepared.item, hostKind: prepared.hostKind, generation: generation,
             format: PreloadAudioFormat(sampleRate: prepared.sampleRate, channelLayout: prepared.channelLayout),
             requestHeaders: prepared.requestHeaders, audioTracks: prepared.audioTracks,
-            audioStreamIndex: prepared.audioStreamIndex)
+            audioStreamIndex: prepared.audioStreamIndex, description: prepared.description)
     }
 
     /// The FFmpeg audio host's clock passed into the handed-over item, which the engine now describes.
@@ -465,9 +487,9 @@ extension AetherEngine {
         }
         // Cleared first, so the advance's drop does not report the item that just started as discarded.
         audioJoinHandover = nil
-        adoptCrossedItem(handover)
-        if host.duration > 0 { duration = host.duration }
+        adoptCrossedItem(handover, hostDuration: host.duration)
         audioTracks = host.activeAudioTrackInfos
+        activeAudioTrackIndex = host.activeAudioStreamIndex >= 0 ? Int(host.activeAudioStreamIndex) : nil
         activeAudioDecoder = Self.softwareAudioDecoderLabel(
             audioTracks: audioTracks, activeIndex: host.activeAudioStreamIndex, route: host.audioRoute)
         adoptCrossedNowPlaying(handover)
@@ -484,16 +506,16 @@ extension AetherEngine {
             return
         }
         audioJoinHandover = nil
-        adoptCrossedItem(handover)
-        if host.duration > 0 { duration = host.duration }
+        adoptCrossedItem(handover, hostDuration: host.duration)
         audioTracks = handover.audioTracks
         activeAudioTrackIndex = handover.audioStreamIndex >= 0 ? Int(handover.audioStreamIndex) : nil
         adoptCrossedNowPlaying(handover)
         advanceToPreloaded(token: handover.item.token, generation: handover.generation)
     }
 
-    /// What both hosts' crossings change. From here on the session describes the handed-over item.
-    private func adoptCrossedItem(_ handover: AudioJoinHandover) {
+    /// What both hosts' crossings change. From here on the session describes the handed-over item, with
+    /// the values a `load` of it would have published from its probe.
+    private func adoptCrossedItem(_ handover: AudioJoinHandover, hostDuration: Double) {
         // Reloads, the audio tap and the request headers read these, and they now mean the new item.
         loadedURL = handover.item.url
         // An item with its own headers brings its own store, which its reader already reads. It becomes
@@ -504,12 +526,33 @@ extension AetherEngine {
             relayCredentialRefusals(of: store)
         }
         setLoadedNormalizationGain(handover.item.normalizationGainDB)
+        // A host declared it for the item that ended. Left in place, the duration sink writes it back over
+        // the new item's own whenever its host republishes a duration.
+        clearLoadedDeclaredDuration()
+        if hostDuration > 0 { duration = hostDuration }
+        let description = handover.description
+        metadata = description.metadata
+        sourceContainerFormat = description.containerFormat
+        // After `duration`, which the chapter list's last entry runs to.
+        containerChapterSource = description.chapterSource
+        republishMediaChapters()
     }
 
+    /// The item's Now Playing replaces the previous item's. An item that brings neither part keeps the
+    /// previous card, as the AVPlayer queue does with an item that carries none.
     private func adoptCrossedNowPlaying(_ handover: AudioJoinHandover) {
         currentAudioOnlyFormat = handover.format
-        if let metadata = handover.item.externalMetadata { setExternalMetadata(metadata) }
-        if let info = handover.item.nowPlayingInfo { setAudioNowPlayingInfo(info) }
+        guard let nowPlaying = Self.itemNowPlaying(handover.item) else { return }
+        setExternalMetadata(nowPlaying.externalMetadata)
+        setAudioNowPlayingInfo(nowPlaying.info)
+    }
+
+    /// The Now Playing an item replaces the previous one with. When it brings one part only, the other is
+    /// empty, so nothing of the previous item merges into its card. Nil when it brings neither.
+    nonisolated static func itemNowPlaying(_ item: PreloadItem)
+        -> (externalMetadata: [AVMetadataItem], info: [String: Any])? {
+        guard item.externalMetadata != nil || item.nowPlayingInfo != nil else { return nil }
+        return (item.externalMetadata ?? [], item.nowPlayingInfo ?? [:])
     }
 
     /// The AVPlayer host dropped a queued item that failed before it played. The slot says so, and the
@@ -521,7 +564,8 @@ extension AetherEngine {
     }
 
     /// Fires with the token of the preloaded item once the engine has moved to it. Fires after the
-    /// item is playing, so `duration`, `metadata` and the track lists already describe the new item.
+    /// item is playing, so `duration`, `metadata`, `mediaChapters`, `sourceContainerFormat`, the audio
+    /// tracks, `activeAudioTrackIndex` and Now Playing already describe the new item.
     public var didAdvanceToPreloaded: AnyPublisher<String, Never> {
         didAdvanceSubject.eraseToAnyPublisher()
     }
@@ -664,8 +708,10 @@ extension AetherEngine {
             // Described the item that ended, not this one.
             options.declaredDurationSeconds = nil
             // Staged before the load, which hands them to the host it builds.
-            if let metadata = item.externalMetadata { self.setExternalMetadata(metadata) }
-            if let info = item.nowPlayingInfo { self.setAudioNowPlayingInfo(info) }
+            if let nowPlaying = Self.itemNowPlaying(item) {
+                self.setExternalMetadata(nowPlaying.externalMetadata)
+                self.setAudioNowPlayingInfo(nowPlaying.info)
+            }
             do {
                 _ = try await self.load(url: item.url, options: options)
             } catch is CancellationError {
