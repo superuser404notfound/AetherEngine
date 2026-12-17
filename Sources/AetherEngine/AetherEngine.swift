@@ -6443,62 +6443,11 @@ public final class AetherEngine: ObservableObject {
             if Self.loadDisplayCriteriaAction(engineWritesCriteria: options.engineWritesDisplayCriteria, audioOnlyPath: true) == .clearStale {
                 resetDisplayCriteriaRespectingOthers()
             }
-            // Read codec before closing the probe; custom sources always use FFmpeg (AVPlayer can't consume a custom demuxer).
-            let audioCodecID: AVCodecID = (probeOpened && resolvedInitialAudio >= 0)
-                ? (probe.stream(at: resolvedInitialAudio)?.pointee.codecpar.pointee.codec_id ?? AV_CODEC_ID_NONE)
-                : AV_CODEC_ID_NONE
-            // AE#764: AVPlayer reads the source's own STREAMINFO here, so a FLAC with blocks under
-            // CoreMedia's floor goes to libavcodec rather than failing to open.
-            let flacBlocksTooSmall = probeOpened && resolvedInitialAudio >= 0
-                && (probe.stream(at: resolvedInitialAudio).map {
-                    FLACStreamInfo.coreMediaRejectsSource(UnsafePointer($0.pointee.codecpar))
-                } ?? false)
-            let flacSeeksMisplaced = Self.coreMediaMisplacesSeeks(
-                codecID: audioCodecID, containerFormatName: probeOpened ? probe.containerFormatName : nil)
-            // AE#1047: an AAC whose layout lives in a PCE opens on AVPlayer and ends at 0 s.
-            let aacLayoutInPCE = probeOpened && resolvedInitialAudio >= 0
-                && (probe.stream(at: resolvedInitialAudio).map {
-                    AACAudioSpecificConfig.coreMediaRejects(UnsafePointer($0.pointee.codecpar))
-                } ?? false)
-            let containerUnreadable = !Self.avPlayerReadsAudioContainer(probeOpened ? probe.containerFormatName : nil)
-            // AE#1196: AVPlayer would fetch this URL itself, and follow a redirect, without the
-            // host's proxy configurations.
-            let proxied = !isCustomSource && EngineNetwork.keepsFromAVPlayer(url)
-            // AE#946: AVPlayer times every fixed-blocksize FLAC frame by STREAMINFO's max_blocksize, so a
-            // stream whose frames are smaller runs its clock past the real length or fails. Peeked only
-            // when AVPlayer would otherwise get the stream.
-            let flacFrameBlockSize: UInt16? = audioCodecID == AV_CODEC_ID_FLAC
-                && Self.audioOnlyUsesAVPlayer(
-                    codecID: audioCodecID, isCustomSource: isCustomSource,
-                    flacBlocksTooSmall: flacBlocksTooSmall, flacFramesMistimed: false,
-                    flacSeeksMisplaced: flacSeeksMisplaced, containerUnreadable: containerUnreadable,
-                    proxied: proxied, preferred: options.preferredDecodePath)
-                ? Self.firstFLACFrameBlockSize(demuxer: probe, streamIndex: resolvedInitialAudio)
-                : nil
-            let flacDeclaredMax = probe.stream(at: resolvedInitialAudio)
-                .flatMap { FLACStreamInfo.blockSizes(UnsafePointer($0.pointee.codecpar))?.max }
-            let flacFramesMistimed = flacFrameBlockSize.map { size in
-                probe.stream(at: resolvedInitialAudio).map {
-                    FLACStreamInfo.coreMediaMistimesFrames(UnsafePointer($0.pointee.codecpar), frameBlockSize: size)
-                } ?? false
-            } ?? false
-            let useNativeAudio = Self.audioOnlyUsesAVPlayer(
-                codecID: audioCodecID, isCustomSource: isCustomSource,
-                flacBlocksTooSmall: flacBlocksTooSmall, flacFramesMistimed: flacFramesMistimed,
-                flacSeeksMisplaced: flacSeeksMisplaced, aacLayoutInPCE: aacLayoutInPCE,
-                containerUnreadable: containerUnreadable, proxied: proxied,
-                preferred: options.preferredDecodePath)
-            // Named only when it decided the route (AVPlayer otherwise), so a host can tell its
-            // preference arrived.
-            let hostAskedSoftware = !useNativeAudio && Self.audioOnlyUsesAVPlayer(
-                codecID: audioCodecID, isCustomSource: isCustomSource,
-                flacBlocksTooSmall: flacBlocksTooSmall, flacFramesMistimed: flacFramesMistimed,
-                flacSeeksMisplaced: flacSeeksMisplaced, aacLayoutInPCE: aacLayoutInPCE,
-                containerUnreadable: containerUnreadable, proxied: proxied, preferred: .automatic)
-            let mistimedNote = flacFramesMistimed
-                ? " (FLAC frames carry \(flacFrameBlockSize ?? 0) samples, STREAMINFO declares \(flacDeclaredMax ?? 0), AE#946)"
-                : ""
-            EngineLog.emit("[AetherEngine] audio dispatch: codec=\(audioCodecID.rawValue) -> \(useNativeAudio ? "AVPlayer" : "FFmpeg")\(flacBlocksTooSmall ? " (FLAC min_blocksize below CoreMedia's floor)" : "")\(mistimedNote)\(flacSeeksMisplaced ? " (raw FLAC, CoreMedia misplaces its seeks, AE#946)" : "")\(aacLayoutInPCE ? " (AAC layout in a PCE, CoreMedia refuses it, AE#1047)" : "")\(containerUnreadable && Self.avPlayerCanDecodeAudio(audioCodecID) ? " (container \(probe.containerFormatName ?? "?") is not one AVPlayer opens)" : "")\(proxied && Self.avPlayerCanDecodeAudio(audioCodecID) ? " (host behind EngineNetwork.proxyConfigurations, AE#1196)" : "")\(hostAskedSoftware ? " (host asked for the software path, #461)" : "")", category: .engine)
+            let route = Self.audioOnlyRoute(
+                probe: probe, probeOpened: probeOpened, streamIndex: resolvedInitialAudio,
+                isCustomSource: isCustomSource, url: url, preferred: options.preferredDecodePath)
+            let useNativeAudio = route.useNativeAudio
+            EngineLog.emit("[AetherEngine] audio dispatch: codec=\(route.audioCodecID.rawValue) -> \(useNativeAudio ? "AVPlayer" : "FFmpeg")\(route.dispatchLogNote)", category: .engine)
             // A preserved video NativeAVPlayerHost from a native->native reload must be released before an audio
             // session; otherwise the old AVPlayer stays alive in currentAVPlayer and the volume setter writes into it.
             if nativeHost != nil {
