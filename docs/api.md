@@ -981,6 +981,7 @@ There is one slot. The host keeps its own queue and hands over one item at a tim
 | `AetherEngine.cancelPreloadedNext()` | Drops the staged item and returns `true` (discardable). Safe at any time. Returns `false`, changing nothing, once the engine committed to the staged item. |
 | `AetherEngine.preloadedNext` | `PreloadState`, published. `.none`, `.preparing(token:)`, `.ready(token:join:)` or `.failed(token:)`. |
 | `AetherEngine.didAdvanceToPreloaded` | `AnyPublisher<String, Never>`. Sends the token once the engine has moved to the preloaded item. Never sends for an item a later `load()` or `stop()` replaced. |
+| `AetherEngine.didFailAdvanceToPreloaded` | `AnyPublisher<String, Never>`. Sends the token when the staged item could not be loaded at the end of the current one. The `.error` is published as for any failed load. The host decides what to play next. A preparation that fails while the current item plays sends nothing. |
 | `PreloadItem` | `url`, `token`, `httpHeaders`, `normalizationGainDB`, `nowPlayingInfo`, `externalMetadata`. The token is the host's own key and comes back unchanged. `nowPlayingInfo` is the same `[String: Any]` dictionary `setAudioNowPlayingInfo(_:)` takes, artwork included. For `httpHeaders` see the header rule below. |
 | `PreloadJoin` | `.gapless` (the running host continues into the item) or `.fallback` (the engine loads it when the current one ends, so a short gap is possible). |
 
@@ -1022,7 +1023,7 @@ Exactly one side moves on. The engine does when the slot holds an item, the host
 | `.preparing` | `state` shows `.loading` until the preparation is done, then the engine loads the item as above. A `pause()` during the wait makes it start paused, a `play()` makes it start playing. A `load()` or `stop()` ends the wait. |
 | `.failed` or `.none` | `.ended`, as without a preload. The host advances with its own `load()`. |
 
-A fallback load that fails is published like any failed load (`.error`). The slot then reads `.failed` and no event fires.
+A fallback load that fails is published like any failed load (`.error`). The slot then reads `.failed`, `didAdvanceToPreloaded` does not fire, and `didFailAdvanceToPreloaded` sends the token. A `.failed` slot alone does not mean the end was reached, because a preparation that fails while the current item plays sets it too.
 
 ## Custom byte sources (`IOReader`)
 

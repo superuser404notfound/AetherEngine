@@ -3021,6 +3021,7 @@ public final class AetherEngine: ObservableObject {
     /// has no stored properties in extensions; the API lives in AetherEngine+PreloadNext.swift.
     @Published public internal(set) var preloadedNext: PreloadState = .none
     let didAdvanceSubject = PassthroughSubject<String, Never>()
+    let didFailAdvanceSubject = PassthroughSubject<String, Never>()
     /// The opened next item while the slot is `.ready`. The demux loop or the queue player takes it at the join.
     var preparedNext: PreparedNext?
     /// The preparation in flight, if any. Its id tells a finishing preparation whether it still owns the slot.

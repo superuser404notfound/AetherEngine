@@ -526,6 +526,16 @@ extension AetherEngine {
         didAdvanceSubject.eraseToAnyPublisher()
     }
 
+    /// Fires with the token of the staged item when the engine could not load it at or after the end of
+    /// the current item (its URL went stale, for example). The `.error` is published as for any failed
+    /// load, and no `didAdvanceToPreloaded` follows. The host decides what plays next. Every other end
+    /// that does not reach the staged item (a `.failed` or empty slot, a preparation that fails while the
+    /// engine waits at the end) publishes `.ended` instead, and a preparation that fails while the
+    /// current item still plays sends nothing.
+    public var didFailAdvanceToPreloaded: AnyPublisher<String, Never> {
+        didFailAdvanceSubject.eraseToAnyPublisher()
+    }
+
     nonisolated static func endOfItemAction(for slot: PreloadState) -> EndOfItemAction {
         switch slot {
         case .none, .failed: return .publishEnded
@@ -667,6 +677,8 @@ extension AetherEngine {
                 if !self.stateIsError {
                     self.publishError(.sourceOpenFailed, "Failed to load: \(error.localizedDescription)", underlying: error)
                 }
+                // After the error, so a host that moves on with its own load replaces the error state.
+                self.didFailAdvanceSubject.send(item.token)
                 return
             }
             // Sent with nothing in between. The load returned on this actor, so its session is current.

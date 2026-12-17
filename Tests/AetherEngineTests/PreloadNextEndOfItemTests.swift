@@ -37,6 +37,7 @@ struct PreloadNextEndOfItemTests {
     @MainActor
     private final class Recorder {
         var advanced: [String] = []
+        var failedAdvances: [String] = []
         var states: [PlaybackState] = []
         /// `loadedURL` and `state` as a sink of the event reads them.
         var urlAtAdvance: URL?
@@ -49,6 +50,8 @@ struct PreloadNextEndOfItemTests {
                 self.stateAtAdvance = engine.state
             }.store(in: &cancellables)
             engine.$state.sink { [unowned self] in self.states.append($0) }.store(in: &cancellables)
+            engine.didFailAdvanceToPreloaded.sink { [unowned self] in self.failedAdvances.append($0) }
+                .store(in: &cancellables)
         }
         var ended: Bool { states.contains(.ended) }
         var failed: Bool { states.contains { if case .error = $0 { true } else { false } } }
@@ -186,6 +189,26 @@ struct PreloadNextEndOfItemTests {
         #expect(engine.preloadedNext == .failed(token: "b"))
         #expect(rec.advanced.isEmpty)
         #expect(!rec.ended)
+        #expect(rec.failedAdvances == ["b"])
+    }
+
+    @Test("a preparation that fails while the current item plays sends no failed advance",
+          .timeLimit(.minutes(3)))
+    func midItemPreparationFailureSendsNoFailedAdvance() async throws {
+        let engine = try await session(try GaplessAudioFixture.writeFLAC(seconds: 1))
+        defer { engine.stop() }
+        let rec = Recorder(engine)
+        let missing = FileManager.default.temporaryDirectory.appendingPathComponent("missing-\(UUID().uuidString).flac")
+        engine.preloadNext(PreloadItem(url: missing, token: "b"))
+        try await settled(engine, token: "b")
+        #expect(engine.preloadedNext == .failed(token: "b"))
+        #expect(rec.failedAdvances.isEmpty)
+        // The end that follows is an ordinary end, not a failed advance.
+        engine.play()
+        try await waitFor { rec.ended || !rec.advanced.isEmpty }
+        #expect(rec.ended)
+        #expect(rec.failedAdvances.isEmpty)
+        #expect(rec.advanced.isEmpty)
     }
 
     @Test("a fallback outcome warms the item again, a gapless one does not", .timeLimit(.minutes(3)))
