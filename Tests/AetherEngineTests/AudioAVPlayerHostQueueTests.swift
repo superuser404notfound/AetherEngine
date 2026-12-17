@@ -104,13 +104,14 @@ struct AudioAVPlayerHostQueueTests {
         #expect(host.queuedNowPlayingInfoForTesting?["title"] as? String == "C")
     }
 
-    @Test("an item queued in the gap after the end is dropped and the end is published", .timeLimit(.minutes(3)))
-    func enqueueAfterEndIsARealEnd() async throws {
+    @Test("an item queued in the gap after the end still crosses, then ends as the last item", .timeLimit(.minutes(3)))
+    func enqueueAfterEndStillCrosses() async throws {
         let host = try await loadedHost()
         defer { host.stop() }
         AudioAVPlayerHost.enqueueIgnoresEndPositionForTesting = true
         defer { AudioAVPlayerHost.enqueueIgnoresEndPositionForTesting = false }
         let crossings = Counter()
+        var endBeforeCrossing = false
         let sub = host.$crossedIntoNext.dropFirst().sink { _ in crossings.value += 1 }
         defer { sub.cancel() }
         let nextURL = try GaplessAudioFixture.writeWAV(seconds: 1)
@@ -121,11 +122,16 @@ struct AudioAVPlayerHostQueueTests {
         }
         defer { host.beforeItemEndHandledForTesting = nil }
         host.play()
+        try await waitFor {
+            if host.didReachEnd && crossings.value == 0 { endBeforeCrossing = true }
+            return crossings.value > 0 || endBeforeCrossing
+        }
+        #expect(!endBeforeCrossing)
+        #expect(crossings.value == 1)
+        // The item it moved on to plays, and its own end is the real one.
         try await waitFor { host.didReachEnd }
+        #expect(crossings.value == 1)
         #expect(host.queuedItemForTesting == nil)
-        // The finished item may or may not still be listed; the dropped one never is.
-        #expect(host.avPlayer.items().count <= 1)
-        #expect(crossings.value == 0)
     }
 
     @Test("enqueueNext refuses once the current item played to its end", .timeLimit(.minutes(3)))

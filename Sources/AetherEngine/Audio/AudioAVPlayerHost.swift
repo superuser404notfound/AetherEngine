@@ -97,6 +97,9 @@ final class AudioAVPlayerHost {
     private var waitingReason: AVPlayer.WaitingReason?
 
     private var lastRate: Float = 1.0
+    /// Whether the engine last asked this host to play. AVPlayer's own rate drops to 0 at an end, so it
+    /// cannot say whether an item moved on to after that end should play.
+    private var transportIntentPlaying = false
 
     // MARK: - Normalization (Sodalite#242)
 
@@ -307,21 +310,7 @@ final class AudioAVPlayerHost {
                     self.didReachEnd = true
                     return
                 }
-                // Queued after the player had already stopped at this end, so it will not move on to it. Seen
-                // on macOS in two shapes. Either the player dropped the item and its queue came out empty, or
-                // it kept the item listed and sat at the end. A player that is moving on also still lists the
-                // item, and its rate and current item pass through 0 and nil while it does, so a listed item
-                // gets the crossing's time to happen first.
-                guard self.avPlayer.items().contains(queued.item) else {
-                    self.endWithQueuedItemStranded(queued.item)
-                    return
-                }
-                Task { @MainActor [weak self, weak item] in
-                    try? await Task.sleep(for: Self.strandedQueuedItemGrace)
-                    guard let self, let item, item === self.playerItem, let still = self.queued,
-                          still.item === queued.item, self.avPlayer.currentItem !== still.item else { return }
-                    self.endWithQueuedItemStranded(still.item)
-                }
+                self.moveOnToQueuedItemAfterEnd(queued.item)
             }
         }
 
@@ -546,16 +535,36 @@ final class AudioAVPlayerHost {
         if itemDuration.isFinite, itemDuration > 0 { duration = itemDuration }
         currentTime = 0
         attachItemObservers(to: next.item)
+        // A player that had stopped at the previous end comes out of `moveOnToQueuedItemAfterEnd` paused.
+        // The engine still asked to play.
+        if transportIntentPlaying, avPlayer.rate == 0 { avPlayer.play() }
         EngineLog.emit("[AudioAVPlayerHost] AE#1288 crossed into the queued item", category: .swPlayback)
         crossedIntoNext &+= 1
     }
 
-    /// How long a crossing may take before a queued item still waiting behind an ended one counts as
-    /// stranded. A real crossing starts at the end itself, far inside this.
-    static let strandedQueuedItemGrace: Duration = .milliseconds(500)
+    /// The current item ended with an item queued. A player that already moved on has made it current, and
+    /// the crossing follows. One that was stopped at the end before the item was queued does not move on by
+    /// itself (seen on macOS with the item still listed, or dropped with the queue left empty). It is put on
+    /// the item here, so it crosses like any other join.
+    private func moveOnToQueuedItemAfterEnd(_ next: AVPlayerItem) {
+        if avPlayer.currentItem === next { return }
+        // `advanceToNextItem()` makes the item current here, but the stopped player then empties its queue
+        // and waits with no item (measured on macOS). Rebuilding the queue around it, as `load` does, plays.
+        avPlayer.removeAllItems()
+        guard avPlayer.canInsert(next, after: nil) else {
+            endWithQueuedItemStranded(next)
+            return
+        }
+        avPlayer.insert(next, after: nil)
+        guard avPlayer.currentItem === next else {
+            endWithQueuedItemStranded(next)
+            return
+        }
+        EngineLog.emit("[AudioAVPlayerHost] AE#1288 moved on to an item queued after the end", category: .swPlayback)
+    }
 
-    /// The current item ended and the player will not move on to the queued one. It is dropped, and the end
-    /// is published, so the engine loads the item instead.
+    /// The player cannot move on to the queued item. It is dropped, and the end is published, so the engine
+    /// loads the item instead.
     private func endWithQueuedItemStranded(_ stranded: AVPlayerItem) {
         EngineLog.emit("[AudioAVPlayerHost] AE#1288 the queued item was stranded behind the end; publishing the end",
                        category: .swPlayback)
@@ -626,11 +635,13 @@ final class AudioAVPlayerHost {
         // longer needs a second rate write behind AVPlayer's back (that write also lost every play()
         // this host does not issue itself, e.g. from the remote command centre).
         avPlayer.play()
+        transportIntentPlaying = true
         rate = lastRate
     }
 
     func pause() {
         avPlayer.pause()
+        transportIntentPlaying = false
         rate = 0
     }
 
@@ -664,6 +675,7 @@ final class AudioAVPlayerHost {
 
     func stop() {
         loadToken &+= 1
+        transportIntentPlaying = false
         teardownObservers()
         dropQueued()
         avPlayer.pause()

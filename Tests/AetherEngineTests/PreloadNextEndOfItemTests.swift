@@ -361,9 +361,9 @@ struct PreloadNextEndOfItemTests {
     @MainActor
     private final class Box<T> { var value: T? }
 
-    @Test("an item queued after the AVPlayer end advances through a fallback load, never hangs",
+    @Test("an item queued after the AVPlayer end advances through the crossing, never hangs",
           .timeLimit(.minutes(3)))
-    func enqueueInEndGapFallsBack() async throws {
+    func enqueueInEndGapCrosses() async throws {
         let engine = try await session(try GaplessAudioFixture.writeWAV(seconds: 1), software: false)
         defer { engine.stop() }
         let rec = Recorder(engine)
@@ -384,10 +384,18 @@ struct PreloadNextEndOfItemTests {
         let nextURL = try GaplessAudioFixture.writeWAV(seconds: 1)
         engine.preloadNext(PreloadItem(url: nextURL, token: "b"))
         try await waitFor { gate.isWaiting }
+        let crossingsBefore = host.crossedIntoNext
         engine.play()
         try await waitFor { !rec.advanced.isEmpty || rec.ended || rec.failed }
         #expect(rec.advanced == ["b"])
         #expect(rec.urlAtAdvance == nextURL)
+        // The crossing carried it, not a fallback load: same host, one crossing, still playing.
+        #expect(host.crossedIntoNext == crossingsBefore + 1)
+        #expect(engine.audioAVPlayerHost === host)
+        #expect(rec.stateAtAdvance == .playing)
+        // The first value is the subscription's replay of the paused mount, which may still read `.loading`.
+        #expect(!rec.states.dropFirst().contains(.loading))
+        try await waitFor { engine.currentTime > 0.2 }
         #expect(!rec.ended)
     }
 }
