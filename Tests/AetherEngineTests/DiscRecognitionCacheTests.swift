@@ -5,8 +5,10 @@ import XCTest
 /// recognition (UDF/ISO directory parse + every .mpls/.IFO read). `DiscReader.wrap` must memoize the
 /// parsed structure per source key so a second open reuses it instead of re-reading the disc.
 final class DiscRecognitionCacheTests: XCTestCase {
-    override func setUp() { super.setUp(); DiscReader.clearCache() }
-    override func tearDown() { DiscReader.clearCache(); super.tearDown() }
+    /// Each test gets a cache of its own: engine loads in parallel suites clear the shared one.
+    override func invokeTest() {
+        DiscRecognitionCache.$scoped.withValue(DiscRecognitionCache.Store()) { super.invokeTest() }
+    }
 
     /// Counts every `read` so a cache hit (which must not touch the fresh reader's bytes during
     /// recognition) is observable. Payload reads through the rebuilt concat reader come after the
