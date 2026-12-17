@@ -989,7 +989,7 @@ Every `load()` and `stop()` clears the slot, a committed item included. A `load(
 | Slot at the end | What the engine does |
 | --- | --- |
 | `.ready(join: .gapless)` | The host continues into the item and no `.ended` is published. The FFmpeg host joins it on the same renderer. The AVPlayer host queued it behind the current item on its `AVQueuePlayer`, with its own gain and Now Playing info, and keeps the same `MPNowPlayingSession`. |
-| `.ready(join: .fallback)` | The engine calls `load()` for the item itself, with the session's options, the item's headers (empty means the session's) and its gain. `state` passes `.loading`. `didAdvanceToPreloaded` fires after that load returned. The same happens to a gapless item the host could not take at the end. |
+| `.ready(join: .fallback)` | The engine calls `load()` for the item itself, with the session's options, the item's headers (empty means the session's) and its gain. `state` passes `.loading`. `didAdvanceToPreloaded` fires after that load returned. A `stop()` or `load()` right after the end still wins, and a `pause()` there makes the item start paused. The same happens to a gapless item the host could not take at the end. |
 | `.preparing` | `state` shows `.loading` until the preparation is done, then the engine loads the item as above. A `pause()` during the wait makes it start paused, a `play()` makes it start playing. A `load()` or `stop()` ends the wait. |
 | `.failed` or `.none` | `.ended`, as without a preload. The host advances with its own `load()`. |
 

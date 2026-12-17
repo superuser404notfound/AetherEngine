@@ -157,7 +157,7 @@ struct PreloadNextEndOfItemTests {
         engine.play()
         try await waitFor { !rec.advanced.isEmpty || rec.ended || rec.failed }
         #expect(rec.advanced == ["b"])
-        // The event came after the load returned: the engine already describes the new item.
+        // The event came after the load returned, so the engine already describes the new item.
         #expect(rec.urlAtAdvance == nextURL)
         #expect(rec.stateAtAdvance == .playing)
         #expect(engine.audioAVPlayerActive)
@@ -288,6 +288,106 @@ struct PreloadNextEndOfItemTests {
         engine.play()
         try await waitFor { !rec.advanced.isEmpty || rec.ended || rec.failed }
         #expect(rec.advanced == ["b"])
+        #expect(!rec.ended)
+    }
+
+    // MARK: - The turn between the end and the fallback load
+
+    /// A FLAC session on the FFmpeg host with a WAV item ready as a fallback.
+    private func fallbackReadySession() async throws -> (AetherEngine, URL) {
+        let engine = try await session(try GaplessAudioFixture.writeFLAC(seconds: 1), software: false)
+        let nextURL = try GaplessAudioFixture.writeWAV(seconds: 2)
+        engine.preloadNext(PreloadItem(url: nextURL, token: "b", nowPlayingInfo: ["title": "B"]))
+        try await settled(engine, token: "b")
+        #expect(engine.preloadedNext == .ready(token: "b", join: .fallback))
+        return (engine, nextURL)
+    }
+
+    @Test("stopRightAfterEndCancelsFallback: a stop before the fallback's turn keeps it from loading",
+          .timeLimit(.minutes(3)))
+    func stopRightAfterEndCancelsFallback() async throws {
+        let (engine, nextURL) = try await fallbackReadySession()
+        defer { engine.stop() }
+        let rec = Recorder(engine)
+        engine.beforeFallbackAdvanceRunsForTesting = { engine.stop() }
+        engine.play()
+        try await waitFor { engine.state == .idle }
+        let advanced = try await waitFor(upTo: .seconds(2)) { !rec.advanced.isEmpty || engine.state != .idle }
+        #expect(!advanced)
+        #expect(engine.state == .idle)
+        #expect(engine.loadedURL != nextURL)
+        #expect(engine.pendingAudioNowPlayingInfo["title"] as? String != "B")
+    }
+
+    @Test("hostLoadRightAfterEndWins: a host load in the fallback's turn wins and no event fires",
+          .timeLimit(.minutes(3)))
+    func hostLoadRightAfterEndWins() async throws {
+        let (engine, nextURL) = try await fallbackReadySession()
+        defer { engine.stop() }
+        let rec = Recorder(engine)
+        let hostURL = try GaplessAudioFixture.writeFLAC(seconds: 2)
+        var options = LoadOptions()
+        options.audioOnly = true
+        options.autoplay = false
+        let hostLoaded = Box<Bool>()
+        engine.beforeFallbackAdvanceRunsForTesting = {
+            _ = try? await engine.load(url: hostURL, options: options)
+            hostLoaded.value = true
+        }
+        engine.play()
+        try await waitFor { hostLoaded.value == true }
+        let advanced = try await waitFor(upTo: .seconds(2)) { !rec.advanced.isEmpty }
+        #expect(!advanced)
+        #expect(engine.loadedURL == hostURL)
+        #expect(engine.loadedURL != nextURL)
+        #expect(!rec.ended)
+    }
+
+    @Test("pauseInFallbackHopLoadsPaused: a pause in the fallback's turn loads the next item paused",
+          .timeLimit(.minutes(3)))
+    func pauseInFallbackHopLoadsPaused() async throws {
+        let (engine, nextURL) = try await fallbackReadySession()
+        defer { engine.stop() }
+        let rec = Recorder(engine)
+        engine.beforeFallbackAdvanceRunsForTesting = { engine.pause() }
+        engine.play()
+        try await waitFor { !rec.advanced.isEmpty || rec.ended || rec.failed }
+        #expect(rec.advanced == ["b"])
+        try await waitFor { engine.state == .paused }
+        #expect(engine.loadedURL == nextURL)
+        #expect(!rec.ended)
+    }
+
+    @MainActor
+    private final class Box<T> { var value: T? }
+
+    @Test("an item queued after the AVPlayer end advances through a fallback load, never hangs",
+          .timeLimit(.minutes(3)))
+    func enqueueInEndGapFallsBack() async throws {
+        let engine = try await session(try GaplessAudioFixture.writeWAV(seconds: 1), software: false)
+        defer { engine.stop() }
+        let rec = Recorder(engine)
+        let host = try #require(engine.audioAVPlayerHost)
+        AudioAVPlayerHost.enqueueIgnoresEndPositionForTesting = true
+        defer { AudioAVPlayerHost.enqueueIgnoresEndPositionForTesting = false }
+        let gate = Gate()
+        defer { gate.release() }
+        engine.beforePreloadPreparationSettlesForTesting = { await gate.wait() }
+        // The end reached the host's handler. The preparation finishes now and queues the item behind
+        // the finished one before the handler looks at the queue.
+        host.beforeItemEndHandledForTesting = {
+            host.beforeItemEndHandledForTesting = nil
+            gate.release()
+            try? await waitFor { host.queuedItemForTesting != nil }
+        }
+        defer { host.beforeItemEndHandledForTesting = nil }
+        let nextURL = try GaplessAudioFixture.writeWAV(seconds: 1)
+        engine.preloadNext(PreloadItem(url: nextURL, token: "b"))
+        try await waitFor { gate.isWaiting }
+        engine.play()
+        try await waitFor { !rec.advanced.isEmpty || rec.ended || rec.failed }
+        #expect(rec.advanced == ["b"])
+        #expect(rec.urlAtAdvance == nextURL)
         #expect(!rec.ended)
     }
 }

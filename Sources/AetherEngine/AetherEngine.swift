@@ -3032,7 +3032,10 @@ public final class AetherEngine: ObservableObject {
     var audioJoinHandover: AudioJoinHandover?
     /// Set while the current item has ended and the slot is still `.preparing`.
     var endOfItemWait: EndOfItemWait?
+    var fallbackAdvanceHop: FallbackAdvanceHop?
     #if DEBUG
+    /// Runs in the fallback load's own turn, before it checks that its session is still current.
+    var beforeFallbackAdvanceRunsForTesting: (@MainActor () async -> Void)?
     /// Runs in a preparation after its probe returned, before it writes the slot.
     var beforePreloadPreparationSettlesForTesting: (@MainActor () async -> Void)?
     /// Runs between a cancel or replace deciding to withdraw the handed-over item and the host's answer.
@@ -5570,6 +5573,7 @@ public final class AetherEngine: ObservableObject {
         if !keepsDynamicRange {
             dropPreload()
             endOfItemWait = nil
+            fallbackAdvanceHop = nil
         }
         let attempt = LoadAttempt()
         defer { if let gen = attempt.generation { waitingLoadGenerations.remove(gen) } }
@@ -8931,6 +8935,7 @@ public final class AetherEngine: ObservableObject {
         cancelPendingAudioSelection()
         dropPreload()
         endOfItemWait = nil
+        fallbackAdvanceHop = nil
         releaseHeldPicture(reason: "stop")
         releaseOutgoingPicture(reason: "stop")
         nextLoadRequestsInPlaceItemHandover = false

@@ -103,4 +103,40 @@ struct AudioAVPlayerHostQueueTests {
         #expect(host.avPlayer.items().count == 2)
         #expect(host.queuedNowPlayingInfoForTesting?["title"] as? String == "C")
     }
+
+    @Test("an item queued in the gap after the end is dropped and the end is published", .timeLimit(.minutes(3)))
+    func enqueueAfterEndIsARealEnd() async throws {
+        let host = try await loadedHost()
+        defer { host.stop() }
+        AudioAVPlayerHost.enqueueIgnoresEndPositionForTesting = true
+        defer { AudioAVPlayerHost.enqueueIgnoresEndPositionForTesting = false }
+        let crossings = Counter()
+        let sub = host.$crossedIntoNext.dropFirst().sink { _ in crossings.value += 1 }
+        defer { sub.cancel() }
+        let nextURL = try GaplessAudioFixture.writeWAV(seconds: 1)
+        host.beforeItemEndHandledForTesting = {
+            host.beforeItemEndHandledForTesting = nil
+            await host.enqueueNext(url: nextURL, httpHeaders: [:], normalizationGainDB: nil,
+                                   nowPlayingInfo: nil, externalMetadata: nil)
+        }
+        defer { host.beforeItemEndHandledForTesting = nil }
+        host.play()
+        try await waitFor { host.didReachEnd }
+        #expect(host.queuedItemForTesting == nil)
+        // The finished item may or may not still be listed; the dropped one never is.
+        #expect(host.avPlayer.items().count <= 1)
+        #expect(crossings.value == 0)
+    }
+
+    @Test("enqueueNext refuses once the current item played to its end", .timeLimit(.minutes(3)))
+    func enqueueAtEndIsRefused() async throws {
+        let host = try await loadedHost()
+        defer { host.stop() }
+        host.play()
+        try await waitFor { host.didReachEnd }
+        await host.enqueueNext(url: try GaplessAudioFixture.writeWAV(seconds: 1), httpHeaders: [:],
+                               normalizationGainDB: nil, nowPlayingInfo: nil, externalMetadata: nil)
+        #expect(host.queuedItemForTesting == nil)
+        #expect(host.avPlayer.items().count == 1)
+    }
 }

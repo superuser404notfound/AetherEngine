@@ -130,6 +130,15 @@ struct EndOfItemWait {
     var resumesPlaying: Bool
 }
 
+/// A fallback load scheduled for the next main-actor turn. A `stop()` or host `load()` before that turn
+/// moves the generation or empties the slot, and the load does not run. `resumesPlaying` follows
+/// `play()` and `pause()` until then.
+struct FallbackAdvanceHop {
+    let generation: UInt64
+    let token: String
+    var resumesPlaying: Bool
+}
+
 /// What the engine does when the current item reaches its end.
 enum EndOfItemAction: Equatable {
     case publishEnded
@@ -314,9 +323,12 @@ extension AetherEngine {
                 }
             }
             // The current item ended while this ran, so no host can take the item any more.
-            if let wait = self.endOfItemWait, wait.generation == self.loadGeneration {
-                self.resolveEndOfItemWait()
-                return
+            if let wait = self.endOfItemWait {
+                if wait.generation == self.loadGeneration {
+                    self.resolveEndOfItemWait()
+                    return
+                }
+                self.endOfItemWait = nil
             }
             self.handPreparedNextToAudioHost()
         }
@@ -582,6 +594,13 @@ extension AetherEngine {
     /// Records a `play()` or `pause()` that came while the engine waits for the next item. True when one
     /// was waiting, so the transport call has nothing else to do. The ended item cannot play again.
     func noteTransportDuringEndOfItemWait(playing: Bool) -> Bool {
+        if let hop = fallbackAdvanceHop {
+            if hop.generation == loadGeneration {
+                fallbackAdvanceHop?.resumesPlaying = playing
+                return true
+            }
+            fallbackAdvanceHop = nil
+        }
         guard endOfItemWait != nil else { return false }
         guard endOfItemWait?.generation == loadGeneration else {
             endOfItemWait = nil
@@ -598,17 +617,29 @@ extension AetherEngine {
             state = .ended
             return
         }
-        var options = loadedOptions
-        if !item.httpHeaders.isEmpty { options.httpHeaders = item.httpHeaders }
-        options.normalizationGainDB = item.normalizationGainDB
-        options.autoplay = resumesPlaying
-        // Described the item that ended, not this one.
-        options.declaredDurationSeconds = nil
-        // Staged before the load, which hands them to the host it builds.
-        if let metadata = item.externalMetadata { setExternalMetadata(metadata) }
-        if let info = item.nowPlayingInfo { setAudioNowPlayingInfo(info.mapValues { $0 as Any }) }
+        let generation = loadGeneration
+        fallbackAdvanceHop = FallbackAdvanceHop(generation: generation, token: item.token,
+                                                resumesPlaying: resumesPlaying)
         Task { @MainActor [weak self] in
+            #if DEBUG
+            if let hook = self?.beforeFallbackAdvanceRunsForTesting { await hook() }
+            #endif
             guard let self else { return }
+            guard let hop = self.fallbackAdvanceHop, hop.generation == generation, hop.token == item.token,
+                  self.loadGeneration == generation, self.slotToken == item.token else {
+                EngineLog.emit("[AetherEngine] AE#1288 fallback load of \(item.token) dropped, a stop or load came first", category: .engine)
+                return
+            }
+            self.fallbackAdvanceHop = nil
+            var options = self.loadedOptions
+            if !item.httpHeaders.isEmpty { options.httpHeaders = item.httpHeaders }
+            options.normalizationGainDB = item.normalizationGainDB
+            options.autoplay = hop.resumesPlaying
+            // Described the item that ended, not this one.
+            options.declaredDurationSeconds = nil
+            // Staged before the load, which hands them to the host it builds.
+            if let metadata = item.externalMetadata { self.setExternalMetadata(metadata) }
+            if let info = item.nowPlayingInfo { self.setAudioNowPlayingInfo(info.mapValues { $0 as Any }) }
             do {
                 _ = try await self.load(url: item.url, options: options)
             } catch is CancellationError {
@@ -624,6 +655,13 @@ extension AetherEngine {
             }
             // Sent with nothing in between. The load returned on this actor, so its session is current.
             self.didAdvanceSubject.send(item.token)
+        }
+    }
+
+    private var slotToken: String? {
+        switch preloadedNext {
+        case .preparing(let t), .ready(let t, _), .failed(let t): return t
+        case .none: return nil
         }
     }
 
