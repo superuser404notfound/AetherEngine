@@ -39,9 +39,11 @@ struct SoftwareAudioProducerFactory {
         }
         if !isLive, let codec = bitstreamPassthrough.codec(for: par.pointee.codec_id, profile: par.pointee.profile,
                                                                   sampleRate: Int(par.pointee.sample_rate)) {
-            if let refusal = BitstreamOutput.routeRefusal {
-                EngineLog.emit("\(logPrefix) audio: bitstream passthrough asked for, but \(refusal); decoding",
-                               category: .swPlayback)
+            // The engine's policy already ruled on Continuous Audio; a read here could still see the MAT
+            // detour's link.
+            if !BitstreamOutput.routeIsHDMI {
+                EngineLog.emit("\(logPrefix) audio: bitstream passthrough asked for, but the route is not HDMI; "
+                               + "decoding", category: .swPlayback)
             } else {
                 do {
                     let producer = try SoftwareBitstreamPassthrough(stream: stream, codec: codec)

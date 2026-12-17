@@ -3193,6 +3193,10 @@ public final class AetherEngine: ObservableObject {
     /// (`checkBitstreamTransport`, `BitstreamOutput.prepare`). Cleared with every load, since the route
     /// can change between.
     var bitstreamCheckedTransports: [BitstreamTransport: Bool] = [:]
+    /// This load's ruling on Continuous Audio Connection, nil until made (`resolveBitstreamContinuousAudio`).
+    var bitstreamContinuousAudio: Bool?
+    var bitstreamContinuousAudioCheckRunning = false
+    var bitstreamContinuousAudioCheckedAt: Date?
 
     /// #364: the one narrow write into `loadedOptions` outside a load, so a mid-session teletext page
     /// change survives the internal reopens that replay these options (audio switch, background
@@ -5805,6 +5809,7 @@ public final class AetherEngine: ObservableObject {
         loadedURL = url
         loadedOptions = options
         bitstreamCheckedTransports = [:]
+        bitstreamContinuousAudio = nil
         // AE#792: a fresh store per load, so a header rotated on the previous session can never reach
         // this one through a reader that outlived it.
         sessionRequestHeaders = RequestHeaderStore(options.httpHeaders)
@@ -6504,6 +6509,7 @@ public final class AetherEngine: ObservableObject {
             let audioPar = probe.stream(at: resolvedInitialAudio)?.pointee.codecpar
             let audioProfile = audioPar?.pointee.profile ?? AV_PROFILE_UNKNOWN
             let audioRate = Int(audioPar?.pointee.sample_rate ?? 0)
+            await resolveBitstreamContinuousAudio()
             await checkBitstreamTransport(
                 for: bitstreamPolicy.candidate(for: audioCodecID, profile: audioProfile, sampleRate: audioRate),
                 sourceSampleRate: audioRate)
@@ -7332,6 +7338,7 @@ public final class AetherEngine: ObservableObject {
         // Asked on the software path too: the host it builds reads the answer through `bitstreamPolicy`.
         if options.audioBitstreamPassthrough, !options.isLive, videoTranscodeCodec == nil, let apar = initialAudioPar {
             let rate = Int(apar.pointee.sample_rate)
+            await resolveBitstreamContinuousAudio()
             await checkBitstreamTransport(
                 for: bitstreamPolicy.candidate(for: apar.pointee.codec_id, profile: apar.pointee.profile, sampleRate: rate),
                 sourceSampleRate: rate)

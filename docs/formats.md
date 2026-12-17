@@ -1520,7 +1520,9 @@ The eight channels are labelled as discrete, in order (`kAudioChannelLayoutTag_D
 
 **Shaping wins.** A load that asks for audio shaping (night mode, dialogue boost, a speaker downmix) decodes as without the option, since a burst cannot be shaped. Shaping changed during playback rebuilds the session at the playhead (`setAudioShaping`), and the rebuild follows the same rule: on, the track decodes; off again, it goes back to the receiver, through the MAT detour, so about 6 s pass before the receiver plays.
 
-**What the user has to set.** Continuous Audio Connection off (Settings > Video and Audio > Audio Format). With it on, tvOS wraps every output in Dolby MAT and no burst reaches the receiver. The setting itself is not readable, but with it on the session reports 32 output channels whatever the channel preference, and with it off at most 8. So the engine decodes as before whenever the session reports more than 8 (`BitstreamOutput.routeRefusal`).
+**What the user has to set.** Continuous Audio Connection off (Settings > Video and Audio > Audio Format). With it on, tvOS wraps every output in Dolby MAT and no burst reaches the receiver. The setting itself is not readable, but with it on the session reports 32 output channels whatever the channel preference, and with it off at most 8.
+
+One exception made the count alone wrong. For a few seconds after Atmos played (a trailer, a backdrop video), tvOS holds that MAT link and reports 32 with the setting off too. A load in the living room right after a trailer decoded for that reason. So when the session reports more than 8, the engine asks for two channels and reads again (`BitstreamOutput.continuousAudioIsOn`). A held MAT link gives way, Continuous Audio does not. Only then does it decode as before. The preference goes back to what it was, and the check never runs during the MAT detour, which holds a link of its own. A session that sends bursts checks again on every route change, so turning the setting on mid-title rebuilds and decodes.
 
 **What the session has to do.** Measured on an Apple TV 4K (tvOS 27.3) into a Sonos Beam and a Sonos Arc, both behind a TV on eARC:
 
