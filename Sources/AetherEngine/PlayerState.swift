@@ -1074,6 +1074,10 @@ public struct LoadOptions: Sendable, Equatable {
     /// own (`liveEdgeCushionSeconds` sets its cushion). Non-finite or non-positive values read as nil.
     public var liveRebufferResumeSeconds: Double? = nil
 
+    /// Catch up to the playlist hold-back after a live-only loopback stall or outage.
+    /// Turn off when the host manages its own rewind. A DVR window always keeps its position.
+    public var rejoinsLiveEdgeAfterStall: Bool = true
+
     /// Join a live HLS ingest at the oldest segment its playlist lists instead of near the live edge.
     /// Default `false` (AE#1090).
     ///
@@ -1695,6 +1699,7 @@ public struct LoadOptions: Sendable, Equatable {
         recordingLookbackSeconds: Double = 0,
         liveJoinStartsImmediately: Bool = true,
         liveRebufferResumeSeconds: Double? = nil,
+        rejoinsLiveEdgeAfterStall: Bool = true,
         liveJoinsAtPlaylistStart: Bool = false,
         clampsLiveResumeToWindow: Bool = true,
         nativeRemoteHLS: Bool = false,
@@ -1792,6 +1797,7 @@ public struct LoadOptions: Sendable, Equatable {
         self.recordingLookbackSeconds = recordingLookbackSeconds
         self.liveJoinStartsImmediately = liveJoinStartsImmediately
         self.liveRebufferResumeSeconds = liveRebufferResumeSeconds
+        self.rejoinsLiveEdgeAfterStall = rejoinsLiveEdgeAfterStall
         self.liveJoinsAtPlaylistStart = liveJoinsAtPlaylistStart
         self.clampsLiveResumeToWindow = clampsLiveResumeToWindow
         self.nativeRemoteHLS = nativeRemoteHLS

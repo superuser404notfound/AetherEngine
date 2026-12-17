@@ -1801,6 +1801,15 @@ Hosts can supply other positive limits. Ordinary subtitle selection behaves as b
 
 The reader names its own demuxer (`resolveSegmentFormatHint()`: `"mpegts"`, `"aac"` for packed audio, or `"mp4"` for an `EXT-X-MAP` playlist), and that answer wins over the `formatHint` passed with it. So `.custom(reader, formatHint: "mpegts")` plays an fMP4 channel too. Details in [formats.md › fMP4 segments](formats.md#fmp4-segments-ext-x-map).
 
+### Catching up after a stall
+
+By default a live-only session on the native loopback skips ahead after a stall (AE#1304). The target is the end of the newest complete segment minus the playlist's `HOLD-BACK`. That is three target durations or the validated `liveEdgeCushionSeconds`, whichever is greater. If the playhead is already closer to live, it stays there.
+
+- After buffering, the engine lets playback advance for half a second while the producer processes a burst. It seeks forward once, up to the end of the item's current seekable range. The opportunity ends after one target duration of playback.
+- When a source outage drains a closed playlist, the replacement item joins at the live edge minus `HOLD-BACK` once fresh media is past the held position, or stays at the held position so it never replays media.
+
+A DVR session keeps its place. Set `LoadOptions.rejoinsLiveEdgeAfterStall = false` if your app manages rewind itself or needs every frame. `liveRebufferResumeSeconds` controls when playback can resume. `clampsLiveResumeToWindow` applies to a viewer pressing Play after a pause.
+
 ### DVR limits
 
 `setNativeLiveDVRLimits(_:availableCapacityBytes:)` takes a `LiveDVRLimits` (`windowSeconds`, `maximumBytes`, `minimumFreeBytes`, `capacityValidUntil` on the `systemUptime` clock) plus the caller's capacity sample.
@@ -2996,6 +3005,7 @@ A "tuning field" is one that `reloadAtCurrentPosition(applying:)` can correct on
 | `recordingLookbackSeconds` | 0 | Seconds of source packets kept so `startRecording(to:from:)` can start behind the edge. 0 keeps nothing. See [Recording from behind the edge](#recording-from-behind-the-edge-ae1257). |
 | `liveJoinsAtPlaylistStart` | false | Joins a live HLS ingest at the oldest segment its playlist lists instead of near the edge, for "start from the beginning" on a recording in progress. See [Starting a recording in progress from its beginning](#starting-a-recording-in-progress-from-its-beginning). |
 | `liveJoinStartsImmediately` | true | Cuts AVPlayer's stall-avoidance wait short once at the live join, on an item that has reached `readyToPlay`, over a buffer that is non-empty and at least 1.5 s deep (AE#684). No host can reach this join wait otherwise. See [The tail after the first serve](#the-tail-after-the-first-serve-and-which-signal-survives-it). |
+| `rejoinsLiveEdgeAfterStall` | true | Catch up after buffering or an outage on the native loopback when the session has no DVR window. See [Catching up after a stall](#catching-up-after-a-stall). |
 | `liveRebufferResumeSeconds` | nil | Ends a mid-stream rebuffer of a live session on the AVPlayer paths with `playImmediately` once this many seconds stand buffered ahead, and publishes the value as `rebufferProgress.targetSeconds` (AE#1168). Never for the join, a seek or a pause. Ignored for VOD and on the software path. Lowered to 1 s under the forward buffer when it would not fit. A resume on a thinner cushion can stall again sooner. See [Rebuffer progress](#rebuffer-progress). |
 | `liveBlockingReload` | nil (auto) | LL-HLS blocking-reload override for loopback live sessions. Auto decides from the observed upstream cadence, which is what keeps a bursty relay out of a `-15410` loop. |
 | `nativeRemoteHLS` | false | Hand a remote `master.m3u8` straight to AVPlayer: no demuxer probe, no loopback. Built for `isLive: true`; a remote HLS VOD URL reaches this route anyway (AE#154). The clock here is item time; see `clock.$sourceTime` (AE#616). |

@@ -17,6 +17,11 @@ the public-API contract.
 
 ### Changed
 
+- **Live-only playback on the native loopback catches up after a stall or source outage (AE#1304).**
+  Resuming at the held frame could leave the viewer further behind after each interruption. The engine now
+  skips ahead to the playlist hold-back when fresh media is available. DVR sessions keep their place.
+  Hosts that manage rewind themselves can set `LoadOptions.rejoinsLiveEdgeAfterStall = false`.
+
 - **A frame-accurate still just ahead of the last one no longer re-decodes the whole GOP (AetherPlayer#21).**
   `FrameExtractor.preview` and `snapshot` flushed the decoder and sought back to the keyframe for every request, so a
   slow scrub through a file with a long GOP decoded the same frames again at each step. A request up to 2 s after

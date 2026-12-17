@@ -97,7 +97,15 @@ public final class AetherEngine: ObservableObject {
     /// Always false during initial load spin-up (`state == .loading`). On the AVPlayer paths a wait
     /// AVPlayer spends evaluating its buffering rate (every resume from pause) does not count.
     @Published public internal(set) var isBuffering: Bool = false {
-        didSet { recomputePlaybackPhase() }
+        didSet {
+            // Decide at the start of the wait. By the time it ends a seek that
+            // caused it can have landed, making that seek arm another one.
+            if isBuffering, !oldValue, shouldCatchUpLive, let host = nativeHost,
+               host.hasEverPlayed, !host.seekInFlight, !isSeeking {
+                pendingLiveCatchUp = (host.itemGeneration, currentSeekGeneration, currentTime)
+            }
+            recomputePlaybackPhase()
+        }
     }
 
     /// How far a mid-playback rebuffer is from resuming (AE#1168). Non-nil exactly while `playbackPhase`
@@ -2731,6 +2739,7 @@ public final class AetherEngine: ObservableObject {
     /// AE#446 round 2: polls for the source coming back after a window was closed with ENDLIST.
     /// Cancelled on stop; see `handleLiveOutageWindowExhausted`.
     var liveOutageResumeWatcher: Task<Void, Never>?
+    var pendingLiveCatchUp: (item: Int, seek: UInt64, held: Double)?
     /// AE#446 round 3: the source read behind that poll has been given up, so the poll cannot come
     /// true. Set when the engine hands the session to the host; cleared with the session.
     var liveOutageSourceGivenUp = false
@@ -4432,22 +4441,26 @@ public final class AetherEngine: ObservableObject {
             return true
         }
         if session.liveOutageProductionResumed {
-            // The place to come back to, decided BEFORE the swap. It cannot be left to
-            // `LiveReloadPolicy.recoveryRejoinPosition`, which reads how far behind live the item was:
-            // a window closed with ENDLIST is a finite asset whose seekable end IS the playhead, so that
-            // distance reads zero and the rejoin aims at the edge. Measured doing exactly that, and it
-            // discards the rewind the viewer just spent the whole outage keeping.
+            // ENDLIST makes the old item's edge the held frame. Only the producer
+            // can say how much new media is available before we replace that item.
+            // When fresh media already clears HOLD-BACK past the held frame, drop the
+            // override so AVPlayer joins the latest edge minus HOLD-BACK on load instead
+            // of pinning a mid-burst snapshot. Otherwise keep the held frame so DVR,
+            // opt-out, and short outages never seek backward.
             let heldPosition = currentTime
+            let catchUpTarget = liveCatchUpTarget(after: heldPosition)
+            let overridePosition: Double? = catchUpTarget == nil && heldPosition > 0 ? heldPosition : nil
             EngineLog.emit(
                 "[AetherEngine] #446 the window ran out and the source is delivering again; swapping "
-                + "the item so the session is live once more, at \(String(format: "%.2f", heldPosition))s, "
-                + "the place it held",
+                + (catchUpTarget.map {
+                    "the item to the live edge (target \(String(format: "%.2f", $0))s, held \(String(format: "%.2f", heldPosition))s)"
+                } ?? "the item at \(String(format: "%.2f", heldPosition))s, the place it held"),
                 category: .engine)
             session.clearLiveOutageEndlist()
             liveRejoinAuditUntil = Date().addingTimeInterval(20)
             liveRejoinAuditLastEmit = nil
             reloadStalledConsumerItem(position: heldPosition, allowPausedConsumer: true,
-                                      liveRejoinOverride: heldPosition > 0 ? heldPosition : nil)
+                                      liveRejoinOverride: overridePosition)
             return true
         }
         guard liveOutageResumeWatcher == nil else { return true }
@@ -7751,6 +7764,7 @@ public final class AetherEngine: ObservableObject {
         playDeferredByInterruption = false
         playRequestedDuringLoad = false
         userPauseCount &+= 1
+        pendingLiveCatchUp = nil
         activeTransportHost?.pause()
         isBuffering = false
         // Paused while backgrounded: the background funnel decides (audit LIF-R201). From `.playing`
@@ -10716,6 +10730,7 @@ public final class AetherEngine: ObservableObject {
         liveOutageResumeWatcher?.cancel()
         liveOutageResumeWatcher = nil
         liveOutageSourceGivenUp = false
+        pendingLiveCatchUp = nil
         liveReloadWatchdogTask?.cancel()
         liveReloadWatchdogTask = nil
         // Audit CORE-1: the #65/#93 recovery rungs belong to the session being torn down. Left

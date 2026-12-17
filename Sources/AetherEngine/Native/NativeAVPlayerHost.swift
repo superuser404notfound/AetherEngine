@@ -66,7 +66,7 @@ final class NativeAVPlayerHost {
     /// engine because the host owns none of it. Set at mount, read only while classifying a failure.
     var softwarePathAvailability: (@MainActor () -> SoftwarePathEscalation.Availability?)?
     /// #50: latched on first .playing; discriminates startup failures (never played) from mid-playback transients. .failed and timeControlStatus KVOs are unsynchronized, so instantaneous status is unreliable. Reset with the item on a reused host.
-    private var hasEverPlayed = false
+    private(set) var hasEverPlayed = false
     @Published private(set) var didReachEnd: Bool = false
 
     /// #315: `AVPlayerLayer.isReadyForDisplay` for the item this host holds, which is the only
