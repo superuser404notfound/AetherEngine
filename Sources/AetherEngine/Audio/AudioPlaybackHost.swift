@@ -181,6 +181,7 @@ final class AudioPlaybackHost {
         // The peeks behind an Atmos route read the head of the file, so this runs before the resume seek.
         let made = try await SoftwareAudioProducerFactory(
             objectAudioRendering: objectAudioRendering,
+            bitstreamPassthrough: bitstreamPassthrough,
             rendersDTSXObjectAudio: rendersDTSXObjectAudio,
             audioShaping: audioShaping,
             audioBridgeMode: audioBridgeMode,
@@ -407,6 +408,7 @@ final class AudioPlaybackHost {
     /// From `LoadOptions.objectAudioRendering` (AE#781): how a TrueHD Atmos, DTS:X or E-AC-3 JOC
     /// track is delivered. `.off` keeps the PCM decode every audio-only session had.
     var objectAudioRendering: ObjectAudioRendering = .off
+    var bitstreamPassthrough = false
     /// From `LoadOptions.rendersDTSXObjectAudio`: false keeps DTS on the PCM decode (AE#1060).
     var rendersDTSXObjectAudio = true
     /// The route the session's track took, `.pcm` until a load picked one.

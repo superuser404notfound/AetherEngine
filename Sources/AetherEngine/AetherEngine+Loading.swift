@@ -2326,6 +2326,15 @@ extension AetherEngine {
         // Accept an explicit stream index parameter because during a reload (track change)
         // `activeAudioTrackIndex` is temporarily nil (cleared by stopInternal), so the
         // published property cannot be relied on here.
+        if bitstreamPassthroughCandidate(audioSourceStreamIndex: audioSourceStreamIndex) {
+            // No channel count at all: any preference, even two for the bursts' two channels, puts a
+            // stage in tvOS's output that changes the samples (`BitstreamOutput`).
+            holdRendererChannelPreference()
+            await performRendererAudioSessionActivation {
+                AetherEngine.applyRendererAudioSessionWithoutChannelPreference()
+            }
+            return
+        }
         let sourceChannels = ownSourceChannels(audioSourceStreamIndex: audioSourceStreamIndex)
         SharedOutputCoordinator.shared.noteSourceChannels(sourceChannels, for: ObjectIdentifier(self))
         let preferred = SharedOutputCoordinator.shared.preferredSourceChannels ?? sourceChannels
@@ -2336,6 +2345,24 @@ extension AetherEngine {
         #endif
     }
 
+    /// Whether this load's active audio track will take the bitstream passthrough route.
+    func bitstreamPassthroughCandidate(audioSourceStreamIndex: Int32? = nil) -> Bool {
+        guard loadedOptions.audioBitstreamPassthrough, BitstreamOutput.routeIsHDMI else { return false }
+        let lookupIndex = audioSourceStreamIndex.flatMap { Int(exactly: $0) } ?? activeAudioTrackIndex
+        guard let index = lookupIndex, let track = audioTracks.first(where: { $0.id == index }) else { return false }
+        return ["ac3", "eac3", "dts", "dca"].contains(track.codec.lowercased())
+    }
+
+    /// The PCM rate the passthrough bursts of this load's audio track play at, nil off that route.
+    func bitstreamPassthroughOutputRate(audioSourceStreamIndex: Int32? = nil) -> Int? {
+        guard bitstreamPassthroughCandidate(audioSourceStreamIndex: audioSourceStreamIndex) else { return nil }
+        let lookupIndex = audioSourceStreamIndex.flatMap { Int(exactly: $0) } ?? activeAudioTrackIndex
+        guard let track = audioTracks.first(where: { $0.id == lookupIndex }) else { return nil }
+        let source = track.sampleRate > 0 ? track.sampleRate : 48_000
+        return IEC61937Packer.outputSampleRate(codec: track.codec.lowercased() == "eac3" ? .eac3 : .ac3,
+                                               sourceSampleRate: source)
+    }
+
     /// Kept platform-independent so the ownership gate can be exercised without an audio session.
     func performRendererAudioSessionActivation(_ operation: @escaping @Sendable () async -> Void) async {
         guard rendererAudioSessionActivationEnabled else { return }
@@ -2343,6 +2370,18 @@ extension AetherEngine {
     }
 
     #if os(iOS) || os(tvOS)
+    /// Activation for bitstream passthrough: the session active and its channel preference cleared.
+    nonisolated static func applyRendererAudioSessionWithoutChannelPreference() {
+        let session = AVAudioSession.sharedInstance()
+        do { try session.setActive(true) }
+        catch {
+            EngineLog.emit("[AetherEngine] activateRendererAudioSession error: \(error)", category: .engine)
+        }
+        BitstreamOutput.clearChannelPreference(session)
+        AudioRouteDescription.routeCache.storeOutputLatency(session.outputLatency)
+        EngineLog.emit("[AetherEngine] renderer audio session active for bitstream passthrough: preferred=\(session.preferredOutputNumberOfChannels) output=\(session.outputNumberOfChannels)", category: .engine)
+    }
+
     /// The blocking half of `activateRendererAudioSession`: activation, then the channel preference, which
     /// only takes effect on an active session. Captures no engine state.
     nonisolated static func applyRendererAudioSession(sourceChannels: Int?) {
@@ -2781,12 +2820,18 @@ extension AetherEngine {
         }
         await activateRendererAudioSession(audioSourceStreamIndex: audioSourceStreamIndex)
         try checkLoadCurrent(generation)
+        // Before the host exists: a renderer built before the MAT detour still mangled the bursts.
+        if let rate = bitstreamPassthroughOutputRate(audioSourceStreamIndex: audioSourceStreamIndex) {
+            await BitstreamOutput.prepare(sampleRate: rate)
+            try checkLoadCurrent(generation)
+        }
         let host = AudioPlaybackHost()
         host.audioShaping = loadedOptions.audioShaping
         host.audioBridgeMode = loadedOptions.audioBridgeMode
         host.normalizationGainDB = loadedOptions.normalizationGainDB
         host.objectAudioRendering = loadedOptions.objectAudioRendering
         host.rendersDTSXObjectAudio = loadedOptions.rendersDTSXObjectAudio
+        host.bitstreamPassthrough = loadedOptions.audioBitstreamPassthrough
         self.audioHost = host
         startNowPlayingPublisher(.audioFFmpeg, sessionCenter: nil)
         applyDesiredVolume(to: host)

@@ -65,6 +65,9 @@ extension AetherEngine {
     /// after an in-place live audio switch (AE#1100), which changes the source side without a load.
     func refreshRendererChannelPreference(reason: String) {
         guard ownsChannelPreference else { return }
+        // Bitstream passthrough keeps "no preference" (`BitstreamOutput`); the MAT detour's own route
+        // changes land here too.
+        guard !bitstreamPassthroughCandidate() else { return }
         holdRendererChannelPreference()
         // Same source the activation path resolves: the engines' coordinated maximum, else this
         // engine's own track, so a stereo title is never presented to the route as 8 channels.

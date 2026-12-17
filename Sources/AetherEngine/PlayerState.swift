@@ -865,6 +865,12 @@ public struct LoadOptions: Sendable, Equatable {
     /// a DTS:X track for its heights.
     public var rendersDTSXObjectAudio: Bool = true
 
+    /// tvOS, experimental: AC-3, E-AC-3 and DTS go to an HDMI receiver undecoded, wrapped into IEC 61937
+    /// bursts, so the receiver shows and decodes the original format. Audio-only sources for now. Needs
+    /// Continuous Audio Connection off in the tvOS settings: with it on, tvOS wraps every output in Dolby
+    /// MAT and the receiver gets no burst. Off by default.
+    public var audioBitstreamPassthrough: Bool = false
+
     /// How a 3D source is presented where the system shows stereo (visionOS; elsewhere every source plays
     /// 2D as before). `.automatic` (default) keeps an MV-HEVC stream's second view and presents the frame
     /// packing a container declares; `.sideBySide` / `.overUnder` say what the file's name alone says (a

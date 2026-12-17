@@ -1,0 +1,111 @@
+import AVFoundation
+import Foundation
+import os
+
+/// Readies a tvOS HDMI output for IEC 61937 bursts (`SoftwareBitstreamPassthrough`).
+///
+/// Measured on an Apple TV 4K (tvOS 27.3) into a Sonos Beam and a Sonos Arc, both behind a TV on eARC,
+/// with Continuous Audio Connection off:
+///
+/// - PCM reached the receiver bit for bit only until the HDMI link renegotiated over PCM. A wake from
+///   sleep or a change of the session's channel count left tvOS in a state where the same bursts
+///   arrived as plain "PCM 2.0". Nothing the app can read differs between the two states.
+/// - A few seconds of Dolby MAT cleared it: the silent E-AC-3 JOC stream the Atmos activator loops,
+///   played through an `AVPlayer`. Bursts after it reached the receiver as Dolby 5.1, DTS 5.1 and
+///   Dolby Digital Plus 5.1.
+/// - The session must hold no channel preference at all. One of 2, the bursts' own count, turned
+///   them into "PCM 2.0" just like a wrong state does.
+/// - The order matters. Channel count first (any change after the MAT detour broke it again), then
+///   the detour, then the sample rate. A 192 kHz rate set before the detour gave "No audio" for E-AC-3.
+/// - The link needs a moment to leave MAT. Bursts that started right after the detour stopped left a
+///   Sonos Arc and Beam on "No audio" for the whole stream; one second of pause or more fixed it.
+///
+/// With Continuous Audio Connection on, tvOS wraps everything in Dolby MAT and no burst survives;
+/// nothing an app can read says which way the user set it.
+enum BitstreamOutput {
+
+    /// How long the MAT detour plays. 1 s worked once, 2 s and 6 s every time.
+    @MainActor static var resetSeconds: Double = 4
+    /// The pause after it, before the first burst. 1 s and 3 s worked, none did not.
+    @MainActor static var settleSeconds: Double = 2
+
+    private static let savedRate = OSAllocatedUnfairLock<Double?>(initialState: nil)
+
+    /// Whether every output port is HDMI: on any other route the bursts would play as noise.
+    static var routeIsHDMI: Bool {
+        #if os(tvOS)
+        let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
+        return !outputs.isEmpty && outputs.allSatisfy { $0.portType == .HDMI }
+        #else
+        return false
+        #endif
+    }
+
+    #if os(tvOS)
+    /// Channel count, MAT detour, sample rate, in that order. Runs before the renderer's first sample.
+    @MainActor
+    static func prepare(sampleRate: Int) async {
+        let session = AVAudioSession.sharedInstance()
+        let started = Date()
+        clearChannelPreference(session)
+        await playMATDetour(seconds: resetSeconds)
+        savedRate.withLock { saved in
+            if saved == nil { saved = session.preferredSampleRate }
+        }
+        do { try session.setPreferredSampleRate(Double(sampleRate)) } catch {
+            EngineLog.emit("[Passthrough] sample rate \(sampleRate) refused: \(error)", category: .engine)
+        }
+        try? await Task.sleep(nanoseconds: UInt64(settleSeconds * 1_000_000_000))
+        EngineLog.emit(
+            "[Passthrough] output ready in \(Int(Date().timeIntervalSince(started) * 1000))ms: "
+            + "rate \(session.sampleRate) (asked \(sampleRate)) channels \(session.outputNumberOfChannels) "
+            + "ports \(session.currentRoute.outputs.map(\.portName))",
+            category: .engine)
+    }
+
+    /// "No preference" (0). A preference of 2, the bursts' own count, still reached a Sonos Arc and Beam
+    /// as "PCM 2.0" where 0 reached them as Dolby 5.1, every time, after the same MAT detour.
+    nonisolated static func clearChannelPreference(_ session: AVAudioSession) {
+        let now = session.preferredOutputNumberOfChannels
+        guard now != 0 else { return }
+        ChannelPreferenceLedger.shared.noteBeforeWrite(preferredNow: now)
+        do { try session.setPreferredOutputNumberOfChannels(0) } catch {
+            EngineLog.emit("[Passthrough] channel preference \(now) -> 0 refused: \(error)", category: .engine)
+        }
+    }
+
+    /// Hands back the sample rate preference `prepare` replaced. Called with the channel preference's
+    /// hand-back, off the main actor.
+    nonisolated static func restoreSampleRate() {
+        guard let rate = savedRate.withLock({ saved -> Double? in
+            defer { saved = nil }
+            return saved
+        }) else { return }
+        do {
+            try AVAudioSession.sharedInstance().setPreferredSampleRate(rate)
+            EngineLog.emit("[Passthrough] sample rate preference handed back (\(rate))", category: .engine)
+        } catch {
+            EngineLog.emit("[Passthrough] sample rate hand-back failed: \(error)", category: .engine)
+        }
+    }
+
+    @MainActor
+    private static func playMATDetour(seconds: Double) async {
+        let item = AVPlayerItem(url: AtmosOutputActivator.silentAtmosStream)
+        let player = AVQueuePlayer()
+        let looper = AVPlayerLooper(player: player, templateItem: item)
+        player.play()
+        try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+        player.pause()
+        looper.disableLooping()
+        player.removeAllItems()
+    }
+    #else
+    @MainActor
+    static func prepare(sampleRate: Int) async {}
+    nonisolated static func restoreSampleRate() {}
+    #if os(iOS)
+    nonisolated static func clearChannelPreference(_ session: AVAudioSession) {}
+    #endif
+    #endif
+}
