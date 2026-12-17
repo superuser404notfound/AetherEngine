@@ -10,13 +10,13 @@ public struct PreloadItem: @unchecked Sendable {
     /// It opens with them, and they replace the session's headers once it plays.
     public var httpHeaders: [String: String]
     public var normalizationGainDB: Double?
-    public var nowPlayingInfo: [String: any Sendable]?
+    public var nowPlayingInfo: [String: Any]?
     public var externalMetadata: [AVMetadataItem]?
     /// Echoed back in `preloadedNext` and `didAdvanceToPreloaded` so the host can tell its items apart.
     public var token: String
 
     public init(url: URL, token: String, httpHeaders: [String: String] = [:],
-                normalizationGainDB: Double? = nil, nowPlayingInfo: [String: any Sendable]? = nil,
+                normalizationGainDB: Double? = nil, nowPlayingInfo: [String: Any]? = nil,
                 externalMetadata: [AVMetadataItem]? = nil) {
         self.url = url
         self.token = token
@@ -424,7 +424,7 @@ extension AetherEngine {
                       self.audioJoinHandover?.item.token == item.token else { return }
                 await host.enqueueNext(url: item.url, httpHeaders: headers,
                                        normalizationGainDB: item.normalizationGainDB,
-                                       nowPlayingInfo: item.nowPlayingInfo?.mapValues { $0 as Any },
+                                       nowPlayingInfo: item.nowPlayingInfo,
                                        externalMetadata: item.externalMetadata)
             }
             return
@@ -509,7 +509,7 @@ extension AetherEngine {
     private func adoptCrossedNowPlaying(_ handover: AudioJoinHandover) {
         currentAudioOnlyFormat = handover.format
         if let metadata = handover.item.externalMetadata { setExternalMetadata(metadata) }
-        if let info = handover.item.nowPlayingInfo { setAudioNowPlayingInfo(info.mapValues { $0 as Any }) }
+        if let info = handover.item.nowPlayingInfo { setAudioNowPlayingInfo(info) }
     }
 
     /// The AVPlayer host dropped a queued item that failed before it played. The slot says so, and the
@@ -655,7 +655,7 @@ extension AetherEngine {
             options.declaredDurationSeconds = nil
             // Staged before the load, which hands them to the host it builds.
             if let metadata = item.externalMetadata { self.setExternalMetadata(metadata) }
-            if let info = item.nowPlayingInfo { self.setAudioNowPlayingInfo(info.mapValues { $0 as Any }) }
+            if let info = item.nowPlayingInfo { self.setAudioNowPlayingInfo(info) }
             do {
                 _ = try await self.load(url: item.url, options: options)
             } catch is CancellationError {

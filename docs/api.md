@@ -981,7 +981,7 @@ There is one slot. The host keeps its own queue and hands over one item at a tim
 | `AetherEngine.cancelPreloadedNext()` | Drops the staged item and returns `true` (discardable). Safe at any time. Returns `false`, changing nothing, once the engine committed to the staged item. |
 | `AetherEngine.preloadedNext` | `PreloadState`, published. `.none`, `.preparing(token:)`, `.ready(token:join:)` or `.failed(token:)`. |
 | `AetherEngine.didAdvanceToPreloaded` | `AnyPublisher<String, Never>`. Sends the token once the engine has moved to the preloaded item. Never sends for an item a later `load()` or `stop()` replaced. |
-| `PreloadItem` | `url`, `token`, `httpHeaders`, `normalizationGainDB`, `nowPlayingInfo`, `externalMetadata`. The token is the host's own key and comes back unchanged. For `httpHeaders` see the header rule below. |
+| `PreloadItem` | `url`, `token`, `httpHeaders`, `normalizationGainDB`, `nowPlayingInfo`, `externalMetadata`. The token is the host's own key and comes back unchanged. `nowPlayingInfo` is the same `[String: Any]` dictionary `setAudioNowPlayingInfo(_:)` takes, artwork included. For `httpHeaders` see the header rule below. |
 | `PreloadJoin` | `.gapless` (the running host continues into the item) or `.fallback` (the engine loads it when the current one ends, so a short gap is possible). |
 
 **What the host does on `didAdvanceToPreloaded`.** Move its own queue to the item with that token, report the old track as stopped and the new one as started, update its UI, and preload the track after it. It must not call `load()` for that item. The engine already plays it. `duration`, `audioTracks` and Now Playing describe the new item when the event fires, and `currentTime` counts from the new item's start.
