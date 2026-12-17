@@ -1,0 +1,181 @@
+import Testing
+import Foundation
+@testable import AetherEngine
+import AetherLibavcodec
+import CoreMedia
+
+/// Local-only, like the other media suites: the inputs and `ffmpeg -c copy -f spdif` output live under
+/// `Fixtures/user/iec61937`. Regenerate with:
+///
+///     ffmpeg -f lavfi -i "sine=f=440:r=48000,pan=5.1|FL=c0|FR=c0|FC=c0|LFE=c0|BL=c0|BR=c0" -t 1 -c:a ac3 -b:a 448k tone51.ac3
+///     ffmpeg -f lavfi -i "sine=f=440:r=48000,pan=7.1|FL=c0|FR=c0|FC=c0|LFE=c0|BL=c0|BR=c0|SL=c0|SR=c0" -t 1 -c:a eac3 -b:a 768k tone71.eac3
+///     ffmpeg -f lavfi -i "sine=f=440:r=48000,pan=5.1|FL=c0|FR=c0|FC=c0|LFE=c0|BL=c0|BR=c0" -t 1 -c:a dca -strict -2 tone51.dts
+///     ffmpeg -f lavfi -i "sine=f=440:r=48000,pan=5.1|FL=c0|FR=c0|FC=c0|LFE=c0|BL=c0|BR=c0" -t 1 -c:a truehd -strict -2 tone51.thd
+///     ffmpeg -i fate-suite/dts/master_audio_7.1_24bit.dts -c copy -t 1 ma71.dts
+///     for f in *.ac3 *.eac3 *.dts *.ec3 *.thd; do ffmpeg -i $f -c copy -f spdif $f.spdif; done
+///     ffmpeg -i ma71.dts -c copy -f spdif -dtshd_rate 192000 ma71.dts.hd.spdif
+///
+/// `joc.ec3` is any E-AC-3 JOC elementary stream.
+private func iecFixture(_ name: String) -> URL {
+    URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("Fixtures/user/iec61937").appendingPathComponent(name)
+}
+
+private func iecFixturesExist() -> Bool {
+    FileManager.default.fileExists(atPath: iecFixture("tone51.ac3.spdif").path)
+}
+
+@Suite("SpdifMuxer writes what ffmpeg -f spdif writes", .timeLimit(.minutes(3)),
+       .enabled(if: iecFixturesExist(), "generate Fixtures/user/iec61937 (see the comment above)"))
+struct SpdifMuxerTests {
+
+    @Test("byte for byte", arguments: [
+        ("tone51.ac3", "tone51.ac3.spdif", SpdifMuxer.Codec.ac3),
+        ("tone71.eac3", "tone71.eac3.spdif", .eac3),
+        ("joc.ec3", "joc.ec3.spdif", .eac3),
+        ("tone51.dts", "tone51.dts.spdif", .dts),
+        ("ma71.dts", "ma71.dts.spdif", .dts),
+        ("ma71.dts", "ma71.dts.hd.spdif", .dtsHD),
+        ("tone51.thd", "tone51.thd.spdif", .trueHD),
+    ])
+    func matches(name: String, reference: String, codec: SpdifMuxer.Codec) throws {
+        let input = iecFixture(name)
+        try #require(FileManager.default.fileExists(atPath: input.path), "missing \(name)")
+        let expected = try Data(contentsOf: iecFixture(reference))
+
+        let demuxer = Demuxer()
+        defer { demuxer.close() }
+        try demuxer.open(url: input)
+        let index = demuxer.audioStreamIndex
+        let stream = try #require(demuxer.stream(at: index))
+        let muxer = try SpdifMuxer(codec: codec, codecpar: stream.pointee.codecpar)
+        var produced = [UInt8]()
+        while let pkt = try demuxer.readPacket() {
+            var p: UnsafeMutablePointer<AVPacket>? = pkt
+            defer { trackedPacketFree(&p) }
+            guard pkt.pointee.stream_index == index, pkt.pointee.size > 0 else { continue }
+            produced.append(contentsOf: try muxer.write(pkt))
+        }
+        #expect(produced.count % muxer.bytesPerFrame == 0)
+        #expect(produced.count == expected.count)
+        let firstDifference = zip(produced, expected).enumerated().first { $0.element.0 != $0.element.1 }?.offset
+        #expect(firstDifference == nil, "first differing byte at \(firstDifference ?? -1)")
+    }
+
+    @Test("a reset in the middle leaves only whole E-AC-3 bursts")
+    func resetLeavesWholeBursts() throws {
+        let demuxer = Demuxer()
+        defer { demuxer.close() }
+        try demuxer.open(url: iecFixture("tone71.eac3"))
+        let index = demuxer.audioStreamIndex
+        let stream = try #require(demuxer.stream(at: index))
+        let muxer = try SpdifMuxer(codec: .eac3, codecpar: stream.pointee.codecpar)
+        var outputs: [Int] = []
+        while let pkt = try demuxer.readPacket(), outputs.count < 8 {
+            var p: UnsafeMutablePointer<AVPacket>? = pkt
+            defer { trackedPacketFree(&p) }
+            guard pkt.pointee.stream_index == index else { continue }
+            if outputs.count == 1 { try muxer.reset() }
+            outputs.append(try muxer.write(pkt).count)
+        }
+        #expect(outputs.allSatisfy { $0 == 0 || $0 == 24576 })
+    }
+
+    @Test("a pause burst is Pa Pb Pc=3 Pd=32, the gap, and zeros up to the next one")
+    func pauseBurstLayout() throws {
+        let bytes = try #require(SoftwareBitstreamPassthrough.pauseBursts(frames: 7, channels: 2, gapSourceSamples: 480))
+        #expect(bytes.count == 28)
+        #expect(Array(bytes[0..<12]) == [0x72, 0xF8, 0x1F, 0x4E, 0x03, 0x00, 0x20, 0x00, 0xE0, 0x01, 0x00, 0x00])
+        #expect(Array(bytes[12..<24]) == Array(bytes[0..<12]))
+        #expect(Array(bytes[24...]) == [0, 0, 0, 0])
+        #expect(SoftwareBitstreamPassthrough.pauseBursts(frames: 7, channels: 8, gapSourceSamples: 480) == nil)
+    }
+
+    @Test("a hole in the stream goes out as pause bursts, and the bursts after it stay in place")
+    func holeBecomesPause() throws {
+        let demuxer = Demuxer()
+        defer { demuxer.close() }
+        try demuxer.open(url: iecFixture("tone51.ac3"))
+        let index = demuxer.audioStreamIndex
+        let stream = try #require(demuxer.stream(at: index))
+        let tb = stream.pointee.time_base
+        let producer = try SoftwareBitstreamPassthrough(stream: stream, codec: .ac3)
+        // 100 ms cut out after the twelfth frame, behind the 300 ms of pause bursts a run starts with.
+        let shift = Int64(0.1 * Double(tb.den) / Double(tb.num))
+        var stamps: [(start: Int64, frames: Int, firstWord: UInt16)] = []
+        var count = 0
+        while let pkt = try demuxer.readPacket(), count < 16 {
+            var p: UnsafeMutablePointer<AVPacket>? = pkt
+            defer { trackedPacketFree(&p) }
+            guard pkt.pointee.stream_index == index else { continue }
+            if count >= 12 { pkt.pointee.pts += shift; pkt.pointee.dts += shift }
+            for buffer in producer.decode(packet: pkt) {
+                let block = try #require(CMSampleBufferGetDataBuffer(buffer))
+                var head = [UInt8](repeating: 0, count: 6)
+                CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: 6, destination: &head)
+                stamps.append((CMSampleBufferGetPresentationTimeStamp(buffer).value,
+                               CMSampleBufferGetNumSamples(buffer), UInt16(head[4]) | UInt16(head[5]) << 8))
+            }
+            count += 1
+        }
+        #expect(stamps.count == 17)
+        #expect(stamps.prefix(10).allSatisfy { $0.firstWord == 3 }, "the lead-in is pause bursts")
+        let pause = try #require(stamps.first { $0.firstWord == 3 && $0.frames == 4800 })
+        #expect(pause.start == 12 * 1536)
+        #expect(pause.frames == 4800)
+        for (a, b) in zip(stamps, stamps.dropFirst()) { #expect(a.start + Int64(a.frames) == b.start) }
+    }
+
+    @Test("the policy sends the DTS core and keeps TrueHD decoded unless lossless and eight channels")
+    func codecChoice() {
+        let core = BitstreamPassthroughPolicy(enabled: true)
+        #expect(core.codec(for: AV_CODEC_ID_AC3, sampleRate: 48_000) == .ac3)
+        #expect(core.codec(for: AV_CODEC_ID_EAC3, sampleRate: 48_000) == .eac3)
+        #expect(core.codec(for: AV_CODEC_ID_DTS, profile: AV_PROFILE_DTS_HD_MA, sampleRate: 48_000) == .dts)
+        #expect(core.codec(for: AV_CODEC_ID_TRUEHD, sampleRate: 48_000) == nil)
+        #expect(core.codec(for: AV_CODEC_ID_AAC, sampleRate: 48_000) == nil)
+        #expect(BitstreamPassthroughPolicy.off.codec(for: AV_CODEC_ID_AC3, sampleRate: 48_000) == nil)
+
+        let lossless = BitstreamPassthroughPolicy(enabled: true, lossless: true)
+        #expect(lossless.codec(for: AV_CODEC_ID_DTS, profile: AV_PROFILE_DTS, sampleRate: 48_000) == .dts)
+        #expect(lossless.codec(for: AV_CODEC_ID_DTS, profile: AV_PROFILE_DTS_HD_MA_X, sampleRate: 48_000) == .dtsHD)
+        #expect(lossless.candidate(for: AV_CODEC_ID_TRUEHD, sampleRate: 48_000) == .trueHD)
+        #expect(lossless.codec(for: AV_CODEC_ID_TRUEHD, sampleRate: 48_000) == nil, "eight channels never asked")
+        let eight = SpdifMuxer.Codec.trueHD.transport(sourceSampleRate: 48_000)
+        #expect(eight == BitstreamTransport(sampleRate: 192_000, channels: 8))
+        var granted = lossless
+        granted.checkedTransports[eight] = true
+        #expect(granted.codec(for: AV_CODEC_ID_TRUEHD, sampleRate: 48_000) == .trueHD)
+
+        let stereo192 = SpdifMuxer.Codec.eac3.transport(sourceSampleRate: 48_000)
+        var refused = core
+        refused.checkedTransports[stereo192] = false
+        #expect(refused.codec(for: AV_CODEC_ID_EAC3, sampleRate: 48_000) == nil, "the session ran at another rate")
+        #expect(refused.codec(for: AV_CODEC_ID_AC3, sampleRate: 48_000) == .ac3, "a 48 kHz transport is its own")
+        let track = { (codec: String, profile: String?, dtsx: Bool) in
+            TrackInfo(id: 1, name: "", codec: codec, language: nil, isDefault: true, sampleRate: 48_000,
+                      profile: profile, isDTSX: dtsx)
+        }
+        #expect(core.codec(for: track("dts", "DTS-HD MA", false)) == .dts)
+        #expect(lossless.codec(for: track("dts", "DTS-HD MA", false)) == .dtsHD)
+        #expect(lossless.codec(for: track("dts", "DTS-HD MA + DTS:X", true)) == .dtsHD)
+        #expect(lossless.codec(for: track("dts", nil, true)) == .dts, "isDTSX alone is not what the factory sees")
+        #expect(lossless.codec(for: track("dts", "DTS", false)) == .dts)
+        #expect(granted.codec(for: track("truehd", nil, false)) == .trueHD)
+        #expect(core.codec(for: track("truehd", nil, false)) == nil)
+        #expect(SpdifMuxer.Codec.eac3.outputSampleRate(sourceSampleRate: 48_000) == 192_000)
+        #expect(SpdifMuxer.Codec.trueHD.channels == 8)
+    }
+
+    @Test("passthrough leaves DTS Express and source rates without a transport to the decoder")
+    func decodesWhatHasNoTransport() {
+        let lossless = BitstreamPassthroughPolicy(enabled: true, lossless: true)
+        #expect(lossless.codec(for: AV_CODEC_ID_DTS, profile: AV_PROFILE_DTS_EXPRESS, sampleRate: 48_000) == nil)
+        #expect(lossless.codec(for: TrackInfo(id: 1, name: "", codec: "dts", language: nil, isDefault: true,
+                                              sampleRate: 48_000, profile: "DTS Express")) == nil)
+        #expect(lossless.codec(for: AV_CODEC_ID_DTS, profile: AV_PROFILE_DTS_96_24, sampleRate: 96_000) == nil)
+        #expect(lossless.codec(for: AV_CODEC_ID_AC3, sampleRate: 32_000) == nil)
+        #expect(lossless.codec(for: AV_CODEC_ID_AC3, sampleRate: 44_100) == .ac3)
+    }
+}

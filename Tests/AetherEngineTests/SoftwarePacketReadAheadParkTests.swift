@@ -61,14 +61,13 @@ struct SoftwarePacketReadAheadParkTests {
         source.start()
         defer { source.close() }
 
-        // Park is the absence of further reads, so it is read as a count that stops moving.
+        // Asked of the producer, not read off a count that stops moving: under a loaded parallel run
+        // the producer thread went 150 ms without a turn and a quiet count read as a park at packet
+        // 226 of 250. A true `producerParkedForTesting` proves the park (see its doc).
         let deadline = Date().addingTimeInterval(10)
-        var previous = -1
         while Date() < deadline {
-            Thread.sleep(forTimeInterval: 0.15)
-            let now = counter.value
-            if now == previous, now > 0 { return now }
-            previous = now
+            Thread.sleep(forTimeInterval: 0.02)
+            if counter.value > 0, source.producerParkedForTesting { return counter.value }
         }
         return counter.value
     }

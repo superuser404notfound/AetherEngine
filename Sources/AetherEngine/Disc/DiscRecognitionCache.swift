@@ -47,9 +47,20 @@ struct DiscRecognition: Sendable {
 /// memory without needing explicit per-session eviction, though `AetherEngine` also clears it when a
 /// new URL loads.
 enum DiscRecognitionCache {
-    private static let lock = NSLock()
-    nonisolated(unsafe) private static var entries: [String: DiscRecognition] = [:]
-    nonisolated(unsafe) private static var order: [String] = []   // LRU recency, most-recent last
+    /// One cache: the process-wide one, or a task's own (`scoped`).
+    final class Store: @unchecked Sendable {
+        fileprivate let lock = NSLock()
+        fileprivate var entries: [String: DiscRecognition] = [:]
+        fileprivate var order: [String] = []   // LRU recency, most-recent last
+        init() {}
+    }
+
+    private static let shared = Store()
+    /// A task's own cache, for tests that need a hit to survive: every engine load clears the shared
+    /// one, and the test suite loads engines in parallel, so a cache-hit test failed whenever another
+    /// test's load landed between its two reads.
+    @TaskLocal static var scoped: Store?
+    private static var current: Store { scoped ?? shared }
     private static let capacity = 6
 
     private static func compositeKey(_ key: String, selectTitleID: Int?) -> String {
@@ -58,10 +69,11 @@ enum DiscRecognitionCache {
 
     static func lookup(key: String, selectTitleID: Int?) -> DiscRecognition? {
         let ck = compositeKey(key, selectTitleID: selectTitleID)
-        lock.lock(); defer { lock.unlock() }
-        guard let hit = entries[ck] else { return nil }
-        if let i = order.firstIndex(of: ck) { order.remove(at: i) }
-        order.append(ck)
+        let s = current
+        s.lock.lock(); defer { s.lock.unlock() }
+        guard let hit = s.entries[ck] else { return nil }
+        if let i = s.order.firstIndex(of: ck) { s.order.remove(at: i) }
+        s.order.append(ck)
         return hit
     }
 
@@ -69,25 +81,28 @@ enum DiscRecognitionCache {
     /// source lists the same titles, so a pick by playlist name can find its id here (AE#1171).
     static func titles(key: String) -> [DiscTitle]? {
         let prefix = "\(key)#"
-        lock.lock(); defer { lock.unlock() }
-        return order.last(where: { $0.hasPrefix(prefix) }).flatMap { entries[$0]?.titles }
+        let s = current
+        s.lock.lock(); defer { s.lock.unlock() }
+        return s.order.last(where: { $0.hasPrefix(prefix) }).flatMap { s.entries[$0]?.titles }
     }
 
     static func store(key: String, selectTitleID: Int?, _ recognition: DiscRecognition) {
         let ck = compositeKey(key, selectTitleID: selectTitleID)
-        lock.lock(); defer { lock.unlock() }
-        if entries[ck] == nil, order.count >= capacity, let evict = order.first {
-            order.removeFirst()
-            entries[evict] = nil
+        let s = current
+        s.lock.lock(); defer { s.lock.unlock() }
+        if s.entries[ck] == nil, s.order.count >= capacity, let evict = s.order.first {
+            s.order.removeFirst()
+            s.entries[evict] = nil
         }
-        entries[ck] = recognition
-        if let i = order.firstIndex(of: ck) { order.remove(at: i) }
-        order.append(ck)
+        s.entries[ck] = recognition
+        if let i = s.order.firstIndex(of: ck) { s.order.remove(at: i) }
+        s.order.append(ck)
     }
 
     static func clear() {
-        lock.lock(); defer { lock.unlock() }
-        entries.removeAll()
-        order.removeAll()
+        let s = current
+        s.lock.lock(); defer { s.lock.unlock() }
+        s.entries.removeAll()
+        s.order.removeAll()
     }
 }

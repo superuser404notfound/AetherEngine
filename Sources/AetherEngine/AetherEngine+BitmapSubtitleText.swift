@@ -29,6 +29,7 @@ extension AetherEngine {
         let language: String?
         let source: BitmapTextSource
         let recognition: @Sendable (CGImage, String?) -> SubtitleRecognizedText
+        let usesVision: Bool
 
         /// The cue this reading is for, under its own id or under the id a re-decode gave its picture.
         func covers(_ cue: SubtitleCue, image other: SubtitleImage, on channel: SubtitleChannel) -> Bool {
@@ -57,7 +58,8 @@ extension AetherEngine {
             while let job = next {
                 let started = Date()
                 let read = await SubtitleImageOCR.recognizeDetailed(in: job.image.cgImage, language: job.language,
-                                                                     recognition: job.recognition)
+                                                                     recognition: job.recognition,
+                                                                     usesVision: job.usesVision)
                 guard let self, !Task.isCancelled, generation == self.bitmapTextRecognitionGeneration
                 else { return }
                 guard let read else { break }
@@ -127,7 +129,16 @@ extension AetherEngine {
         guard let pick = ahead ?? behind else { return nil }
         return BitmapTextJob(channel: pick.channel, cueID: pick.cue.id, startTime: pick.cue.startTime,
                              image: pick.image, language: bitmapTextLanguage(for: pick.channel),
-                             source: bitmapTextSource(for: pick.channel), recognition: bitmapTextRecognizer)
+                             source: bitmapTextSource(for: pick.channel), recognition: bitmapTextRecognizer,
+                             usesVision: bitmapTextUsesVision)
+    }
+
+    private var bitmapTextUsesVision: Bool {
+        #if DEBUG
+        return bitmapTextRecognizerForTesting == nil
+        #else
+        return true
+        #endif
     }
 
     private var bitmapTextRecognizer: @Sendable (CGImage, String?) -> SubtitleRecognizedText {

@@ -54,7 +54,11 @@ struct Issue1167RotationResizeTests {
         let layer = CALayer()
         layer.add(CABasicAnimation(keyPath: "opacity"), forKey: "opacity")
         #expect(ResizeFollow.template(on: layer) == nil)
-        layer.add(template(), forKey: "bounds.size")
+        // Kept after its 0.42 s: a transaction that commits on this worker thread once that has passed
+        // (another test's, under a loaded parallel run) removes a finished animation from the layer.
+        let size = template()
+        size.isRemovedOnCompletion = false
+        layer.add(size, forKey: "bounds.size")
         #expect(ResizeFollow.template(on: layer)?.keyPath == "bounds.size")
     }
 

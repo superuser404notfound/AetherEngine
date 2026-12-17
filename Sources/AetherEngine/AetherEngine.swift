@@ -62,6 +62,9 @@ public final class AetherEngine: ObservableObject {
             if case .error = state {} else { errorInfo = nil }
             recomputePlaybackPhase()
             resolveLoadingStashedSeek(from: oldValue)
+            if oldValue == .loading, state != .loading, bitstreamReconcileOwed {
+                reconcileBitstreamRoute(reason: "owed when the load ended")
+            }
             if upscaleNativeReturnOwed != nil { settleOwedUpscaleNativeReturn() }
             if Self.backgroundPolicyIsOwedOnResume(
                 isBackgrounded: isBackgrounded, retainsPausedPipeline: retainsVideoPipelineWhenBackgrounded,
@@ -3186,6 +3189,11 @@ public final class AetherEngine: ObservableObject {
         didSet { recomputeVideoRoute(); recomputeAudioDelivery() }
     }
 
+    /// What tvOS answered on this load for each passthrough transport it was asked about
+    /// (`checkBitstreamTransport`, `BitstreamOutput.prepare`). Cleared with every load, since the route
+    /// can change between.
+    var bitstreamCheckedTransports: [BitstreamTransport: Bool] = [:]
+
     /// #364: the one narrow write into `loadedOptions` outside a load, so a mid-session teletext page
     /// change survives the internal reopens that replay these options (audio switch, background
     /// reload). Without it the page would silently revert to the load-time value on the next reopen,
@@ -5035,6 +5043,15 @@ public final class AetherEngine: ObservableObject {
 
     /// AE#923: the same latch for `setAudioShaping`'s rebuilds.
     var audioShapingReanchorInFlight = false
+    /// A passthrough rebuild for a speed or route change is running (`reconcileBitstreamRoute`).
+    var bitstreamReanchorInFlight = false
+    /// A reconcile asked while a load, a rebuild or the MAT detour ran; it runs when they end.
+    var bitstreamReconcileOwed = false
+    /// The MAT detour is playing (`BitstreamOutput.prepare`). Its own route changes are no news.
+    var bitstreamPrepareInFlight = false
+    /// The bursts were stopped for a speed other than 1, so speed 1 brings them back. Item-scoped, like
+    /// `desiredRate`.
+    var bitstreamYieldedToSpeed = false
 
     /// The playhead a rebuild of this session has to come back to (#464 round 2).
     var positionForSessionRebuild: Double {
@@ -5678,7 +5695,7 @@ public final class AetherEngine: ObservableObject {
         // on its own (reload at position, audio-track switch, AirPlay LAN swap, background return)
         // reopen the same source and keep it; a different item starts at 1.0, so a host whose speed
         // control resets per item cannot end up showing 1.0 over a session still running at 1.5.
-        if !Self.rateSurvivesLoad(of: source, loadedURL: loadedURL) { desiredRate = nil }
+        if !Self.rateSurvivesLoad(of: source, loadedURL: loadedURL) { desiredRate = nil; bitstreamYieldedToSpeed = false }
         // AE#1221: a master whose ingest reroute could not play the stream keeps the native mount.
         if case .url(let candidate) = source, options.nativeRemoteHLS, options.isLive,
            options.nativeRemoteHLSIngestFallback, ingestRerouteFailures.remembers(candidate, now: Date()) {
@@ -5787,6 +5804,7 @@ public final class AetherEngine: ObservableObject {
         }
         loadedURL = url
         loadedOptions = options
+        bitstreamCheckedTransports = [:]
         // AE#792: a fresh store per load, so a header rotated on the previous session can never reach
         // this one through a reader that outlived it.
         sessionRequestHeaders = RequestHeaderStore(options.httpHeaders)
@@ -6482,7 +6500,16 @@ public final class AetherEngine: ObservableObject {
                     FLACStreamInfo.coreMediaMistimesFrames(UnsafePointer($0.pointee.codecpar), frameBlockSize: size)
                 } ?? false
             } ?? false
-            let useNativeAudio = Self.audioOnlyUsesAVPlayer(
+            // AVPlayer decodes; only the FFmpeg host can hand the receiver the undecoded stream.
+            let audioPar = probe.stream(at: resolvedInitialAudio)?.pointee.codecpar
+            let audioProfile = audioPar?.pointee.profile ?? AV_PROFILE_UNKNOWN
+            let audioRate = Int(audioPar?.pointee.sample_rate ?? 0)
+            await checkBitstreamTransport(
+                for: bitstreamPolicy.candidate(for: audioCodecID, profile: audioProfile, sampleRate: audioRate),
+                sourceSampleRate: audioRate)
+            let passthroughTakesFFmpeg = bitstreamPolicy.codec(for: audioCodecID, profile: audioProfile,
+                                                               sampleRate: audioRate) != nil
+            let useNativeAudio = !passthroughTakesFFmpeg && Self.audioOnlyUsesAVPlayer(
                 codecID: audioCodecID, isCustomSource: isCustomSource,
                 flacBlocksTooSmall: flacBlocksTooSmall, flacFramesMistimed: flacFramesMistimed,
                 flacSeeksMisplaced: flacSeeksMisplaced, aacLayoutInPCE: aacLayoutInPCE,
@@ -6498,7 +6525,7 @@ public final class AetherEngine: ObservableObject {
             let mistimedNote = flacFramesMistimed
                 ? " (FLAC frames carry \(flacFrameBlockSize ?? 0) samples, STREAMINFO declares \(flacDeclaredMax ?? 0), AE#946)"
                 : ""
-            EngineLog.emit("[AetherEngine] audio dispatch: codec=\(audioCodecID.rawValue) -> \(useNativeAudio ? "AVPlayer" : "FFmpeg")\(flacBlocksTooSmall ? " (FLAC min_blocksize below CoreMedia's floor)" : "")\(mistimedNote)\(flacSeeksMisplaced ? " (raw FLAC, CoreMedia misplaces its seeks, AE#946)" : "")\(aacLayoutInPCE ? " (AAC layout in a PCE, CoreMedia refuses it, AE#1047)" : "")\(containerUnreadable && Self.avPlayerCanDecodeAudio(audioCodecID) ? " (container \(probe.containerFormatName ?? "?") is not one AVPlayer opens)" : "")\(proxied && Self.avPlayerCanDecodeAudio(audioCodecID) ? " (host behind EngineNetwork.proxyConfigurations, AE#1196)" : "")\(hostAskedSoftware ? " (host asked for the software path, #461)" : "")", category: .engine)
+            EngineLog.emit("[AetherEngine] audio dispatch: codec=\(audioCodecID.rawValue) -> \(useNativeAudio ? "AVPlayer" : "FFmpeg")\(flacBlocksTooSmall ? " (FLAC min_blocksize below CoreMedia's floor)" : "")\(mistimedNote)\(flacSeeksMisplaced ? " (raw FLAC, CoreMedia misplaces its seeks, AE#946)" : "")\(aacLayoutInPCE ? " (AAC layout in a PCE, CoreMedia refuses it, AE#1047)" : "")\(containerUnreadable && Self.avPlayerCanDecodeAudio(audioCodecID) ? " (container \(probe.containerFormatName ?? "?") is not one AVPlayer opens)" : "")\(proxied && Self.avPlayerCanDecodeAudio(audioCodecID) ? " (host behind EngineNetwork.proxyConfigurations, AE#1196)" : "")\(hostAskedSoftware ? " (host asked for the software path, #461)" : "")\(passthroughTakesFFmpeg ? " (bitstream passthrough)" : "")", category: .engine)
             // A preserved video NativeAVPlayerHost from a native->native reload must be released before an audio
             // session; otherwise the old AVPlayer stays alive in currentAVPlayer and the volume setter writes into it.
             if nativeHost != nil {
@@ -7298,6 +7325,36 @@ public final class AetherEngine: ObservableObject {
                 category: .engine)
         }
         sessionVideoTranscodeCodec = videoTranscodeCodec
+        // Bitstream passthrough needs the software host: AVPlayer decodes every codec it carries. Not for
+        // a picture only the native route can show (a Dolby Vision layer the software path drops).
+        let initialAudioPar = probeOpened && resolvedInitialAudio >= 0
+            ? probe.stream(at: resolvedInitialAudio)?.pointee.codecpar : nil
+        // Asked on the software path too: the host it builds reads the answer through `bitstreamPolicy`.
+        if options.audioBitstreamPassthrough, !options.isLive, videoTranscodeCodec == nil, let apar = initialAudioPar {
+            let rate = Int(apar.pointee.sample_rate)
+            await checkBitstreamTransport(
+                for: bitstreamPolicy.candidate(for: apar.pointee.codec_id, profile: apar.pointee.profile, sampleRate: rate),
+                sourceSampleRate: rate)
+        }
+        if options.audioBitstreamPassthrough, !useSoftwarePath, !options.isLive, videoTranscodeCodec == nil,
+           let apar = initialAudioPar,
+           let passthroughCodec = bitstreamPolicy.codec(for: apar.pointee.codec_id, profile: apar.pointee.profile,
+                                                        sampleRate: Int(apar.pointee.sample_rate)) {
+            let vStream = probe.stream(at: probe.videoStreamIndex)
+            let cannotRepresent = vStream.flatMap { Self.dvConfig(stream: $0) }.map {
+                VideoRoutingPolicy.softwarePathCannotRepresent(
+                    codecID: detectedCodecID, dvProfile: correctedDVProfile ?? $0.profile,
+                    dvBlCompatID: $0.blCompatID, presentsDolbyVisionBaseLayer: presentsDolbyVisionBaseLayer)
+            } ?? false
+            if cannotRepresent {
+                EngineLog.emit("[AetherEngine] bitstream passthrough: \(passthroughCodec) stays decoded, the "
+                               + "picture needs the native route", category: .engine)
+            } else {
+                useSoftwarePath = true
+                EngineLog.emit("[AetherEngine] bitstream passthrough: \(passthroughCodec) takes the software "
+                               + "host", category: .engine)
+            }
+        }
         // TEST-ONLY: forces SW path for aetherctl live --sw; unset in shipping builds.
         if Self.forceSoftwarePathForTesting {
             useSoftwarePath = true
@@ -8963,6 +9020,7 @@ public final class AetherEngine: ObservableObject {
         // #436: the speed belongs to the item, so it leaves with it. Same lifetime as the staged
         // Now-Playing card above, and for the same reason: a reload keeps it through the seam.
         desiredRate = nil
+        bitstreamYieldedToSpeed = false
         // Clear loadedURL on public stop() so reloadAtCurrentPosition can't resurrect the URL after dismissal
         // and selectSubtitleTrack can't spawn a side demuxer against a stopped session.
         loadedURL = nil
@@ -10176,6 +10234,8 @@ public final class AetherEngine: ObservableObject {
         // Zero is a pause, not a speed: it must not become what a later resume comes back at (#436).
         if clamped != 0 { desiredRate = clamped }
         defer { refreshSoftwareNowPlaying() }
+        // Also for a speed kept while paused: the play that follows must not stretch bursts.
+        defer { if clamped != 0 { reconcileBitstreamRoute(reason: "speed \(clamped)") } }
         if clamped == 0 {
             playDeferredByInterruption = false
             resumeAfterInterruption = false

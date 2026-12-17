@@ -1,0 +1,52 @@
+import Foundation
+
+/// A passthrough session whose conditions change mid-playback. Bursts only survive at speed 1, on an HDMI
+/// route, at the transport's rate: a speed change, a move to AirPods or a session that comes back at
+/// another rate would play them as noise. Each rebuilds at the playhead, where `bitstreamPolicy` decides
+/// again, the way a shaping change does. Until the rebuild lands, `AudioOutput` keeps stretched bursts
+/// silent.
+extension AetherEngine {
+
+    /// Whether the audio playing now leaves as IEC 61937 bursts.
+    var sessionSendsBitstream: Bool {
+        if let host = softwareHost, case .bitstream = host.audioRoute { return true }
+        if let host = audioHost, case .bitstream = host.audioRoute { return true }
+        return false
+    }
+
+    /// Stops the bursts whenever this session's policy no longer sends its track. Starts them again only
+    /// after a speed change took them away and the speed is back at 1: any other decoded session
+    /// (a picture that keeps the native route, a transport tvOS refused) would rebuild into the same
+    /// decision on every call. A route that returns to HDMI keeps decoding until the next load; the MAT
+    /// detour changes the route itself. A request that meets a load or a rebuild in flight is kept and
+    /// runs when it ends.
+    func reconcileBitstreamRoute(reason: String) {
+        guard loadedOptions.audioBitstreamPassthrough else { return }
+        guard state != .loading, !bitstreamReanchorInFlight, !bitstreamPrepareInFlight else {
+            bitstreamReconcileOwed = true
+            return
+        }
+        bitstreamReconcileOwed = false
+        let sends = sessionSendsBitstream
+        let stop = sends && !bitstreamPassthroughCandidate()
+        let start = !sends && bitstreamYieldedToSpeed && (desiredRate ?? 1) == 1
+        guard stop || start else { return }
+        guard Self.audioDelayRecutIsPossible(state: state, isLive: isLive, liveWindow: liveWindow),
+              sessionReloadRefusal == nil else {
+            EngineLog.emit("[Passthrough] \(reason): would \(stop ? "stop" : "start") the bursts, but this "
+                           + "session cannot rebuild at the playhead; the next load decides", category: .engine)
+            return
+        }
+        bitstreamYieldedToSpeed = stop && (desiredRate ?? 1) != 1
+        bitstreamReanchorInFlight = true
+        EngineLog.emit("[Passthrough] \(reason): rebuilding at the playhead to \(stop ? "decode" : "send bursts")",
+                       category: .engine)
+        Task { @MainActor in
+            do { try await self.reloadAtCurrentPosition() } catch {
+                EngineLog.emit("[Passthrough] rebuild for \(reason) did not finish: \(error)", category: .engine)
+            }
+            self.bitstreamReanchorInFlight = false
+            if self.bitstreamReconcileOwed { self.reconcileBitstreamRoute(reason: "after the rebuild") }
+        }
+    }
+}

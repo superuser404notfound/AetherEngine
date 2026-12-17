@@ -80,14 +80,14 @@ struct DiscPlaylistSelectionTests {
 
     @Test("a pick by name on an image is cached under the id it resolved to, never under the main title's nil")
     func imageCacheKey() throws {
-        DiscReader.clearCache()
-        defer { DiscReader.clearCache() }
-        let image = UDFFixture.blurayImage()
-        let info = try #require(try DiscReader.wrap(DataIOReader(data: image), selectPlaylist: "00000",
-                                                    cacheKey: "ae1171://image"))
-        #expect(info.selectedTitle?.bdPlaylist == "00000.mpls")
-        #expect(DiscRecognitionCache.lookup(key: "ae1171://image", selectTitleID: 0) != nil)
-        #expect(DiscRecognitionCache.lookup(key: "ae1171://image", selectTitleID: nil) == nil)
+        try DiscRecognitionCache.$scoped.withValue(DiscRecognitionCache.Store()) {
+            let image = UDFFixture.blurayImage()
+            let info = try #require(try DiscReader.wrap(DataIOReader(data: image), selectPlaylist: "00000",
+                                                        cacheKey: "ae1171://image"))
+            #expect(info.selectedTitle?.bdPlaylist == "00000.mpls")
+            #expect(DiscRecognitionCache.lookup(key: "ae1171://image", selectTitleID: 0) != nil)
+            #expect(DiscRecognitionCache.lookup(key: "ae1171://image", selectTitleID: nil) == nil)
+        }
     }
 
     @Test("the public probe opens a title by its playlist name")
@@ -109,13 +109,13 @@ struct DiscPlaylistSelectionTests {
 
     @Test("after an earlier open of an image, a pick by name comes out of the cache and reads nothing")
     func imagePickByNameHitsTheCache() throws {
-        DiscReader.clearCache()
-        defer { DiscReader.clearCache() }
-        _ = try #require(try DiscReader.wrap(DataIOReader(data: UDFFixture.blurayImage()), cacheKey: "ae1171://warm"))
-        // Zeros are no disc: only a cache hit can answer this one.
-        let blank = DataIOReader(data: Data(repeating: 0, count: 600 * 1024))
-        let info = try #require(try DiscReader.wrap(blank, selectPlaylist: "00000.mpls", cacheKey: "ae1171://warm"))
-        #expect(info.selectedTitle?.bdPlaylist == "00000.mpls")
+        try DiscRecognitionCache.$scoped.withValue(DiscRecognitionCache.Store()) {
+            _ = try #require(try DiscReader.wrap(DataIOReader(data: UDFFixture.blurayImage()), cacheKey: "ae1171://warm"))
+            // Zeros are no disc: only a cache hit can answer this one.
+            let blank = DataIOReader(data: Data(repeating: 0, count: 600 * 1024))
+            let info = try #require(try DiscReader.wrap(blank, selectPlaylist: "00000.mpls", cacheKey: "ae1171://warm"))
+            #expect(info.selectedTitle?.bdPlaylist == "00000.mpls")
+        }
     }
 
     // MARK: - A session
