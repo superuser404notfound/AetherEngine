@@ -1,0 +1,293 @@
+import Testing
+import Foundation
+import Combine
+@testable import AetherEngine
+
+/// AE#1288: who advances when the current audio-only item ends. Slot `.ready` or `.preparing` means the
+/// engine moves on by itself; `.failed` or empty means `.ended` as before.
+@Suite("Preload next at the end of the item (AE#1288)", .serialized)
+@MainActor
+struct PreloadNextEndOfItemTests {
+
+    @MainActor
+    private final class Gate {
+        private var continuation: CheckedContinuation<Void, Never>?
+        private var released = false
+        private(set) var isWaiting = false
+        func wait() async {
+            if released { return }
+            isWaiting = true
+            await withCheckedContinuation { continuation = $0 }
+        }
+        func release() {
+            released = true
+            continuation?.resume()
+            continuation = nil
+        }
+    }
+
+    private final class StepLog: @unchecked Sendable {
+        private let lock = NSLock()
+        private var steps: [PreloadPreparationStep] = []
+        func append(_ step: PreloadPreparationStep) { lock.lock(); steps.append(step); lock.unlock() }
+        var all: [PreloadPreparationStep] { lock.lock(); defer { lock.unlock() }; return steps }
+    }
+
+    /// What the engine published, collected from its publishers.
+    @MainActor
+    private final class Recorder {
+        var advanced: [String] = []
+        var states: [PlaybackState] = []
+        /// `loadedURL` and `state` as a sink of the event reads them.
+        var urlAtAdvance: URL?
+        var stateAtAdvance: PlaybackState?
+        var cancellables = Set<AnyCancellable>()
+        init(_ engine: AetherEngine) {
+            engine.didAdvanceToPreloaded.sink { [unowned self, unowned engine] token in
+                self.advanced.append(token)
+                self.urlAtAdvance = engine.loadedURL
+                self.stateAtAdvance = engine.state
+            }.store(in: &cancellables)
+            engine.$state.sink { [unowned self] in self.states.append($0) }.store(in: &cancellables)
+        }
+        var ended: Bool { states.contains(.ended) }
+        var failed: Bool { states.contains { if case .error = $0 { true } else { false } } }
+    }
+
+    private func session(_ url: URL, software: Bool = true, autoplay: Bool = false) async throws -> AetherEngine {
+        let engine = try AetherEngine()
+        var options = LoadOptions()
+        options.audioOnly = true
+        options.autoplay = autoplay
+        if software { options.preferredDecodePath = .software }
+        _ = try await engine.load(url: url, options: options)
+        #expect(engine.playbackBackend == .audio)
+        return engine
+    }
+
+    private func settled(_ engine: AetherEngine, token: String) async throws {
+        try await waitFor { engine.preloadedNext != .preparing(token: token) }
+    }
+
+    // MARK: - Review Focus 5
+
+    @Test("failedPreloadEndsAsToday: a failed slot at the end gives .ended and no event", .timeLimit(.minutes(3)))
+    func failedPreloadEndsAsToday() async throws {
+        let engine = try await session(try GaplessAudioFixture.writeFLAC(seconds: 1))
+        defer { engine.stop() }
+        let rec = Recorder(engine)
+        let missing = FileManager.default.temporaryDirectory.appendingPathComponent("missing-\(UUID().uuidString).flac")
+        engine.preloadNext(PreloadItem(url: missing, token: "b"))
+        try await settled(engine, token: "b")
+        #expect(engine.preloadedNext == .failed(token: "b"))
+        engine.play()
+        try await waitFor { rec.ended || !rec.advanced.isEmpty }
+        #expect(engine.state == .ended)
+        #expect(rec.advanced.isEmpty)
+    }
+
+    @Test("preparingAtEndWaitsThenAdvances: .loading while the preparation runs, then one advance",
+          .timeLimit(.minutes(3)))
+    func preparingAtEndWaitsThenAdvances() async throws {
+        let engine = try await session(try GaplessAudioFixture.writeFLAC(seconds: 1))
+        defer { engine.stop() }
+        let rec = Recorder(engine)
+        let gate = Gate()
+        defer { gate.release() }
+        engine.beforePreloadPreparationSettlesForTesting = { await gate.wait() }
+        let nextURL = try GaplessAudioFixture.writeFLAC(seconds: 1)
+        engine.preloadNext(PreloadItem(url: nextURL, token: "b"))
+        try await waitFor { gate.isWaiting }
+        engine.play()
+        try await waitFor { engine.state == .loading || rec.ended }
+        #expect(!rec.ended)
+        #expect(engine.preloadedNext == .preparing(token: "b"))
+        gate.release()
+        try await waitFor { !rec.advanced.isEmpty || rec.ended || rec.failed }
+        #expect(rec.advanced == ["b"])
+        #expect(rec.urlAtAdvance == nextURL)
+        #expect(engine.state == .playing)
+        #expect(!rec.ended)
+    }
+
+    @Test("pausedWhilePreparingResumesIntoNext: a pause in the wait loads the next item paused, play continues there",
+          .timeLimit(.minutes(3)))
+    func pausedWhilePreparingResumesIntoNext() async throws {
+        let engine = try await session(try GaplessAudioFixture.writeFLAC(seconds: 1))
+        defer { engine.stop() }
+        let rec = Recorder(engine)
+        let gate = Gate()
+        defer { gate.release() }
+        engine.beforePreloadPreparationSettlesForTesting = { await gate.wait() }
+        let nextURL = try GaplessAudioFixture.writeFLAC(seconds: 2)
+        engine.preloadNext(PreloadItem(url: nextURL, token: "b"))
+        try await waitFor { gate.isWaiting }
+        engine.play()
+        try await waitFor { engine.state == .loading || rec.ended }
+        engine.pause()
+        // A pause does not end the wait, and a play() during it does not claim the ended item plays.
+        #expect(engine.state == .loading)
+        gate.release()
+        try await waitFor { !rec.advanced.isEmpty || rec.ended || rec.failed }
+        #expect(rec.advanced == ["b"])
+        try await waitFor { engine.state == .paused }
+        #expect(engine.loadedURL == nextURL)
+        engine.play()
+        #expect(engine.state == .playing)
+        try await waitFor { engine.currentTime > 0.3 }
+        #expect(engine.loadedURL == nextURL)
+        #expect(!rec.ended)
+        #expect(rec.advanced == ["b"])
+    }
+
+    // MARK: - Fallback
+
+    @Test("fallbackAdvanceLoadsThenFires: the engine loads the item with its URL, headers and gain, then fires",
+          .timeLimit(.minutes(3)))
+    func fallbackAdvanceLoadsThenFires() async throws {
+        let engine = try await session(try GaplessAudioFixture.writeFLAC(seconds: 1), software: false)
+        defer { engine.stop() }
+        let rec = Recorder(engine)
+        let nextURL = try GaplessAudioFixture.writeWAV(seconds: 1)
+        let headers = ["Authorization": "Bearer b"]
+        engine.preloadNext(PreloadItem(url: nextURL, token: "b", httpHeaders: headers, normalizationGainDB: -3,
+                                       nowPlayingInfo: ["title": "B"]))
+        try await settled(engine, token: "b")
+        #expect(engine.preloadedNext == .ready(token: "b", join: .fallback))
+        engine.play()
+        try await waitFor { !rec.advanced.isEmpty || rec.ended || rec.failed }
+        #expect(rec.advanced == ["b"])
+        // The event came after the load returned: the engine already describes the new item.
+        #expect(rec.urlAtAdvance == nextURL)
+        #expect(rec.stateAtAdvance == .playing)
+        #expect(engine.audioAVPlayerActive)
+        #expect(engine.loadedOptions.httpHeaders == headers)
+        #expect(engine.loadedOptions.normalizationGainDB == -3)
+        #expect(engine.pendingAudioNowPlayingInfo["title"] as? String == "B")
+        #expect(!rec.ended)
+        #expect(engine.preloadedNext == .none)
+    }
+
+    @Test("fallbackLoadFailurePublishesError: a fallback load that throws publishes .error, slot .failed, no event",
+          .timeLimit(.minutes(3)))
+    func fallbackLoadFailurePublishesError() async throws {
+        let engine = try await session(try GaplessAudioFixture.writeFLAC(seconds: 1), software: false)
+        defer { engine.stop() }
+        let rec = Recorder(engine)
+        let nextURL = try GaplessAudioFixture.writeWAV(seconds: 1)
+        engine.preloadNext(PreloadItem(url: nextURL, token: "b"))
+        try await settled(engine, token: "b")
+        #expect(engine.preloadedNext == .ready(token: "b", join: .fallback))
+        // Gone between the preparation and the end, like an expired link.
+        try FileManager.default.removeItem(at: nextURL)
+        engine.play()
+        try await waitFor { rec.failed || rec.ended || !rec.advanced.isEmpty }
+        #expect(rec.failed)
+        #expect(engine.preloadedNext == .failed(token: "b"))
+        #expect(rec.advanced.isEmpty)
+        #expect(!rec.ended)
+    }
+
+    @Test("a fallback outcome warms the item again, a gapless one does not", .timeLimit(.minutes(3)))
+    func fallbackOutcomeRewarms() async throws {
+        let engine = try await session(try GaplessAudioFixture.writeFLAC(seconds: 2), software: false)
+        defer { engine.stop() }
+        let log = StepLog()
+        engine.preloadPreparationObserverForTesting = { log.append($0) }
+        engine.preloadNext(PreloadItem(url: try GaplessAudioFixture.writeWAV(seconds: 1), token: "b"))
+        try await settled(engine, token: "b")
+        #expect(engine.preloadedNext == .ready(token: "b", join: .fallback))
+        try await waitFor { log.all.contains(.fallbackRewarmStarted(token: "b")) }
+        engine.preloadNext(PreloadItem(url: try GaplessAudioFixture.writeFLAC(seconds: 1), token: "c"))
+        try await settled(engine, token: "c")
+        #expect(engine.preloadedNext == .ready(token: "c", join: .gapless))
+        #expect(!log.all.contains(.fallbackRewarmStarted(token: "c")))
+    }
+
+    // MARK: - Refused join
+
+    @Test("a gapless item the host did not take at the end is loaded, not ended", .timeLimit(.minutes(3)))
+    func refusedGaplessJoinFallsBack() async throws {
+        let engine = try await session(try GaplessAudioFixture.writeFLAC(seconds: 1))
+        defer { engine.stop() }
+        let rec = Recorder(engine)
+        let nextURL = try GaplessAudioFixture.writeFLAC(seconds: 1)
+        engine.preloadNext(PreloadItem(url: nextURL, token: "b"))
+        try await settled(engine, token: "b")
+        #expect(engine.preloadedNext == .ready(token: "b", join: .gapless))
+        // The host loses the item (as a refused join leaves it) while the engine still holds the handover.
+        engine.audioHost?.clearNextSource()?.close()
+        #expect(engine.audioJoinHandover?.item.token == "b")
+        engine.play()
+        try await waitFor { !rec.advanced.isEmpty || rec.ended || rec.failed }
+        #expect(rec.advanced == ["b"])
+        #expect(rec.urlAtAdvance == nextURL)
+        #expect(!rec.ended)
+    }
+
+    // MARK: - AVPlayer host
+
+    @Test("an AVPlayer session joins the queued item with one event and no end", .timeLimit(.minutes(3)))
+    func avPlayerJoinAdvancesWithoutEnd() async throws {
+        let engine = try await session(try GaplessAudioFixture.writeWAV(seconds: 1), software: false)
+        defer { engine.stop() }
+        #expect(engine.audioAVPlayerActive)
+        let rec = Recorder(engine)
+        let host = try #require(engine.audioAVPlayerHost)
+        let nextURL = try GaplessAudioFixture.writeWAV(seconds: 2)
+        engine.preloadNext(PreloadItem(url: nextURL, token: "b", normalizationGainDB: -2,
+                                       nowPlayingInfo: ["title": "B"]))
+        try await settled(engine, token: "b")
+        #expect(engine.preloadedNext == .ready(token: "b", join: .gapless))
+        try await waitFor { host.queuedItemForTesting != nil }
+        engine.play()
+        try await waitFor { !rec.advanced.isEmpty || rec.ended || rec.failed }
+        #expect(rec.advanced == ["b"])
+        #expect(rec.urlAtAdvance == nextURL)
+        #expect(rec.stateAtAdvance == .playing)
+        #expect(engine.audioAVPlayerHost === host)
+        #expect(engine.loadedOptions.normalizationGainDB == -2)
+        #expect(engine.pendingAudioNowPlayingInfo["title"] as? String == "B")
+        #expect(engine.preloadedNext == .none)
+        #expect(!rec.ended)
+        // The new item is the last one, so its end ends the session.
+        try await waitFor { rec.ended }
+        #expect(rec.advanced == ["b"])
+    }
+
+    @Test("cancelPreloadedNext takes a queued AVPlayer item back", .timeLimit(.minutes(3)))
+    func avPlayerCancelRemovesQueuedItem() async throws {
+        let engine = try await session(try GaplessAudioFixture.writeWAV(seconds: 3), software: false)
+        defer { engine.stop() }
+        let host = try #require(engine.audioAVPlayerHost)
+        engine.preloadNext(PreloadItem(url: try GaplessAudioFixture.writeWAV(seconds: 1), token: "b"))
+        try await settled(engine, token: "b")
+        try await waitFor { host.queuedItemForTesting != nil }
+        #expect(engine.cancelPreloadedNext())
+        #expect(host.queuedItemForTesting == nil)
+        #expect(host.avPlayer.items().count == 1)
+        #expect(engine.preloadedNext == .none)
+    }
+
+    // MARK: - Rebuild (open item 2)
+
+    @Test("a session rebuild prepares the slot's item again for the new host", .timeLimit(.minutes(3)))
+    func rebuildPreparesSlotAgain() async throws {
+        let engine = try await session(try GaplessAudioFixture.writeFLAC(seconds: 2))
+        defer { engine.stop() }
+        let rec = Recorder(engine)
+        engine.preloadNext(PreloadItem(url: try GaplessAudioFixture.writeFLAC(seconds: 1), token: "b"))
+        try await settled(engine, token: "b")
+        #expect(engine.audioHost?.hasPendingNextForTesting == true)
+        let before = engine.audioHost
+        try await engine.reloadAtCurrentPosition()
+        #expect(engine.audioHost !== before)
+        try await settled(engine, token: "b")
+        #expect(engine.preloadedNext == .ready(token: "b", join: .gapless))
+        #expect(engine.audioHost?.hasPendingNextForTesting == true)
+        engine.play()
+        try await waitFor { !rec.advanced.isEmpty || rec.ended || rec.failed }
+        #expect(rec.advanced == ["b"])
+        #expect(!rec.ended)
+    }
+}

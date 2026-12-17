@@ -111,7 +111,7 @@ A few recoveries move a running session to another pipeline:
 
 When the host app sets `LoadOptions.audioOnly`, the engine skips the video machinery: no HLS loopback server, no segment producer, no display layer. Decoding is native first:
 
-- Codecs on the `avPlayerCanDecodeAudio` whitelist hand the source URL straight to a bare `AVPlayer` (`AudioAVPlayerHost`).
+- Codecs on the `avPlayerCanDecodeAudio` whitelist hand the source URL straight to a bare `AVQueuePlayer` (`AudioAVPlayerHost`). It holds one item, and a second one only while a preloaded next item waits behind it (AE#1288).
 - Everything else is demuxed by libavformat and decoded by libavcodec into an `AVSampleBufferAudioRenderer` (`AudioPlaybackHost`).
 
 These cases take the libavcodec route even when the codec is on the whitelist:

@@ -3028,9 +3028,13 @@ public final class AetherEngine: ObservableObject {
     var preloadPreparationCounter: UInt64 = 0
     /// Sample rate and layout of the audio-only item that is playing, recorded at its route decision.
     var currentAudioOnlyFormat: PreloadAudioFormat?
-    /// The next item the FFmpeg audio host holds for a gapless join, until it crosses into it.
+    /// The next item a running audio host holds for a gapless join, until it crosses into it.
     var audioJoinHandover: AudioJoinHandover?
+    /// Set while the current item has ended and the slot is still `.preparing`.
+    var endOfItemWait: EndOfItemWait?
     #if DEBUG
+    /// Runs in a preparation after its probe returned, before it writes the slot.
+    var beforePreloadPreparationSettlesForTesting: (@MainActor () async -> Void)?
     /// Runs between a cancel or replace deciding to withdraw the handed-over item and the host's answer.
     var beforeHandoverWithdrawForTesting: (() -> Void)?
     #endif
@@ -5559,8 +5563,14 @@ public final class AetherEngine: ObservableObject {
         }
         settleHeldExternalPlaybackEdgeBeforeFreshLoad(enteredAsRebuild: enteredAsRebuild)
         loadKeepsDynamicRange = keepsDynamicRange
-        // A rebuild or reroute continues the same session, so its prepared next item stays valid.
-        if !keepsDynamicRange { dropPreload() }
+        // A rebuild or reroute continues the same session, so it keeps the slot's item. Its host stops
+        // here though, and a handed-over or queued item with it, so the item is prepared again afterwards.
+        let carriedPreload = keepsDynamicRange ? takePreloadAcrossRebuild() : nil
+        defer { if let carriedPreload { restorePreloadAfterRebuild(carriedPreload) } }
+        if !keepsDynamicRange {
+            dropPreload()
+            endOfItemWait = nil
+        }
         let attempt = LoadAttempt()
         defer { if let gen = attempt.generation { waitingLoadGenerations.remove(gen) } }
         do {
@@ -7679,6 +7689,8 @@ public final class AetherEngine: ObservableObject {
 
     public func play() {
         recordTransportDuringRebuild(playing: true)
+        // AE#1288: the item ended and the next one is still preparing. It starts playing once it is there.
+        if noteTransportDuringEndOfItemWait(playing: true) { return }
         if deferPlayForInterruption() { return }
         if Self.playWaitsForLoad(state: state, loadInFlight: loadInFlight,
                                  sessionPreservingReload: sessionPreservingReloadInFlight) {
@@ -7723,6 +7735,8 @@ public final class AetherEngine: ObservableObject {
         playDeferredByInterruption = false
         playRequestedDuringLoad = false
         userPauseCount &+= 1
+        // AE#1288: the next item, still preparing, then starts paused.
+        _ = noteTransportDuringEndOfItemWait(playing: false)
         activeTransportHost?.pause()
         isBuffering = false
         // Paused while backgrounded: the background funnel decides (audit LIF-R201). From `.playing`
@@ -7749,6 +7763,10 @@ public final class AetherEngine: ObservableObject {
             isPlaying = nativeHost.isEffectivelyPlaying
         } else {
             isPlaying = (state == .playing)
+        }
+        if let wait = endOfItemWait, wait.generation == loadGeneration {
+            if wait.resumesPlaying { pause() } else { play() }
+            return
         }
         // AE#1117: a second press during the load takes back the play the first one left waiting.
         if playRequestedDuringLoad,
@@ -8912,6 +8930,7 @@ public final class AetherEngine: ObservableObject {
     public func stop(resetDisplayCriteria: Bool = true, finalTeardown: Bool? = nil) {
         cancelPendingAudioSelection()
         dropPreload()
+        endOfItemWait = nil
         releaseHeldPicture(reason: "stop")
         releaseOutgoingPicture(reason: "stop")
         nextLoadRequestsInPlaceItemHandover = false

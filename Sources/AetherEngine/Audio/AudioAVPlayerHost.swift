@@ -28,11 +28,17 @@ final class AudioAVPlayerHost {
     /// #376: carries the classification with the message, so the engine can publish both.
     @Published private(set) var failure: PlaybackErrorInfo?
     @Published private(set) var didReachEnd: Bool = false
+    /// AE#1288: bumped when the player moved on to the queued item, which is the current one from then on.
+    @Published private(set) var crossedIntoNext: Int = 0
+    /// AE#1288: the queued item failed before it played. The host drops it, so the current item's end
+    /// is a real end again.
+    var onQueuedItemFailed: (() -> Void)?
 
     // MARK: - Output
 
-    /// Created once, reused across replaceCurrentItem swaps for the host's lifetime.
-    let avPlayer = AVPlayer()
+    /// Created once, reused across item swaps for the host's lifetime. A queue player, so a preloaded
+    /// item can follow the current one without a gap (AE#1288).
+    let avPlayer = AVQueuePlayer()
 
     #if os(iOS) || os(tvOS) || os(visionOS)
     /// Now-Playing session bound to THIS player. The SHARED MPRemoteCommandCenter / MPNowPlayingInfoCenter aren't
@@ -50,6 +56,24 @@ final class AudioAVPlayerHost {
     // MARK: - Private state
 
     private var playerItem: AVPlayerItem?
+    /// AE#1288: the item queued after `playerItem`, with what becomes the host's state once it plays.
+    private struct QueuedItem {
+        let item: AVPlayerItem
+        let normalizationGainDB: Double?
+        let normalizationTap: NormalizationTap?
+        let normalizationRefusal: String?
+        let nowPlayingInfo: [String: Any]?
+        let externalMetadata: [AVMetadataItem]?
+    }
+    private var queued: QueuedItem?
+    /// Bumped by every enqueue, removal, `load` and `stop`, so an enqueue that awaited its tap can tell
+    /// that the queue moved on without it.
+    private var queueToken: UInt64 = 0
+    private var queuedStatusObservation: NSKeyValueObservation?
+    private var currentItemObservation: NSKeyValueObservation?
+    /// The current item played to its end. Kept apart from `didReachEnd`, which is published only when
+    /// nothing follows it.
+    private var currentItemReachedEnd = false
     private var timeObserver: Any?
     private var statusObservation: NSKeyValueObservation?
     private var rateObservation: NSKeyValueObservation?
@@ -141,13 +165,9 @@ final class AudioAVPlayerHost {
     func load(url: URL, startPosition: Double?, httpHeaders: [String: String]) async throws {
         // Clean prior observers before swapping in a new item so a back-to-back load() doesn't leak or double-fire.
         teardownObservers()
+        dropQueued()
 
-        let asset: AVURLAsset
-        if httpHeaders.isEmpty {
-            asset = AVURLAsset(url: url)
-        } else {
-            asset = AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": httpHeaders])
-        }
+        let asset = Self.makeAsset(url: url, httpHeaders: httpHeaders)
         loadToken &+= 1
         let token = loadToken
         let item = AVPlayerItem(asset: asset)
@@ -169,21 +189,10 @@ final class AudioAVPlayerHost {
         item.nowPlayingInfo = pendingNowPlayingInfo.isEmpty ? nil : pendingNowPlayingInfo
         #endif
         playerItem = item
-        let diagnostics = AVPlayerItemDiagnostics(item: item, pool: diagnosticPool, read: diagnosticRead)
-        itemDiagnostics = diagnostics
-        diagnostics.onSnapshot = { [weak self, weak diagnostics] snapshot, _ in
-            guard let self, let diagnostics, self.itemDiagnostics === diagnostics else { return }
-            for event in diagnostics.newErrors(in: snapshot) {
-                guard self.itemDiagnostics === diagnostics else { return }
-                EngineLog.emit(
-                    "[AudioAVPlayerHost] item error log: domain=\(event.domain) status=\(event.code) "
-                    + "comment=\(event.comment ?? "-") uri=\(event.uri ?? "-")",
-                    category: .swPlayback)
-            }
-        }
 
         failure = nil
         didReachEnd = false
+        currentItemReachedEnd = false
         isReady = false
         currentTime = 0
         duration = 0
@@ -205,9 +214,41 @@ final class AudioAVPlayerHost {
             category: .swPlayback
         )
 
+        attachItemObservers(to: item)
+        attachPlayerObservers()
+
+        // What AVPlayer.replaceCurrentItem did. Whatever was queued goes with the item it followed.
+        avPlayer.actionAtItemEnd = .pause
+        avPlayer.removeAllItems()
+        avPlayer.insert(item, after: nil)
+        // No auto-play: the engine calls play() after load(), mirroring
+        // AudioPlaybackHost.
+    }
+
+    private static func makeAsset(url: URL, httpHeaders: [String: String]) -> AVURLAsset {
+        if httpHeaders.isEmpty { return AVURLAsset(url: url) }
+        return AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": httpHeaders])
+    }
+
+    /// Observers that belong to the current item (diagnostics, status, end, failure, stall, error log).
+    private func attachItemObservers(to item: AVPlayerItem) {
+        let diagnostics = AVPlayerItemDiagnostics(item: item, pool: diagnosticPool, read: diagnosticRead)
+        itemDiagnostics = diagnostics
+        diagnostics.onSnapshot = { [weak self, weak diagnostics] snapshot, _ in
+            guard let self, let diagnostics, self.itemDiagnostics === diagnostics else { return }
+            for event in diagnostics.newErrors(in: snapshot) {
+                guard self.itemDiagnostics === diagnostics else { return }
+                EngineLog.emit(
+                    "[AudioAVPlayerHost] item error log: domain=\(event.domain) status=\(event.code) "
+                    + "comment=\(event.comment ?? "-") uri=\(event.uri ?? "-")",
+                    category: .swPlayback)
+            }
+        }
+
         // Status KVO: readyToPlay publishes duration + isReady and performs the pending seek; failed publishes the
-        // error. Observer hops to its own queue, so round-trip back to MainActor.
-        statusObservation = item.observe(\.status, options: []) { [weak self] item, _ in
+        // error. Observer hops to its own queue, so round-trip back to MainActor. `.initial` because a queued item
+        // that becomes current is usually ready already and posts no further change.
+        statusObservation = item.observe(\.status, options: [.initial]) { [weak self] item, _ in
             switch item.status {
             case .readyToPlay:
                 Task { @MainActor [weak self] in
@@ -221,6 +262,7 @@ final class AudioAVPlayerHost {
                             if s.isFinite, s > 0 { resolved = s }
                         }
                     }
+                    guard item === self.playerItem else { return }
                     self.duration = resolved
                     self.isReady = true
                     // Belt-and-suspenders for the M4A/MP4 shape that exposes the cover as a still-image VIDEO track:
@@ -247,6 +289,64 @@ final class AudioAVPlayerHost {
             }
         }
 
+        // End-of-track for THIS item. With a queued successor it is not an end. The player moves on and the
+        // current-item change reports the crossing. A late delivery after that crossing names an item that
+        // is no longer current and is dropped.
+        endObserver = NotificationCenter.default.addObserver(
+            forName: AVPlayerItem.didPlayToEndTimeNotification,
+            object: item,
+            queue: .main
+        ) { [weak self, weak item] _ in
+            Task { @MainActor [weak self, weak item] in
+                guard let self, let item, item === self.playerItem else { return }
+                self.currentItemReachedEnd = true
+                if self.queued == nil { self.didReachEnd = true }
+            }
+        }
+
+        failObserver = NotificationCenter.default.addObserver(
+            forName: AVPlayerItem.failedToPlayToEndTimeNotification,
+            object: item,
+            queue: .main
+        ) { [weak self] notification in
+            let err = notification.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? NSError
+            let message = err?.localizedDescription ?? "Playback failed to reach end"
+            let info = PlaybackErrorInfo(kind: .audioSessionFailed, message: message, underlying: err)
+            Task { @MainActor [weak self] in
+                self?.failure = info
+            }
+        }
+
+        // A dry buffer mid-item. With `automaticallyWaitsToMinimizeStalling` (this host never turns it off)
+        // the status flips to `.waitingToPlayAtSpecifiedRate` alongside; latch it anyway so the order of the
+        // two signals cannot leave a stall unpublished.
+        stallObserver = NotificationCenter.default.addObserver(
+            forName: AVPlayerItem.playbackStalledNotification,
+            object: item,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                EngineLog.emit("[AudioAVPlayerHost] playback stalled (buffer ran dry)", category: .swPlayback)
+                self.stalledSinceLastPlaying = true
+                self.refreshRebuffering()
+            }
+        }
+
+        // The item's own account of a failing fetch, otherwise invisible: no demuxer / reader logs on this path.
+        errorLogObserver = NotificationCenter.default.addObserver(
+            forName: AVPlayerItem.newErrorLogEntryNotification,
+            object: item,
+            queue: .main
+        ) { [weak diagnostics] _ in
+            MainActor.assumeIsolated {
+                diagnostics?.request(.error)
+            }
+        }
+    }
+
+    /// Observers on the player itself (rate, transport status, waiting reason, the clock and the current item).
+    private func attachPlayerObservers() {
         // Mirror player rate into published `rate`. timeControlStatus and rate move together; rate is simplest.
         rateObservation = avPlayer.observe(\.rate, options: []) { [weak self] player, _ in
             let r = player.rate
@@ -294,62 +394,143 @@ final class AudioAVPlayerHost {
             }
         }
 
-        // End-of-track: only fire for THIS item (the notification is filtered
-        // by `object: item`, but guard the published flag on MainActor too).
-        endObserver = NotificationCenter.default.addObserver(
-            forName: AVPlayerItem.didPlayToEndTimeNotification,
-            object: item,
-            queue: .main
-        ) { [weak self] _ in
+        currentItemObservation = avPlayer.observe(\.currentItem, options: []) { [weak self] _, _ in
             Task { @MainActor [weak self] in
-                self?.didReachEnd = true
+                self?.promoteQueuedIfCurrent()
             }
         }
-
-        failObserver = NotificationCenter.default.addObserver(
-            forName: AVPlayerItem.failedToPlayToEndTimeNotification,
-            object: item,
-            queue: .main
-        ) { [weak self] notification in
-            let err = notification.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? NSError
-            let message = err?.localizedDescription ?? "Playback failed to reach end"
-            let info = PlaybackErrorInfo(kind: .audioSessionFailed, message: message, underlying: err)
-            Task { @MainActor [weak self] in
-                self?.failure = info
-            }
-        }
-
-        // A dry buffer mid-item. With `automaticallyWaitsToMinimizeStalling` (this host never turns it off)
-        // the status flips to `.waitingToPlayAtSpecifiedRate` alongside; latch it anyway so the order of the
-        // two signals cannot leave a stall unpublished.
-        stallObserver = NotificationCenter.default.addObserver(
-            forName: AVPlayerItem.playbackStalledNotification,
-            object: item,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                EngineLog.emit("[AudioAVPlayerHost] playback stalled (buffer ran dry)", category: .swPlayback)
-                self.stalledSinceLastPlaying = true
-                self.refreshRebuffering()
-            }
-        }
-
-        // The item's own account of a failing fetch, otherwise invisible: no demuxer / reader logs on this path.
-        errorLogObserver = NotificationCenter.default.addObserver(
-            forName: AVPlayerItem.newErrorLogEntryNotification,
-            object: item,
-            queue: .main
-        ) { [weak diagnostics] _ in
-            MainActor.assumeIsolated {
-                diagnostics?.request(.error)
-            }
-        }
-
-        avPlayer.replaceCurrentItem(with: item)
-        // No auto-play: the engine calls play() after load(), mirroring
-        // AudioPlaybackHost.
     }
+
+    // MARK: - Queue (AE#1288)
+
+    /// Builds the next item the way `load` builds one (headers, rate policy, its own gain, its own Now
+    /// Playing) and queues it after the current one. Replaces an item queued before. Dropped when the
+    /// current item already ended, or when a `load`, `stop` or removal came while its tap was built.
+    func enqueueNext(url: URL, httpHeaders: [String: String], normalizationGainDB: Double?,
+                     nowPlayingInfo: [String: Any]?, externalMetadata: [AVMetadataItem]?) async {
+        // An earlier queued item that already became current plays; this one has nowhere to go.
+        guard removeQueuedNext() else { return }
+        let ticket = queueToken
+        let loadTicket = loadToken
+        guard let current = playerItem, !currentItemReachedEnd else { return }
+        let asset = Self.makeAsset(url: url, httpHeaders: httpHeaders)
+        let item = AVPlayerItem(asset: asset)
+        AudioRatePolicy.apply(to: item)
+        var tap: NormalizationTap?
+        var refusal: String?
+        if let gain = normalizationGainDB.map(NormalizationGainProcessor.clampedGainDB) {
+            do {
+                if let track = try await asset.loadTracks(withMediaType: .audio).first {
+                    if let made = NormalizationTap(gainDB: gain) {
+                        tap = made
+                        item.audioMix = made.audioMix(for: track)
+                    } else {
+                        refusal = "MTAudioProcessingTapCreate failed"
+                    }
+                } else {
+                    refusal = "asset has no audio track"
+                }
+            } catch {
+                refusal = "audio track did not load (\(error.localizedDescription))"
+            }
+        }
+        guard ticket == queueToken, loadTicket == loadToken, playerItem === current, !currentItemReachedEnd,
+              avPlayer.canInsert(item, after: current) else {
+            EngineLog.emit("[AudioAVPlayerHost] AE#1288 queued item dropped, the queue moved on while it was built",
+                           category: .swPlayback)
+            return
+        }
+        // Without its own, the item carries the current one's, as the engine's software publisher does.
+        #if !os(macOS)
+        item.externalMetadata = externalMetadata ?? pendingExternalMetadata
+        #endif
+        #if os(iOS) || os(tvOS) || os(visionOS)
+        let info = nowPlayingInfo ?? pendingNowPlayingInfo
+        item.nowPlayingInfo = info.isEmpty ? nil : info
+        #endif
+        queued = QueuedItem(item: item, normalizationGainDB: normalizationGainDB, normalizationTap: tap,
+                            normalizationRefusal: refusal, nowPlayingInfo: nowPlayingInfo,
+                            externalMetadata: externalMetadata)
+        queuedStatusObservation = item.observe(\.status, options: [.initial]) { [weak self, weak item] observed, _ in
+            guard observed.status == .failed else { return }
+            let message = observed.error?.localizedDescription ?? "no description"
+            Task { @MainActor [weak self, weak item] in
+                guard let self, let item else { return }
+                self.queuedItemFailed(item, message: message)
+            }
+        }
+        avPlayer.actionAtItemEnd = .advance
+        avPlayer.insert(item, after: current)
+        EngineLog.emit("[AudioAVPlayerHost] AE#1288 queued \(url.lastPathComponent) after the current item"
+                       + (tap != nil ? ", with its own normalization tap" : ""), category: .swPlayback)
+    }
+
+    /// Takes the queued item back. False, changing nothing, once the player made it the current item:
+    /// from then on it plays, and the crossing reports it.
+    @discardableResult
+    func removeQueuedNext() -> Bool {
+        if let queued, avPlayer.currentItem === queued.item { return false }
+        if let queued { avPlayer.remove(queued.item) }
+        dropQueued()
+        return true
+    }
+
+    /// Forgets the queued item without touching the player's queue (the caller clears it, or already did).
+    private func dropQueued() {
+        queueToken &+= 1
+        queuedStatusObservation?.invalidate()
+        queuedStatusObservation = nil
+        queued = nil
+        avPlayer.actionAtItemEnd = .pause
+    }
+
+    private func queuedItemFailed(_ item: AVPlayerItem, message: String) {
+        guard let queued, queued.item === item else { return }
+        EngineLog.emit("[AudioAVPlayerHost] AE#1288 queued item failed before it played: \(message)",
+                       category: .swPlayback)
+        if avPlayer.currentItem !== item { avPlayer.remove(item) }
+        dropQueued()
+        onQueuedItemFailed?()
+        // Its predecessor may already have ended while it waited behind it.
+        if currentItemReachedEnd { didReachEnd = true }
+    }
+
+    /// The player moved on to the queued item. It becomes the host's current item, with its own gain, Now
+    /// Playing and observers, and `crossedIntoNext` tells the engine.
+    private func promoteQueuedIfCurrent() {
+        guard let next = queued, avPlayer.currentItem === next.item else { return }
+        queuedStatusObservation?.invalidate()
+        queuedStatusObservation = nil
+        queued = nil
+        avPlayer.actionAtItemEnd = .pause
+        teardownItemObservers()
+        playerItem = next.item
+        currentItemReachedEnd = false
+        pendingSeek = nil
+        normalizationGainDB = next.normalizationGainDB
+        normalizationTap = next.normalizationTap
+        normalizationTapRefusal = next.normalizationRefusal
+        if next.normalizationTap != nil || next.normalizationGainDB == nil {
+            setVolumeFallback(nil)
+        } else {
+            setVolumeFallback(next.normalizationGainDB.map(NormalizationGainProcessor.clampedGainDB))
+        }
+        if let metadata = next.externalMetadata { pendingExternalMetadata = metadata }
+        #if os(iOS) || os(tvOS) || os(visionOS)
+        if let info = next.nowPlayingInfo { pendingNowPlayingInfo = info }
+        #endif
+        let itemDuration = CMTimeGetSeconds(next.item.duration)
+        if itemDuration.isFinite, itemDuration > 0 { duration = itemDuration }
+        currentTime = 0
+        attachItemObservers(to: next.item)
+        EngineLog.emit("[AudioAVPlayerHost] AE#1288 crossed into the queued item", category: .swPlayback)
+        crossedIntoNext &+= 1
+    }
+
+    #if DEBUG
+    var queuedItemForTesting: AVPlayerItem? { queued?.item }
+    var queuedNowPlayingInfoForTesting: [String: Any]? { queued?.nowPlayingInfo }
+    #endif
 
     /// Disable any embedded still-image presented as a video track (e.g. MP4/M4A cover art), so the audio path never
     /// decodes it. Logs the asset's track makeup so a device run can confirm what was excluded.
@@ -431,10 +612,12 @@ final class AudioAVPlayerHost {
     func stop() {
         loadToken &+= 1
         teardownObservers()
+        dropQueued()
         avPlayer.pause()
-        avPlayer.replaceCurrentItem(with: nil)
+        avPlayer.removeAllItems()
         isReady = false
         playerItem = nil
+        currentItemReachedEnd = false
         hasStartedPlaying = false
         stalledSinceLastPlaying = false
         waitingReason = nil
@@ -573,20 +756,27 @@ final class AudioAVPlayerHost {
     /// Remove time observer, invalidate KVO, unregister notification observers. Idempotent: each handle is niled
     /// after removal so a second call (load() then stop()) can't double-remove.
     private func teardownObservers() {
-        itemDiagnostics?.cancel()
-        itemDiagnostics = nil
+        teardownItemObservers()
         if let timeObserver {
             avPlayer.removeTimeObserver(timeObserver)
             self.timeObserver = nil
         }
-        statusObservation?.invalidate()
-        statusObservation = nil
         rateObservation?.invalidate()
         rateObservation = nil
         timeControlObservation?.invalidate()
         timeControlObservation = nil
         waitingReasonObservation?.invalidate()
         waitingReasonObservation = nil
+        currentItemObservation?.invalidate()
+        currentItemObservation = nil
+    }
+
+    /// The current item's observers only, for a crossing that keeps the player's.
+    private func teardownItemObservers() {
+        itemDiagnostics?.cancel()
+        itemDiagnostics = nil
+        statusObservation?.invalidate()
+        statusObservation = nil
         if let endObserver {
             NotificationCenter.default.removeObserver(endObserver)
             self.endObserver = nil

@@ -68,6 +68,8 @@ struct PreparedNext: @unchecked Sendable {
     let channelLayout: PreloadChannelLayout
     /// The item's own header store when it brought headers, nil when it inherits the session's.
     let requestHeaders: RequestHeaderStore?
+    /// The probe's audio tracks, published at an AVPlayer crossing, which has no demuxer to ask.
+    let audioTracks: [TrackInfo]
 }
 
 /// What the demux loop needs to open a network item at the join, the way the preparation opened it.
@@ -84,13 +86,16 @@ enum PreloadPreparationStep: Equatable, Sendable {
     /// `queue` is the label of the dispatch queue the open ran on.
     case probeOpening(token: String, queue: String)
     case discarded(token: String)
+    /// The probe used up the warm bytes, and a fallback item opens through `load`, so it is warmed again.
+    case fallbackRewarmStarted(token: String)
 }
 
 /// The preparation in flight. `probe` is marked closed on cancel; the task itself closes it once its
 /// open has returned, so a close never races an open that is still blocking.
 struct PreloadPreparationHandle {
     let id: UInt64
-    let token: String
+    let item: PreloadItem
+    var token: String { item.token }
     let probe: Demuxer
     let task: Task<Void, Never>
 }
@@ -101,16 +106,28 @@ private struct PreloadProbeOutcome: @unchecked Sendable {
     let route: AudioOnlyRouteDecision?
     let audioStreamIndex: Int32
     let format: PreloadAudioFormat?
+    let audioTracks: [TrackInfo]
 }
 
-/// A next item handed to the FFmpeg audio host. `generation` is the `loadGeneration` at the handover,
-/// so a crossing after a newer load or a stop advances nothing.
+/// A next item handed to the running audio host, the FFmpeg host's join or the AVPlayer host's queue.
+/// `generation` is the `loadGeneration` at the handover, so a crossing after a newer load or a stop
+/// advances nothing.
 struct AudioJoinHandover {
     let item: PreloadItem
+    let hostKind: AudioOnlyHostKind
     let generation: UInt64
     let format: PreloadAudioFormat
     /// The item's own header store, adopted as the session's at the crossing. Nil inherits.
     let requestHeaders: RequestHeaderStore?
+    let audioTracks: [TrackInfo]
+    let audioStreamIndex: Int32
+}
+
+/// The current item ended while the slot was still `.preparing`. `resumesPlaying` follows `play()` and
+/// `pause()` during the wait and decides whether the next item starts playing or paused.
+struct EndOfItemWait {
+    let generation: UInt64
+    var resumesPlaying: Bool
 }
 
 /// What the engine does when the current item reaches its end.
@@ -156,6 +173,8 @@ extension AetherEngine {
             return false
         }
         dropPreload()
+        // An end that waited for this item ends now.
+        resolveEndOfItemWait()
         return true
     }
 
@@ -168,6 +187,12 @@ extension AetherEngine {
         #if DEBUG
         beforeHandoverWithdrawForTesting?()
         #endif
+        if handover.hostKind == .avPlayer {
+            guard audioAVPlayerHost?.removeQueuedNext() ?? true else { return false }
+            audioJoinHandover = nil
+            Self.discard(nil, token: handover.item.token, observer: preloadPreparationObserverForTesting)
+            return true
+        }
         switch audioHost?.withdrawNextSource() {
         case .refused?:
             return false
@@ -194,8 +219,14 @@ extension AetherEngine {
         }
         if let handover = audioJoinHandover {
             audioJoinHandover = nil
-            Self.discard(audioHost?.clearNextSource(), token: handover.item.token,
-                         observer: preloadPreparationObserverForTesting)
+            // `load` and `stop` empty the AVPlayer queue themselves, so a refusal here changes nothing.
+            var demuxer: Demuxer?
+            if handover.hostKind == .avPlayer {
+                audioAVPlayerHost?.removeQueuedNext()
+            } else {
+                demuxer = audioHost?.clearNextSource()
+            }
+            Self.discard(demuxer, token: handover.item.token, observer: preloadPreparationObserverForTesting)
         }
         preloadedNext = .none
     }
@@ -244,6 +275,9 @@ extension AetherEngine {
         let task = Task { @MainActor [weak self] in
             let outcome = await Self.probePreload(item: item, probe: probe, profile: profile, options: options,
                                                   observer: observer)
+            #if DEBUG
+            if let hook = self?.beforePreloadPreparationSettlesForTesting { await hook() }
+            #endif
             guard let self, self.preloadPreparation?.id == id, !Task.isCancelled else {
                 Self.discard(probe, token: item.token, observer: observer)
                 return
@@ -254,6 +288,7 @@ extension AetherEngine {
                 EngineLog.emit("[AetherEngine] preloadNext failed: \(item.url.lastPathComponent) did not open as audio (token=\(item.token))", category: .engine)
                 Self.discard(probe, token: item.token, observer: observer)
                 self.preloadedNext = .failed(token: item.token)
+                self.resolveEndOfItemWait()
                 return
             }
             let formatChange = currentFormat != format
@@ -270,11 +305,22 @@ extension AetherEngine {
             self.preparedNext = PreparedNext(
                 item: item, hostKind: route.hostKind, join: join, demuxer: keepsDemuxer ? probe : nil, reopen: reopen,
                 audioStreamIndex: outcome.audioStreamIndex, sampleRate: format.sampleRate,
-                channelLayout: format.channelLayout, requestHeaders: itemHeaders)
+                channelLayout: format.channelLayout, requestHeaders: itemHeaders, audioTracks: outcome.audioTracks)
             self.preloadedNext = .ready(token: item.token, join: join)
+            if join == .fallback {
+                observer?(.fallbackRewarmStarted(token: item.token))
+                Task.detached(priority: .utility) {
+                    _ = await AetherEngine.prewarm(url: item.url, httpHeaders: item.httpHeaders)
+                }
+            }
+            // The current item ended while this ran, so no host can take the item any more.
+            if let wait = self.endOfItemWait, wait.generation == self.loadGeneration {
+                self.resolveEndOfItemWait()
+                return
+            }
             self.handPreparedNextToAudioHost()
         }
-        preloadPreparation = PreloadPreparationHandle(id: id, token: item.token, probe: probe, task: task)
+        preloadPreparation = PreloadPreparationHandle(id: id, item: item, probe: probe, task: task)
     }
 
     /// Whether a prepared demuxer may stay open until the join. Only for a local file: an open network
@@ -301,7 +347,7 @@ extension AetherEngine {
         item: PreloadItem, probe: Demuxer, profile: DemuxerOpenProfile, options: LoadOptions,
         observer: (@Sendable (PreloadPreparationStep) -> Void)?
     ) async -> PreloadProbeOutcome {
-        let failed = PreloadProbeOutcome(opened: false, route: nil, audioStreamIndex: -1, format: nil)
+        let failed = PreloadProbeOutcome(opened: false, route: nil, audioStreamIndex: -1, format: nil, audioTracks: [])
         observer?(.prewarmStarted(token: item.token))
         // Declines on its own when the origin has no free request slot, and does nothing for a file URL.
         _ = await prewarm(url: item.url, httpHeaders: item.httpHeaders)
@@ -314,14 +360,15 @@ extension AetherEngine {
             } catch {
                 return failed
             }
+            let tracks = probe.audioTrackInfos()
             let index = preloadAudioStreamIndex(
-                tracks: probe.audioTrackInfos(), defaultIndex: probe.audioStreamIndex, options: options)
+                tracks: tracks, defaultIndex: probe.audioStreamIndex, options: options)
             let route = audioOnlyRoute(
                 probe: probe, probeOpened: true, streamIndex: index, isCustomSource: false,
                 url: item.url, preferred: options.preferredDecodePath)
             return PreloadProbeOutcome(
                 opened: true, route: route, audioStreamIndex: index,
-                format: preloadAudioFormat(demuxer: probe, streamIndex: index))
+                format: preloadAudioFormat(demuxer: probe, streamIndex: index), audioTracks: tracks)
         }.value
     }
 
@@ -338,11 +385,30 @@ extension AetherEngine {
         }
     }
 
-    /// A gapless FFmpeg item goes to the running FFmpeg audio host, which continues into it at the current
-    /// item's end of file. The host owns its demuxer from here on, so `preparedNext` lets go of it.
+    /// A gapless item goes to the running host. The FFmpeg host continues into it at the current item's end
+    /// of file and owns its demuxer from here on. The AVPlayer host queues it behind the current item.
+    /// Either way `preparedNext` lets go of it and `audioJoinHandover` names it until the crossing.
     func handPreparedNextToAudioHost() {
-        guard let prepared = preparedNext, prepared.join == .gapless, prepared.hostKind == .ffmpeg,
-              playbackBackend == .audio, !audioAVPlayerActive, let host = audioHost else { return }
+        guard let prepared = preparedNext, prepared.join == .gapless, playbackBackend == .audio else { return }
+        if prepared.hostKind == .avPlayer {
+            guard audioAVPlayerActive, let host = audioAVPlayerHost else { return }
+            preparedNext = nil
+            let generation = loadGeneration
+            audioJoinHandover = handover(for: prepared, generation: generation)
+            let item = prepared.item
+            // Empty item headers inherit the session's, as at the FFmpeg join.
+            let headers = item.httpHeaders.isEmpty ? loadedOptions.httpHeaders : item.httpHeaders
+            Task { @MainActor [weak self, weak host] in
+                guard let self, let host, self.loadGeneration == generation,
+                      self.audioJoinHandover?.item.token == item.token else { return }
+                await host.enqueueNext(url: item.url, httpHeaders: headers,
+                                       normalizationGainDB: item.normalizationGainDB,
+                                       nowPlayingInfo: item.nowPlayingInfo?.mapValues { $0 as Any },
+                                       externalMetadata: item.externalMetadata)
+            }
+            return
+        }
+        guard !audioAVPlayerActive, let host = audioHost else { return }
         let origin: AudioNextSourceOrigin
         if let demuxer = prepared.demuxer {
             origin = .demuxer(demuxer)
@@ -358,21 +424,55 @@ extension AetherEngine {
             EngineLog.emit("[AetherEngine] AE#1288 the audio host refused the next item, it is committed to another (token=\(prepared.item.token))", category: .engine)
             return
         }
-        audioJoinHandover = AudioJoinHandover(
-            item: prepared.item, generation: loadGeneration,
+        audioJoinHandover = handover(for: prepared, generation: loadGeneration)
+    }
+
+    private func handover(for prepared: PreparedNext, generation: UInt64) -> AudioJoinHandover {
+        AudioJoinHandover(
+            item: prepared.item, hostKind: prepared.hostKind, generation: generation,
             format: PreloadAudioFormat(sampleRate: prepared.sampleRate, channelLayout: prepared.channelLayout),
-            requestHeaders: prepared.requestHeaders)
+            requestHeaders: prepared.requestHeaders, audioTracks: prepared.audioTracks,
+            audioStreamIndex: prepared.audioStreamIndex)
     }
 
     /// The FFmpeg audio host's clock passed into the handed-over item, which the engine now describes.
     func audioHostCrossedIntoNext(_ host: AudioPlaybackHost) {
-        guard audioHost === host, let handover = audioJoinHandover,
+        guard audioHost === host, let handover = audioJoinHandover, handover.hostKind == .ffmpeg,
               handover.item.token == host.lastCrossedToken else {
             EngineLog.emit("[AetherEngine] AE#1288 crossing into \(host.lastCrossedToken ?? "nil") matches no handover", category: .engine)
             return
         }
         // Cleared first, so the advance's drop does not report the item that just started as discarded.
         audioJoinHandover = nil
+        adoptCrossedItem(handover)
+        if host.duration > 0 { duration = host.duration }
+        audioTracks = host.activeAudioTrackInfos
+        activeAudioDecoder = Self.softwareAudioDecoderLabel(
+            audioTracks: audioTracks, activeIndex: host.activeAudioStreamIndex, route: host.audioRoute)
+        adoptCrossedNowPlaying(handover)
+        refreshSoftwareNowPlaying()
+        advanceToPreloaded(token: handover.item.token, generation: handover.generation)
+    }
+
+    /// The AVPlayer audio host's queue player moved on to the queued item. Its Now Playing came with the
+    /// item, and the `MPNowPlayingSession` is the one the session started with.
+    func audioAVPlayerHostCrossedIntoNext(_ host: AudioAVPlayerHost) {
+        guard audioAVPlayerActive, audioAVPlayerHost === host, let handover = audioJoinHandover,
+              handover.hostKind == .avPlayer else {
+            EngineLog.emit("[AetherEngine] AE#1288 AVPlayer crossing matches no handover", category: .engine)
+            return
+        }
+        audioJoinHandover = nil
+        adoptCrossedItem(handover)
+        if host.duration > 0 { duration = host.duration }
+        audioTracks = handover.audioTracks
+        activeAudioTrackIndex = handover.audioStreamIndex >= 0 ? Int(handover.audioStreamIndex) : nil
+        adoptCrossedNowPlaying(handover)
+        advanceToPreloaded(token: handover.item.token, generation: handover.generation)
+    }
+
+    /// What both hosts' crossings change. From here on the session describes the handed-over item.
+    private func adoptCrossedItem(_ handover: AudioJoinHandover) {
         // Reloads, the audio tap and the request headers read these, and they now mean the new item.
         loadedURL = handover.item.url
         // An item with its own headers brings its own store, which its reader already reads. It becomes
@@ -383,15 +483,20 @@ extension AetherEngine {
             relayCredentialRefusals(of: store)
         }
         setLoadedNormalizationGain(handover.item.normalizationGainDB)
-        if host.duration > 0 { duration = host.duration }
-        audioTracks = host.activeAudioTrackInfos
-        activeAudioDecoder = Self.softwareAudioDecoderLabel(
-            audioTracks: audioTracks, activeIndex: host.activeAudioStreamIndex, route: host.audioRoute)
+    }
+
+    private func adoptCrossedNowPlaying(_ handover: AudioJoinHandover) {
         currentAudioOnlyFormat = handover.format
         if let metadata = handover.item.externalMetadata { setExternalMetadata(metadata) }
         if let info = handover.item.nowPlayingInfo { setAudioNowPlayingInfo(info.mapValues { $0 as Any }) }
-        refreshSoftwareNowPlaying()
-        advanceToPreloaded(token: handover.item.token, generation: handover.generation)
+    }
+
+    /// The AVPlayer host dropped a queued item that failed before it played. The slot says so, and the
+    /// current item's end is an end.
+    func audioAVPlayerHostQueuedItemFailed() {
+        guard let handover = audioJoinHandover, handover.hostKind == .avPlayer else { return }
+        audioJoinHandover = nil
+        preloadedNext = .failed(token: handover.item.token)
     }
 
     /// Fires with the token of the preloaded item once the engine has moved to it. Fires after the
@@ -422,5 +527,127 @@ extension AetherEngine {
         // The join has taken `preparedNext` by now if it needed it; whatever is left is dropped.
         dropPreload()
         didAdvanceSubject.send(token)
+    }
+
+    // MARK: - End of item
+
+    private var stateIsError: Bool {
+        if case .error = state { return true }
+        return false
+    }
+
+    /// The item the slot names, wherever it is held (with a host, prepared, or still in preparation).
+    var preloadSlotItem: PreloadItem? {
+        audioJoinHandover?.item ?? preparedNext?.item ?? preloadPreparation?.item
+    }
+
+    /// The current item ended. Exactly one side advances. With a `.ready` or `.preparing` slot the engine
+    /// does and `.ended` is never published. With an empty or `.failed` one the host does, as before.
+    func handleEndOfItem() {
+        switch Self.endOfItemAction(for: preloadedNext) {
+        case .publishEnded:
+            state = .ended
+        case .advance(let join):
+            // The host reached its end, so it did not take the item. That is a fallback, an item handed over
+            // too late, or a gapless join the host refused (format at the join, failed reopen, no decoder).
+            EngineLog.emit("[AetherEngine] AE#1288 end of item with a \(join) item ready; the engine loads it", category: .engine)
+            startFallbackAdvance(resumesPlaying: state == .playing)
+        case .awaitPreparationThenAdvance:
+            EngineLog.emit("[AetherEngine] AE#1288 end of item while the next one is still preparing; waiting for it", category: .engine)
+            endOfItemWait = EndOfItemWait(generation: loadGeneration, resumesPlaying: state == .playing)
+            state = .loading
+        }
+    }
+
+    /// A slot that was `.preparing` at the end of the item settled, or was emptied.
+    func resolveEndOfItemWait() {
+        guard let wait = endOfItemWait else { return }
+        guard wait.generation == loadGeneration else {
+            endOfItemWait = nil
+            return
+        }
+        switch preloadedNext {
+        case .preparing:
+            return
+        case .ready:
+            endOfItemWait = nil
+            // The item that ended is gone from its host, so even a gapless item opens through `load`.
+            startFallbackAdvance(resumesPlaying: wait.resumesPlaying)
+        case .none, .failed:
+            endOfItemWait = nil
+            state = .ended
+        }
+    }
+
+    /// Records a `play()` or `pause()` that came while the engine waits for the next item. True when one
+    /// was waiting, so the transport call has nothing else to do. The ended item cannot play again.
+    func noteTransportDuringEndOfItemWait(playing: Bool) -> Bool {
+        guard endOfItemWait != nil else { return false }
+        guard endOfItemWait?.generation == loadGeneration else {
+            endOfItemWait = nil
+            return false
+        }
+        endOfItemWait?.resumesPlaying = playing
+        return true
+    }
+
+    /// Loads the slot's item with the running session's options, its own headers (empty inherits) and its
+    /// own gain, then sends the event. The item is taken before `load`, which empties the slot.
+    func startFallbackAdvance(resumesPlaying: Bool) {
+        guard let item = preloadSlotItem else {
+            state = .ended
+            return
+        }
+        var options = loadedOptions
+        if !item.httpHeaders.isEmpty { options.httpHeaders = item.httpHeaders }
+        options.normalizationGainDB = item.normalizationGainDB
+        options.autoplay = resumesPlaying
+        // Described the item that ended, not this one.
+        options.declaredDurationSeconds = nil
+        // Staged before the load, which hands them to the host it builds.
+        if let metadata = item.externalMetadata { setExternalMetadata(metadata) }
+        if let info = item.nowPlayingInfo { setAudioNowPlayingInfo(info.mapValues { $0 as Any }) }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            do {
+                _ = try await self.load(url: item.url, options: options)
+            } catch is CancellationError {
+                // A newer `load` or a `stop` took over, and with it the slot.
+                return
+            } catch {
+                EngineLog.emit("[AetherEngine] AE#1288 the fallback load of the next item failed: \(error.localizedDescription) (token=\(item.token))", category: .engine)
+                if self.preloadedNext == .none { self.preloadedNext = .failed(token: item.token) }
+                if !self.stateIsError {
+                    self.publishError(.sourceOpenFailed, "Failed to load: \(error.localizedDescription)", underlying: error)
+                }
+                return
+            }
+            // Sent with nothing in between. The load returned on this actor, so its session is current.
+            self.didAdvanceSubject.send(item.token)
+        }
+    }
+
+    /// A rebuild or reroute keeps the session but stops its host, and with it a handed-over item or a queued
+    /// one. The slot's item is taken here and prepared again once the rebuilt host runs. The slot keeps
+    /// naming it as `.preparing` in between. Nil when the slot holds nothing to carry, or an outer rebuild
+    /// already carries it.
+    func takePreloadAcrossRebuild() -> PreloadItem? {
+        guard let item = preloadSlotItem else { return nil }
+        dropPreload()
+        preloadedNext = .preparing(token: item.token)
+        return item
+    }
+
+    func restorePreloadAfterRebuild(_ item: PreloadItem) {
+        // A host call since the take replaced or emptied the slot; that call wins.
+        guard preloadedNext == .preparing(token: item.token), preloadPreparation == nil,
+              preparedNext == nil, audioJoinHandover == nil else { return }
+        preloadedNext = .none
+        if stateIsError {
+            preloadedNext = .failed(token: item.token)
+            return
+        }
+        EngineLog.emit("[AetherEngine] AE#1288 the session was rebuilt; preparing the next item again (token=\(item.token))", category: .engine)
+        preloadNext(item)
     }
 }

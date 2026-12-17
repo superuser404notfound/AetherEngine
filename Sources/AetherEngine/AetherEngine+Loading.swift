@@ -439,7 +439,8 @@ extension AetherEngine {
                 // `.ended` is terminal (#63/#164), so forwarding it here would turn a source hiccup into
                 // a dead session for the rest of the tune.
                 if self.handleLiveOutageWindowExhausted() { return }
-                self.state = .ended
+                // AE#1288: a preloaded next item turns the end into an advance.
+                self.handleEndOfItem()
             }
             .store(in: &cancellables)
     }
@@ -2920,6 +2921,15 @@ extension AetherEngine {
             didReachEnd: host.$didReachEnd,
             storeIn: &audioNativeCancellables
         )
+        // AE#1288: the queue player moved on to the item queued after the current one.
+        host.$crossedIntoNext
+            .dropFirst()
+            .sink { [weak self, weak host] _ in
+                guard let self, let host else { return }
+                self.audioAVPlayerHostCrossedIntoNext(host)
+            }
+            .store(in: &audioNativeCancellables)
+        host.onQueuedItemFailed = { [weak self] in self?.audioAVPlayerHostQueuedItemFailed() }
         // No timeControlStatus reconciliation on the audio path: all transport flows through engine play()/pause(). Feeding it back mis-latched a TRANSIENT .paused AVFoundation emits on background transition as a real pause, zeroing MPNowPlayingInfoPropertyPlaybackRate and breaking Now-Playing badge + Siri Remote routing.
         // The rebuffer axis is a different matter: it never touches `state`, only `isBuffering`, so
         // `playbackPhase` reads `.rebuffering` while a played item is starved (a dead progressive radio

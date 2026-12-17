@@ -980,9 +980,22 @@ An audio-only host calls this while the current track plays, so an album can mov
 | `PreloadItem` | `url`, `token`, `httpHeaders`, `normalizationGainDB`, `nowPlayingInfo`, `externalMetadata`. The token is the host's own key and comes back unchanged. Empty `httpHeaders` (the default) means the item uses the session's headers. Non-empty headers are the item's own, it opens with them, and they become the session's headers once it plays. |
 | `PreloadJoin` | `.gapless` (the next item starts on the sample after the last) or `.fallback` (the engine loads it when the current one ends, so a short gap is possible). |
 
-The engine commits to the next item in the last seconds of the current one. From then on `cancelPreloadedNext()` and a replacing `preloadNext(_:)` return `false`, and the staged item plays.
+The engine commits to the next item in the last seconds of the current one on the FFmpeg audio host, and on the AVPlayer audio host once its queue player has made the item current. From then on `cancelPreloadedNext()` and a replacing `preloadNext(_:)` return `false`, and the staged item plays.
 
-Every `load()` and `stop()` clears the slot, a committed item included. A `load()` the engine issues to continue the same session (a rebuild or reroute) keeps it.
+Every `load()` and `stop()` clears the slot, a committed item included. A `load()` the engine issues to continue the same session (a rebuild or reroute) keeps the item and prepares it again for the rebuilt host. The slot reads `.preparing` until then.
+
+**What happens when the current item ends** depends on the slot. Exactly one side moves on. The engine does when the slot holds an item, the host does otherwise.
+
+| Slot at the end | What the engine does |
+| --- | --- |
+| `.ready(join: .gapless)` | The host continues into the item and no `.ended` is published. The FFmpeg host joins it on the same renderer. The AVPlayer host queued it behind the current item on its `AVQueuePlayer`, with its own gain and Now Playing info, and keeps the same `MPNowPlayingSession`. |
+| `.ready(join: .fallback)` | The engine calls `load()` for the item itself, with the session's options, the item's headers (empty means the session's) and its gain. `state` passes `.loading`. `didAdvanceToPreloaded` fires after that load returned. The same happens to a gapless item the host could not take at the end. |
+| `.preparing` | `state` shows `.loading` until the preparation is done, then the engine loads the item as above. A `pause()` during the wait makes it start paused, a `play()` makes it start playing. A `load()` or `stop()` ends the wait. |
+| `.failed` or `.none` | `.ended`, as without a preload. The host advances with its own `load()`. |
+
+A fallback load that fails is published like any failed load (`.error`). The slot then reads `.failed` and no event fires.
+
+An item without its own `nowPlayingInfo` or `externalMetadata` keeps the current item's.
 
 ## Custom byte sources (`IOReader`)
 
