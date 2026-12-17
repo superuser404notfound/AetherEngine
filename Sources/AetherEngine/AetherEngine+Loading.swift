@@ -2340,7 +2340,12 @@ extension AetherEngine {
             }
             let transport = codec.transport(sourceSampleRate: sourceRate)
             let generation = loadGeneration
+            bitstreamPrepareInFlight = true
             let ready = await BitstreamOutput.prepare(transport) { [weak self] in self?.loadGeneration == generation }
+            bitstreamPrepareInFlight = false
+            // Mid-session (an interruption's end) a host may already send; the owed reconcile stops it
+            // when the session no longer runs at its rate.
+            defer { if bitstreamReconcileOwed || !ready { reconcileBitstreamRoute(reason: "session reactivated") } }
             guard !ready, loadGeneration == generation else { return }
             // The session runs at another rate or channel count than the bursts need, and the renderer
             // would resample them into noise. The track decodes; the activation below is the decoded one.

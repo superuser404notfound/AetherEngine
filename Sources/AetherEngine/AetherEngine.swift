@@ -62,6 +62,9 @@ public final class AetherEngine: ObservableObject {
             if case .error = state {} else { errorInfo = nil }
             recomputePlaybackPhase()
             resolveLoadingStashedSeek(from: oldValue)
+            if oldValue == .loading, state != .loading, bitstreamReconcileOwed {
+                reconcileBitstreamRoute(reason: "owed when the load ended")
+            }
             if upscaleNativeReturnOwed != nil { settleOwedUpscaleNativeReturn() }
             if Self.backgroundPolicyIsOwedOnResume(
                 isBackgrounded: isBackgrounded, retainsPausedPipeline: retainsVideoPipelineWhenBackgrounded,
@@ -5042,6 +5045,13 @@ public final class AetherEngine: ObservableObject {
     var audioShapingReanchorInFlight = false
     /// A passthrough rebuild for a speed or route change is running (`reconcileBitstreamRoute`).
     var bitstreamReanchorInFlight = false
+    /// A reconcile asked while a load, a rebuild or the MAT detour ran; it runs when they end.
+    var bitstreamReconcileOwed = false
+    /// The MAT detour is playing (`BitstreamOutput.prepare`). Its own route changes are no news.
+    var bitstreamPrepareInFlight = false
+    /// The bursts were stopped for a speed other than 1, so speed 1 brings them back. Item-scoped, like
+    /// `desiredRate`.
+    var bitstreamYieldedToSpeed = false
 
     /// The playhead a rebuild of this session has to come back to (#464 round 2).
     var positionForSessionRebuild: Double {
@@ -5685,7 +5695,7 @@ public final class AetherEngine: ObservableObject {
         // on its own (reload at position, audio-track switch, AirPlay LAN swap, background return)
         // reopen the same source and keep it; a different item starts at 1.0, so a host whose speed
         // control resets per item cannot end up showing 1.0 over a session still running at 1.5.
-        if !Self.rateSurvivesLoad(of: source, loadedURL: loadedURL) { desiredRate = nil }
+        if !Self.rateSurvivesLoad(of: source, loadedURL: loadedURL) { desiredRate = nil; bitstreamYieldedToSpeed = false }
         // AE#1221: a master whose ingest reroute could not play the stream keeps the native mount.
         if case .url(let candidate) = source, options.nativeRemoteHLS, options.isLive,
            options.nativeRemoteHLSIngestFallback, ingestRerouteFailures.remembers(candidate, now: Date()) {
@@ -9010,6 +9020,7 @@ public final class AetherEngine: ObservableObject {
         // #436: the speed belongs to the item, so it leaves with it. Same lifetime as the staged
         // Now-Playing card above, and for the same reason: a reload keeps it through the seam.
         desiredRate = nil
+        bitstreamYieldedToSpeed = false
         // Clear loadedURL on public stop() so reloadAtCurrentPosition can't resurrect the URL after dismissal
         // and selectSubtitleTrack can't spawn a side demuxer against a stopped session.
         loadedURL = nil
@@ -10224,7 +10235,7 @@ public final class AetherEngine: ObservableObject {
         if clamped != 0 { desiredRate = clamped }
         defer { refreshSoftwareNowPlaying() }
         // Also for a speed kept while paused: the play that follows must not stretch bursts.
-        defer { if clamped != 0 { reconcileBitstreamRoute(reason: "speed \(clamped)", mayStart: true) } }
+        defer { if clamped != 0 { reconcileBitstreamRoute(reason: "speed \(clamped)") } }
         if clamped == 0 {
             playDeferredByInterruption = false
             resumeAfterInterruption = false

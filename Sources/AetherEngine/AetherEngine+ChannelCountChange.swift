@@ -58,7 +58,7 @@ extension AetherEngine {
         ) { [weak self] _ in
             Task { @MainActor in
                 self?.refreshRendererChannelPreference(reason: "route change")
-                self?.reconcileBitstreamRoute(reason: "route change", mayStart: false)
+                self?.reconcileBitstreamRoute(reason: "route change")
             }
         }
         retainLifecycleObserver(observer)
