@@ -963,6 +963,25 @@ When an adopted head already covers the entire source, opening it makes neither 
 
 Warms run one at a time across the process. A second `prewarm` while one is in flight waits its turn instead of being refused. That costs the origin nothing: a queued warm holds no request slot and has sent nothing. What never queues is a request against the origin.
 
+### Handing over the next audio track
+
+```swift
+engine.preloadNext(PreloadItem(url: nextURL, token: "track-7", httpHeaders: headers))
+```
+
+An audio-only host calls this while the current track plays, so an album can move on without waiting for a fresh `load()`. When the current item ends, the engine moves to the preloaded one by itself and `didAdvanceToPreloaded` fires with its token. The host then updates its own queue and UI. It must not call `load()` for that item.
+
+| Symbol | Contract |
+| --- | --- |
+| `AetherEngine.preloadNext(_:)` | Stages one item. A second call replaces the first. Works on an audio-only VOD session loaded from a URL. On any other session (none, video, live, custom source) `preloadedNext` goes to `.failed` and the host keeps driving `load()` itself. |
+| `AetherEngine.cancelPreloadedNext()` | Drops the staged item. Safe at any time. |
+| `AetherEngine.preloadedNext` | `PreloadState`, published. `.none`, `.preparing(token:)`, `.ready(token:join:)` or `.failed(token:)`. |
+| `AetherEngine.didAdvanceToPreloaded` | `AnyPublisher<String, Never>`. Sends the token once the engine has moved to the preloaded item. Never sends for an item a later `load()` or `stop()` replaced. |
+| `PreloadItem` | `url`, `token`, `httpHeaders`, `normalizationGainDB`, `nowPlayingInfo`, `externalMetadata`. The token is the host's own key and comes back unchanged. |
+| `PreloadJoin` | `.gapless` (the next item starts on the sample after the last) or `.fallback` (the engine loads it when the current one ends, so a short gap is possible). |
+
+Every `load()` and `stop()` clears the slot. A `load()` the engine issues to continue the same session (a rebuild or reroute) keeps it.
+
 ## Custom byte sources (`IOReader`)
 
 `MediaSource.custom(reader, formatHint:)` hands the engine a host-owned byte source: a memory buffer, an encrypted container, a tuner spool, anything that is not a plain URL. It plays through the same decode paths as a URL.

@@ -3017,6 +3017,11 @@ public final class AetherEngine: ObservableObject {
         didSet { resumeLoadSettleWaiters() }
     }
 
+    /// The audio-only item the host handed over with `preloadNext` (AE#1288). Stored here because Swift
+    /// has no stored properties in extensions; the API lives in AetherEngine+PreloadNext.swift.
+    @Published public internal(set) var preloadedNext: PreloadState = .none
+    let didAdvanceSubject = PassthroughSubject<String, Never>()
+
     /// Separates cache lifecycle callbacks from superseding sessions.
     var sessionCacheStatusToken: UInt64 = 0
     /// Bumped by every host subtitle selection or clear on either channel (#829): a
@@ -5540,6 +5545,8 @@ public final class AetherEngine: ObservableObject {
         }
         settleHeldExternalPlaybackEdgeBeforeFreshLoad(enteredAsRebuild: enteredAsRebuild)
         loadKeepsDynamicRange = keepsDynamicRange
+        // A rebuild or reroute continues the same session, so its prepared next item stays valid.
+        if !keepsDynamicRange { preloadedNext = .none }
         let attempt = LoadAttempt()
         defer { if let gen = attempt.generation { waitingLoadGenerations.remove(gen) } }
         do {
@@ -8888,6 +8895,7 @@ public final class AetherEngine: ObservableObject {
 
     public func stop(resetDisplayCriteria: Bool = true, finalTeardown: Bool? = nil) {
         cancelPendingAudioSelection()
+        preloadedNext = .none
         releaseHeldPicture(reason: "stop")
         releaseOutgoingPicture(reason: "stop")
         nextLoadRequestsInPlaceItemHandover = false
