@@ -31,8 +31,8 @@ struct AudioPlaybackHostJoinTests {
     }
 
     /// A loaded host playing a FLAC (2 s by default) with a 1.5 s FLAC handed over as its next item.
-    /// With `reopen`, the next item is handed over the way a network item is: as a URL the demux loop
-    /// opens at the join, here a local file so the test needs no server.
+    /// With `reopen`, the next item is handed over the way a network item is, as a URL the demux loop
+    /// opens at the join. Here it is a local file, so the test needs no server.
     private func joiningHost(firstSeconds: Double, nextSeconds: Double = 1.5, reopen: Bool = false,
                              log: EnqueueLog?) async throws -> AudioPlaybackHost {
         let host = AudioPlaybackHost()
@@ -178,8 +178,11 @@ struct AudioPlaybackHostJoinTests {
     @Test("reopenJoinIsGapless: a network-style item the loop opens at the join follows without a gap",
           .timeLimit(.minutes(3)))
     func reopenJoinIsGapless() async throws {
+        // 7 s, read in one burst, so the open at the join has the whole item's queued tail to finish in.
+        // Behind a 2 s item the open and the producer build, which waits for the main actor, outlasted
+        // the tail once in a full run, and the item then starts where the clock stands.
         let log = EnqueueLog()
-        let (host, crossings, cancellables) = try await makeHost(reopen: true, log: log)
+        let (host, crossings, cancellables) = try await makeHost(firstSeconds: 7, reopen: true, log: log)
         defer { host.stop(); _ = cancellables }
         #expect(host.hasPendingNextForTesting)
         #expect(!host.pendingNextHoldsOpenDemuxerForTesting)
@@ -187,7 +190,8 @@ struct AudioPlaybackHostJoinTests {
         try await waitFor { crossings.value > 0 || host.didReachEnd }
         #expect(crossings.value == 1)
         let timeline = try #require(host.joinTimelineForTesting)
-        #expect(abs(timeline.boundarySeconds - 22.0 * 4096 / 44100) <= 1.0 / 44100)
+        // Item 1 is 76 FLAC blocks of 4096 samples.
+        #expect(abs(timeline.boundarySeconds - 76.0 * 4096 / 44100) <= 1.0 / 44100)
         expectContiguous(log.all)
         try await waitFor { host.didReachEnd }
         #expect(crossings.value == 1)
@@ -210,7 +214,8 @@ struct AudioPlaybackHostJoinTests {
         #expect(host.hasPendingNextForTesting)
         #expect(!host.pendingNextHoldsOpenDemuxerForTesting)
         #expect(!host.pendingNextIsBuiltForTesting)
-        #expect(opened.isCloseRequestedForTesting)
+        // The demux loop closes it on its own thread, on its next pass.
+        try await waitFor { opened.isCloseRequestedForTesting }
         let seekMark = log.all.count
         try await waitFor { host.joinCommitsForTesting == 2 }
         #expect(host.aheadDemuxerForTesting !== opened)
@@ -220,6 +225,49 @@ struct AudioPlaybackHostJoinTests {
         #expect(crossings.value == 1)
         try await waitFor { host.didReachEnd }
         expectContiguous(Array(log.all.dropFirst(seekMark)))
+    }
+
+    @Test("seekRevertingAParkedReopenRead: a seek takes back a network item whose read is parked, playback goes on",
+          .timeLimit(.minutes(3)))
+    func seekRevertingAParkedReopenRead() async throws {
+        let origin = try #require(RangeFilesOrigin())
+        defer { origin.stop() }
+        // About 1.7 s of the next item, past the 128 KB the open probes, then the origin goes quiet with
+        // the connection open, so the loop's read on it parks inside `av_read_frame`. The reader gives
+        // up on a quiet connection after 20 s, and the seek comes long before.
+        let nextFile = try GaplessAudioFixture.writeFLAC(seconds: 3)
+        origin.serve("/next.flac", try Data(contentsOf: nextFile), contentType: "audio/flac")
+        origin.hold("/next.flac", at: 300_000)
+        var profile = DemuxerOpenProfile.playback
+        // FLAC states its format in STREAMINFO, and the stream info pass would read past the held bytes.
+        profile.skipStreamInfo = true
+        let host = AudioPlaybackHost()
+        // 4 s, so with the next item's 1.7 s the loop stays inside its 8 s lead and reads on into the
+        // held bytes instead of waiting for the clock.
+        try await host.load(demuxer: try openFLAC(seconds: 4), startPosition: nil, audioSourceStreamIndex: nil)
+        defer { host.stop() }
+        host.setNextSource(.reopen(PreloadReopen(url: URL(string: "\(origin.baseURL)/next.flac")!,
+                                                 httpHeaders: [:], profile: profile)),
+                           audioStreamIndex: 0, normalizationGainDB: nil)
+        host.play()
+        try await waitFor { host.joinCommitsForTesting == 1 }
+        let opened = try #require(host.aheadDemuxerForTesting)
+        // The loop read the held frames and parks inside the next read.
+        try await waitFor { opened.isReadInFlightForTesting }
+        #expect(host.aheadForTesting)
+        await host.seek(to: 1.0)
+        #expect(host.hasPendingNextForTesting)
+        #expect(!host.pendingNextHoldsOpenDemuxerForTesting)
+        // The loop leaves the woken read and closes the reader itself.
+        try await waitFor { opened.isCloseRequestedForTesting }
+        // Closed after the loop left the read. A close under a running read fails it, and a failed read
+        // is a playback error. FLAC's parser happens to hand the buffered frame back instead, so the
+        // fixture shows the close's timing, not the error.
+        #expect(!opened.markedClosedDuringReadForTesting)
+        try await waitFor { host.currentTime > 1.6 || host.failure != nil || host.didReachEnd }
+        #expect(host.failure == nil)
+        #expect(host.currentTime > 1.6)
+        #expect(host.currentTime < 4)
     }
 
     @Test("seekAfterCrossing: a seek in the joined item lands at its own time and at boundary plus it",

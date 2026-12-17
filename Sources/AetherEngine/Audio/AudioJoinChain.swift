@@ -30,7 +30,7 @@ struct AudioProducerBuild: @unchecked Sendable {
 
 /// Where the next item comes from.
 enum AudioNextSourceOrigin: @unchecked Sendable {
-    /// An open demuxer: a local file the preparation opened, or a network item the loop opened at the join.
+    /// An open demuxer. A local file the preparation opened, or a network item the loop opened at the join.
     case demuxer(Demuxer)
     /// A network item, opened by the demux loop when the current item reaches its end of file.
     case reopen(PreloadReopen)
@@ -122,6 +122,8 @@ final class AudioJoinChain: @unchecked Sendable {
     private var _stopped = false
     private var _commitCount = 0
     private var _lastCommittedTimeline: AudioJoinTimeline?
+    /// Reverted network items the demux loop closes on its own thread, once it is out of their reads.
+    private var _closing: [AudioHostItem] = []
 
     private func locked<T>(_ body: () -> T) -> T {
         lock.lock(); defer { lock.unlock() }
@@ -244,9 +246,11 @@ final class AudioJoinChain: @unchecked Sendable {
 
     /// A seek before the crossing sends the loop back to `active`. The item it had switched to is
     /// pending again, still committed, to be retaken at `active`'s end. A local file keeps its demuxer
-    /// and is rewound then. A network item is pending as a reopen again and returned in `closing`, so it
-    /// holds no connection while `active` plays. `displaced` is a pending source this replaced.
-    func revertAhead() -> (reverted: Bool, displaced: AudioNextSource?, closing: AudioHostItem?) {
+    /// and is rewound then. A network item is pending as a reopen again, so it holds no connection while
+    /// `active` plays. Its open reader goes to the loop to close (`takeClosing`), since the loop may be
+    /// inside a read on it right now. `interrupting` is that reader, for waking such a read.
+    /// `displaced` is a pending source this replaced.
+    func revertAhead() -> (reverted: Bool, displaced: AudioNextSource?, interrupting: Demuxer?) {
         locked {
             guard let ahead = _ahead else { return (false, nil, nil) }
             _ahead = nil
@@ -256,7 +260,8 @@ final class AudioJoinChain: @unchecked Sendable {
                 _pending = AudioNextSource(
                     origin: .reopen(reopen), audioStreamIndex: ahead.streamIndex,
                     normalizationGainDB: ahead.normalizationGainDB, token: ahead.token, committed: true)
-                return (true, displaced, ahead)
+                _closing.append(ahead)
+                return (true, displaced, ahead.demuxer)
             }
             _pending = AudioNextSource(
                 origin: .demuxer(ahead.demuxer), audioStreamIndex: ahead.streamIndex,
@@ -265,6 +270,14 @@ final class AudioJoinChain: @unchecked Sendable {
                                           takesAtmosActivator: ahead.takesAtmosActivator),
                 needsRewind: true)
             return (true, displaced, nil)
+        }
+    }
+
+    /// The reverted items waiting for the loop to close them.
+    func takeClosing() -> [AudioHostItem] {
+        locked {
+            defer { _closing = [] }
+            return _closing
         }
     }
 
@@ -283,11 +296,11 @@ final class AudioJoinChain: @unchecked Sendable {
 
     /// Ends the chain. Returns everything besides `active` that is still open; the in-flight demuxer
     /// is returned only to be marked closed, the loop closes it once its open returns.
-    func stop() -> (ahead: AudioHostItem?, pending: AudioNextSource?, inFlight: Demuxer?) {
+    func stop() -> (ahead: AudioHostItem?, pending: AudioNextSource?, inFlight: Demuxer?, closing: [AudioHostItem]) {
         locked {
             _stopped = true
-            defer { _ahead = nil; _pending = nil }
-            return (_ahead, _pending, _inFlight)
+            defer { _ahead = nil; _pending = nil; _closing = [] }
+            return (_ahead, _pending, _inFlight, _closing)
         }
     }
 }

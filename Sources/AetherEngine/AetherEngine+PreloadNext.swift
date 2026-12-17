@@ -445,9 +445,9 @@ extension AetherEngine {
                       self.audioJoinHandover?.item.token == item.token else { return }
                 let nowPlaying = Self.itemNowPlaying(item)
             await host.enqueueNext(url: item.url, httpHeaders: headers,
-                                       normalizationGainDB: item.normalizationGainDB,
-                                       nowPlayingInfo: nowPlaying?.info,
-                                       externalMetadata: nowPlaying?.externalMetadata)
+                                   normalizationGainDB: item.normalizationGainDB,
+                                   nowPlayingInfo: nowPlaying?.info,
+                                   externalMetadata: nowPlaying?.externalMetadata)
             }
             return
         }
@@ -529,12 +529,13 @@ extension AetherEngine {
         // A host declared it for the item that ended. Left in place, the duration sink writes it back over
         // the new item's own whenever its host republishes a duration.
         clearLoadedDeclaredDuration()
-        if hostDuration > 0 { duration = hostDuration }
         let description = handover.description
         metadata = description.metadata
         sourceContainerFormat = description.containerFormat
-        // After `duration`, which the chapter list's last entry runs to.
+        // Before `duration`, whose observer republishes the chapters from this source. Set after it, the
+        // list would show the old item's chapters for a moment.
         containerChapterSource = description.chapterSource
+        if hostDuration > 0 { duration = hostDuration }
         republishMediaChapters()
     }
 

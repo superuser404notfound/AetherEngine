@@ -380,7 +380,9 @@ final class AudioPlaybackHost {
         // to the item the clock plays, and the next one waits again for that item's end.
         let reverted = chain.revertAhead()
         reverted.displaced?.close()
-        reverted.closing?.close()
+        // Only woken here. The loop may be inside this read, and a reader closed under it fails the
+        // read, which reads as a playback error. The loop closes the item once it is out.
+        reverted.interrupting?.interruptParkedPacketRead()
         if reverted.reverted {
             EngineLog.emit("[AudioHost] AE#1288 seek before the join: the next item is pending again", category: .swPlayback)
         }
@@ -460,6 +462,7 @@ final class AudioPlaybackHost {
         joined.inFlight?.markClosed()
         joined.ahead?.close()
         joined.pending?.close()
+        joined.closing.forEach { $0.close() }
         isPlaying = false
         seekInFlight = false
         timeTimer?.cancel()
@@ -690,13 +693,25 @@ final class AudioPlaybackHost {
             return false
         }
 
+        /// Closes the network items a seek took back from the join, on this thread, out of their reads.
+        func closeRevertedItems() {
+            for item in chain.takeClosing() { item.close() }
+        }
+
+        /// Whether `item` is still the one to read and no seek moved the loop since it read.
+        func readsCurrentItem(_ item: AudioHostItem) -> Bool {
+            seekGeneration() == seenSeekGeneration && chain.reading?.demuxer === item.demuxer
+        }
+
         func demuxIteration() -> Bool {
+            closeRevertedItems()
             if !isPlaying() {
                 condition.lock()
                 while !isPlaying() && !stopRequested() {
                     autoreleasepool {
                         _ = condition.wait(until: Date(timeIntervalSinceNow: 0.5))
                     }
+                    closeRevertedItems()
                 }
                 condition.unlock()
                 return true
@@ -718,6 +733,7 @@ final class AudioPlaybackHost {
                     autoreleasepool {
                         Thread.sleep(forTimeInterval: 0.05)
                     }
+                    closeRevertedItems()
                 }
                 if stopRequested() { return false }
             }
@@ -738,9 +754,21 @@ final class AudioPlaybackHost {
                 // Audit SEG-104: a stop closes the demuxer, which aborts a parked read. That is the
                 // stop arriving, not a playback failure.
                 if stopRequested() { return false }
+                // AE#1288: a seek took this item back from the join and woke the read. The loop reads
+                // the item the seek left it on.
+                if !readsCurrentItem(item) { return true }
                 EngineLog.emit("[AudioHost] demux read failed: \(error)", category: .swPlayback)
                 onError("Playback error: \(error.localizedDescription)", PlaybackErrorKind.decryptionKind(of: error))
                 return false
+            }
+
+            // The same for a woken read that came back as an end of file or with a packet.
+            guard readsCurrentItem(item) else {
+                if let packet {
+                    av_packet_unref(packet)
+                    av_packet_free_safe(packet)
+                }
+                return true
             }
 
             guard let packet else {

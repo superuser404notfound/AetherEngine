@@ -27,6 +27,7 @@ final class RangeFilesOrigin: @unchecked Sendable {
     private var _ignoresRange = false
     private var _stalled: Set<String> = []
     private var _cuts: [String: Int] = [:]
+    private var _holds: [String: Int] = [:]
 
     init?() {
         guard let listener = LoopbackListener(backlog: 32) else { return nil }
@@ -56,6 +57,13 @@ final class RangeFilesOrigin: @unchecked Sendable {
     /// client is handed the half before it sees the early end is up to its network stack.
     func cutOff(_ path: String, count: Int = 1) {
         lock.withLock { _cuts[path, default: 0] += count }
+    }
+
+    /// An answer on `path` that starts before byte `offset` announces its whole range, sends the bytes up
+    /// to `offset` and then holds the connection open without a FIN, until the client closes it or
+    /// `stop()`. A reader on it parks inside a read there. Answers from `offset` on are served whole.
+    func hold(_ path: String, at offset: Int) {
+        lock.withLock { _holds[path] = offset }
     }
 
     /// Cuts asked for with `cutOff` and not made yet.
@@ -113,9 +121,9 @@ final class RangeFilesOrigin: @unchecked Sendable {
             headers[line[..<colon].lowercased()] =
                 line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
         }
-        let (file, ignoresRange, stalled) = lock.withLock { () -> (File?, Bool, Bool) in
+        let (file, ignoresRange, stalled, hold) = lock.withLock { () -> (File?, Bool, Bool, Int?) in
             _requests.append(Request(path: path, range: headers["range"], headers: headers))
-            return (_files[path], _ignoresRange, _stalled.contains(path))
+            return (_files[path], _ignoresRange, _stalled.contains(path), _holds[path])
         }
         if stalled {
             while recv(fd, &chunk, chunk.count, 0) > 0 {}
@@ -152,6 +160,11 @@ final class RangeFilesOrigin: @unchecked Sendable {
         head += "Content-Type: \(file.contentType)\r\nContent-Length: \(body.count)\r\n"
         if partial { head += "Content-Range: bytes \(start)-\(end)/\(size)\r\n" }
         head += "Accept-Ranges: bytes\r\nConnection: close\r\n\r\n"
+        if let hold, method != "HEAD", start < hold, end >= hold {
+            send(fd, Data(head.utf8) + body.prefix(hold - start))
+            while recv(fd, &chunk, chunk.count, 0) > 0 {}
+            return
+        }
         send(fd, Data(head.utf8) + (method == "HEAD" ? Data() : cut ? body.prefix(body.count / 2) : body))
 
     }
