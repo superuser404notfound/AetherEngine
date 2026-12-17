@@ -3186,9 +3186,10 @@ public final class AetherEngine: ObservableObject {
         didSet { recomputeVideoRoute(); recomputeAudioDelivery() }
     }
 
-    /// Whether tvOS granted TrueHD's eight passthrough channels on this load, nil until asked
-    /// (`resolveBitstreamEightChannelGrant`). Cleared with every load, since the route can change between.
-    var bitstreamEightChannelGrant: Bool?
+    /// What tvOS answered on this load for each passthrough transport it was asked about
+    /// (`checkBitstreamTransport`, `BitstreamOutput.prepare`). Cleared with every load, since the route
+    /// can change between.
+    var bitstreamCheckedTransports: [BitstreamTransport: Bool] = [:]
 
     /// #364: the one narrow write into `loadedOptions` outside a load, so a mid-session teletext page
     /// change survives the internal reopens that replay these options (audio switch, background
@@ -5039,6 +5040,8 @@ public final class AetherEngine: ObservableObject {
 
     /// AE#923: the same latch for `setAudioShaping`'s rebuilds.
     var audioShapingReanchorInFlight = false
+    /// A passthrough rebuild for a speed or route change is running (`reconcileBitstreamRoute`).
+    var bitstreamReanchorInFlight = false
 
     /// The playhead a rebuild of this session has to come back to (#464 round 2).
     var positionForSessionRebuild: Double {
@@ -5791,7 +5794,7 @@ public final class AetherEngine: ObservableObject {
         }
         loadedURL = url
         loadedOptions = options
-        bitstreamEightChannelGrant = nil
+        bitstreamCheckedTransports = [:]
         // AE#792: a fresh store per load, so a header rotated on the previous session can never reach
         // this one through a reader that outlived it.
         sessionRequestHeaders = RequestHeaderStore(options.httpHeaders)
@@ -6488,10 +6491,14 @@ public final class AetherEngine: ObservableObject {
                 } ?? false
             } ?? false
             // AVPlayer decodes; only the FFmpeg host can hand the receiver the undecoded stream.
-            await resolveBitstreamEightChannelGrant(codecID: audioCodecID)
-            let audioProfile = probe.stream(at: resolvedInitialAudio)?.pointee.codecpar?.pointee.profile
-                ?? AV_PROFILE_UNKNOWN
-            let passthroughTakesFFmpeg = bitstreamPolicy.codec(for: audioCodecID, profile: audioProfile) != nil
+            let audioPar = probe.stream(at: resolvedInitialAudio)?.pointee.codecpar
+            let audioProfile = audioPar?.pointee.profile ?? AV_PROFILE_UNKNOWN
+            let audioRate = Int(audioPar?.pointee.sample_rate ?? 0)
+            await checkBitstreamTransport(
+                for: bitstreamPolicy.candidate(for: audioCodecID, profile: audioProfile, sampleRate: audioRate),
+                sourceSampleRate: audioRate)
+            let passthroughTakesFFmpeg = bitstreamPolicy.codec(for: audioCodecID, profile: audioProfile,
+                                                               sampleRate: audioRate) != nil
             let useNativeAudio = !passthroughTakesFFmpeg && Self.audioOnlyUsesAVPlayer(
                 codecID: audioCodecID, isCustomSource: isCustomSource,
                 flacBlocksTooSmall: flacBlocksTooSmall, flacFramesMistimed: flacFramesMistimed,
@@ -7312,13 +7319,17 @@ public final class AetherEngine: ObservableObject {
         // a picture only the native route can show (a Dolby Vision layer the software path drops).
         let initialAudioPar = probeOpened && resolvedInitialAudio >= 0
             ? probe.stream(at: resolvedInitialAudio)?.pointee.codecpar : nil
-        if options.audioBitstreamPassthrough, !useSoftwarePath, !options.isLive, videoTranscodeCodec == nil,
-           let initialAudioPar {
-            await resolveBitstreamEightChannelGrant(codecID: initialAudioPar.pointee.codec_id)
+        // Asked on the software path too: the host it builds reads the answer through `bitstreamPolicy`.
+        if options.audioBitstreamPassthrough, !options.isLive, videoTranscodeCodec == nil, let apar = initialAudioPar {
+            let rate = Int(apar.pointee.sample_rate)
+            await checkBitstreamTransport(
+                for: bitstreamPolicy.candidate(for: apar.pointee.codec_id, profile: apar.pointee.profile, sampleRate: rate),
+                sourceSampleRate: rate)
         }
         if options.audioBitstreamPassthrough, !useSoftwarePath, !options.isLive, videoTranscodeCodec == nil,
            let apar = initialAudioPar,
-           let passthroughCodec = bitstreamPolicy.codec(for: apar.pointee.codec_id, profile: apar.pointee.profile) {
+           let passthroughCodec = bitstreamPolicy.codec(for: apar.pointee.codec_id, profile: apar.pointee.profile,
+                                                        sampleRate: Int(apar.pointee.sample_rate)) {
             let vStream = probe.stream(at: probe.videoStreamIndex)
             let cannotRepresent = vStream.flatMap { Self.dvConfig(stream: $0) }.map {
                 VideoRoutingPolicy.softwarePathCannotRepresent(
@@ -10212,6 +10223,8 @@ public final class AetherEngine: ObservableObject {
         // Zero is a pause, not a speed: it must not become what a later resume comes back at (#436).
         if clamped != 0 { desiredRate = clamped }
         defer { refreshSoftwareNowPlaying() }
+        // Also for a speed kept while paused: the play that follows must not stretch bursts.
+        defer { if clamped != 0 { reconcileBitstreamRoute(reason: "speed \(clamped)", mayStart: true) } }
         if clamped == 0 {
             playDeferredByInterruption = false
             resumeAfterInterruption = false

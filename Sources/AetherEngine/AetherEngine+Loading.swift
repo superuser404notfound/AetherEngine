@@ -2327,18 +2327,26 @@ extension AetherEngine {
         // Accept an explicit stream index parameter because during a reload (track change)
         // `activeAudioTrackIndex` is temporarily nil (cleared by stopInternal), so the
         // published property cannot be relied on here.
-        if bitstreamPassthroughCandidate(audioSourceStreamIndex: audioSourceStreamIndex) {
+        if let track = bitstreamTrack(audioSourceStreamIndex: audioSourceStreamIndex) {
+            await checkBitstreamTransport(for: bitstreamPolicy.candidate(for: track),
+                                          sourceSampleRate: track.sampleRate > 0 ? track.sampleRate : 48_000)
+        }
+        if let (codec, sourceRate) = bitstreamPassthroughCodec(audioSourceStreamIndex: audioSourceStreamIndex) {
             // No channel count at all: any preference, even two for the bursts' two channels, puts a
             // stage in tvOS's output that changes the samples (`BitstreamOutput`).
             holdRendererChannelPreference()
             await performRendererAudioSessionActivation {
                 AetherEngine.applyRendererAudioSessionWithoutChannelPreference()
             }
-            if let (codec, sourceRate) = bitstreamPassthroughCodec(audioSourceStreamIndex: audioSourceStreamIndex) {
-                await BitstreamOutput.prepare(sampleRate: codec.outputSampleRate(sourceSampleRate: sourceRate),
-                                              channels: codec.channels)
-            }
-            return
+            let transport = codec.transport(sourceSampleRate: sourceRate)
+            let generation = loadGeneration
+            let ready = await BitstreamOutput.prepare(transport) { [weak self] in self?.loadGeneration == generation }
+            guard !ready, loadGeneration == generation else { return }
+            // The session runs at another rate or channel count than the bursts need, and the renderer
+            // would resample them into noise. The track decodes; the activation below is the decoded one.
+            bitstreamCheckedTransports[transport] = false
+            EngineLog.emit("[Passthrough] \(codec) decodes: the session did not take \(transport)", category: .engine)
+            await performRendererAudioSessionActivation { BitstreamOutput.restoreSampleRate() }
         }
         let sourceChannels = ownSourceChannels(audioSourceStreamIndex: audioSourceStreamIndex)
         SharedOutputCoordinator.shared.noteSourceChannels(sourceChannels, for: ObjectIdentifier(self))
@@ -2352,30 +2360,31 @@ extension AetherEngine {
 
     /// This load's passthrough codecs, off on a route that cannot take bursts. Also off when the load asks
     /// for shaping (night mode, dialogue boost, a speaker downmix): a burst cannot be shaped, and the
-    /// asked change would silently do nothing.
+    /// asked change would silently do nothing. Off at any speed but 1, which the renderer reaches by
+    /// rewriting samples, and on live sessions, which the factory always decodes.
     var bitstreamPolicy: BitstreamPassthroughPolicy {
-        guard loadedOptions.audioBitstreamPassthrough, !loadedOptions.audioShaping.isActive,
-              BitstreamOutput.routeTakesBitstream else { return .off }
+        guard loadedOptions.audioBitstreamPassthrough, !loadedOptions.isLive, !loadedOptions.audioShaping.isActive,
+              (desiredRate ?? 1) == 1, BitstreamOutput.routeTakesBitstream else { return .off }
         return BitstreamPassthroughPolicy(enabled: true, lossless: loadedOptions.audioBitstreamPassthroughLossless,
-                                          eightChannels: bitstreamEightChannelGrant ?? false)
+                                          checkedTransports: bitstreamCheckedTransports)
     }
 
-    /// Asks tvOS for eight output channels once per load, and only when a lossless policy would send this
-    /// codec as TrueHD's eight-channel transport. Before the producer is built, so a refused grant
-    /// decodes the track instead of sending bursts the route would mix down.
-    func resolveBitstreamEightChannelGrant(codecID: AVCodecID) async {
-        let policy = bitstreamPolicy
-        guard bitstreamEightChannelGrant == nil, policy.enabled, policy.lossless,
-              BitstreamPassthroughPolicy.wantsEightChannels(codecID: codecID) else { return }
+    /// Asks tvOS once per load whether it grants a multichannel transport (TrueHD's eight channels), before
+    /// the producer is built, so a refusal decodes the track instead of sending bursts the route would mix
+    /// down. Stereo transports are proven by `BitstreamOutput.prepare` instead.
+    func checkBitstreamTransport(for codec: SpdifMuxer.Codec?, sourceSampleRate: Int) async {
+        guard let codec else { return }
+        let transport = codec.transport(sourceSampleRate: sourceSampleRate)
+        guard transport.channels > 2, bitstreamCheckedTransports[transport] == nil else { return }
         #if os(tvOS)
         let result = OSAllocatedUnfairLock(initialState: false)
         await performRendererAudioSessionActivation {
-            let granted = BitstreamOutput.grantsEightChannels()
+            let granted = BitstreamOutput.grants(channels: transport.channels)
             result.withLock { $0 = granted }
         }
-        bitstreamEightChannelGrant = result.withLock { $0 }
+        bitstreamCheckedTransports[transport] = result.withLock { $0 }
         #else
-        bitstreamEightChannelGrant = false
+        bitstreamCheckedTransports[transport] = false
         #endif
     }
 
@@ -2387,11 +2396,17 @@ extension AetherEngine {
     /// The passthrough codec of this load's audio track, nil off that route.
     func bitstreamPassthroughCodec(audioSourceStreamIndex: Int32? = nil) -> (codec: SpdifMuxer.Codec, sampleRate: Int)? {
         let policy = bitstreamPolicy
-        guard policy.enabled else { return nil }
-        let lookupIndex = audioSourceStreamIndex.flatMap { Int(exactly: $0) } ?? activeAudioTrackIndex
-        guard let index = lookupIndex, let track = audioTracks.first(where: { $0.id == index }),
+        guard policy.enabled, let track = bitstreamTrack(audioSourceStreamIndex: audioSourceStreamIndex),
               let codec = policy.codec(for: track) else { return nil }
         return (codec, track.sampleRate > 0 ? track.sampleRate : 48_000)
+    }
+
+    /// The audio track passthrough decides on, while the option is on.
+    func bitstreamTrack(audioSourceStreamIndex: Int32?) -> TrackInfo? {
+        guard loadedOptions.audioBitstreamPassthrough else { return nil }
+        let lookupIndex = audioSourceStreamIndex.flatMap { Int(exactly: $0) } ?? activeAudioTrackIndex
+        guard let index = lookupIndex else { return nil }
+        return audioTracks.first { $0.id == index }
     }
 
     /// Kept platform-independent so the ownership gate can be exercised without an audio session.

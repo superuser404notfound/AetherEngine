@@ -130,30 +130,52 @@ struct SpdifMuxerTests {
     @Test("the policy sends the DTS core and keeps TrueHD decoded unless lossless and eight channels")
     func codecChoice() {
         let core = BitstreamPassthroughPolicy(enabled: true)
-        #expect(core.codec(for: AV_CODEC_ID_AC3) == .ac3)
-        #expect(core.codec(for: AV_CODEC_ID_EAC3) == .eac3)
-        #expect(core.codec(for: AV_CODEC_ID_DTS, profile: AV_PROFILE_DTS_HD_MA) == .dts)
-        #expect(core.codec(for: AV_CODEC_ID_TRUEHD) == nil)
-        #expect(core.codec(for: AV_CODEC_ID_AAC) == nil)
-        #expect(BitstreamPassthroughPolicy.off.codec(for: AV_CODEC_ID_AC3) == nil)
+        #expect(core.codec(for: AV_CODEC_ID_AC3, sampleRate: 48_000) == .ac3)
+        #expect(core.codec(for: AV_CODEC_ID_EAC3, sampleRate: 48_000) == .eac3)
+        #expect(core.codec(for: AV_CODEC_ID_DTS, profile: AV_PROFILE_DTS_HD_MA, sampleRate: 48_000) == .dts)
+        #expect(core.codec(for: AV_CODEC_ID_TRUEHD, sampleRate: 48_000) == nil)
+        #expect(core.codec(for: AV_CODEC_ID_AAC, sampleRate: 48_000) == nil)
+        #expect(BitstreamPassthroughPolicy.off.codec(for: AV_CODEC_ID_AC3, sampleRate: 48_000) == nil)
 
         let lossless = BitstreamPassthroughPolicy(enabled: true, lossless: true)
-        #expect(lossless.codec(for: AV_CODEC_ID_DTS, profile: AV_PROFILE_DTS) == .dts)
-        #expect(lossless.codec(for: AV_CODEC_ID_DTS, profile: AV_PROFILE_DTS_HD_MA_X) == .dtsHD)
-        #expect(lossless.codec(for: AV_CODEC_ID_TRUEHD) == nil, "no eight channels granted")
-        let granted = BitstreamPassthroughPolicy(enabled: true, lossless: true, eightChannels: true)
-        #expect(granted.codec(for: AV_CODEC_ID_TRUEHD) == .trueHD)
+        #expect(lossless.codec(for: AV_CODEC_ID_DTS, profile: AV_PROFILE_DTS, sampleRate: 48_000) == .dts)
+        #expect(lossless.codec(for: AV_CODEC_ID_DTS, profile: AV_PROFILE_DTS_HD_MA_X, sampleRate: 48_000) == .dtsHD)
+        #expect(lossless.candidate(for: AV_CODEC_ID_TRUEHD, sampleRate: 48_000) == .trueHD)
+        #expect(lossless.codec(for: AV_CODEC_ID_TRUEHD, sampleRate: 48_000) == nil, "eight channels never asked")
+        let eight = SpdifMuxer.Codec.trueHD.transport(sourceSampleRate: 48_000)
+        #expect(eight == BitstreamTransport(sampleRate: 192_000, channels: 8))
+        var granted = lossless
+        granted.checkedTransports[eight] = true
+        #expect(granted.codec(for: AV_CODEC_ID_TRUEHD, sampleRate: 48_000) == .trueHD)
 
+        let stereo192 = SpdifMuxer.Codec.eac3.transport(sourceSampleRate: 48_000)
+        var refused = core
+        refused.checkedTransports[stereo192] = false
+        #expect(refused.codec(for: AV_CODEC_ID_EAC3, sampleRate: 48_000) == nil, "the session ran at another rate")
+        #expect(refused.codec(for: AV_CODEC_ID_AC3, sampleRate: 48_000) == .ac3, "a 48 kHz transport is its own")
         let track = { (codec: String, profile: String?, dtsx: Bool) in
-            TrackInfo(id: 1, name: "", codec: codec, language: nil, isDefault: true, profile: profile, isDTSX: dtsx)
+            TrackInfo(id: 1, name: "", codec: codec, language: nil, isDefault: true, sampleRate: 48_000,
+                      profile: profile, isDTSX: dtsx)
         }
         #expect(core.codec(for: track("dts", "DTS-HD MA", false)) == .dts)
         #expect(lossless.codec(for: track("dts", "DTS-HD MA", false)) == .dtsHD)
-        #expect(lossless.codec(for: track("dts", nil, true)) == .dtsHD)
+        #expect(lossless.codec(for: track("dts", "DTS-HD MA + DTS:X", true)) == .dtsHD)
+        #expect(lossless.codec(for: track("dts", nil, true)) == .dts, "isDTSX alone is not what the factory sees")
         #expect(lossless.codec(for: track("dts", "DTS", false)) == .dts)
         #expect(granted.codec(for: track("truehd", nil, false)) == .trueHD)
         #expect(core.codec(for: track("truehd", nil, false)) == nil)
         #expect(SpdifMuxer.Codec.eac3.outputSampleRate(sourceSampleRate: 48_000) == 192_000)
         #expect(SpdifMuxer.Codec.trueHD.channels == 8)
+    }
+
+    @Test("passthrough leaves DTS Express and source rates without a transport to the decoder")
+    func decodesWhatHasNoTransport() {
+        let lossless = BitstreamPassthroughPolicy(enabled: true, lossless: true)
+        #expect(lossless.codec(for: AV_CODEC_ID_DTS, profile: AV_PROFILE_DTS_EXPRESS, sampleRate: 48_000) == nil)
+        #expect(lossless.codec(for: TrackInfo(id: 1, name: "", codec: "dts", language: nil, isDefault: true,
+                                              sampleRate: 48_000, profile: "DTS Express")) == nil)
+        #expect(lossless.codec(for: AV_CODEC_ID_DTS, profile: AV_PROFILE_DTS_96_24, sampleRate: 96_000) == nil)
+        #expect(lossless.codec(for: AV_CODEC_ID_AC3, sampleRate: 32_000) == nil)
+        #expect(lossless.codec(for: AV_CODEC_ID_AC3, sampleRate: 44_100) == .ac3)
     }
 }

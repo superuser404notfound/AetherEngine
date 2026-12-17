@@ -56,7 +56,10 @@ extension AetherEngine {
             forName: AVAudioSession.routeChangeNotification,
             object: AVAudioSession.sharedInstance(), queue: .main
         ) { [weak self] _ in
-            Task { @MainActor in self?.refreshRendererChannelPreference(reason: "route change") }
+            Task { @MainActor in
+                self?.refreshRendererChannelPreference(reason: "route change")
+                self?.reconcileBitstreamRoute(reason: "route change", mayStart: false)
+            }
         }
         retainLifecycleObserver(observer)
     }

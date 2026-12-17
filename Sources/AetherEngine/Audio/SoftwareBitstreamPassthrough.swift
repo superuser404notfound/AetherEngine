@@ -39,9 +39,7 @@ final class SoftwareBitstreamPassthrough: SoftwareAudioProducing, @unchecked Sen
     init(stream: UnsafeMutablePointer<AVStream>, codec: SpdifMuxer.Codec) throws {
         let par = stream.pointee.codecpar!
         let rate = Int(par.pointee.sample_rate)
-        guard rate == 48_000 || rate == 44_100 || (codec == .trueHD && rate == 96_000) else {
-            throw AudioDecoderError.noCodecParameters
-        }
+        guard Self.carries(codec, sourceSampleRate: rate) else { throw AudioDecoderError.noCodecParameters }
         self.codec = codec
         self.muxer = try SpdifMuxer(codec: codec, codecpar: par)
         self.outputSampleRate = muxer.outputSampleRate
@@ -55,6 +53,11 @@ final class SoftwareBitstreamPassthrough: SoftwareAudioProducing, @unchecked Sen
         self.formatDescription = description
     }
 
+    /// The source rates the muxer has a transport for. Anything else (DTS 96/24, 32 kHz AC-3) decodes.
+    static func carries(_ codec: SpdifMuxer.Codec, sourceSampleRate rate: Int) -> Bool {
+        rate == 48_000 || rate == 44_100 || (codec == .trueHD && rate == 96_000)
+    }
+
     static func formatDescription(sampleRate: Int, channels: Int) -> CMAudioFormatDescription? {
         var asbd = AudioStreamBasicDescription(
             mSampleRate: Double(sampleRate), mFormatID: kAudioFormatLinearPCM,
@@ -62,7 +65,9 @@ final class SoftwareBitstreamPassthrough: SoftwareAudioProducing, @unchecked Sen
             mBytesPerPacket: UInt32(2 * channels), mFramesPerPacket: 1, mBytesPerFrame: UInt32(2 * channels),
             mChannelsPerFrame: UInt32(channels), mBitsPerChannel: 16, mReserved: 0)
         var layout = AudioChannelLayout()
-        layout.mChannelLayoutTag = channels == 8 ? kAudioChannelLayoutTag_MPEG_7_1_C : kAudioChannelLayoutTag_Stereo
+        // Eight channels go in order, with no speaker names: a 7.1 layout lets CoreAudio move channels into
+        // the HDMI slot order (C and LFE swap places), which scrambles the MAT words spread across them.
+        layout.mChannelLayoutTag = channels == 8 ? kAudioChannelLayoutTag_DiscreteInOrder | 8 : kAudioChannelLayoutTag_Stereo
         var description: CMAudioFormatDescription?
         let status = CMAudioFormatDescriptionCreate(
             allocator: kCFAllocatorDefault, asbd: &asbd,

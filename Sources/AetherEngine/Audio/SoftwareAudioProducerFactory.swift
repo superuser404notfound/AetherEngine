@@ -37,7 +37,8 @@ struct SoftwareAudioProducerFactory {
         guard let stream = dem.stream(at: streamIndex), let par = stream.pointee.codecpar else {
             throw AudioDecoderError.noCodecParameters
         }
-        if !isLive, let codec = bitstreamPassthrough.codec(for: par.pointee.codec_id, profile: par.pointee.profile) {
+        if !isLive, let codec = bitstreamPassthrough.codec(for: par.pointee.codec_id, profile: par.pointee.profile,
+                                                                  sampleRate: Int(par.pointee.sample_rate)) {
             if let refusal = BitstreamOutput.routeRefusal {
                 EngineLog.emit("\(logPrefix) audio: bitstream passthrough asked for, but \(refusal); decoding",
                                category: .swPlayback)
