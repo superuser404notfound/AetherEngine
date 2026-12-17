@@ -38,12 +38,16 @@ private let ffmpegPath = ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"]
 @MainActor
 struct BitstreamLoopbackTests {
 
-    @Test("AC-3 frames come back out of the recording byte for byte", arguments: [false, true])
-    func ac3RoundTrip(withHole: Bool) async throws {
-        let source = fixture("loop51.ac3")
+    enum Variant: String, CaseIterable, Sendable { case plain, hole, pauseResume, flushThenPause }
+
+    @Test("AC-3 frames come back out of the recording byte for byte", arguments: Variant.allCases)
+    func ac3RoundTrip(variant: Variant) async throws {
+        let withHole = variant == .hole
+        // Noise, so no two frames are alike and each recovered frame names its place in the source.
+        let source = fixture("loopnoise51.ac3")
         if !FileManager.default.fileExists(atPath: source.path) {
             try run([ffmpegPath!, "-hide_banner", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
-                     "sine=f=440:r=48000,pan=5.1|FL=c0|FR=c0|FC=c0|LFE=c0|BL=c0|BR=c0", "-t", "6",
+                     "anoisesrc=r=48000:a=0.3:seed=7,pan=5.1|FL=c0|FR=c0|FC=c0|LFE=c0|BL=c0|BR=c0", "-t", "6",
                      "-c:a", "ac3", "-b:a", "448k", source.path])
         }
         let work = FileManager.default.temporaryDirectory.appendingPathComponent("ae-loopback-\(UUID().uuidString)")
@@ -81,16 +85,40 @@ struct BitstreamLoopbackTests {
         try recorder.run()
         try await Task.sleep(nanoseconds: 1_500_000_000)
 
+        EngineLog.handler = { line in if line.contains("AudioOutput") { print("ENGINE " + line) } }
+        defer { EngineLog.handler = nil }
         let output = AudioOutput()
         output.renderer.audioOutputDeviceUniqueID = loopbackDevice
+        output.keepsBurstsAcrossPause = ProcessInfo.processInfo.environment["AE_LOOPBACK_PLAIN_PAUSE"] == nil
+        if ProcessInfo.processInfo.environment["AE_LOOPBACK_PITCH"] == "varispeed" {
+            output.renderer.audioTimePitchAlgorithm = .varispeed
+        }
         for buffer in buffers { _ = output.enqueue(sampleBuffer: buffer) }
         output.seekClock(to: .zero, rate: 1)
-        try await Task.sleep(nanoseconds: 7_000_000_000)
+        if variant == .pauseResume {
+            try await Task.sleep(nanoseconds: 2_000_000_000)
+            output.pause()
+            try await Task.sleep(nanoseconds: 1_000_000_000)
+            output.setRate(1)
+            try await Task.sleep(nanoseconds: 5_000_000_000)
+        } else if variant == .flushThenPause {
+            try await Task.sleep(nanoseconds: 2_000_000_000)
+            output.flush()
+            try await Task.sleep(nanoseconds: 500_000_000)
+            output.pause()
+            try await Task.sleep(nanoseconds: 5_500_000_000)
+        } else {
+            try await Task.sleep(nanoseconds: 7_000_000_000)
+        }
         output.stop()
         for _ in 0..<50 where recorder.isRunning { try await Task.sleep(nanoseconds: 100_000_000) }
         if recorder.isRunning { recorder.terminate() }
         try #require(FileManager.default.fileExists(atPath: capture.path), "the capture never started")
 
+        if let keep = ProcessInfo.processInfo.environment["AE_LOOPBACK_KEEP"] {
+            try? FileManager.default.removeItem(atPath: "\(keep)/capture-\(variant).wav")
+            try FileManager.default.copyItem(at: capture, to: URL(fileURLWithPath: "\(keep)/capture-\(variant).wav"))
+        }
         let pause = Data([0x72, 0xF8, 0x1F, 0x4E, 0x03, 0x00, 0x20, 0x00])
         var raw = try Data(contentsOf: capture)
         var pauses = 0
@@ -107,12 +135,55 @@ struct BitstreamLoopbackTests {
         let original = try Data(contentsOf: source)
         let back = try Data(contentsOf: recovered)
         // A few frames go missing at the edges of the recording; the rest must be the source's own bytes.
-        #expect(back.count >= original.count / 2, "recovered \(back.count) of \(original.count) bytes")
-        let probe = back.prefix(1792)
-        let start = try #require(original.range(of: probe)?.lowerBound, "first recovered frame not in the source")
-        let slice = original[start..<min(original.endIndex, start + back.count)]
-        #expect(Data(slice) == back.prefix(slice.count))
+        #expect(back.count >= original.count / (variant == .flushThenPause ? 4 : 2),
+                "recovered \(back.count) of \(original.count) bytes")
+        // Every recovered frame is one of the source's, in order. A pause drops a few, nothing else may.
+        let frameSize = 1792
+        var sourceFrames: [Data: Int] = [:]
+        for i in stride(from: 0, to: original.count - frameSize + 1, by: frameSize) {
+            sourceFrames[original.subdata(in: i..<i + frameSize)] = i / frameSize
+        }
+        var lastIndex = -1
+        var missing = 0
+        for i in stride(from: 0, to: back.count - frameSize + 1, by: frameSize) {
+            guard let index = sourceFrames[back.subdata(in: i..<i + frameSize)] else {
+                // A plain flush (a seek) cuts the burst that plays with a ~1 ms ramp. Not solved yet.
+                withKnownIssue(isIntermittent: true) {
+                    Issue.record("recovered frame at byte \(i) is not a source frame")
+                } when: { variant == .flushThenPause }
+                return
+            }
+            #expect(index > lastIndex, "frame \(index) after \(lastIndex)")
+            if lastIndex >= 0 { missing += index - lastIndex - 1 }
+            lastIndex = index
+        }
+        #expect(missing <= (variant == .pauseResume ? 12 : 0), "\(missing) frames missing in the middle")
+        let pcm = raw.range(of: Data("data".utf8)).map { raw.subdata(in: $0.upperBound + 4..<raw.count) } ?? raw
+        #expect(Self.strayNonZeroSamples(in: pcm) == 0, "samples outside any burst: something faded a burst")
 
+    }
+
+    /// Non-zero 16-bit samples that belong to no IEC 61937 burst (preamble, Pc, Pd and the payload Pd
+    /// announces). A burst the renderer ramped loses its sync words and shows up here.
+    static func strayNonZeroSamples(in data: Data) -> Int {
+        let bytes = [UInt8](data)
+        var covered = [Bool](repeating: false, count: bytes.count)
+        var i = 0
+        while i + 8 <= bytes.count {
+            if bytes[i] == 0x72, bytes[i + 1] == 0xF8, bytes[i + 2] == 0x1F, bytes[i + 3] == 0x4E {
+                let bits = Int(bytes[i + 6]) | Int(bytes[i + 7]) << 8
+                let end = min(bytes.count, i + 8 + (bits + 15) / 16 * 2)
+                for j in i..<end { covered[j] = true }
+                i = end
+            } else {
+                i += 2
+            }
+        }
+        var stray = 0
+        for j in stride(from: 0, to: bytes.count - 1, by: 2) where !covered[j] && (bytes[j] != 0 || bytes[j + 1] != 0) {
+            stray += 1
+        }
+        return stray
     }
 
     private func run(_ args: [String]) throws {

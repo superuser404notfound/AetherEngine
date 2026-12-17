@@ -202,6 +202,7 @@ final class AudioPlaybackHost {
             decodesWidePCM: WidePCMLayout.decodesWide(aStream.pointee.codecpar, shaping: audioShaping, mode: audioBridgeMode))
         self.audioStreamIndex = resolvedAudioIdx
         self.audioOutput = AudioOutput()
+        if case .bitstream = made.route { self.audioOutput?.keepsBurstsAcrossPause = true }
         self.audioOutput?.volume = volume
 
         if let start = startPosition, start.isFinite, start > 0 {

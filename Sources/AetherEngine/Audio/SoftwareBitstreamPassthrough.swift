@@ -30,6 +30,11 @@ final class SoftwareBitstreamPassthrough: SoftwareAudioProducing, @unchecked Sen
     /// The output frame the next burst starts on, nil until the first one and after a flush.
     private var nextFrame: Int64?
     private var loggedPackError = false
+    /// The start of a run goes out as silence: the renderer fades in the first samples it plays, over
+    /// more than 100 ms (`AudioOutput.keepsBurstsAcrossPause`), and a faded burst sends the receiver back
+    /// to PCM. Counted in output frames.
+    private var silentFramesLeft = 0
+    private lazy var silentFramesAtStart = Int(AudioOutput.burstResumeSilence * Double(outputSampleRate))
 
     /// The codec this route can carry, nil for any other. DTS with an HD extension goes whole (type IV).
     static func codec(for codecID: AVCodecID, profile: Int32 = AV_PROFILE_UNKNOWN) -> SpdifMuxer.Codec? {
@@ -57,6 +62,7 @@ final class SoftwareBitstreamPassthrough: SoftwareAudioProducing, @unchecked Sen
         self.sourceSampleRate = rate
         self.timeBase = stream.pointee.time_base
         self.tap = LazyTapDecoder(stream: stream)
+        self.silentFramesLeft = Int(AudioOutput.burstResumeSilence * Double(muxer.outputSampleRate))
         guard let description = Self.formatDescription(sampleRate: outputSampleRate, channels: codec.channels) else {
             throw AudioDecoderError.noCodecParameters
         }
@@ -96,7 +102,7 @@ final class SoftwareBitstreamPassthrough: SoftwareAudioProducing, @unchecked Sen
             return []
         }
         if burstStart == nil { burstStart = seconds }
-        let bytes: [UInt8]
+        var bytes: [UInt8]
         do {
             bytes = try muxer.write(packet)
         } catch {
@@ -112,6 +118,10 @@ final class SoftwareBitstreamPassthrough: SoftwareAudioProducing, @unchecked Sen
         guard !bytes.isEmpty, let start = burstStart else { return [] }
         burstStart = nil
         let frames = bytes.count / muxer.bytesPerFrame
+        if silentFramesLeft > 0 {
+            silentFramesLeft -= frames
+            bytes = [UInt8](repeating: 0, count: bytes.count)
+        }
         // Stamped in output frames, each burst exactly where the last one ended. Stamps rounded from the
         // container's clock land a frame early or late now and then, and the renderer closes such a gap
         // by stretching the audio, which no receiver can parse as a burst any more. Only a real jump
@@ -173,6 +183,7 @@ final class SoftwareBitstreamPassthrough: SoftwareAudioProducing, @unchecked Sen
         burstStart = nil
         nextSeconds = nil
         nextFrame = nil
+        silentFramesLeft = silentFramesAtStart
         lock.unlock()
         tap.flush()
     }
