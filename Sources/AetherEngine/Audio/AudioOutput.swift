@@ -244,6 +244,13 @@ final class AudioOutput: @unchecked Sendable {
         guard !enabled else { lock.unlock(); return }
         _clockCommandRevision &+= 1
         endPreroll()
+        if _keepsBurstsAcrossPause, commandedRate != 0 || synchronizer.rate != 0 {
+            let at = pauseKeepingBurstsLocked()
+            lock.unlock()
+            EngineLog.emit("[AudioOutput] pause at t=\(String(format: "%.3f", timeline.sourceSeconds(forRenderer: at.seconds))) "
+                           + "(host transport disabled, bitstream: queue cut first)", category: .swPlayback)
+            return
+        }
         let at = synchronizer.currentTime()
         let sourceSeconds = timeline.sourceSeconds(forRenderer: at.seconds)
         // Unconditional: `synchronizer.rate` reads back asynchronously, and a start issued just
@@ -415,8 +422,10 @@ final class AudioOutput: @unchecked Sendable {
     /// The fade-in after a start hits the first samples queued, however far behind the clock they sit.
     ///
     /// With this set, a pause cuts the queue at the next burst boundary that has not played yet, stops
-    /// the clock once that point has passed, and queues the rest again behind real silence. So the flush
-    /// cuts nothing that plays, and both ramps run over zeros. Costs about 150 ms of sound per pause.
+    /// the clock once that point has passed, and queues the rest again behind 300 ms of pause bursts.
+    /// Pause bursts rather than zeros: after zeros a Sonos Beam fell back to "PCM 2.0". Costs about
+    /// 350 ms of sound per pause. On tvOS the renderer had already pulled more than 300 ms, so the cut is
+    /// refused there and only the resume side is protected.
     var keepsBurstsAcrossPause: Bool {
         get { lock.lock(); defer { lock.unlock() }; return _keepsBurstsAcrossPause }
         set { lock.lock(); _keepsBurstsAcrossPause = newValue; if !newValue { deliveredBursts.removeAll() }; lock.unlock() }
@@ -426,13 +435,9 @@ final class AudioOutput: @unchecked Sendable {
     private var deliveredBursts: [CMSampleBuffer] = []
 
     /// How far ahead of the clock the cut goes: past what the renderer has already pulled.
-    static var burstCutLead: Double {
-        ProcessInfo.processInfo.environment["AE_BURST_CUT_LEAD"].flatMap(Double.init) ?? 0.3
-    }
+    static let burstCutLead = 0.3
     /// The silence queued in front of the bursts after a pause, long enough for the fade-in.
-    static var burstResumeSilence: Double {
-        ProcessInfo.processInfo.environment["AE_BURST_RESUME_SILENCE"].flatMap(Double.init) ?? 0.3
-    }
+    static let burstResumeSilence = 0.3
 
     /// Called with `lock` held. Returns the renderer time the clock will stop at, about.
     private func pauseKeepingBurstsLocked() -> CMTime {
@@ -466,7 +471,9 @@ final class AudioOutput: @unchecked Sendable {
             let start = CMTimeConvertScale(stopAt, timescale: CMTimeScale(rate), method: .roundTowardZero)
             let frames = Int(CMTimeSubtract(CMSampleBufferGetPresentationTimeStamp(first), start).seconds * rate)
             if frames > 0 {
-                let zeros = [UInt8](repeating: 0, count: frames * Int(asbd.mBytesPerFrame))
+                let zeros = SoftwareBitstreamPassthrough.pauseBursts(
+                    frames: frames, channels: Int(asbd.mChannelsPerFrame), gapSourceSamples: frames)
+                    ?? [UInt8](repeating: 0, count: frames * Int(asbd.mBytesPerFrame))
                 if let silence = zeros.withUnsafeBytes({
                     AudioSampleBuffers.make(bytes: $0, time: start, formatDescription: format,
                                             sampleCount: frames, compressedPacket: false)

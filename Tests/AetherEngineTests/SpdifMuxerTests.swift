@@ -101,15 +101,15 @@ struct SpdifMuxerTests {
         let stream = try #require(demuxer.stream(at: index))
         let tb = stream.pointee.time_base
         let producer = try SoftwareBitstreamPassthrough(stream: stream, codec: .ac3)
-        // 100 ms cut out after the fourth frame.
+        // 100 ms cut out after the twelfth frame, behind the 300 ms of pause bursts a run starts with.
         let shift = Int64(0.1 * Double(tb.den) / Double(tb.num))
         var stamps: [(start: Int64, frames: Int, firstWord: UInt16)] = []
         var count = 0
-        while let pkt = try demuxer.readPacket(), count < 8 {
+        while let pkt = try demuxer.readPacket(), count < 16 {
             var p: UnsafeMutablePointer<AVPacket>? = pkt
             defer { trackedPacketFree(&p) }
             guard pkt.pointee.stream_index == index else { continue }
-            if count >= 4 { pkt.pointee.pts += shift; pkt.pointee.dts += shift }
+            if count >= 12 { pkt.pointee.pts += shift; pkt.pointee.dts += shift }
             for buffer in producer.decode(packet: pkt) {
                 let block = try #require(CMSampleBufferGetDataBuffer(buffer))
                 var head = [UInt8](repeating: 0, count: 6)
@@ -119,9 +119,10 @@ struct SpdifMuxerTests {
             }
             count += 1
         }
-        #expect(stamps.count == 9)
-        let pause = try #require(stamps.first { $0.firstWord == 3 })
-        #expect(pause.start == 4 * 1536)
+        #expect(stamps.count == 17)
+        #expect(stamps.prefix(10).allSatisfy { $0.firstWord == 3 }, "the lead-in is pause bursts")
+        let pause = try #require(stamps.first { $0.firstWord == 3 && $0.frames == 4800 })
+        #expect(pause.start == 12 * 1536)
         #expect(pause.frames == 4800)
         for (a, b) in zip(stamps, stamps.dropFirst()) { #expect(a.start + Int64(a.frames) == b.start) }
     }

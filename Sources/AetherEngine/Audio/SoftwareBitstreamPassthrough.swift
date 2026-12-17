@@ -30,9 +30,9 @@ final class SoftwareBitstreamPassthrough: SoftwareAudioProducing, @unchecked Sen
     /// The output frame the next burst starts on, nil until the first one and after a flush.
     private var nextFrame: Int64?
     private var loggedPackError = false
-    /// The start of a run goes out as silence: the renderer fades in the first samples it plays, over
-    /// more than 100 ms (`AudioOutput.keepsBurstsAcrossPause`), and a faded burst sends the receiver back
-    /// to PCM. Counted in output frames.
+    /// The start of a run goes out as pause bursts: the renderer fades in the first samples it plays,
+    /// over more than 100 ms (`AudioOutput.keepsBurstsAcrossPause`), and a faded burst sends the receiver
+    /// back to PCM. Counted in output frames.
     private var silentFramesLeft = 0
     private lazy var silentFramesAtStart = Int(AudioOutput.burstResumeSilence * Double(outputSampleRate))
 
@@ -120,7 +120,14 @@ final class SoftwareBitstreamPassthrough: SoftwareAudioProducing, @unchecked Sen
         let frames = bytes.count / muxer.bytesPerFrame
         if silentFramesLeft > 0 {
             silentFramesLeft -= frames
-            bytes = [UInt8](repeating: 0, count: bytes.count)
+            // Pause bursts, not zeros: after zeros a Sonos Beam fell back to "PCM 2.0" for seconds,
+            // behind pause bursts it stayed on Dolby Digital Plus through a seek.
+            if let pause = Self.pauseBursts(frames: frames, channels: codec.channels,
+                                            gapSourceSamples: frames * sourceSampleRate / outputSampleRate) {
+                bytes = pause
+            } else {
+                bytes = [UInt8](repeating: 0, count: bytes.count)
+            }
         }
         // Stamped in output frames, each burst exactly where the last one ended. Stamps rounded from the
         // container's clock land a frame early or late now and then, and the renderer closes such a gap

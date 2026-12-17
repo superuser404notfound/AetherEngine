@@ -1508,7 +1508,15 @@ Those runs predate the decoder in FFmpeg. The activator still runs for a rendere
 - A few seconds of Dolby MAT first. After the HDMI link renegotiated over PCM (a wake from sleep, a channel change) the bursts arrived as PCM, and nothing the app can read tells the two states apart. The engine plays the silent Atmos stream for 4 s, then waits 2 s: bursts that started right after it left the receiver on "No audio" for the whole stream.
 - The sample rate last, after the MAT detour. 192 kHz set before it gave "No audio" for E-AC-3.
 
-**Holes in the stream.** A gap between two frames (up to 1 s, in AC-3, E-AC-3 and DTS) goes out as IEC 61937 pause bursts instead of PCM silence. A pause burst tells the receiver to hold its decoder, so it does not fall back to PCM and search for the format again. TrueHD's eight-channel transport gets none yet. A seek is not such a hole: the renderer is flushed and plays nothing until the new position.
+**Holes in the stream.** A gap between two frames (up to 1 s, in AC-3, E-AC-3 and DTS) goes out as IEC 61937 pause bursts instead of PCM silence. A pause burst tells the receiver to hold its decoder, so it does not fall back to PCM and search for the format again. TrueHD's eight-channel transport gets none yet.
+
+**Seeks and pauses.** The sample-buffer renderer fades its output in and out: over about 25 ms when the clock stops, over more than 100 ms when it starts, and over about 1 ms where a flush cuts. Measured through a loopback device (BlackHole) on a Mac. A fade over a burst destroys it. So the passthrough route does three things:
+
+- After every flush (a seek, a start) the first 300 ms go out as pause bursts, and the fade-in lands on those. Zeros there sent a Sonos Beam to "PCM 2.0" for several seconds. Behind pause bursts it stayed on Dolby Digital Plus through a seek.
+- A pause cuts the renderer's queue 300 ms ahead at a burst boundary and stops the clock once that point has played. On tvOS the renderer had already pulled further than that and refused the cut, so the fade-out still lands on a burst there. The Beam then shows "No audio", not PCM.
+- The bursts it had queued go back in after the stop, behind 300 ms of pause bursts.
+
+A pause costs about 350 ms of sound. On the Beam, Dolby Digital Plus came back about 4 s after a resume, without "PCM 2.0" in between. AC-3 at 48 kHz still showed "PCM 2.0" for a few seconds after a start or a seek before "Dolby 5.1".
 
 So the first sound comes about 6 s after the load, and the session's sample rate preference is handed back when the engine leaves the renderer paths.
 
