@@ -10,7 +10,12 @@ the public-API contract.
 
 ## [Unreleased]
 
-_Nothing yet._
+### Fixed
+
+- **Seeking halfway through an MP3 on the FFmpeg audio host no longer ends the track (AE#1299).**
+  The seek reached the right bytes but a second flush reset the packet times to zero. The audio clock
+  was already at the target, so playback skipped ahead or ran straight to the end. MP3 packets now
+  keep their source time after a seek.
 
 ## [7.80.0] - 2026-12-09
 

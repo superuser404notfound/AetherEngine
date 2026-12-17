@@ -3776,7 +3776,11 @@ public final class Demuxer: @unchecked Sendable {
     /// matters for the ones that ran under a read deadline: a read the deadline cut must not outlive it
     /// (AE#944). Caller holds `accessLock`.
     private func finishByteSpaceRepositionLocked(_ ctx: UnsafeMutablePointer<AVFormatContext>) {
-        avformat_flush(ctx)  // prevents assertion failures in matroskadec.c
+        // The MP3 demuxer sets the running DTS when it seeks. Its packets have no timestamps
+        // of their own, so flushing again would start them at zero against the repositioned clock.
+        if containerFormatName != "mp3" {
+            avformat_flush(ctx)  // prevents assertion failures in matroskadec.c
+        }
         clearLatchedReadStateLocked(ctx)
         resetSubpictureAssembly()  // #651: libavformat just dropped the parsers this stands in for
         lastReadClipIdx = -1  // AE#105: post-seek reads may land mid-clip; require a fresh clean crossing

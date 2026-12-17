@@ -867,6 +867,10 @@ A source that states its priming (an MP4 edit list, a Matroska `CodecDelay`) has
 - Everything else, every custom `IOReader` source and `preferredDecodePath = .software` go to the FFmpeg host.
 - FLAC also leaves AVPlayer in the two cases above, and when its frames carry fewer samples than `STREAMINFO`'s `max_blocksize` (AVPlayer mistimes those, AE#946).
 
+**MP3 seeking (AE#1299).** On the FFmpeg audio host, the first packet after a seek keeps the time
+the MP3 demuxer assigned at the landing. This keeps the audio and the playback clock on the same
+timeline, including for variable bitrate files without a seek table.
+
 See [architecture › Audio-only pipeline](architecture.md#audio-only-pipeline-music-podcasts-audiobooks).
 
 **PCM shapes the bridge decodes.** Signed 8, 16, 24 and 32-bit integer and 32 / 64-bit float PCM, each little and big endian where the shape has an order, plus unsigned 8-bit, G.711 A-law / mu-law, Blu-ray LPCM and DVD LPCM. That covers the 24-bit big-endian PCM camera MOVs record (QuickTime `in24`) and 32-bit WAV. MPEG-1 Layer I (`mp1`) bridges like MP2. All of these need FFmpegBuild 3.15.0; with an older build a track in one of the newer shapes plays silent inside a video file (`audioDelivery` reads `.droppedNoPipeline`).
