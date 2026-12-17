@@ -306,11 +306,11 @@ final class AudioAVPlayerHost {
                 #endif
                 guard let self, let item, item === self.playerItem else { return }
                 self.currentItemReachedEnd = true
-                guard let queued = self.queued else {
+                guard self.queued != nil else {
                     self.didReachEnd = true
                     return
                 }
-                self.moveOnToQueuedItemAfterEnd(queued.item)
+                self.moveOnIfStoppedAtEnd()
             }
         }
 
@@ -361,7 +361,10 @@ final class AudioAVPlayerHost {
         rateObservation = avPlayer.observe(\.rate, options: []) { [weak self] player, _ in
             let r = player.rate
             Task { @MainActor [weak self] in
-                self?.rate = r
+                guard let self else { return }
+                self.rate = r
+                // A player that stops after the end, with an item still queued, did not move on to it.
+                if r == 0 { self.moveOnIfStoppedAtEnd() }
             }
         }
 
@@ -535,19 +538,28 @@ final class AudioAVPlayerHost {
         if itemDuration.isFinite, itemDuration > 0 { duration = itemDuration }
         currentTime = 0
         attachItemObservers(to: next.item)
-        // A player that had stopped at the previous end comes out of `moveOnToQueuedItemAfterEnd` paused.
+        // A player that had stopped at the previous end comes out of `moveOnIfStoppedAtEnd` paused.
         // The engine still asked to play.
         if transportIntentPlaying, avPlayer.rate == 0 { avPlayer.play() }
         EngineLog.emit("[AudioAVPlayerHost] AE#1288 crossed into the queued item", category: .swPlayback)
         crossedIntoNext &+= 1
     }
 
-    /// The current item ended with an item queued. A player that already moved on has made it current, and
-    /// the crossing follows. One that was stopped at the end before the item was queued does not move on by
-    /// itself (seen on macOS with the item still listed, or dropped with the queue left empty). It is put on
-    /// the item here, so it crosses like any other join.
-    private func moveOnToQueuedItemAfterEnd(_ next: AVPlayerItem) {
-        if avPlayer.currentItem === next { return }
+    /// The current item ended with an item queued. Normally the item was queued before the end, so
+    /// AVFoundation found `actionAtItemEnd` at `.advance` and moves on by itself, keeping the rate. That
+    /// advance carries the join, and the current-item change promotes the item. Touching the queue there
+    /// starts the item cold, a 64 to 108 ms gap measured with `aetherctl gapless`.
+    ///
+    /// An item queued after AVFoundation already finished the current one (the end raced the insert) sees
+    /// `.pause` instead. The player then stops at the end, rate 0, with the item listed behind the ended
+    /// one or dropped. Only that stopped player, or an item no longer listed, gets the item put on here.
+    /// The end handler and the rate observer both call this, so whichever comes second sees the stop.
+    private func moveOnIfStoppedAtEnd() {
+        guard currentItemReachedEnd, let next = queued?.item, avPlayer.currentItem !== next else { return }
+        let listed = avPlayer.items().contains(next)
+        if listed, avPlayer.rate != 0 { return }
+        EngineLog.emit("[AudioAVPlayerHost] AE#1288 the player stopped at the end with an item queued (listed=\(listed)); moving on to it",
+                       category: .swPlayback)
         // `advanceToNextItem()` makes the item current here, but the stopped player then empties its queue
         // and waits with no item (measured on macOS). Rebuilding the queue around it, as `load` does, plays.
         avPlayer.removeAllItems()
@@ -560,7 +572,6 @@ final class AudioAVPlayerHost {
             endWithQueuedItemStranded(next)
             return
         }
-        EngineLog.emit("[AudioAVPlayerHost] AE#1288 moved on to an item queued after the end", category: .swPlayback)
     }
 
     /// The player cannot move on to the queued item. It is dropped, and the end is published, so the engine
