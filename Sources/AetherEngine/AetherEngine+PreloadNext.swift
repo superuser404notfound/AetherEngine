@@ -66,6 +66,8 @@ struct PreparedNext: @unchecked Sendable {
     let audioStreamIndex: Int32
     let sampleRate: Int32
     let channelLayout: PreloadChannelLayout
+    /// The item's own header store when it brought headers, nil when it inherits the session's.
+    let requestHeaders: RequestHeaderStore?
 }
 
 /// What the demux loop needs to open a network item at the join, the way the preparation opened it.
@@ -107,6 +109,8 @@ struct AudioJoinHandover {
     let item: PreloadItem
     let generation: UInt64
     let format: PreloadAudioFormat
+    /// The item's own header store, adopted as the session's at the crossing. Nil inherits.
+    let requestHeaders: RequestHeaderStore?
 }
 
 /// What the engine does when the current item reaches its end.
@@ -127,7 +131,7 @@ extension AetherEngine {
     /// Returns true when the item was staged.
     @discardableResult
     public func preloadNext(_ item: PreloadItem) -> Bool {
-        if preloadJoinIsCommitted {
+        guard withdrawHandedOverItem() else {
             EngineLog.emit("[AetherEngine] preloadNext refused: the engine already committed to the staged item (token=\(item.token))", category: .engine)
             return false
         }
@@ -147,7 +151,7 @@ extension AetherEngine {
     /// engine committed to the item in the last seconds of the current one. That item then plays.
     @discardableResult
     public func cancelPreloadedNext() -> Bool {
-        if preloadJoinIsCommitted {
+        guard withdrawHandedOverItem() else {
             EngineLog.emit("[AetherEngine] cancelPreloadedNext refused: the engine already committed to the staged item", category: .engine)
             return false
         }
@@ -155,9 +159,25 @@ extension AetherEngine {
         return true
     }
 
-    /// The FFmpeg audio host committed to the handed-over item. Only `load` and `stop` undo that.
-    var preloadJoinIsCommitted: Bool {
-        audioJoinHandover != nil && audioHost?.hasCommittedJoin == true
+    /// Takes a handed-over item back from the FFmpeg audio host. False, with the handover and the slot
+    /// untouched, when the host already committed to it. The host decides that in one locked step, so
+    /// a commit racing this call either lands first and refuses it, or finds the item gone.
+    /// Only `load` and `stop` undo a committed join.
+    func withdrawHandedOverItem() -> Bool {
+        guard let handover = audioJoinHandover else { return true }
+        #if DEBUG
+        beforeHandoverWithdrawForTesting?()
+        #endif
+        switch audioHost?.withdrawNextSource() {
+        case .refused?:
+            return false
+        case .withdrawn(let demuxer)?:
+            audioJoinHandover = nil
+            Self.discard(demuxer, token: handover.item.token, observer: preloadPreparationObserverForTesting)
+            return true
+        case nil:
+            return true
+        }
     }
 
     /// Cancels a preparation in flight, closes a prepared demuxer and empties the slot.
@@ -216,7 +236,10 @@ extension AetherEngine {
         let currentFormat = currentAudioOnlyFormat
         let options = loadedOptions
         // The same profile `load` opens with (probe budget, sequential origin, decryption, session headers).
-        let profile = playbackOpenProfile(options: options)
+        // An item that brings its own headers opens with them instead of the session's store.
+        let itemHeaders = item.httpHeaders.isEmpty ? nil : RequestHeaderStore(item.httpHeaders)
+        let profile = itemHeaders.map { playbackOpenProfile(options: options).withRequestHeaders($0) }
+            ?? playbackOpenProfile(options: options)
         let observer = preloadPreparationObserverForTesting
         let task = Task { @MainActor [weak self] in
             let outcome = await Self.probePreload(item: item, probe: probe, profile: profile, options: options,
@@ -247,7 +270,7 @@ extension AetherEngine {
             self.preparedNext = PreparedNext(
                 item: item, hostKind: route.hostKind, join: join, demuxer: keepsDemuxer ? probe : nil, reopen: reopen,
                 audioStreamIndex: outcome.audioStreamIndex, sampleRate: format.sampleRate,
-                channelLayout: format.channelLayout)
+                channelLayout: format.channelLayout, requestHeaders: itemHeaders)
             self.preloadedNext = .ready(token: item.token, join: join)
             self.handPreparedNextToAudioHost()
         }
@@ -337,7 +360,8 @@ extension AetherEngine {
         }
         audioJoinHandover = AudioJoinHandover(
             item: prepared.item, generation: loadGeneration,
-            format: PreloadAudioFormat(sampleRate: prepared.sampleRate, channelLayout: prepared.channelLayout))
+            format: PreloadAudioFormat(sampleRate: prepared.sampleRate, channelLayout: prepared.channelLayout),
+            requestHeaders: prepared.requestHeaders)
     }
 
     /// The FFmpeg audio host's clock passed into the handed-over item, which the engine now describes.
@@ -351,8 +375,13 @@ extension AetherEngine {
         audioJoinHandover = nil
         // Reloads, the audio tap and the request headers read these, and they now mean the new item.
         loadedURL = handover.item.url
-        setLoadedHTTPHeaders(handover.item.httpHeaders)
-        sessionRequestHeaders.replace(handover.item.httpHeaders)
+        // An item with its own headers brings its own store, which its reader already reads. It becomes
+        // the session's, so `updateRequestHeaders` reaches that reader. Without headers the item inherits.
+        if let store = handover.requestHeaders {
+            setLoadedHTTPHeaders(handover.item.httpHeaders)
+            sessionRequestHeaders = store
+            relayCredentialRefusals(of: store)
+        }
         setLoadedNormalizationGain(handover.item.normalizationGainDB)
         if host.duration > 0 { duration = host.duration }
         audioTracks = host.activeAudioTrackInfos

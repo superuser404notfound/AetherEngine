@@ -3030,6 +3030,10 @@ public final class AetherEngine: ObservableObject {
     var currentAudioOnlyFormat: PreloadAudioFormat?
     /// The next item the FFmpeg audio host holds for a gapless join, until it crosses into it.
     var audioJoinHandover: AudioJoinHandover?
+    #if DEBUG
+    /// Runs between a cancel or replace deciding to withdraw the handed-over item and the host's answer.
+    var beforeHandoverWithdrawForTesting: (() -> Void)?
+    #endif
     var preloadPreparationObserverForTesting: (@Sendable (PreloadPreparationStep) -> Void)?
 
     /// Separates cache lifecycle callbacks from superseding sessions.

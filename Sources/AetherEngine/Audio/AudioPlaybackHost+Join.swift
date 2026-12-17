@@ -19,6 +19,11 @@ struct AudioEnqueueMark {
 
 enum AudioJoinOutcome { case joined, notJoined, supersededBySeek, stopped }
 
+enum AudioNextSourceWithdrawal {
+    case refused
+    case withdrawn(Demuxer?)
+}
+
 /// AE#1288: the FFmpeg audio host continues into a handed-over next item at the current item's end of
 /// file, on the same renderer and the same clock, its first sample on the sample after the last one.
 extension AudioPlaybackHost {
@@ -62,13 +67,21 @@ extension AudioPlaybackHost {
     /// `clearNextSource()` and `setNextSource` refuse.
     var hasCommittedJoin: Bool { chain.isCommitted }
 
-    /// Withdraws a next item the loop has not committed to. Returns its demuxer for closing (nil for a
-    /// network item not opened yet, and nil when the join is committed, which leaves it in place).
-    func clearNextSource() -> Demuxer? {
+    /// Withdraws a next item the loop has not committed to, deciding in the same locked step as the
+    /// loop's commit. `.withdrawn` carries its demuxer for closing (nil for a network item not opened
+    /// yet, or when nothing was pending). `.refused` leaves a committed item in place.
+    func withdrawNextSource() -> AudioNextSourceWithdrawal {
         let cleared = chain.clearPending()
-        guard let source = cleared.source else { return nil }
+        if cleared.refused { return .refused }
+        guard let source = cleared.source else { return .withdrawn(nil) }
         source.build?.producer.close()
-        if case .demuxer(let demuxer) = source.origin { return demuxer }
+        if case .demuxer(let demuxer) = source.origin { return .withdrawn(demuxer) }
+        return .withdrawn(nil)
+    }
+
+    /// `withdrawNextSource()` for callers that tear the session down anyway (`load`, `stop`).
+    func clearNextSource() -> Demuxer? {
+        if case .withdrawn(let demuxer) = withdrawNextSource() { return demuxer }
         return nil
     }
 

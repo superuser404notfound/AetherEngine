@@ -977,7 +977,7 @@ An audio-only host calls this while the current track plays, so an album can mov
 | `AetherEngine.cancelPreloadedNext()` | Drops the staged item and returns `true` (discardable). Safe at any time. Returns `false`, changing nothing, once the engine committed to the staged item. |
 | `AetherEngine.preloadedNext` | `PreloadState`, published. `.none`, `.preparing(token:)`, `.ready(token:join:)` or `.failed(token:)`. |
 | `AetherEngine.didAdvanceToPreloaded` | `AnyPublisher<String, Never>`. Sends the token once the engine has moved to the preloaded item. Never sends for an item a later `load()` or `stop()` replaced. |
-| `PreloadItem` | `url`, `token`, `httpHeaders`, `normalizationGainDB`, `nowPlayingInfo`, `externalMetadata`. The token is the host's own key and comes back unchanged. |
+| `PreloadItem` | `url`, `token`, `httpHeaders`, `normalizationGainDB`, `nowPlayingInfo`, `externalMetadata`. The token is the host's own key and comes back unchanged. Empty `httpHeaders` (the default) means the item uses the session's headers. Non-empty headers are the item's own, it opens with them, and they become the session's headers once it plays. |
 | `PreloadJoin` | `.gapless` (the next item starts on the sample after the last) or `.fallback` (the engine loads it when the current one ends, so a short gap is possible). |
 
 The engine commits to the next item in the last seconds of the current one. From then on `cancelPreloadedNext()` and a replacing `preloadNext(_:)` return `false`, and the staged item plays.

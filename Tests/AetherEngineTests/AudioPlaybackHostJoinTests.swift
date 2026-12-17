@@ -206,20 +206,25 @@ struct AudioPlaybackHostJoinTests {
         var all: [PreloadPreparationStep] { lock.lock(); defer { lock.unlock() }; return steps }
     }
 
-    private func engineSession(_ url: URL, autoplay: Bool) async throws -> AetherEngine {
+    private func engineSession(_ url: URL, autoplay: Bool, headers: [String: String] = [:]) async throws
+        -> AetherEngine {
         let engine = try AetherEngine()
         var options = LoadOptions()
         options.audioOnly = true
         options.autoplay = autoplay
+        options.httpHeaders = headers
         options.preferredDecodePath = .software
         _ = try await engine.load(url: url, options: options)
         #expect(engine.playbackBackend == .audio)
         return engine
     }
 
-    @Test("the engine hands a gapless item to the host and advances at the crossing", .timeLimit(.minutes(3)))
-    func engineAdvancesAtCrossing() async throws {
-        let engine = try await engineSession(try GaplessAudioFixture.writeFLAC(seconds: 2), autoplay: false)
+    @Test("the engine hands a gapless item to the host and advances at the crossing", .timeLimit(.minutes(3)),
+          arguments: [[String: String](), ["Authorization": "Bearer b"]])
+    func engineAdvancesAtCrossing(itemHeaders: [String: String]) async throws {
+        let sessionHeaders = ["Authorization": "Bearer a"]
+        let engine = try await engineSession(try GaplessAudioFixture.writeFLAC(seconds: 2), autoplay: false,
+                                             headers: sessionHeaders)
         defer { engine.stop() }
         var advanced: [String] = []
         var states: [PlaybackState] = []
@@ -229,8 +234,8 @@ struct AudioPlaybackHostJoinTests {
         let discarded = StepLog()
         engine.preloadPreparationObserverForTesting = { discarded.append($0) }
         let nextURL = try GaplessAudioFixture.writeFLAC(seconds: 1.5)
-        engine.preloadNext(PreloadItem(url: nextURL, token: "b", normalizationGainDB: -6.5,
-                                       nowPlayingInfo: ["title": "B"]))
+        engine.preloadNext(PreloadItem(url: nextURL, token: "b", httpHeaders: itemHeaders,
+                                       normalizationGainDB: -6.5, nowPlayingInfo: ["title": "B"]))
         try await waitFor { engine.preloadedNext != .preparing(token: "b") }
         #expect(engine.preloadedNext == .ready(token: "b", join: .gapless))
         #expect(engine.preparedNext == nil)
@@ -247,6 +252,10 @@ struct AudioPlaybackHostJoinTests {
         // Reloads, the tap and the request headers now open the item that plays.
         #expect(engine.loadedURL == nextURL)
         #expect(engine.loadedOptions.normalizationGainDB == -6.5)
+        // Empty item headers inherit the session's. An item's own headers become the session's.
+        let expectedHeaders = itemHeaders.isEmpty ? sessionHeaders : itemHeaders
+        #expect(engine.loadedOptions.httpHeaders == expectedHeaders)
+        #expect(engine.sessionRequestHeaders.current == expectedHeaders)
         // The item that just started is not reported as thrown away.
         #expect(!discarded.all.contains(.discarded(token: "b")))
     }
@@ -291,11 +300,41 @@ struct AudioPlaybackHostJoinTests {
         defer { engine.stop(); _ = cancellables }
         #expect(engine.cancelPreloadedNext() == false)
         #expect(engine.preloadedNext == .ready(token: "b", join: .gapless))
+        #expect(engine.audioJoinHandover?.item.token == "b")
         try await waitFor { !advanced().isEmpty || states().contains(.ended) }
         #expect(advanced() == ["b"])
         #expect(!states().contains(.ended))
         // After the crossing the slot is empty, so a cancel has nothing to refuse.
         #expect(engine.cancelPreloadedNext() == true)
+    }
+
+    @Test("a cancel racing the commit is refused when the commit lands first", .timeLimit(.minutes(3)))
+    func cancelRacingTheCommitIsRefused() async throws {
+        let engine = try await engineSession(try GaplessAudioFixture.writeFLAC(seconds: 5), autoplay: false)
+        defer { engine.stop() }
+        var advanced: [String] = []
+        var states: [PlaybackState] = []
+        var cancellables = Set<AnyCancellable>()
+        engine.didAdvanceToPreloaded.sink { advanced.append($0) }.store(in: &cancellables)
+        engine.$state.sink { states.append($0) }.store(in: &cancellables)
+        engine.preloadNext(PreloadItem(url: try GaplessAudioFixture.writeFLAC(seconds: 1.5), token: "b"))
+        try await waitFor { engine.preloadedNext != .preparing(token: "b") }
+        try await waitFor { engine.audioHost?.pendingNextIsBuiltForTesting == true }
+        // The engine has decided to withdraw. Hold it there until the loop commits, which needs no
+        // main actor once the producer is built, so the host's answer is the only thing left to decide.
+        let host = try #require(engine.audioHost)
+        engine.beforeHandoverWithdrawForTesting = {
+            for _ in 0..<6000 where host.joinCommitsForTesting == 0 { usleep(5_000) }
+        }
+        engine.play()
+        #expect(engine.cancelPreloadedNext() == false)
+        engine.beforeHandoverWithdrawForTesting = nil
+        #expect(host.joinCommitsForTesting == 1)
+        #expect(engine.audioJoinHandover?.item.token == "b")
+        #expect(engine.preloadedNext == .ready(token: "b", join: .gapless))
+        try await waitFor { !advanced.isEmpty || states.contains(.ended) }
+        #expect(advanced == ["b"])
+        #expect(!states.contains(.ended))
     }
 
     @Test("seekBackAfterCommitKeepsCommittedItem: a seek into the first item retakes the same next item",

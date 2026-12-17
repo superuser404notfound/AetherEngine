@@ -676,7 +676,9 @@ final class AudioPlaybackHost {
                 }
                 // Demuxer EOF is NOT end-of-track: renderer still has up to maxBufferAhead seconds queued.
                 // Wait for the clock to play through before signaling end, else host advances seconds early.
-                if (audioOutput?.currentTimeSeconds ?? mark.end) >= mark.end - 0.25 { break }
+                // A paused session with a next item staged does not end here, it joins on play.
+                let joinWaitsForPlay = !isPlaying() && (chain.hasPending || chain.isCommitted)
+                if !joinWaitsForPlay, (audioOutput?.currentTimeSeconds ?? mark.end) >= mark.end - 0.25 { break }
                 autoreleasepool {
                     Thread.sleep(forTimeInterval: 0.1)
                 }
