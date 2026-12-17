@@ -325,7 +325,7 @@ extension AetherEngine {
             self.preloadedNext = .ready(token: item.token, join: join)
             if join == .fallback {
                 observer?(.fallbackRewarmStarted(token: item.token))
-                Task.detached(priority: .utility) {
+                BlockingWork.detached(priority: .utility) {
                     _ = await AetherEngine.prewarm(url: item.url, httpHeaders: item.httpHeaders)
                 }
             }
