@@ -17,18 +17,46 @@ struct AudioOnlyRouteDecisionTests {
         #expect(route.hostKind == .ffmpeg)
     }
 
-    @Test("a software preference on an AVPlayer-playable codec is named", .timeLimit(.minutes(3)))
-    func softwareAskIsNamed() {
-        // Same checks the route runs, with the codec AVPlayer plays and the preference flipped.
-        let native = AetherEngine.audioOnlyUsesAVPlayer(
-            codecID: AV_CODEC_ID_AAC, isCustomSource: false, flacBlocksTooSmall: false,
-            flacFramesMistimed: false, flacSeeksMisplaced: false, preferred: .software)
-        #expect(native == false)
-        let note = AudioOnlyRouteDecision(
-            useNativeAudio: false, hostAskedSoftware: true,
-            dispatchLogNote: " (host asked for the software path, #461)", audioCodecID: AV_CODEC_ID_AAC)
-        #expect(note.hostAskedSoftware)
-        #expect(note.hostKind == .ffmpeg)
+    @Test("a real WAV goes to AVPlayer on automatic and names the host's software ask", .timeLimit(.minutes(3)))
+    func softwareAskIsNamed() throws {
+        let file = try GaplessAudioFixture.writeWAV(seconds: 0.5)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let probe = Demuxer()
+        try probe.open(url: file)
+        defer { probe.close() }
+        let index = probe.audioStreamIndex
+        #expect(index >= 0)
+
+        let automatic = AetherEngine.audioOnlyRoute(
+            probe: probe, probeOpened: true, streamIndex: index,
+            isCustomSource: false, url: file, preferred: .automatic)
+        #expect(automatic.audioCodecID == AV_CODEC_ID_PCM_S16LE)
+        #expect(automatic.useNativeAudio)
+        #expect(automatic.hostKind == .avPlayer)
+        #expect(automatic.hostAskedSoftware == false)
+
+        let software = AetherEngine.audioOnlyRoute(
+            probe: probe, probeOpened: true, streamIndex: index,
+            isCustomSource: false, url: file, preferred: .software)
+        #expect(software.useNativeAudio == false)
+        #expect(software.hostKind == .ffmpeg)
+        #expect(software.hostAskedSoftware)
+        #expect(software.dispatchLogNote.contains("(host asked for the software path, #461)"))
+    }
+
+    @Test("a raw FLAC file goes to FFmpeg, CoreMedia misplaces its seeks", .timeLimit(.minutes(3)))
+    func rawFLACLeavesAVPlayer() throws {
+        let file = try GaplessAudioFixture.writeFLAC(seconds: 0.5)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let probe = Demuxer()
+        try probe.open(url: file)
+        defer { probe.close() }
+        let route = AetherEngine.audioOnlyRoute(
+            probe: probe, probeOpened: true, streamIndex: probe.audioStreamIndex,
+            isCustomSource: false, url: file, preferred: .automatic)
+        #expect(route.audioCodecID == AV_CODEC_ID_FLAC)
+        #expect(route.useNativeAudio == false)
+        #expect(route.dispatchLogNote.contains("CoreMedia misplaces its seeks"))
     }
 
     @Test("hostKind maps useNativeAudio", .timeLimit(.minutes(3)))
