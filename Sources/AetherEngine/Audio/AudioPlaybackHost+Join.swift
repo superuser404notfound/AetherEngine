@@ -25,34 +25,48 @@ extension AudioPlaybackHost {
 
     /// Hands the host the item to continue into at the current item's end of file. The host owns the
     /// source from here on and closes it on stop, on `clearNextSource()` or when a join cannot use it.
-    func setNextSource(_ origin: AudioNextSourceOrigin, audioStreamIndex: Int32, normalizationGainDB: Double?) {
+    /// False, with the source closed, when the host already committed to another next item.
+    @discardableResult
+    func setNextSource(_ origin: AudioNextSourceOrigin, audioStreamIndex: Int32, normalizationGainDB: Double?,
+                       token: String? = nil) -> Bool {
+        let source = AudioNextSource(origin: origin, audioStreamIndex: audioStreamIndex,
+                                     normalizationGainDB: normalizationGainDB, token: token)
         guard case .demuxer(let demuxer) = origin else {
-            chain.setPending(AudioNextSource(origin: origin, audioStreamIndex: audioStreamIndex,
-                                             normalizationGainDB: normalizationGainDB), building: false).closing?.close()
-            return
+            let set = chain.setPending(source, building: false)
+            set.closing?.close()
+            return set.accepted
         }
-        let set = chain.setPending(AudioNextSource(origin: origin, audioStreamIndex: audioStreamIndex,
-                                                   normalizationGainDB: normalizationGainDB), building: true)
+        let set = chain.setPending(source, building: true)
         set.closing?.close()
-        // An open item gets its producer now, while the current one plays: built at its end of file, the
+        guard set.accepted else { return false }
+        // An open item gets its producer now, while the current one plays. Built at its end of file, the
         // main actor would sit between the last sample and the next one, and a busy main actor there is
-        // a gap (measured on a loaded test runner: 0.89 s).
+        // a gap (0.89 s on a loaded test runner).
         let chain = chain
         Task { @MainActor [weak self] in
             let build = await self?.buildJoinProducer(demuxer: demuxer, streamIndex: audioStreamIndex,
                                                       normalizationGainDB: normalizationGainDB)
             if !chain.attachBuild(build, serial: set.serial) { build?.producer.close() }
         }
+        return true
     }
 
-    func setNextSource(demuxer: Demuxer, audioStreamIndex: Int32, normalizationGainDB: Double?) {
-        setNextSource(.demuxer(demuxer), audioStreamIndex: audioStreamIndex, normalizationGainDB: normalizationGainDB)
+    @discardableResult
+    func setNextSource(demuxer: Demuxer, audioStreamIndex: Int32, normalizationGainDB: Double?,
+                       token: String? = nil) -> Bool {
+        setNextSource(.demuxer(demuxer), audioStreamIndex: audioStreamIndex,
+                      normalizationGainDB: normalizationGainDB, token: token)
     }
 
-    /// Withdraws a next item the loop has not switched to yet. Returns its demuxer for closing (nil for
-    /// a network item not opened yet). Once the loop switched, the join stands and this returns nil.
+    /// Whether the loop committed to the next item. From then on the join is final and
+    /// `clearNextSource()` and `setNextSource` refuse.
+    var hasCommittedJoin: Bool { chain.isCommitted }
+
+    /// Withdraws a next item the loop has not committed to. Returns its demuxer for closing (nil for a
+    /// network item not opened yet, and nil when the join is committed, which leaves it in place).
     func clearNextSource() -> Demuxer? {
-        guard let source = chain.clearPending() else { return nil }
+        let cleared = chain.clearPending()
+        guard let source = cleared.source else { return nil }
         source.build?.producer.close()
         if case .demuxer(let demuxer) = source.origin { return demuxer }
         return nil
@@ -100,14 +114,22 @@ extension AudioPlaybackHost {
         buildProducer: @Sendable (Demuxer, Int32, Double?) -> AudioProducerBuild?,
         networkPhaseSink: (@Sendable (ReaderNetworkPhase) -> Void)?,
         generation: UInt64,
+        isPlaying: @Sendable () -> Bool,
+        seekSettled: @Sendable () -> Bool,
         stopRequested: @Sendable () -> Bool,
         seekGeneration: @Sendable () -> UInt64,
         clockArmed: @Sendable () -> Bool,
         mark: inout AudioEnqueueMark
     ) -> AudioJoinOutcome {
-        guard let aOut = audioOutput, let taken = chain.takePending() else { return .notJoined }
+        // A paused session joins on play. A source taken now would only be given back.
+        guard isPlaying(), let aOut = audioOutput, let taken = chain.takePending() else { return .notJoined }
         var source = taken.source
         let serial = taken.serial
+
+        func abandon() {
+            chain.releaseTaken()
+            source.close()
+        }
 
         func giveBack() -> AudioJoinOutcome {
             if !chain.giveBack(source, serial: serial) { source.close() }
@@ -119,11 +141,12 @@ extension AudioPlaybackHost {
         case .demuxer(let open):
             demuxer = open
         case .reopen(let reopen):
-            // Opened on the demux thread on purpose: the current item is read to its end, and the renderer
+            // Opened on the demux thread on purpose. The current item is read to its end, and the renderer
             // still plays up to the loop's lead of it while this open runs.
             let opened = Demuxer()
             guard chain.setInFlight(opened) else {
                 opened.close()
+                chain.releaseTaken()
                 return .stopped
             }
             do {
@@ -131,6 +154,7 @@ extension AudioPlaybackHost {
             } catch {
                 chain.setInFlight(nil)
                 opened.close()
+                abandon()
                 EngineLog.emit("[AudioHost] AE#1288 next item did not open (\(error)); the current item ends without a join",
                                category: .swPlayback)
                 return stopRequested() ? .stopped : .notJoined
@@ -140,7 +164,7 @@ extension AudioPlaybackHost {
             source.origin = .demuxer(opened)
             demuxer = opened
             if stopRequested() {
-                source.close()
+                abandon()
                 return .stopped
             }
         }
@@ -155,7 +179,7 @@ extension AudioPlaybackHost {
             build = existing
         } else {
             guard let made = buildProducer(demuxer, source.audioStreamIndex, source.normalizationGainDB) else {
-                source.close()
+                abandon()
                 if stopRequested() { return .stopped }
                 EngineLog.emit("[AudioHost] AE#1288 no decoder for the next item; the current item ends without a join",
                                category: .swPlayback)
@@ -180,14 +204,14 @@ extension AudioPlaybackHost {
             av_packet_free_safe(packet)
         }
         if stopRequested() {
-            source.close()
+            abandon()
             return .stopped
         }
         if seekGeneration() != generation { return giveBack() }
         guard let first = primed.first, CMSampleBufferGetPresentationTimeStamp(first).isNumeric else {
             EngineLog.emit("[AudioHost] AE#1288 next item produced no audio; the current item ends without a join",
                            category: .swPlayback)
-            source.close()
+            abandon()
             return .notJoined
         }
         // The renderer takes no new format without a flush (`rendererAcceptsFormatChange`). The
@@ -201,7 +225,7 @@ extension AudioPlaybackHost {
                equalityMaskOut: nil) {
             EngineLog.emit("[AudioHost] AE#1288 next item decodes to another output format; the current item ends without a join",
                            category: .swPlayback)
-            source.close()
+            abandon()
             return .notJoined
         }
 
@@ -216,11 +240,14 @@ extension AudioPlaybackHost {
             route: build.route, takesAtmosActivator: build.takesAtmosActivator, duration: demuxer.duration,
             normalizationGainDB: source.normalizationGainDB,
             timeline: AudioJoinTimeline.make(lastEnqueuedEnd: boundary, nextFirstPTS: firstPTS.seconds),
-            ptsShift: shift)
+            ptsShift: shift, token: source.token)
         let epoch = aOut.epoch
-        switch chain.commit(item, serial: serial, seekIsCurrent: { seekGeneration() == generation }) {
+        // A seek still repositioning may have left this end of file stale, so the seek wins.
+        switch chain.commit(item, serial: serial, seekIsCurrent: {
+            seekGeneration() == generation && seekSettled() && isPlaying()
+        }) {
         case .cancelled:
-            source.close()
+            abandon()
             return stopRequested() ? .stopped : .notJoined
         case .supersededBySeek:
             return giveBack()

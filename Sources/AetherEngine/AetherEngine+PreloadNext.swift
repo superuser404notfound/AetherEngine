@@ -121,21 +121,43 @@ extension AetherEngine {
     /// `load` has returned. A second call replaces the first. When the current item ends, the engine
     /// moves to this one on its own and `didAdvanceToPreloaded` fires with its token. On a session that
     /// is not audio-only VOD the state goes to `.failed` and the host keeps driving `load` itself.
-    public func preloadNext(_ item: PreloadItem) {
+    ///
+    /// In the last seconds of the current item the engine commits to the staged one. From then on a
+    /// replacing call is refused, returns false and leaves the slot as it is, and the staged item plays.
+    /// Returns true when the item was staged.
+    @discardableResult
+    public func preloadNext(_ item: PreloadItem) -> Bool {
+        if preloadJoinIsCommitted {
+            EngineLog.emit("[AetherEngine] preloadNext refused: the engine already committed to the staged item (token=\(item.token))", category: .engine)
+            return false
+        }
         guard playbackBackend == .audio, !isLive, customReader == nil else {
             EngineLog.emit("[AetherEngine] preloadNext refused: not an audio-only VOD session (token=\(item.token))", category: .engine)
             dropPreload()
             preloadedNext = .failed(token: item.token)
-            return
+            return false
         }
         dropPreload()
         preloadedNext = .preparing(token: item.token)
         startPreparation(item)
+        return true
     }
 
-    /// Drops the preloaded item. Safe to call at any time.
-    public func cancelPreloadedNext() {
+    /// Drops the preloaded item. Safe to call at any time. Returns false, changing nothing, once the
+    /// engine committed to the item in the last seconds of the current one. That item then plays.
+    @discardableResult
+    public func cancelPreloadedNext() -> Bool {
+        if preloadJoinIsCommitted {
+            EngineLog.emit("[AetherEngine] cancelPreloadedNext refused: the engine already committed to the staged item", category: .engine)
+            return false
+        }
         dropPreload()
+        return true
+    }
+
+    /// The FFmpeg audio host committed to the handed-over item. Only `load` and `stop` undo that.
+    var preloadJoinIsCommitted: Bool {
+        audioJoinHandover != nil && audioHost?.hasCommittedJoin == true
     }
 
     /// Cancels a preparation in flight, closes a prepared demuxer and empties the slot.
@@ -307,16 +329,31 @@ extension AetherEngine {
             return
         }
         preparedNext = nil
-        host.setNextSource(origin, audioStreamIndex: prepared.audioStreamIndex,
-                           normalizationGainDB: prepared.item.normalizationGainDB)
+        guard host.setNextSource(origin, audioStreamIndex: prepared.audioStreamIndex,
+                                 normalizationGainDB: prepared.item.normalizationGainDB,
+                                 token: prepared.item.token) else {
+            EngineLog.emit("[AetherEngine] AE#1288 the audio host refused the next item, it is committed to another (token=\(prepared.item.token))", category: .engine)
+            return
+        }
         audioJoinHandover = AudioJoinHandover(
             item: prepared.item, generation: loadGeneration,
             format: PreloadAudioFormat(sampleRate: prepared.sampleRate, channelLayout: prepared.channelLayout))
     }
 
-    /// The FFmpeg audio host's clock passed into the handed-over item: the engine now describes it.
+    /// The FFmpeg audio host's clock passed into the handed-over item, which the engine now describes.
     func audioHostCrossedIntoNext(_ host: AudioPlaybackHost) {
-        guard audioHost === host, let handover = audioJoinHandover else { return }
+        guard audioHost === host, let handover = audioJoinHandover,
+              handover.item.token == host.lastCrossedToken else {
+            EngineLog.emit("[AetherEngine] AE#1288 crossing into \(host.lastCrossedToken ?? "nil") matches no handover", category: .engine)
+            return
+        }
+        // Cleared first, so the advance's drop does not report the item that just started as discarded.
+        audioJoinHandover = nil
+        // Reloads, the audio tap and the request headers read these, and they now mean the new item.
+        loadedURL = handover.item.url
+        setLoadedHTTPHeaders(handover.item.httpHeaders)
+        sessionRequestHeaders.replace(handover.item.httpHeaders)
+        setLoadedNormalizationGain(handover.item.normalizationGainDB)
         if host.duration > 0 { duration = host.duration }
         audioTracks = host.activeAudioTrackInfos
         activeAudioDecoder = Self.softwareAudioDecoderLabel(

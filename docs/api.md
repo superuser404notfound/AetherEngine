@@ -973,14 +973,16 @@ An audio-only host calls this while the current track plays, so an album can mov
 
 | Symbol | Contract |
 | --- | --- |
-| `AetherEngine.preloadNext(_:)` | Stages one item. A second call replaces the first. Works on an audio-only VOD session loaded from a URL. On any other session (none, video, live, custom source) `preloadedNext` goes to `.failed` and the host keeps driving `load()` itself. |
-| `AetherEngine.cancelPreloadedNext()` | Drops the staged item. Safe at any time. |
+| `AetherEngine.preloadNext(_:)` | Stages one item and returns `true` (discardable). A second call replaces the first. Works on an audio-only VOD session loaded from a URL. On any other session (none, video, live, custom source) it returns `false`, `preloadedNext` goes to `.failed` and the host keeps driving `load()` itself. Also returns `false`, changing nothing, once the engine committed to the staged item. |
+| `AetherEngine.cancelPreloadedNext()` | Drops the staged item and returns `true` (discardable). Safe at any time. Returns `false`, changing nothing, once the engine committed to the staged item. |
 | `AetherEngine.preloadedNext` | `PreloadState`, published. `.none`, `.preparing(token:)`, `.ready(token:join:)` or `.failed(token:)`. |
 | `AetherEngine.didAdvanceToPreloaded` | `AnyPublisher<String, Never>`. Sends the token once the engine has moved to the preloaded item. Never sends for an item a later `load()` or `stop()` replaced. |
 | `PreloadItem` | `url`, `token`, `httpHeaders`, `normalizationGainDB`, `nowPlayingInfo`, `externalMetadata`. The token is the host's own key and comes back unchanged. |
 | `PreloadJoin` | `.gapless` (the next item starts on the sample after the last) or `.fallback` (the engine loads it when the current one ends, so a short gap is possible). |
 
-Every `load()` and `stop()` clears the slot. A `load()` the engine issues to continue the same session (a rebuild or reroute) keeps it.
+The engine commits to the next item in the last seconds of the current one. From then on `cancelPreloadedNext()` and a replacing `preloadNext(_:)` return `false`, and the staged item plays.
+
+Every `load()` and `stop()` clears the slot, a committed item included. A `load()` the engine issues to continue the same session (a rebuild or reroute) keeps it.
 
 ## Custom byte sources (`IOReader`)
 

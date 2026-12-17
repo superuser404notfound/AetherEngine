@@ -111,8 +111,8 @@ struct AudioPlaybackHostJoinTests {
         try await waitFor { crossings.value > 0 || host.didReachEnd }
         #expect(crossings.value == 1)
         // The tick runs every 250 ms on a main actor a loaded runner can starve, so the crossing is
-        // seen late by an unknown amount. What holds either way: the time published with it is the
-        // clock's distance past the boundary, not the clock.
+        // seen late by an unknown amount. Either way the time published with it is the clock's distance
+        // past the boundary, not the clock.
         let boundary = try #require(host.joinTimelineForTesting).boundarySeconds
         let timeAtCrossing = try #require(crossings.timeAtCrossing)
         let clockAtCrossing = try #require(crossings.clockAtCrossing)
@@ -122,7 +122,7 @@ struct AudioPlaybackHostJoinTests {
         #expect(abs(try #require(crossings.durationAtCrossing) - 17.0 * 4096 / 44100) < 0.05)
         #expect(abs(host.duration - firstDuration) > 0.3)
         try await waitFor { host.currentTime > 0.3 }
-        // Item-relative: a timeline-axis time would sit a whole item 1 (2.04 s) above this. The slack
+        // Item-relative. A timeline-axis time would sit a whole item 1 (2.04 s) above this. The slack
         // covers an end-of-media park pulling the clock back onto the last sample.
         let clock = try #require(host.clockSecondsForTesting)
         #expect(host.currentTime <= clock - boundary + 1.0)
@@ -131,8 +131,8 @@ struct AudioPlaybackHostJoinTests {
     @Test("seekBeforeBoundaryAfterDemuxJoin: item 1 plays on, the next item stays pending", .timeLimit(.minutes(3)))
     func seekBeforeBoundaryAfterDemuxJoin() async throws {
         // 7 s, under the loop's 8 s lead, so it is read in one burst and the loop switches at once. The
-        // length is the margin for a runner that starves the main actor before the test looks: the
-        // suites around this one hold it for seconds (Issue694's usleep among them).
+        // length is the margin for a runner that starves the main actor before the test looks. The
+        // suites around this one hold it for seconds, Issue694's usleep among them.
         let (host, crossings, cancellables) = try await makeHost(firstSeconds: 7)
         defer { host.stop(); _ = cancellables }
         host.play()
@@ -141,7 +141,7 @@ struct AudioPlaybackHostJoinTests {
         let firstBoundary = try #require(host.joinTimelineForTesting).boundarySeconds
         await host.seek(to: 1.0)
         #expect(host.currentTime == 1.0)
-        // Given back, not closed: the loop takes it again at item 1's end, from item 2's start.
+        // Given back, not closed. The loop takes it again at item 1's end, from item 2's start.
         try await waitFor { host.joinCommitsForTesting == 2 }
         // The loop reads the remaining second of item 1 in one burst, long before the clock gets there.
         #expect(crossings.value == 0)
@@ -199,6 +199,13 @@ struct AudioPlaybackHostJoinTests {
 
     // MARK: - Engine
 
+    private final class StepLog: @unchecked Sendable {
+        private let lock = NSLock()
+        private var steps: [PreloadPreparationStep] = []
+        func append(_ step: PreloadPreparationStep) { lock.lock(); steps.append(step); lock.unlock() }
+        var all: [PreloadPreparationStep] { lock.lock(); defer { lock.unlock() }; return steps }
+    }
+
     private func engineSession(_ url: URL, autoplay: Bool) async throws -> AetherEngine {
         let engine = try AetherEngine()
         var options = LoadOptions()
@@ -219,7 +226,10 @@ struct AudioPlaybackHostJoinTests {
         var cancellables = Set<AnyCancellable>()
         engine.didAdvanceToPreloaded.sink { advanced.append($0) }.store(in: &cancellables)
         engine.$state.sink { states.append($0) }.store(in: &cancellables)
-        engine.preloadNext(PreloadItem(url: try GaplessAudioFixture.writeFLAC(seconds: 1.5), token: "b",
+        let discarded = StepLog()
+        engine.preloadPreparationObserverForTesting = { discarded.append($0) }
+        let nextURL = try GaplessAudioFixture.writeFLAC(seconds: 1.5)
+        engine.preloadNext(PreloadItem(url: nextURL, token: "b", normalizationGainDB: -6.5,
                                        nowPlayingInfo: ["title": "B"]))
         try await waitFor { engine.preloadedNext != .preparing(token: "b") }
         #expect(engine.preloadedNext == .ready(token: "b", join: .gapless))
@@ -234,6 +244,73 @@ struct AudioPlaybackHostJoinTests {
         #expect(!engine.audioTracks.isEmpty)
         #expect(!states.contains(.ended))
         #expect(engine.pendingAudioNowPlayingInfo["title"] as? String == "B")
+        // Reloads, the tap and the request headers now open the item that plays.
+        #expect(engine.loadedURL == nextURL)
+        #expect(engine.loadedOptions.normalizationGainDB == -6.5)
+        // The item that just started is not reported as thrown away.
+        #expect(!discarded.all.contains(.discarded(token: "b")))
+    }
+
+    // MARK: - A committed join is final
+
+    /// A 5 s first item, read in one burst, so the loop commits to the next one right after play and
+    /// the test has seconds to act before the crossing.
+    private func committedSession() async throws
+        -> (AetherEngine, URL, () -> [String], () -> [PlaybackState], Set<AnyCancellable>) {
+        let engine = try await engineSession(try GaplessAudioFixture.writeFLAC(seconds: 5), autoplay: false)
+        final class Box { var advanced: [String] = []; var states: [PlaybackState] = [] }
+        let box = Box()
+        var cancellables = Set<AnyCancellable>()
+        engine.didAdvanceToPreloaded.sink { box.advanced.append($0) }.store(in: &cancellables)
+        engine.$state.sink { box.states.append($0) }.store(in: &cancellables)
+        let nextURL = try GaplessAudioFixture.writeFLAC(seconds: 1.5)
+        engine.preloadNext(PreloadItem(url: nextURL, token: "b"))
+        try await waitFor { engine.preloadedNext != .preparing(token: "b") }
+        #expect(engine.preloadedNext == .ready(token: "b", join: .gapless))
+        try await waitFor { engine.audioHost?.pendingNextIsBuiltForTesting == true }
+        engine.play()
+        try await waitFor { (engine.audioHost?.joinCommitsForTesting ?? 0) >= 1 }
+        return (engine, nextURL, { box.advanced }, { box.states }, cancellables)
+    }
+
+    @Test("replaceAfterCommitIsRefused: a replacing preload after the commit returns false", .timeLimit(.minutes(3)))
+    func replaceAfterCommitIsRefused() async throws {
+        let (engine, nextURL, advanced, states, cancellables) = try await committedSession()
+        defer { engine.stop(); _ = cancellables }
+        #expect(engine.preloadNext(PreloadItem(url: try GaplessAudioFixture.writeFLAC(seconds: 1), token: "c")) == false)
+        #expect(engine.preloadedNext == .ready(token: "b", join: .gapless))
+        try await waitFor { !advanced().isEmpty || states().contains(.ended) }
+        #expect(advanced() == ["b"])
+        #expect(!states().contains(.ended))
+        #expect(engine.loadedURL == nextURL)
+    }
+
+    @Test("cancelAfterCommitIsRefused: a cancel after the commit returns false and the item plays", .timeLimit(.minutes(3)))
+    func cancelAfterCommitIsRefused() async throws {
+        let (engine, _, advanced, states, cancellables) = try await committedSession()
+        defer { engine.stop(); _ = cancellables }
+        #expect(engine.cancelPreloadedNext() == false)
+        #expect(engine.preloadedNext == .ready(token: "b", join: .gapless))
+        try await waitFor { !advanced().isEmpty || states().contains(.ended) }
+        #expect(advanced() == ["b"])
+        #expect(!states().contains(.ended))
+        // After the crossing the slot is empty, so a cancel has nothing to refuse.
+        #expect(engine.cancelPreloadedNext() == true)
+    }
+
+    @Test("seekBackAfterCommitKeepsCommittedItem: a seek into the first item retakes the same next item",
+          .timeLimit(.minutes(3)))
+    func seekBackAfterCommitKeepsCommittedItem() async throws {
+        let (engine, _, advanced, states, cancellables) = try await committedSession()
+        defer { engine.stop(); _ = cancellables }
+        await engine.seek(to: 1.0)
+        // Pending again but still committed, so it cannot be withdrawn or replaced.
+        #expect(engine.cancelPreloadedNext() == false)
+        #expect(engine.preloadNext(PreloadItem(url: try GaplessAudioFixture.writeFLAC(seconds: 1), token: "c")) == false)
+        try await waitFor { (engine.audioHost?.joinCommitsForTesting ?? 0) >= 2 }
+        try await waitFor { !advanced().isEmpty || states().contains(.ended) }
+        #expect(advanced() == ["b"])
+        #expect(!states().contains(.ended))
     }
 
     @Test("cancelPreloadedNext reaches the host", .timeLimit(.minutes(3)))

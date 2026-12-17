@@ -2,7 +2,7 @@ import Foundation
 
 /// Where a joined item sits on the renderer timeline of the FFmpeg audio host (AE#1288).
 ///
-/// The renderer timeline does not restart at a join: the next item's samples are stamped right after
+/// The renderer timeline does not restart at a join. The next item's samples are stamped right after
 /// the last one of the item before, so the clock runs on without a re-anchor. Published time restarts
 /// per item, so everything a host sees is converted through this.
 struct AudioJoinTimeline: Equatable, Sendable {

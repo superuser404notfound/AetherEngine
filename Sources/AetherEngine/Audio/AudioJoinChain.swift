@@ -1,8 +1,8 @@
 import Foundation
 import CoreMedia
 
-/// One item the FFmpeg audio host plays: its demuxer, its producer and where its samples sit on the
-/// renderer timeline (AE#1288).
+/// One item the FFmpeg audio host plays, with its demuxer, its producer and where its samples sit on
+/// the renderer timeline (AE#1288).
 struct AudioHostItem: @unchecked Sendable {
     let demuxer: Demuxer
     let producer: any SoftwareAudioProducing
@@ -15,6 +15,8 @@ struct AudioHostItem: @unchecked Sendable {
     let timeline: AudioJoinTimeline?
     /// `timeline.ptsOffsetSeconds` as the exact shift the demux loop stamps on every buffer.
     let ptsShift: CMTime
+    /// The handover token of a joined item, nil for the item the session opened with.
+    let token: String?
 }
 
 /// A producer the host built for an item, with the route it took.
@@ -37,6 +39,10 @@ struct AudioNextSource: @unchecked Sendable {
     var origin: AudioNextSourceOrigin
     let audioStreamIndex: Int32
     let normalizationGainDB: Double?
+    /// The engine's handover token, reported back at the crossing.
+    let token: String?
+    /// The loop committed to this item once and a seek gave it back. It can no longer be withdrawn.
+    var committed = false
     /// Kept when a seek gives a join back, so the retake reuses it.
     var build: AudioProducerBuild?
     /// The demuxer was read past its start by a join a seek gave back.
@@ -85,6 +91,8 @@ final class AudioJoinChain: @unchecked Sendable {
     private var _inFlight: Demuxer?
     /// The pending source's producer is being built on the main actor; the loop leaves it alone until then.
     private var _buildRunning = false
+    /// The loop holds a committed source it retook after a seek, between `takePending` and its commit.
+    private var _takenCommitted = false
     private var _stopped = false
     private var _commitCount = 0
     private var _lastCommittedTimeline: AudioJoinTimeline?
@@ -95,7 +103,7 @@ final class AudioJoinChain: @unchecked Sendable {
     }
 
     var active: AudioHostItem? { locked { _active } }
-    /// What the demux loop reads: the item it switched to, else the one the clock plays.
+    /// What the demux loop reads. That is the item it switched to, else the one the clock plays.
     var reading: AudioHostItem? { locked { _ahead ?? _active } }
     var hasAhead: Bool { locked { _ahead != nil } }
     var hasPending: Bool { locked { _pending != nil } }
@@ -112,19 +120,21 @@ final class AudioJoinChain: @unchecked Sendable {
 
     /// Returns the source it replaced, or the given one when the session already stopped, for closing,
     /// and the serial `attachBuild` names. With `building`, the loop waits for `attachBuild`.
-    func setPending(_ source: AudioNextSource, building: Bool) -> (closing: AudioNextSource?, serial: UInt64) {
+    func setPending(_ source: AudioNextSource, building: Bool)
+        -> (accepted: Bool, closing: AudioNextSource?, serial: UInt64) {
         locked {
-            if _stopped { return (source, _serial) }
+            if _stopped || isCommittedLocked { return (false, source, _serial) }
             _serial &+= 1
             let replaced = _pending
             _pending = source
             _buildRunning = building
-            return (replaced, _serial)
+            return (true, replaced, _serial)
         }
     }
 
     /// Hands the pending source the producer built for it (nil when that failed, the loop then builds
-    /// one itself). False when the source was replaced, withdrawn or taken meanwhile: the caller closes it.
+    /// one itself). False when the source was replaced, withdrawn or taken meanwhile, and the caller
+    /// closes it then.
     func attachBuild(_ build: AudioProducerBuild?, serial: UInt64) -> Bool {
         locked {
             guard serial == _serial, _buildRunning, _pending != nil else { return false }
@@ -136,21 +146,32 @@ final class AudioJoinChain: @unchecked Sendable {
 
     var pendingIsBuilt: Bool { locked { _pending?.build != nil } }
 
-    func clearPending() -> AudioNextSource? {
+    /// Once the loop committed to the next item the join is final (AE#1288 review). A seek can give
+    /// it back, but nothing withdraws it, so the item the engine names is the item that plays.
+    var isCommitted: Bool { locked { isCommittedLocked } }
+
+    private var isCommittedLocked: Bool {
+        _ahead != nil || _takenCommitted || _pending?.committed == true
+    }
+
+    /// Withdraws the pending source. `refused` when the join is already committed.
+    func clearPending() -> (refused: Bool, source: AudioNextSource?) {
         locked {
+            if isCommittedLocked { return (true, nil) }
             _buildRunning = false
             _serial &+= 1
             defer { _pending = nil }
-            return _pending
+            return (false, _pending)
         }
     }
 
     /// The pending source, once the item the loop reads is the one the clock plays. Never while an
-    /// `ahead` item waits for its crossing: one join in flight at a time.
+    /// `ahead` item waits for its crossing, so one join is in flight at a time.
     func takePending() -> (source: AudioNextSource, serial: UInt64)? {
         locked {
             guard !_stopped, _ahead == nil, !_buildRunning, let source = _pending else { return nil }
             _pending = nil
+            _takenCommitted = source.committed
             return (source, _serial)
         }
     }
@@ -164,10 +185,17 @@ final class AudioJoinChain: @unchecked Sendable {
         }
     }
 
+    /// The loop closed a source it took, so the join it was retaking is over.
+    func releaseTaken() { locked { _takenCommitted = false } }
+
     func commit(_ item: AudioHostItem, serial: UInt64, seekIsCurrent: () -> Bool) -> CommitResult {
         locked {
-            if _stopped || serial != _serial { return .cancelled }
+            if _stopped || serial != _serial {
+                _takenCommitted = false
+                return .cancelled
+            }
             if !seekIsCurrent() { return .supersededBySeek }
+            _takenCommitted = false
             _ahead = item
             _commitCount += 1
             _lastCommittedTimeline = item.timeline
@@ -176,9 +204,10 @@ final class AudioJoinChain: @unchecked Sendable {
     }
 
     /// Puts a taken source back after a seek superseded its join. False when it was withdrawn or
-    /// replaced meanwhile, or the session stopped: the caller closes it then.
+    /// replaced meanwhile, or the session stopped. The caller closes it then.
     func giveBack(_ source: AudioNextSource, serial: UInt64) -> Bool {
         locked {
+            _takenCommitted = false
             guard !_stopped, serial == _serial, _pending == nil else { return false }
             _pending = source
             _buildRunning = false
@@ -186,9 +215,9 @@ final class AudioJoinChain: @unchecked Sendable {
         }
     }
 
-    /// A seek before the crossing: the loop goes back to `active`, and the item it had switched to is
-    /// pending again, to be rewound and retaken at `active`'s end. Returns a pending source this
-    /// displaced, for closing.
+    /// A seek before the crossing sends the loop back to `active`. The item it had switched to is
+    /// pending again, still committed, to be rewound and retaken at `active`'s end. Returns a pending
+    /// source this displaced, for closing.
     func revertAhead() -> (reverted: Bool, displaced: AudioNextSource?) {
         locked {
             guard let ahead = _ahead else { return (false, nil) }
@@ -197,7 +226,7 @@ final class AudioJoinChain: @unchecked Sendable {
             let displaced = _pending
             _pending = AudioNextSource(
                 origin: .demuxer(ahead.demuxer), audioStreamIndex: ahead.streamIndex,
-                normalizationGainDB: ahead.normalizationGainDB,
+                normalizationGainDB: ahead.normalizationGainDB, token: ahead.token, committed: true,
                 build: AudioProducerBuild(producer: ahead.producer, route: ahead.route,
                                           takesAtmosActivator: ahead.takesAtmosActivator),
                 needsRewind: true)
