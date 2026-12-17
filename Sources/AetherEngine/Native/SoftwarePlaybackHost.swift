@@ -354,6 +354,8 @@ final class SoftwarePlaybackHost {
     /// The host's object-audio setting, set before `load`. Anything but `.off` lets Atmos tracks reach
     /// the renderer as Atmos instead of as the PCM decode of their core.
     var objectAudioRendering: ObjectAudioRendering = .off
+    /// `LoadOptions.audioBitstreamPassthrough`.
+    var bitstreamPassthrough = false
     /// From `LoadOptions.rendersDTSXObjectAudio`: false keeps DTS on the PCM decode (AE#1060).
     var rendersDTSXObjectAudio = true
 

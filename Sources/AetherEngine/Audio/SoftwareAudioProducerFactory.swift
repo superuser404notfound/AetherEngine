@@ -38,7 +38,7 @@ struct SoftwareAudioProducerFactory {
         guard let stream = dem.stream(at: streamIndex), let par = stream.pointee.codecpar else {
             throw AudioDecoderError.noCodecParameters
         }
-        if bitstreamPassthrough, !isLive, let codec = SoftwareBitstreamPassthrough.codec(for: par.pointee.codec_id) {
+        if bitstreamPassthrough, !isLive, let codec = SoftwareBitstreamPassthrough.codec(for: par.pointee.codec_id, profile: par.pointee.profile) {
             if !BitstreamOutput.routeIsHDMI {
                 EngineLog.emit("\(logPrefix) audio: bitstream passthrough asked for, but the route is not HDMI",
                                category: .swPlayback)

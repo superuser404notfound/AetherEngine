@@ -2333,6 +2333,9 @@ extension AetherEngine {
             await performRendererAudioSessionActivation {
                 AetherEngine.applyRendererAudioSessionWithoutChannelPreference()
             }
+            if let rate = bitstreamPassthroughOutputRate(audioSourceStreamIndex: audioSourceStreamIndex) {
+                await BitstreamOutput.prepare(sampleRate: rate)
+            }
             return
         }
         let sourceChannels = ownSourceChannels(audioSourceStreamIndex: audioSourceStreamIndex)
@@ -2350,7 +2353,7 @@ extension AetherEngine {
         guard loadedOptions.audioBitstreamPassthrough, BitstreamOutput.routeIsHDMI else { return false }
         let lookupIndex = audioSourceStreamIndex.flatMap { Int(exactly: $0) } ?? activeAudioTrackIndex
         guard let index = lookupIndex, let track = audioTracks.first(where: { $0.id == index }) else { return false }
-        return ["ac3", "eac3", "dts", "dca"].contains(track.codec.lowercased())
+        return Self.bitstreamPassthroughCodec(track) != nil
     }
 
     /// The PCM rate the passthrough bursts of this load's audio track play at, nil off that route.
@@ -2358,9 +2361,22 @@ extension AetherEngine {
         guard bitstreamPassthroughCandidate(audioSourceStreamIndex: audioSourceStreamIndex) else { return nil }
         let lookupIndex = audioSourceStreamIndex.flatMap { Int(exactly: $0) } ?? activeAudioTrackIndex
         guard let track = audioTracks.first(where: { $0.id == lookupIndex }) else { return nil }
-        let source = track.sampleRate > 0 ? track.sampleRate : 48_000
-        return IEC61937Packer.outputSampleRate(codec: track.codec.lowercased() == "eac3" ? .eac3 : .ac3,
-                                               sourceSampleRate: source)
+        guard let codec = Self.bitstreamPassthroughCodec(track) else { return nil }
+        return codec.outputSampleRate(sourceSampleRate: track.sampleRate > 0 ? track.sampleRate : 48_000)
+    }
+
+    /// The passthrough codec for a published track, read off its codec name and profile the way the
+    /// producer reads them off the stream.
+    nonisolated static func bitstreamPassthroughCodec(_ track: TrackInfo) -> SpdifMuxer.Codec? {
+        switch track.codec.lowercased() {
+        case "ac3": return .ac3
+        case "eac3": return .eac3
+        case "truehd": return .trueHD
+        case "dts", "dca":
+            let profile = (track.profile ?? "").uppercased()
+            return track.isDTSX || profile.contains("HD") ? .dtsHD : .dts
+        default: return nil
+        }
     }
 
     /// Kept platform-independent so the ownership gate can be exercised without an audio session.
@@ -2531,6 +2547,7 @@ extension AetherEngine {
         host.videoProcessingPlan = processingRebuild.plan
         host.elType = elType ?? sourceElType
         host.objectAudioRendering = loadedOptions.objectAudioRendering
+        host.bitstreamPassthrough = loadedOptions.audioBitstreamPassthrough
         host.rendersDTSXObjectAudio = loadedOptions.rendersDTSXObjectAudio
         host.setAudioDelay(loadedOptions.audioDelaySeconds)   // AE#464: before the decoder opens
         host.audioShaping = loadedOptions.audioShaping        // AE#923: likewise
@@ -2820,11 +2837,6 @@ extension AetherEngine {
         }
         await activateRendererAudioSession(audioSourceStreamIndex: audioSourceStreamIndex)
         try checkLoadCurrent(generation)
-        // Before the host exists: a renderer built before the MAT detour still mangled the bursts.
-        if let rate = bitstreamPassthroughOutputRate(audioSourceStreamIndex: audioSourceStreamIndex) {
-            await BitstreamOutput.prepare(sampleRate: rate)
-            try checkLoadCurrent(generation)
-        }
         let host = AudioPlaybackHost()
         host.audioShaping = loadedOptions.audioShaping
         host.audioBridgeMode = loadedOptions.audioBridgeMode

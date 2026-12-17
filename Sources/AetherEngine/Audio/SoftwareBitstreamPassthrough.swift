@@ -5,24 +5,23 @@ import AetherLibavformat
 import AetherLibavcodec
 import AetherLibavutil
 
-/// AC-3, E-AC-3 and DTS sent to the receiver undecoded (`LoadOptions.audioBitstreamPassthrough`): each
-/// frame is wrapped into an IEC 61937 burst (`IEC61937Packer`) and handed to the renderer as stereo
-/// 16-bit PCM. tvOS passes PCM to HDMI unchanged, so the receiver finds the sync words and decodes the
+/// AC-3, E-AC-3, DTS and TrueHD sent to the receiver undecoded (`LoadOptions.audioBitstreamPassthrough`):
+/// FFmpeg's spdif muxer wraps the frames into IEC 61937 bursts (`SpdifMuxer`), which go to the renderer
+/// as 16-bit PCM, stereo or (TrueHD) eight channels. tvOS passes PCM to HDMI unchanged, so the receiver finds the sync words and decodes the
 /// original stream itself.
 ///
 /// The PCM has to reach HDMI bit for bit. Nothing on the way may touch it: no volume, no shaping, no
 /// normalization, no resampling (the session runs at `outputSampleRate`, see `BitstreamOutputPreparer`).
 final class SoftwareBitstreamPassthrough: SoftwareAudioProducing, @unchecked Sendable {
 
-    let codec: IEC61937Packer.Codec
+    let codec: SpdifMuxer.Codec
     let outputSampleRate: Int
 
     private let formatDescription: CMAudioFormatDescription
     private let timeBase: AVRational
-    private let sourceSampleRate: Int
     private let tap: LazyTapDecoder
     private let lock = NSLock()
-    private var packer: IEC61937Packer
+    private let muxer: SpdifMuxer
     /// Where the next packet sits when the container left its stamps out.
     private var nextSeconds: Double?
     /// The stamp of the first frame an E-AC-3 burst collects, which is where the burst plays.
@@ -31,39 +30,45 @@ final class SoftwareBitstreamPassthrough: SoftwareAudioProducing, @unchecked Sen
     private var nextFrame: Int64?
     private var loggedPackError = false
 
-    /// The codec this route can carry, nil for any other.
-    static func codec(for codecID: AVCodecID) -> IEC61937Packer.Codec? {
+    /// The codec this route can carry, nil for any other. DTS with an HD extension goes whole (type IV).
+    static func codec(for codecID: AVCodecID, profile: Int32 = AV_PROFILE_UNKNOWN) -> SpdifMuxer.Codec? {
         switch codecID {
         case AV_CODEC_ID_AC3: return .ac3
         case AV_CODEC_ID_EAC3: return .eac3
-        case AV_CODEC_ID_DTS: return .dts
+        case AV_CODEC_ID_TRUEHD: return .trueHD
+        case AV_CODEC_ID_DTS:
+            let hd: Set<Int32> = [AV_PROFILE_DTS_HD_MA, AV_PROFILE_DTS_HD_HRA, AV_PROFILE_DTS_HD_MA_X,
+                                  AV_PROFILE_DTS_HD_MA_X_IMAX]
+            return hd.contains(profile) ? .dtsHD : .dts
         default: return nil
         }
     }
 
-    init(stream: UnsafeMutablePointer<AVStream>, codec: IEC61937Packer.Codec) throws {
-        let rate = Int(stream.pointee.codecpar.pointee.sample_rate)
-        guard rate == 48_000 || rate == 44_100 else { throw AudioDecoderError.noCodecParameters }
+    init(stream: UnsafeMutablePointer<AVStream>, codec: SpdifMuxer.Codec) throws {
+        let par = stream.pointee.codecpar!
+        let rate = Int(par.pointee.sample_rate)
+        guard rate == 48_000 || rate == 44_100 || (codec == .trueHD && rate == 96_000) else {
+            throw AudioDecoderError.noCodecParameters
+        }
         self.codec = codec
-        self.sourceSampleRate = rate
-        self.outputSampleRate = IEC61937Packer.outputSampleRate(codec: codec, sourceSampleRate: rate)
+        self.muxer = try SpdifMuxer(codec: codec, codecpar: par)
+        self.outputSampleRate = muxer.outputSampleRate
         self.timeBase = stream.pointee.time_base
-        self.packer = IEC61937Packer(codec: codec)
         self.tap = LazyTapDecoder(stream: stream)
-        guard let description = Self.formatDescription(sampleRate: outputSampleRate) else {
+        guard let description = Self.formatDescription(sampleRate: outputSampleRate, channels: codec.channels) else {
             throw AudioDecoderError.noCodecParameters
         }
         self.formatDescription = description
     }
 
-    static func formatDescription(sampleRate: Int) -> CMAudioFormatDescription? {
+    static func formatDescription(sampleRate: Int, channels: Int) -> CMAudioFormatDescription? {
         var asbd = AudioStreamBasicDescription(
             mSampleRate: Double(sampleRate), mFormatID: kAudioFormatLinearPCM,
             mFormatFlags: kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked,
-            mBytesPerPacket: 4, mFramesPerPacket: 1, mBytesPerFrame: 4,
-            mChannelsPerFrame: 2, mBitsPerChannel: 16, mReserved: 0)
+            mBytesPerPacket: UInt32(2 * channels), mFramesPerPacket: 1, mBytesPerFrame: UInt32(2 * channels),
+            mChannelsPerFrame: UInt32(channels), mBitsPerChannel: 16, mReserved: 0)
         var layout = AudioChannelLayout()
-        layout.mChannelLayoutTag = kAudioChannelLayoutTag_Stereo
+        layout.mChannelLayoutTag = channels == 8 ? kAudioChannelLayoutTag_MPEG_7_1_C : kAudioChannelLayoutTag_Stereo
         var description: CMAudioFormatDescription?
         let status = CMAudioFormatDescriptionCreate(
             allocator: kCFAllocatorDefault, asbd: &asbd,
@@ -75,7 +80,7 @@ final class SoftwareBitstreamPassthrough: SoftwareAudioProducing, @unchecked Sen
     // MARK: - SoftwareAudioProducing
 
     func decode(packet: UnsafeMutablePointer<AVPacket>) -> [CMSampleBuffer] {
-        guard let data = packet.pointee.data, packet.pointee.size > 0 else { return [] }
+        guard packet.pointee.data != nil, packet.pointee.size > 0 else { return [] }
         let tb = timeBase
         let ticks = packet.pointee.pts != Int64.min ? packet.pointee.pts : packet.pointee.dts
         lock.lock()
@@ -89,21 +94,22 @@ final class SoftwareBitstreamPassthrough: SoftwareAudioProducing, @unchecked Sen
             return []
         }
         if burstStart == nil { burstStart = seconds }
-        let burst: IEC61937Packer.Burst?
+        let bytes: [UInt8]
         do {
-            burst = try packer.pack(UnsafeRawBufferPointer(start: data, count: Int(packet.pointee.size)))
+            bytes = try muxer.write(packet)
         } catch {
             if !loggedPackError {
                 loggedPackError = true
                 EngineLog.emit("[Passthrough] \(codec) frame not packed (\(error)), dropped", category: .swPlayback)
             }
-            packer.reset()
+            try? muxer.reset()
             burstStart = nil
             nextSeconds = nil
             return []
         }
-        guard let burst, let start = burstStart else { return [] }
+        guard !bytes.isEmpty, let start = burstStart else { return [] }
         burstStart = nil
+        let frames = bytes.count / muxer.bytesPerFrame
         // Stamped in output frames, each burst exactly where the last one ended. Stamps rounded from the
         // container's clock land a frame early or late now and then, and the renderer closes such a gap
         // by stretching the audio, which no receiver can parse as a burst any more. Only a real jump
@@ -116,19 +122,19 @@ final class SoftwareBitstreamPassthrough: SoftwareAudioProducing, @unchecked Sen
         } else {
             frame = measured
         }
-        nextFrame = frame + Int64(burst.frames)
-        nextSeconds = Double(frame + Int64(burst.frames)) / Double(rate)
-        let buffer = burst.bytes.withUnsafeBytes { bytes in
+        nextFrame = frame + Int64(frames)
+        nextSeconds = Double(frame + Int64(frames)) / Double(rate)
+        let buffer = bytes.withUnsafeBytes { bytes in
             AudioSampleBuffers.make(
                 bytes: bytes, time: CMTime(value: frame, timescale: CMTimeScale(outputSampleRate)),
-                formatDescription: formatDescription, sampleCount: burst.frames, compressedPacket: false)
+                formatDescription: formatDescription, sampleCount: frames, compressedPacket: false)
         }
         return buffer.map { [$0] } ?? []
     }
 
     func flush() {
         lock.lock()
-        packer.reset()
+        try? muxer.reset()
         burstStart = nil
         nextSeconds = nil
         nextFrame = nil

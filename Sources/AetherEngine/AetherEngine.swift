@@ -7301,6 +7301,28 @@ public final class AetherEngine: ObservableObject {
                 category: .engine)
         }
         sessionVideoTranscodeCodec = videoTranscodeCodec
+        // Bitstream passthrough needs the software host: AVPlayer decodes every codec it carries. Not for
+        // a picture only the native route can show (a Dolby Vision layer the software path drops).
+        if options.audioBitstreamPassthrough, !useSoftwarePath, !options.isLive, videoTranscodeCodec == nil,
+           probeOpened, resolvedInitialAudio >= 0, BitstreamOutput.routeIsHDMI,
+           let aStream = probe.stream(at: resolvedInitialAudio), let apar = aStream.pointee.codecpar,
+           let passthroughCodec = SoftwareBitstreamPassthrough.codec(
+               for: apar.pointee.codec_id, profile: apar.pointee.profile) {
+            let vStream = probe.stream(at: probe.videoStreamIndex)
+            let cannotRepresent = vStream.flatMap { Self.dvConfig(stream: $0) }.map {
+                VideoRoutingPolicy.softwarePathCannotRepresent(
+                    codecID: detectedCodecID, dvProfile: correctedDVProfile ?? $0.profile,
+                    dvBlCompatID: $0.blCompatID, presentsDolbyVisionBaseLayer: presentsDolbyVisionBaseLayer)
+            } ?? false
+            if cannotRepresent {
+                EngineLog.emit("[AetherEngine] bitstream passthrough: \(passthroughCodec) stays decoded, the "
+                               + "picture needs the native route", category: .engine)
+            } else {
+                useSoftwarePath = true
+                EngineLog.emit("[AetherEngine] bitstream passthrough: \(passthroughCodec) takes the software "
+                               + "host", category: .engine)
+            }
+        }
         // TEST-ONLY: forces SW path for aetherctl live --sw; unset in shipping builds.
         if Self.forceSoftwarePathForTesting {
             useSoftwarePath = true

@@ -1485,6 +1485,33 @@ Those runs predate the decoder in FFmpeg. The activator still runs for a rendere
 - A layout other than 7.1.4 or 9.1.6 logs `DTS:X is rendered into 7.1.4 instead of 5.1.2, the smallest bed that carries its channels one to one`.
 - The `object configuration` and `bed levels` lines are the same as for TrueHD Atmos. So is the 1200-packet silence report: at 512 samples a DTS frame, that is 12.8 s of DTS, against a second of TrueHD.
 
+### Bitstream passthrough to the receiver (tvOS, experimental)
+
+`LoadOptions.audioBitstreamPassthrough` sends AC-3, E-AC-3, DTS and TrueHD to the receiver undecoded, so the receiver decodes the original track and shows its format. Off by default.
+
+**How it works.** tvOS has no API for a compressed HDMI stream, but it passes PCM to HDMI unchanged. FFmpeg's `spdif` muxer (FFmpegBuild 4.2.0) wraps each frame into an IEC 61937 burst, which is the compressed stream disguised as PCM. The receiver finds the burst's sync words and decodes what is inside. The bursts go to the sample-buffer renderer as 16-bit PCM:
+
+| Codec | Sent as |
+| --- | --- |
+| AC-3, DTS (core only) | stereo at the source rate |
+| E-AC-3, with or without Atmos (JOC) | stereo at four times the source rate (192 kHz) |
+| DTS-HD MA / HRA, DTS:X | stereo at 192 kHz (type IV). A frame too large for it goes as its core for a while, so the receiver shows DTS |
+| TrueHD, with or without Atmos | eight channels at 192 kHz, in Dolby MAT frames. Packed, but no receiver has shown it yet |
+
+**Route.** A load with the option and one of these codecs on an HDMI-only route takes the FFmpeg host: the audio-only host without a picture, the software host under one. A picture that only the native route can show (a Dolby Vision layer the software path drops) keeps the native route and decodes its audio. Any other route (AirPlay, Bluetooth, the TV's speakers) decodes as before, because there the bursts would play as noise.
+
+**What the user has to set.** Continuous Audio Connection off (Settings > Video and Audio > Audio Format). With it on, tvOS wraps every output in Dolby MAT and no burst reaches the receiver. Nothing an app can read says how it is set.
+
+**What the session has to do.** Measured on an Apple TV 4K (tvOS 27.3) into a Sonos Beam and a Sonos Arc, both behind a TV on eARC:
+
+- No channel preference. `setPreferredOutputNumberOfChannels(2)`, the bursts' own count, turned them into plain "PCM 2.0" at the receiver; with the preference cleared to 0 the same bursts arrived as Dolby 5.1.
+- A few seconds of Dolby MAT first. After the HDMI link renegotiated over PCM (a wake from sleep, a channel change) the bursts arrived as PCM, and nothing the app can read tells the two states apart. The engine plays the silent Atmos stream for 4 s, then waits 2 s: bursts that started right after it left the receiver on "No audio" for the whole stream.
+- The sample rate last, after the MAT detour. 192 kHz set before it gave "No audio" for E-AC-3.
+
+So the first sound comes about 6 s after the load, and the session's sample rate preference is handed back when the engine leaves the renderer paths.
+
+**Measured.** AC-3 showed as Dolby 5.1 on both Sonos, E-AC-3 (7.1 and JOC) as Dolby Digital Plus 5.1, the DTS core as DTS 5.1 on the Arc (that one from a test app, not yet through the engine). A Sonos does not show Atmos for E-AC-3 JOC sent this way, and neither has a DTS-HD decoder. After a seek the Beam reported "PCM 2.0" for about 5 s before Dolby Digital Plus came back.
+
 ## Subtitles
 
 Subtitle cues come from one read of the source. Every cue, whatever its codec, ends up in a single published `[SubtitleCue]` list (`subtitleCues`) that the host renders as an overlay. Each packet decodes through `avcodec_decode_subtitle2`, except in-band CEA-608, which has an in-house line-21 decoder ([below](#in-band-cea-608-closed-captions)).
