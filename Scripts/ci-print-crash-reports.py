@@ -7,7 +7,8 @@ A test process that dies on a signal reads as exit 1 with no backtrace: `swift t
 "exited with unexpected signal code 11", and the report macOS writes stays on the runner VM, which is
 gone after the job. This prints every report newer than <marker-file> from a test process
 (`xctest` and `swiftpm-testing-helper` unless names are given): the exception, the abort message,
-and the crashed thread's frames, plus the last exception backtrace when there is one. ReportCrash
+the crashed thread's frames, plus the last exception backtrace when there is one, and the engine
+and test frames of every other thread, which name the test that was running. ReportCrash
 writes the report several seconds after the process is gone, so this waits up to 30 s for one. It
 never fails the step itself. The match is by process name because the report redacts the path.
 """
@@ -20,6 +21,11 @@ import time
 TEST_PROCESSES = set(sys.argv[2:]) or {"xctest", "swiftpm-testing-helper"}
 WAIT_SECONDS = 30
 MAX_FRAMES = 60
+MAX_OTHER_THREADS = 40
+MAX_OWN_FRAMES = 12
+# The test binary links the package statically, so engine frames sit in the test bundle's image.
+OWN_IMAGE_MARKERS = {"AetherEnginePackageTests", "AetherEngineTests", "AetherEngine"}
+OWN_SYMBOL_MARKERS = ("AetherEngine", "Tests")
 
 
 def frame_line(frame, images):
@@ -31,6 +37,11 @@ def frame_line(frame, images):
     if source:
         where += f" ({os.path.basename(source)}:{frame.get('sourceLine', '?')})"
     return f"{name:<32} {where}"
+
+
+def image_name(images, frame):
+    index = frame.get("imageIndex", -1)
+    return images[index].get("name", "") if 0 <= index < len(images) else ""
 
 
 def report(path):
@@ -63,6 +74,25 @@ def report(path):
         print(f"crashed thread {faulting} {label}:")
         for frame in thread.get("frames", [])[:MAX_FRAMES]:
             print("  " + frame_line(frame, images))
+    # The crashed thread is often CFNetwork's or libdispatch's own and names no test. The other threads
+    # that run engine or test code say what was going on (the StreamTask SIGSEGV of 2026-12-09, -10 and
+    # -18 came with nothing else to go on).
+    ours = []
+    for index, thread in enumerate(threads):
+        if index == faulting:
+            continue
+        frames = [f for f in thread.get("frames", [])
+                  if OWN_IMAGE_MARKERS & set(image_name(images, f).split(".")[:1])
+                  or any(m in (f.get("symbol") or "") for m in OWN_SYMBOL_MARKERS)]
+        if frames:
+            ours.append((index, thread, frames))
+    if ours:
+        print(f"other threads in engine or test code ({len(ours)}):")
+        for index, thread, frames in ours[:MAX_OTHER_THREADS]:
+            label = thread.get("name") or thread.get("queue") or ""
+            print(f"  thread {index} {label}:")
+            for frame in frames[:MAX_OWN_FRAMES]:
+                print("    " + frame_line(frame, images))
     print("::endgroup::")
     return True
 

@@ -207,8 +207,11 @@ struct ItemSwapStillTests {
         try await waitFor { !view.isHoldingStill }
         watcher.cancel()
 
-        #expect(held)
-        #expect(engine.heldPictureLastRelease == "first frame of the next item")
+        // Red twice in full local runs (2026-12-18) with the release nil, so the hold was skipped. The
+        // skip reason says why; isolated and under CPU load it stayed green.
+        #expect(held, "skipped: \(engine.heldPictureLastSkip ?? "nil")")
+        #expect(engine.heldPictureLastRelease == "first frame of the next item",
+                "skipped: \(engine.heldPictureLastSkip ?? "nil")")
         #expect(engine.nativeHost === host)
         #expect(engine.heldPictureView == nil)
     }
