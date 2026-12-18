@@ -61,7 +61,9 @@ struct HLSLocalServerSlowPeerTests {
           .enabled(if: HLSLocalServer.localActiveIPAddress() != nil))
     func lanPeersLeaveLoopbackSlots() async throws {
         let lanIP = try #require(HLSLocalServer.localActiveIPAddress())
-        let server = HLSLocalServer(provider: StubProvider(), unauthenticatedHeadSeconds: 60)
+        // A head deadline past the time limit, so the server never drops a peer on its own here: at
+        // 60 s it closed a wrongly admitted extra just as the 60 s close check gave up, and passed it.
+        let server = HLSLocalServer(provider: StubProvider(), unauthenticatedHeadSeconds: 600)
         try server.start()
         defer { server.stop() }
 
@@ -80,7 +82,7 @@ struct HLSLocalServerSlowPeerTests {
         for _ in 0 ..< 2 {
             let extra = try #require(Self.connect(port: server.port, host: lanIP))
             held.append(extra)
-            #expect(await Self.onOwnThread { Self.peerCloses(fd: extra, within: 60) },
+            #expect(await Self.onOwnThread { Self.peerCloses(fd: extra, within: 20) },
                     "a LAN peer past the share kept its connection; server counts \(server.activeConnectionCount)")
         }
         #expect(server.activeConnectionCount == HLSLocalServer.maxNonLoopbackConnections)
