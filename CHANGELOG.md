@@ -45,6 +45,8 @@ the public-API contract.
   sends in real time, and a backlog that lands too slowly to move the start within the wait, start as before. The
   backlog stays in the DVR window. See
   [Architecture › Joining after a connect backlog](docs/architecture-native.md#joining-after-a-connect-backlog).
+  Of two first playlists written on separate connections, the one that reached the client first places the item,
+  even when its thread publishes second.
 
 - **DTS-HD under `audioBitstreamPassthroughLossless` drops to its core only for the frame that does not fit**
   (AE#1302). FFmpeg's default sent the core alone for 60 s after one such frame, and a DTS:X track overflows the
