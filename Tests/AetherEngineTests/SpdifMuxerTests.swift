@@ -14,7 +14,7 @@ import CoreMedia
 ///     ffmpeg -i fate-suite/dts/master_audio_7.1_24bit.dts -c copy -t 1 ma71.dts
 ///     for f in *.ac3 *.eac3 *.dts *.ec3 *.thd; do ffmpeg -i $f -c copy -f spdif $f.spdif; done
 ///     ffmpeg -i ma71.dts -c copy -f spdif -dtshd_rate 192000 -dtshd_fallback_time 0 ma71.dts.hd.spdif
-///     ffmpeg -i <a DTS:X track above 6 Mbit/s> -c copy -t 3 dtsx-overflow.dts
+///     ffmpeg -i <a DTS:X track whose peaks overflow type IV at 192 kHz> -c copy -t 3 dtsx-overflow.dts
 ///     ffmpeg -i dtsx-overflow.dts -c copy -f spdif -dtshd_rate 192000 -dtshd_fallback_time 0 dtsx-overflow.dts.hd.spdif
 ///
 /// `joc.ec3` is any E-AC-3 JOC elementary stream.

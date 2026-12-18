@@ -143,11 +143,13 @@ final class SpdifMuxer {
         if codec == .dtsHD {
             av_dict_set(&options, "dtshd_rate", "192000", 0)
             // FFmpeg's default sends the core alone for 60 s after one frame too large for the transport.
-            // A DTS:X track overflows every few seconds, so the receiver showed plain DTS for good (AE#1302).
+            // A DTS:X track overflows several times a second, so the core never let go (AE#1302).
             // 0 strips only the frame that does not fit.
             av_dict_set(&options, "dtshd_fallback_time", "0", 0)
         }
         let status = avformat_write_header(context, &options)
+        // The muxer takes out every option it knows. One left over is a misspelled name, ignored silently.
+        assert(av_dict_count(options) == 0, "spdif muxer ignored an option")
         av_dict_free(&options)
         guard status >= 0 else {
             Self.free(context)

@@ -14,7 +14,8 @@ the public-API contract.
 
 - **DTS-HD under `audioBitstreamPassthroughLossless` drops to its core only for the frame that does not fit**
   (AE#1302). FFmpeg's default sent the core alone for 60 s after one such frame, and a DTS:X track overflows the
-  192 kHz stereo transport every few seconds, so a Samsung HW-Q990F showed plain "DTS" for the whole film.
+  192 kHz stereo transport several times a second, so the core never let go. That most likely is why a Samsung
+  HW-Q990F showed plain "DTS" for DTS:X.
 
 - **The audio-only FFmpeg host no longer publishes a time past the end of an item.** The renderer clock runs
   on past the last sample until the end parks it, and with the main actor held up for a moment the host
