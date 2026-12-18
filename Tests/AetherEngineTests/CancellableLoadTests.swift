@@ -71,6 +71,13 @@ struct CancellableLoadTests {
     /// "a timeout ended it". 1.5 s was a guess at the quiet-machine time and a loaded runner took 2 s.
     static let ceiling: Duration = .seconds(4)
 
+    /// The same for a live ingest, run under `.patientLiveIngest` so its request, resource and
+    /// admission limits sit at 600 s. What is left to end the load without the cancel is the 30 s
+    /// format resolve (`HLSLiveIngestReader.formatResolveTimeout`), so 20 s still tells the two apart.
+    /// 4 s, with the shipped 10 s request timeout, failed at 7.2 and 8.2 s on both macOS CI jobs
+    /// (main d954705f8): the wait for the outcome sat on a loaded runner.
+    static let liveCeiling: Duration = .seconds(20)
+
     /// For a URL source whose origin takes ranges, no timeout ends the load sooner than 40 s after
     /// its first request: the open waits 15 s for the first byte (`SourceOpenPolicy.firstByteTimeout`),
     /// sends a second GET, and gives up only after another 25 s (`sizeProbeTimeout`). The 20 s stall
@@ -142,7 +149,8 @@ struct CancellableLoadTests {
         #expect(engine.state == .idle)
     }
 
-    @Test("A live HLS ingest whose origin never answers ends with CancellationError once its task is cancelled")
+    @Test("A live HLS ingest whose origin never answers ends with CancellationError once its task is cancelled",
+          .patientLiveIngest)
     func liveIngestWithSilentOrigin() async throws {
         let origin = try ProbeHTTPTestOrigin(data: Data("#EXTM3U\n".utf8))
         origin.holdLaterRequests()
@@ -157,13 +165,14 @@ struct CancellableLoadTests {
 
         let elapsed = try await Self.cancelAndTime(task, box)
         #expect(box.outcome == .cancelled, "ended \(String(describing: box.outcome)) after \(elapsed)")
-        #expect(elapsed < Self.ceiling)
+        #expect(elapsed < Self.liveCeiling)
         origin.stop()
         await task.value
         #expect(engine.state == .idle)
     }
 
-    @Test("A live playlist URL rerouted onto the ingest ends with CancellationError once its task is cancelled")
+    @Test("A live playlist URL rerouted onto the ingest ends with CancellationError once its task is cancelled",
+          .patientLiveIngest)
     func liveURLWithSilentOrigin() async throws {
         let origin = try ProbeHTTPTestOrigin(data: Data("#EXTM3U\n".utf8))
         origin.holdLaterRequests()
@@ -178,7 +187,7 @@ struct CancellableLoadTests {
 
         let elapsed = try await Self.cancelAndTime(task, box)
         #expect(box.outcome == .cancelled, "ended \(String(describing: box.outcome)) after \(elapsed)")
-        #expect(elapsed < Self.ceiling)
+        #expect(elapsed < Self.liveCeiling)
         origin.stop()
         await task.value
         #expect(engine.state == .idle)
