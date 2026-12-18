@@ -300,7 +300,7 @@ final class AudioOutput: @unchecked Sendable {
 
     /// AE#1302 diagnostic (AETHER_BITSTREAM_REMOTEIO_SILENT_RENDERER): the renderer gets zeros of the same
     /// length instead of the bursts Remote IO takes, so only Remote IO carries them into the mix. Rules out
-    /// the muted renderer as what changes them on the way. With Remote IO not starting, the session is silent.
+    /// the muted renderer as what changes them on the way. With Remote IO not starting or lost, the session is silent.
     private static func silentRendererCopy(of buffer: CMSampleBuffer) -> CMSampleBuffer? {
         guard RemoteIOBurstOutput.rendererGetsSilence,
               let format = CMSampleBufferGetFormatDescription(buffer),

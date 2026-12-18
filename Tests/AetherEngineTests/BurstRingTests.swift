@@ -210,6 +210,15 @@ struct BurstRingTests {
         #expect(ring.framesAligned == 0)
     }
 
+    @Test("a preamble on the last stored frame is found")
+    func preambleOnLastFrame() {
+        var ring = makeRing()
+        writeWithPreamble(&ring, from: 0, count: 100, preambleAt: 99)
+        let out = read(&ring, due: 90, count: 10)
+        #expect(Array(out.prefix(9)) == [UInt32](repeating: Self.idleWord, count: 9))
+        #expect(out[9] == Self.preambleWord)
+    }
+
     @Test("a seek forgets the alignment, and the next resync looks again")
     func alignmentClearsOnFlush() {
         var ring = makeRing()

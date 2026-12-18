@@ -150,7 +150,7 @@ struct BurstRing: ~Copyable {
     /// two channels), or nil when `from` is not stored or none follows within the search window.
     private func nextPreamble(from: Int64) -> Int64? {
         guard hasData, from >= validFrom, from < validTo else { return nil }
-        let end = min(validTo - 1, from + Self.alignSearchFrames)
+        let end = min(validTo, from + Self.alignSearchFrames)
         var at = from
         while at < end {
             let slot = (at % capacityFrames + capacityFrames) % capacityFrames
@@ -386,26 +386,39 @@ final class RemoteIOBurstOutput: @unchecked Sendable {
             clockRate = rate
             clockKnown = true
         }
-        let resyncs = ring.resyncs
-        let line = statsLineLocked()
+        let snapshot = snapshotLocked()
         os_unfair_lock_unlock(lock)
         ticks += 1
         // Every second for the first 15, every 30 after, and on every resync.
         let due = ticks % 100 == 0 && (ticks <= 1500 || ticks % 3000 == 0)
-        if due || resyncs != reportedResyncs {
-            reportedResyncs = resyncs
-            EngineLog.emit("[RemoteIOBurst] " + line, category: .swPlayback)
+        if due || snapshot.resyncs != reportedResyncs {
+            reportedResyncs = snapshot.resyncs
+            EngineLog.emit("[RemoteIOBurst] " + statsLine(snapshot), category: .swPlayback)
         }
     }
 
-    /// Called with `lock` held. Frames as seconds on the renderer axis, so they compare with the clock lines.
-    private func statsLineLocked() -> String {
+    /// The counters, copied under `lock`; the line is built after it, off the lock the render thread takes.
+    private struct Snapshot {
+        var stats: Stats
+        var played: Int64, missing: Int64, aligned: Int64
+        var resyncs: Int
+        var range: (from: Int64, to: Int64)?
+        var clockRate: Double
+    }
+
+    private func snapshotLocked() -> Snapshot {
+        Snapshot(stats: stats, played: ring.framesFromRing, missing: ring.framesMissing, aligned: ring.framesAligned,
+                 resyncs: ring.resyncs, range: ring.hasData ? (ring.validFrom, ring.validTo) : nil, clockRate: clockRate)
+    }
+
+    /// Frames as seconds on the renderer axis, so they compare with the clock lines.
+    private func statsLine(_ s: Snapshot) -> String {
         func seconds(_ frame: Int64) -> String { String(format: "%.3f", Double(frame) / sampleRate) }
-        let ringRange = ring.hasData ? "[\(seconds(ring.validFrom)), \(seconds(ring.validTo)))" : "empty"
-        return "cycles=\(stats.cycles) played=\(ring.framesFromRing) missing=\(ring.framesMissing) "
-            + "aligned=\(ring.framesAligned) resyncs=\(ring.resyncs) | idle cycles: noClock=\(stats.idleNoClock) "
-            + "rate=\(stats.idleRate) silenced=\(stats.idleSilenced) noData=\(stats.idleNoData) | "
-            + "due=\(stats.lastDue.map(seconds) ?? "-") ring=\(ringRange) clockRate=\(String(format: "%.4f", clockRate))"
+        let ringRange = s.range.map { "[\(seconds($0.from)), \(seconds($0.to)))" } ?? "empty"
+        return "cycles=\(s.stats.cycles) played=\(s.played) missing=\(s.missing) aligned=\(s.aligned) "
+            + "resyncs=\(s.resyncs) | idle cycles: noClock=\(s.stats.idleNoClock) rate=\(s.stats.idleRate) "
+            + "silenced=\(s.stats.idleSilenced) noData=\(s.stats.idleNoData) | "
+            + "due=\(s.stats.lastDue.map(seconds) ?? "-") ring=\(ringRange) clockRate=\(String(format: "%.4f", s.clockRate))"
     }
 
     // MARK: - Render
@@ -494,9 +507,9 @@ final class RemoteIOBurstOutput: @unchecked Sendable {
         AudioUnitUninitialize(unit)
         AudioComponentInstanceDispose(unit)
         os_unfair_lock_lock(lock)
-        let line = statsLineLocked()
+        let snapshot = snapshotLocked()
         os_unfair_lock_unlock(lock)
-        EngineLog.emit("[RemoteIOBurst] stopped, " + line, category: .swPlayback)
+        EngineLog.emit("[RemoteIOBurst] stopped, " + statsLine(snapshot), category: .swPlayback)
     }
 }
 
