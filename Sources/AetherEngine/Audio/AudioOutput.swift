@@ -247,8 +247,41 @@ final class AudioOutput: @unchecked Sendable {
     private func applyVolumeLocked() {
         guard _keepsBurstsAcrossPause else { renderer.volume = requestedVolume; return }
         let stretched = commandedRate != 0 && commandedRate != 1
+        #if os(iOS) || os(tvOS)
+        // AE#1302: with the bursts on Remote IO the renderer only keeps the clock.
+        if let burstOutput {
+            renderer.volume = 0
+            burstOutput.setSilenced(requestedVolume == 0 || stretched)
+            return
+        }
+        #endif
         renderer.volume = requestedVolume == 0 || stretched ? 0 : 1
     }
+
+    #if os(iOS) || os(tvOS)
+    /// AE#1302: the bursts' second way out, decided on the first burst buffer. Guarded by `lock`.
+    private var burstOutput: RemoteIOBurstOutput?
+    private var burstOutputDecided = false
+
+    /// Called with `lock` held, for every burst buffer the renderer gets.
+    private func mirrorBurstLocked(_ buffer: CMSampleBuffer) {
+        if !burstOutputDecided {
+            burstOutputDecided = true
+            if let format = CMSampleBufferGetFormatDescription(buffer),
+               let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee,
+               RemoteIOBurstOutput.takes(channels: Int(asbd.mChannelsPerFrame)) {
+                burstOutput = RemoteIOBurstOutput(channels: Int(asbd.mChannelsPerFrame),
+                                                  sampleRate: asbd.mSampleRate, timebase: synchronizer.timebase)
+                if burstOutput == nil {
+                    EngineLog.emit("[AudioOutput] AE#1302 Remote IO did not start; the bursts stay on the renderer",
+                                   category: .swPlayback)
+                }
+                applyVolumeLocked()
+            }
+        }
+        burstOutput?.store(buffer)
+    }
+    #endif
 
     /// Update transport authority without starting an unanchored clock. A disabled output can
     /// still seek at rate zero; only an explicit play enables positive rates again.
@@ -608,6 +641,9 @@ final class AudioOutput: @unchecked Sendable {
                 + String(format: " (sample at %.3fs delivered at %.3fs)", source, source + offset.seconds)
         }
         renderer.enqueue(delivered)
+        #if os(iOS) || os(tvOS)
+        if _keepsBurstsAcrossPause { mirrorBurstLocked(delivered) }
+        #endif
         if _keepsBurstsAcrossPause {
             let keepFrom = CMTimeSubtract(synchronizer.currentTime(), CMTime(value: 1, timescale: 2))
             if let first = deliveredBursts.first, CMSampleBufferGetPresentationTimeStamp(first) < keepFrom {
@@ -774,6 +810,9 @@ final class AudioOutput: @unchecked Sendable {
         burstPause = nil
         burstPauseHeld.removeAll()
         renderer.flush()
+        #if os(iOS) || os(tvOS)
+        burstOutput?.flush()
+        #endif
     }
 
     func stop() {
@@ -795,6 +834,10 @@ final class AudioOutput: @unchecked Sendable {
         }
         commandedRate = 0
         renderer.flush()
+        #if os(iOS) || os(tvOS)
+        burstOutput?.stop()
+        burstOutput = nil
+        #endif
     }
 
     /// Atomically jump the master clock to a time and resume at a rate. The ONLY way the clock is (re)anchored:
