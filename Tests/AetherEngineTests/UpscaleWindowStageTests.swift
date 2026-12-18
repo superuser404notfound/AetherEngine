@@ -55,22 +55,32 @@ struct UpscaleWindowRendererTests {
         #expect(abs((renderer.nextWindowTransitionSeconds ?? 0) - 2) < 1e-6)
     }
 
+    static func readBack(_ pb: CVPixelBuffer) throws -> CVPixelBuffer {
+        let surface = try #require(CVPixelBufferGetIOSurface(pb)?.takeUnretainedValue())
+        var made: Unmanaged<CVPixelBuffer>?
+        CVPixelBufferCreateWithIOSurface(kCFAllocatorDefault, surface, nil, &made)
+        return try #require(made?.takeRetainedValue())
+    }
+
+    /// The view takes the transitions due by the shown frame's own time, so a window on screen from
+    /// before a quick off-and-on is not read as the later return to it.
     @Test @MainActor
-    func theViewTakesTransitionsUpToTheWindowTheLayerShows() throws {
+    func theViewTakesTransitionsDueByTheShownFrame() throws {
         let renderer = SampleBufferRenderer()
+        let first = try Self.frame(64, 36, tag: Self.tag)
         let whole = try Self.frame(64, 36, tag: nil)
-        let windowed = try Self.frame(64, 36, tag: Self.tag)
-        for (ms, pb) in [(0, whole), (42, windowed), (83, whole)] as [(Int64, CVPixelBuffer)] {
+        let again = try Self.frame(64, 36, tag: Self.tag)
+        for (ms, pb) in [(0, first), (42, whole), (83, again)] as [(Int64, CVPixelBuffer)] {
             renderer.enqueue(pixelBuffer: pb, pts: Issue407CadenceTests.pts(ms: ms))
         }
         renderer.drainReorderBuffer()
-        let other = CGRect(x: 0.2, y: 0.2, width: 0.5, height: 0.5)
-        #expect(!renderer.takeWindowTransition(reaching: other))
-        #expect(renderer.nextWindowTransitionWindow == .some(nil))
-        // Showing the window drops the whole frame's transition before it, not the one after.
-        #expect(renderer.takeWindowTransition(reaching: Self.tag.window))
-        #expect(abs((renderer.nextWindowTransitionSeconds ?? 0) - 0.083) < 1e-6)
-        #expect(renderer.takeWindowTransition(reaching: nil))
+        #expect(renderer.takeWindowTransition(reachingShown: try Self.readBack(first)) == .some(Self.tag.window))
+        // Still the first windowed frame: the whole frames and the window after them are not due yet.
+        let early: CGRect?? = renderer.takeWindowTransition(reachingShown: try Self.readBack(first))
+        #expect(early == Optional<Optional<CGRect>>.none)
+        #expect(abs((renderer.nextWindowTransitionSeconds ?? 0) - 0.042) < 1e-6)
+        // A layer that skipped the whole frames lands on the last window at once.
+        #expect(renderer.takeWindowTransition(reachingShown: try Self.readBack(again)) == .some(Self.tag.window))
         #expect(renderer.nextWindowTransitionSeconds == nil)
     }
 
@@ -83,21 +93,28 @@ struct UpscaleWindowRendererTests {
         renderer.enqueue(pixelBuffer: windowed, pts: Issue407CadenceTests.pts(ms: 0))
         renderer.enqueue(pixelBuffer: whole, pts: Issue407CadenceTests.pts(ms: 42))
         renderer.drainReorderBuffer()
-        func readBack(_ pb: CVPixelBuffer) throws -> CVPixelBuffer {
-            let surface = try #require(CVPixelBufferGetIOSurface(pb)?.takeUnretainedValue())
-            var made: Unmanaged<CVPixelBuffer>?
-            CVPixelBufferCreateWithIOSurface(kCFAllocatorDefault, surface, nil, &made)
-            return try #require(made?.takeRetainedValue())
-        }
-        let shown = try readBack(windowed)
+        let shown = try Self.readBack(windowed)
         #expect(UpscaleWindowTag.read(from: shown) == nil)
         #expect(renderer.window(ofShown: shown) == .some(Self.tag.window))
         #expect(UpscaleWindowTag.read(from: shown) == Self.tag)
-        #expect(renderer.window(ofShown: try readBack(whole)) == .some(nil))
-        let stranger = try readBack(try Self.frame(64, 36, tag: nil))
+        #expect(renderer.window(ofShown: try Self.readBack(whole)) == .some(nil))
+        let stranger = try Self.readBack(try Self.frame(64, 36, tag: nil))
         #expect(renderer.window(ofShown: stranger) == Optional<Optional<CGRect>>.none)
         renderer.flush(removingDisplayedImage: false)
-        #expect(renderer.window(ofShown: try readBack(whole)) == Optional<Optional<CGRect>>.none)
+        #expect(renderer.window(ofShown: try Self.readBack(whole)) == Optional<Optional<CGRect>>.none)
+    }
+
+    /// A still view does not zoom, so a windowed frame goes where its window sits in the whole picture.
+    @Test @MainActor
+    func aStillViewPlacesAWindowedFrameAtItsWindow() throws {
+        let tile = AetherStillView(frame: CGRect(x: 0, y: 0, width: 1920, height: 1080))
+        #expect(tile.showStill(try Self.frame(64, 36, tag: Self.tag), gravity: .resizeAspect, isHDR: false))
+        let placed = try #require(tile.heldStillMountView).frame
+        #expect(abs(placed.minX - 230.4) < 0.01 && abs(placed.minY - 140.4) < 0.01)
+        #expect(abs(placed.width - 1420.8) < 0.01 && abs(placed.height - 799.2) < 0.01)
+        tile.clearStill()
+        #expect(tile.showStill(try Self.frame(64, 36, tag: nil), gravity: .resizeAspect, isHDR: false))
+        #expect(try #require(tile.heldStillMountView).frame == tile.bounds)
     }
 
     @Test @MainActor

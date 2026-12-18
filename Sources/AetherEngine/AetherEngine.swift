@@ -2318,7 +2318,7 @@ public final class AetherEngine: ObservableObject {
         applyEffectiveVideoGravity()
         // A zoom that reveals more of the picture while windowed frames play would show black where the
         // window ends until the wider frames arrive: those are asked for first, and the zoom follows them.
-        if boundView?.presentsUpscaleWindow == true, !shownBefore.insetBy(dx: -0.001, dy: -0.001).contains(visibleFillArea) {
+        if upscaleWindowInFlight, !shownBefore.insetBy(dx: -0.001, dy: -0.001).contains(visibleFillArea) {
             refreshUpscaleWindowRequest()
             deferFillTransform(animated: animated)
             // Paused, no frame comes until play: one is decoded again in place, as the stage now cuts it.
@@ -2343,6 +2343,8 @@ public final class AetherEngine: ObservableObject {
     var upscaleWindowViewPixels: CGSize?
     /// A zoom change held until the frames it needs are on the layer, with whether it animates.
     var deferredFillTransform: (animated: Bool, generation: Int)?
+    /// The running stage was last asked for a window (`sendUpscaleWindowRequest`).
+    var upscaleWindowRequested = false
 
     /// `.resizeAspect` while a fill area zooms the picture, the host's gravity otherwise.
     var effectiveVideoGravity: AVLayerVideoGravity { fillPictureArea == nil ? _videoGravity : .resizeAspect }
@@ -2698,6 +2700,11 @@ public final class AetherEngine: ObservableObject {
         } else if let host = softwareHost {
             view.attachOverlay(nil)
             view.attach(host.displayLayer)
+            // The view starts out on the whole frame; a windowed frame on screen needs its window now, as
+            // the next transition may be a zoom change away.
+            if case let .some(window) = host.displayedUpscaleWindow {
+                view.setPresentedWindow(window)
+            }
         }
     }
 

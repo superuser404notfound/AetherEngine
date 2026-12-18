@@ -452,7 +452,7 @@ final class SampleBufferRenderer: @unchecked Sendable {
     /// the shown frame drops buffer attachments, so the tag cannot be read off it; the surface is the same
     /// one. Pools reuse surfaces, and a reused one is recorded again at its next enqueue. Guarded by
     /// `reorderLock`.
-    private var _windowBySurface: [(surface: IOSurfaceID, tag: UpscaleWindowTag?)] = []
+    private var _windowBySurface: [(surface: IOSurfaceID, tag: UpscaleWindowTag?, ptsSeconds: Double)] = []
     private static let windowBySurfaceCapacity = 32
 
     /// The window of `shown`, a frame the layer read back, nil inside for a whole frame. `.none` when the
@@ -489,14 +489,20 @@ final class SampleBufferRenderer: @unchecked Sendable {
         return .some(newest.window)
     }
 
-    /// Takes the transitions up to and including the first one to `window`, the window the layer was
-    /// seen showing. False, and nothing taken, when no waiting transition goes there.
-    func takeWindowTransition(reaching window: CGRect?) -> Bool {
+    /// The window the layer shows with `shown`, a frame it read back: the transitions due by that frame's
+    /// own time are taken, and the newest of them is returned when it is that frame's window. `.none`,
+    /// with nothing taken, for a frame from before the next transition (a later one may go back to the
+    /// window on screen) or one this renderer does not know.
+    func takeWindowTransition(reachingShown shown: CVPixelBuffer) -> CGRect?? {
+        guard let surface = CVPixelBufferGetIOSurface(shown)?.takeUnretainedValue() else { return .none }
+        let id = IOSurfaceGetID(surface)
         reorderLock.lock()
         defer { reorderLock.unlock() }
-        guard let index = _windowTransitions.firstIndex(where: { $0.window == window }) else { return false }
-        _windowTransitions.removeFirst(index + 1)
-        return true
+        guard let entry = _windowBySurface.last(where: { $0.surface == id }) else { return .none }
+        let due = _windowTransitions.prefix { $0.ptsSeconds <= entry.ptsSeconds + 1e-6 }
+        guard let newest = due.last, newest.window == entry.tag?.window else { return .none }
+        _windowTransitions.removeFirst(due.count)
+        return .some(newest.window)
     }
 
     /// The window of the next transition the view has not taken, `.none` when none waits.
@@ -1277,7 +1283,7 @@ final class SampleBufferRenderer: @unchecked Sendable {
         if let surface = CVPixelBufferGetIOSurface(pixelBuffer)?.takeUnretainedValue() {
             let id = IOSurfaceGetID(surface)
             _windowBySurface.removeAll { $0.surface == id }
-            _windowBySurface.append((id, windowTag))
+            _windowBySurface.append((id, windowTag, pts.isNumeric ? CMTimeGetSeconds(pts) : -.infinity))
             if _windowBySurface.count > Self.windowBySurfaceCapacity { _windowBySurface.removeFirst() }
         }
         _lastEnqueuedFrame = pixelBuffer

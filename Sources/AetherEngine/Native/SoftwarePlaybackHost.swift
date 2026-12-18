@@ -351,8 +351,8 @@ final class SoftwarePlaybackHost {
         renderer.takeWindowTransition(through: seconds)
     }
 
-    func takeUpscaleWindowTransition(reaching window: CGRect?) -> Bool {
-        renderer.takeWindowTransition(reaching: window)
+    func takeUpscaleWindowTransition(reachingShown shown: CVPixelBuffer) -> CGRect?? {
+        renderer.takeWindowTransition(reachingShown: shown)
     }
 
     var nextUpscaleWindowTransitionSeconds: Double? { renderer.nextWindowTransitionSeconds }
@@ -362,9 +362,16 @@ final class SoftwarePlaybackHost {
     /// The window of the frame the layer shows right now (nil: a whole frame), or `.none` when the layer
     /// cannot say (no readback on this system, nothing shown yet).
     var displayedUpscaleWindow: CGRect?? {
-        guard #available(visionOS 1.1, *),
-              let shown = renderer.displayLayer.sampleBufferRenderer.displayedPixelBuffer() else { return .none }
+        guard let shown = shownFrameWithKnownWindow else { return .none }
         return renderer.window(ofShown: shown)
+    }
+
+    /// The layer's readback of the frame it shows, when this renderer knows that frame's window.
+    var shownFrameWithKnownWindow: CVPixelBuffer? {
+        guard #available(visionOS 1.1, *),
+              let shown = renderer.displayLayer.sampleBufferRenderer.displayedPixelBuffer(),
+              case .some = renderer.window(ofShown: shown) else { return nil }
+        return shown
     }
 
     var rendererSourceClock: (seconds: Double, rate: Double)? { renderer.sourceClock }

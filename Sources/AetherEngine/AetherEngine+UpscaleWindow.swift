@@ -35,13 +35,21 @@ extension AetherEngine {
                                                scaling: fillPictureScaling)
     }
 
-    /// Holds the view's zoom until the layer presents the next window change (`presentUpscaleWindows`), or
-    /// the timeout passes.
+    /// Holds the view's zoom until the layer presents a window that covers it (`presentUpscaleWindows`), or
+    /// the timeout passes. A paused live session decodes nothing until play, so there the timeout only
+    /// starts once it plays: the narrow frame on screen must not show under the wider zoom.
     func deferFillTransform(animated: Bool) {
         let generation = (deferredFillTransform?.generation ?? 0) + 1
         deferredFillTransform = (animated, generation)
         Task { @MainActor [weak self] in
             try? await Task.sleep(for: Self.deferredFillTransformTimeout)
+            var waitedForPlay = false
+            while let engine = self, engine.deferredFillTransform?.generation == generation,
+                  engine.state == .paused, engine.loadedOptions.isLive {
+                waitedForPlay = true
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            if waitedForPlay { try? await Task.sleep(for: Self.deferredFillTransformTimeout) }
             guard let self, self.deferredFillTransform?.generation == generation else { return }
             EngineLog.emit("[Upscale] zoom ran before the wider frames arrived", category: .swPlayback)
             self.releaseDeferredFillTransform()
@@ -83,7 +91,14 @@ extension AetherEngine {
         guard #available(tvOS 26, iOS 26, macOS 26, visionOS 26, *),
               let upscaler = softwareHost?.frameUpscaler as? FrameUpscaler else { return }
         upscaler.setWindowRequest(request)
+        upscaleWindowRequested = request != nil
         #endif
+    }
+
+    /// Windowed frames are on screen or on their way: the view lays one out, or the stage was asked for
+    /// them. A zoom that shows more must then wait for the wider frames.
+    var upscaleWindowInFlight: Bool {
+        boundView?.presentsUpscaleWindow == true || (softwareHost != nil && upscaleWindowRequested)
     }
 
     /// The bound view was laid out. A new size (a rotation, a window resize) cuts a new window.
@@ -108,13 +123,17 @@ extension AetherEngine {
             }
         }
         upscaler.setWindowRequest(upscaleWindowRequest)
+        upscaleWindowRequested = upscaleWindowRequest != nil
     }
     #endif
 
     /// Lays the layer out to `window` and lets a zoom that waited for it run.
     private func presentWindow(_ window: CGRect?, clock: Double?, how: String) async {
         boundView?.setPresentedWindow(window)
-        if deferredFillTransform != nil {
+        // Only a window the held zoom fits in lets it run: an older, narrower one may still come first.
+        let whole = CGRect(x: 0, y: 0, width: 1, height: 1)
+        if deferredFillTransform != nil,
+           (window ?? whole).insetBy(dx: -0.002, dy: -0.002).contains(visibleFillArea) {
             // A refresh apart: started with the layout change, the zoom out's first refresh showed the
             // picture unzoomed (measured on a Mac).
             try? await Task.sleep(for: .milliseconds(20))
@@ -152,8 +171,8 @@ extension AetherEngine {
                       let next = host.nextUpscaleWindowTransitionSeconds else { break }
                 let clock = host.rendererSourceClock
                 let playing = (clock?.rate ?? 0) > 0
-                if case let .some(shown) = host.displayedUpscaleWindow {
-                    if host.takeUpscaleWindowTransition(reaching: shown) {
+                if let shownFrame = host.shownFrameWithKnownWindow {
+                    if case let .some(shown) = host.takeUpscaleWindowTransition(reachingShown: shownFrame) {
                         await self.presentWindow(shown, clock: clock?.seconds, how: coveredAt == nil ? "shown" : "shown, covered")
                         if coveredAt != nil {
                             coveredAt = nil
@@ -183,9 +202,10 @@ extension AetherEngine {
             if coveredAt != nil { self?.boundView?.uncoverWindowSwitch() }
             guard let self else { return }
             self.upscaleWindowPresentationTask = nil
-            // A window recorded after the last check and before this line found the loop still running.
-            if let host, self.softwareHost === host, host.nextUpscaleWindowTransitionSeconds != nil {
-                self.presentUpscaleWindows(of: host)
+            // A window recorded after the last check and before this line found the loop still running,
+            // for this host or for the one that replaced it.
+            if let current = self.softwareHost, current.nextUpscaleWindowTransitionSeconds != nil {
+                self.presentUpscaleWindows(of: current)
             }
         }
     }
