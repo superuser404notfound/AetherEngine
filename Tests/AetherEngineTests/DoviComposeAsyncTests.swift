@@ -77,6 +77,7 @@ struct DoviComposeAsyncTests {
             }
         }
         #expect(!delivered)
+        #expect(composer.fallbackCounts == .init(poolRefused: 0, gpuFailed: 2))
 
         // The slot and the pool were given back: composing works again once the fault is gone.
         composer.forcedCommandBufferFailure.withLock { $0 = false }
@@ -210,7 +211,11 @@ struct DoviComposeAsyncTests {
 
         try await waitFor { counter.completed == frames }
         #expect(counter.completed == frames)
-        #expect(counter.nonNil == frames)
+        // A nil is a frame too, as long as the composer counted why. Nothing here bounds how many
+        // delivered frames sit on the delivery queue, so a loaded machine can run the pool and its
+        // reserve dry (AE#1292), and a command buffer can fault. Any other nil is a bug.
+        let fallbacks = composer.fallbackCounts
+        #expect(counter.nonNil + fallbacks.poolRefused + fallbacks.gpuFailed == frames, "\(fallbacks)")
         let peakSlots = composer.takePeakSlotsInUse()
         #expect(peakSlots >= 1)
         #expect(peakSlots <= DoviFelComposer.maxFramesInFlight)
@@ -265,7 +270,10 @@ struct DoviComposeAsyncTests {
 
         try await waitFor { counter.completed == frames }
         #expect(counter.completed == frames)
-        #expect(counter.nonNil == frames)
+        // The in-flight limit keeps the pool from running dry, so only a command buffer fault may give nil.
+        let fallbacks = composer.fallbackCounts
+        #expect(fallbacks.poolRefused == 0, "\(fallbacks)")
+        #expect(counter.nonNil + fallbacks.gpuFailed == frames, "\(fallbacks)")
     }
 
     /// Hands the test's two buffers to the issuing thread; nothing else touches them meanwhile.
