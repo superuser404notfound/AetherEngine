@@ -220,11 +220,16 @@ final class AudioPlaybackHost {
         self.audioRoute = made.route
         self.audioRouteTakesAtmosActivator = made.takesAtmosActivator
         self.audioStreamIndex = resolvedAudioIdx
+        var itemRoute = made.route
+        #if DEBUG
+        if let route = loadedRouteOverrideForTesting { itemRoute = route }
+        #endif
         chain.setActive(AudioHostItem(
-            demuxer: dem, producer: made.producer, streamIndex: resolvedAudioIdx, route: made.route,
+            demuxer: dem, producer: made.producer, streamIndex: resolvedAudioIdx, route: itemRoute,
             takesAtmosActivator: made.takesAtmosActivator, duration: dem.duration,
             normalizationGainDB: normalizationGainDB, timeline: nil, ptsShift: .zero, token: nil))
         self.audioOutput = AudioOutput()
+        if case .bitstream = made.route { self.audioOutput?.keepsBurstsAcrossPause = true }
         self.audioOutput?.volume = volume
 
         if let start = startPosition, start.isFinite, start > 0 {
@@ -257,6 +262,7 @@ final class AudioPlaybackHost {
                               normalizationGainDB gain: Double?) async throws -> AudioProducerBuild {
         let made = try await SoftwareAudioProducerFactory(
             objectAudioRendering: objectAudioRendering,
+            bitstreamPassthrough: bitstreamPassthrough,
             rendersDTSXObjectAudio: rendersDTSXObjectAudio,
             audioShaping: audioShaping,
             audioBridgeMode: audioBridgeMode,
@@ -485,6 +491,7 @@ final class AudioPlaybackHost {
     /// From `LoadOptions.objectAudioRendering` (AE#781): how a TrueHD Atmos, DTS:X or E-AC-3 JOC
     /// track is delivered. `.off` keeps the PCM decode every audio-only session had.
     var objectAudioRendering: ObjectAudioRendering = .off
+    var bitstreamPassthrough: BitstreamPassthroughPolicy = .off
     /// From `LoadOptions.rendersDTSXObjectAudio`: false keeps DTS on the PCM decode (AE#1060).
     var rendersDTSXObjectAudio = true
     /// The route the session's track took, `.pcm` until a load picked one.
@@ -935,6 +942,9 @@ final class AudioPlaybackHost {
     var joinTimelineForTesting: AudioJoinTimeline? { chain.lastCommittedTimeline }
     /// Stands in for the route a next item's producer chose, so a test can stage an item on another route.
     var joinRouteOverrideForTesting: (route: SoftwareAtmosRoute, takesAtmosActivator: Bool)?
+    /// Stands in for the route the loaded item's producer chose, in the join's view only: the producer
+    /// and the output keep what the track really needs.
+    var loadedRouteOverrideForTesting: SoftwareAtmosRoute?
     var joinCommitsForTesting: Int { chain.commitCount }
     var hasPendingNextForTesting: Bool { chain.hasPending }
     var aheadForTesting: Bool { chain.hasAhead }

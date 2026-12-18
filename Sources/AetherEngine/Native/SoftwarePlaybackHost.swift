@@ -354,6 +354,8 @@ final class SoftwarePlaybackHost {
     /// The host's object-audio setting, set before `load`. Anything but `.off` lets Atmos tracks reach
     /// the renderer as Atmos instead of as the PCM decode of their core.
     var objectAudioRendering: ObjectAudioRendering = .off
+    /// `LoadOptions.audioBitstreamPassthrough`.
+    var bitstreamPassthrough: BitstreamPassthroughPolicy = .off
     /// From `LoadOptions.rendersDTSXObjectAudio`: false keeps DTS on the PCM decode (AE#1060).
     var rendersDTSXObjectAudio = true
 
@@ -1906,6 +1908,7 @@ final class SoftwarePlaybackHost {
         // AudioOutput owns the AVSampleBufferRenderSynchronizer (master clock). Created unconditionally: video-only previously got no clock (frozen frame, currentTime=0). Layer attached in play() after the engine hangs it in the view hierarchy (attaching free-floating fails FigVideoQueueRemote -12080 on tvOS 26+).
         let audioOutput = AudioOutput()
         self.audioOutput = audioOutput
+        if case .bitstream = audioRoute { audioOutput.keepsBurstsAcrossPause = true }
         renderer.setTimeline(audioOutput.timeline)   // AE#395
         self.audioOutput?.volume = volume
         self.audioOutput?.setPresentationOffset(seconds: audioDelaySeconds)   // AE#464

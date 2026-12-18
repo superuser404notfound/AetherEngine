@@ -36,8 +36,14 @@ struct SubtitleOCRTests {
         #expect(p[4] < 30)    // transparent pixel is now opaque black
     }
 
+    /// On the fast reader. The accurate one precompiles its model on a process's first pass, about a
+    /// minute alone and past the three-minute limit in a loaded full run, and on macOS 27 it then fails
+    /// about half the time and falls back to fast anyway (`recognizeDetailedSynchronously`). Which
+    /// reader ran was never something this test could rely on.
     @Test("Vision recognizes clean synthetic subtitle text")
     func visionSynthetic() async throws {
+        SubtitleImageOCR.setAccurateUnavailableForTesting(true)
+        defer { SubtitleImageOCR.setAccurateUnavailableForTesting(false) }
         let width = 480, height = 96
         let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
                             space: CGColorSpaceCreateDeviceRGB(),
@@ -58,8 +64,11 @@ struct SubtitleOCRTests {
 
     /// AE#1114: the box a host places the line with has to come out top-left, like the picture's.
     /// Text drawn in the upper half of a tall picture must read as the upper half.
+    /// On the fast reader, for the reason `visionSynthetic` gives.
     @Test("a real reading reports lines, the pinned language, and a top-left box")
     func detailedReadingGeometry() async throws {
+        SubtitleImageOCR.setAccurateUnavailableForTesting(true)
+        defer { SubtitleImageOCR.setAccurateUnavailableForTesting(false) }
         let ctx = CGContext(data: nil, width: 480, height: 240, bitsPerComponent: 8, bytesPerRow: 0,
                             space: CGColorSpaceCreateDeviceRGB(),
                             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!

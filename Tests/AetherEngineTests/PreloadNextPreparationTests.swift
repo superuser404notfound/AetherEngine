@@ -55,6 +55,15 @@ struct PreloadNextPreparationTests {
                                          formatChange: false, rendererAcceptsFormatChange: true) == .fallback)
     }
 
+    @Test("preloadJoin: a bitstream route on either side falls back", .timeLimit(.minutes(3)))
+    func bitstreamFallsBack() {
+        for (current, next) in [(true, false), (false, true), (true, true)] {
+            #expect(AetherEngine.preloadJoin(currentHost: .ffmpeg, nextHost: .ffmpeg, currentIsCustomOrLive: false,
+                                             formatChange: false, rendererAcceptsFormatChange: false,
+                                             currentSendsBitstream: current, nextMightSendBitstream: next) == .fallback)
+        }
+    }
+
     @Test("preloadJoin: a custom or live current item falls back", .timeLimit(.minutes(3)))
     func customOrLiveFallsBack() {
         for host in [AudioOnlyHostKind.avPlayer, .ffmpeg] {
@@ -116,6 +125,31 @@ struct PreloadNextPreparationTests {
         #expect(handover.format.sampleRate == 44100)
         #expect(handover.format.channelLayout.channels == 2)
         #expect(engine.audioHost?.pendingNextHoldsOpenDemuxerForTesting == true)
+    }
+
+    @Test("an item the passthrough policy would send is staged as a fallback", .timeLimit(.minutes(3)),
+          arguments: [false, true])
+    func passthroughItemStagesFallback(passthrough: Bool) async throws {
+        let bytes = try #require(Data(base64Encoded: AtmosDetectionProbeIntegrationTests.eac3PlainBase64,
+                                      options: .ignoreUnknownCharacters))
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("preload-eac3-\(UUID().uuidString).mp4")
+        try bytes.write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let engine = try AetherEngine()
+        // The policy rules as on tvOS over HDMI. The factory asks the real route, so the playing track
+        // still decodes on the Mac, and only the preload's own ruling can make the item a fallback.
+        engine.bitstreamRouteIsHDMIForTesting = true
+        var options = LoadOptions()
+        options.audioOnly = true
+        options.autoplay = false
+        options.preferredDecodePath = .software
+        options.audioBitstreamPassthrough = passthrough
+        _ = try await engine.load(url: file, options: options)
+        defer { engine.stop() }
+        #expect(engine.playbackBackend == .audio)
+        #expect(!engine.sessionSendsBitstream)
+        engine.preloadNext(PreloadItem(url: file, token: "b"))
+        #expect(try await settledSlot(engine) == .ready(token: "b", join: passthrough ? .fallback : .gapless))
     }
 
     @Test("formatChangeDecidesJoinKind: 44.1 kHz playing, 48 kHz preloaded", .timeLimit(.minutes(3)))

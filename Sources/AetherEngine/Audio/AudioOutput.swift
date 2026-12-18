@@ -92,6 +92,7 @@ final class AudioOutput: @unchecked Sendable {
     /// Every rate write goes through here. Called with `lock` held.
     private func commandRate(_ rate: Float, time: CMTime, atHostTime host: CMTime? = nil) {
         commandedRate = rate
+        if _keepsBurstsAcrossPause { applyVolumeLocked() }
         if let host {
             synchronizer.setRate(rate, time: time, atHostTime: host)
         } else {
@@ -229,9 +230,24 @@ final class AudioOutput: @unchecked Sendable {
         }
     }
 
+    /// On the bitstream route the renderer stays at full volume and only a mute reaches it: any other
+    /// gain scales the burst words, and the receiver plays noise.
     var volume: Float {
-        get { renderer.volume }
-        set { renderer.volume = newValue }
+        get { lock.lock(); defer { lock.unlock() }; return requestedVolume }
+        set {
+            lock.lock(); defer { lock.unlock() }
+            requestedVolume = newValue
+            applyVolumeLocked()
+        }
+    }
+    private var requestedVolume: Float = 1
+
+    /// Also silent at a speed other than 1: the time-pitch stage rewrites the bursts into noise. The engine
+    /// rebuilds such a session to decode (`reconcileBitstreamRoute`); this covers the time until it has.
+    private func applyVolumeLocked() {
+        guard _keepsBurstsAcrossPause else { renderer.volume = requestedVolume; return }
+        let stretched = commandedRate != 0 && commandedRate != 1
+        renderer.volume = requestedVolume == 0 || stretched ? 0 : 1
     }
 
     /// Update transport authority without starting an unanchored clock. A disabled output can
@@ -244,6 +260,13 @@ final class AudioOutput: @unchecked Sendable {
         guard !enabled else { lock.unlock(); return }
         _clockCommandRevision &+= 1
         endPreroll()
+        if _keepsBurstsAcrossPause, commandedRate != 0 || synchronizer.rate != 0 {
+            let at = pauseKeepingBurstsLocked()
+            lock.unlock()
+            EngineLog.emit("[AudioOutput] pause at t=\(String(format: "%.3f", timeline.sourceSeconds(forRenderer: at.seconds))) "
+                           + "(host transport disabled, bitstream: queue cut first)", category: .swPlayback)
+            return
+        }
         let at = synchronizer.currentTime()
         let sourceSeconds = timeline.sourceSeconds(forRenderer: at.seconds)
         // Unconditional: `synchronizer.rate` reads back asynchronously, and a start issued just
@@ -280,6 +303,13 @@ final class AudioOutput: @unchecked Sendable {
         }
         _clockCommandRevision &+= 1
         endPreroll()
+        if rate == 0, _keepsBurstsAcrossPause, synchronizer.rate != 0 {
+            let at = pauseKeepingBurstsLocked()
+            lock.unlock()
+            EngineLog.emit("[AudioOutput] setRate 0.0 at t=\(String(format: "%.3f", timeline.sourceSeconds(forRenderer: at.seconds))) "
+                           + "(bitstream: queue cleared first)", category: .swPlayback)
+            return
+        }
         let at = synchronizer.currentTime()
         let sourceSeconds = timeline.sourceSeconds(forRenderer: at.seconds)
         commandRate(rate, time: at)
@@ -292,6 +322,13 @@ final class AudioOutput: @unchecked Sendable {
         lock.lock()
         _clockCommandRevision &+= 1
         endPreroll()
+        if _keepsBurstsAcrossPause, synchronizer.rate != 0 {
+            let at = pauseKeepingBurstsLocked()
+            lock.unlock()
+            EngineLog.emit("[AudioOutput] pause at t=\(String(format: "%.3f", timeline.sourceSeconds(forRenderer: at.seconds))) "
+                           + "(bitstream: queue cleared first)", category: .swPlayback)
+            return
+        }
         let at = synchronizer.currentTime()
         let sourceSeconds = timeline.sourceSeconds(forRenderer: at.seconds)
         commandRate(0.0, time: at)
@@ -353,6 +390,13 @@ final class AudioOutput: @unchecked Sendable {
             lock.unlock()
             return true
         }
+        // A bitstream pause between its queue cut and its clock stop: what comes now goes in behind the
+        // bursts the stop queues again, never in front of them.
+        if burstPause != nil {
+            burstPauseHeld.append(sampleBuffer)
+            lock.unlock()
+            return true
+        }
         let offsetLine = deliverLocked(sampleBuffer)
         lock.unlock()
         noteDelivered(sampleBuffer, offsetLine: offsetLine)
@@ -395,6 +439,158 @@ final class AudioOutput: @unchecked Sendable {
         return heldBuffers.count
     }
 
+    // MARK: - Bitstream passthrough pause
+
+    /// Bitstream passthrough: the renderer ramps its output whenever the clock stops or starts (about
+    /// 25 ms, the same with the varispeed algorithm) and when a flush cuts a sample it is playing (about
+    /// 1 ms), all measured through a loopback device. A ramp over an IEC 61937 burst destroys it, and the
+    /// receiver takes the stream for PCM and searches for its format again (about 5 s on a Sonos Beam).
+    /// The fade-in after a start hits the first samples queued, however far behind the clock they sit.
+    ///
+    /// With this set, a pause cuts the queue at the next burst boundary that has not played yet, stops
+    /// the clock once that point has passed, and queues the rest again behind 300 ms of pause bursts.
+    /// Pause bursts rather than zeros: after zeros a Sonos Beam fell back to "PCM 2.0". Costs about
+    /// 350 ms of sound per pause. On tvOS the renderer had already pulled more than 300 ms, so the cut is
+    /// refused there and only the resume side is protected.
+    var keepsBurstsAcrossPause: Bool {
+        get { lock.lock(); defer { lock.unlock() }; return _keepsBurstsAcrossPause }
+        set {
+            lock.lock(); defer { lock.unlock() }
+            _keepsBurstsAcrossPause = newValue
+            if !newValue { deliveredBursts.removeAll() }
+            applyVolumeLocked()
+        }
+    }
+    private var _keepsBurstsAcrossPause = false
+    /// What went to the renderer, on the renderer axis, kept to queue again after a pause.
+    private var deliveredBursts: [CMSampleBuffer] = []
+    /// A bitstream pause between its queue cut and its clock stop. `cutDone` is the flush's answer, nil
+    /// until it comes.
+    /// `revision` is the newest pause's, which a joining pause moves. `stoppedAt` is set when the clock
+    /// stopped before the flush answered; the answer then finishes the queue.
+    private struct BurstPause {
+        var cut: CMTime
+        var revision: UInt64
+        var cutDone: Bool?
+        var stoppedAt: CMTime?
+    }
+    private var burstPause: BurstPause?
+    /// What the feeder delivered while `burstPause` stood, in order.
+    private var burstPauseHeld: [CMSampleBuffer] = []
+
+    /// How far ahead of the clock the cut goes: past what the renderer has already pulled.
+    static let burstCutLead = 0.3
+    /// The silence queued in front of the bursts after a pause, long enough for the fade-in.
+    static let burstResumeSilence = 0.3
+
+    /// Called with `lock` held. Returns the renderer time the clock will stop at, about. A second pause
+    /// while one is under way joins it and takes over its revision, so a play in between does not keep
+    /// the clock running past the newer pause.
+    private func pauseKeepingBurstsLocked() -> CMTime {
+        commandedRate = 0
+        if burstPause != nil {
+            burstPause!.revision = _clockCommandRevision
+            return burstPause!.cut
+        }
+        let now = synchronizer.currentTime()
+        let earliest = CMTimeAdd(now, CMTime(seconds: Self.burstCutLead, preferredTimescale: 48_000))
+        let cut = deliveredBursts.first { CMSampleBufferGetPresentationTimeStamp($0) >= earliest }
+            .map(CMSampleBufferGetPresentationTimeStamp) ?? earliest
+        let lead = CMTimeSubtract(cut, now).seconds
+        let epoch = _epoch
+        burstPause = BurstPause(cut: cut, revision: _clockCommandRevision)
+        renderer.flush(fromSourceTime: cut) { [weak self] flushed in
+            // Off this call: the handler may run inside flush(fromSourceTime:), with `lock` still held.
+            let owner = self
+            DispatchQueue.global(qos: .userInitiated).async {
+                owner?.burstCutAnswered(flushed, epoch: epoch)
+            }
+            EngineLog.emit("[AudioOutput] bitstream pause: queue cut \(String(format: "%.0f", lead * 1000)) ms ahead "
+                           + (flushed ? "done" : "REFUSED (already rendered)"), category: .swPlayback)
+        }
+        let wait = lead + 0.03
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + wait) { [weak self] in
+            self?.stopClockForBurstPause(epoch: epoch)
+        }
+        return cut
+    }
+
+    private func burstCutAnswered(_ flushed: Bool, epoch: UInt64) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard epoch == _epoch, burstPause != nil else { return }
+        burstPause!.cutDone = flushed
+        if let stopAt = burstPause!.stoppedAt { finishBurstPauseLocked(stopAt: stopAt) }
+    }
+
+    /// The clock stop, once the cut point has played. The queue is finished here when the flush has
+    /// answered, otherwise by its answer.
+    private func stopClockForBurstPause(epoch: UInt64) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard epoch == _epoch, let pause = burstPause else { return }
+        let stopAt = synchronizer.currentTime()
+        // A play that came in the meantime keeps the clock running.
+        if pause.revision == _clockCommandRevision { synchronizer.setRate(0, time: stopAt) }
+        burstPause!.stoppedAt = stopAt
+        if pause.cutDone != nil { finishBurstPauseLocked(stopAt: stopAt); return }
+        // A flush that never answers must not hold the feeder's buffers for good: past this wait the
+        // cut counts as refused, and the renderer is taken to still hold what it had.
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + Self.burstCutAnswerWait) { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            defer { self.lock.unlock() }
+            guard epoch == self._epoch, self.burstPause?.stoppedAt == stopAt, self.burstPause?.cutDone == nil else { return }
+            EngineLog.emit("[AudioOutput] bitstream pause: the queue cut never answered; taken as refused",
+                           category: .swPlayback)
+            self.burstPause!.cutDone = false
+            self.finishBurstPauseLocked(stopAt: stopAt)
+        }
+    }
+
+    static let burstCutAnswerWait = 0.5
+
+    /// With the cut done, the bursts it removed go back behind pause bursts; with it refused, the renderer
+    /// still holds them. What the feeder delivered meanwhile follows either way.
+    private func finishBurstPauseLocked(stopAt: CMTime) {
+        guard let pause = burstPause else { return }
+        burstPause = nil
+        let held = burstPauseHeld
+        burstPauseHeld.removeAll()
+        var line = "bitstream pause: clock stopped at \(String(format: "%.3f", stopAt.seconds))"
+        if pause.cutDone == true {
+            let silenceEnd = CMTimeAdd(stopAt, CMTime(seconds: Self.burstResumeSilence, preferredTimescale: 48_000))
+            deliveredBursts.removeAll { CMSampleBufferGetPresentationTimeStamp($0) < silenceEnd }
+            if let first = deliveredBursts.first,
+               let format = CMSampleBufferGetFormatDescription(first),
+               let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee {
+                let rate = asbd.mSampleRate
+                let start = CMTimeConvertScale(stopAt, timescale: CMTimeScale(rate), method: .roundTowardZero)
+                let frames = Int(CMTimeSubtract(CMSampleBufferGetPresentationTimeStamp(first), start).seconds * rate)
+                if frames > 0 {
+                    let zeros = SoftwareBitstreamPassthrough.pauseBursts(
+                        frames: frames, channels: Int(asbd.mChannelsPerFrame), gapSourceSamples: frames)
+                        ?? [UInt8](repeating: 0, count: frames * Int(asbd.mBytesPerFrame))
+                    if let silence = zeros.withUnsafeBytes({
+                        AudioSampleBuffers.make(bytes: $0, time: start, formatDescription: format,
+                                                sampleCount: frames, compressedPacket: false)
+                    }) {
+                        renderer.enqueue(silence)
+                    }
+                }
+                let again = deliveredBursts
+                for buffer in again { renderer.enqueue(buffer) }
+                line += ", silence \(frames) frames, then \(again.count) bursts from "
+                    + String(format: "%.3f", CMSampleBufferGetPresentationTimeStamp(first).seconds)
+            }
+        } else {
+            line += ", the renderer keeps its queue (cut refused)"
+        }
+        for buffer in held { _ = deliverLocked(buffer) }
+        if !held.isEmpty { line += ", \(held.count) held buffers after" }
+        EngineLog.emit("[AudioOutput] " + line, category: .swPlayback)
+    }
+
     /// The renderer enqueue itself. Called with `lock` held; returns the offset line to log after it.
     private func deliverLocked(_ sampleBuffer: CMSampleBuffer) -> String? {
         let offset = presentationOffset
@@ -413,6 +609,13 @@ final class AudioOutput: @unchecked Sendable {
                 + String(format: " (sample at %.3fs delivered at %.3fs)", source, source + offset.seconds)
         }
         renderer.enqueue(delivered)
+        if _keepsBurstsAcrossPause {
+            let keepFrom = CMTimeSubtract(synchronizer.currentTime(), CMTime(value: 1, timescale: 2))
+            if let first = deliveredBursts.first, CMSampleBufferGetPresentationTimeStamp(first) < keepFrom {
+                deliveredBursts.removeAll { CMSampleBufferGetPresentationTimeStamp($0) < keepFrom }
+            }
+            deliveredBursts.append(delivered)
+        }
         #if DEBUG
         afterRendererEnqueueForTesting?()
         #endif
@@ -568,6 +771,9 @@ final class AudioOutput: @unchecked Sendable {
         _clockCommandRevision &+= 1
         _epoch &+= 1
         heldBuffers.removeAll()
+        deliveredBursts.removeAll()
+        burstPause = nil
+        burstPauseHeld.removeAll()
         renderer.flush()
     }
 
@@ -578,6 +784,9 @@ final class AudioOutput: @unchecked Sendable {
         _epoch &+= 1
         playbackEnabled = false
         heldBuffers.removeAll()
+        deliveredBursts.removeAll()
+        burstPause = nil
+        burstPauseHeld.removeAll()
         enqueueHeld = false
         endPreroll()
         // Hosts discard the output after stop. An already-paused clock needs no time reset;

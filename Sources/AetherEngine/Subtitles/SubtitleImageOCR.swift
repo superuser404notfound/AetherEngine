@@ -8,6 +8,9 @@ import Vision
 /// fullscreen overlay keeps the pixel-accurate bitmaps.
 enum SubtitleImageOCR {
     private static let executor = Executor()
+    /// A stand-in recognizer's thread (tests). Behind the shared one it waited out a real first
+    /// accurate pass, which precompiles its model for a minute and longer under a loaded run.
+    private static let standInExecutor = Executor()
 
     /// One Vision observation as the engine keeps it: the top candidate, its confidence, and its box
     /// in Vision's own space (normalized, bottom-left origin).
@@ -96,9 +99,10 @@ enum SubtitleImageOCR {
     /// before it ran; a picture with nothing readable comes back with no lines.
     nonisolated static func recognizeDetailed(
         in image: CGImage, language: String?,
-        recognition: @escaping @Sendable (CGImage, String?) -> SubtitleRecognizedText = recognizeDetailedSynchronously
+        recognition: @escaping @Sendable (CGImage, String?) -> SubtitleRecognizedText = recognizeDetailedSynchronously,
+        usesVision: Bool = true
     ) async -> SubtitleRecognizedText? {
-        await executor.run {
+        await (usesVision ? executor : standInExecutor).run {
             recognition(image, language)
         }
     }

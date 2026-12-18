@@ -12,6 +12,7 @@ extension SoftwarePlaybackHost {
     ) async throws -> (producer: any SoftwareAudioProducing, route: SoftwareAtmosRoute) {
         try await SoftwareAudioProducerFactory(
             objectAudioRendering: objectAudioRendering,
+            bitstreamPassthrough: bitstreamPassthrough,
             rendersDTSXObjectAudio: rendersDTSXObjectAudio,
             audioShaping: audioShaping,
             audioBridgeMode: audioBridgeMode,

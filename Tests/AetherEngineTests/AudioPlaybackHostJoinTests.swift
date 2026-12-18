@@ -287,6 +287,38 @@ struct AudioPlaybackHostJoinTests {
         #expect(host.didReachEnd)
     }
 
+    @Test("routesJoin: no join on the bitstream route, even into the same one", .timeLimit(.minutes(3)))
+    func bitstreamRoutesNeverJoin() {
+        let bursts = SoftwareAtmosRoute.bitstream(sampleRate: 48_000)
+        #expect(AudioPlaybackHost.routesJoin(current: (.pcm, false), next: (.pcm, false)))
+        #expect(!AudioPlaybackHost.routesJoin(current: (bursts, false), next: (bursts, false)))
+        #expect(!AudioPlaybackHost.routesJoin(current: (bursts, false), next: (.pcm, false)))
+        #expect(!AudioPlaybackHost.routesJoin(current: (.pcm, false), next: (bursts, false)))
+        #expect(!AudioPlaybackHost.routesJoin(current: nil, next: (bursts, false)))
+    }
+
+    @Test("an item on the bitstream route ends without a join into the next one on it", .timeLimit(.minutes(3)))
+    func bitstreamCurrentRefusesJoin() async throws {
+        let host = AudioPlaybackHost()
+        defer { host.stop() }
+        // Both items read as bursts at the same rate, the one case a route comparison alone would join.
+        let bursts = SoftwareAtmosRoute.bitstream(sampleRate: 44_100)
+        host.loadedRouteOverrideForTesting = bursts
+        host.joinRouteOverrideForTesting = (bursts, false)
+        try await host.load(demuxer: try openFLAC(seconds: 2), startPosition: nil, audioSourceStreamIndex: nil)
+        var refusedEarly = false
+        host.nextItemJoinsAsFallback = { _ in refusedEarly = true }
+        let next = try openFLAC(seconds: 1.5)
+        host.setNextSource(demuxer: next, audioStreamIndex: next.audioStreamIndex, normalizationGainDB: nil)
+        try await waitFor { host.pendingNextIsBuiltForTesting }
+        #expect(refusedEarly)
+        host.play()
+        try await waitFor { host.didReachEnd || host.failure != nil }
+        #expect(host.joinCommitsForTesting == 0)
+        #expect(host.didReachEnd)
+        #expect(host.failure == nil)
+    }
+
     @Test("a network next item whose origin dropped to one request is not opened at the join",
           .timeLimit(.minutes(3)))
     func serialOriginIsNotReopened() async throws {

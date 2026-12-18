@@ -271,10 +271,15 @@ extension AetherEngine {
     /// observes that, so a mid-stream change would play on the old configuration or flush itself (AE#549).
     nonisolated static let rendererAcceptsFormatChange = false
 
+    /// An item on the bitstream route, on either side, loads at the end: IEC 61937 bursts across an
+    /// in-stream join are unmeasured, and the receiver locks onto the stream again anyway.
     nonisolated static func preloadJoin(currentHost: AudioOnlyHostKind, nextHost: AudioOnlyHostKind,
                                         currentIsCustomOrLive: Bool, formatChange: Bool,
-                                        rendererAcceptsFormatChange: Bool) -> PreloadJoin {
+                                        rendererAcceptsFormatChange: Bool,
+                                        currentSendsBitstream: Bool = false,
+                                        nextMightSendBitstream: Bool = false) -> PreloadJoin {
         if currentIsCustomOrLive || currentHost != nextHost { return .fallback }
+        if currentSendsBitstream || nextMightSendBitstream { return .fallback }
         // AVQueuePlayer builds a render chain per item, so only the FFmpeg host's shared renderer cares.
         if currentHost == .ffmpeg, formatChange, !rendererAcceptsFormatChange { return .fallback }
         return .gapless
@@ -297,6 +302,8 @@ extension AetherEngine {
         let currentIsCustomOrLive = customReader != nil || isLive
         let currentFormat = currentAudioOnlyFormat
         let options = loadedOptions
+        // The policy `load` would read now, Continuous Audio and asked transports included.
+        let passthrough = bitstreamPolicy
         // The same profile `load` opens with (probe budget, sequential origin, decryption, session headers).
         // An item that brings its own headers opens with them instead of the session's store.
         let itemHeaders = item.httpHeaders.isEmpty ? nil : RequestHeaderStore(item.httpHeaders)
@@ -317,7 +324,7 @@ extension AetherEngine {
         }
         let task = Task { @MainActor [weak self] in
             let outcome = await Self.probePreload(item: item, probe: probe, profile: profile, options: options,
-                                                  observer: observer)
+                                                  passthrough: passthrough, observer: observer)
             #if DEBUG
             if let hook = self?.beforePreloadPreparationSettlesForTesting { await hook() }
             #endif
@@ -335,16 +342,20 @@ extension AetherEngine {
                 return
             }
             let formatChange = currentFormat != format
+            let currentSendsBitstream = self.sessionSendsBitstream
+            let bitstreamSide = currentSendsBitstream || route.mightSendBitstream
             let join = Self.preloadJoin(
                 currentHost: currentHost, nextHost: route.hostKind,
                 currentIsCustomOrLive: currentIsCustomOrLive, formatChange: formatChange,
-                rendererAcceptsFormatChange: Self.rendererAcceptsFormatChange)
+                rendererAcceptsFormatChange: Self.rendererAcceptsFormatChange,
+                currentSendsBitstream: currentSendsBitstream,
+                nextMightSendBitstream: route.mightSendBitstream)
             let opensAtJoin = join == .gapless && route.hostKind == .ffmpeg
             let keepsDemuxer = opensAtJoin && Self.preloadKeepsOpenDemuxer(url: item.url)
             if !keepsDemuxer { Self.discard(probe, token: item.token, observer: observer) }
             let reopen = opensAtJoin && !keepsDemuxer
                 ? PreloadReopen(url: item.url, httpHeaders: item.httpHeaders, profile: profile) : nil
-            EngineLog.emit("[AetherEngine] preloadNext ready: codec=\(route.audioCodecID.rawValue) -> \(route.hostKind == .avPlayer ? "AVPlayer" : "FFmpeg")\(route.dispatchLogNote), \(format.sampleRate) Hz \(format.channelLayout.channels) ch, join=\(join)\(formatChange ? " (format differs from the playing item)" : "") (token=\(item.token))", category: .engine)
+            EngineLog.emit("[AetherEngine] preloadNext ready: codec=\(route.audioCodecID.rawValue) -> \(route.hostKind == .avPlayer ? "AVPlayer" : "FFmpeg")\(route.dispatchLogNote), \(format.sampleRate) Hz \(format.channelLayout.channels) ch, join=\(join)\(formatChange ? " (format differs from the playing item)" : "")\(bitstreamSide ? " (bitstream route, loads at the end)" : "") (token=\(item.token))", category: .engine)
             self.preparedNext = PreparedNext(
                 item: item, hostKind: route.hostKind, join: join, demuxer: keepsDemuxer ? probe : nil, reopen: reopen,
                 audioStreamIndex: outcome.audioStreamIndex, sampleRate: format.sampleRate,
@@ -402,7 +413,7 @@ extension AetherEngine {
     /// executor, never on the playing host's demux queue, whose block does not return while it plays.
     private nonisolated static func probePreload(
         item: PreloadItem, probe: Demuxer, profile: DemuxerOpenProfile, options: LoadOptions,
-        observer: (@Sendable (PreloadPreparationStep) -> Void)?
+        passthrough: BitstreamPassthroughPolicy, observer: (@Sendable (PreloadPreparationStep) -> Void)?
     ) async -> PreloadProbeOutcome {
         let failed = PreloadProbeOutcome(opened: false, route: nil, audioStreamIndex: -1, format: nil, audioTracks: [],
                                          description: .empty)
@@ -423,7 +434,7 @@ extension AetherEngine {
                 tracks: tracks, defaultIndex: probe.audioStreamIndex, options: options)
             let route = audioOnlyRoute(
                 probe: probe, probeOpened: true, streamIndex: index, isCustomSource: false,
-                url: item.url, preferred: options.preferredDecodePath)
+                url: item.url, preferred: options.preferredDecodePath, bitstreamPassthrough: passthrough)
             // The same reads `load` makes of its probe, so the crossing publishes what a load would.
             let description = PreloadItemDescription(
                 metadata: probe.mediaMetadata(),

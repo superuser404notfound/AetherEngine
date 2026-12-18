@@ -104,14 +104,14 @@ struct DiscPlaylistInventoryTests {
 
     @Test("an image's cache hit reports the same inventory as the read")
     func cacheHitKeepsIt() throws {
-        DiscReader.clearCache()
-        defer { DiscReader.clearCache() }
-        let first = try #require(try DiscReader.wrap(DataIOReader(data: UDFFixture.blurayImage()), cacheKey: "ae1255://image"))
-        let read = try #require(first.playlistInventory)
-        // Zeros are no disc: only a cache hit can answer this one.
-        let blank = DataIOReader(data: Data(repeating: 0, count: 600 * 1024))
-        let hit = try #require(try DiscReader.wrap(blank, cacheKey: "ae1255://image"))
-        #expect(hit.playlistInventory == read)
+        try DiscRecognitionCache.$scoped.withValue(DiscRecognitionCache.Store()) {
+            let first = try #require(try DiscReader.wrap(DataIOReader(data: UDFFixture.blurayImage()), cacheKey: "ae1255://image"))
+            let read = try #require(first.playlistInventory)
+            // Zeros are no disc: only a cache hit can answer this one.
+            let blank = DataIOReader(data: Data(repeating: 0, count: 600 * 1024))
+            let hit = try #require(try DiscReader.wrap(blank, cacheKey: "ae1255://image"))
+            #expect(hit.playlistInventory == read)
+        }
     }
 
     @Test("a PLAYLIST directory read only in part is never reported complete")

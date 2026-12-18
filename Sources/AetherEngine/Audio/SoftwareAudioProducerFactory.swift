@@ -15,6 +15,8 @@ import AetherLibavutil
 @MainActor
 struct SoftwareAudioProducerFactory {
     var objectAudioRendering: ObjectAudioRendering
+    /// The codecs that go to an HDMI receiver as IEC 61937 bursts instead of any decode.
+    var bitstreamPassthrough: BitstreamPassthroughPolicy = .off
     /// From `LoadOptions.rendersDTSXObjectAudio`: false keeps DTS on the PCM decode (AE#1060).
     var rendersDTSXObjectAudio: Bool
     var audioShaping: AudioShaping
@@ -34,6 +36,25 @@ struct SoftwareAudioProducerFactory {
     ) async throws -> (producer: any SoftwareAudioProducing, route: SoftwareAtmosRoute) {
         guard let stream = dem.stream(at: streamIndex), let par = stream.pointee.codecpar else {
             throw AudioDecoderError.noCodecParameters
+        }
+        if !isLive, let codec = bitstreamPassthrough.codec(for: par.pointee.codec_id, profile: par.pointee.profile,
+                                                                  sampleRate: Int(par.pointee.sample_rate)) {
+            // The engine's policy already ruled on Continuous Audio; a read here could still see the MAT
+            // detour's link.
+            if !BitstreamOutput.routeIsHDMI {
+                EngineLog.emit("\(logPrefix) audio: bitstream passthrough asked for, but the route is not HDMI; "
+                               + "decoding", category: .swPlayback)
+            } else {
+                do {
+                    let producer = try SoftwareBitstreamPassthrough(stream: stream, codec: codec)
+                    EngineLog.emit("\(logPrefix) audio: \(codec) goes to the receiver as IEC 61937 at "
+                                   + "\(producer.outputSampleRate) Hz", category: .swPlayback)
+                    return (producer, .bitstream(sampleRate: producer.outputSampleRate))
+                } catch {
+                    EngineLog.emit("\(logPrefix) audio: bitstream passthrough unavailable (\(error))",
+                                   category: .swPlayback)
+                }
+            }
         }
         let rendering = HLSVideoEngine.objectAudioRendering(
             objectAudioRendering, codecID: par.pointee.codec_id, rendersDTSX: rendersDTSXObjectAudio)
@@ -181,8 +202,9 @@ struct SoftwareAudioProducerFactory {
                 return (settled, binauralObjects ? .binauralBed(layout) : route)
             }
             return try pcm()
-        case .binauralBed:
-            // `route` never returns it; the case above turns a rendered bed into one.
+        case .binauralBed, .bitstream:
+            // `route` never returns either: the case above turns a rendered bed into a binaural one, and
+            // the bitstream route is picked before `route` runs.
             return try pcm()
         }
     }

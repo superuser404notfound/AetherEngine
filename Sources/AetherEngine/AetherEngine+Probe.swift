@@ -1084,6 +1084,7 @@ extension AetherEngine {
             return isDTS ? "DTS:X → PCM \(layout.rawValue)" : "\(codec) Atmos → PCM \(layout.rawValue)"
         case .binauralBed(let layout):
             return isDTS ? "DTS:X → binaural (\(layout.rawValue))" : "\(codec) Atmos → binaural (\(layout.rawValue))"
+        case .bitstream(let rate): return "\(codec) → receiver (IEC 61937, \(rate / 1000) kHz)"
         }
     }
 

@@ -20,13 +20,20 @@ the public-API contract.
   Opus measured with no added silence). The AVPlayer audio host queues it on an `AVQueuePlayer` and keeps its Now
   Playing session, and its joins measured the same as an offline decode (ALAC, AAC and MP3 with a LAME header
   without a silent sample). A pair split across the two hosts, a
-  change of sample rate, channel layout or audio route on the FFmpeg host, or an item on an origin that allows one
-  request at a time, is loaded at the end instead. See
+  change of sample rate, channel layout or audio route on the FFmpeg host, a track on bitstream passthrough, or an
+  item on an origin that allows one request at a time, is loaded at the end instead. See
   [docs/api.md](docs/api.md#handing-over-the-next-audio-track) and
   [docs/formats.md](docs/formats.md#gapless-joins-between-audio-only-tracks-ae1288).
 - **`aetherctl gapless`** plays into a preloaded audio-only track and checks the join in what the process sends to
   the speakers, through a CoreAudio process tap. `Scripts/gapless-fixtures.sh` writes the test pairs. See
   [docs/cli.md](docs/cli.md#gapless).
+- **Bitstream passthrough to the receiver on tvOS (experimental, `LoadOptions.audioBitstreamPassthrough`).** AC-3,
+  E-AC-3 (Atmos included) and the DTS core go to an HDMI receiver undecoded, as IEC 61937 bursts inside PCM, so the
+  receiver decodes them and shows the format. Measured on a Sonos Beam and Arc behind a TV: Dolby 5.1, Dolby Digital
+  Plus 5.1, DTS 5.1, and a seek that keeps the format. Needs FFmpegBuild 4.2.0 (the spdif muxer) and Continuous Audio
+  Connection off; with it on, on any route that is not HDMI, on live, at a speed other than 1, or with audio shaping
+  asked, the track decodes as before. `audioBitstreamPassthroughLossless` adds TrueHD (MAT, eight channels at 192 kHz) and DTS-HD whole, for an
+  AV receiver on the Apple TV's own output, untested on one yet. See [docs/formats.md](docs/formats.md#bitstream-passthrough-to-the-receiver-tvos-experimental).
 - **`aetherctl --host-calls rescrub`**: a second seek one second after the first, while that one still loads. It
   reports how long until playback runs at the second target. See [docs/cli.md](docs/cli.md).
 

@@ -69,7 +69,18 @@ extension AudioPlaybackHost {
     /// out of Atmos (a TrueHD Atmos bed followed by a 7.1 FLAC decodes both to 8 channels at 48 kHz). The
     /// HDMI mode change is a gap anyway, so such an item loads as a fallback.
     nonisolated static func joinKeepsOutputRoute(current: AudioHostItem?, next: AudioProducerBuild) -> Bool {
+        routesJoin(current: current.map { ($0.route, $0.takesAtmosActivator) },
+                   next: (next.route, next.takesAtmosActivator))
+    }
+
+    /// No join on the bitstream route, even into the same codec: IEC 61937 bursts across an in-stream
+    /// join are unmeasured, and the receiver locks onto the stream again anyway. The load at the end
+    /// builds a fresh passthrough session.
+    nonisolated static func routesJoin(current: (route: SoftwareAtmosRoute, takesAtmosActivator: Bool)?,
+                                       next: (route: SoftwareAtmosRoute, takesAtmosActivator: Bool)) -> Bool {
+        if case .bitstream = next.route { return false }
         guard let current else { return true }
+        if case .bitstream = current.route { return false }
         return current.route == next.route && current.takesAtmosActivator == next.takesAtmosActivator
     }
 
@@ -234,7 +245,7 @@ extension AudioPlaybackHost {
             source.build = made
         }
         if !joinKeepsOutputRoute(current: chain.reading, next: build) {
-            EngineLog.emit("[AudioHost] AE#1288 next item plays on another audio route; the current item ends without a join",
+            EngineLog.emit("[AudioHost] AE#1288 next item plays on another audio route or a bitstream one; the current item ends without a join",
                            category: .swPlayback)
             abandon()
             return .notJoined
