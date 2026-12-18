@@ -27,6 +27,13 @@ the public-API contract.
   this output (`AETHER_BITSTREAM_REMOTEIO`) on a Sonos Arc: playback, seek and pause held "Dolby 5.1". The
   eight-channel path itself still needs a receiver on the Apple TV's own port to confirm.
 
+- **Remote IO logs what its cycles did, and a resync waits for the next burst (AE#1302).** A first test on the
+  HW-Q990F started Remote IO in the right format but went silent, and the log could not say whether frames were
+  played. `[RemoteIOBurst]` now writes a line every second for the first 15 s (frames played, missing, idle
+  cycles by reason, the frame due against the range stored), and the stop line carries the same. After a seek the
+  cycle plays idle frames up to the next burst preamble instead of the rest of a broken burst, as mikhoeg-stack
+  proposed. `AETHER_BITSTREAM_REMOTEIO_SILENT_RENDERER` gives the muted renderer zeros instead of the bursts.
+
 ### Fixed
 
 - **`activeVideoDecoder` names VideoToolbox when the hwaccel decodes (Sodalite#276, reported by classicjazz).**

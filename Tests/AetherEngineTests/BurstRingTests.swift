@@ -177,4 +177,49 @@ struct BurstRingTests {
         write(&ring, from: -30, count: 60)
         #expect(read(&ring, due: -30, count: 60) == expected(from: -30, count: 60))
     }
+
+    /// Pa and Pb in the first two channels: an IEC 61937 burst starts on this frame.
+    private static let preambleWord: UInt32 = 0x4E1F_F872
+
+    private func writeWithPreamble(_ ring: inout BurstRing, from start: Int64, count: Int, preambleAt: Int64) {
+        var words = (0..<count).map { UInt32(truncatingIfNeeded: start + Int64($0)) }
+        words[Int(preambleAt - start)] = Self.preambleWord
+        words.withUnsafeMutableBytes { ring.write(UnsafeRawPointer($0.baseAddress!), at: start, frames: Int64(count)) }
+    }
+
+    @Test("a resync inside a burst plays idle up to the next preamble, on the same timing")
+    func resyncAlignsToBurst() {
+        var ring = makeRing()
+        writeWithPreamble(&ring, from: 100, count: 300, preambleAt: 130)
+        let out = read(&ring, due: 100, count: 50)
+        #expect(Array(out.prefix(30)) == [UInt32](repeating: Self.idleWord, count: 30))
+        #expect(out[30] == Self.preambleWord)
+        #expect(Array(out.suffix(19)) == expected(from: 131, count: 19))
+        #expect(ring.framesAligned == 30)
+        #expect(ring.framesMissing == 0)
+        // Reading on is not a resync and skips nothing.
+        #expect(read(&ring, due: 150, count: 20) == expected(from: 150, count: 20))
+        #expect(ring.framesAligned == 30)
+    }
+
+    @Test("a resync with no preamble in reach plays from the frame due")
+    func resyncWithoutPreamble() {
+        var ring = makeRing()
+        write(&ring, from: 0, count: 300)
+        #expect(read(&ring, due: 10, count: 20) == expected(from: 10, count: 20))
+        #expect(ring.framesAligned == 0)
+    }
+
+    @Test("a seek forgets the alignment, and the next resync looks again")
+    func alignmentClearsOnFlush() {
+        var ring = makeRing()
+        writeWithPreamble(&ring, from: 0, count: 300, preambleAt: 200)
+        _ = read(&ring, due: 0, count: 10)
+        ring.clear()
+        writeWithPreamble(&ring, from: 500, count: 300, preambleAt: 505)
+        let out = read(&ring, due: 500, count: 10)
+        #expect(Array(out.prefix(5)) == [UInt32](repeating: Self.idleWord, count: 5))
+        #expect(out[5] == Self.preambleWord)
+        #expect(ring.framesAligned == 10 + 5)
+    }
 }

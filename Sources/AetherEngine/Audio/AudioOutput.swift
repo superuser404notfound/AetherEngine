@@ -298,6 +298,22 @@ final class AudioOutput: @unchecked Sendable {
         }
     }
 
+    /// AE#1302 diagnostic (AETHER_BITSTREAM_REMOTEIO_SILENT_RENDERER): the renderer gets zeros of the same
+    /// length instead of the bursts Remote IO takes, so only Remote IO carries them into the mix. Rules out
+    /// the muted renderer as what changes them on the way. With Remote IO not starting, the session is silent.
+    private static func silentRendererCopy(of buffer: CMSampleBuffer) -> CMSampleBuffer? {
+        guard RemoteIOBurstOutput.rendererGetsSilence,
+              let format = CMSampleBufferGetFormatDescription(buffer),
+              let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee,
+              RemoteIOBurstOutput.takes(channels: Int(asbd.mChannelsPerFrame)) else { return nil }
+        let frames = CMSampleBufferGetNumSamples(buffer)
+        let zeros = [UInt8](repeating: 0, count: frames * Int(asbd.mBytesPerFrame))
+        return zeros.withUnsafeBytes {
+            AudioSampleBuffers.make(bytes: $0, time: CMSampleBufferGetPresentationTimeStamp(buffer),
+                                    formatDescription: format, sampleCount: frames, compressedPacket: false)
+        }
+    }
+
     private func attachBurstOutput(_ built: RemoteIOBurstOutput?) {
         lock.lock()
         defer { lock.unlock() }
@@ -687,7 +703,11 @@ final class AudioOutput: @unchecked Sendable {
                 + String(format: "%+.0f ms", offset.seconds * 1000)
                 + String(format: " (sample at %.3fs delivered at %.3fs)", source, source + offset.seconds)
         }
-        renderer.enqueue(delivered)
+        var toRenderer = delivered
+        #if os(iOS) || os(tvOS)
+        if _keepsBurstsAcrossPause, let silent = Self.silentRendererCopy(of: delivered) { toRenderer = silent }
+        #endif
+        renderer.enqueue(toRenderer)
         #if os(iOS) || os(tvOS)
         if _keepsBurstsAcrossPause { mirrorBurstLocked(delivered) }
         #endif
@@ -696,7 +716,7 @@ final class AudioOutput: @unchecked Sendable {
             if let first = deliveredBursts.first, CMSampleBufferGetPresentationTimeStamp(first) < keepFrom {
                 deliveredBursts.removeAll { CMSampleBufferGetPresentationTimeStamp($0) < keepFrom }
             }
-            deliveredBursts.append(delivered)
+            deliveredBursts.append(toRenderer)
         }
         #if DEBUG
         afterRendererEnqueueForTesting?()

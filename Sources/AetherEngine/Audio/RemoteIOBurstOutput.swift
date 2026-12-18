@@ -21,6 +21,13 @@ struct BurstRing: ~Copyable {
     private(set) var resyncs = 0
     private(set) var framesFromRing: Int64 = 0
     private(set) var framesMissing: Int64 = 0
+    /// Frames played idle after a resync instead of the rest of the burst the clock landed in.
+    private(set) var framesAligned: Int64 = 0
+    /// After a resync, the read plays idle up to here: the first burst preamble at or after the frame due.
+    private var alignedUntil: Int64?
+    /// How far past the frame due a resync looks for the next preamble. Longer than any burst period the
+    /// muxer writes (a DTS-HD type IV burst at 192 kHz is 8192 frames).
+    static let alignSearchFrames: Int64 = 16_384
     /// Frames the clock may drift from the read position before the read follows it.
     let toleranceFrames: Int64
     /// The longest gap between two writes that is filled with idle frames instead of starting over.
@@ -78,6 +85,7 @@ struct BurstRing: ~Copyable {
     /// read that went on from the old position would stay up to the tolerance off.
     mutating func forgetPosition() {
         nextFrame = nil
+        alignedUntil = nil
     }
 
     mutating func clear() {
@@ -85,6 +93,7 @@ struct BurstRing: ~Copyable {
         validFrom = 0
         validTo = 0
         nextFrame = nil
+        alignedUntil = nil
     }
 
     /// `frames` frames for the cycle the clock puts at `due`. Reads on from the last cycle while the clock
@@ -93,12 +102,21 @@ struct BurstRing: ~Copyable {
         if nextFrame == nil || abs(due - nextFrame!) > toleranceFrames {
             nextFrame = due
             resyncs += 1
+            // A read that starts inside a burst hands the receiver half a burst. Idle up to the next
+            // preamble instead, on the same timing (mikhoeg-stack measured far fewer broken frames per seek).
+            alignedUntil = nextPreamble(from: due)
         }
         var at = nextFrame!
         var written = 0
         while written < frames {
             let destination = buffer + written * bytesPerFrame
-            if hasData, at >= validFrom, at < validTo {
+            if let until = alignedUntil, at < until {
+                let run = Int(min(Int64(frames - written), until - at))
+                writeIdle(frames: run, into: destination)
+                written += run
+                at += Int64(run)
+                framesAligned += Int64(run)
+            } else if hasData, at >= validFrom, at < validTo {
                 let slot = (at % capacityFrames + capacityFrames) % capacityFrames
                 let run = Int(min(Int64(frames - written), validTo - at, capacityFrames - slot))
                 destination.copyMemory(from: storage + Int(slot) * bytesPerFrame, byteCount: run * bytesPerFrame)
@@ -126,6 +144,23 @@ struct BurstRing: ~Copyable {
             written += run
             idleOffset = (idleOffset + run) % idleFrames
         }
+    }
+
+    /// The first frame at or after `from` that opens an IEC 61937 burst (Pa 0xF872, Pb 0x4E1F in the first
+    /// two channels), or nil when `from` is not stored or none follows within the search window.
+    private func nextPreamble(from: Int64) -> Int64? {
+        guard hasData, from >= validFrom, from < validTo else { return nil }
+        let end = min(validTo - 1, from + Self.alignSearchFrames)
+        var at = from
+        while at < end {
+            let slot = (at % capacityFrames + capacityFrames) % capacityFrames
+            let frame = storage + Int(slot) * bytesPerFrame
+            if frame.load(as: UInt16.self) == 0xF872, frame.load(fromByteOffset: 2, as: UInt16.self) == 0x4E1F {
+                return at
+            }
+            at += 1
+        }
+        return nil
     }
 
     private func copy(from source: UnsafeRawPointer, at start: Int64, frames: Int64) {
@@ -182,6 +217,17 @@ final class RemoteIOBurstOutput: @unchecked Sendable {
     private var clockRate = 0.0
     private var clockKnown = false
     private var silenced = false
+    private var stats = Stats()
+
+    /// AE#1302 diagnostics: what the render cycles did, for the line the clock timer writes.
+    private struct Stats {
+        var cycles = 0
+        var idleNoClock = 0
+        var idleRate = 0
+        var idleSilenced = 0
+        var idleNoData = 0
+        var lastDue: Int64?
+    }
 
     /// Called once, off any lock, when Remote IO stops for good under the session (an interruption, a
     /// media services reset). The owner then hands the bursts back to the renderer.
@@ -196,7 +242,7 @@ final class RemoteIOBurstOutput: @unchecked Sendable {
     // The clock timer's own.
     private var clockTimer: DispatchSourceTimer?
     private var reportedResyncs = 0
-    private var reportedMissing: Int64 = 0
+    private var ticks = 0
 
     /// How far the clock may sit from the frame due next before the output follows it. Past a seek or a
     /// pause the gap is the jump itself; while playing it stays near zero, both sides on one clock.
@@ -215,6 +261,11 @@ final class RemoteIOBurstOutput: @unchecked Sendable {
     /// checks this output with a two-channel stream on a setup that has no eight-channel sink.
     static func takes(channels: Int) -> Bool {
         channels == 8 || ProcessInfo.processInfo.environment["AETHER_BITSTREAM_REMOTEIO"] != nil
+    }
+
+    /// AE#1302 diagnostic: the renderer gets zeros instead of the bursts (AETHER_BITSTREAM_REMOTEIO_SILENT_RENDERER).
+    static var rendererGetsSilence: Bool {
+        ProcessInfo.processInfo.environment["AETHER_BITSTREAM_REMOTEIO_SILENT_RENDERER"] != nil
     }
 
     /// Builds and starts Remote IO. Slow (an IPC round trip and a ring of several megabytes), so never
@@ -336,15 +387,25 @@ final class RemoteIOBurstOutput: @unchecked Sendable {
             clockKnown = true
         }
         let resyncs = ring.resyncs
-        let missing = ring.framesMissing
-        let played = ring.framesFromRing
+        let line = statsLineLocked()
         os_unfair_lock_unlock(lock)
-        if resyncs != reportedResyncs || missing - reportedMissing > Int64(sampleRate) {
+        ticks += 1
+        // Every second for the first 15, every 30 after, and on every resync.
+        let due = ticks % 100 == 0 && (ticks <= 1500 || ticks % 3000 == 0)
+        if due || resyncs != reportedResyncs {
             reportedResyncs = resyncs
-            reportedMissing = missing
-            EngineLog.emit("[RemoteIOBurst] resyncs=\(resyncs) played=\(played) frames, missing=\(missing) frames",
-                           category: .swPlayback)
+            EngineLog.emit("[RemoteIOBurst] " + line, category: .swPlayback)
         }
+    }
+
+    /// Called with `lock` held. Frames as seconds on the renderer axis, so they compare with the clock lines.
+    private func statsLineLocked() -> String {
+        func seconds(_ frame: Int64) -> String { String(format: "%.3f", Double(frame) / sampleRate) }
+        let ringRange = ring.hasData ? "[\(seconds(ring.validFrom)), \(seconds(ring.validTo)))" : "empty"
+        return "cycles=\(stats.cycles) played=\(ring.framesFromRing) missing=\(ring.framesMissing) "
+            + "aligned=\(ring.framesAligned) resyncs=\(ring.resyncs) | idle cycles: noClock=\(stats.idleNoClock) "
+            + "rate=\(stats.idleRate) silenced=\(stats.idleSilenced) noData=\(stats.idleNoData) | "
+            + "due=\(stats.lastDue.map(seconds) ?? "-") ring=\(ringRange) clockRate=\(String(format: "%.4f", clockRate))"
     }
 
     // MARK: - Render
@@ -353,14 +414,21 @@ final class RemoteIOBurstOutput: @unchecked Sendable {
         os_unfair_lock_lock(lock)
         defer { os_unfair_lock_unlock(lock) }
         // The relative rate carries the audio device's drift against host time, so 1 is never exact.
+        stats.cycles += 1
         guard clockKnown, abs(clockRate - 1) < 0.01, !silenced, ring.hasData else {
+            if !clockKnown { stats.idleNoClock += 1 }
+            else if abs(clockRate - 1) >= 0.01 { stats.idleRate += 1 }
+            else if silenced { stats.idleSilenced += 1 }
+            else { stats.idleNoData += 1 }
             ring.writeIdle(frames: frames, into: buffer)
             ring.forgetPosition()
             return
         }
         let hostSeconds = Double(hostTime) / hostTicksPerSecond + latencySeconds
         let media = anchorMediaSeconds + (hostSeconds - anchorHostSeconds) * clockRate
-        ring.read(due: Int64((media * sampleRate).rounded()), frames: frames, into: buffer)
+        let due = Int64((media * sampleRate).rounded())
+        stats.lastDue = due
+        ring.read(due: due, frames: frames, into: buffer)
     }
 
     // MARK: - Remote IO
@@ -426,10 +494,9 @@ final class RemoteIOBurstOutput: @unchecked Sendable {
         AudioUnitUninitialize(unit)
         AudioComponentInstanceDispose(unit)
         os_unfair_lock_lock(lock)
-        let resyncs = ring.resyncs
-        let missing = ring.framesMissing
+        let line = statsLineLocked()
         os_unfair_lock_unlock(lock)
-        EngineLog.emit("[RemoteIOBurst] stopped, resyncs=\(resyncs) missing=\(missing) frames", category: .swPlayback)
+        EngineLog.emit("[RemoteIOBurst] stopped, " + line, category: .swPlayback)
     }
 }
 
