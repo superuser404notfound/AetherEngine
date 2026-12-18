@@ -340,8 +340,15 @@ struct ItemSwapStillTests {
         try await waitFor { host.isVideoReadyForDisplay }
         engine.heldPictureNativeReadMissed = true
         engine.pause()
-        await engine.holdPictureAcrossItemSwap()
-        #expect(engine.heldPictureLastSkip == nil)
+        // After a miss the read only probes for 150 ms, and a loaded full run missed that too
+        // (2026-12-18, "no frame from the outgoing picture"). That is the probe working as designed;
+        // what this test asks is that the first read that does find a frame clears the flag.
+        var attempts = 0
+        repeat {
+            attempts += 1
+            await engine.holdPictureAcrossItemSwap()
+        } while engine.heldPictureLastSkip != nil && attempts < 20
+        #expect(engine.heldPictureLastSkip == nil, "\(attempts) probes, none found a frame")
         #expect(engine.heldPictureNativeReadMissed == false)
     }
 
