@@ -70,9 +70,10 @@ final class AudioPlaybackHost {
 
     /// The clock second of the last sample, once the demux loop drains the last item with nothing to
     /// join. The renderer clock runs on past it until the end parks it, and a main actor held up (a tick
-    /// or the end's own task late) published that overrun: 4.8 s into a 4.1 s item. Time is published up
-    /// to here and no further. A seek or a join takes it back.
-    private nonisolated let mediaEndOnClock = OSAllocatedUnfairLock<Double?>(initialState: nil)
+    /// or the end's own task late) published that overrun: 4.5 s into a 1.6 s item. Time is published up
+    /// to here and no further. A seek or a join takes it back. Stamped with the seek generation the loop
+    /// read under, so a value written just after a seek cleared it is ignored instead of trusted.
+    private nonisolated let mediaEndOnClock = OSAllocatedUnfairLock<(generation: UInt64, end: Double)?>(initialState: nil)
 
     private var audioStreamIndex: Int32 = -1
 
@@ -569,7 +570,7 @@ final class AudioPlaybackHost {
         let setClockArmed = makeClockArmCallback(audioOutput: aOut)
         let getSeekGeneration: @Sendable () -> UInt64 = { [weak self] in self?.seekGeneration ?? 0 }
         let mediaEnd = mediaEndOnClock
-        let noteMediaEnd: @Sendable (Double?) -> Void = { end in mediaEnd.withLock { $0 = end } }
+        let noteMediaEnd: @Sendable ((generation: UInt64, end: Double)?) -> Void = { end in mediaEnd.withLock { $0 = end } }
         let getSeekWindow: @Sendable () -> (started: UInt64, landed: UInt64) = { [weak self] in
             self?.seekWindow ?? (0, 0)
         }
@@ -659,7 +660,7 @@ final class AudioPlaybackHost {
         seekGeneration: @Sendable () -> UInt64,
         seekWindow: @Sendable () -> (started: UInt64, landed: UInt64),
         onError: @Sendable (String, PlaybackErrorKind?) -> Void,
-        noteMediaEnd: @Sendable (Double?) -> Void,
+        noteMediaEnd: @Sendable ((generation: UInt64, end: Double)?) -> Void,
         onEnd: @Sendable (UInt64, Double) -> Void
     ) {
         // Clock-armed latch is SHARED with the host: anchor the clock exactly once on the first decoded packet.
@@ -703,7 +704,7 @@ final class AudioPlaybackHost {
                 case .stopped: return false
                 case .notJoined:
                     // Only for the generation that read up to it; a seek since then moved the end.
-                    if seekGeneration() == seenSeekGeneration { noteMediaEnd(mark.end) }
+                    if seekGeneration() == seenSeekGeneration { noteMediaEnd((seenSeekGeneration, mark.end)) }
                 }
                 // Demuxer EOF is NOT end-of-track: renderer still has up to maxBufferAhead seconds queued.
                 // Wait for the clock to play through before signaling end, else host advances seconds early.
@@ -916,7 +917,9 @@ final class AudioPlaybackHost {
                 guard !self.seekInFlight else { return }
                 let raw = aOut.currentTimeSeconds
                 guard raw.isFinite, raw >= 0 else { return }
-                let t = min(raw, self.mediaEndOnClock.withLock { $0 } ?? .infinity)
+                let generation = self.seekGeneration
+                let end = self.mediaEndOnClock.withLock { $0 }.flatMap { $0.generation == generation ? $0.end : nil }
+                let t = min(raw, end ?? .infinity)
                 // AE#1288: the join is when the clock passes the boundary, not when the loop, which
                 // runs up to 8 s ahead, switched items.
                 if let crossing = self.chain.cross(clock: t) { self.didCross(crossing.old, into: crossing.new, clock: t) }

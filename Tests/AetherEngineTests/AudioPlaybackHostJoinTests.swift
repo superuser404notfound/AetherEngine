@@ -381,8 +381,9 @@ struct AudioPlaybackHostJoinTests {
     }
 
     /// The renderer clock runs on past the last sample until the end parks it. With the main actor held
-    /// past the joined item's end, the late crossing published 4.78 s into a 4.09 s item, and a CI run
-    /// of `seekAfterCrossing` saw more than 4.2 s the same way.
+    /// past the end, it published 4.5 s into a 1.6 s item (2.5 s for a joined one), and a CI run of
+    /// `seekAfterCrossing` saw more than 4.2 s of a 4.1 s item the same way. The first item is shorter
+    /// than the joined one, so no item-1 time can exceed the duration checked at the end.
     @Test("endHoldsPublishedTime: a main actor held past the end never publishes beyond the last sample",
           .timeLimit(.minutes(3)), arguments: [true, false])
     @MainActor func endHoldsPublishedTime(joined: Bool) async throws {
@@ -390,7 +391,7 @@ struct AudioPlaybackHostJoinTests {
         let crossings: Counter
         var cancellables = Set<AnyCancellable>()
         if joined {
-            let made = try await makeHost(nextSeconds: 1.5)
+            let made = try await makeHost(firstSeconds: 1, nextSeconds: 1.5)
             host = made.0; crossings = made.1; cancellables = made.2
         } else {
             host = AudioPlaybackHost()
@@ -402,8 +403,9 @@ struct AudioPlaybackHostJoinTests {
         host.$currentTime.sink { peak = max(peak, $0) }.store(in: &cancellables)
         host.play()
         try await waitFor { (host.clockSecondsForTesting ?? 0) > 0.5 }
-        // Past every end: 1.5 s left of item 1 (or of the only item), plus the 1.5 s item 2.
-        usleep(4_000_000)
+        // Just past every end (about 0.5 s left of item 1 plus the 1.6 s item 2, or 1.1 s of the only
+        // item). Kept short: the hold starves every suite running in parallel.
+        usleep(joined ? 2_600_000 : 1_600_000)
         try await waitFor { host.didReachEnd }
         try await Task.sleep(for: .milliseconds(600))
         if joined {

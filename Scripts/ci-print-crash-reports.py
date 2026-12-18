@@ -39,6 +39,11 @@ def frame_line(frame, images):
     return f"{name:<32} {where}"
 
 
+def image_name(images, frame):
+    index = frame.get("imageIndex", -1)
+    return images[index].get("name", "") if 0 <= index < len(images) else ""
+
+
 def report(path):
     with open(path, encoding="utf-8", errors="replace") as f:
         header_line, _, body_text = f.read().partition("\n")
@@ -77,7 +82,7 @@ def report(path):
         if index == faulting:
             continue
         frames = [f for f in thread.get("frames", [])
-                  if OWN_IMAGE_MARKERS & set(images[f["imageIndex"]].get("name", "").split(".")[:1])
+                  if OWN_IMAGE_MARKERS & set(image_name(images, f).split(".")[:1])
                   or any(m in (f.get("symbol") or "") for m in OWN_SYMBOL_MARKERS)]
         if frames:
             ours.append((index, thread, frames))
