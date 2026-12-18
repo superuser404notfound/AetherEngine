@@ -359,7 +359,9 @@ struct DualLayerOutputRouteTests {
         for await _ in teardown.stream {}
         let waited = ProcessInfo.processInfo.systemUptime - started
         #expect(rig.decoder.closed)
-        #expect(waited < 5, "the teardown ended after its own bound (\(waited) s) instead of waiting for the tick")
+        // The tick is released only by the `defer`, so without the bound the teardown never ends. 30 s
+        // tells the two apart on a starved pool: 5 s failed at 5.57 s on the one-thread CI job (ebb77cd45).
+        #expect(waited < 30, "the teardown ended after its own bound (\(waited) s) instead of waiting for the tick")
     }
 
     @Test("a fallback tick released after stop hands nothing to the display layer")

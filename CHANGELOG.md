@@ -12,14 +12,6 @@ the public-API contract.
 
 ### Added
 
-- **Bitstream passthrough to the receiver on tvOS (experimental, `LoadOptions.audioBitstreamPassthrough`).** AC-3,
-  E-AC-3 (Atmos included) and the DTS core go to an HDMI receiver undecoded, as IEC 61937 bursts inside PCM, so the
-  receiver decodes them and shows the format. Measured on a Sonos Beam and Arc behind a TV: Dolby 5.1, Dolby Digital
-  Plus 5.1, DTS 5.1, and a seek that keeps the format. Needs FFmpegBuild 4.2.0 (the spdif muxer) and Continuous Audio
-  Connection off; with it on, on any route that is not HDMI, on live, at a speed other than 1, or with audio shaping
-  asked, the track decodes as before. `audioBitstreamPassthroughLossless` adds TrueHD (MAT, eight channels at 192 kHz) and DTS-HD whole, for an
-  AV receiver on the Apple TV's own output, untested on one yet. See [docs/formats.md](docs/formats.md#bitstream-passthrough-to-the-receiver-tvos-experimental).
-
 - **`aetherctl play` names who downloaded what.** The tick line has a `bytes=[...]` field and the run ends with a
   `bytes:` line: the network bytes each source reader pulled, by label (`pump`, `prefetch`, `subs`, ...). Before, only
   the pump's bytes were reported, so a second download of the same source by a side reader was visible only in the
@@ -36,6 +28,86 @@ the public-API contract.
   session cache folder, inside its budget. With the option off nothing changes. See
   [docs/api.md](docs/api.md#sharessourcebytes).
 
+### Changed
+
+- **Fill with the upscaler on scales only the part on screen, in one pass (Sodalite#118, proposed by classicjazz).**
+  Before, Lanczos-3 took the whole frame to the fit size and the compositor zoomed that up bilinearly. Now
+  the stage runs one Lanczos-3 pass from the visible part of the frame straight to the screen pixels it covers.
+  Over 13 test scenes that scores 1.8 to 2.6 VMAF NEG higher, in every scene at 2.39, 2.00, 1.85 and 4:3.
+  `UpscaleStatus.window` says when it runs, and `PictureFillGeometry.visibleArea` is new. Each switch holds
+  the picture for about six refreshes so the new frame and its layout appear together. Checked on a Mac over
+  about 100 switches; an Apple TV run is still open.
+
+- **TrueHD under `audioBitstreamPassthroughLossless` goes out through Remote IO (tvOS, experimental, AE#1302).**
+  The renderer's audio queue runs through a time-stretcher even at speed 1, and eight channels did not reach a
+  directly connected Samsung HW-Q990F or Denon AVR-X1700H bit for bit. The renderer now stays muted as the clock
+  for picture, seek and pause, and the bursts play from Remote IO in step with it. Checked with AC-3 forced onto
+  this output (`AETHER_BITSTREAM_REMOTEIO`) on a Sonos Arc: playback, seek and pause held "Dolby 5.1". The
+  eight-channel path itself still needs a receiver on the Apple TV's own port to confirm.
+
+### Fixed
+
+- **`activeVideoDecoder` names VideoToolbox when the hwaccel decodes (Sodalite#276, reported by classicjazz).**
+  H.264 and HEVC that the software host decodes through libavcodec's VideoToolbox hwaccel (under the upscaler,
+  the tone map or `softwarePathHardwareDecode`) were labelled `libavcodec H264 (SW)`, while the log showed
+  `first hardware frame`. The label now reads `VideoToolbox H264 (HW)` and changes back to `(SW)` when
+  VideoToolbox refuses the stream or the decoder falls back to the CPU.
+
+- **A `.fastZap` live join of a raw stream that opens with a backlog starts near the live point again.** Since 7.71.0
+  the first manifest could go out at two segments while an IPTV panel's connect backlog was still landing. AVPlayer
+  started at the window's head, the rest of the backlog landed ahead of it, and the session played the backlog minus
+  the holdback behind the live point for good (an 18 s backlog: 10.2 s behind and off the edge at the first 1 Hz
+  reading, against 6.2 s on 7.70.0). The first serve now waits while the source is read faster than 1.5 x real time,
+  for at most 1.5 s in total. The mount seek then waits for the first playlist the item receives: when the entries
+  after its head hold the holdback, AVPlayer places the item a holdback behind the newest segment, as a rejoin already
+  does, instead of being seeked to the head. On fast links with 2 s segments, an 18 s or 30 s backlog then read 2.2 s
+  behind at its first reading, at the edge, and stayed there. That is one segment further back than it could be: the
+  wait can end before the segment holding the end of the burst is cut. A backlog the wait ends before it has landed
+  starts from what had landed. The first frame comes about 0.35 s later on a test stream whose backlog lands at once,
+  and about 1.2 s later on two IPTV channels. Starting near the live point also leaves less received media to play
+  through a source freeze: the same runway a host's Jump to Live (`seekToLiveEdge()`) leaves today. A source that
+  sends in real time, and a backlog that lands too slowly to move the start within the wait, start as before. The
+  backlog stays in the DVR window. See
+  [Architecture › Joining after a connect backlog](docs/architecture-native.md#joining-after-a-connect-backlog).
+  Of two first playlists written on separate connections, the one that reached the client first places the item,
+  even when its thread publishes second.
+
+- **DTS-HD under `audioBitstreamPassthroughLossless` drops to its core only for the frame that does not fit**
+  (AE#1302). FFmpeg's default sent the core alone for 60 s after one such frame, and a DTS:X track overflows the
+  192 kHz stereo transport several times a second, so the core never let go. That most likely is why a Samsung
+  HW-Q990F showed plain "DTS" for DTS:X.
+
+- **The audio-only FFmpeg host no longer publishes a time past the end of an item.** The renderer clock runs
+  on past the last sample until the end parks it, and with the main actor held up for a moment the host
+  published that overrun: 4.5 s into a 1.6 s item, or 2.5 s into a 1.6 s item joined by `preloadNext(_:)`.
+  A progress bar jumped past its end. Published time now stops at the last sample the demuxer read.
+
+## [7.84.0] - 2026-12-18
+
+### Added
+
+- **Gapless albums on audio-only sessions (AE#1288, asked for by @imbenjamin).** `preloadNext(_:)` stages the next
+  track while one plays, `cancelPreloadedNext()` drops it, `preloadedNext` says how it will join and
+  `didAdvanceToPreloaded` sends its token once it plays, or `didFailAdvanceToPreloaded` when it could not be loaded
+  at the end. At the end the engine moves on by itself, with no `.ended`.
+  The FFmpeg audio host continues into the next track on the same renderer, sample-exact (FLAC, ALAC, AAC, MP3 and
+  Opus measured with no added silence). The AVPlayer audio host queues it on an `AVQueuePlayer` and keeps its Now
+  Playing session, and its joins measured the same as an offline decode (ALAC, AAC and MP3 with a LAME header
+  without a silent sample). A pair split across the two hosts, a
+  change of sample rate, channel layout or audio route on the FFmpeg host, a track on bitstream passthrough, or an
+  item on an origin that allows one request at a time, is loaded at the end instead. See
+  [docs/api.md](docs/api.md#handing-over-the-next-audio-track) and
+  [docs/formats.md](docs/formats.md#gapless-joins-between-audio-only-tracks-ae1288).
+- **`aetherctl gapless`** plays into a preloaded audio-only track and checks the join in what the process sends to
+  the speakers, through a CoreAudio process tap. `Scripts/gapless-fixtures.sh` writes the test pairs. See
+  [docs/cli.md](docs/cli.md#gapless).
+- **Bitstream passthrough to the receiver on tvOS (experimental, `LoadOptions.audioBitstreamPassthrough`).** AC-3,
+  E-AC-3 (Atmos included) and the DTS core go to an HDMI receiver undecoded, as IEC 61937 bursts inside PCM, so the
+  receiver decodes them and shows the format. Measured on a Sonos Beam and Arc behind a TV: Dolby 5.1, Dolby Digital
+  Plus 5.1, DTS 5.1, and a seek that keeps the format. Needs FFmpegBuild 4.2.0 (the spdif muxer) and Continuous Audio
+  Connection off; with it on, on any route that is not HDMI, on live, at a speed other than 1, or with audio shaping
+  asked, the track decodes as before. `audioBitstreamPassthroughLossless` adds TrueHD (MAT, eight channels at 192 kHz) and DTS-HD whole, for an
+  AV receiver on the Apple TV's own output, untested on one yet. See [docs/formats.md](docs/formats.md#bitstream-passthrough-to-the-receiver-tvos-experimental).
 - **`aetherctl --host-calls rescrub`**: a second seek one second after the first, while that one still loads. It
   reports how long until playback runs at the second target. See [docs/cli.md](docs/cli.md).
 
@@ -53,6 +125,14 @@ the public-API contract.
 
 ### Fixed
 
+- **A seek in a raw MP3, AAC, AC-3 or WAV file on the software path lands where it was asked to.** It used to land
+  at 0 s on the item's clock, so the audio-only FFmpeg host read the rest of the file as already played and ended
+  the item at once (found with AE#1288). The demuxer flushed libavformat's read state a second time after the seek,
+  and these formats number their packets from the timestamp the seek leaves behind. A time seek that landed now
+  keeps it, and a failed or cut-short one still flushes. The same holds for raw TrueHD/MLP and raw video elementary
+  streams (H.264, HEVC, VC-1, MPEG-1/2, MPEG-4 Part 2, AV1 OBU). Measured on MPEG-2 ES and TrueHD, their packets now
+  carry the right time after a seek. Raw H.264 and HEVC never land a seek and are unchanged
+  ([docs/measurements.md](docs/measurements.md)).
 - **The player no longer freezes for 2 to 5 s right after playback starts while the audio route comes up
   (AE#1287, reported by @l984-451).** The `audioRoute` log lines read `AVAudioSession` on the main actor at
   `readyToPlay`, 2.5 s after the first `.playing`, at a software session's start and on every route change. Those

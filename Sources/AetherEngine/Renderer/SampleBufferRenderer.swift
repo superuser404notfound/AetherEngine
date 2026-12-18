@@ -432,6 +432,115 @@ final class SampleBufferRenderer: @unchecked Sendable {
         if let settled { observer?(settled) }
     }
 
+    // MARK: - Upscale window (Sodalite#118 follow-up)
+
+    /// A change of the window the frames show (`UpscaleWindowTag`), at the first frame it applies to.
+    struct WindowTransition: Equatable, Sendable {
+        var ptsSeconds: Double
+        /// Normalized to the picture; nil for a whole frame.
+        var window: CGRect?
+    }
+
+    /// The window of the last frame handed to the layer; `.none` after a flush, so the next frame records
+    /// its window whatever it is. Guarded by `reorderLock`.
+    private var _lastHandedWindow: CGRect?? = .none
+    /// Transitions handed to the layer whose time the view has not taken yet, oldest first. Guarded by
+    /// `reorderLock`.
+    private var _windowTransitions: [WindowTransition] = []
+    private var _windowTransitionObserver: (@Sendable () -> Void)?
+    /// The window of each recently enqueued frame by its IOSurface, newest last. The layer's readback of
+    /// the shown frame drops buffer attachments, so the tag cannot be read off it; the surface is the same
+    /// one. Pools reuse surfaces, and a reused one is recorded again at its next enqueue. Guarded by
+    /// `reorderLock`.
+    private var _windowBySurface: [(surface: IOSurfaceID, tag: UpscaleWindowTag?, ptsSeconds: Double)] = []
+    private static let windowBySurfaceCapacity = 32
+
+    /// The window of `shown`, a frame the layer read back, nil inside for a whole frame. `.none` when the
+    /// frame is not one this renderer enqueued recently. A windowed frame gets its tag back, so a still made
+    /// from it is laid out as its window.
+    func window(ofShown shown: CVPixelBuffer) -> CGRect?? {
+        if let tag = UpscaleWindowTag.read(from: shown) { return .some(tag.window) }
+        guard let surface = CVPixelBufferGetIOSurface(shown)?.takeUnretainedValue() else { return .none }
+        let id = IOSurfaceGetID(surface)
+        reorderLock.lock()
+        let entry = _windowBySurface.last { $0.surface == id }
+        reorderLock.unlock()
+        guard let entry else { return .none }
+        entry.tag?.attach(to: shown)
+        return .some(entry.tag?.window)
+    }
+
+    /// Told, off-main and with no lock held, when a frame with another window than the one before it went
+    /// to the layer.
+    func setWindowTransitionObserver(_ observer: (@Sendable () -> Void)?) {
+        reorderLock.lock()
+        _windowTransitionObserver = observer
+        reorderLock.unlock()
+    }
+
+    /// The window the layer shows by `seconds` (source time): the newest transition at or before it, which
+    /// is taken out with the older ones. `.none` when no transition is due.
+    func takeWindowTransition(through seconds: Double) -> CGRect?? {
+        reorderLock.lock()
+        defer { reorderLock.unlock() }
+        let due = _windowTransitions.prefix { $0.ptsSeconds <= seconds }
+        guard let newest = due.last else { return .none }
+        _windowTransitions.removeFirst(due.count)
+        return .some(newest.window)
+    }
+
+    /// The window the layer shows with `shown`, a frame it read back: the transitions due by that frame's
+    /// own time are taken, and the newest of them is returned when it is that frame's window. `.none`,
+    /// with nothing taken, for a frame from before the next transition (a later one may go back to the
+    /// window on screen) or one this renderer does not know.
+    func takeWindowTransition(reachingShown shown: CVPixelBuffer) -> CGRect?? {
+        guard let surface = CVPixelBufferGetIOSurface(shown)?.takeUnretainedValue() else { return .none }
+        let id = IOSurfaceGetID(surface)
+        reorderLock.lock()
+        defer { reorderLock.unlock() }
+        guard let entry = _windowBySurface.last(where: { $0.surface == id }) else { return .none }
+        let due = _windowTransitions.prefix { $0.ptsSeconds <= entry.ptsSeconds + 1e-6 }
+        guard let newest = due.last, newest.window == entry.tag?.window else { return .none }
+        _windowTransitions.removeFirst(due.count)
+        return .some(newest.window)
+    }
+
+    /// The window of the next transition the view has not taken, `.none` when none waits.
+    var nextWindowTransitionWindow: CGRect?? {
+        reorderLock.lock()
+        defer { reorderLock.unlock() }
+        return _windowTransitions.first.map { .some($0.window) } ?? .none
+    }
+
+    /// The time of the next transition the view has not taken, nil when none waits.
+    var nextWindowTransitionSeconds: Double? {
+        reorderLock.lock()
+        defer { reorderLock.unlock() }
+        return _windowTransitions.first?.ptsSeconds
+    }
+
+    /// The layer's clock in source seconds and its rate, nil before it has a timebase.
+    var sourceClock: (seconds: Double, rate: Double)? {
+        guard let timebase = videoRenderer.timebase as CMTimebase? else { return nil }
+        let rendererSeconds = CMTimeGetSeconds(CMTimebaseGetTime(timebase))
+        guard rendererSeconds.isFinite else { return nil }
+        reorderLock.lock()
+        let timeline = _timeline
+        reorderLock.unlock()
+        return (timeline?.sourceSeconds(forRenderer: rendererSeconds) ?? rendererSeconds, CMTimebaseGetRate(timebase))
+    }
+
+    /// Records the frame's window if it changed. With `reorderLock` held; true when the observer is due.
+    private func noteWindow(_ window: CGRect?, ptsSeconds: Double) -> Bool {
+        if case let .some(last) = _lastHandedWindow, last == window { return false }
+        _lastHandedWindow = .some(window)
+        let transition = WindowTransition(ptsSeconds: ptsSeconds, window: window)
+        // Frames go out in display order; a late one is kept in order all the same.
+        let index = _windowTransitions.lastIndex { $0.ptsSeconds <= ptsSeconds }.map { $0 + 1 } ?? 0
+        _windowTransitions.insert(transition, at: index)
+        return true
+    }
+
     /// #489: the gravity is a construction parameter, not something a caller assigns afterwards.
     /// The engine holds the host app's picture mode across loads, and a layer that starts on the
     /// default and is corrected a moment later shows one frame of the wrong fill.
@@ -1043,6 +1152,10 @@ final class SampleBufferRenderer: @unchecked Sendable {
         heldFloorPromise = nil
         _pendingPresentation.removeAll()
         if removingDisplayedImage { _lastEnqueuedFrame = nil }
+        // The frames these described are gone; the next frame says what the layer shows.
+        _windowTransitions.removeAll()
+        _windowBySurface.removeAll()
+        _lastHandedWindow = .none
         // #407: the next frame handed over will not follow the last one, so the gap between them is
         // not a cadence measurement. Left standing, every seek would report one enormous interval.
         _lastHandedPtsSeconds = nil
@@ -1109,12 +1222,13 @@ final class SampleBufferRenderer: @unchecked Sendable {
             reorderLock.unlock()
         }
         let outputBuffer = subtitleCompositor.composite(pixelBuffer, ptsSeconds: pts.seconds)
+        let windowTag = UpscaleWindowTag.read(from: pixelBuffer)
         reorderLock.lock()
         let timeline = _timeline
         reorderLock.unlock()
         guard let sampleBuffer = createSampleBuffer(
             from: outputBuffer, pts: timeline?.rendererTime(forSource: pts) ?? pts,
-            duration: Self.frameDuration(from: pts, to: nextPTS)) else {
+            duration: Self.frameDuration(from: pts, to: nextPTS), presentedSize: windowTag?.logicalSize) else {
             // #407: a frame the decoder produced and the layer never saw. Counted, because the
             // per-second frame count is taken on the decoder's side of this line.
             reorderLock.lock()
@@ -1164,6 +1278,14 @@ final class SampleBufferRenderer: @unchecked Sendable {
         target.enqueue(sampleBuffer)
         let accepted = queueFlushReasonNow() == nil
         reorderLock.lock()
+        let windowObserver = pts.isNumeric && noteWindow(windowTag?.window, ptsSeconds: CMTimeGetSeconds(pts))
+            ? _windowTransitionObserver : nil
+        if let surface = CVPixelBufferGetIOSurface(pixelBuffer)?.takeUnretainedValue() {
+            let id = IOSurfaceGetID(surface)
+            _windowBySurface.removeAll { $0.surface == id }
+            _windowBySurface.append((id, windowTag, pts.isNumeric ? CMTimeGetSeconds(pts) : -.infinity))
+            if _windowBySurface.count > Self.windowBySurfaceCapacity { _windowBySurface.removeFirst() }
+        }
         _lastEnqueuedFrame = pixelBuffer
         if accepted {
             _acceptedFrameCount += 1
@@ -1177,6 +1299,7 @@ final class SampleBufferRenderer: @unchecked Sendable {
             }
         }
         reorderLock.unlock()
+        windowObserver?()
 
         // #311: reported here rather than at admission, so it describes frames the compositor has
         // been given. A frame refused for an unschedulable timestamp, skipped after a seek, or lost
@@ -1244,8 +1367,10 @@ final class SampleBufferRenderer: @unchecked Sendable {
     }
 
     /// Internal (not private) for #177 regression tests: the PAR-keyed cache behavior is the fix.
+    /// `presentedSize` stands in for the buffer's own size in the settled display size: a windowed
+    /// upscale frame reports the whole picture's (`UpscaleWindowTag.logicalSize`).
     func createSampleBuffer(from pixelBuffer: CVPixelBuffer, pts: CMTime,
-                            duration: CMTime = .invalid) -> CMSampleBuffer? {
+                            duration: CMTime = .invalid, presentedSize: CGSize? = nil) -> CMSampleBuffer? {
         // Cache hit avoids CMVideoFormatDescriptionCreateForImageBuffer allocation + CF refcount churn on every frame.
         let par = CVBufferCopyAttachment(pixelBuffer, kCVImageBufferPixelAspectRatioKey, nil) as? NSDictionary
         let key = FormatDescriptionKey(
@@ -1280,7 +1405,7 @@ final class SampleBufferRenderer: @unchecked Sendable {
             guard status == noErr, let new = formatDesc else { return nil }
             // #353: a new description is the only moment the picture can change shape, so the
             // settled size is taken here and reported outside the lock.
-            let settled = Self.presentationSize(of: new)
+            let settled = presentedSize ?? Self.presentationSize(of: new)
             reorderLock.lock()
             cachedFormatDesc = new
             cachedFormatKey = key

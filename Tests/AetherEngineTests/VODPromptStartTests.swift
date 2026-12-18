@@ -157,12 +157,16 @@ struct VODPromptStartTests {
 
     // MARK: - The wiring
 
+    private static func step(_ n: Int) { print("[VODPromptStartTests] hostOpensAndEndsLandings step \(n)") }
+
     /// Mounted and never read: the cases that use it end in the turn they began in.
     private static let unreadFile = URL(fileURLWithPath: "/nonexistent/clip.mp4")
 
     @Test("the mount and each seek open a landing, rolling ends it")
     @MainActor
     func hostOpensAndEndsLandings() async throws {
+        // Hit its 3 min limit once on CI (ebb77cd45) with nothing in the log to say where. Every wait
+        // here has no bound of its own, so the last step printed names the one that hung.
         let file = try await ItemSwapStillTests.fixtureURL()
         defer { try? FileManager.default.removeItem(at: file) }
         let host = NativeAVPlayerHost()
@@ -171,15 +175,19 @@ struct VODPromptStartTests {
         host.load(url: file, startPosition: 1, contract: .init(vodStartsPromptly: true))
         #expect(host.vodPromptStart.landing == 1)
         host.play()
+        Self.step(1)
         try await waitFor { host.avPlayer.timeControlStatus == .playing && host.vodPromptStart.landing == nil }
 
         host.pause()
+        Self.step(2)
         try await waitFor { host.avPlayer.timeControlStatus == .paused }
+        Self.step(3)
         #expect(await host.seek(to: 2, deadlineSeconds: nil))
         #expect(host.vodPromptStart.landing == 2)
         // Paused: whatever the buffer holds, nothing starts it.
         #expect(host.avPlayer.timeControlStatus == .paused)
         host.play()
+        Self.step(4)
         try await waitFor { host.vodPromptStart.landing == nil }
 
         // Review of PR #1271: an in-place swap is the engine's recovery after a stall, and the AE#287
@@ -189,9 +197,12 @@ struct VODPromptStartTests {
         #expect(host.vodPromptStart.landing == nil)
         // Paused, so no roll ends the next landing before it is read.
         host.pause()
+        Self.step(5)
         try await waitFor { host.avPlayer.timeControlStatus == .paused }
+        Self.step(6)
         _ = await host.seek(to: 2, deadlineSeconds: nil)
         #expect(host.vodPromptStart.landing == 2)
+        Self.step(7)
         _ = await host.seek(to: 1, deadlineSeconds: nil, opensLanding: false)
         #expect(host.vodPromptStart.landing == nil, "a recovery seek also ends the landing before it")
     }

@@ -13,7 +13,9 @@ import CoreMedia
 ///     ffmpeg -f lavfi -i "sine=f=440:r=48000,pan=5.1|FL=c0|FR=c0|FC=c0|LFE=c0|BL=c0|BR=c0" -t 1 -c:a truehd -strict -2 tone51.thd
 ///     ffmpeg -i fate-suite/dts/master_audio_7.1_24bit.dts -c copy -t 1 ma71.dts
 ///     for f in *.ac3 *.eac3 *.dts *.ec3 *.thd; do ffmpeg -i $f -c copy -f spdif $f.spdif; done
-///     ffmpeg -i ma71.dts -c copy -f spdif -dtshd_rate 192000 ma71.dts.hd.spdif
+///     ffmpeg -i ma71.dts -c copy -f spdif -dtshd_rate 192000 -dtshd_fallback_time 0 ma71.dts.hd.spdif
+///     ffmpeg -i <a DTS:X track whose peaks overflow type IV at 192 kHz> -c copy -t 3 dtsx-overflow.dts
+///     ffmpeg -i dtsx-overflow.dts -c copy -f spdif -dtshd_rate 192000 -dtshd_fallback_time 0 dtsx-overflow.dts.hd.spdif
 ///
 /// `joc.ec3` is any E-AC-3 JOC elementary stream.
 private func iecFixture(_ name: String) -> URL {
@@ -37,6 +39,8 @@ struct SpdifMuxerTests {
         ("tone51.dts", "tone51.dts.spdif", .dts),
         ("ma71.dts", "ma71.dts.spdif", .dts),
         ("ma71.dts", "ma71.dts.hd.spdif", .dtsHD),
+        // Frames too large for type IV go as their core, each on its own (AE#1302).
+        ("dtsx-overflow.dts", "dtsx-overflow.dts.hd.spdif", .dtsHD),
         ("tone51.thd", "tone51.thd.spdif", .trueHD),
     ])
     func matches(name: String, reference: String, codec: SpdifMuxer.Codec) throws {

@@ -203,6 +203,20 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
     /// they are, and a stream VideoToolbox refuses is decoded in software. See `LoadOptions.softwarePathHardwareDecode`.
     var prefersVideoToolbox = false
 
+    /// Whether this decoder's frames come from VideoToolbox: the hwaccel opened, and VideoToolbox has
+    /// neither refused the stream's format nor failed its way back to software. True from the open on,
+    /// before the first frame, the way the native path names its decoder at load.
+    var decodesInVideoToolbox: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return videoToolboxParameters != nil && !videoToolboxChoice.refused && reportedVideoToolboxDecodes != false
+    }
+
+    /// Sodalite#276: fires when `decodesInVideoToolbox` turns out different from what was last reported
+    /// (the first hardware frame, a refused format, the fallback to software), so Stats for Nerds follows
+    /// the decode instead of the open. Runs on the decode thread with the decoder's lock held: hop, never block.
+    var onVideoToolboxDecodeChange: (@Sendable (Bool) -> Void)?
+
     /// H.264 4:2:2 / 4:4:4 stays on the CPU where the routing sends it to this path because the hardware
     /// decoder is too slow to show it (`VideoRoutingPolicy.nativeRendersNon420H264`): the hwaccel would
     /// hand it straight back to that decoder, and a slow session never trips the failure fallback.
@@ -245,6 +259,7 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
     private var videoToolboxFrames = 0
     private var videoToolboxFailures = 0
     private var loggedVideoToolboxRefusal = false
+    private var reportedVideoToolboxDecodes: Bool?
     private var hardwareTransferFrame: UnsafeMutablePointer<AVFrame>?
 
     private static let choosesVideoToolbox: @convention(c) (UnsafeMutablePointer<AVCodecContext>?, UnsafePointer<AVPixelFormat>?) -> AVPixelFormat = { ctx, fmts in
@@ -514,8 +529,15 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         videoToolboxFrames = 0
         videoToolboxFailures = 0
         loggedVideoToolboxRefusal = false
+        reportedVideoToolboxDecodes = nil
         videoToolboxChoice.chosen = false
         videoToolboxChoice.refused = false
+    }
+
+    private func reportVideoToolboxDecodes(_ decodes: Bool) {
+        guard reportedVideoToolboxDecodes != decodes else { return }
+        reportedVideoToolboxDecodes = decodes
+        onVideoToolboxDecodeChange?(decodes)
     }
 
     private func leaveVideoToolboxIfItFails() {
@@ -529,6 +551,7 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         avcodec_free_context(&codecContext)
         codecContext = software
         releaseVideoToolbox()
+        reportVideoToolboxDecodes(false)
         EngineLog.emit("[SWDecoder] VideoToolbox failed \(videoToolboxFailures) packets before its first frame; "
                        + "libavcodec decodes in software from the next keyframe", category: .swPlayback)
     }
@@ -543,15 +566,19 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         guard videoToolboxParameters != nil else { return }
         if f.pointee.format == AV_PIX_FMT_VIDEOTOOLBOX.rawValue {
             videoToolboxFrames += 1
+            reportVideoToolboxDecodes(true)
             if videoToolboxFrames == 1 {
                 EngineLog.emit("[SWDecoder] VideoToolbox decodes: first hardware frame \(f.pointee.width)x\(f.pointee.height)",
                                category: .swPlayback)
             }
-        } else if !loggedVideoToolboxRefusal {
-            loggedVideoToolboxRefusal = true
-            EngineLog.emit("[SWDecoder] VideoToolbox refused \(f.pointee.width)x\(f.pointee.height) "
-                           + "\(av_get_pix_fmt_name(AVPixelFormat(rawValue: f.pointee.format)).map { String(cString: $0) } ?? "?"); "
-                           + "libavcodec decodes in software", category: .swPlayback)
+        } else {
+            reportVideoToolboxDecodes(false)
+            if !loggedVideoToolboxRefusal {
+                loggedVideoToolboxRefusal = true
+                EngineLog.emit("[SWDecoder] VideoToolbox refused \(f.pointee.width)x\(f.pointee.height) "
+                               + "\(av_get_pix_fmt_name(AVPixelFormat(rawValue: f.pointee.format)).map { String(cString: $0) } ?? "?"); "
+                               + "libavcodec decodes in software", category: .swPlayback)
+            }
         }
     }
 

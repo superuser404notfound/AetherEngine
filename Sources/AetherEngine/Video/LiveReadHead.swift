@@ -34,6 +34,17 @@ struct LiveReadHead {
         guard span >= minimumSpan else { return nil }
         return max(0, last.ptsSeconds - first.ptsSeconds) / span
     }
+
+    /// Media seconds read per wall second since the newest sample at least `window` old, or nil
+    /// while the read head is younger than that. Unlike `deliveryRate`, a head that read nothing in
+    /// the window reads 0, so a source that hands over media in chunks reads calm between them.
+    func rateSinceSample(olderThan window: TimeInterval, now: TimeInterval) -> Double? {
+        guard let last = samples.last,
+              let base = samples.last(where: { $0.at <= now - window }) else { return nil }
+        let span = now - base.at
+        guard span > 0 else { return nil }
+        return max(0, last.ptsSeconds - base.ptsSeconds) / span
+    }
 }
 
 extension LiveEdgePolicy {
@@ -65,5 +76,94 @@ extension LiveEdgePolicy {
         else { return false }
         let reachable = openSegmentSeconds + max(1, deliveryRate) * remainingGraceSeconds
         return reachable + graceReachSlackSeconds < shortestSegmentSeconds
+    }
+}
+
+extension LiveEdgePolicy {
+    /// A source read faster than this multiple of real time is still landing its connect backlog.
+    /// The software host judges the same burst by the same ratio (`SoftwareLiveJoinPolicy.calmGrowthRatio`).
+    static let connectBacklogRateRatio: Double = 1.5
+    /// The longest a first manifest waits for a connect backlog, counted from the moment it could
+    /// have been served. The software host bounds its own wait for the burst the same way
+    /// (`SoftwareLiveJoinPolicy.maximumSettleSeconds`).
+    static let connectBacklogMaximumHoldSeconds: TimeInterval = 1.5
+    /// The span the hold reads the source's rate over: media read per wall second since the newest
+    /// reading at least this old. The software host judges its own burst calm over the same span
+    /// (`SoftwareLiveJoinPolicy.calmWindowSeconds`).
+    static let connectBacklogCalmWindowSeconds: TimeInterval = 0.25
+    /// The span the slow-link check averages the read rate over: the read head's whole second. A
+    /// source that hands over its backlog in chunks reads unevenly over the calm window, and one quiet
+    /// moment between two chunks must not end a hold that is filling the window.
+    static let connectBacklogPaceWindowSeconds: TimeInterval = 1.0
+
+    /// Whether an initial `.fastZap` join still holds its first manifest for a connect backlog.
+    ///
+    /// An IPTV panel answers a connect with what it holds of the channel, at link speed, then sends
+    /// in real time. A first window served while that lands is shallower than the holdback, so
+    /// AVPlayer starts at its head, and the rest lands ahead of the playhead: the session then plays
+    /// the backlog minus the holdback behind the live point for as long as it runs. So the serve
+    /// waits while the source reads faster than `connectBacklogRateRatio` x real time, for at most
+    /// `connectBacklogMaximumHoldSeconds`. A rate that cannot be read yet holds too: the reads have
+    /// only just begun, which is when a backlog lands. A source that sends in real time reads about
+    /// 1x by its second segment and is served at once.
+    static func connectBacklogStillLanding(readRate: Double?, heldSeconds: TimeInterval) -> Bool {
+        guard heldSeconds < connectBacklogMaximumHoldSeconds else { return false }
+        guard let readRate, readRate.isFinite else { return true }
+        return readRate > connectBacklogRateRatio
+    }
+
+    /// Whether a hold can still move where AVPlayer starts, judged on the window as the playlist would
+    /// list it now (`window`). A backlog that lands more slowly than this would start the session later
+    /// from the same head, further behind than serving at once, so the gate serves as it would without
+    /// the hold. Two things move the start:
+    ///
+    /// - The segments after the head reach the holdback, so AVPlayer places the item past the head
+    ///   (`LiveReloadPolicy.playerJoinsPastWindowHead`).
+    /// - The window slides, so its head moves toward the live point. Only a window shorter than the
+    ///   backlog does that.
+    ///
+    /// What lands by the bound counts in whole segments, because AVPlayer sees finalized segments only.
+    /// The cutter cuts at least one segment per `longestSegmentSeconds` it reads past the last cut, and
+    /// each is at least the shortest segment long. On a steady cadence the two are equal and the count
+    /// is exact. On an uneven one it is a floor, so the gate never holds for less than the hold can buy.
+    /// What is already finalized after the head counts in full.
+    ///
+    /// The cuts are predicted on raw time, which is what the cutter reads. The depth they reach is
+    /// compared as the playlist prints it, entry by entry in milliseconds, against the printed
+    /// holdback: that is what `LiveReloadPolicy.playerJoinsPastWindowHead` judges the playlist on, so
+    /// the two agree at the boundary.
+    static func connectBacklogCanMoveTheStart(readRate: Double, heldSeconds: TimeInterval,
+                                              window: ConnectBacklogWindow, holdBackMilliseconds: Int) -> Bool {
+        let remaining = max(0, connectBacklogMaximumHoldSeconds - heldSeconds)
+        let unlisted = max(0, window.openSegmentSeconds) + max(0, readRate) * remaining
+        guard window.longestSegmentSeconds > 0, unlisted.isFinite else { return true }
+        let cuts = (unlisted / window.longestSegmentSeconds).rounded(.down)
+        if Double(window.listedSegments) + cuts > Double(window.windowSegments) { return true }
+        // At most `windowSegments` here, so the conversion cannot overflow.
+        return window.finalizedMillisecondsPastHead + Int(cuts) * window.shortestSegmentMilliseconds
+            >= holdBackMilliseconds
+    }
+
+    /// The first live window as a playlist build would list it now, for `connectBacklogCanMoveTheStart`.
+    struct ConnectBacklogWindow: Equatable {
+        /// Segments listed from the head on.
+        var listedSegments: Int
+        /// The most segments the playlist lists before it slides.
+        var windowSegments: Int
+        /// The finalized entries after the head, each as printed (`servedMilliseconds`), summed.
+        var finalizedMillisecondsPastHead: Int
+        /// Media the cutter has read past the last finalized segment.
+        var openSegmentSeconds: Double
+        /// The shortest listed segment as printed: what each projected cut adds at least.
+        var shortestSegmentMilliseconds: Int
+        /// The longest listed segment, raw: what predicts the cuts.
+        var longestSegmentSeconds: Double
+    }
+
+    /// A duration as a playlist serves it: `EXTINF` and `HOLD-BACK` print three decimals, so this is the
+    /// value AVPlayer reads, in whole milliseconds.
+    static func servedMilliseconds(_ seconds: Double) -> Int {
+        guard seconds.isFinite else { return 0 }
+        return Int(((Double(String(format: "%.3f", seconds)) ?? seconds) * 1000).rounded())
     }
 }

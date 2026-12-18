@@ -141,6 +141,13 @@ func printUsage() {
       aetherctl audiotap [--duration S] [--out PATH.wav] [--remote | --software] [--dialogue] <url>
                          (#95: decode the loopback audio track to mono 48k WAV, print continuity stats;
                           --software runs a real session through the SW sink, exit 3 if it yields no audible PCM)
+      aetherctl gapless [--path auto|software] [--lead S] [--capture S] [--out PATH.wav] <url1> <url2>
+      aetherctl gapless --analyze <file.wav>
+                        (AE#1288: play the last --lead seconds of url1 (default 3; a lead past its
+                         length plays it from the start) with url2 preloaded, record the rendered PCM
+                         through a process tap and print the join, its silent samples and any jump in
+                         the signal; pairs from Scripts/gapless-fixtures.sh. --analyze runs the same
+                         check on a WAV, such as the two halves decoded and joined offline)
       aetherctl customio [--memory] [--forward-only] [--audio-only] [--reload] [--switch-audio] [--select-subs] [--extract] [--audio-index N] [--reload-decode-path automatic|software] <file>
       aetherctl customio --live [--rate-kbps N] [--seconds N] [--dvr-window N] [--report-size] [--no-wrap] [--malloc-census] [--foundation-reader] [--host-carry none|removeFirst|subdata] [--reload-at S] [--cancel-latches] [--reload-decode-path automatic|software] [--reader-axis absolute|join|mismatched] [--join-offset-mb N] [--vod-sequential SECONDS] [--seek-during-load S] [--play-during-load] <file.ts>
                          (AE#445: a host-owned live spool behind MediaSource.custom, paced at the mux rate,
@@ -775,6 +782,37 @@ if first == "audiotap" {
     rejectStrayFlags(rest, subcommand: "audiotap")
     exit(runAudioTap(url: parseSourceURL(urlArg), duration: duration, outPath: outPath,
                  remote: remote, software: software, channels: dialogue ? .dialogue : .downmix))
+}
+
+// AE#1288: measure the join into a preloaded audio-only item.
+if first == "gapless" {
+    var rest = Array(args.dropFirst(2))
+    if let analyzePath = takeStringFlag("--analyze", from: &rest) {
+        rejectStrayFlags(rest, subcommand: "gapless")
+        exit(runGaplessAnalyze(path: analyzePath))
+    }
+    let pathName = takeStringFlag("--path", from: &rest) ?? "auto"
+    let lead = takeDoubleFlag("--lead", in: 1...60, from: &rest) ?? 3
+    let capture = takeDoubleFlag("--capture", in: 1...120, from: &rest) ?? 6
+    let outPath = takeStringFlag("--out", from: &rest)
+    let path: DecodePath
+    switch pathName {
+    case "auto": path = .automatic
+    case "software": path = .software
+    default:
+        print("ERROR: --path must be auto or software (got '\(pathName)')")
+        exit(64)
+    }
+    let urls = rest.filter { !$0.hasPrefix("--") }
+    rest.removeAll { !$0.hasPrefix("--") }
+    rejectStrayFlags(rest, subcommand: "gapless")
+    guard urls.count == 2 else {
+        print("Usage: aetherctl gapless [--path auto|software] [--lead S] [--capture S] [--out PATH.wav] <url1> <url2>")
+        print("       aetherctl gapless --analyze <file.wav>")
+        exit(64)
+    }
+    exit(runGapless(url1: parseSourceURL(urls[0]), url2: parseSourceURL(urls[1]), path: path,
+                    captureSeconds: capture, lead: lead, outPath: outPath))
 }
 
 if first == "hlsfixture" {

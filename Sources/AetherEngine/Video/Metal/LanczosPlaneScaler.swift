@@ -41,6 +41,8 @@ final class LanczosPlaneScaler {
     let sourceHeight: Int
     let targetWidth: Int
     let targetHeight: Int
+    /// The part of the picture scaled to the target, nil for all of it.
+    let window: UpscaleWindow?
     private let queue: MTLCommandQueue
     private let kernels: LanczosKernels
     /// The CbCr kernel for this target width: two samples per thread, or one for an odd CbCr width.
@@ -60,11 +62,16 @@ final class LanczosPlaneScaler {
     }
 
     init(device: MTLDevice, queue: MTLCommandQueue, sourceWidth: Int, sourceHeight: Int,
-         targetWidth: Int, targetHeight: Int, io: MetalFrameIO? = nil) throws {
+         targetWidth: Int, targetHeight: Int, window: UpscaleWindow? = nil, io: MetalFrameIO? = nil) throws {
         guard targetWidth % 2 == 0, targetHeight % 2 == 0 else { throw Failure("odd target size") }
-        guard let lumaX = LanczosTaps(inputCount: sourceWidth, outputCount: targetWidth),
-              let lumaY = LanczosTaps(inputCount: sourceHeight, outputCount: targetHeight)
-        else { throw Failure("Lanczos \(sourceWidth)x\(sourceHeight) -> \(targetWidth)x\(targetHeight) is not an upscale") }
+        guard let lumaX = LanczosTaps(inputCount: sourceWidth, outputCount: targetWidth,
+                                      start: window?.x ?? 0, span: window?.width),
+              let lumaY = LanczosTaps(inputCount: sourceHeight, outputCount: targetHeight,
+                                      start: window?.y ?? 0, span: window?.height)
+        else {
+            throw Failure("Lanczos \(sourceWidth)x\(sourceHeight)\(window.map { " window \($0)" } ?? "") -> "
+                          + "\(targetWidth)x\(targetHeight) is not an upscale")
+        }
         do {
             kernels = try LanczosKernels.shared(for: device)
         } catch {
@@ -84,6 +91,7 @@ final class LanczosPlaneScaler {
         self.sourceHeight = sourceHeight
         self.targetWidth = targetWidth
         self.targetHeight = targetHeight
+        self.window = window
         _ = try chromaTaps(for: .left)
     }
 
@@ -117,8 +125,11 @@ final class LanczosPlaneScaler {
     private func chromaTaps(for siting: ChromaSiting) throws -> (rows: MTLBuffer, columns: MTLBuffer) {
         if let taps = chromaTaps[siting] { return taps }
         let offset = siting.chromaOffset
-        guard let x = LanczosTaps(inputCount: (sourceWidth + 1) / 2, outputCount: targetWidth / 2, offset: offset.x),
-              let y = LanczosTaps(inputCount: (sourceHeight + 1) / 2, outputCount: targetHeight / 2, offset: offset.y)
+        // A window in luma samples is half as many chroma samples, from half the origin.
+        guard let x = LanczosTaps(inputCount: (sourceWidth + 1) / 2, outputCount: targetWidth / 2, offset: offset.x,
+                                  start: (window?.x ?? 0) / 2, span: window.map { $0.width / 2 }),
+              let y = LanczosTaps(inputCount: (sourceHeight + 1) / 2, outputCount: targetHeight / 2, offset: offset.y,
+                                  start: (window?.y ?? 0) / 2, span: window.map { $0.height / 2 })
         else { throw Failure("Lanczos chroma is not an upscale") }
         guard Self.fitsTile(y, height: chromaKernel.layout.tileHeight) else { throw Failure("Lanczos chroma rows overflow the tile") }
         guard Self.neighboursStepByOne(x) else { throw Failure("Lanczos chroma columns step by more than one sample") }

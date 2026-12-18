@@ -801,11 +801,11 @@ extension AetherEngine {
 
     /// AE#946: how many packets the audio-only dispatch looks through for the first FLAC frame. An
     /// attached cover picture is delivered as a packet ahead of the audio.
-    static let flacFramePeekPacketBudget = 8
+    nonisolated static let flacFramePeekPacketBudget = 8
 
     /// AE#946: the block size of `streamIndex`'s first FLAC frame, peeked without consuming it (the FFmpeg
     /// host reuses this demuxer and reads the same packets). nil when no fixed-blocksize frame turned up.
-    static func firstFLACFrameBlockSize(demuxer: Demuxer, streamIndex: Int32) -> UInt16? {
+    nonisolated static func firstFLACFrameBlockSize(demuxer: Demuxer, streamIndex: Int32) -> UInt16? {
         var blockSize: UInt16?
         try? demuxer.peekPackets(maxPackets: flacFramePeekPacketBudget) { packet in
             guard packet.pointee.stream_index == streamIndex else { return false }

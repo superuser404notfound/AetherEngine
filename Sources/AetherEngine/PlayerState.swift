@@ -875,8 +875,10 @@ public struct LoadOptions: Sendable, Equatable {
     /// tvOS, experimental, with `audioBitstreamPassthrough`: TrueHD and DTS-HD MA / HRA (DTS:X included)
     /// go whole instead of decoded (TrueHD) or as their core (DTS). For an AV receiver on the Apple TV's
     /// own HDMI output: TrueHD needs eight PCM channels at 192 kHz arriving bit for bit, and a TV between
-    /// the two mixed them down to 5.1 on every setup tested. Where tvOS grants fewer than eight channels,
-    /// TrueHD decodes as before. Off by default.
+    /// the two mixed them down to 5.1 on every setup tested. The renderer's queue does not pass eight
+    /// channels bit for bit, so TrueHD goes out through Remote IO, with the muted renderer as the clock
+    /// (AE#1302, see `docs/formats.md`). Where tvOS grants fewer than eight channels, TrueHD decodes as
+    /// before. Off by default.
     public var audioBitstreamPassthroughLossless: Bool = false
 
     /// How a 3D source is presented where the system shows stereo (visionOS; elsewhere every source plays
@@ -2722,11 +2724,17 @@ public struct UpscaleStatus: Sendable, Equatable {
     /// The EWA settings a `.lanczos` stage runs (`LoadOptions.ewaLanczos`), nil for the separable Lanczos-3
     /// and every other scaler. nil again after EWA overran and fell back.
     public let ewaLanczos: EWALanczosSettings?
+    /// Set while the picture is zoomed (`AetherEngine.setFillPictureArea`) and the stage scales only the
+    /// visible part of it, normalized to the source picture, in one Lanczos-3 pass to the screen pixels it
+    /// covers. `scaler` then reads `.lanczos` and `targetSize` is that part's size on screen, whatever scaler
+    /// runs on the whole frame; both come back when the zoom ends. nil for the whole frame.
+    public let window: CGRect?
 
     init(plan: UpscalePlan, degraded: Bool = false, disabledReason: String? = nil) {
         sourceSize = CGSize(width: plan.sourceWidth, height: plan.sourceHeight)
         scaler = plan.scaler
         ewaLanczos = plan.ewa
+        window = plan.window?.normalized(toWidth: plan.sourceWidth, height: plan.sourceHeight)
         mlScale = plan.mlScale
         targetSize = CGSize(width: plan.targetWidth, height: plan.targetHeight)
         self.degraded = degraded
@@ -2748,14 +2756,16 @@ public struct UpscaleStatus: Sendable, Equatable {
                       degraded: current?.degraded ?? false,
                       scaler: current?.scaler ?? plan.scaler,
                       ewaLanczos: current.map(\.ewaLanczos) ?? plan.ewa,
+                      window: current?.window,
                       disabledReason: reason)
     }
 
     private init(sourceSize: CGSize, mlScale: Float?, targetSize: CGSize, degraded: Bool, scaler: UpscaleScaler,
-                 ewaLanczos: EWALanczosSettings?, disabledReason: String?) {
+                 ewaLanczos: EWALanczosSettings?, window: CGRect?, disabledReason: String?) {
         self.sourceSize = sourceSize
         self.scaler = scaler
         self.ewaLanczos = ewaLanczos
+        self.window = window
         self.mlScale = mlScale
         self.targetSize = targetSize
         self.degraded = degraded

@@ -54,6 +54,13 @@ struct BitstreamPassthroughPolicy: Sendable, Equatable {
         return (checkedTransports[transport] ?? (transport.channels <= 2)) ? codec : nil
     }
 
+    /// Whether a load could send this codec: `codec` would, or its transport is one tvOS was not asked
+    /// about yet, which a load asks before it decides. A preload cannot ask while another track plays.
+    func mightSend(_ codecID: AVCodecID, profile: Int32 = AV_PROFILE_UNKNOWN, sampleRate: Int) -> Bool {
+        guard let codec = candidate(for: codecID, profile: profile, sampleRate: sampleRate) else { return false }
+        return checkedTransports[codec.transport(sourceSampleRate: sampleRate)] != false
+    }
+
     /// The same choices for a published track, read off its codec name and profile the way FFmpeg names
     /// the profiles the codec ID path reads ("DTS-HD MA", "DTS-HD MA + DTS:X", "DTS Express", ...). Not
     /// off `isDTSX`, which playback can set later: the factory only ever sees the codec parameters.
