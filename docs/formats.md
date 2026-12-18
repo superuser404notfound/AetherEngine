@@ -1574,7 +1574,7 @@ One exception made the count alone wrong. For a few seconds after Atmos played (
 - A pause cuts the renderer's queue 300 ms ahead at a burst boundary and stops the clock once that point has played. On tvOS the renderer had already pulled further than that and refused the cut, so the fade-out still lands on a burst there. The Beam then shows "No audio", not PCM.
 - When the cut worked, the bursts it removed go back in after the stop, behind 300 ms of pause bursts. When the renderer refused it, it still holds them, and only the clock stops. Whatever the reader delivers between the cut and the stop waits and follows them, so nothing plays twice or out of order. A second pause in that window joins the first and takes over its clock stop. A cut whose answer comes after the stop is finished by that answer, and one with no answer 500 ms after the stop counts as refused.
 
-A pause costs about 350 ms of sound. On the Beam, Dolby Digital Plus came back about 4 s after a resume, without "PCM 2.0" in between. Pause bursts played through the whole pause on a second renderer did not shorten that: the Beam showed "No audio" for them as well. AC-3 at 48 kHz still showed "PCM 2.0" for a few seconds after a start or a seek before "Dolby 5.1".
+A pause costs about 350 ms of sound. On the Beam, Dolby Digital Plus came back about 4 s after a resume, without "PCM 2.0" in between. Pause bursts played through the whole pause on a second renderer did not shorten that: the Beam showed "No audio" for them as well. On the Beam, AC-3 at 48 kHz still showed "PCM 2.0" for a few seconds after a start or a seek before "Dolby 5.1". The Arc stayed on Dolby 5.1 through a skip (see Measured).
 
 So the first sound comes about 6 s after the load, and the session's sample rate preference is handed back when the engine leaves the renderer paths.
 
@@ -1584,14 +1584,14 @@ The whole path was checked in a host app (Sodalite, release build) on an Apple T
 
 | Step | What the Arc showed |
 | --- | --- |
-| Start | Dolby 5.1, about 10 s after the load (a Dolby Atmos (MAT 2.0) phase for the detour first) |
+| Start | Dolby Atmos (MAT 2.0) during the detour, then Dolby 5.1 about 11 s after pressing play |
 | Pause, then resume | "No audio" from the pause until about 7 s after the resume, then Dolby 5.1 |
 | A 10 s skip | Dolby 5.1 throughout (read twice a second) |
 | Speed 1.5x | Multichannel PCM 5.1 (decoded, after the rebuild) |
-| Back to 1x | Dolby 5.1 again, about 20 s later |
-| Start right after an Atmos trailer or title | Dolby 5.1 (the held MAT link above) |
+| Back to 1x | Dolby 5.1 again, about 20 s after the speed change (rebuild, then the MAT detour) |
+| Start right after an Atmos trailer or title | Dolby 5.1 (the held MAT link gave way, see above) |
 
-No noise at any step.
+No noise at any step. The engine sends bursts about 6 s after the load, and the Arc took a few seconds more to lock on and show Dolby 5.1.
 
 ## Subtitles
 
