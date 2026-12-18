@@ -1302,6 +1302,31 @@ public struct LoadOptions: Sendable, Equatable {
     /// so a reload cannot change it. Default false, which is every reader shipped so far.
     public var heldSourceConnection: Bool = false
 
+    /// Let every reader of an HTTP(S) VOD source share the bytes the session has already fetched,
+    /// so a byte range crosses the link once. With this on, the session keeps one in-memory store
+    /// of source bytes in 4 MiB blocks. The playback reader, the subtitle forward prefetcher and
+    /// its landing reader, the scrub restart and every reopen of the source read from it first and
+    /// fetch only what it does not hold. When two readers want the same stretch, one fetches and the
+    /// other follows its bytes; the playback reader never waits on a side reader and takes the
+    /// stretch over instead. The store is bounded by `sourceByteStoreMemoryBytes`. It is created at
+    /// load, kept across scrub restarts, reopens and reloads, and dropped by `stop()` and the next
+    /// `load()`; a background teardown empties it. If the source's length or validators (a strong `ETag`,
+    /// `Last-Modified`) change mid-session, the store empties and stays off for the session.
+    ///
+    /// With `heldSourceConnection` or `sequentialOrigin` the playback reader's one request writes into
+    /// the store and the side readers read only from it, never sending a request of their own: they
+    /// wait for bytes the playback reader will bring and read end of file where it will not.
+    ///
+    /// Ignored for live sources, custom readers and `nativeRemoteHLS`. Names the session rather than
+    /// tuning it, so a reload cannot change it. Default false, which leaves every request exactly as
+    /// before.
+    public var sharesSourceBytes: Bool = false
+
+    /// The memory the `sharesSourceBytes` store may hold, in bytes. nil uses the platform budget:
+    /// 64 MiB on iOS, tvOS and visionOS and 256 MiB on macOS. Values below one 4 MiB block are
+    /// raised to one block. No effect without `sharesSourceBytes`. Default nil.
+    public var sourceByteStoreMemoryBytes: Int? = nil
+
     /// Trusted media duration in seconds, overriding the container/estimate-derived value (same
     /// trust family as the disc MPLS/IFO override, AE#105). Required alongside
     /// `sequentialOrigin` for VOD sources: with the tail read gone the demuxer resolves no
@@ -1473,6 +1498,8 @@ public struct LoadOptions: Sendable, Equatable {
         copy.vodStartsPromptly = false
         copy.sourceTailPrefetchBytes = nil
         copy.boundsResumedHeadFetch = false
+        copy.sharesSourceBytes = false
+        copy.sourceByteStoreMemoryBytes = nil
         return copy
     }
 

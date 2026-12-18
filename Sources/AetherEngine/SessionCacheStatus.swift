@@ -70,6 +70,16 @@ public struct SessionCacheStatus: Sendable, Equatable {
     public let cleanupReason: SessionCacheCleanupReason?
     public let cleanupResult: SessionCacheCleanupResult
     public let lastFailure: SessionCacheFailureReason?
+    /// `LoadOptions.sharesSourceBytes`: source bytes the session's byte store holds in memory now.
+    /// 0 for a session without a store.
+    public let sourceStoreResidentBytes: Int64
+    /// Source bytes the store holds on disk, in complete blocks memory evicted. They share the
+    /// session cache budget with the segments, which come first.
+    public let sourceStoreDiskBytes: Int64
+    /// Bytes the session's readers read from the store instead of the origin, since the load.
+    public let sourceStoreHitBytes: Int64
+    /// Bytes the session's readers fetched from the origin and wrote into the store, since the load.
+    public let sourceStoreNetworkBytes: Int64
 
     public init(
         route: SessionCacheRoute,
@@ -93,8 +103,16 @@ public struct SessionCacheStatus: Sendable, Equatable {
         stagingBytes: Int = 0,
         freeDiskReserveBytes: Int = 0,
         rejectedDiskWrites: Int = 0,
-        diskAdmissionWaiting: Bool = false
+        diskAdmissionWaiting: Bool = false,
+        sourceStoreResidentBytes: Int64 = 0,
+        sourceStoreDiskBytes: Int64 = 0,
+        sourceStoreHitBytes: Int64 = 0,
+        sourceStoreNetworkBytes: Int64 = 0
     ) {
+        self.sourceStoreResidentBytes = sourceStoreResidentBytes
+        self.sourceStoreDiskBytes = sourceStoreDiskBytes
+        self.sourceStoreHitBytes = sourceStoreHitBytes
+        self.sourceStoreNetworkBytes = sourceStoreNetworkBytes
         self.hardLimitBytes = hardLimitBytes
         self.stagingBytes = stagingBytes
         self.freeDiskReserveBytes = freeDiskReserveBytes
@@ -117,6 +135,25 @@ public struct SessionCacheStatus: Sendable, Equatable {
         self.cleanupReason = cleanupReason
         self.cleanupResult = cleanupResult
         self.lastFailure = lastFailure
+    }
+
+    /// A copy carrying the session byte store's figures (`sharesSourceBytes`); nil leaves them 0.
+    func withSourceStore(_ store: SourceByteStore.Status?) -> SessionCacheStatus {
+        guard let store else { return self }
+        return SessionCacheStatus(
+            route: route, capability: capability, requestedBudgetBytes: requestedBudgetBytes,
+            volumeSafetyLimitBytes: volumeSafetyLimitBytes, baseEffectiveBudgetBytes: baseEffectiveBudgetBytes,
+            playbackSafeFloorBytes: playbackSafeFloorBytes, effectiveBudgetBytes: effectiveBudgetBytes,
+            currentResidentBytes: currentResidentBytes, currentForwardBytes: currentForwardBytes,
+            forwardWindowSegments: forwardWindowSegments, backwardWindowSegments: backwardWindowSegments,
+            producerParked: producerParked, evictionCount: evictionCount,
+            hardWindowFloorExceeded: hardWindowFloorExceeded, cleanupReason: cleanupReason,
+            cleanupResult: cleanupResult, lastFailure: lastFailure, hardLimitBytes: hardLimitBytes,
+            stagingBytes: stagingBytes, freeDiskReserveBytes: freeDiskReserveBytes,
+            rejectedDiskWrites: rejectedDiskWrites, diskAdmissionWaiting: diskAdmissionWaiting,
+            sourceStoreResidentBytes: store.residentBytes - Int64(store.diskBytes),
+            sourceStoreDiskBytes: Int64(store.diskBytes),
+            sourceStoreHitBytes: store.hitBytes, sourceStoreNetworkBytes: store.networkBytes)
     }
 
     public static let inactive = SessionCacheStatus(

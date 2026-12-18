@@ -324,6 +324,8 @@ enum SubtitleForwardPrefetcher {
                     inAnchorGrace: {
                         DispatchTime.now() < anchorGraceUntil || reanchor?.hasPending == true
                     },
+                    nextReadShared: { demuxer.nextSourceReadIsShared },
+                    parkConnection: { demuxer.parkSourceForLinkYield() },
                     playhead: playhead,
                     onWaitStart: { SubtitlePrefetchTelemetry.recordLinkYield(true) })
                 else { break readLoop }

@@ -48,6 +48,7 @@ extension AetherEngine {
             .withDiagnosticContext(options.sourceDiagnosticsContext)
             .withRequestHeaders(sessionRequestHeaders)
             .withLiveReopenURL(options.isLive && !isCustomSource ? liveReopenURL : nil)
+            .withSourceByteStore(reader == nil ? sourceByteStore : nil)
     }
 
     /// A damaged stretch of the source the session found ahead of the playhead, in source seconds,
@@ -1215,6 +1216,7 @@ extension AetherEngine {
         // AE#792: the session's live header store, shared with the playback demuxer it was handed, so
         // `updateRequestHeaders(_:)` reaches that reader and every reopen the producer makes. Set before start().
         session.requestHeaders = sessionRequestHeaders
+        session.installSourceByteStore(isCustomSource ? nil : sourceByteStore)
         // AE#464: every producer this session builds reads it off the session. Set before start().
         session.audioDelaySeconds = loadedOptions.audioDelaySeconds
         session.audioShaping = loadedOptions.audioShaping

@@ -180,11 +180,13 @@ public actor FrameExtractor: StillSource {
     /// AE#792: an extractor over the session's own source, whose requests follow
     /// `updateRequestHeaders(_:)` like the session's other readers.
     init(url: URL, requestHeaderStore: RequestHeaderStore, selectTitleID: Int?,
-         decryption: ClearKeyDecryption?, yieldWhile: (@Sendable () -> Bool)?) {
+         decryption: ClearKeyDecryption?, sourceByteStore: SourceByteStore? = nil,
+         yieldWhile: (@Sendable () -> Bool)?) {
         self.init(context: FrameDecodeContext(url: url, httpHeaders: requestHeaderStore.current,
                                               selectTitleID: selectTitleID,
                                               requestHeaderStore: requestHeaderStore,
-                                              decryption: decryption),
+                                              decryption: decryption,
+                                              sourceByteStore: sourceByteStore),
                   yieldWhile: yieldWhile)
     }
 

@@ -255,6 +255,21 @@ struct Issue451SessionSweepLivenessTests {
             let result = SessionDirectoryLiveness.sweepCrashRemnants(segmentsBase: segmentsBase)
             if result.packetSpool.removedCount == 0 { break }
         }
+        // Every engine load in this process schedules a sweep at load over the same folder. When that
+        // sweep holds this spool's lease, a pass here spares it and removes nothing while the other one
+        // is removing it. Wait for that lease (the sweep's own lock, so no timer), then look again.
+        if FileManager.default.fileExists(atPath: deadSpool.path) {
+            let marker = deadSpool.appendingPathComponent(SessionDirectoryLiveness.markerName).path
+            let fd = open(marker, O_RDWR | O_CLOEXEC)   // no marker: no sweep has leased it
+            if fd >= 0 {
+                flock(fd, LOCK_EX)
+                flock(fd, LOCK_UN)
+                close(fd)
+            }
+            if FileManager.default.fileExists(atPath: deadSpool.path) {
+                _ = SessionDirectoryLiveness.sweepCrashRemnants(segmentsBase: segmentsBase)
+            }
+        }
 
         #expect(!FileManager.default.fileExists(atPath: deadSpool.path))
     }

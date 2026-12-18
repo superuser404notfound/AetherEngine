@@ -1176,6 +1176,11 @@ if first == "play" {
     PlayStartOverrides.sourceTailPrefetchBytes = takeIntFlag("--tail-prefetch-kb", in: 0...1_048_576, from: &rest)
         .map { $0 << 10 }
     PlayStartOverrides.boundsResumedHeadFetch = takeFlag("--bound-resumed-head", from: &rest)
+    // LoadOptions.sharesSourceBytes: every reader shares the session's fetched bytes. The tick's
+    // bytes= field and the end summary count what each reader fetched and read from the store.
+    PlayStartOverrides.sharesSourceBytes = takeFlag("--shares-source-bytes", from: &rest)
+    PlayStartOverrides.sourceByteStoreMemoryBytes = takeIntFlag("--source-store-mb", in: 4...4096, from: &rest)
+        .map { $0 << 20 }
     // #731: TrueHD Atmos or DTS:X rendered into a bed as APAC; the 1 Hz line then reports its objects.
     let playObjectAudio = objectAudioRendering(
         takeStringFlag("--atmos-bed", from: &rest), format: takeStringFlag("--bed-format", from: &rest))

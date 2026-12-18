@@ -852,7 +852,7 @@ With an advance of 0, a text track reads from the tap alone.
 
 ### Sharing the link with video
 
-The side reader shares the source link with the video pump, and the video path has priority (#240).
+The side reader shares the source link with the video pump, and the video path has priority (#240). With [`sharesSourceBytes`](api.md#sharessourcebytes) on, it also stops downloading the pump's bytes a second time; measured in [play: shared source bytes](measurements.md#play-shared-source-bytes).
 
 On Matroska the side reader downloads a second full copy of the stream: `matroska_parse_cluster` reads every block off the wire, and only `matroska_parse_block` then honours the discard flag. So a subtitled session asks the link for about twice the media rate. Where the link has little headroom the two would starve each other. A side reader therefore:
 
@@ -860,6 +860,12 @@ On Matroska the side reader downloads a second full copy of the stream: `matrosk
 - yields while the pump is fetching, and yields completely while a seek is in flight,
 - keeps a bounded grace window after each anchor so a freshly selected track still fills,
 - takes the link back after a 60 s continuous yield, so a pump that never parks cannot disable lookahead for the session.
+
+With [`sharesSourceBytes`](api.md#sharessourcebytes) the second copy goes away: the forward prefetcher and its landing reader read the bytes the pump already fetched from the session's store, and follow the pump's connection when they are just behind it (see [Source connections](#source-connections)). The yield then changes in three ways:
+
+- **It gates network fetches, not reads.** Before each read the side reader asks its `AVIOReader` whether the next bytes cost the link anything (`nextReadIsShared`): a store feed, or no connection open and the store holding or about to receive the next connection's first byte. Such a read goes through while the pump fetches and while a seek is in flight. Bytes already in the reader's own window do not count, because a waiting reader parks its connection by not reading.
+- **A wait ends the reader's own request.** When a wait begins, the reader's network connection ends at its frontier (`parkForLinkYield`). Without it the connection would keep filling the window, up to 64 MiB at half the link. The next read plans again from the frontier, so bytes the pump brought meanwhile come from the store.
+- **The 60 s valve needs a buffered video.** It fires only while the video has at least 30 s buffered ahead (`KeyframeStillLadder.minimumForwardBufferSeconds`, fed by the 1 Hz still-ladder tick). A valve that fires during a stall takes half the link from a pump that is not parked because it cannot keep up. With no reading of the buffer (no native session, a seek pending) the valve fires as before.
 
 Bench result: [measurements.md, Subtitle side reader link sharing](measurements.md#subtitle-side-reader-link-sharing).
 
@@ -1085,7 +1091,7 @@ The engine publishes the system Now-Playing card and answers the remote commands
 
 ## Source connections
 
-`AVIOReader` (`Demuxer/`) reads the engine's HTTP sources. Six mechanisms change how it treats an origin (the server a source comes from). The host contracts are in api.md.
+`AVIOReader` (`Demuxer/`) reads the engine's HTTP sources. Seven mechanisms change how it treats an origin (the server a source comes from). The host contracts are in api.md.
 
 - **One request budget per origin.** `OriginRequestBudget` counts requests, not TCP connections, across every path a reader fetches on: the pump's ranges, detour blocks (out-of-order reads, for example an index at the end of the file), size probes and the side readers.
 
@@ -1105,6 +1111,17 @@ The engine publishes the system Now-Playing card and answers the remote commands
 - **Scrubbing back.** When a seek discards the read window, the player keeps up to eight complete 4 MiB blocks nearest the cursor. A return to those bytes needs no new request. They take only free room in the block cache or an older kept block's place, never a block fetched over the network.
 - **Detour block budget** ([`detourBlockBudgetSeconds`](api.md#detourblockbudgetseconds)). A detour block waits at most 4 s before the reader gives up on it and reconnects at that offset (#93). A host whose origin serves only the blocks it already holds at once can lower that wait for one load. `DemuxerOpenProfile` carries it to the playback reader and every reopen.
 - **Tail prefetch and resumed head** ([`sourceTailPrefetchBytes`](api.md#sourcetailprefetchbytes), [`boundsResumedHeadFetch`](api.md#boundsresumedheadfetch)). An open asks for the head and, beside it, for the last 64 KB (#281). A host can raise the second for files with a large index at the end, and bound the first to 4 MB when the load resumes somewhere else. Both are set in `playbackOpenProfile`, so the probe, the loaders and the reload rebuild agree.
+
+- **Shared source bytes** ([`sharesSourceBytes`](api.md#sharessourcebytes)). How it works in detail: [the spec › As built](notes/shared-source-bytes-spec.md#as-built).
+  - **One store per load.** `SourceByteStore` (`Demuxer/`) holds the source bytes the session fetched, in 4 MiB blocks. `DemuxerOpenProfile.withSourceByteStore(_:)` hands it to the playback reader, every reopen, the subtitle forward prefetcher, the native subtitle readers, the attachment reader, the Atmos confirmation pass, the I-frame reader and `makeFrameExtractor()`.
+  - **A plan before each request.** A reader asks the store first. Bytes it holds, or bytes another reader's connection is about to bring, come from the store (`StoreFeedTransfer`). Otherwise the reader claims the range, fetches it and writes it into the store. The pump takes a side reader's range over and never waits on it.
+  - **The rank is set, not guessed.** `DemuxerOpenProfile.sourceStorePriority` makes the pump's profiles the playback reader. Every side reader is made with `asSideReader(label:)`.
+  - **Fail closed.** The first response's length, strong `ETag` and `Last-Modified` key the store. A response that disagrees, or a fabricated-range origin (`RangeHonestyProbe`), empties the store and turns it off for the session.
+  - **Native sessions.** The session installs the store on its own open profile before `start()`, so restarts and keyframe reads use it. Companion audio keeps its own bytes.
+  - **Disk tier.** A complete block that memory evicts moves to a `source-bytes/` folder inside the segment cache's session folder (`SourceByteStoreDiskLink`). It takes only what the segments leave of the retention budget, and segments come first. `stop()` detaches it before the cache deletes the folder. A hard disk limit or a free-space reserve keeps the store in memory. Live sessions have no disk tier.
+  - **One-request origins.** On a `heldSourceConnection` or `sequentialOrigin` the one connection writes into the store, and side readers read only from it (`AVIOReader.readsStoreOnly`). A side reader waits for bytes the playback reader will bring, and reads end of file anywhere else. It never sends a request of its own.
+  - **Diagnostics.** `aetherctl play` counts network and store bytes per reader label (`SourceReaderByteLedger`).
+  - **Measured** in [play: shared source bytes](measurements.md#play-shared-source-bytes): on a held connection at 18 Mbit/s with subtitles and seeks, 210 MB against 290 MB and a third of the rebuffering.
 
 These apply to the software host too: it reads through the same `AVIOReader`.
 

@@ -178,11 +178,18 @@ extension AetherEngine {
     /// Engine half of the ladder's 1 Hz tick: the session decides, this hands it the playhead and
     /// the contiguous buffer ahead of it. Skipped while a seek is pending, when both point at a
     /// position the picture has not reached.
+    ///
+    /// The same reading feeds the side readers' valve (shared source bytes, Link sharing rule 3); a
+    /// tick that cannot read it clears it, so the valve falls back to its unconditional rule.
     func tickKeyframeStillLadder() {
         guard !isLive, pendingRecoverySeekClockTarget == nil,
-              let session = nativeVideoSession, let host = nativeHost else { return }
+              let session = nativeVideoSession, let host = nativeHost else {
+            sideReaderLinkGate.setVideoBufferedAhead(nil)
+            return
+        }
         let playhead = host.renderedTime
         let ahead = session.contiguousForwardReadAheadSeconds(playlistSeconds: playhead)
+        sideReaderLinkGate.setVideoBufferedAhead(ahead)
         session.stillLadderTick(playheadPlaylistSeconds: playhead, forwardBufferSeconds: ahead)
     }
 

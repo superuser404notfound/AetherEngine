@@ -36,6 +36,9 @@ final class FrameDecodeContext: @unchecked Sendable {
     /// `LoadOptions.decryption` of the session this extractor reads for (AE#1180). Nil for a host's
     /// own extractor, which then refuses an encrypted source rather than decode ciphertext.
     private let decryption: ClearKeyDecryption?
+    /// Shared source bytes: the session's store, for an extractor over the session's own
+    /// URL. Keyframes the session already fetched are store hits. Nil for every other extractor.
+    private let sourceByteStore: SourceByteStore?
     /// Keeps the HDR tone-map graph between stills. A context makes its own and frees the graph in
     /// `close()`; one handed in at init is shared with other contexts and outlives this one.
     private let toneMapper: HDRToneMapper
@@ -172,8 +175,9 @@ final class FrameDecodeContext: @unchecked Sendable {
 
     init(url: URL, httpHeaders: [String: String], selectTitleID: Int? = nil,
          allowsHardwareDecode: Bool = false, requestHeaderStore: RequestHeaderStore? = nil,
-         decryption: ClearKeyDecryption? = nil) {
+         decryption: ClearKeyDecryption? = nil, sourceByteStore: SourceByteStore? = nil) {
         self.url = url
+        self.sourceByteStore = sourceByteStore
         self.openedHTTPHeaders = httpHeaders
         self.requestHeaderStore = requestHeaderStore
         self.reader = nil
@@ -193,6 +197,7 @@ final class FrameDecodeContext: @unchecked Sendable {
         self.url = URL(string: "aether-custom://frame-extractor")!
         self.openedHTTPHeaders = [:]
         self.requestHeaderStore = nil
+        self.sourceByteStore = nil
         self.reader = reader
         self.formatHint = formatHint
         self.selectTitleID = selectTitleID
@@ -329,7 +334,8 @@ final class FrameDecodeContext: @unchecked Sendable {
                              selectTitleID: selectTitleID)
         } else {
             try demuxer.open(url: url, extraHeaders: httpHeaders,
-                             profile: profile.withRequestHeaders(requestHeaderStore),
+                             profile: profile.withRequestHeaders(requestHeaderStore)
+                                .withSourceByteStore(sourceByteStore),
                              selectTitleID: selectTitleID)
         }
         self.demuxer = demuxer
