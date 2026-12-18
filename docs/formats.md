@@ -1578,7 +1578,20 @@ A pause costs about 350 ms of sound. On the Beam, Dolby Digital Plus came back a
 
 So the first sound comes about 6 s after the load, and the session's sample rate preference is handed back when the engine leaves the renderer paths.
 
-**Measured.** AC-3 showed as Dolby 5.1 on both Sonos, E-AC-3 (7.1 and JOC) as Dolby Digital Plus 5.1, the DTS core as DTS 5.1 on the Arc (that one from a test app, not yet through the engine). A Sonos does not show Atmos for E-AC-3 JOC sent this way. After a seek the Beam reported "PCM 2.0" for about 5 s before Dolby Digital Plus came back.
+**Measured.** AC-3 showed as Dolby 5.1 on both Sonos, E-AC-3 (7.1 and JOC) as Dolby Digital Plus 5.1, the DTS core as DTS 5.1 on the Arc (that one from a test app, not yet through the engine). A Sonos does not show Atmos for E-AC-3 JOC sent this way.
+
+The whole path was checked in a host app (Sodalite, release build) on an Apple TV 4K behind a TV on eARC into a Sonos Arc, with an AC-3 5.1 episode:
+
+| Step | What the Arc showed |
+| --- | --- |
+| Start | Dolby 5.1, about 10 s after the load (a Dolby Atmos (MAT 2.0) phase for the detour first) |
+| Pause, then resume | "No audio" from the pause until about 7 s after the resume, then Dolby 5.1 |
+| A 10 s skip | Dolby 5.1 throughout (read twice a second) |
+| Speed 1.5x | Multichannel PCM 5.1 (decoded, after the rebuild) |
+| Back to 1x | Dolby 5.1 again, about 20 s later |
+| Start right after an Atmos trailer or title | Dolby 5.1 (the held MAT link above) |
+
+No noise at any step.
 
 ## Subtitles
 
