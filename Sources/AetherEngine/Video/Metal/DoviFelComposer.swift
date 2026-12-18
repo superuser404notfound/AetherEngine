@@ -486,9 +486,11 @@ final class DoviFelComposer: @unchecked Sendable {
     /// a GPU fault. Read once per command buffer; a plain unfair lock, never held across anything.
     let forcedCommandBufferFailure = OSAllocatedUnfairLock(initialState: false)
 
-    /// Compositions that handed back nil on purpose, by reason. The caller shows the base layer for both.
+    /// Compositions that handed back nil on purpose, by reason. Through the pool the caller then shows the
+    /// base layer. In place a GPU failure leaves the base-layer buffer half written, so it is reported corrupt.
     struct FallbackCounts: Equatable, Sendable, CustomStringConvertible {
-        /// The output pool and its reserve both refused a buffer, retries included.
+        /// The output pool and its reserve were both at their threshold through every retry. Any other pool
+        /// error is not counted: it is a bug, not load.
         var poolRefused = 0
         /// The command buffer reported an error, so the destination is not a finished frame.
         var gpuFailed = 0
@@ -1079,7 +1081,9 @@ final class DoviFelComposer: @unchecked Sendable {
             if attempt < Self.outputPoolAttempts - 1 { Thread.sleep(forTimeInterval: Self.outputPoolRetryInterval) }
         }
         guard poolStatus == kCVReturnSuccess, let dst = outBuffer else {
-            fallbackCountsStorage.withLock { $0.poolRefused += 1 }
+            if poolStatus == kCVReturnWouldExceedAllocationThreshold {
+                fallbackCountsStorage.withLock { $0.poolRefused += 1 }
+            }
             EngineLog.emit("[DoviFelComposer] output pool refused a buffer (status \(poolStatus)); frame falls back to the base layer", category: .swPlayback, level: .verbose)
             return nil
         }

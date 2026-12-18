@@ -216,6 +216,9 @@ struct DoviComposeAsyncTests {
         // reserve dry (AE#1292), and a command buffer can fault. Any other nil is a bug.
         let fallbacks = composer.fallbackCounts
         #expect(counter.nonNil + fallbacks.poolRefused + fallbacks.gpuFailed == frames, "\(fallbacks)")
+        // Starving the delivery queue on purpose refused 5 of 40. A run where nothing composes is a broken
+        // composer, not a busy machine.
+        #expect(counter.nonNil > 0, "\(fallbacks)")
         let peakSlots = composer.takePeakSlotsInUse()
         #expect(peakSlots >= 1)
         #expect(peakSlots <= DoviFelComposer.maxFramesInFlight)
