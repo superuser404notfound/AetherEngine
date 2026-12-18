@@ -36,6 +36,9 @@ struct UpscalePlan: Hashable, Sendable {
     var scaler: UpscaleScaler = .automatic
     /// A `.lanczos` plan's EWA settings (`LoadOptions.ewaLanczos`); nil runs the separable Lanczos-3.
     var ewa: EWALanczosSettings?
+    /// The part of the source this plan scales to the target, nil for all of it. Only a separable
+    /// `.lanczos` plan has one (`UpscaleRouteDecision.windowPlan`).
+    var window: UpscaleWindow?
 
     /// `settings` when this plan's ratio repeats (`EWATaps.repeats`), else nil: the separable Lanczos-3.
     func ewaIfRepeating(_ settings: EWALanczosSettings?) -> EWALanczosSettings? {
@@ -79,6 +82,27 @@ struct UpscalePlan: Hashable, Sendable {
     /// No axis shrinks. Lanczos is built for upscaling only (`LanczosTaps`), and a stage that cannot be
     /// built would have moved the title off its native route for nothing.
     var scalesUpOnly: Bool { targetWidth >= sourceWidth && targetHeight >= sourceHeight }
+}
+
+/// The part of the source picture one upscale pass scales to its target, in source samples (coded, before
+/// the pixel aspect ratio), fractional. Set while the picture is zoomed (Fill or Fit past painted bars), so
+/// the visible part goes to the screen in one Lanczos pass instead of Lanczos for the whole frame and then
+/// the compositor's bilinear zoom on top (Sodalite#118 follow-up, `docs/measurements.md`).
+struct UpscaleWindow: Hashable, Sendable, CustomStringConvertible {
+    var x: Double
+    var y: Double
+    var width: Double
+    var height: Double
+
+    /// The window normalized to a `width` x `height` picture, the form the view lays its layer out from.
+    func normalized(toWidth width: Int, height: Int) -> CGRect {
+        CGRect(x: x / Double(width), y: y / Double(height),
+               width: self.width / Double(width), height: self.height / Double(height))
+    }
+
+    var description: String {
+        String(format: "%.1fx%.1f @ %.2f,%.2f", width, height, x, y)
+    }
 }
 
 /// Which scaler each source size gets from the two upscale options, for the load and for a mid-stream
@@ -321,6 +345,46 @@ enum UpscaleRouteDecision: Equatable {
     }
 
     private static func even(_ value: Int) -> Int { value & ~1 }
+
+    /// The one-pass plan for a zoomed picture: separable Lanczos-3 from the part of the source that shows in
+    /// `box` straight to the screen pixels it covers. `area` and `scaling` are the engine's fill zoom
+    /// (`PictureFillGeometry`, with the source's presentation size as the plane and `box` as the bounds),
+    /// `box` the pixel size of the view the picture fills, at most the display. nil keeps the whole-frame
+    /// plan: the zoom changes nothing (the rule that greys out the host's menu), or the visible part would
+    /// have to shrink on an axis (a view smaller than the source).
+    ///
+    /// The target is the visible rectangle rounded to even pixels, and the window is sized from the target
+    /// so the ratio is exact; it stays centred where the zoom puts the screen's centre, moved back inside
+    /// the picture if rounding pushed it past an edge.
+    static func windowPlan(source: SourceGeometry, area: CGRect, scaling: PictureScaling, box: CGSize,
+                           display: CGSize) -> UpscalePlan? {
+        guard source.width > 0, source.height > 0, box.width >= 2, box.height >= 2 else { return nil }
+        let sar = source.effectiveSAR
+        let presentation = CGSize(width: Double(source.width * sar.num) / Double(sar.den), height: Double(source.height))
+        guard PictureFillGeometry.changesPicture(presentationSize: presentation, area: area, bounds: box,
+                                                 scaling: scaling) else { return nil }
+        let zoomed = PictureFillGeometry.planeRect(presentationSize: presentation, area: area, bounds: box,
+                                                   scaling: scaling)
+        let visible = zoomed.intersection(CGRect(origin: .zero, size: box))
+        guard !visible.isNull, visible.width >= 2, visible.height >= 2 else { return nil }
+        let targetW = even(Int(visible.width.rounded())), targetH = even(Int(visible.height.rounded()))
+        // Screen pixels per source sample on each axis.
+        let kx = Double(zoomed.width) / Double(source.width), ky = Double(zoomed.height) / Double(source.height)
+        guard targetW >= 2, targetH >= 2, kx >= 1, ky >= 1 else { return nil }
+        func span(centre: Double, target: Int, k: Double, extent: Int) -> (start: Double, length: Double) {
+            let length = min(Double(target) / k, Double(extent))
+            let start = min(max(centre - length / 2, 0), Double(extent) - length)
+            return (start, length)
+        }
+        let h = span(centre: Double(visible.midX - zoomed.minX) / kx, target: targetW, k: kx, extent: source.width)
+        let v = span(centre: Double(visible.midY - zoomed.minY) / ky, target: targetH, k: ky, extent: source.height)
+        let window = UpscaleWindow(x: h.start, y: v.start, width: h.length, height: v.length)
+        return UpscalePlan(
+            sourceWidth: source.width, sourceHeight: source.height, mlScale: nil,
+            mlOutputWidth: targetW, mlOutputHeight: targetH, targetWidth: targetW, targetHeight: targetH,
+            displayWidth: Int(display.width.rounded(.down)), displayHeight: Int(display.height.rounded(.down)),
+            scaler: .lanczos, ewa: nil, window: window)
+    }
 
     /// Only PQ and HLG count as HDR here; an unspecified or unknown transfer is treated as SDR.
     static func isSDR(colorTransfer: AVColorTransferCharacteristic) -> Bool {

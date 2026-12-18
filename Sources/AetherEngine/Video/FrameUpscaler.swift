@@ -1085,7 +1085,8 @@ private final class Stage {
             chain = nil
             lanczos = try LanczosPlaneScaler(device: gpu.device, queue: gpu.queue,
                                              sourceWidth: plan.sourceWidth, sourceHeight: plan.sourceHeight,
-                                             targetWidth: plan.targetWidth, targetHeight: plan.targetHeight)
+                                             targetWidth: plan.targetWidth, targetHeight: plan.targetHeight,
+                                             window: plan.window)
             afterMLScaler = nil
             return
         }
