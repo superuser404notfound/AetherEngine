@@ -61,16 +61,19 @@ struct Issue378SourceRefusedTests {
         #expect(throws: AVIOReaderError.httpStatus(403)) { try reader.open() }
         #expect(reader.cumulativeBytesFetched == 0, "the 403 body was accepted as media")
 
-        // The tail prefetch is fire-and-forget: issued first, but on a loaded run its GET reached the
-        // origin after open() had already thrown, and a snapshot taken right away held none.
-        try await waitFor { server.requests.contains { $0.range?.hasPrefix("bytes=-") == true } }
+        // The tail prefetch is fire-and-forget, and the refused open cancels it in close() before it
+        // throws. On a loaded run it had not reached the origin when the list was read (0 recorded),
+        // and one cancelled before URLSession wrote it never will. So: at most one, given time to land.
+        try await waitFor(upTo: .seconds(2)) {
+            server.requests.contains { $0.range?.hasPrefix("bytes=-") == true }
+        }
         let requests = server.requests
         #expect(!requests.contains { $0.method == "HEAD" }, "the HEAD probe ran after a 403 at byte 0")
         #expect(!requests.contains { $0.range == "bytes=0-1" }, "the bytes=0-1 probe ran after a 403 at byte 0")
         #expect(requests.filter { $0.range == nil && $0.method == "GET" }.count == 1,
                 "expected exactly one unranged GET: \(requests)")
-        #expect(requests.filter { $0.range?.hasPrefix("bytes=-") == true }.count == 1,
-                "expected exactly one suffix tail prefetch: \(requests)")
+        #expect(requests.filter { $0.range?.hasPrefix("bytes=-") == true }.count <= 1,
+                "expected at most one suffix tail prefetch: \(requests)")
     }
 
     @Test("a refusal does not latch the suffix-range denial for the origin", .timeLimit(.minutes(3)))
