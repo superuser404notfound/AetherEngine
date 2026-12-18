@@ -111,7 +111,7 @@ A few recoveries move a running session to another pipeline:
 
 When the host app sets `LoadOptions.audioOnly`, the engine skips the video machinery: no HLS loopback server, no segment producer, no display layer. Decoding is native first:
 
-- Codecs on the `avPlayerCanDecodeAudio` whitelist hand the source URL straight to a bare `AVPlayer` (`AudioAVPlayerHost`).
+- Codecs on the `avPlayerCanDecodeAudio` whitelist hand the source URL straight to a bare `AVQueuePlayer` (`AudioAVPlayerHost`). It holds one item, and a second one only while a preloaded next item waits behind it (AE#1288).
 - Everything else is demuxed by libavformat and decoded by libavcodec into an `AVSampleBufferAudioRenderer` (`AudioPlaybackHost`).
 
 These cases take the libavcodec route even when the codec is on the whitelist:
@@ -128,7 +128,7 @@ These cases take the libavcodec route even when the codec is on the whitelist:
 
 **Atmos without a picture (AE#781).** The libavcodec host takes its producer from the same `SoftwareAudioProducerFactory` as the software video host. With `objectAudioRendering` on, a TrueHD Atmos or DTS:X track is rendered into the speaker bed (`SpatialAudioBridge` behind `SoftwareAPACProducer`) instead of being decoded to its 7.1 presentation, and an E-AC-3 JOC track in a container AVPlayer cannot open reaches the system's Atmos decoder. A Blu-ray audio rip in an `.mka` keeps its heights this way. With the option off nothing changes.
 
-`audioOnlyUsesAVPlayer` holds the whole decision. Transport calls (`play` / `pause` / `seek`) go to the active host. `stopInternal` tears it down, so the next load can hand over cleanly to the video path.
+`audioOnlyUsesAVPlayer` holds the whole decision, except that a track the bitstream passthrough policy sends (`bitstreamPolicy`) always takes the FFmpeg host. `audioOnlyRoute` (`AetherEngine+AudioOnlyRoute.swift`) runs it on an opened probe, for a load and for a preloaded next item alike. Transport calls (`play` / `pause` / `seek`) go to the active host. `stopInternal` tears it down, so the next load can hand over cleanly to the video path.
 
 ```
 audioOnly == true
@@ -137,6 +137,25 @@ audioOnly == true
 ```
 
 (AVR: the AV receiver.) The AVPlayer audio host survives across tracks and does not pause when the app goes to the background. Now Playing for both audio hosts is under [Now Playing routes](architecture-native.md#now-playing-routes).
+
+#### Joining the next track (AE#1288)
+
+A host can stage the next track with `preloadNext(_:)` (contract: [api › Handing over the next audio track](api.md#handing-over-the-next-audio-track)). `AetherEngine+PreloadNext.swift` owns the slot. It probes the item off the main actor with `audioOnlyRoute`, compares its sample rate and channel layout with the playing item's, and decides `.gapless` or `.fallback`. A gapless item goes to the running host. A fallback item gets a `prewarm` and is loaded with an ordinary `load()` when the current one ends. An item on an origin limited to one request (`preloadDeclineReason`, the rule `atmosConfirmationDeclineReason` applies to every side reader) is not probed or warmed at all and is staged as `.fallback` straight away.
+
+**On the FFmpeg host the join happens in the demux loop** (`AudioPlaybackHost+Join.swift`, `AudioJoinChain.swift`):
+
+1. The loop reads the current item to its end of file and drains the decoder, as before.
+2. It opens the next item if it is a network item (a local file is still open from the probe), builds its decoder and decodes the first buffers. It skips the open when the origin dropped to one request at a time since the preparation.
+3. It compares the decoder's audio route and Atmos activator need with the current item's (`joinKeepsOutputRoute`), then the output format of the first buffers with the last buffer's. A join keeps the renderer and never runs `followAtmosOutput()`, so a route change would leave HDMI in the wrong mode. For a local file the route check already runs when the decoder is built right after the handover, and the engine takes the item back and stages it as `.fallback`. A bridge or Atmos route can decode two matching sources into different output, which only shows here. A mismatch ends the current item without a join, and the engine falls back to a load. A bitstream route on either side (`routesJoin`) is a mismatch too, so a passthrough track always gets a load at the end. The preload sees it first, from the same `bitstreamPolicy` a load reads, and stages such an item as `.fallback`.
+4. It commits. That is one locked step, so a `cancelPreloadedNext()` at the same moment either comes first or is refused. From here the join is final.
+5. Every buffer of the next item is shifted so its first sample lands right after the last one already queued (`AudioJoinTimeline`). The renderer's clock runs on, nothing is re-anchored, and no `.ended` fires.
+
+The loop runs up to 8 s ahead of the clock, so the reader joins long before you hear it. The 250 ms time tick reports the crossing when the clock passes the boundary. Then `currentTime` restarts at 0, `duration`, `metadata`, the chapters and the track list describe the new item, and the engine sends `didAdvanceToPreloaded`.
+
+A seek before the crossing that lands in the current item gives the join back to the chain. The loop rewinds a local next item and joins it again at the end. A network next item goes back to being a URL to open at the end. The seek only wakes a read the loop may have running on it, and the loop closes the reader itself once it is out of that read. A reader closed under a running read fails the read, and the loop would take that for a playback error. After the crossing a seek targets the new item, converted through `AudioJoinTimeline`.
+
+**On the AVPlayer host the next item waits in the queue.** `AudioAVPlayerHost` owns an `AVQueuePlayer`. A gapless item is built like a loaded one (headers, gain tap, Now Playing info) and inserted after the current item. The player's move to it is the crossing, so the host keeps its `MPNowPlayingSession` and its remote commands. At a normal end the host leaves the queue alone, because the player moves on by itself. Only a player that stopped at the end (rate 0, or the item dropped from its queue) gets the queue rebuilt around the next item, which then starts cold. Measured joins: [formats › Gapless joins](formats.md#gapless-joins-between-audio-only-tracks-ae1288).
+
 
 ## Published state
 

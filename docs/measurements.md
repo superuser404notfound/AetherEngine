@@ -475,6 +475,74 @@ Measured with `aetherctl play` on a Mac (M3, macOS 27) against a synthetic DASH 
 - Over 60 s of the 480p title: 50 requests and 10.0 MB after, 12 requests and 21.5 MB before (the old path fetched far ahead in long ranges).
 - Without any block cache, one video file took 1,042 requests for 45 s; the 1 MiB block cache brought that to 65.
 
+### Gapless joins (`aetherctl gapless`, AE#1288)
+
+Measured on 2026-12-17 on an M1 Mac (macOS 27.2.1) with a debug `aetherctl` on the AE#1288 branch (`4a5cb5fc4`). It showed every format joining sample-exact on the FFmpeg host. On the AVPlayer host it first found a gap of 64 to 108 ms, caused by the host's own end-of-item path, and after the fix (`6cceb375e`) joins that match the offline reference. The summary is in [formats › Gapless joins](formats.md#gapless-joins-between-audio-only-tracks-ae1288).
+
+**The signal.** `Scripts/gapless-fixtures.sh` writes one 441 Hz sine, 44.1 kHz stereo, 12 s, and cuts it at sample 264637 into two tracks. One period is exactly 100 samples, and the cut is not a multiple of any codec's frame (AAC 1024, MP3 1152, Opus 960), so every encoder pads the end of track 1. Each half is encoded as FLAC (`flac`), ALAC and AAC in `.m4a` (`afconvert`), MP3 with and without the LAME header (`lame`, `lame -t`) and Opus (ffmpeg `libopus`).
+
+**The capture.** `aetherctl gapless` loads track 1 audio-only, preloads track 2, seeks to 3 s before the end and plays. A CoreAudio process tap on its own process records the mixed output (48 kHz here) and mutes the speakers while it runs. The same tap covers both hosts, because the AVPlayer host renders inside AVFoundation where the engine's audio tap cannot see.
+
+**The check**, on the recording without its first and last 100 ms:
+
+- `silent_samples`: samples in runs of at least four below 1% of the sine's level. The sine never stays that low for two samples in a row.
+- `dip_ms`: time the level stays below half.
+- `phase_jump_samples`: the largest jump of the sine's phase between 20 ms windows, in source samples. Lost or doubled samples show here, modulo one period.
+- `step_ratio`: the largest step between two samples against the sine's own largest step. A click is well above 1.
+
+`aetherctl gapless --analyze ref-<format>.wav` runs the same check on the offline reference the script writes.
+
+Offline reference (ffmpeg decode, both halves end to end, 44.1 kHz except Opus at 48 kHz):
+
+| Format | silent | dip ms | phase jump | step ratio |
+| --- | --- | --- | --- | --- |
+| FLAC, ALAC | 0 | 0 | 0.00 | 1.00 |
+| AAC | 0 | 0 | -0.08 | 1.03 |
+| MP3 with LAME header | 0 | 0 | 0.00 | 3.59 |
+| MP3 without LAME header | 1269 | 31.7 | 27.79 | 10.43 |
+| Opus | 0 | 0 | -0.73 | 2.78 |
+
+Through the engine, routing left to the engine (`--path auto`):
+
+| Format | Host | silent | dip ms | phase jump | step ratio |
+| --- | --- | --- | --- | --- | --- |
+| FLAC | FFmpeg | 0 | 0 | 0.04 | 1.00 |
+| Opus | FFmpeg | 0 | 0 | -0.39 | 2.31 |
+| ALAC, run 1 / 2 / 3 | AVPlayer | 0 / 0 / 0 | 0 / 0 / 0 | -0.01 / -0.02 / -0.02 | 1.00 / 1.00 / 1.00 |
+| AAC, run 1 / 2 / 3 | AVPlayer | 0 / 0 / 0 | 0 / 0 / 0 | -0.09 / -0.10 / -0.08 | 1.03 / 1.03 / 1.02 |
+| MP3 with LAME header, run 1 / 2 / 3 | AVPlayer | 0 / 0 / 0 | 0 / 0 / 0 | -0.02 / -0.02 / -0.02 | 2.50 / 3.14 / 2.47 |
+| MP3 without LAME header, run 1 / 2 / 3 | AVPlayer | 1397 / 1380 / 1403 | 29.5 / 31.8 / 31.8 | 25.03 / 24.53 / 24.45 | 9.86 / 10.08 / 10.43 |
+
+The AVPlayer rows were measured on `6cceb375e`. Every run logged one crossing into the queued item and no queue rebuild. The MP3 without a header loses about 1400 samples at 48 kHz, the reference's 1269 at 44.1 kHz.
+
+Forced onto the FFmpeg host (`--path software`):
+
+| Format | silent | dip ms | phase jump | step ratio |
+| --- | --- | --- | --- | --- |
+| FLAC | 0 | 0 | 0.04 | 1.00 |
+| ALAC | 0 | 0 | 0.04 | 1.00 |
+| AAC | 0 | 0 | 0.12 | 1.02 |
+| MP3 with LAME header | 0 | 0 | 0.05 | 3.10 |
+| MP3 without LAME header | 1384 | 31.8 | 23.83 | 10.46 |
+| Opus | 0 | 0 | -0.69 | 2.09 |
+
+**Before the fix the AVPlayer joins left 64 to 108 ms of silence** (on `4a5cb5fc4`, 3000 to 5200 silent samples in 10 of 12 runs). Every run with a gap logged `moved on to an item queued after the end`. When the end notification reached the host, the queue player still named the old item at rate 1, about to move on by itself, and the host removed both items and inserted the next one alone, which started it cold. `6cceb375e` rebuilds the queue only when the player has really stopped at the end.
+
+**MP3 on the FFmpeg host played from the start** (`--lead 60 --capture 9`). At the time a seek in a raw `.mp3` on that host ended the item at once, on `main` too. MP3 in Matroska seeked there normally.
+
+The cause was in the demuxer, not the join. After `avformat_seek_file` it called `avformat_flush` once more. Raw MP3, AAC, AC-3, E-AC-3, DTS and WAV sit on libavformat's generic index: their packets carry no timestamps, and the demuxer numbers them from the timestamp the seek leaves on the stream. The second flush reset that, so the first packet after a seek to 30 s read 0 s while its byte position was right. Measured on 60 s files from `ffmpeg -f lavfi -i sine`: MP3 with and without a Xing header, AAC (ADTS) and AC-3 all read pts 0 after a seek to 30 s, and 29.97 to 29.99 s with the fix. FLAC, whose parser stamps every frame itself, read 29.98 s either way. A time seek that landed now skips the second flush on generic-index formats (`Demuxer.keepsLandingTimestamps`). A seek that failed or that the read deadline cut short keeps it, because a scan cut in the middle can leave packets and parser state behind. Every other reposition keeps it too.
+
+The generic index also covers raw TrueHD/MLP and the raw video elementary streams (H.264, HEVC, VC-1, MPEG-1/2, MPEG-4 Part 2, AV1 OBU). Measured on 20 s files from `ffmpeg -f lavfi -i testsrc2` and `sine`, a seek to 10 s, old flush against new:
+
+| File | Demuxer, first packet after the seek | Engine |
+| --- | --- | --- |
+| Raw H.264 (`.h264`) | Seek does not land either way (no duration, no timestamps to search), so the flush still runs | Native remux refuses the file (zero duration), software path ends at once. Same old and new |
+| Raw HEVC (`.hevc`) | Same as H.264 | Same as H.264 |
+| MPEG-2 ES (`.m2v`) | Old pts 0.04 s, new 10.04 s, same byte position | Plays on the software path. Duration reads 0, so the engine clamps the seek. Same old and new |
+| Raw TrueHD (`.thd`) | Old pts 0.00 s, new 10.00 s, same byte position | Audio host, duration 0, seek clamped. Same old and new |
+
+So no path got worse, and the demuxer's timestamps after a seek are right where they were wrong before. The MLP file ffmpeg wrote did not open, so MLP is not measured.
+
 ## Engine architecture
 
 Measurements behind [architecture.md](architecture.md), [architecture-native.md](architecture-native.md) and [architecture-software.md](architecture-software.md).

@@ -158,7 +158,7 @@ final class SpdifMuxer {
     }
 
     private static func free(_ context: UnsafeMutablePointer<AVFormatContext>) {
-        if var pb = context.pointee.pb {
+        if let pb = context.pointee.pb {
             av_freep(&pb.pointee.buffer)
             var owned: UnsafeMutablePointer<AVIOContext>? = pb
             avio_context_free(&owned)

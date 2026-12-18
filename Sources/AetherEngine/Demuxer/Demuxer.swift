@@ -484,6 +484,14 @@ public final class Demuxer: @unchecked Sendable {
     private let closeRequestLock = NSLock()
     private var closeRequested = false
     private var isCloseRequested: Bool { closeRequestLock.withLock { closeRequested } }
+    #if DEBUG
+    var isCloseRequestedForTesting: Bool { isCloseRequested }
+    /// Whether an `av_read_frame` is running on this demuxer right now.
+    var isReadInFlightForTesting: Bool { packetReadState.withLock { $0.inFlight } }
+    /// Set when `markClosed()` found a read running, the abort the AE#1288 demux loop must never see.
+    private let markedClosedDuringReadLock = OSAllocatedUnfairLock<Bool>(initialState: false)
+    var markedClosedDuringReadForTesting: Bool { markedClosedDuringReadLock.withLock { $0 } }
+    #endif
     private var openProfile: DemuxerOpenProfile = .playback
 
     /// Audit NAT-7: the stream pointers `stream(at:)` hands out, copied out of `formatContext`
@@ -4097,7 +4105,7 @@ public final class Demuxer: @unchecked Sendable {
             EngineLog.emit("[Demuxer] Seek to \(seconds)s failed: \(ret)", category: .demux)
             #endif
         }
-        finishByteSpaceRepositionLocked(ctx)
+        finishByteSpaceRepositionLocked(ctx, landedTimestampSeek: ret >= 0)
         return ret >= 0
     }
 
@@ -4182,7 +4190,7 @@ public final class Demuxer: @unchecked Sendable {
                 category: .demux
             )
         }
-        finishByteSpaceRepositionLocked(ctx)
+        finishByteSpaceRepositionLocked(ctx, landedTimestampSeek: ret >= 0)
         return ret >= 0
     }
 
@@ -4200,11 +4208,33 @@ public final class Demuxer: @unchecked Sendable {
     /// The steps every `avformat_seek_file` reposition ends with. The second `clearLatchedReadStateLocked`
     /// matters for the ones that ran under a read deadline: a read the deadline cut must not outlive it
     /// (AE#944). Caller holds `accessLock`.
-    private func finishByteSpaceRepositionLocked(_ ctx: UnsafeMutablePointer<AVFormatContext>) {
-        avformat_flush(ctx)  // prevents assertion failures in matroskadec.c
+    ///
+    /// `landedTimestampSeek` is set after an `avformat_seek_file` to a time that landed. libavformat flushed
+    /// its read state itself before that seek, and a demuxer on the generic index then set the stream's
+    /// running timestamp to where it landed. Its packets carry no timestamps of their own and are numbered
+    /// from that value, so a second flush restarted them at 0 at the landing. On the audio-only host a
+    /// seek to 30 s then read the rest of the file as already played and ended the item at once (AE#1288).
+    /// A seek that failed or that the read deadline cut short can leave a scan's packets and parser state
+    /// behind without that flush, so it keeps it, as does every other reposition.
+    private func finishByteSpaceRepositionLocked(_ ctx: UnsafeMutablePointer<AVFormatContext>,
+                                                 landedTimestampSeek: Bool = false) {
+        let genericIndex = ctx.pointee.iformat.map { $0.pointee.flags & AVFMT_GENERIC_INDEX != 0 } ?? false
+        if !Self.keepsLandingTimestamps(landedTimestampSeek: landedTimestampSeek, genericIndex: genericIndex) {
+            avformat_flush(ctx)  // prevents assertion failures in matroskadec.c
+        }
         clearLatchedReadStateLocked(ctx)
         resetSubpictureAssembly()  // #651: libavformat just dropped the parsers this stands in for
         lastReadClipIdx = -1  // AE#105: post-seek reads may land mid-clip; require a fresh clean crossing
+    }
+
+    /// Whether a reposition skips its trailing flush to keep the timestamp the seek left behind. Only for
+    /// a time seek that landed, on a demuxer of libavformat's generic index, which numbers its packets
+    /// from that timestamp. Those are raw MP3, AAC, AC-3, E-AC-3, DTS, WAV and TrueHD/MLP, and the raw
+    /// video elementary streams (H.264, HEVC, VC-1, MPEG-1/2, MPEG-4 Part 2, AV1 OBU). Matroska, MP4 and
+    /// MPEG-TS stamp their own packets. Raw H.264 and HEVC never land a time seek (no duration, no
+    /// timestamps to search), so they keep the flush. Measured in docs/measurements.md (AE#1288).
+    static func keepsLandingTimestamps(landedTimestampSeek: Bool, genericIndex: Bool) -> Bool {
+        landedTimestampSeek && genericIndex
     }
 
     /// A disc title seeks by its tables (Blu-ray EP maps, DVD time map) whichever entry point asks.
@@ -4503,11 +4533,11 @@ public final class Demuxer: @unchecked Sendable {
             return completed ? .landed : .stalled
         }
         let ret = avformat_seek_file(ctx, anchor, Int64.min, timestamp, Int64.max, 0)
-        finishByteSpaceRepositionLocked(ctx)
         // matroska may return success with a partial index after abort; deadline flag
         // is authoritative, not ret.
         let capped = avioProvider?.readDeadlineFired ?? false
         let stopped = probeControl?.isStopped == true
+        finishByteSpaceRepositionLocked(ctx, landedTimestampSeek: ret >= 0 && !capped && !stopped)
         // Fixed result flags only: FFmpeg refusal, read deadline, cancellation. No source identity.
         let flags = (ret < 0 ? 1 : 0) | (capped ? 2 : 0) | (stopped ? 4 : 0)
         EngineLog.emit("[DemuxReposition] flags=\(flags)", category: .swPlayback)
@@ -4884,6 +4914,9 @@ public final class Demuxer: @unchecked Sendable {
     /// Fast lock-free unblock: AVIO read callback returns -1, av_read_frame returns
     /// at once. No resource freeing. Call before close() when cancelling a pump.
     func markClosed() {
+        #if DEBUG
+        if isReadInFlightForTesting { markedClosedDuringReadLock.withLock { $0 = true } }
+        #endif
         interrupt.requestClose()
         closeRequestLock.lock()
         closeRequested = true

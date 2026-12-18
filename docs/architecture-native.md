@@ -1071,6 +1071,7 @@ The engine publishes the system Now-Playing card and answers the remote commands
 **Session hosts.**
 
 - The AVPlayer audio host owns its session unconditionally (exposed as `audioNowPlayingSession`). It keeps the overlay bound to the app across a background pause and carries `externalMetadata`.
+- A preloaded next track keeps that session (AE#1288). It waits as a second item on the host's `AVQueuePlayer` with its own Now Playing info, so the card only changes its content at the join. A fallback load reuses the same host, so the session stays too. Only a media services reset builds a new host and session. On the FFmpeg audio host the engine swaps the shared center's dictionary at the crossing.
 - The native video host creates one only with `ownsVideoNowPlayingSession`, read when the host is created. The video player also serves `AVPlayerViewController` hosts, and AVKit owns Now Playing there through its own private registration. A session claimed underneath AVKit costs that host its card and its working transport commands, so it is the host's call.
 - That session lives on `NativeAVPlayerHost`, so it survives native-to-native reloads (issue #15). The identity staged with `setNowPlayingInfo(_:)` is replayed onto every fresh `AVPlayerItem` (readiness-gate master reloads, media fallback, in-place PiP swaps).
 

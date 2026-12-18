@@ -12,6 +12,21 @@ the public-API contract.
 
 ### Added
 
+- **Gapless albums on audio-only sessions (AE#1288, asked for by @imbenjamin).** `preloadNext(_:)` stages the next
+  track while one plays, `cancelPreloadedNext()` drops it, `preloadedNext` says how it will join and
+  `didAdvanceToPreloaded` sends its token once it plays, or `didFailAdvanceToPreloaded` when it could not be loaded
+  at the end. At the end the engine moves on by itself, with no `.ended`.
+  The FFmpeg audio host continues into the next track on the same renderer, sample-exact (FLAC, ALAC, AAC, MP3 and
+  Opus measured with no added silence). The AVPlayer audio host queues it on an `AVQueuePlayer` and keeps its Now
+  Playing session, and its joins measured the same as an offline decode (ALAC, AAC and MP3 with a LAME header
+  without a silent sample). A pair split across the two hosts, a
+  change of sample rate, channel layout or audio route on the FFmpeg host, a track on bitstream passthrough, or an
+  item on an origin that allows one request at a time, is loaded at the end instead. See
+  [docs/api.md](docs/api.md#handing-over-the-next-audio-track) and
+  [docs/formats.md](docs/formats.md#gapless-joins-between-audio-only-tracks-ae1288).
+- **`aetherctl gapless`** plays into a preloaded audio-only track and checks the join in what the process sends to
+  the speakers, through a CoreAudio process tap. `Scripts/gapless-fixtures.sh` writes the test pairs. See
+  [docs/cli.md](docs/cli.md#gapless).
 - **Bitstream passthrough to the receiver on tvOS (experimental, `LoadOptions.audioBitstreamPassthrough`).** AC-3,
   E-AC-3 (Atmos included) and the DTS core go to an HDMI receiver undecoded, as IEC 61937 bursts inside PCM, so the
   receiver decodes them and shows the format. Measured on a Sonos Beam and Arc behind a TV: Dolby 5.1, Dolby Digital
@@ -36,6 +51,14 @@ the public-API contract.
 
 ### Fixed
 
+- **A seek in a raw MP3, AAC, AC-3 or WAV file on the software path lands where it was asked to.** It used to land
+  at 0 s on the item's clock, so the audio-only FFmpeg host read the rest of the file as already played and ended
+  the item at once (found with AE#1288). The demuxer flushed libavformat's read state a second time after the seek,
+  and these formats number their packets from the timestamp the seek leaves behind. A time seek that landed now
+  keeps it, and a failed or cut-short one still flushes. The same holds for raw TrueHD/MLP and raw video elementary
+  streams (H.264, HEVC, VC-1, MPEG-1/2, MPEG-4 Part 2, AV1 OBU). Measured on MPEG-2 ES and TrueHD, their packets now
+  carry the right time after a seek. Raw H.264 and HEVC never land a seek and are unchanged
+  ([docs/measurements.md](docs/measurements.md)).
 - **The player no longer freezes for 2 to 5 s right after playback starts while the audio route comes up
   (AE#1287, reported by @l984-451).** The `audioRoute` log lines read `AVAudioSession` on the main actor at
   `readyToPlay`, 2.5 s after the first `.playing`, at a software session's start and on every route change. Those

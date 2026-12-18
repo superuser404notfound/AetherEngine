@@ -41,6 +41,7 @@ The host contracts come first. A mistake there costs a shipped app a bug report,
 | [The engine moves a refused session onto the software path](#the-engine-moves-a-refused-session-onto-the-software-path) | Observe `softwarePathEscalations`, or opt out |
 | [A host that watches its own items](#a-host-that-watches-its-own-items) | Ask `failureDisposition(of:event:)` before acting on an item failure |
 | [The audio tap ends with its session](#the-audio-tap-ends-with-its-session) | Re-install the tap when its stream ends |
+| [Handing over the next audio track](#handing-over-the-next-audio-track) | On `didAdvanceToPreloaded`, move your queue and do not call `load()` for that item |
 | [Correcting a `LoadOption` without restarting the item](#correcting-a-loadoption-without-restarting-the-item) | Use `reloadAtCurrentPosition(applying:)`, handle its refusals |
 | [Rotating a credential without a rebuild](#rotating-a-credential-without-a-rebuild) | Call `updateRequestHeaders(_:)`, watch `sourceAuthorizationRefused` |
 | [Overriding the decode path](#overriding-the-decode-path) | Set `preferredDecodePath = .software` when a native session shows nothing |
@@ -962,6 +963,74 @@ A cold open costs time. On a non-fast-start MP4 it takes two to three sequential
 When an adopted head already covers the entire source, opening it makes neither a data connection nor a speculative suffix request. A partial warm still fetches the missing data and, when needed, the tail.
 
 Warms run one at a time across the process. A second `prewarm` while one is in flight waits its turn instead of being refused. That costs the origin nothing: a queued warm holds no request slot and has sent nothing. What never queues is a request against the origin.
+
+### Handing over the next audio track
+
+```swift
+engine.preloadNext(PreloadItem(url: nextURL, token: "track-7", normalizationGainDB: gain,
+                               nowPlayingInfo: info))
+```
+
+An audio-only host hands the engine the next track while the current one plays. When the current track ends, the engine moves on by itself, with no `.ended` and no fresh `load()`. On the FFmpeg audio host the next track starts on the sample after the last one. The measured joins per format are in [formats › Gapless joins](formats.md#gapless-joins-between-audio-only-tracks-ae1288).
+
+There is one slot. The host keeps its own queue and hands over one item at a time.
+
+| Symbol | Contract |
+| --- | --- |
+| `AetherEngine.preloadNext(_:)` | Stages one item and returns `true` (discardable). A second call replaces the first. Works on an audio-only VOD session loaded from a URL. On any other session (none, video, live, custom source) it returns `false`, `preloadedNext` goes to `.failed` and the host keeps driving `load()` itself. Also returns `false`, changing nothing, once the engine committed to the staged item. |
+| `AetherEngine.cancelPreloadedNext()` | Drops the staged item and returns `true` (discardable). Safe at any time. Returns `false`, changing nothing, once the engine committed to the staged item. |
+| `AetherEngine.preloadedNext` | `PreloadState`, published. `.none`, `.preparing(token:)`, `.ready(token:join:)` or `.failed(token:)`. |
+| `AetherEngine.didAdvanceToPreloaded` | `AnyPublisher<String, Never>`. Sends the token once the engine has moved to the preloaded item. Never sends for an item a later `load()` or `stop()` replaced. |
+| `AetherEngine.didFailAdvanceToPreloaded` | `AnyPublisher<String, Never>`. Sends the token when the staged item could not be loaded at the end of the current one. The `.error` is published as for any failed load. The host decides what to play next. A preparation that fails while the current item plays sends nothing. |
+| `PreloadItem` | `url`, `token`, `httpHeaders`, `normalizationGainDB`, `nowPlayingInfo`, `externalMetadata`. The token is the host's own key and comes back unchanged. `nowPlayingInfo` is the same `[String: Any]` dictionary `setAudioNowPlayingInfo(_:)` takes, artwork included. For `httpHeaders` see the header rule below. |
+| `PreloadJoin` | `.gapless` (the running host continues into the item) or `.fallback` (the engine loads it when the current one ends, so a short gap is possible). |
+
+**What the host does on `didAdvanceToPreloaded`.** Move its own queue to the item with that token, report the old track as stopped and the new one as started, update its UI, and preload the track after it. It must not call `load()` for that item. The engine already plays it. `duration`, `metadata`, `mediaChapters`, `sourceContainerFormat`, `audioTracks`, `activeAudioTrackIndex` and Now Playing describe the new item when the event fires, and `currentTime` counts from the new item's start.
+
+**The header rule.** Empty `httpHeaders` (the default) means the item uses the session's headers. Non-empty headers are the item's own. The item opens with them, and they become the session's headers once it plays. A host whose queue spans servers or tokens passes them, one that stays on one server passes nothing.
+
+The session decides everything else. Options such as `audioBridgeMode`, `objectAudioRendering` and `preferredDecodePath` come from the running session and cannot change per item. An item without its own `nowPlayingInfo` or `externalMetadata` keeps the current item's.
+
+An item that brings only one of the two replaces both. The other one is cleared, so no key of the previous track shows on the new track's card.
+
+#### When the join is gapless
+
+The engine probes the item off the main actor, with the same routing a `load()` would use, and sets `.ready(join:)`:
+
+- **`.gapless`** when the item plays on the host that plays the current one, and on the FFmpeg host only if its sample rate and channel layout match too. The FFmpeg host's renderer would need a flush to change either, and a flush is a gap.
+- **`.fallback`** in every other case. The commonest is a pair split across hosts. A raw `.flac` always plays on the FFmpeg host, for example, while a `.m4a` usually plays on AVPlayer ([Audio-only files](formats.md#audio)). Bitstream passthrough is another (`audioBitstreamPassthrough`): when either track goes to the receiver as bursts, even two AC-3 tracks in a row, the item loads at the end. Bursts across a join are unmeasured, and the receiver has to lock onto the stream again anyway ([Bitstream passthrough](formats.md#bitstream-passthrough-to-the-receiver-tvos-experimental)). So does a TrueHD next track under `audioBitstreamPassthroughLossless` while tvOS has not yet been asked for the eight channels its transport needs. A load asks before it decides, but a preload cannot ask while another track plays.
+
+Two more cases only show later, and the slot moves from `.ready(join: .gapless)` to `.ready(join: .fallback)` when they do:
+
+- **Another audio route on the FFmpeg host.** The host learns the next item's route when it builds its decoder (for a local file right after the handover, for a network item at the join). An item that changes the route, or whether HDMI has to switch into Atmos, is loaded instead. A TrueHD Atmos track rendered to a 7.1 bed and a plain 7.1 FLAC both decode to 8 channels at 48 kHz, but only the first wants the Atmos output mode. Switching that mode is a gap anyway.
+- **An origin that takes one request at a time.** The engine does not probe, warm or reopen an item whose origin `OriginRequestBudget` holds to one request, nor one on a session with `sequentialOrigin` or `heldSourceConnection`. A second reader there would take the slot the playing track streams through. Such an item is `.ready(join: .fallback)` at once, with no request sent, and `load()` opens it when the current item ends. The same applies when the origin drops to one request while the track plays, after a 429 or 503. The host then does not open the item at the join, and the engine loads it.
+
+On the FFmpeg host a local file stays open from the probe on. A network item is closed after the probe and opened again when the current item reaches its end of file, so it holds no connection while the current track plays. A seek back into the current track in its last seconds closes such an item again after the engine opened it, and it opens once more at the end.
+
+#### When the engine commits
+
+The engine commits to the staged item at a point where taking it back would cost a gap:
+
+- **FFmpeg host:** when its reader reaches the current item's end of file. The reader runs up to 8 s ahead of what you hear, so this happens in the last seconds of the track.
+- **AVPlayer host:** when its `AVQueuePlayer` has made the item current.
+- **Either host:** when the current item has ended and the engine is loading the staged item itself (a pending fallback).
+
+From then on `cancelPreloadedNext()` and a replacing `preloadNext(_:)` return `false`, and the staged item plays. A seek back into the current item before the crossing keeps the committed item and plays into it again.
+
+Every `load()` and `stop()` clears the slot, a committed item included. A `load()` the engine issues to continue the same session (a rebuild or reroute) keeps the item and prepares it again for the rebuilt host. The slot reads `.preparing` until then.
+
+#### What happens when the current item ends
+
+Exactly one side moves on. The engine does when the slot holds an item, the host does otherwise.
+
+| Slot at the end | What the engine does |
+| --- | --- |
+| `.ready(join: .gapless)` | The host continues into the item and no `.ended` is published. The FFmpeg host joins it on the same renderer. The AVPlayer host queued it behind the current item on its `AVQueuePlayer`, with its own gain and Now Playing info, and keeps the same `MPNowPlayingSession`. An item queued just as the player stopped at the end still crosses, because the host moves the player on to it. |
+| `.ready(join: .fallback)` | The engine calls `load()` for the item itself, with the session's options, the item's headers (empty means the session's) and its gain. `state` passes `.loading`. `didAdvanceToPreloaded` fires after that load returned. A `stop()` or `load()` right after the end still wins, and a `pause()` there makes the item start paused. The same happens to a gapless item the host could not take at the end. |
+| `.preparing` | `state` shows `.loading` until the preparation is done, then the engine loads the item as above. A `pause()` during the wait makes it start paused, a `play()` makes it start playing. A `load()` or `stop()` ends the wait. |
+| `.failed` or `.none` | `.ended`, as without a preload. The host advances with its own `load()`. |
+
+A fallback load that fails is published like any failed load (`.error`). The slot then reads `.failed`, `didAdvanceToPreloaded` does not fire, and `didFailAdvanceToPreloaded` sends the token. A `.failed` slot alone does not mean the end was reached, because a preparation that fails while the current item plays sets it too.
 
 ## Custom byte sources (`IOReader`)
 

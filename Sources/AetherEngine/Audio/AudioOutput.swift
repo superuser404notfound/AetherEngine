@@ -382,6 +382,9 @@ final class AudioOutput: @unchecked Sendable {
             lock.unlock()
             return false
         }
+        #if DEBUG
+        enqueueObserverForTesting?(sampleBuffer)
+        #endif
         if enqueueHeld {
             heldBuffers.append(sampleBuffer)
             lock.unlock()
@@ -498,8 +501,8 @@ final class AudioOutput: @unchecked Sendable {
         burstPause = BurstPause(cut: cut, revision: _clockCommandRevision)
         renderer.flush(fromSourceTime: cut) { [weak self] flushed in
             // Off this call: the handler may run inside flush(fromSourceTime:), with `lock` still held.
-            DispatchQueue.global(qos: .userInitiated).async {
-                self?.burstCutAnswered(flushed, epoch: epoch)
+            DispatchQueue.global(qos: .userInitiated).async { [weak owner = self] in
+                owner?.burstCutAnswered(flushed, epoch: epoch)
             }
             EngineLog.emit("[AudioOutput] bitstream pause: queue cut \(String(format: "%.0f", lead * 1000)) ms ahead "
                            + (flushed ? "done" : "REFUSED (already rendered)"), category: .swPlayback)
@@ -654,6 +657,9 @@ final class AudioOutput: @unchecked Sendable {
     /// Test-only: runs inside `enqueue`'s locked section, right after the renderer took the buffer, which
     /// is where a renderer that posts its notifications from inside `enqueue` would post them.
     var afterRendererEnqueueForTesting: (@Sendable () -> Void)?
+
+    /// Test-only: every buffer `enqueue` accepts, as the caller stamped it, in order (AE#1288).
+    var enqueueObserverForTesting: (@Sendable (CMSampleBuffer) -> Void)?
 
     /// Holds a pending start without its timeout, so transport tests exercise cancellation
     /// independently of how long the main actor takes to run on a loaded test runner.

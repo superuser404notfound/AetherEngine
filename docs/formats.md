@@ -903,6 +903,38 @@ See [architecture › Audio-only pipeline](architecture.md#audio-only-pipeline-m
 
 **PCM shapes the bridge decodes.** Signed 8, 16, 24 and 32-bit integer and 32 / 64-bit float PCM, each little and big endian where the shape has an order, plus unsigned 8-bit, G.711 A-law / mu-law, Blu-ray LPCM and DVD LPCM. That covers the 24-bit big-endian PCM camera MOVs record (QuickTime `in24`) and 32-bit WAV. MPEG-1 Layer I (`mp1`) bridges like MP2. All of these need FFmpegBuild 3.15.0; with an older build a track in one of the newer shapes plays silent inside a video file (`audioDelivery` reads `.droppedNoPipeline`).
 
+### Gapless joins between audio-only tracks (AE#1288)
+
+With `preloadNext(_:)` the engine moves from one audio-only track to the next without a fresh load ([api › Handing over the next audio track](api.md#handing-over-the-next-audio-track)). On both audio hosts the join adds nothing to what the format itself leaves at the seam.
+
+**On the FFmpeg audio host every measured format joins sample-exact.** No silence and no jump in the signal is added at the join. What is left is the format's own seam, such as padding the file cannot describe, or a codec that needs a few milliseconds to settle on a new stream. A decoder that knows the file can do no better.
+
+**On the AVPlayer audio host the joins match the offline reference.** `AVQueuePlayer` moves on to the queued item by itself. ALAC and AAC join without a silent sample, MP3 with a LAME header keeps only its encoder seam, and MP3 without one keeps the 29 ms of padding the file cannot describe.
+
+These are local files on a Mac. Network items, iOS and tvOS were not measured.
+
+Measured with `aetherctl gapless`, which plays the last 3 s of track 1 with track 2 preloaded and records what the process sends to the speakers. Each pair is one 441 Hz sine cut in two, so a clean join is invisible in the recording. Silent samples are counted at the output's 48 kHz (48 samples are 1 ms). The reference column is the same check on both halves decoded by ffmpeg and laid end to end.
+
+| Format | Host the engine picked | Join | Silent samples at the join | Signal at the join | Reference (offline) |
+| --- | --- | --- | --- | --- | --- |
+| FLAC (raw `.flac`) | FFmpeg | gapless | 0 | Clean | Clean |
+| ALAC (`.m4a`) | AVPlayer | gapless | 0 in three runs | Clean | Clean |
+| AAC (`.m4a` from `afconvert`, priming in the file) | AVPlayer | gapless | 0 in three runs | Clean | Clean |
+| MP3 with LAME header | AVPlayer | gapless | 0 in three runs | The reference's encoder seam, no lost samples | Small encoder seam, no lost samples |
+| MP3 without LAME header | AVPlayer | gapless | 1397, 1380, 1403 | The reference's 29 ms of padding | 29 ms of padding the file cannot describe |
+| Opus (`.opus`) | FFmpeg | gapless | 0 | Small seam, as in the reference | Small codec seam (Opus restarts its decoder) |
+
+The same pairs forced onto the FFmpeg host (`preferredDecodePath = .software`):
+
+| Format | Silent samples at the join | Signal at the join |
+| --- | --- | --- |
+| ALAC | 0 | Clean |
+| AAC | 0 | Clean |
+| MP3 with LAME header | 0 | The reference's encoder seam, no lost samples |
+| MP3 without LAME header | 1384 | The reference's 29 ms of padding |
+
+Per-run numbers and the method: [measurements › Gapless joins](measurements.md#gapless-joins-aetherctl-gapless-ae1288). To repeat them, write the pairs with `Scripts/gapless-fixtures.sh <dir>` and run [`aetherctl gapless`](cli.md#gapless) on each.
+
 ### Audio bridge modes
 
 Non-streamable codecs route through `AudioBridge` in one of two modes (`LoadOptions.audioBridgeMode`):
@@ -1531,6 +1563,8 @@ One exception made the count alone wrong. For a few seconds after Atmos played (
 - The sample rate last, after the MAT detour. 192 kHz set before it gave "No audio" for E-AC-3.
 - A check at the end. If the session does not run at the transport's rate and channel count (a TV that only lists 48 kHz PCM refuses 192 kHz), the renderer would resample the bursts into noise. The track decodes instead, and the log says `output NOT ready`.
 - A stop or a new load during the detour ends it there, and nothing after the detour is written, so the teardown's restored sample rate stands.
+
+**Gapless albums.** A preloaded next track never joins a passthrough track in-stream (`preloadNext(_:)`, [Gapless joins](#gapless-joins-between-audio-only-tracks-ae1288)). When either track goes to the receiver as bursts, the engine loads the next one at the end, so the receiver gets a fresh passthrough session and locks onto it again.
 
 **Holes in the stream.** A gap between two frames (up to 1 s) goes out as IEC 61937 pause bursts instead of PCM silence. A pause burst tells the receiver to hold its decoder, so it does not fall back to PCM and search for the format again.
 
