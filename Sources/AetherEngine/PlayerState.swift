@@ -2595,8 +2595,8 @@ import AetherLibavutil
 /// Hollywood L R C LFE Ls Rs Lsr Rsr", but those are two different layouts. The Hollywood order IS
 /// MPEG_7_1_C; `AAC_7_1` is FC FLc FRc FL FR BL BR LFE. The tag never matched the prose.
 ///
-/// Every tag below was verified channel by channel against the resampler's order through a real
-/// downmix: all of them place all channels identically.
+/// The tests compare these tags with the resampler's order. 7.1 needs an eight-channel check
+/// because a stereo downmix folds the side and rear pairs together.
 func audioChannelLayoutTag(for channels: Int32) -> AudioChannelLayoutTag {
     switch channels {
     case 1:  return kAudioChannelLayoutTag_Mono            // FC, and a mono track is not a centre
@@ -2606,7 +2606,7 @@ func audioChannelLayoutTag(for channels: Int32) -> AudioChannelLayoutTag {
     case 5:  return kAudioChannelLayoutTag_MPEG_5_0_A      // FL FR FC BL BR
     case 6:  return kAudioChannelLayoutTag_MPEG_5_1_A      // FL FR FC LFE BL BR
     case 7:  return kAudioChannelLayoutTag_MPEG_6_1_A      // FL FR FC LFE BL BR BC
-    case 8:  return kAudioChannelLayoutTag_MPEG_7_1_C      // FL FR FC LFE BL BR Ls Rs
+    case 8:  return kAudioChannelLayoutTag_WAVE_7_1        // FL FR FC LFE BL BR SL SR
     default: return kAudioChannelLayoutTag_DiscreteInOrder | UInt32(channels)
     }
 }
