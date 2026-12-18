@@ -1,6 +1,7 @@
 // Tests/AetherEngineTests/LiveReloadPolicyTests.swift
 // Pins LiveReloadPolicy: live audio-switch reloads must not resume at a stale clock and must skip the initial seek;
-// VOD reloads resume at playhead; initial live joins keep the device-verified seek-to-0.
+// VOD reloads resume at playhead; initial live joins keep the device-verified seek-to-0, made once
+// the first playlist is served when a connect backlog can still be landing.
 import XCTest
 @testable import AetherEngine
 
@@ -50,6 +51,16 @@ final class LiveReloadPolicyTests: XCTestCase {
             + "(seg0 IS the cushioned live edge at the first manifest); the "
             + "rejoin policy must not change it"
         )
+    }
+
+    func testOnlyAnInitialLiveJoinWithNoStartPositionHoldsForAConnectBacklog() {
+        XCTAssertTrue(LiveReloadPolicy.holdsFirstServeForConnectBacklog(isLive: true, isRejoin: false, startPosition: nil))
+        XCTAssertFalse(LiveReloadPolicy.holdsFirstServeForConnectBacklog(isLive: true, isRejoin: true, startPosition: nil),
+                       "a rejoin already leaves the placement to AVPlayer")
+        XCTAssertFalse(LiveReloadPolicy.holdsFirstServeForConnectBacklog(isLive: true, isRejoin: false, startPosition: 0),
+                       "a host's start position keeps its seek, and a hold would only deepen the window it points into")
+        XCTAssertFalse(LiveReloadPolicy.holdsFirstServeForConnectBacklog(isLive: true, isRejoin: false, startPosition: 30))
+        XCTAssertFalse(LiveReloadPolicy.holdsFirstServeForConnectBacklog(isLive: false, isRejoin: false, startPosition: nil))
     }
 
     func testVODNeverSkipsTheSeek() {

@@ -2250,9 +2250,25 @@ extension AetherEngine {
         // about 20 s on tvOS (-16839, measured in the simulator) and failed every cushion a 1x origin
         // could not fill in that time. The gate is the same one the request would have waited on, so
         // the request is then answered at once.
+        // An initial join also holds that first window while a connect backlog is still landing. Its
+        // mount seek then waits for the first playlist the item loads, the one AVPlayer places the item
+        // against: a playlist that holds the backlog leaves the item to AVPlayer, any other gets the
+        // seek to its head (see `LiveReloadPolicy.skipInitialSeek`).
+        var defersLiveMountSeek = false
         if isLive, let provider = nativeVideoSession?.provider {
+            if LiveReloadPolicy.holdsFirstServeForConnectBacklog(
+                isLive: isLive, isRejoin: liveRejoin, startPosition: startPosition) {
+                defersLiveMountSeek = provider.armConnectBacklogHold()
+            }
             await Self.awaitFirstLiveWindow(provider)
             try checkLoadCurrent(generation)
+            if defersLiveMountSeek {
+                provider.requestFirstLiveWindowPlacement { [weak self] placement in
+                    Task { @MainActor [weak self] in
+                        self?.settleLiveJoinMountSeek(placement, expectedGeneration: generation)
+                    }
+                }
+            }
         }
         // AE#158: consume-and-reset so only the load() that armed the handover swaps in place; audio-switch
         // and recovery reloads keep their own contracts.
@@ -2266,8 +2282,8 @@ extension AetherEngine {
         host.load(url: playbackURL,
                   startPosition: startPosition,
                   perFrameHDR: true,
-                  skipInitialSeek: LiveReloadPolicy.skipInitialSeek(
-                      isLive: isLive, isRejoin: liveRejoin),
+                  skipInitialSeek: LiveReloadPolicy.skipInitialSeek(isLive: isLive, isRejoin: liveRejoin),
+                  defersLiveMountSeek: defersLiveMountSeek,
                   inPlaceSwap: inPlaceHandover,
                   diagnosticContext: loadedOptions.sourceDiagnosticsContext,
                   contract: .init(
@@ -2295,6 +2311,24 @@ extension AetherEngine {
         // half of the exchange no log has ever carried.
         logAudibleReadback(host: host)
         armAudioMenuPicks(host: host)
+    }
+
+    /// Settles the mount seek a live join left to its first playlist, once that playlist has been
+    /// served: no seek when AVPlayer places the item past the playlist's head, the seek to the head
+    /// otherwise. A superseded load, or an item already replaced, has nothing left to settle.
+    func settleLiveJoinMountSeek(_ placement: FirstLiveWindowPlacement, expectedGeneration generation: UInt64) {
+        guard loadGeneration == generation, let host = nativeHost,
+              let seeked = host.settleDeferredLiveMountSeek(seeksToWindowHead: !placement.joinsPastHead)
+        else { return }
+        let holdBack = placement.holdBackMilliseconds
+            .map { "holdback " + LiveEdgePolicy.seconds(Double($0) / 1000) + "s" } ?? "served as finite"
+        EngineLog.emit(
+            "[AetherEngine] live join: first playlist \(placement.entryCount) segments / "
+            + "\(LiveEdgePolicy.seconds(Double(placement.listedMilliseconds) / 1000))s, \(holdBack): "
+            + (seeked ? "seek to the window head"
+               : placement.joinsPastHead ? "AVPlayer places the item (no seek to the window head)"
+               : "the item was ready at the window head (no seek)"),
+            category: .session)
     }
 
     /// The active audio track's channel count from the published track list, nil when unknown.
