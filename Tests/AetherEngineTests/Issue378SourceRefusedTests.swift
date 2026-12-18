@@ -49,8 +49,9 @@ struct Issue378SourceRefusedTests {
 
     // MARK: - The reader, against the reported origin
 
-    @Test("the open fails typed with the status, sends no probes and accepts no error page")
-    func refusedOpenFailsTypedWithTheStatus() throws {
+    @Test("the open fails typed with the status, sends no probes and accepts no error page",
+          .timeLimit(.minutes(3)))
+    func refusedOpenFailsTypedWithTheStatus() async throws {
         let server = try Self.refusingOrigin()
         defer { server.stop() }
         let url = URL(string: "http://127.0.0.1:\(server.port)/1325105.mkv")!
@@ -60,6 +61,9 @@ struct Issue378SourceRefusedTests {
         #expect(throws: AVIOReaderError.httpStatus(403)) { try reader.open() }
         #expect(reader.cumulativeBytesFetched == 0, "the 403 body was accepted as media")
 
+        // The tail prefetch is fire-and-forget: issued first, but on a loaded run its GET reached the
+        // origin after open() had already thrown, and a snapshot taken right away held none.
+        try await waitFor { server.requests.contains { $0.range?.hasPrefix("bytes=-") == true } }
         let requests = server.requests
         #expect(!requests.contains { $0.method == "HEAD" }, "the HEAD probe ran after a 403 at byte 0")
         #expect(!requests.contains { $0.range == "bytes=0-1" }, "the bytes=0-1 probe ran after a 403 at byte 0")
