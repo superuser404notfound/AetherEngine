@@ -211,9 +211,9 @@ struct AudioPlaybackHostJoinTests {
         let firstBoundary = try #require(host.joinTimelineForTesting).boundarySeconds
         await host.seek(to: 1.0)
         // Pending again as a URL to open at the join. The reader the loop opened holds no connection.
-        #expect(host.hasPendingNextForTesting)
-        #expect(!host.pendingNextHoldsOpenDemuxerForTesting)
-        #expect(!host.pendingNextIsBuiltForTesting)
+        // Read from the revert itself: the loop reads the 6 s left in one burst and can retake the item
+        // before this line runs, so the pending state may already be gone (seen on CI).
+        #expect(host.lastSeekRevertForTesting == .reopen)
         // The demux loop closes it on its own thread, on its next pass.
         try await waitFor { opened.isCloseRequestedForTesting }
         try await waitFor { host.joinCommitsForTesting == 2 }
@@ -260,8 +260,8 @@ struct AudioPlaybackHostJoinTests {
         try await waitFor { opened.isReadInFlightForTesting }
         #expect(host.aheadForTesting)
         await host.seek(to: 1.0)
-        #expect(host.hasPendingNextForTesting)
-        #expect(!host.pendingNextHoldsOpenDemuxerForTesting)
+        // From the revert, not the pending state: the loop can retake the item before this line runs.
+        #expect(host.lastSeekRevertForTesting == .reopen)
         // The loop leaves the woken read and closes the reader itself.
         try await waitFor { opened.isCloseRequestedForTesting }
         // Closed after the loop left the read. A close under a running read fails it, and a failed read

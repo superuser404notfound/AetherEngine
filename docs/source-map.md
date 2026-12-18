@@ -58,6 +58,7 @@ Which file owns what, folder by folder. Paths are relative to `Sources/AetherEng
 | `AetherEngine+AudioMenu.swift` | AE#1049: names every audio track for the master's audio group and answers a pick in AVKit's audio menu with `selectAudioTrack`. |
 | `AetherEngine+AudibleReadback.swift` | Logs once per load what AVFoundation resolved from the audio the engine served (AE#458). Read-only: it never selects an option. |
 | `AetherEngine+ChannelCountChange.swift` | F4: follows a mid-play change of the route's output channel count and rewrites the renderer paths' channel preference. |
+| `AetherEngine+BitstreamRoute.swift` | Bitstream passthrough: stops the bursts when the route or the speed rules them out, and starts them again at speed 1, both by a rebuild at the playhead. |
 | `AetherEngine+AirPlayInterlace.swift` | AE#1070: reloads a session the interlace rule routed when an AirPlay video receiver takes or leaves the route, so the receiver gets a picture. |
 | `AetherEngine+RouteRemoval.swift` | F3: pauses a renderer path when its audio route goes away (headphones unplugged), as AVPlayer does on its own. |
 | `AetherEngine+InterruptionGuard.swift` | F5: keeps a transport `play()` during an audio-session interruption from restarting a renderer path's clock. |
@@ -125,6 +126,10 @@ Notes:
 | `LazyTapDecoder.swift` | The PCM decoder the audio tap reads on a producer that does not decode itself, opened on the first tap. Shared by the three software producers. |
 | `AudioSampleBuffers.swift` | The CMSampleBuffer builder (compressed packet or PCM) the software producers share. |
 | `SoftwareEAC3Passthrough.swift` | Software path: E-AC-3 JOC packets sent compressed to the audio renderer, with the `dec3` format description built from the stream, so the system's Atmos decoder gets the objects. |
+| `SoftwareBitstreamPassthrough.swift` | Software path on tvOS: the producer that sends AC-3, E-AC-3, DTS (and with lossless TrueHD and DTS-HD) to the receiver undecoded, as IEC 61937 bursts inside PCM. |
+| `SpdifMuxer.swift` | Wraps FFmpeg's spdif muxer: packets in, IEC 61937 bursts out, with the transport (rate and channels) each codec needs. |
+| `BitstreamPassthroughPolicy.swift` | Which tracks go to the receiver as bitstream: the options, the codec and profile, and which transports this load proved the session grants. |
+| `BitstreamOutput.swift` | The tvOS audio session side of passthrough: HDMI-only route, Continuous Audio Connection, the MAT detour and the sample rate and channel count the bursts need. |
 | `AACAudioSpecificConfig.swift` | Reads the `channelConfiguration` of an AAC AudioSpecificConfig and decides when CoreMedia refuses the record because its layout sits in a PCE (AE#1047). |
 | `EAC3JOCObjectsProbe.swift` | Native path: decodes a stream-copied E-AC-3 JOC track's first frames through the system's object decoder and its core decoder. When the core is audible and the objects are exact zeros, the init goes out without the `dec3` JOC extension (`EAC3SampleEntry`), so AVPlayer plays the 5.1 core instead of silence. |
 | `AtmosDecoderPrimer.swift` | Registers the system's Atmos decoders in the process once (by creating an AVPlayer). The renderer needs this before it decodes compressed E-AC-3 as Atmos. |

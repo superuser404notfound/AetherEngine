@@ -951,6 +951,7 @@ final class AudioPlaybackHost {
     var aheadDemuxerForTesting: Demuxer? { chain.aheadDemuxer }
     var pendingNextIsBuiltForTesting: Bool { chain.pendingIsBuilt }
     var pendingNextHoldsOpenDemuxerForTesting: Bool { chain.pendingHoldsOpenDemuxer }
+    var lastSeekRevertForTesting: AudioJoinRevert? { chain.lastRevert }
     #endif
 
     // MARK: - Errors

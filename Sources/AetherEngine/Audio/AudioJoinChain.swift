@@ -98,6 +98,13 @@ extension AudioHostItem {
     }
 }
 
+/// How a seek before the crossing left the next item pending (`AudioJoinChain.revertAhead`): a network
+/// item as a URL to open again, a local one as its open demuxer to rewind.
+enum AudioJoinRevert: Equatable, Sendable {
+    case reopen
+    case rewind
+}
+
 /// The items of one FFmpeg audio host session, shared by the main actor and the demux thread.
 ///
 /// `active` is the item the clock plays and the published time describes. `ahead` is the item the demux
@@ -121,6 +128,9 @@ final class AudioJoinChain: @unchecked Sendable {
     private var _takenCommitted = false
     private var _stopped = false
     private var _commitCount = 0
+    /// How the last `revertAhead` left the item pending. The pending state itself can be gone again by
+    /// the time a test reads it: the loop retakes the item as soon as it reaches `active`'s end.
+    private var _lastRevert: AudioJoinRevert?
     private var _lastCommittedTimeline: AudioJoinTimeline?
     /// Reverted network items the demux loop closes on its own thread, once it is out of their reads.
     private var _closing: [AudioHostItem] = []
@@ -143,6 +153,7 @@ final class AudioJoinChain: @unchecked Sendable {
         }
     }
     var commitCount: Int { locked { _commitCount } }
+    var lastRevert: AudioJoinRevert? { locked { _lastRevert } }
     var lastCommittedTimeline: AudioJoinTimeline? { locked { _lastCommittedTimeline } }
 
     func setActive(_ item: AudioHostItem) { locked { _active = item } }
@@ -261,6 +272,7 @@ final class AudioJoinChain: @unchecked Sendable {
                     origin: .reopen(reopen), audioStreamIndex: ahead.streamIndex,
                     normalizationGainDB: ahead.normalizationGainDB, token: ahead.token, committed: true)
                 _closing.append(ahead)
+                _lastRevert = .reopen
                 return (true, displaced, ahead.demuxer)
             }
             _pending = AudioNextSource(
@@ -269,6 +281,7 @@ final class AudioJoinChain: @unchecked Sendable {
                 build: AudioProducerBuild(producer: ahead.producer, route: ahead.route,
                                           takesAtmosActivator: ahead.takesAtmosActivator),
                 needsRewind: true)
+            _lastRevert = .rewind
             return (true, displaced, nil)
         }
     }
