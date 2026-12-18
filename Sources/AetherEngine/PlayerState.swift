@@ -875,8 +875,10 @@ public struct LoadOptions: Sendable, Equatable {
     /// tvOS, experimental, with `audioBitstreamPassthrough`: TrueHD and DTS-HD MA / HRA (DTS:X included)
     /// go whole instead of decoded (TrueHD) or as their core (DTS). For an AV receiver on the Apple TV's
     /// own HDMI output: TrueHD needs eight PCM channels at 192 kHz arriving bit for bit, and a TV between
-    /// the two mixed them down to 5.1 on every setup tested. Where tvOS grants fewer than eight channels,
-    /// TrueHD decodes as before. Off by default.
+    /// the two mixed them down to 5.1 on every setup tested. Receivers connected directly got no TrueHD
+    /// either (AE#1302): the renderer's queue does not pass eight channels bit for bit, see
+    /// `docs/formats.md`. Where tvOS grants fewer than eight channels, TrueHD decodes as before. Off by
+    /// default.
     public var audioBitstreamPassthroughLossless: Bool = false
 
     /// How a 3D source is presented where the system shows stereo (visionOS; elsewhere every source plays
