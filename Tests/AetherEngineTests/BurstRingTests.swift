@@ -118,6 +118,36 @@ struct BurstRingTests {
         #expect(ring.validTo == 100)
     }
 
+    @Test("a gap longer than the idle pattern starts over instead of filling it")
+    func longGapStartsOver() {
+        var ring = makeRing()
+        write(&ring, from: 0, count: 10)
+        write(&ring, from: 200, count: 10)
+        #expect(ring.validFrom == 200)
+        #expect(read(&ring, due: 200, count: 10) == expected(from: 200, count: 10))
+    }
+
+    @Test("a write reaching back past the window lands only inside it, newer frames untouched")
+    func straddlingWrite() {
+        var ring = makeRing(capacity: 100)
+        write(&ring, from: 0, count: 250)
+        var marked = [UInt32](repeating: 7, count: 60)
+        marked.withUnsafeMutableBytes { ring.write(UnsafeRawPointer($0.baseAddress!), at: 100, frames: 60) }
+        let out = read(&ring, due: 150, count: 100)
+        #expect(Array(out[0..<10]) == [UInt32](repeating: 7, count: 10))
+        #expect(Array(out[10..<100]) == expected(from: 160, count: 90))
+    }
+
+    @Test("a forgotten position follows the clock exactly, even inside the tolerance")
+    func forgetPosition() {
+        var ring = makeRing()
+        write(&ring, from: 0, count: 300)
+        _ = read(&ring, due: 0, count: 50)
+        ring.forgetPosition()
+        #expect(read(&ring, due: 70, count: 20) == expected(from: 70, count: 20))
+        #expect(ring.resyncs == 2)
+    }
+
     @Test("a clear makes the next read follow the clock again")
     func clear() {
         var ring = makeRing()

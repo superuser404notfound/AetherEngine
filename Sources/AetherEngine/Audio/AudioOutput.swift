@@ -231,7 +231,8 @@ final class AudioOutput: @unchecked Sendable {
     }
 
     /// On the bitstream route the renderer stays at full volume and only a mute reaches it: any other
-    /// gain scales the burst words, and the receiver plays noise.
+    /// gain scales the burst words, and the receiver plays noise. With the bursts on Remote IO (AE#1302)
+    /// the renderer is muted for good and the mute reaches Remote IO instead.
     var volume: Float {
         get { lock.lock(); defer { lock.unlock() }; return requestedVolume }
         set {
@@ -259,27 +260,73 @@ final class AudioOutput: @unchecked Sendable {
     }
 
     #if os(iOS) || os(tvOS)
-    /// AE#1302: the bursts' second way out, decided on the first burst buffer. Guarded by `lock`.
+    /// AE#1302: the bursts' second way out, decided on the first burst buffer and built off `lock`
+    /// (an IPC round trip and a ring of megabytes). Until it is attached the renderer plays the bursts as
+    /// before, and what it got meanwhile waits in `burstOutputPending`. All guarded by `lock`.
     private var burstOutput: RemoteIOBurstOutput?
     private var burstOutputDecided = false
+    private var burstOutputBuilding = false
+    private var burstOutputPending: [CMSampleBuffer] = []
+    private var burstOutputRetired = false
 
     /// Called with `lock` held, for every burst buffer the renderer gets.
     private func mirrorBurstLocked(_ buffer: CMSampleBuffer) {
-        if !burstOutputDecided {
-            burstOutputDecided = true
-            if let format = CMSampleBufferGetFormatDescription(buffer),
-               let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee,
-               RemoteIOBurstOutput.takes(channels: Int(asbd.mChannelsPerFrame)) {
-                burstOutput = RemoteIOBurstOutput(channels: Int(asbd.mChannelsPerFrame),
-                                                  sampleRate: asbd.mSampleRate, timebase: synchronizer.timebase)
-                if burstOutput == nil {
-                    EngineLog.emit("[AudioOutput] AE#1302 Remote IO did not start; the bursts stay on the renderer",
-                                   category: .swPlayback)
-                }
-                applyVolumeLocked()
-            }
+        if let burstOutput {
+            burstOutput.store(buffer)
+            return
         }
-        burstOutput?.store(buffer)
+        if burstOutputBuilding {
+            burstOutputPending.append(buffer)
+            return
+        }
+        guard !burstOutputDecided, !burstOutputRetired else { return }
+        burstOutputDecided = true
+        guard let format = CMSampleBufferGetFormatDescription(buffer),
+              let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee,
+              RemoteIOBurstOutput.takes(channels: Int(asbd.mChannelsPerFrame)) else { return }
+        burstOutputBuilding = true
+        burstOutputPending = [buffer]
+        let channels = Int(asbd.mChannelsPerFrame)
+        let rate = asbd.mSampleRate
+        let timebase = synchronizer.timebase
+        let latency = AudioRouteDescription.routeCache.outputLatency ?? 0
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let built = RemoteIOBurstOutput(channels: channels, sampleRate: rate, timebase: timebase,
+                                            outputLatency: latency)
+            guard let self else { built?.stop(); return }
+            self.attachBurstOutput(built)
+        }
+    }
+
+    private func attachBurstOutput(_ built: RemoteIOBurstOutput?) {
+        lock.lock()
+        defer { lock.unlock() }
+        let pending = burstOutputPending
+        burstOutputPending.removeAll()
+        burstOutputBuilding = false
+        guard let built, !burstOutputRetired else {
+            built?.stop()
+            if built == nil {
+                EngineLog.emit("[AudioOutput] AE#1302 Remote IO did not start; the bursts stay on the renderer",
+                               category: .swPlayback)
+            }
+            return
+        }
+        for buffer in pending { built.store(buffer) }
+        built.setOnLost { [weak self] in self?.dropBurstOutput() }
+        burstOutput = built
+        applyVolumeLocked()
+    }
+
+    /// Remote IO went away under the session: the renderer plays the bursts again, unmuted.
+    private func dropBurstOutput() {
+        lock.lock()
+        let dropped = burstOutput
+        burstOutput = nil
+        burstOutputRetired = true
+        applyVolumeLocked()
+        lock.unlock()
+        dropped?.stop()
     }
     #endif
 
@@ -812,6 +859,7 @@ final class AudioOutput: @unchecked Sendable {
         renderer.flush()
         #if os(iOS) || os(tvOS)
         burstOutput?.flush()
+        burstOutputPending.removeAll()
         #endif
     }
 
@@ -835,8 +883,12 @@ final class AudioOutput: @unchecked Sendable {
         commandedRate = 0
         renderer.flush()
         #if os(iOS) || os(tvOS)
-        burstOutput?.stop()
+        burstOutputRetired = true
+        burstOutputPending.removeAll()
+        let stopped = burstOutput
         burstOutput = nil
+        // Off `lock`: stopping Remote IO is an IPC round trip.
+        if let stopped { DispatchQueue.global(qos: .userInitiated).async { stopped.stop() } }
         #endif
     }
 

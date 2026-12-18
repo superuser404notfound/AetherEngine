@@ -23,6 +23,8 @@ struct BurstRing: ~Copyable {
     private(set) var framesMissing: Int64 = 0
     /// Frames the clock may drift from the read position before the read follows it.
     let toleranceFrames: Int64
+    /// The longest gap between two writes that is filled with idle frames instead of starting over.
+    private var idleFillLimit: Int64 { Int64(idleFrames) }
 
     init(channels: Int, capacityFrames: Int64, idlePattern: [UInt8], toleranceFrames: Int64) {
         bytesPerFrame = 2 * channels
@@ -47,17 +49,35 @@ struct BurstRing: ~Copyable {
     /// renderer got again after a pause); a jump further than the ring holds starts over.
     mutating func write(_ source: UnsafeRawPointer, at start: Int64, frames: Int64) {
         guard frames > 0 else { return }
+        var source = source
+        var start = start
+        var frames = frames
         let end = start + frames
-        if !hasData || start >= validTo + capacityFrames || end <= validTo - capacityFrames {
+        // A gap of more than a second starts over rather than filling it, which would hold the render
+        // thread out of the lock for the whole copy.
+        if !hasData || start > validTo + idleFillLimit || end <= validTo - capacityFrames {
             hasData = true
             validFrom = start
             validTo = start
         } else if start > validTo {
             fillIdle(from: validTo, to: start)
+        } else if start < validTo - capacityFrames {
+            // Only the part still inside the window lands, or it would overwrite newer frames.
+            let skip = validTo - capacityFrames - start
+            source += Int(skip) * bytesPerFrame
+            start += skip
+            frames -= skip
         }
         copy(from: source, at: start, frames: frames)
         validTo = max(validTo, end)
         validFrom = max(min(validFrom, start), validTo - capacityFrames)
+    }
+
+    /// Forgets the read position, so the next read follows the clock exactly. For a cycle that played idle
+    /// because the clock stopped or the output was silenced: the stream is broken there anyway, and a
+    /// read that went on from the old position would stay up to the tolerance off.
+    mutating func forgetPosition() {
+        nextFrame = nil
     }
 
     mutating func clear() {
@@ -163,6 +183,16 @@ final class RemoteIOBurstOutput: @unchecked Sendable {
     private var clockKnown = false
     private var silenced = false
 
+    /// Called once, off any lock, when Remote IO stops for good under the session (an interruption, a
+    /// media services reset). The owner then hands the bursts back to the renderer.
+    func setOnLost(_ handler: @escaping @Sendable () -> Void) {
+        os_unfair_lock_lock(lock)
+        onLost = handler
+        os_unfair_lock_unlock(lock)
+    }
+    private var onLost: (@Sendable () -> Void)?
+    private var observers: [NSObjectProtocol] = []
+
     // The clock timer's own.
     private var clockTimer: DispatchSourceTimer?
     private var reportedResyncs = 0
@@ -172,10 +202,10 @@ final class RemoteIOBurstOutput: @unchecked Sendable {
     /// pause the gap is the jump itself; while playing it stays near zero, both sides on one clock.
     static let resyncTolerance = 0.04
     /// Seconds kept behind the newest frame written. The demux loop runs up to 8 s ahead of the clock.
-    static let bufferSeconds = 12.0
+    static let bufferSeconds = 10.0
 
-    /// The output's latency on top of the session's, in seconds. AETHER_BITSTREAM_REMOTEIO_OFFSET_MS moves
-    /// it for a lip-sync check on a receiver; plus plays the bursts later.
+    /// Moves the bursts against the picture, for a lip-sync check on a receiver (AETHER_BITSTREAM_REMOTEIO_OFFSET_MS,
+    /// plus plays them later). Subtracted from the output latency: a cycle that reads earlier media plays it later.
     static var extraOffsetSeconds: Double {
         (ProcessInfo.processInfo.environment["AETHER_BITSTREAM_REMOTEIO_OFFSET_MS"].flatMap(Double.init) ?? 0) / 1000
     }
@@ -187,7 +217,10 @@ final class RemoteIOBurstOutput: @unchecked Sendable {
         channels == 8 || ProcessInfo.processInfo.environment["AETHER_BITSTREAM_REMOTEIO"] != nil
     }
 
-    init?(channels: Int, sampleRate: Double, timebase: CMTimebase) {
+    /// Builds and starts Remote IO. Slow (an IPC round trip and a ring of several megabytes), so never
+    /// under a lock a transport command waits on. `outputLatency` comes from the caller for the same
+    /// reason: the session getter can wait on the audio server.
+    init?(channels: Int, sampleRate: Double, timebase: CMTimebase, outputLatency: Double) {
         self.channels = channels
         self.sampleRate = sampleRate
         self.bytesPerFrame = 2 * channels
@@ -204,9 +237,29 @@ final class RemoteIOBurstOutput: @unchecked Sendable {
                          idlePattern: pattern, toleranceFrames: Int64(Self.resyncTolerance * sampleRate))
         lock = .allocate(capacity: 1)
         lock.initialize(to: os_unfair_lock())
-        latencySeconds = AVAudioSession.sharedInstance().outputLatency + Self.extraOffsetSeconds
+        latencySeconds = outputLatency - Self.extraOffsetSeconds
         guard start() else { return nil }
         startClockTimer()
+        let center = NotificationCenter.default
+        let session = AVAudioSession.sharedInstance()
+        for name in [AVAudioSession.interruptionNotification, AVAudioSession.mediaServicesWereResetNotification] {
+            observers.append(center.addObserver(forName: name, object: session, queue: nil) { [weak self] note in
+                if name == AVAudioSession.interruptionNotification,
+                   let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                   AVAudioSession.InterruptionType(rawValue: raw) != .began { return }
+                self?.lost(reason: name.rawValue)
+            })
+        }
+    }
+
+    private func lost(reason: String) {
+        os_unfair_lock_lock(lock)
+        let handler = onLost
+        onLost = nil
+        os_unfair_lock_unlock(lock)
+        guard let handler else { return }
+        EngineLog.emit("[RemoteIOBurst] lost (\(reason)); the bursts go back to the renderer", category: .swPlayback)
+        DispatchQueue.global(qos: .userInitiated).async { handler() }
     }
 
     deinit {
@@ -302,6 +355,7 @@ final class RemoteIOBurstOutput: @unchecked Sendable {
         // The relative rate carries the audio device's drift against host time, so 1 is never exact.
         guard clockKnown, abs(clockRate - 1) < 0.01, !silenced, ring.hasData else {
             ring.writeIdle(frames: frames, into: buffer)
+            ring.forgetPosition()
             return
         }
         let hostSeconds = Double(hostTime) / hostTicksPerSecond + latencySeconds
@@ -346,9 +400,11 @@ final class RemoteIOBurstOutput: @unchecked Sendable {
         let matches = Int(hardware.mChannelsPerFrame) == channels && hardware.mSampleRate == sampleRate
         EngineLog.emit("[RemoteIOBurst] AE#1302 \(status == noErr ? "started" : "FAILED (\(status))"): "
                        + "\(channels) ch \(Int(sampleRate)) Hz Int16 in, hardware \(hardware.mChannelsPerFrame) ch "
-                       + "\(Int(hardware.mSampleRate)) Hz\(matches ? "" : " (MISMATCH, the receiver will not lock)"), "
+                       + "\(Int(hardware.mSampleRate)) Hz\(matches ? "" : " (MISMATCH, the bursts stay on the renderer)"), "
                        + "latency \(String(format: "%.0f", latencySeconds * 1000)) ms", category: .swPlayback)
-        guard status == noErr else {
+        guard status == noErr, matches else {
+            AudioOutputUnitStop(unit)
+            AudioUnitUninitialize(unit)
             AudioComponentInstanceDispose(unit)
             return false
         }
@@ -357,6 +413,11 @@ final class RemoteIOBurstOutput: @unchecked Sendable {
     }
 
     func stop() {
+        observers.forEach(NotificationCenter.default.removeObserver)
+        observers.removeAll()
+        os_unfair_lock_lock(lock)
+        onLost = nil
+        os_unfair_lock_unlock(lock)
         clockTimer?.cancel()
         clockTimer = nil
         guard let unit else { return }
