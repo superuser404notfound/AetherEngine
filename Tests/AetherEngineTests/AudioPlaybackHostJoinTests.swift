@@ -57,7 +57,6 @@ struct AudioPlaybackHostJoinTests {
         var timeAtCrossing: Double?
         var durationAtCrossing: Double?
         var clockAtCrossing: Double?
-        var endAtCrossing: Bool?
     }
 
     private func makeHost(firstSeconds: Double = 2, nextSeconds: Double = 1.5, reopen: Bool = false,
@@ -73,7 +72,6 @@ struct AudioPlaybackHostJoinTests {
                 counter.timeAtCrossing = host?.currentTime
                 counter.durationAtCrossing = host?.duration
                 counter.clockAtCrossing = host?.clockSecondsForTesting
-                counter.endAtCrossing = host?.didReachEnd
             }
         }.store(in: &cancellables)
         return (host, counter, cancellables)
@@ -91,9 +89,13 @@ struct AudioPlaybackHostJoinTests {
         }
         #expect(!endSeenBeforeCrossing)
         #expect(crossings.value == 1)
+        // At item 1's boundary, not at item 2's end, where the end path forces a crossing of its own.
         // Read at the crossing, not here: on the one-thread CI pool the test resumed after the 1.5 s
-        // second item had ended too (main d954705f8).
-        #expect(crossings.endAtCrossing == false)
+        // second item had ended too (main d954705f8). 1 s leaves the 250 ms tick room on a slow runner
+        // and still sits under item 2's 1.5 s.
+        let boundary = try #require(host.joinTimelineForTesting).boundarySeconds
+        let clock = try #require(crossings.clockAtCrossing)
+        #expect(clock - boundary < 1.0, "crossed \(clock - boundary) s after the boundary")
         try await waitFor { host.didReachEnd }
         #expect(crossings.value == 1)
     }
