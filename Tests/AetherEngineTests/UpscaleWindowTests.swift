@@ -264,5 +264,22 @@ import Metal
         #expect(row[0] != 100, "the window's left edge saw the bright samples past it")
         #expect(row[64] == 100, "the middle stays flat")
     }
+
+    /// The part of the picture a zoom leaves on screen, which decides whether a zoom change reveals more.
+    @Test(.timeLimit(.minutes(3)))
+    func visibleAreaIsWhatTheZoomLeavesOnScreen() {
+        let size = CGSize(width: 1920, height: 1080)
+        let whole = CGRect(x: 0, y: 0, width: 1, height: 1)
+        #expect(PictureFillGeometry.visibleArea(presentationSize: size, area: nil, bounds: size) == whole)
+        // A 2.39 picture in a 16:9 frame, filled: its height covers the view, its sides are cut.
+        let scope = CGRect(x: 0, y: 0.128, width: 1, height: 0.744)
+        let shown = PictureFillGeometry.visibleArea(presentationSize: size, area: scope, bounds: size)
+        #expect(abs(shown.minX - 0.128) < 1e-9 && abs(shown.width - 0.744) < 1e-9)
+        #expect(abs(shown.minY - 0.128) < 1e-9 && abs(shown.height - 0.744) < 1e-9)
+        // Fit shows the whole area and the bars around it are cut to the picture.
+        let fit = PictureFillGeometry.visibleArea(presentationSize: size, area: scope, bounds: size, scaling: .fit)
+        #expect(whole.contains(fit) && fit.insetBy(dx: -1e-9, dy: -1e-9).contains(scope))
+    }
+
 }
 #endif

@@ -7,14 +7,15 @@ import Testing
 
 /// The renderer records where the frames' window changes (`UpscaleWindowTag`), at the first frame it
 /// applies to, and reports the whole picture's size for a windowed frame.
-@Suite("Upscale window transitions in the renderer")
+@Suite("Upscale window transitions in the renderer", .timeLimit(.minutes(3)))
 struct UpscaleWindowRendererTests {
     static let tag = UpscaleWindowTag(window: CGRect(x: 0.12, y: 0.13, width: 0.74, height: 0.74),
                                       logicalSize: CGSize(width: 64, height: 36))
 
     static func frame(_ w: Int, _ h: Int, tag: UpscaleWindowTag?) throws -> CVPixelBuffer {
         var made: CVPixelBuffer?
-        CVPixelBufferCreate(kCFAllocatorDefault, w, h, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, nil, &made)
+        let attributes = [kCVPixelBufferIOSurfacePropertiesKey: [String: Any]()] as CFDictionary
+        CVPixelBufferCreate(kCFAllocatorDefault, w, h, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, attributes, &made)
         let pb = try #require(made)
         tag?.attach(to: pb)
         return pb
@@ -52,6 +53,51 @@ struct UpscaleWindowRendererTests {
         renderer.enqueue(pixelBuffer: windowed, pts: Issue407CadenceTests.pts(ms: 2000))
         renderer.drainReorderBuffer()
         #expect(abs((renderer.nextWindowTransitionSeconds ?? 0) - 2) < 1e-6)
+    }
+
+    @Test @MainActor
+    func theViewTakesTransitionsUpToTheWindowTheLayerShows() throws {
+        let renderer = SampleBufferRenderer()
+        let whole = try Self.frame(64, 36, tag: nil)
+        let windowed = try Self.frame(64, 36, tag: Self.tag)
+        for (ms, pb) in [(0, whole), (42, windowed), (83, whole)] as [(Int64, CVPixelBuffer)] {
+            renderer.enqueue(pixelBuffer: pb, pts: Issue407CadenceTests.pts(ms: ms))
+        }
+        renderer.drainReorderBuffer()
+        let other = CGRect(x: 0.2, y: 0.2, width: 0.5, height: 0.5)
+        #expect(!renderer.takeWindowTransition(reaching: other))
+        #expect(renderer.nextWindowTransitionWindow == .some(nil))
+        // Showing the window drops the whole frame's transition before it, not the one after.
+        #expect(renderer.takeWindowTransition(reaching: Self.tag.window))
+        #expect(abs((renderer.nextWindowTransitionSeconds ?? 0) - 0.083) < 1e-6)
+        #expect(renderer.takeWindowTransition(reaching: nil))
+        #expect(renderer.nextWindowTransitionSeconds == nil)
+    }
+
+    /// The layer's readback hands back the same surface without the buffer's attachments.
+    @Test @MainActor
+    func aReadBackFrameIsKnownByItsSurfaceAndGetsItsTagBack() throws {
+        let renderer = SampleBufferRenderer()
+        let windowed = try Self.frame(64, 36, tag: Self.tag)
+        let whole = try Self.frame(64, 36, tag: nil)
+        renderer.enqueue(pixelBuffer: windowed, pts: Issue407CadenceTests.pts(ms: 0))
+        renderer.enqueue(pixelBuffer: whole, pts: Issue407CadenceTests.pts(ms: 42))
+        renderer.drainReorderBuffer()
+        func readBack(_ pb: CVPixelBuffer) throws -> CVPixelBuffer {
+            let surface = try #require(CVPixelBufferGetIOSurface(pb)?.takeUnretainedValue())
+            var made: Unmanaged<CVPixelBuffer>?
+            CVPixelBufferCreateWithIOSurface(kCFAllocatorDefault, surface, nil, &made)
+            return try #require(made?.takeRetainedValue())
+        }
+        let shown = try readBack(windowed)
+        #expect(UpscaleWindowTag.read(from: shown) == nil)
+        #expect(renderer.window(ofShown: shown) == .some(Self.tag.window))
+        #expect(UpscaleWindowTag.read(from: shown) == Self.tag)
+        #expect(renderer.window(ofShown: try readBack(whole)) == .some(nil))
+        let stranger = try readBack(try Self.frame(64, 36, tag: nil))
+        #expect(renderer.window(ofShown: stranger) == Optional<Optional<CGRect>>.none)
+        renderer.flush(removingDisplayedImage: false)
+        #expect(renderer.window(ofShown: try readBack(whole)) == Optional<Optional<CGRect>>.none)
     }
 
     @Test @MainActor

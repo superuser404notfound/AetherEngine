@@ -72,6 +72,7 @@ Which file owns what, folder by folder. Paths are relative to `Sources/AetherEng
 | `AetherEngine+Prewarm.swift` | `prewarmDualLayerDolbyVision()` (compiles the FEL composer's shaders ahead of time) and `prewarm(url:...)`, the source warm (#551). |
 | `AetherEngine+PreloadNext.swift` | AE#1288: `preloadNext(_:)`, `cancelPreloadedNext()`, `preloadedNext`, `didAdvanceToPreloaded` and `didFailAdvanceToPreloaded`. Prepares the next audio-only item off the main actor, decides `.gapless` or `.fallback`, hands a gapless item to the running audio host, and owns the end-of-item rule and the fallback load. |
 | `AetherEngine+Upscale.swift` | #846: the load's side of the upscale stage. Reads probe, display and device once per load; publishes the stage's status. |
+| `AetherEngine+UpscaleWindow.swift` | Sodalite#118: the zoom's window for the upscaler. Sends the stage the visible part of the picture, holds a zoom that shows more until the wider frames are on the layer, and lays the layer out to each frame's window as it shows, with a cover over the switch. |
 | `AetherEngine+InverseTelecine.swift` | #853: the load's inverse telecine decision, taken before the display criteria; a rebuild reuses its session's decision. |
 | `AetherEngine+VideoProcessing.swift` | #957: the load's side of the picture processing (`LoadOptions.videoProcessing`). Reads the probe's stream once per load; publishes the stage's status and latches its disable. |
 | `AetherEngine+Recording.swift` | `startRecording(to:)` / stop: records the playing live stream from the connection the session already holds (AE#560). |
@@ -528,7 +529,7 @@ Live recording (AE#560): `AetherEngine+Recording.swift` starts it; these files c
 
 | File | What it does |
 | --- | --- |
-| `SampleBufferRenderer.swift` | Software path: `AVSampleBufferDisplayLayer` + B-frame reorder, HDR10+ attachments. `flush(removingDisplayedImage:)` holds the last frame through a seek (#90). The decode thread reaches the layer only through its `sampleBufferRenderer`, taken once on the main actor (#351). |
+| `SampleBufferRenderer.swift` | Software path: `AVSampleBufferDisplayLayer` + B-frame reorder, HDR10+ attachments. `flush(removingDisplayedImage:)` holds the last frame through a seek (#90). The decode thread reaches the layer only through its `sampleBufferRenderer`, taken once on the main actor (#351). Records where the upscaler's window changes and knows a read-back frame's window by its IOSurface (Sodalite#118). |
 | `SubtitleFrameCompositor.swift` | Draws active cues into decoded software-path frames while PiP is active, since the system PiP window shows only the sample-buffer layer. Playback wins: every failure path returns the original buffer untouched. |
 | `PresentationFloor.swift` | The lowest presentation time still to come, fed to `presentationTimeExpectation` for frames handed over in decode order. |
 
@@ -682,15 +683,16 @@ Notes:
 | `IFrameFragmentBuilder.swift` | AE#682: wraps one keyframe into one fMP4 fragment on the main rendition's timeline. |
 | `IFrameJPEGBuilder.swift` | AE#682: one keyframe as a Motion JPEG fragment, for sources whose own keyframes AVKit will not show. |
 | `IFramePayloadCache.swift` | AE#682: byte-capped on-disk cache of keyframe payloads read for the rendition. |
-| `FrameUpscaler.swift` | The per-frame upscale stage (#846): VT super resolution then Lanczos for SD, line art, Lanczos, with overrun fallback (`MLCostMemory`, `MLRefusalMemory`). `UpscaleBenchmarkStage` builds the same stage for the benchmark. |
+| `FrameUpscaler.swift` | The per-frame upscale stage (#846): VT super resolution then Lanczos for SD, line art, Lanczos, with overrun fallback (`MLCostMemory`, `MLRefusalMemory`). Switches to a windowed stage under a fill zoom and parks the whole-frame one meanwhile (Sodalite#118). `UpscaleBenchmarkStage` builds the same stage for the benchmark. |
 | `PipelinedFrameStage.swift` | AE#957: runs a per-frame GPU stage with two frames in flight, delivered in decode order; `settle()` delivers them after a decoder flush; `.drop` frees a frame's slot without delivering it. Also runs the software decoder's 10-bit AV1 conversion. `EncodedGPUWork` is one frame's uncommitted command buffer. |
 | `FrameToneMapper.swift` | #957: the per-frame picture processing stage: a frame chain with the tone map, rebuilt for a frame's own metadata, with the overrun and HDR10+ switch-off. |
 | `BT2390ToneCurve.swift` | AE#957: the BT.2390 tone curve from a source peak to a target peak on PQ values (the CPU reference), the PQ conversions, which source value sets the peak (`ToneMapSourcePeak`), and the curve's shader parameters. |
 | `FrameChainOutput.swift` | AE#957: `FrameChainColorVolume`, the colour volume a frame chain stage declares for its output, and the attachments a chain's output buffer carries (the source's, minus its geometry, with the declared HDR10 metadata). |
-| `UpscaleRouteDecision.swift` | Whether and how a load upscales: source geometry, the plan, which scaler each source size gets (`UpscaleSizePolicy`), and process-wide failure and cost memory. |
+| `UpscaleRouteDecision.swift` | Whether and how a load upscales: source geometry, the plan, which scaler each source size gets (`UpscaleSizePolicy`), and process-wide failure and cost memory. `windowPlan` is the plan under a fill zoom: one Lanczos-3 pass from the visible part to the screen pixels it covers (Sodalite#118). |
 | `ChromaSiting.swift` | Where a 4:2:0 buffer's chroma sits, from its chroma location tag (untagged is left), as the frame chain and Lanczos read and write it, plus the Metal functions the frame chain's shader library uses for it. |
 | `EWATaps.swift` | The weights of libplacebo's EWA Lanczos filters (`EWALanczosSettings`): jinc-jinc kernel, its cutoff and first-zero radii (from the kernel's math, within 2e-3 of libplacebo's), per-output taps, the repeating-ratio and snap rules, the any-ratio table, the sigmoid, and a double-precision reference for the tests. Pure, so its tests run in the simulator. |
-| `LanczosTaps.swift` | The Lanczos-3 taps of one resample axis (first source index and six normalised weights per output sample), which `LanczosPlaneScaler` uploads. Pure, so its tests run in the simulator too. |
+| `LanczosTaps.swift` | The Lanczos-3 taps of one resample axis (first source index and six normalised weights per output sample), which `LanczosPlaneScaler` uploads, optionally over a fractional window of the source (Sodalite#118). Pure, so its tests run in the simulator too. |
+| `UpscaleWindowTag.swift` | Sodalite#118: the zoom request the stage windows itself to (`UpscaleWindowRequest`) and the tag a windowed frame carries to the renderer and the view (`UpscaleWindowTag`: the window and the whole picture's size). |
 | `VideoProcessingRouteDecision.swift` | #957: whether a load takes the picture processing route, the plan (curve and declared metadata), and the process-wide failure memory. |
 
 ### `Video/FelCurves/`
@@ -746,9 +748,9 @@ The transcode route (`LoadOptions.transcodesVideoForAirPlayReceiver`): a source 
 
 | File | What it does |
 | --- | --- |
-| `AetherPlayerView.swift` | One view for both paths: hosts either `AVPlayerLayer` (native) or `AVSampleBufferDisplayLayer` (software). Applies the fill zoom as a sublayer transform. |
+| `AetherPlayerView.swift` | One view for both paths: hosts either `AVPlayerLayer` (native) or `AVSampleBufferDisplayLayer` (software). Applies the fill zoom as a sublayer transform. Under a software zoom lays the layer on its exact rectangle, a windowed frame's part of the picture included, and covers a window switch with the frame on screen (Sodalite#118). |
 | `ResizeFollow.swift` | Copies the backing layer's running resize animation onto the picture's sublayers, which UIKit does not animate in a rotation (AE#1167). |
-| `PictureFillGeometry.swift` | The zoom that makes a part of the picture cover or fit a view (`PictureScaling`), the plane rect after it, and the anchor / y-up adaptation (Sodalite#118). |
+| `PictureFillGeometry.swift` | The zoom that makes a part of the picture cover or fit a view (`PictureScaling`), the plane rect after it, the part of the picture it leaves on screen, and the anchor / y-up adaptation (Sodalite#118). |
 | `AetherStillView.swift` | Public transparent surface a host using AVKit binds (`bindStillView(_:)`), so a picture can be held across an item swap. Also the tile a host passes to `holdOutgoingPicture(on:)`. |
 | `HeldStill.swift` | `HeldStillSurface` and the presenter that shows and clears a held picture on it (AE#711). On an `AetherStillView` each still gets an autoresizing subview of its own, so it follows the view's animated frame (AE#1113). |
 | `AetherScrubPreviewView.swift` | Public scrub preview surface for DV Profile 5 / AV1 10.0, played through its own muted `AVPlayer`. |

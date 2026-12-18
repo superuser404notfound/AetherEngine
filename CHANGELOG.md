@@ -12,6 +12,14 @@ the public-API contract.
 
 ### Changed
 
+- **Fill with the upscaler on scales only the part on screen, in one pass (Sodalite#118, proposed by classicjazz).**
+  Before, Lanczos-3 took the whole frame to the fit size and the compositor zoomed that up bilinearly. Now
+  the stage runs one Lanczos-3 pass from the visible part of the frame straight to the screen pixels it covers.
+  Over 13 test scenes that scores 1.8 to 2.6 VMAF NEG higher, in every scene at 2.39, 2.00, 1.85 and 4:3.
+  `UpscaleStatus.window` says when it runs, and `PictureFillGeometry.visibleArea` is new. Each switch holds
+  the picture for about six refreshes so the new frame and its layout appear together. Checked on a Mac over
+  about 100 switches; an Apple TV run is still open.
+
 - **TrueHD under `audioBitstreamPassthroughLossless` goes out through Remote IO (tvOS, experimental, AE#1302).**
   The renderer's audio queue runs through a time-stretcher even at speed 1, and eight channels did not reach a
   directly connected Samsung HW-Q990F or Denon AVR-X1700H bit for bit. The renderer now stays muted as the clock

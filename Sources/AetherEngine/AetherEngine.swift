@@ -2312,9 +2312,24 @@ public final class AetherEngine: ObservableObject {
     public func setFillPictureArea(_ area: CGRect?, scaling: PictureScaling = .cover, animated: Bool = false) {
         let scaling = area == nil ? .cover : scaling
         guard area != fillPictureArea || scaling != fillPictureScaling else { return }
+        let shownBefore = visibleFillArea
         fillPictureArea = area
         fillPictureScaling = scaling
         applyEffectiveVideoGravity()
+        // A zoom that reveals more of the picture while windowed frames play would show black where the
+        // window ends until the wider frames arrive: those are asked for first, and the zoom follows them.
+        if boundView?.presentsUpscaleWindow == true, !shownBefore.insetBy(dx: -0.001, dy: -0.001).contains(visibleFillArea) {
+            refreshUpscaleWindowRequest()
+            deferFillTransform(animated: animated)
+            // Paused, no frame comes until play: one is decoded again in place, as the stage now cuts it.
+            if state == .paused, !loadedOptions.isLive {
+                Task { @MainActor [weak self] in
+                    guard let self, self.state == .paused else { return }
+                    await self.seek(to: self.currentTime, exact: true)
+                }
+            }
+            return
+        }
         refreshFillTransform(animated: animated)
         refreshUpscaleWindowRequest(afterAnimation: animated)
     }
@@ -2326,6 +2341,8 @@ public final class AetherEngine: ObservableObject {
     var upscaleWindowPresentationTask: Task<Void, Never>?
     /// The last view pixel size a request was made for, so a layout pass that changed nothing is quiet.
     var upscaleWindowViewPixels: CGSize?
+    /// A zoom change held until the frames it needs are on the layer, with whether it animates.
+    var deferredFillTransform: (animated: Bool, generation: Int)?
 
     /// `.resizeAspect` while a fill area zooms the picture, the host's gravity otherwise.
     var effectiveVideoGravity: AVLayerVideoGravity { fillPictureArea == nil ? _videoGravity : .resizeAspect }
