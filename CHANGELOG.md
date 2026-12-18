@@ -10,7 +10,10 @@ the public-API contract.
 
 ## [Unreleased]
 
-_Nothing yet._
+### Fixed
+
+- **Software 7.1 PCM keeps the side and rear surrounds on their own speakers.** The software
+  decoder now labels the PCM in the order FFmpeg writes it (follow-up to #401).
 
 ## [7.84.0] - 2026-12-18
 
