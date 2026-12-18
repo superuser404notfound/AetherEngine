@@ -108,6 +108,15 @@ public final class AetherPlayerView: PlatformBaseView, HeldStillSurface {
     private var fillScaling: PictureScaling = .cover
     private var fillSoftwareSize: CGSize?
     private var videoRectObservation: NSKeyValueObservation?
+    /// The part of the picture the frame on the software layer shows, normalized to the picture, while the
+    /// upscaler windows it to the zoom (`UpscaleWindowTag`); nil for a whole frame. The layer is then laid
+    /// out to that part of the unzoomed picture, and the zoom carries it onto the screen pixels it was
+    /// scaled for.
+    private var presentedWindow: CGRect?
+    /// The window of the held still, taken from its own frame: the layer below may change meanwhile.
+    private var stillWindow: CGRect?
+    /// The software layer's gravity from before `stretchesToPlane` set `.resize`, put back when it ends.
+    private var gravityBeforeStretch: AVLayerVideoGravity?
 
     /// Engine-internal. Shape the hosted software layer to the picture (`size` non-nil, PiP active) or
     /// back to the full view (nil). No-op for a layer that is not a sample buffer layer.
@@ -134,6 +143,117 @@ public final class AetherPlayerView: PlatformBaseView, HeldStillSurface {
         applyLayerFrame()
     }
 
+    /// Engine-internal. The window of the frame the software layer shows from now on (nil: the whole
+    /// picture). Applied at once, with no animation: the engine calls it on the frame the window starts at.
+    func setPresentedWindow(_ window: CGRect?) {
+        guard presentedWindow != window else { return }
+        presentedWindow = window
+        guard hostedLayer is AVSampleBufferDisplayLayer else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        #if canImport(AppKit)
+        hostedLayer?.autoresizingMask = layerAutoresizing
+        #endif
+        hostedLayer?.frame = hostedFrame
+        applyHostedGravity()
+        CATransaction.commit()
+    }
+
+    /// Under a software zoom the layer lies exactly on the picture it shows (the plane, or a window of it)
+    /// and stretches its frame to that rectangle. The layer refits its picture to a frame of another shape
+    /// as soon as that frame is enqueued, about 250 ms before it shows (measured on a Mac): with the aspect
+    /// gravity the windowed frames still on screen were squeezed into the whole frame's shape, and back.
+    /// It stays so after the zoom while the gravity it replaced is the aspect fit, which shows the same
+    /// picture, so nothing on the layer changes under a zoom out's animation.
+    private var stretchesToPlane: Bool {
+        guard let sample = hostedLayer as? AVSampleBufferDisplayLayer, pictureFit == nil, pictureArea == nil,
+              frame(ofWindow: CGRect(x: 0, y: 0, width: 1, height: 1)) != nil else { return false }
+        if fillArea != nil || presentedWindow != nil { return true }
+        let replaced = sample.videoGravity == .resize ? gravityBeforeStretch : sample.videoGravity
+        return replaced == .resizeAspect && gravityBeforeStretch != nil
+    }
+
+    /// Hands the hosted layer its own gravity back before it leaves this view.
+    private func releaseStretch() {
+        if let gravity = gravityBeforeStretch, let sample = hostedLayer as? AVSampleBufferDisplayLayer {
+            sample.videoGravity = gravity
+        }
+        gravityBeforeStretch = nil
+    }
+
+    private func applyHostedGravity() {
+        guard let sample = hostedLayer as? AVSampleBufferDisplayLayer else { return }
+        // The engine may have set its own gravity since: that is the one to restore.
+        if sample.videoGravity != .resize, gravityBeforeStretch != nil || stretchesToPlane {
+            gravityBeforeStretch = sample.videoGravity
+        }
+        if stretchesToPlane {
+            if sample.videoGravity != .resize { sample.videoGravity = .resize }
+        } else if let gravity = gravityBeforeStretch {
+            gravityBeforeStretch = nil
+            sample.videoGravity = gravity
+        }
+    }
+
+    /// The frame on screen held over the layer across a window switch (`coverWindowSwitch`), and the
+    /// buffer it shows, kept so its pool cannot hand the surface out again meanwhile.
+    private var windowSwitchCover: (layer: CALayer, frame: CVPixelBuffer)?
+
+    /// Engine-internal. Holds `picture`, the frame on screen, over the layer while its next frame and
+    /// layout change together. Plain layer contents, not a held still: a new sample buffer layer showed
+    /// its first frame a refresh or more after it went up (measured on a Mac), after the switch it was
+    /// there to cover. False when nothing went up.
+    func coverWindowSwitch(with picture: CVPixelBuffer?) -> Bool {
+        guard windowSwitchCover == nil, let picture, let hosted = hostedLayer as? AVSampleBufferDisplayLayer,
+              let host = hosted.superlayer,
+              let surface = CVPixelBufferGetIOSurface(picture)?.takeUnretainedValue() else { return false }
+        let window = UpscaleWindowTag.read(from: picture)?.window ?? CGRect(x: 0, y: 0, width: 1, height: 1)
+        guard let rect = frame(ofWindow: window) else { return false }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let cover = CALayer()
+        cover.contents = surface
+        cover.contentsGravity = .resize
+        cover.frame = rect
+        host.insertSublayer(cover, above: hosted)
+        CATransaction.commit()
+        windowSwitchCover = (cover, picture)
+        return true
+    }
+
+    /// Engine-internal. Removes what `coverWindowSwitch` put up.
+    func uncoverWindowSwitch() {
+        guard let cover = windowSwitchCover else { return }
+        windowSwitchCover = nil
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        cover.layer.removeFromSuperlayer()
+        CATransaction.commit()
+    }
+
+    /// Whether the software layer shows a windowed upscale frame.
+    var presentsUpscaleWindow: Bool { presentedWindow != nil && hostedLayer is AVSampleBufferDisplayLayer }
+
+    /// This view's size in pixels, for the upscaler's window.
+    var pixelSize: CGSize {
+        #if canImport(UIKit)
+        let scale = traitCollection.displayScale
+        #elseif canImport(AppKit)
+        let scale = window?.backingScaleFactor ?? 2
+        #endif
+        return CGSize(width: bounds.width * scale, height: bounds.height * scale)
+    }
+
+    /// Where `window` of the picture lies in this view before the zoom: that part of the aspect-fit plane.
+    /// nil while the picture's size is not known.
+    private func frame(ofWindow window: CGRect) -> CGRect? {
+        guard let size = fillSoftwareSize,
+              let plane = PictureFillGeometry.fitPlane(presentationSize: size, bounds: bounds.size) else { return nil }
+        return CGRect(x: bounds.minX + plane.minX + window.minX * plane.width,
+                      y: bounds.minY + plane.minY + window.minY * plane.height,
+                      width: window.width * plane.width, height: window.height * plane.height)
+    }
+
     /// Engine-internal. Zoom the hosted layers so `area` of the picture covers (or fits) this view
     /// (nil: no zoom).
     func setFill(area: CGRect?, scaling: PictureScaling, softwarePresentationSize: CGSize?, animated: Bool) {
@@ -141,6 +261,8 @@ public final class AetherPlayerView: PlatformBaseView, HeldStillSurface {
         fillScaling = scaling
         fillSoftwareSize = softwarePresentationSize
         updateClipping()
+        // Not `applyLayerFrame`: its zoom without animation would leave this one nothing to animate.
+        layOutHostedLayers()
         applyFillTransform(animated: animated)
     }
 
@@ -189,6 +311,9 @@ public final class AetherPlayerView: PlatformBaseView, HeldStillSurface {
             animation.toValue = NSValue(caTransform3D: target)
             animation.duration = 0.35
             animation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            // The model value showed for one refresh before the animation took over when the zoom ran from
+            // a task rather than a layout pass (a window switch releasing a zoom out, measured on a Mac).
+            animation.fillMode = .backwards
             host.add(animation, forKey: "aether.fill")
         } else if let resize {
             let from = host.presentation()?.sublayerTransform ?? host.sublayerTransform
@@ -237,7 +362,7 @@ public final class AetherPlayerView: PlatformBaseView, HeldStillSurface {
     /// drag, and the next layout pass fits it.
     private var layerAutoresizing: CAAutoresizingMask {
         if pictureArea != nil { return [] }
-        return pictureFit == nil
+        return pictureFit == nil && !stretchesToPlane
             ? [.layerWidthSizable, .layerHeightSizable]
             : [.layerMinXMargin, .layerMaxXMargin, .layerMinYMargin, .layerMaxYMargin]
     }
@@ -299,11 +424,30 @@ public final class AetherPlayerView: PlatformBaseView, HeldStillSurface {
     private var hostedFrame: CGRect {
         guard let sample = hostedLayer as? AVSampleBufferDisplayLayer else { return bounds }
         if let pictureArea { return Self.pictureAreaFrame(pictureArea) }
+        // A PiP fit shapes the layer for the system window, which shows the frame as it is.
+        if pictureFit == nil, let window = presentedWindow, let framed = frame(ofWindow: window) { return framed }
+        if stretchesToPlane, let plane = frame(ofWindow: CGRect(x: 0, y: 0, width: 1, height: 1)) { return plane }
         return Self.hostedFrame(in: bounds, fitting: pictureFit, gravity: sample.videoGravity)
     }
 
+    /// The held still's frame: its own window's part of the plane, or the whole view.
+    private var stillFrame: CGRect {
+        guard pictureFit == nil else { return bounds }
+        let window = stillWindow ?? (stretchesToPlane ? CGRect(x: 0, y: 0, width: 1, height: 1) : nil)
+        guard let window, let framed = frame(ofWindow: window) else { return bounds }
+        return framed
+    }
+
     private func applyLayerFrame() {
-        guard hostedLayer != nil || stillLayer != nil else { return }
+        let resize = layOutHostedLayers()
+        applyFillTransform(animated: false, following: resize)
+    }
+
+    /// `applyLayerFrame` without the zoom, for a caller that sets the zoom itself. Returns the backing
+    /// layer's running resize animation, if any.
+    @discardableResult
+    private func layOutHostedLayers() -> CABasicAnimation? {
+        guard hostedLayer != nil || stillLayer != nil else { return nil }
         #if canImport(UIKit)
         // AE#1167: inside a rotation UIKit animates only this view's backing layer, so the picture's
         // layers take its animation over; otherwise they move at once, as before.
@@ -316,9 +460,14 @@ public final class AetherPlayerView: PlatformBaseView, HeldStillSurface {
         #endif
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        #if canImport(AppKit)
+        hostedLayer?.autoresizingMask = layerAutoresizing
+        #endif
         hostedLayer?.frame = hostedFrame
+        applyHostedGravity()
         overlayLayer?.frame = bounds
-        presenter.layout(bounds)
+        presenter.layout(stillFrame)
+        bindingEngine?.boundViewDidLayout(self)
         #if canImport(UIKit)
         if let resize {
             for (sublayer, old) in zip(followed, before) {
@@ -327,7 +476,7 @@ public final class AetherPlayerView: PlatformBaseView, HeldStillSurface {
         }
         #endif
         CATransaction.commit()
-        applyFillTransform(animated: false, following: resize)
+        return resize
     }
 
     // MARK: - Engine-only attachment
@@ -342,6 +491,7 @@ public final class AetherPlayerView: PlatformBaseView, HeldStillSurface {
         if hostedLayer === layer { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        releaseStretch()
         if let hosted = hostedLayer, hosted.superlayer === self.layer {
             hosted.removeFromSuperlayer()
         }
@@ -357,11 +507,14 @@ public final class AetherPlayerView: PlatformBaseView, HeldStillSurface {
         layer.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
         #endif
         hostedLayer = layer
+        // A new layer has shown no windowed frame yet.
+        presentedWindow = nil
         #if canImport(AppKit)
         layer.autoresizingMask = layerAutoresizing
         #endif
         updateClipping()
         layer.frame = hostedFrame
+        applyHostedGravity()
         CATransaction.commit()
         observeVideoRect(of: layer)
         applyFillTransform(animated: false)
@@ -399,6 +552,9 @@ public final class AetherPlayerView: PlatformBaseView, HeldStillSurface {
         fillArea = nil
         fillScaling = .cover
         fillSoftwareSize = nil
+        presentedWindow = nil
+        uncoverWindowSwitch()
+        releaseStretch()
         videoRectObservation = nil
         applyFillTransform(animated: false)
         updateClipping()
@@ -419,12 +575,15 @@ public final class AetherPlayerView: PlatformBaseView, HeldStillSurface {
     @discardableResult
     func showStill(_ frame: CVPixelBuffer, gravity: AVLayerVideoGravity, isHDR: Bool) -> Bool {
         let host: CALayer? = layer
-        return presenter.show(frame, gravity: gravity, isHDR: isHDR, mount: .sublayer(of: host, bounds: bounds))
+        // A windowed upscale frame shows only its window, and lies where that part of the picture does.
+        stillWindow = UpscaleWindowTag.read(from: frame)?.window
+        return presenter.show(frame, gravity: gravity, isHDR: isHDR, mount: .sublayer(of: host, bounds: stillFrame))
     }
 
     func showCompositorStill(file: URL, pastFirstFrameBy offset: Double, gravity: AVLayerVideoGravity,
                              budgetSeconds: Double, deletesFileOnClear: Bool) async -> Bool {
         let host: CALayer? = layer
+        stillWindow = nil
         return await presenter.show(file: file, pastFirstFrameBy: offset, gravity: gravity,
                                     mount: .sublayer(of: host, bounds: bounds), budgetSeconds: budgetSeconds,
                                     deletesFileOnClear: deletesFileOnClear)

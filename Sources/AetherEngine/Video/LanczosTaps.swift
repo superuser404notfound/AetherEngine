@@ -8,6 +8,11 @@ import Foundation
 /// 4:2:0 chroma plane passes its siting as `offset`, since its samples need not sit in their block's
 /// centre. For an upscale every tap the kernel's support reaches is one of the six; a downscale would need
 /// a wider kernel and is not built.
+///
+/// A window (`start`, `span`, in input samples, fractional) scales only that part of the input to the
+/// output, which is how a zoomed picture gets one resample instead of two (Sodalite#118 follow-up). The
+/// taps still index the whole input, so a sample at the window's edge reads the real neighbours past it
+/// and only the input's own edges are replicated.
 struct LanczosTaps: Equatable {
     /// Six taps per output sample: Lanczos-3 is zero from three source samples out.
     static let count = 6
@@ -21,14 +26,19 @@ struct LanczosTaps: Equatable {
 
     /// `offset` moves the samples off the centre of their cell, in samples (`ChromaSiting.chromaOffset`):
     /// a sample that sits `offset` from its cell's centre in the input sits there in the output too.
-    init?(inputCount: Int, outputCount: Int, offset: Double = 0) {
-        guard inputCount > 0, outputCount >= inputCount else { return nil }
+    /// `start` and `span` pick the window of the input to scale, the whole input when `span` is nil. The
+    /// window has to lie inside the input and must not be wider than the output.
+    init?(inputCount: Int, outputCount: Int, offset: Double = 0, start: Double = 0, span: Double? = nil) {
+        let span = span ?? Double(inputCount)
+        guard inputCount > 0, outputCount > 0, span > 0, start >= 0,
+              start + span <= Double(inputCount) + Self.windowSlack,
+              Double(outputCount) >= span - Self.windowSlack else { return nil }
         self.inputCount = inputCount
         self.outputCount = outputCount
-        let ratio = Double(inputCount) / Double(outputCount)
+        let ratio = span / Double(outputCount)
         var table = [Float](repeating: 0, count: outputCount * Self.stride)
         for o in 0..<outputCount {
-            let centre = (Double(o) + 0.5) * ratio - 0.5 + offset * (ratio - 1)
+            let centre = start + (Double(o) + 0.5) * ratio - 0.5 + offset * (ratio - 1)
             let first = Int(centre.rounded(.down)) - 2
             var weights = (0..<Self.count).map { Self.kernel(centre - Double(first + $0)) }
             let sum = weights.reduce(0, +)
@@ -38,6 +48,9 @@ struct LanczosTaps: Equatable {
         }
         self.table = table
     }
+
+    /// Rounding room for a window computed in floating point, in input samples.
+    static let windowSlack = 1e-6
 
     /// The first source index and the six weights of output sample `o`.
     func taps(at o: Int) -> (first: Int, weights: [Float]) {

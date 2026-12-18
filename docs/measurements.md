@@ -1016,6 +1016,38 @@ Measured on 2026-12-10, Apple M1 (7 GPU cores), macOS 27.2. **The answer first: 
 
 So the automatic stage runs the ML pass, then Lanczos-3, and Lanczos-3 alone where the device offers no ML factor. It no longer needs MetalFX or tvOS 27.2. The A15 wall times of the automatic column were taken with MetalFX after the ML pass; the ML pass is most of them.
 
+### One pass under a zoom (Sodalite#118)
+
+Measured on 2026-12-18. The answer first: **under a fill zoom, one Lanczos-3 pass from the visible part of the frame straight to the screen pixels it covers scores 1.8 to 2.6 VMAF NEG above the old path, in 13 of 13 scenes at every ratio.** The old path ran Lanczos-3 on the whole frame to the fit size, and the compositor zoomed that up. classicjazz proposed the one pass in Sodalite#118.
+
+Current rule: [api.md › Filling past bars in the picture](api.md#filling-past-bars-in-the-picture).
+
+**Method.** A simulation in Python, luma only. The 13 xiph.org scenes of [Lanczos for 1080p](#lanczos-for-1080p), frame 0 each, are the 3840x2160 references. Each reference was taken down with Lanczos into a 1920x1080 file with the bars painted in, for four pictures: 1920x800 (2.39), 1920x960 (2.00), 1920x1038 (1.85) and 1440x1080 (4:3, pillarboxed). Then three ways back to the 3840x2160 screen, each quantized to 8 bit:
+
+- **Old path:** Lanczos-3 on the whole frame to 3840x2160, then a bilinear zoom of the visible part to the screen. Bilinear is how the Apple TV scales a layer ([Lanczos for 1080p](#lanczos-for-1080p)).
+- **One pass:** Lanczos-3 from the visible part of the file (fractional start and size) straight to 3840x2160. Taps at the window's edge read the real neighbours in the file.
+- **No upscaler:** one bilinear pass from the visible part, which is what the compositor does with upscaling off.
+
+VMAF NEG (`vmaf_v0.6.1neg`) against the reference, means over the 13 scenes:
+
+| Picture | Old path | One pass | No upscaler | One pass minus old path, per scene |
+|---|---|---|---|---|
+| 2.39 | 83.14 | 85.74 | 72.36 | +1.09 to +3.94 |
+| 2.00 | 86.99 | 89.05 | 78.02 | +1.01 to +3.28 |
+| 1.85 | 88.30 | 90.11 | 80.19 | +0.98 to +2.85 |
+| 4:3 | 83.37 | 85.92 | 72.53 | +1.02 to +3.84 |
+
+- PSNR-Y moves the same way, about 0.2 dB.
+- The scenes are clean camera originals, as in the 1080p measurement. Compressed sources were not measured.
+- The compositor being bilinear is the 1080p measurement's finding, taken over for the zoom. The simulation does not run on a device.
+
+**Getting the window onto the screen.** Measured on 2026-12-18 on an M1 Max Mac (macOS 27.2), AetherPlayer playing a 1280x720 test picture with painted bars, the picture size cycled every 3 s through 2.39, Original, 2.00, 2.39, 4:3 and Original. The screen was recorded at 60 fps, and every frame unlike both its neighbours, while the two were alike, counted as a wrong frame.
+
+- **The layer refits a frame of another shape when it is enqueued**, about 250 ms before it shows. With the aspect gravity, the windowed frames still on screen were squeezed into the incoming frame's shape for that long. Under a zoom the layer now lies exactly on its rectangle with `.resize`, so the frame's shape decides nothing.
+- **A frame's first refresh on screen comes a refresh before a layout made when the layer reads it back.** Going by the layer's clock was no closer. Most switches showed one frame in the wrong layout, and a frame of the other shape could flash once unzoomed.
+- **Covering the switch fixes it.** From 50 ms before the switch until 35 ms after the layer reads back the new frame, a plain layer with the frame on screen lies over the video. A held still was too slow for this: a new sample buffer layer showed its frame a refresh or more after it went up. With 25 ms of lead the cover still missed the first switch of a session now and then.
+- **Result:** 8 recordings, about 100 switches, no wrong frame. The picture stands still for about six refreshes at each switch. Without the upscaler, the same cycle showed no wrong frame either.
+
 ### Bed regression in a Debug build (AE#1106)
 
 Measured on an M1 on 2026-11-21. **With per-bin Swift loops the bed regression ran at 0.2x real time in an unoptimised build, so a host's Debug build stalled TrueHD Atmos on every segment. Through Accelerate it runs at 11x there, and twice as fast optimised.** An Apple TV has not been measured since the change.

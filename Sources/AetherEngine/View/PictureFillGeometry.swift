@@ -71,6 +71,19 @@ public enum PictureFillGeometry {
                       width: plane.width * t.a, height: plane.height * t.d)
     }
 
+    /// The part of the picture the zoom leaves on screen, normalized to the picture: the whole picture
+    /// with no area, else `bounds` mapped back through the transform and cut to the picture.
+    public static func visibleArea(presentationSize: CGSize, area: CGRect?, bounds: CGSize,
+                                   scaling: PictureScaling = .cover) -> CGRect {
+        let whole = CGRect(x: 0, y: 0, width: 1, height: 1)
+        guard let area, presentationSize.width > 0, presentationSize.height > 0 else { return whole }
+        let plane = planeRect(presentationSize: presentationSize, area: area, bounds: bounds, scaling: scaling)
+        guard plane.width > 0, plane.height > 0 else { return whole }
+        let shown = CGRect(x: -plane.minX / plane.width, y: -plane.minY / plane.height,
+                           width: bounds.width / plane.width, height: bounds.height / plane.height)
+        return shown.intersection(whole)
+    }
+
     public static func changesPicture(presentationSize: CGSize, area: CGRect, bounds: CGSize,
                                       scaling: PictureScaling = .cover) -> Bool {
         let t = transform(presentationSize: presentationSize, area: area, bounds: bounds, scaling: scaling)
