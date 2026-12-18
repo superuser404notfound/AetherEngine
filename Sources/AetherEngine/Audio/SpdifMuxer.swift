@@ -12,7 +12,7 @@ import AetherLibavutil
 /// |---|---|---|---|
 /// | AC-3, DTS core | 2 | source rate | one frame |
 /// | E-AC-3 | 2 | 4 x source rate | six audio blocks |
-/// | DTS-HD (type IV) | 2 | 192 kHz (`dtshd_rate`) | one frame, the core alone when the frame does not fit |
+/// | DTS-HD (type IV) | 2 | 192 kHz (`dtshd_rate`) | one frame, the core alone for each frame that does not fit |
 /// | TrueHD | 8 | 192 kHz (HDMI high bit rate) | 24 access units in one Dolby MAT frame |
 ///
 /// Not thread-safe: the owner serialises `write` and `reset`.
@@ -140,7 +140,13 @@ final class SpdifMuxer {
             throw MuxError.noMuxer
         }
         var options: OpaquePointer?
-        if codec == .dtsHD { av_dict_set(&options, "dtshd_rate", "192000", 0) }
+        if codec == .dtsHD {
+            av_dict_set(&options, "dtshd_rate", "192000", 0)
+            // FFmpeg's default sends the core alone for 60 s after one frame too large for the transport.
+            // A DTS:X track overflows every few seconds, so the receiver showed plain DTS for good (AE#1302).
+            // 0 strips only the frame that does not fit.
+            av_dict_set(&options, "dtshd_fallback_time", "0", 0)
+        }
         let status = avformat_write_header(context, &options)
         av_dict_free(&options)
         guard status >= 0 else {
