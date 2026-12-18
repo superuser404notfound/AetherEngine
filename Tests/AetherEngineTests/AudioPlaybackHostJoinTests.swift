@@ -380,6 +380,39 @@ struct AudioPlaybackHostJoinTests {
         #expect(crossings.value == 1)
     }
 
+    /// The renderer clock runs on past the last sample until the end parks it. With the main actor held
+    /// past the joined item's end, the late crossing published 4.78 s into a 4.09 s item, and a CI run
+    /// of `seekAfterCrossing` saw more than 4.2 s the same way.
+    @Test("endHoldsPublishedTime: a main actor held past the end never publishes beyond the last sample",
+          .timeLimit(.minutes(3)), arguments: [true, false])
+    @MainActor func endHoldsPublishedTime(joined: Bool) async throws {
+        let host: AudioPlaybackHost
+        let crossings: Counter
+        var cancellables = Set<AnyCancellable>()
+        if joined {
+            let made = try await makeHost(nextSeconds: 1.5)
+            host = made.0; crossings = made.1; cancellables = made.2
+        } else {
+            host = AudioPlaybackHost()
+            try await host.load(demuxer: try openFLAC(seconds: 1.5), startPosition: nil, audioSourceStreamIndex: nil)
+            crossings = Counter()
+        }
+        defer { host.stop(); _ = cancellables }
+        var peak = 0.0
+        host.$currentTime.sink { peak = max(peak, $0) }.store(in: &cancellables)
+        host.play()
+        try await waitFor { (host.clockSecondsForTesting ?? 0) > 0.5 }
+        // Past every end: 1.5 s left of item 1 (or of the only item), plus the 1.5 s item 2.
+        usleep(4_000_000)
+        try await waitFor { host.didReachEnd }
+        try await Task.sleep(for: .milliseconds(600))
+        if joined {
+            #expect(crossings.value == 1)
+            #expect(try #require(crossings.timeAtCrossing) <= host.duration + 1.0 / 44100)
+        }
+        #expect(peak <= host.duration + 1.0 / 44100, "published \(peak) s of a \(host.duration) s item")
+    }
+
     @Test("pauseAcrossBoundary: a pause just before the boundary, then resume, crosses once", .timeLimit(.minutes(3)))
     func pauseAcrossBoundary() async throws {
         let (host, crossings, cancellables) = try await makeHost()
