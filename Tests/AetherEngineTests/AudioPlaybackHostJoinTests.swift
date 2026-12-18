@@ -57,6 +57,7 @@ struct AudioPlaybackHostJoinTests {
         var timeAtCrossing: Double?
         var durationAtCrossing: Double?
         var clockAtCrossing: Double?
+        var endAtCrossing: Bool?
     }
 
     private func makeHost(firstSeconds: Double = 2, nextSeconds: Double = 1.5, reopen: Bool = false,
@@ -72,6 +73,7 @@ struct AudioPlaybackHostJoinTests {
                 counter.timeAtCrossing = host?.currentTime
                 counter.durationAtCrossing = host?.duration
                 counter.clockAtCrossing = host?.clockSecondsForTesting
+                counter.endAtCrossing = host?.didReachEnd
             }
         }.store(in: &cancellables)
         return (host, counter, cancellables)
@@ -89,7 +91,9 @@ struct AudioPlaybackHostJoinTests {
         }
         #expect(!endSeenBeforeCrossing)
         #expect(crossings.value == 1)
-        #expect(!host.didReachEnd)
+        // Read at the crossing, not here: on the one-thread CI pool the test resumed after the 1.5 s
+        // second item had ended too (main d954705f8).
+        #expect(crossings.endAtCrossing == false)
         try await waitFor { host.didReachEnd }
         #expect(crossings.value == 1)
     }
