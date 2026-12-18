@@ -152,6 +152,9 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
     private var _nextUndeliveredSequence: Int?
     /// The Retry-After of the last refused playlist request, taken by the refresh loop as it waits.
     private var _playlistRetryAfter: TimeInterval?
+    /// The budget the last failed playlist refresh ran under. Tests read it instead of timing the
+    /// give-up, which a starved runner stretches (AetherEngine#1291).
+    private var _refreshRetryBudgetInForce: TimeInterval?
 
     /// `formatResolved` flips after classification OR on any ingest exit, so `resolveSegmentFormatHint` never outwait a dead ingest.
     private let formatCondition = NSCondition()
@@ -470,6 +473,10 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
     var budgetSlotWaitSecondsForTesting: TimeInterval? {
         get { startLock.withLock { _budgetSlotWaitSecondsForTesting } }
         set { startLock.withLock { _budgetSlotWaitSecondsForTesting = newValue } }
+    }
+
+    var refreshRetryBudgetInForce: TimeInterval? {
+        startLock.withLock { _refreshRetryBudgetInForce }
     }
 
     /// True when `OriginRequestBudget` allows speculative parallel requests for `targetURL` on this
@@ -1785,6 +1792,7 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
                 networkStartedAt = netStart
                 failures += 1
                 budget = max(budget, Self.retryBudget(forStatus: status))
+                startLock.withLock { _refreshRetryBudgetInForce = budget }
                 try await waitBeforeRetrying(error, failures: failures, deadline: netStart.addingTimeInterval(budget))
                 url = Self.nextRefreshURL(after: failures, current: url, sessionURL: mediaURL,
                                           loadedURL: playlistURL, canReresolve: canReresolve)
@@ -1796,6 +1804,7 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
                 networkStartedAt = netStart
                 failures += 1
                 budget = max(budget, Self.retryBudget(forStatus: nil, error: error, afterDelivery: hasDeliveredSegment))
+                startLock.withLock { _refreshRetryBudgetInForce = budget }
                 try await waitBeforeRetrying(error, failures: failures, deadline: netStart.addingTimeInterval(budget))
                 url = Self.nextRefreshURL(after: failures, current: url, sessionURL: mediaURL,
                                           loadedURL: playlistURL, canReresolve: canReresolve)

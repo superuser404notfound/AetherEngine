@@ -185,6 +185,7 @@ struct HLSLiveIngestRefusalTests {
         #expect(reader.terminalError == nil)
         #expect(got == expected)
         #expect(origin.requestCount("/media.m3u8") == refusals + 2)
+        #expect(reader.refreshRetryBudgetInForce == HLSLiveIngestReader.refreshRetryBudget)
         // The refusals were not charged to the origin, so nothing after them waits on a pacer.
         #expect(!OriginRequestBudget.shared.isPaced(url))
     }
@@ -334,17 +335,18 @@ struct HLSLiveIngestRefusalTests {
         let reader = HLSLiveIngestReader(playlistURL: origin.url("/media.m3u8"))
         defer { reader.close() }
 
-        let startedAt = Date()
         let joined = (1..<8).map(Self.segment).reduce(Data(), +)
         _ = try await drain(reader, expectedBytes: joined.count + 1)
         #expect(reader.terminalError == .playlistUnreachable(status: 502))
+        // The budget the reader gave up under, not the elapsed time: a starved runner stretches the
+        // wall clock past any bound even when the reader chose right (AetherEngine#1291).
+        #expect(reader.refreshRetryBudgetInForce == HLSLiveIngestReader.unreachableRetryBudget)
         // Refreshes are paced at a fixed interval and the deadline is wall time, so a starved runner
         // can only lower this count; the minute a refusal gets would roughly quintuple it.
         let failedRefreshes = origin.requestCount("/media.m3u8") - 1
         let shortBudgetAttempts = Int(HLSLiveIngestReader.unreachableRetryBudget
             / HLSLiveIngestReader.refusedRefreshRetryInterval) + 1
         #expect(failedRefreshes <= shortBudgetAttempts)
-        #expect(Date().timeIntervalSince(startedAt) < HLSLiveIngestReader.refreshRetryBudget)
     }
 
     @Test("only a refusal gets the long retry budget")
