@@ -152,6 +152,32 @@ struct PreloadNextPreparationTests {
         #expect(try await settledSlot(engine) == .ready(token: "b", join: passthrough ? .fallback : .gapless))
     }
 
+    @Test("the preload rules with the running FFmpeg host's policy, not a live one that drifted",
+          .timeLimit(.minutes(3)), arguments: [true, false])
+    func preloadFollowsHostPolicy(hdmiAtLoad: Bool) async throws {
+        let bytes = try #require(Data(base64Encoded: AtmosDetectionProbeIntegrationTests.eac3PlainBase64,
+                                      options: .ignoreUnknownCharacters))
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("preload-drift-\(UUID().uuidString).mp4")
+        try bytes.write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let engine = try AetherEngine()
+        engine.bitstreamRouteIsHDMIForTesting = hdmiAtLoad
+        var options = LoadOptions()
+        options.audioOnly = true
+        options.autoplay = false
+        options.preferredDecodePath = .software
+        options.audioBitstreamPassthrough = true
+        _ = try await engine.load(url: file, options: options)
+        defer { engine.stop() }
+        let host = try #require(engine.audioHost)
+        #expect(host.bitstreamPassthrough.enabled == hdmiAtLoad)
+        // A route change that rebuilds nothing: the live policy flips, the host keeps what it builds with.
+        engine.bitstreamRouteIsHDMIForTesting = !hdmiAtLoad
+        #expect(engine.bitstreamPolicy.enabled == !hdmiAtLoad)
+        engine.preloadNext(PreloadItem(url: file, token: "b"))
+        #expect(try await settledSlot(engine) == .ready(token: "b", join: hdmiAtLoad ? .fallback : .gapless))
+    }
+
     @Test("formatChangeDecidesJoinKind: 44.1 kHz playing, 48 kHz preloaded", .timeLimit(.minutes(3)))
     func formatChangeDecidesJoinKind() async throws {
         let engine = try await audioSession(try GaplessAudioFixture.writeFLAC(seconds: 2, sampleRate: 44100))

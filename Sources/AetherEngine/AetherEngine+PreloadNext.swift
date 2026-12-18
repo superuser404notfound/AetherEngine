@@ -302,8 +302,10 @@ extension AetherEngine {
         let currentIsCustomOrLive = customReader != nil || isLive
         let currentFormat = currentAudioOnlyFormat
         let options = loadedOptions
-        // The policy `load` would read now, Continuous Audio and asked transports included.
-        let passthrough = bitstreamPolicy
+        // The running FFmpeg host builds the joined producer with the policy it got at load, which a speed
+        // or route change that rebuilt nothing leaves behind the live one. Any other item loads fresh at
+        // the end and meets the live policy there.
+        let passthrough = currentHost == .ffmpeg ? (audioHost?.bitstreamPassthrough ?? bitstreamPolicy) : bitstreamPolicy
         // The same profile `load` opens with (probe budget, sequential origin, decryption, session headers).
         // An item that brings its own headers opens with them instead of the session's store.
         let itemHeaders = item.httpHeaders.isEmpty ? nil : RequestHeaderStore(item.httpHeaders)

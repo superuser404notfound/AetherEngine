@@ -998,8 +998,7 @@ An item that brings only one of the two replaces both. The other one is cleared,
 The engine probes the item off the main actor, with the same routing a `load()` would use, and sets `.ready(join:)`:
 
 - **`.gapless`** when the item plays on the host that plays the current one, and on the FFmpeg host only if its sample rate and channel layout match too. The FFmpeg host's renderer would need a flush to change either, and a flush is a gap.
-- **`.fallback`** in every other case. The commonest is a pair split across hosts. A raw `.flac` always plays on the FFmpeg host, for example, while a `.m4a` usually plays on AVPlayer ([Audio-only files](formats.md#audio)).
-- **`.fallback`** also when either track goes to the receiver as bitstream passthrough (`audioBitstreamPassthrough`), even two AC-3 tracks in a row. Bursts across a join are unmeasured, and the receiver has to lock onto the stream again anyway ([Bitstream passthrough](formats.md#bitstream-passthrough-to-the-receiver-tvos-experimental)).
+- **`.fallback`** in every other case. The commonest is a pair split across hosts. A raw `.flac` always plays on the FFmpeg host, for example, while a `.m4a` usually plays on AVPlayer ([Audio-only files](formats.md#audio)). Bitstream passthrough is another (`audioBitstreamPassthrough`): when either track goes to the receiver as bursts, even two AC-3 tracks in a row, the item loads at the end. Bursts across a join are unmeasured, and the receiver has to lock onto the stream again anyway ([Bitstream passthrough](formats.md#bitstream-passthrough-to-the-receiver-tvos-experimental)). So does a TrueHD next track under `audioBitstreamPassthroughLossless` while tvOS has not yet been asked for the eight channels its transport needs. A load asks before it decides, but a preload cannot ask while another track plays.
 
 Two more cases only show later, and the slot moves from `.ready(join: .gapless)` to `.ready(join: .fallback)` when they do:
 

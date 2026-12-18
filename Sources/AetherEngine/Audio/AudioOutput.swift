@@ -501,8 +501,7 @@ final class AudioOutput: @unchecked Sendable {
         burstPause = BurstPause(cut: cut, revision: _clockCommandRevision)
         renderer.flush(fromSourceTime: cut) { [weak self] flushed in
             // Off this call: the handler may run inside flush(fromSourceTime:), with `lock` still held.
-            let owner = self
-            DispatchQueue.global(qos: .userInitiated).async {
+            DispatchQueue.global(qos: .userInitiated).async { [weak owner = self] in
                 owner?.burstCutAnswered(flushed, epoch: epoch)
             }
             EngineLog.emit("[AudioOutput] bitstream pause: queue cut \(String(format: "%.0f", lead * 1000)) ms ahead "
