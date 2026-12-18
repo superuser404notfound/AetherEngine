@@ -1545,7 +1545,7 @@ With the lossless option, only the frame that does not fit goes as its core, and
 | Sink, connected directly | TrueHD over eight channels | Same file in a player that writes through Remote IO |
 | --- | --- | --- |
 | Samsung HW-Q990F (the engine) | "Multichannel PCM" | Dolby Atmos |
-| Denon AVR-X1700H (a test app with the engine's recipe) | "Multi Ch In", no sound | not tried |
+| Denon AVR-X1700H (a test app with the engine's recipe) | "Multi Ch In", no sound | "M In", white noise (a test app with that player's recipe) |
 
 On the Samsung the HDMI side was the same for both players (eight channels, 192 kHz, "Passthrough" in the system log). The difference sits before it. The engine's `AVSampleBufferAudioRenderer` plays through an audio queue that tvOS runs through a time-stretcher even at speed 1, and two channels survive that bit for bit while eight do not. A 7.1 label was refused (-10851), and `audioTimePitchAlgorithm = .varispeed` did not help. A player that writes the eight channels through Remote IO (`AURemoteIO`, unlabelled Int16 at 192 kHz) got them through. So the engine does that too.
 
@@ -1553,7 +1553,19 @@ On the Samsung the HDMI side was the same for both players (eight channels, 192 
 
 Remote IO is built off the output's lock, on the first burst, and the renderer plays the bursts until it is attached. With Remote IO attached the renderer is muted for good, and a mute reaches Remote IO instead. If the session takes Remote IO away (an interruption, a media services reset), the renderer gets the bursts back, unmuted, and the log says `[RemoteIOBurst] lost`.
 
-The log shows what Remote IO got: `[RemoteIOBurst] AE#1302 started: 8 ch 192000 Hz Int16 in, hardware 8 ch 192000 Hz`. A hardware side with another count or rate is marked `MISMATCH`. CoreAudio would convert there, which the receiver cannot lock onto, so the bursts stay on the renderer. `resyncs` counts the jumps, `missing` the frames played idle because they were not stored yet.
+The log shows what Remote IO got: `[RemoteIOBurst] AE#1302 started: 8 ch 192000 Hz Int16 in, hardware 8 ch 192000 Hz`. A hardware side with another count or rate is marked `MISMATCH`. CoreAudio would convert there, which the receiver cannot lock onto, so the bursts stay on the renderer. A second line shows what the cycles did, every second for the first 15 s, every 30 s after, on every resync and once more at the stop:
+
+```
+[RemoteIOBurst] cycles=812 played=3110400 missing=2304 aligned=1536 resyncs=1 | idle cycles: noClock=0 rate=0 silenced=0 noData=0 | due=16.215 ring=[6.200, 24.180) clockRate=1.0000
+```
+
+- `played` counts the frames that came from the ring, `missing` the frames played idle because they were not stored yet, `aligned` the frames played idle after a resync (below), `resyncs` the jumps.
+- The idle cycles are cycles that played no stored frame at all, by reason: `noClock` (no clock read yet), `rate` (the clock not at speed 1, a pause included), `silenced` (a mute, or a speed the engine has not rebuilt the session for yet), `noData` (an empty ring, as after a seek).
+- `due` is the frame the last cycle asked for and `ring` the range stored, both in seconds on the renderer axis.
+
+A resync that lands inside a burst would hand the receiver half of one. The cycle plays idle frames up to the next burst preamble instead (Pa 0xF872, Pb 0x4E1F in the first two channels), on the same timing, so the stream after it stays where the clock says. With no preamble within 16384 frames it plays from the frame due. The idea and a first measurement came from mikhoeg-stack: on two-channel DTS-HD, waiting for the next complete burst cut the broken frames over a run of seeks from 156,450 to 24,886.
+
+`AETHER_BITSTREAM_REMOTEIO_SILENT_RENDERER` is a diagnostic. The renderer gets zeros of the same length instead of the bursts Remote IO takes, so Remote IO alone carries them into the mix. It tells whether the muted renderer still changes them on the way. If Remote IO does not start or is lost during the session, the session is silent.
 
 Measured with two channels, because no test setup here takes eight: AC-3 through Remote IO, forced on with the environment variable `AETHER_BITSTREAM_REMOTEIO`, showed "Dolby 5.1" on a Sonos Arc through a whole video, a seek without a dropout, and a pause like the renderer's (about 5 s back to "Dolby 5.1" after the resume). Whether the eight-channel transport reaches a receiver this way is for testers with one on the Apple TV's own port (AE#1302). `AETHER_BITSTREAM_REMOTEIO_OFFSET_MS` moves the bursts later (plus) or earlier (minus) against the picture, for a lip-sync check. Without it they are timed with the session's output latency.
 
