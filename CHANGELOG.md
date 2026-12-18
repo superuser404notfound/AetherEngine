@@ -10,6 +10,15 @@ the public-API contract.
 
 ## [Unreleased]
 
+### Changed
+
+- **TrueHD under `audioBitstreamPassthroughLossless` goes out through Remote IO (tvOS, experimental, AE#1302).**
+  The renderer's audio queue runs through a time-stretcher even at speed 1, and eight channels did not reach a
+  directly connected Samsung HW-Q990F or Denon AVR-X1700H bit for bit. The renderer now stays muted as the clock
+  for picture, seek and pause, and the bursts play from Remote IO in step with it. Checked with AC-3 forced onto
+  this output (`AETHER_BITSTREAM_REMOTEIO`) on a Sonos Arc: playback, seek and pause held "Dolby 5.1". The
+  eight-channel path itself still needs a receiver on the Apple TV's own port to confirm.
+
 ### Fixed
 
 - **DTS-HD under `audioBitstreamPassthroughLossless` drops to its core only for the frame that does not fit**
