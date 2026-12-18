@@ -339,6 +339,21 @@ final class SoftwarePlaybackHost {
         renderer.subtitleCompositor.update(cues: cues, enabled: enabled, delaySeconds: delaySeconds)
     }
 
+    // MARK: - Upscale window (Sodalite#118 follow-up)
+
+    /// See `SampleBufferRenderer.setWindowTransitionObserver`.
+    func setUpscaleWindowObserver(_ observer: (@Sendable () -> Void)?) {
+        renderer.setWindowTransitionObserver(observer)
+    }
+
+    func takeUpscaleWindowTransition(through seconds: Double) -> CGRect?? {
+        renderer.takeWindowTransition(through: seconds)
+    }
+
+    var nextUpscaleWindowTransitionSeconds: Double? { renderer.nextWindowTransitionSeconds }
+
+    var rendererSourceClock: (seconds: Double, rate: Double)? { renderer.sourceClock }
+
     // MARK: - Internals
 
     private let renderer: SampleBufferRenderer

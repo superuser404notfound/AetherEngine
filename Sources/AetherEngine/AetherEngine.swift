@@ -1287,6 +1287,7 @@ public final class AetherEngine: ObservableObject {
             updatePictureInPictureTracking()
             #endif
             updatePictureFit()
+            refreshUpscaleWindowRequest()
             nativeHost?.pictureInPictureActive = pictureInPictureActive
             // SW-PiP Phase C: flip the frame compositor with the PiP state so subtitles appear in the
             // window and never double-draw under the fullscreen host overlay.
@@ -2315,7 +2316,16 @@ public final class AetherEngine: ObservableObject {
         fillPictureScaling = scaling
         applyEffectiveVideoGravity()
         refreshFillTransform(animated: animated)
+        refreshUpscaleWindowRequest(afterAnimation: animated)
     }
+
+    /// The upscaler's window follows the zoom (Sodalite#118 follow-up); see `AetherEngine+UpscaleWindow`.
+    /// Bumped by every new request, so a delayed one that was overtaken is dropped.
+    var upscaleWindowRequestGeneration = 0
+    /// The loop that lays the software layer out to each frame's window on time, while transitions wait.
+    var upscaleWindowPresentationTask: Task<Void, Never>?
+    /// The last view pixel size a request was made for, so a layout pass that changed nothing is quiet.
+    var upscaleWindowViewPixels: CGSize?
 
     /// `.resizeAspect` while a fill area zooms the picture, the host's gravity otherwise.
     var effectiveVideoGravity: AVLayerVideoGravity { fillPictureArea == nil ? _videoGravity : .resizeAspect }

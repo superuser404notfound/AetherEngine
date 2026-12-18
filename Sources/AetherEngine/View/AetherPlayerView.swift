@@ -108,6 +108,13 @@ public final class AetherPlayerView: PlatformBaseView, HeldStillSurface {
     private var fillScaling: PictureScaling = .cover
     private var fillSoftwareSize: CGSize?
     private var videoRectObservation: NSKeyValueObservation?
+    /// The part of the picture the frame on the software layer shows, normalized to the picture, while the
+    /// upscaler windows it to the zoom (`UpscaleWindowTag`); nil for a whole frame. The layer is then laid
+    /// out to that part of the unzoomed picture, and the zoom carries it onto the screen pixels it was
+    /// scaled for.
+    private var presentedWindow: CGRect?
+    /// The window of the held still, taken from its own frame: the layer below may change meanwhile.
+    private var stillWindow: CGRect?
 
     /// Engine-internal. Shape the hosted software layer to the picture (`size` non-nil, PiP active) or
     /// back to the full view (nil). No-op for a layer that is not a sample buffer layer.
@@ -132,6 +139,41 @@ public final class AetherPlayerView: PlatformBaseView, HeldStillSurface {
         #endif
         updateClipping()
         applyLayerFrame()
+    }
+
+    /// Engine-internal. The window of the frame the software layer shows from now on (nil: the whole
+    /// picture). Applied at once, with no animation: the engine calls it on the frame the window starts at.
+    func setPresentedWindow(_ window: CGRect?) {
+        guard presentedWindow != window else { return }
+        presentedWindow = window
+        guard hostedLayer is AVSampleBufferDisplayLayer else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        #if canImport(AppKit)
+        hostedLayer?.autoresizingMask = layerAutoresizing
+        #endif
+        hostedLayer?.frame = hostedFrame
+        CATransaction.commit()
+    }
+
+    /// This view's size in pixels, for the upscaler's window.
+    var pixelSize: CGSize {
+        #if canImport(UIKit)
+        let scale = traitCollection.displayScale
+        #elseif canImport(AppKit)
+        let scale = window?.backingScaleFactor ?? 2
+        #endif
+        return CGSize(width: bounds.width * scale, height: bounds.height * scale)
+    }
+
+    /// Where `window` of the picture lies in this view before the zoom: that part of the aspect-fit plane.
+    /// nil while the picture's size is not known.
+    private func frame(ofWindow window: CGRect) -> CGRect? {
+        guard let size = fillSoftwareSize,
+              let plane = PictureFillGeometry.fitPlane(presentationSize: size, bounds: bounds.size) else { return nil }
+        return CGRect(x: bounds.minX + plane.minX + window.minX * plane.width,
+                      y: bounds.minY + plane.minY + window.minY * plane.height,
+                      width: window.width * plane.width, height: window.height * plane.height)
     }
 
     /// Engine-internal. Zoom the hosted layers so `area` of the picture covers (or fits) this view
@@ -237,7 +279,7 @@ public final class AetherPlayerView: PlatformBaseView, HeldStillSurface {
     /// drag, and the next layout pass fits it.
     private var layerAutoresizing: CAAutoresizingMask {
         if pictureArea != nil { return [] }
-        return pictureFit == nil
+        return pictureFit == nil && presentedWindow == nil
             ? [.layerWidthSizable, .layerHeightSizable]
             : [.layerMinXMargin, .layerMaxXMargin, .layerMinYMargin, .layerMaxYMargin]
     }
@@ -299,7 +341,15 @@ public final class AetherPlayerView: PlatformBaseView, HeldStillSurface {
     private var hostedFrame: CGRect {
         guard let sample = hostedLayer as? AVSampleBufferDisplayLayer else { return bounds }
         if let pictureArea { return Self.pictureAreaFrame(pictureArea) }
+        // A PiP fit shapes the layer for the system window, which shows the frame as it is.
+        if pictureFit == nil, let window = presentedWindow, let framed = frame(ofWindow: window) { return framed }
         return Self.hostedFrame(in: bounds, fitting: pictureFit, gravity: sample.videoGravity)
+    }
+
+    /// The held still's frame: its own window's part of the plane, or the whole view.
+    private var stillFrame: CGRect {
+        guard pictureFit == nil, let window = stillWindow, let framed = frame(ofWindow: window) else { return bounds }
+        return framed
     }
 
     private func applyLayerFrame() {
@@ -318,7 +368,8 @@ public final class AetherPlayerView: PlatformBaseView, HeldStillSurface {
         CATransaction.setDisableActions(true)
         hostedLayer?.frame = hostedFrame
         overlayLayer?.frame = bounds
-        presenter.layout(bounds)
+        presenter.layout(stillFrame)
+        bindingEngine?.boundViewDidLayout(self)
         #if canImport(UIKit)
         if let resize {
             for (sublayer, old) in zip(followed, before) {
@@ -357,6 +408,8 @@ public final class AetherPlayerView: PlatformBaseView, HeldStillSurface {
         layer.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
         #endif
         hostedLayer = layer
+        // A new layer has shown no windowed frame yet.
+        presentedWindow = nil
         #if canImport(AppKit)
         layer.autoresizingMask = layerAutoresizing
         #endif
@@ -399,6 +452,7 @@ public final class AetherPlayerView: PlatformBaseView, HeldStillSurface {
         fillArea = nil
         fillScaling = .cover
         fillSoftwareSize = nil
+        presentedWindow = nil
         videoRectObservation = nil
         applyFillTransform(animated: false)
         updateClipping()
@@ -419,12 +473,15 @@ public final class AetherPlayerView: PlatformBaseView, HeldStillSurface {
     @discardableResult
     func showStill(_ frame: CVPixelBuffer, gravity: AVLayerVideoGravity, isHDR: Bool) -> Bool {
         let host: CALayer? = layer
-        return presenter.show(frame, gravity: gravity, isHDR: isHDR, mount: .sublayer(of: host, bounds: bounds))
+        // A windowed upscale frame shows only its window, and lies where that part of the picture does.
+        stillWindow = UpscaleWindowTag.read(from: frame)?.window
+        return presenter.show(frame, gravity: gravity, isHDR: isHDR, mount: .sublayer(of: host, bounds: stillFrame))
     }
 
     func showCompositorStill(file: URL, pastFirstFrameBy offset: Double, gravity: AVLayerVideoGravity,
                              budgetSeconds: Double, deletesFileOnClear: Bool) async -> Bool {
         let host: CALayer? = layer
+        stillWindow = nil
         return await presenter.show(file: file, pastFirstFrameBy: offset, gravity: gravity,
                                     mount: .sublayer(of: host, bounds: bounds), budgetSeconds: budgetSeconds,
                                     deletesFileOnClear: deletesFileOnClear)

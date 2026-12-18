@@ -55,6 +55,9 @@ final class FrameUpscaler: @unchecked Sendable {
         /// runs now.
         case degraded(UpscalePlan, reason: String, stats: Stats)
         case disabled(reason: String, stats: Stats)
+        /// The stage switched to a window for the view's zoom, or back to the whole frame (`plan.window`
+        /// nil). Not a rung: `degraded` is whatever it was.
+        case window(UpscalePlan, degraded: Bool)
     }
 
     static let budgetWindow = 48
@@ -161,6 +164,15 @@ final class FrameUpscaler: @unchecked Sendable {
     var runsLineArtRestore: Bool { processLock.lock(); defer { processLock.unlock() }; return lineArtRestores }
     /// nil while `buildQueue` builds it.
     private var stage: Stage?
+    /// The zoom the view applies, while there is one; `begin` windows the stage to it
+    /// (`UpscaleRouteDecision.windowPlan`). Guarded by `processLock`.
+    private var windowRequest: UpscaleWindowRequest?
+    /// The whole-frame stage, kept built while a windowed one runs, so the zoom's end switches back
+    /// without building EWA, line art or the ML session again.
+    private var parkedStage: Stage?
+    /// Set once a windowed stage could not be built or overran: the zoom goes back to the compositor for
+    /// the rest of the session, and nothing is counted against the whole-frame stage.
+    private var windowRefused = false
     private var lastPassThroughNote: String?
     private var recentTimes: [StageTimes] = []
     /// When the last frame entered `begin`, for the idle check; nil before the first.
@@ -303,6 +315,16 @@ final class FrameUpscaler: @unchecked Sendable {
         }
     }
 
+    /// The zoom the bound view applies to the picture, nil for none. The next frame switches the stage:
+    /// to one Lanczos pass from the visible window while there is a zoom, back to the whole-frame stage
+    /// when it ends. Each windowed frame carries its window (`UpscaleWindowTag`), so the renderer can
+    /// lay the layer out to it from the frame on that the window applies to.
+    func setWindowRequest(_ request: UpscaleWindowRequest?) {
+        processLock.lock()
+        windowRequest = request
+        processLock.unlock()
+    }
+
     /// The overrun budget per frame, from the live frame interval.
     var frameBudgetMs: Double {
         processLock.lock(); defer { processLock.unlock() }
@@ -378,6 +400,7 @@ final class FrameUpscaler: @unchecked Sendable {
             guard rebuild(for: input, width: picture.width, height: picture.height) else { return .passThrough }
         }
         applyRememberedOverrun()
+        applyWindow(input: input, picture: picture)
         guard !isDisabled, let stage else { return .passThrough }
         lastPassThroughNote = nil
 
@@ -395,6 +418,7 @@ final class FrameUpscaler: @unchecked Sendable {
             recordFailure(error)
             return .passThrough
         }
+        stage.tagWindow(on: encoded.output)
         guard let work = encoded.work else {
             times.total = elapsedMs(since: start)
             recordSuccess(times, stage: stage)
@@ -443,8 +467,9 @@ final class FrameUpscaler: @unchecked Sendable {
                          original: CVPixelBuffer, times: StageTimes, start: UInt64) -> PipelinedFrameStage.Begun {
         processLock.lock()
         defer { processLock.unlock() }
-        // A stage replaced while the pass ran (a fallback, a rebuild) is not the one to encode on.
-        guard ran === stage, !isDisabled else { return .passThrough }
+        // A stage replaced while the pass ran (a fallback, a rebuild) is not the one to encode on. One parked
+        // for a zoom still is: its frame is whole and goes out as one, ahead of the windowed frames.
+        guard ran === stage || ran === parkedStage, !isDisabled else { return .passThrough }
         var times = times
         do {
             let mlOut = try result.get().value
@@ -531,6 +556,9 @@ final class FrameUpscaler: @unchecked Sendable {
     // MARK: - Rebuild and pass-through
 
     private func rebuild(for input: CVPixelBuffer, width: Int, height: Int) -> Bool {
+        // The window follows the new size from the whole-frame plan built here.
+        parkedStage?.release()
+        parkedStage = nil
         // The options decide the scaler for the new size, unless an overrun already moved the stage down.
         if fellBack {
             // A line-art fallback picks per size by the fallback's own rule, so a later 720p size runs Lanczos.
@@ -692,7 +720,9 @@ final class FrameUpscaler: @unchecked Sendable {
         if recentTimes.count == Self.budgetWindow, windowMean.total > budgetMs {
             let over = String(format: "%.2f ms mean over %d frames against %.2f ms",
                               windowMean.total, Self.budgetWindow, budgetMs)
-            if stage.plan.scaler == .lineArt, lineArtRestores {
+            if stage.plan.window != nil {
+                refuseWindow(reason: "over budget, " + over)
+            } else if stage.plan.scaler == .lineArt, lineArtRestores {
                 dropLineArtRestore(over: over, window: windowMean, plan: stage.plan)
             } else if stage.plan.scaler == .lineArt {
                 fallBackFromLineArt(over: over, window: windowMean, plan: stage.plan)
@@ -842,6 +872,8 @@ final class FrameUpscaler: @unchecked Sendable {
     private func switchStage(to plan: UpscalePlan, reason: String) {
         stage?.release()
         stage = nil
+        parkedStage?.release()
+        parkedStage = nil
         buildGeneration += 1
         var published = plan
         if let buildQueue {
@@ -891,6 +923,11 @@ final class FrameUpscaler: @unchecked Sendable {
             return
         }
         if consecutiveFailures >= Self.maxConsecutiveFailures {
+            if stage?.plan.window != nil {
+                consecutiveFailures = 0
+                refuseWindow(reason: "\(Self.maxConsecutiveFailures) consecutive failures, last: \(error)")
+                return
+            }
             if error is MLPassFailure, fallBackFromMLFailure(error) { return }
             disable(reason: "\(consecutiveFailures) consecutive failures, last: \(error)")
         }
@@ -932,6 +969,80 @@ final class FrameUpscaler: @unchecked Sendable {
                        category: .swPlayback)
         handler?(.disabled(reason: reason, stats: stats))
         stage?.release()
+        parkedStage?.release()
+    }
+
+    // MARK: - Window
+
+    /// Switches the stage to the window the request asks for, or back to the whole frame. With
+    /// `processLock` held, before the frame is encoded. A windowed stage builds in a few milliseconds
+    /// (Lanczos taps, kernels already compiled), so it is built on this thread; the whole-frame stage stays
+    /// built beside it (`parkedStage`).
+    private func applyWindow(input: CVPixelBuffer, picture: PictureRegion) {
+        guard let current = stage else { return }
+        let wanted: UpscalePlan? = windowRefused ? nil : windowRequest.flatMap { request in
+            let sar = Self.pixelAspectRatio(of: input)
+            let display = CGSize(width: initialPlan.displayWidth, height: initialPlan.displayHeight)
+            return UpscaleRouteDecision.windowPlan(
+                source: SourceGeometry(width: picture.width, height: picture.height, sarNum: sar.0, sarDen: sar.1),
+                area: request.area, scaling: request.scaling, box: request.outputBox(display: display),
+                display: display)
+        }
+        if let wanted {
+            guard current.plan != wanted else { return }
+            let whole = current.plan.window == nil ? current : parkedStage
+            guard let whole else { return }
+            let built: Stage
+            do {
+                built = try Stage(plan: wanted, gpu: gpu, wholeFrame: whole.plan)
+            } catch {
+                refuseWindow(reason: "windowed stage not built: \(error)")
+                return
+            }
+            if current !== whole { current.release() }
+            parkedStage = whole
+            stage = built
+            noteWindowSwitch(to: built.plan, from: whole.plan)
+        } else if current.plan.window != nil {
+            leaveWindow()
+        }
+    }
+
+    /// Back to the parked whole-frame stage. With `processLock` held.
+    private func leaveWindow() {
+        guard let windowed = stage, windowed.plan.window != nil, let whole = parkedStage else { return }
+        windowed.release()
+        parkedStage = nil
+        stage = whole
+        noteWindowSwitch(to: whole.plan, from: windowed.plan)
+    }
+
+    /// A windowed stage that cannot run: the zoom stays the compositor's for the session. Not a failure of
+    /// the whole-frame stage, so nothing is remembered and nothing degrades.
+    private func refuseWindow(reason: String) {
+        windowRefused = true
+        EngineLog.emit("[Upscale] window refused (\(reason)): the zoom stays in the compositor", category: .swPlayback)
+        leaveWindow()
+    }
+
+    private func noteWindowSwitch(to plan: UpscalePlan, from previous: UpscalePlan) {
+        recentTimes.removeAll()
+        stageFrames = 0
+        timingLines = 0
+        if let window = plan.window {
+            EngineLog.emit("[Upscale] window: \(plan.sourceWidth)x\(plan.sourceHeight) [\(window)] -> "
+                           + "\(plan.targetWidth)x\(plan.targetHeight) (Lanczos, one pass; whole frame "
+                           + "\(previous.targetWidth)x\(previous.targetHeight))", category: .swPlayback)
+        } else {
+            EngineLog.emit("[Upscale] window ended: whole frame \(plan.sourceWidth)x\(plan.sourceHeight) -> "
+                           + "\(plan.targetWidth)x\(plan.targetHeight)", category: .swPlayback)
+        }
+        stateLock.lock()
+        _deliveredPlan = plan
+        let degradedNow = _isDegraded
+        let handler = _onEvent
+        stateLock.unlock()
+        handler?(.window(plan, degraded: degradedNow))
     }
 }
 
@@ -1048,11 +1159,19 @@ private final class Stage {
     private let afterMLScaler: LanczosPlaneScaler?
     private var outputPools: [OSType: CVPixelBufferPool] = [:]
     private var cropPools: [OSType: CVPixelBufferPool] = [:]
+    /// What a windowed stage attaches to its frames; nil for a whole-frame stage.
+    private let windowTag: UpscaleWindowTag?
 
     /// `restores` picks the line-art stage's top rung (restore pass and highlight clamp) for a `.lineArt`
-    /// plan. An `.automatic` plan without an ML pass runs as its `withoutMLPass` Lanczos plan.
-    init(plan: UpscalePlan, gpu: GPU, restores: Bool = true) throws {
+    /// plan. An `.automatic` plan without an ML pass runs as its `withoutMLPass` Lanczos plan. A windowed
+    /// plan names the whole-frame plan it stands in for, whose target is the picture's size on screen.
+    init(plan: UpscalePlan, gpu: GPU, restores: Bool = true, wholeFrame: UpscalePlan? = nil) throws {
         self.gpu = gpu
+        windowTag = plan.window.map { window in
+            let whole = wholeFrame ?? plan
+            return UpscaleWindowTag(window: window.normalized(toWidth: plan.sourceWidth, height: plan.sourceHeight),
+                                    logicalSize: CGSize(width: whole.targetWidth, height: whole.targetHeight))
+        }
         let plan = plan.scaler == .automatic && plan.mlScale == nil ? plan.withoutMLPass : plan
         // EWA that cannot be built (a kernel past the device's thread or threadgroup-memory limits) runs the
         // separable Lanczos-3 instead of costing the stage, and the plan says so, so nothing remembers the
@@ -1134,6 +1253,11 @@ private final class Stage {
     deinit { release() }
 
     func release() { ml?.end() }
+
+    /// Marks `output` with this stage's window, if it has one.
+    func tagWindow(on output: CVPixelBuffer) {
+        windowTag?.attach(to: output)
+    }
 
     var abandonedMLPasses: Int { ml?.abandonedCount ?? 0 }
 
