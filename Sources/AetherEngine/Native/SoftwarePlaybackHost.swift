@@ -319,9 +319,15 @@ final class SoftwarePlaybackHost {
     /// point it uses for `AVPlayerLayer`.
     var displayLayer: AVSampleBufferDisplayLayer { renderer.displayLayer }
 
-    /// Whether load selected VideoToolbox rather than libavcodec / dav1d for video decoding.
-    /// Only meaningful after load has returned successfully.
-    var usesHardwareVideoDecoder: Bool { videoDecoder is HardwareVideoDecoder || decodesDualLayer }
+    /// Whether VideoToolbox decodes the video, through its own decoders or libavcodec's hwaccel, rather than
+    /// libavcodec / dav1d on the CPU. Only meaningful after load has returned successfully.
+    var usesHardwareVideoDecoder: Bool {
+        videoDecoder is HardwareVideoDecoder || decodesDualLayer
+            || (videoDecoder as? SoftwareVideoDecoder)?.decodesInVideoToolbox == true
+    }
+
+    /// Sodalite#276: the hwaccel's frames started or stopped coming from VideoToolbox, off-main.
+    nonisolated(unsafe) var onHardwareVideoDecodeChange: (@Sendable () -> Void)?
 
     /// AE#711 follow-up: the picture on screen now, read back from the renderer before a rebuild's
     /// `stop()` flushes it, so the engine can hold it over the new host's startup. Falls back to the
@@ -1857,6 +1863,9 @@ final class SoftwarePlaybackHost {
         }
         videoDecoder.onDecodedFormat = { [weak self] format in
             self?.onDecodedVideoFormat?(format)
+        }
+        (videoDecoder as? SoftwareVideoDecoder)?.onVideoToolboxDecodeChange = { [weak self] _ in
+            self?.onHardwareVideoDecodeChange?()
         }
         // Both VideoToolbox decoders, the dual-layer one included: its two sessions can be lost the same way.
         (videoDecoder as? any VideoSessionRebuilding)?.onSessionLost = { [weak self] in

@@ -1485,7 +1485,7 @@ It is per engine instance, so several engines at once can be told apart without 
 1. **`.profile7ToProfile81`** is a Profile 7 source played on a display presenting Dolby Vision. `$videoFormat` reads `.dolbyVision` and `$sourceDVProfile` keeps 7, so a label can say "P7 -> P8.1". The conversion drops the enhancement layer.
 2. **`$sourceVideoCodecName`.** The probe-free remote-HLS bypass maps it back from the item's video sample type, which is why it answers on every route. It answers a different question than `$activeVideoDecoder`: a codec has several decoders, and which one runs depends on the hardware.
 3. **`$sourceContainerFormat`** is nil on the remote-HLS bypass, where AVFoundation opens the source and there is no libav context to ask. It is the container that ARRIVED. On a remux or transcode session, that is not the one a host's library metadata describes.
-4. **Decoder names.** The software playback host can use VideoToolbox for HEVC. Then `$activeVideoDecoder` reports `VideoToolbox HEVC (HW)` on load and reload, even though `playbackBackend` is `.software`. Show `$activeAudioDecoder`, but classify on `$audioDelivery`: a label cannot tell a source without audio from a source whose audio was dropped.
+4. **Decoder names.** The software playback host can use VideoToolbox for HEVC, and through libavcodec's hwaccel for H.264. Then `$activeVideoDecoder` reports `VideoToolbox HEVC (HW)` or `VideoToolbox H264 (HW)` on load and reload, even though `playbackBackend` is `.software`. When the hwaccel falls back to the CPU mid-session, the label changes to `libavcodec ... (SW)`. Show `$activeAudioDecoder`, but classify on `$audioDelivery`: a label cannot tell a source without audio from a source whose audio was dropped.
 
 #### Presented format
 

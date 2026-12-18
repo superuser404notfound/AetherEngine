@@ -29,6 +29,12 @@ the public-API contract.
 
 ### Fixed
 
+- **`activeVideoDecoder` names VideoToolbox when the hwaccel decodes (Sodalite#276, reported by classicjazz).**
+  H.264 and HEVC that the software host decodes through libavcodec's VideoToolbox hwaccel (under the upscaler,
+  the tone map or `softwarePathHardwareDecode`) were labelled `libavcodec H264 (SW)`, while the log showed
+  `first hardware frame`. The label now reads `VideoToolbox H264 (HW)` and changes back to `(SW)` when
+  VideoToolbox refuses the stream or the decoder falls back to the CPU.
+
 - **A `.fastZap` live join of a raw stream that opens with a backlog starts near the live point again.** Since 7.71.0
   the first manifest could go out at two segments while an IPTV panel's connect backlog was still landing. AVPlayer
   started at the window's head, the rest of the backlog landed ahead of it, and the session played the backlog minus

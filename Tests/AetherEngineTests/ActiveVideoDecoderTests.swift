@@ -19,12 +19,14 @@ struct ActiveVideoDecoderTests {
         FileManager.default.fileExists(atPath: fixture(name).path)
     }
 
-    private func checkLoadAndReload(_ name: String, label: String, requiresFrames: Bool = false) async throws {
+    private func checkLoadAndReload(_ name: String, label: String, requiresFrames: Bool = false,
+                                    hardwareDecode: Bool = false) async throws {
         let engine = try AetherEngine()
         defer { engine.stop() }
         var options = LoadOptions()
         options.preferredDecodePath = .software
         options.suppressDisplayCriteria = true
+        options.softwarePathHardwareDecode = hardwareDecode
         // A seekable custom source makes reloadAtCurrentPosition exercise the separate
         // reloadWithAudioOverride path, rather than calling the initial URL load again.
         let reader = DataIOReader(data: try Data(contentsOf: Self.fixture(name)))
@@ -66,6 +68,21 @@ struct ActiveVideoDecoderTests {
         let label = VTIsHardwareDecodeSupported(kCMVideoCodecType_VP9)
             ? "VideoToolbox VP9 (HW)" : "libavcodec VP9 (SW)"
         try await checkLoadAndReload("vp9.webm", label: label, requiresFrames: true)
+    }
+
+    // Sodalite#276: the hwaccel decoded on VideoToolbox while Stats for Nerds said libavcodec.
+    @Test("H.264 through the VideoToolbox hwaccel reports VideoToolbox",
+          .enabled(if: hasFixture("sdr-h264.mp4") && VTIsHardwareDecodeSupported(kCMVideoCodecType_H264)),
+          .timeLimit(.minutes(3)))
+    func hwaccelH264() async throws {
+        try await checkLoadAndReload("sdr-h264.mp4", label: "VideoToolbox H264 (HW)",
+                                     requiresFrames: true, hardwareDecode: true)
+    }
+
+    @Test("H.264 without the hwaccel reports libavcodec",
+          .enabled(if: hasFixture("sdr-h264.mp4")), .timeLimit(.minutes(3)))
+    func softwareH264() async throws {
+        try await checkLoadAndReload("sdr-h264.mp4", label: "libavcodec H264 (SW)", requiresFrames: true)
     }
 
     @Test("AV1 still reports dav1d",

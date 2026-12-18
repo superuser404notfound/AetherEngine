@@ -2694,6 +2694,13 @@ extension AetherEngine {
                 self.decodedVideoFormat = format
             }
         }
+        host.onHardwareVideoDecodeChange = { [weak self, weak host] in
+            Task { @MainActor in
+                guard let self, let host, self.softwareHost === host else { return }
+                self.activeVideoDecoder = Self.videoDecoderLabel(
+                    codecID: self.lastDetectedVideoCodec, isSoftware: !host.usesHardwareVideoDecoder)
+            }
+        }
         host.onClockHoldTransition = { [weak self, weak host] transition in
             Task { @MainActor in
                 guard let self, let host, self.softwareHost === host else { return }
