@@ -768,6 +768,77 @@ struct LiveJoinConnectBacklogTests {
         #expect(s.provider.servedLiveItemAxisOutputSeconds == 0)
     }
 
+    /// Pauses the first placing playlist after its last byte, before its publish, until released, and
+    /// counts the media playlist writes that have started.
+    private final class PlacingWritePause: @unchecked Sendable {
+        private let lock = NSLock()
+        private let gate = DispatchSemaphore(value: 0)
+        private var pausedOnce = false
+        private var isPaused = false
+        private var released = false
+        private var started = 0
+
+        var paused: Bool { lock.lock(); defer { lock.unlock() }; return isPaused }
+        var writesStarted: Int { lock.lock(); defer { lock.unlock() }; return started }
+
+        func didStart() { lock.lock(); started += 1; lock.unlock() }
+
+        func written() {
+            lock.lock()
+            let pauses = !pausedOnce && !released
+            pausedOnce = true
+            if pauses { isPaused = true }
+            lock.unlock()
+            // A deadline past the suite's time limit: the test releases the write on every exit.
+            if pauses { _ = gate.wait(timeout: .now() + 600) }
+        }
+
+        func release() {
+            lock.lock()
+            let first = !released
+            released = true
+            lock.unlock()
+            if first { gate.signal() }
+        }
+    }
+
+    @Test("Of two playlists that could place the item, the one written first places it, whichever thread publishes first")
+    func firstWrittenPlaylistPlacesTheItem() async throws {
+        let s = try await servedShallowWindow()
+        defer { s.close() }
+        let answers = Answers()
+        s.provider.requestFirstLiveWindowPlacement { answers.add($0) }
+        s.provider.armLiveItemAxisStatement()
+        let server = HLSLocalServer(provider: s.provider)
+        let pause = PlacingWritePause()
+        server.placingPlaylistWrittenForTesting = { pause.written() }
+        server.mediaPlaylistWriteForTesting = { _, _, write in pause.didStart(); return write() }
+        try server.start()
+        defer { server.stop() }
+        defer { pause.release() }
+        let route = "/\(server.pathToken)"
+
+        // The five-segment playlist goes out whole, and its thread stops before it publishes.
+        let shallow = await LoopbackClient.open(port: server.port, method: "GET", path: "\(route)/media.m3u8")
+        defer { shallow.close() }
+        try await waitFor { pause.paused }
+
+        // A second GET builds a nine-segment playlist meanwhile. It must not reach the client, or place
+        // the item, before the first one has published.
+        for index in 5...8 { s.cut(index) }
+        let deep = Task { await LoopbackClient.status(port: server.port, method: "GET", path: "\(route)/media.m3u8") }
+        try await waitFor { pause.writesStarted == 2 }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(answers.all.isEmpty, "the deep playlist did not overtake the shallow one")
+
+        pause.release()
+        #expect(await deep.value == 200)
+        try await waitFor { !answers.all.isEmpty }
+        #expect(answers.all.count == 1)
+        #expect(answers.all.first?.entryCount == 5, "AVPlayer received the shallow playlist first")
+        #expect(answers.all.first?.joinsPastHead == false)
+    }
+
     @Test("The placement counts only the segments the playlist lists, from the window it actually serves")
     func placementCountsWhatThePlaylistLists() async throws {
         // An 8 s DVR window: two 2 s GOPs, then eight 1 s GOPs. The window sized on the observed cadence

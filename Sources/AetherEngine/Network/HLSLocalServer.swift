@@ -1537,23 +1537,22 @@ final class HLSLocalServer: @unchecked Sendable {
                 EngineLog.emit("[HLSLocalServer] media.m3u8 tail:\n\(tail)",
                                category: .hlsServer, level: .verbose)
             }
-            let write = {
-                self.send200(fd: fd, path: normalizedPath, data: Data(body.utf8),
-                             contentType: "application/vnd.apple.mpegurl")
-            }
-            #if DEBUG
-            let written = mediaPlaylistWriteForTesting.map { $0(fd, "\(parts[0]) \(route.path)", write) }
-                ?? write()
-            #else
-            let written = write()
-            #endif
             // AVPlayer placed its item against the playlist it received, so the placement is published
             // only once a GET has written it whole. A write that failed, or a HEAD, leaves the request
             // armed for the next response.
-            if written, parts[0] == "GET", let candidate = response.firstLiveWindow {
-                provider?.publishFirstLiveWindow(candidate)
+            let placing = parts[0] == "GET" ? response.firstLiveWindow : nil
+            let write = {
+                guard let placing else {
+                    return self.send200(fd: fd, path: normalizedPath, data: Data(body.utf8),
+                                        contentType: "application/vnd.apple.mpegurl")
+                }
+                return self.sendPlacingPlaylist(fd: fd, path: normalizedPath, body: body, candidate: placing)
             }
-            return written
+            #if DEBUG
+            return mediaPlaylistWriteForTesting.map { $0(fd, "\(parts[0]) \(route.path)", write) } ?? write()
+            #else
+            return write()
+            #endif
 
         case let p where p.hasPrefix("/subs_") && p.hasSuffix(".m3u8"):
             // #15: windowed subtitle media playlist, one WebVTT segment per video segment.
@@ -1946,6 +1945,79 @@ final class HLSLocalServer: @unchecked Sendable {
                     }
                 }
             }
+        }
+    }
+
+    /// Two connections can each write a playlist that would place the item. The one whose last byte
+    /// reached the socket first is the one AVPlayer received first, so its last byte and its publish
+    /// happen together under this lock (PR #1289 review). Without it, a thread could pause between its
+    /// write and its publish while the other connection wrote and published a different window.
+    private let placingPlaylistLock = NSLock()
+
+    #if DEBUG
+    private var _placingPlaylistWrittenForTesting: (@Sendable () -> Void)?
+    /// TEST-ONLY: runs after a placing playlist's last byte, before its publish, with
+    /// `placingPlaylistLock` held, so a test can pause there and race a second write against it.
+    var placingPlaylistWrittenForTesting: (@Sendable () -> Void)? {
+        get { stateLock.lock(); defer { stateLock.unlock() }; return _placingPlaylistWrittenForTesting }
+        set { stateLock.lock(); _placingPlaylistWrittenForTesting = newValue; stateLock.unlock() }
+    }
+    #endif
+
+    /// `send200` for a playlist that can place the item, publishing it once it is written whole. Every
+    /// send is nonblocking and made under `placingPlaylistLock`. A full socket buffer releases the lock
+    /// and waits for room outside it, so a client that stops reading never holds up another connection.
+    private func sendPlacingPlaylist(fd: Int32, path: String, body: String,
+                                     candidate: FirstLiveWindowCandidate) -> Bool {
+        let bodyData = Data(body.utf8)
+        var data = Self.responseHeader(status: "200 OK", contentLength: bodyData.count,
+                                       contentType: "application/vnd.apple.mpegurl")
+        data.append(bodyData)
+        EngineLog.emit("[HLSLocalServer] -> 200 \(path) bytes=\(bodyData.count) type=application/vnd.apple.mpegurl",
+                       category: .hlsServer, level: .verbose)
+        #if DEBUG
+        let writtenHook = placingPlaylistWrittenForTesting
+        #endif
+        let total = data.count
+        var written = 0
+        while true {
+            placingPlaylistLock.lock()
+            let n = data.withUnsafeBytes { raw -> Int in
+                guard let base = raw.baseAddress else { return -1 }
+                return send(fd, base.advanced(by: written), total - written, MSG_DONTWAIT)
+            }
+            let err = n < 0 ? errno : 0
+            if n > 0 {
+                written += n
+                if written == total {
+                    #if DEBUG
+                    writtenHook?()
+                    #endif
+                    provider?.publishFirstLiveWindow(candidate)
+                    placingPlaylistLock.unlock()
+                    bumpBytesSent(total)
+                    return true
+                }
+                placingPlaylistLock.unlock()
+                continue
+            }
+            placingPlaylistLock.unlock()
+            if n < 0, err == EINTR { continue }
+            if n < 0, err == EAGAIN || err == EWOULDBLOCK {
+                var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+                if poll(&pfd, 1, -1) < 0 {
+                    let pollErr = errno
+                    if pollErr == EINTR { continue }
+                    EngineLog.emit("[HLSLocalServer] poll failed for \(path): errno=\(pollErr)",
+                                   category: .hlsServer)
+                    return false
+                }
+                continue
+            }
+            EngineLog.emit(n == 0 ? "[HLSLocalServer] send returned 0 for \(path)"
+                                  : "[HLSLocalServer] send failed for \(path): errno=\(err)",
+                           category: .hlsServer)
+            return false
         }
     }
 
