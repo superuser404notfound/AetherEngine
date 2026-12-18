@@ -269,17 +269,21 @@ struct Issue281ColdStartRoundTripTests {
         _ = read(reader, 1 * 1024 * 1024)
 
         reader.markOpenPhaseFinished()
+        #expect(reader.headSpanBytesForTesting > 0, "the open phase kept no head, so this test proves nothing")
 
         let farOffset = fileSize / 2
         #expect(reader.seek(offset: farOffset, whence: SEEK_SET) == farOffset)
         _ = read(reader, 64 * 1024)
-        let requestsAfterSeek = server.rangeRequestCount
+
+        // Checked on the head itself, not by counting requests: the seek's reconnect spills the
+        // window's complete 4 MB blocks to the detour cache. When a loaded runner lets the data
+        // connection pass 4 MB before the seek, that cache holds byte 4096 and the return below
+        // costs no request, head or no head (AE#1294).
+        #expect(reader.headSpanBytesForTesting == 0, "the head was still retained after the open phase ended")
 
         #expect(reader.seek(offset: 4096, whence: SEEK_SET) == 4096)
-        _ = read(reader, 32 * 1024)
-
-        #expect(server.rangeRequestCount > requestsAfterSeek,
-                "the head was still retained after the open phase ended")
+        #expect(read(reader, 32 * 1024) == 32 * 1024)
+        #expect(reader.headSpanBytesForTesting == 0, "a read after the open phase rebuilt the head")
     }
 
     /// Suffix ranges are not universally implemented. An origin that does not do them answers the

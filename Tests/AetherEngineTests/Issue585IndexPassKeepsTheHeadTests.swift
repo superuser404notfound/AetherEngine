@@ -70,17 +70,17 @@ struct Issue585IndexPassKeepsTheHeadTests {
         reader.markOpenPhaseFinished()
         reader.beginIndexPass()
         reader.endIndexPass()
+        #expect(reader.headSpanBytesForTesting > 0, "the open phase collected no head")
 
-        // Playback moving away, which is what the drop rule exists for.
+        // Playback moving away, which is what the drop rule exists for. Checked on the head itself,
+        // not on a request count, for the reason in AE#1294.
         let farOffset = fileSize / 2
         #expect(reader.seek(offset: farOffset, whence: SEEK_SET) == farOffset)
         _ = read(reader, 64 * 1024)
-        let requestsAfterSeek = server.rangeRequestCount
+        #expect(reader.headSpanBytesForTesting == 0, "the head outlived the index pass")
 
         #expect(reader.seek(offset: 4096, whence: SEEK_SET) == 4096)
-        _ = read(reader, 32 * 1024)
-
-        #expect(server.rangeRequestCount > requestsAfterSeek,
-                "the head outlived the index pass: \(server.requestedRanges)")
+        let got = read(reader, 32 * 1024)
+        #expect(got == 32 * 1024, "the read back at the head returned \(got)")
     }
 }
