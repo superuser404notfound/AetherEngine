@@ -128,6 +128,7 @@ H.264, and HEVC whose `hvcC` does not open a `HardwareVideoDecoder` session (in-
 - HEVC whose config record VideoToolbox refused a hardware session for stays on the CPU (HEVC Rext on an A10X or an Intel Mac). libavcodec only enables hardware for HEVC instead of requiring it, so the hwaccel would open Apple's software HEVC decoder, which is slower than libavcodec and never fails, so the fallback never fires. A record the probe cannot judge (Annex-B, in-band parameter sets) still tries the hwaccel.
 - The hardware context decodes on one thread. The VideoToolbox hwaccel is not thread-safe, so libavcodec's frame threading would run it one frame at a time anyway, and each extra thread only adds a frame of delay and one more hardware surface in flight.
 - `[SWDecoder] VideoToolbox hwaccel did not open` says when the hardware context failed to open and the session runs on the CPU.
+- `activeVideoDecoder` says `VideoToolbox H264 (HW)` (or `HEVC`) while the hwaccel decodes. It reads that from the open on, and switches to `libavcodec ... (SW)` when VideoToolbox refuses the stream or the decoder falls back (`SoftwareVideoDecoder.onVideoToolboxDecodeChange`). Before Sodalite#276 it said `(SW)` for every hwaccel session.
 
 The option is off by default: it trades a CPU decode the device can keep up with for one more session on the hardware decoder. A 2160p50 HEVC live channel on an A10X Apple TV is the case it is for: libavcodec reaches 35 to 38 fps there.
 
