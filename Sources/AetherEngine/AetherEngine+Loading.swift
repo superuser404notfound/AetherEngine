@@ -556,6 +556,9 @@ extension AetherEngine {
 
         // Audit LOAD-203: this route never subscribes to a stereo refusal, so a kept host must not still be armed.
         host.armStereoRefusalFallback(false)
+        host.onExternalTimeJump = { [weak self] itemSeconds in
+            self?.handleExternalNativeJump(itemSeconds: itemSeconds)
+        }
         nativeCancellables.removeAll()
         host.$currentTime
             .sink { [weak self] value in
@@ -1271,7 +1274,7 @@ extension AetherEngine {
                 // Fold playlist-axis segment time onto the published display axis (#38); the origin keeps a disc
                 // scrub target 0-based like currentTime (0 off disc). nil clears without disturbing the last value.
                 let target = playlistTime.map { self.displaySeconds(forPlaylistSeconds: $0) }
-                self.setNativeScrubSeek(inFlight: inFlight, target: target)
+                self.setNativeScrubSeek(inFlight: inFlight, target: target, playlistTime: playlistTime)
                 // #112: a producer restart settles here (out-of-range fetch on a fast-forward, or a wedge reconcile)
                 // without going through seek()'s landing, so the embedded PGS side reader is never re-armed. Give it
                 // a debounced re-anchor once the restart run drains; it no-ops unless the retained store fails to
@@ -1773,6 +1776,9 @@ extension AetherEngine {
             guard let self, let attaching = self.nativeHost else { return }
             self.nativeVideoSession?.armLiveItemAxisStatement()
             self.liveItemAxisArmedGeneration = attaching.itemGeneration
+        }
+        host.onExternalTimeJump = { [weak self] itemSeconds in
+            self?.handleExternalNativeJump(itemSeconds: itemSeconds)
         }
         applyDesiredVolume(to: host)
         applyDesiredRate(to: host)

@@ -6208,6 +6208,13 @@ public final class HLSVideoEngine: @unchecked Sendable {
         return prov.activeMarchCovers(segmentIndexForPlaylistTime(seconds))
     }
 
+    /// Whether the segment covering `seconds` (playlist axis) is already stored in the cache, so
+    /// an AVPlayer seek there serves immediately without restarting the producer (AE#1315).
+    func isPlaylistTimeCached(_ seconds: Double) -> Bool {
+        guard let cache else { return false }
+        return cache.hasSegment(at: segmentIndexForPlaylistTime(seconds))
+    }
+
     /// #941: whether the pump being replaced had already read up to `restartIndex`: it opened at or
     /// before it and has cut every segment in front of it. A pump writes its segments in order from
     /// where it opened, so those two facts make the stretch contiguous.

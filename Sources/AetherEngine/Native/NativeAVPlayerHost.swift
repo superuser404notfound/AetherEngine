@@ -398,6 +398,14 @@ final class NativeAVPlayerHost {
     /// Center) included. AVPlayer's first loaded range after an exact seek opens here, which the #418
     /// readings must not take for a placement.
     private(set) var lastSeekItemSeconds: Double?
+    /// AE#1315: item-axis echo suppression for the host's own `avPlayer.seek` calls (mount seek,
+    /// `seek(to:)`, premature-end recovery, stall nudge) whose `timeJumpedNotification` can land on
+    /// `.main` one turn after the seek completion cleared `seekInFlight`.
+    private var pendingInternalJumpEcho: Double?
+    nonisolated static let internalJumpEchoToleranceSeconds: Double = 0.05
+    /// AE#1315: called on the main actor when AVPlayer jumps discontinuously without an engine-owned
+    /// seek (native PiP skip, AirPlay receiver scrub, AVKit transport bar, or direct `AVPlayer.seek`).
+    var onExternalTimeJump: ((Double) -> Void)?
 
     /// Nothing lies below item 0 for AVPlayer to fill in, so a run that opens there is real and a
     /// target at 0 is not recorded.
@@ -1153,6 +1161,7 @@ final class NativeAVPlayerHost {
 
         // AE#1247: a jump the host did not send (AVKit's scrubber, Control Center, the lock screen)
         // opens its first range at its target just like the host's own seek.
+        // AE#1315: forward eligible external jumps so `AetherEngine.seekEvents` publishes them too.
         let jumpObs = NotificationCenter.default.addObserver(
             forName: AVPlayerItem.timeJumpedNotification,
             object: item,
@@ -1160,7 +1169,9 @@ final class NativeAVPlayerHost {
         ) { [weak self, weak item] _ in
             MainActor.assumeIsolated {
                 guard let self, self.sessionID == sid, !self.seekInFlight, let item else { return }
-                self.noteSeekLanding(item.currentTime().seconds)
+                let jumped = item.currentTime().seconds
+                self.noteSeekLanding(jumped)
+                self.notifyExternalTimeJumpIfEligible(jumped, ready: self.isReady)
             }
         }
         notificationObservers.append(jumpObs)
@@ -1217,19 +1228,22 @@ final class NativeAVPlayerHost {
         }
         notificationObservers.append(rateObs)
 
-        // 100ms periodic observer drives scrub bar; Task wrapper satisfies Sendable check.
+        // 100ms periodic observer drives scrub bar. Delivered on `.main`, so `MainActor.assumeIsolated`
+        // keeps it strictly FIFO with `timeJumpedNotification` and prevents a pre-jump tick from
+        // landing after an external jump has already updated the clock (AE#1315).
         timeObserver = avPlayer.addPeriodicTimeObserver(
             forInterval: CMTime(seconds: 0.1, preferredTimescale: 600),
             queue: .main
         ) { [weak self] time in
             let value = time.seconds.isFinite ? time.seconds : 0
-            Task { @MainActor in
+            MainActor.assumeIsolated {
                 guard let self, self.sessionID == sid else { return }
                 if self.mountSeekPending { return }
                 // renderedTime tracks the parked on-screen frame mid-seek (issue #49).
                 self.renderedTime = value
                 // seekInFlight suppresses currentTime: AVPlayer still reports pre-seek clock until physical landing (issue #37).
                 guard !self.seekInFlight else { return }
+                self.clearStaleInternalJumpEcho(at: value)
                 self.currentTime = value
                 if value >= (self.publishedClockPeak?.seconds ?? -.infinity) {
                     self.publishedClockPeak = (value, DispatchTime.now().uptimeNanoseconds)
@@ -1316,12 +1330,15 @@ final class NativeAVPlayerHost {
         }
         #endif
         // Load-time seek (not a user scrub): no seekInFlight needed; the async seek(to:) carries #37/#38 semantics for user seeks.
+        let mountSeconds = startPosition ?? 0
+        pendingInternalJumpEcho = mountSeconds
         avPlayer.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
             guard finished else { return }
             Task { @MainActor in
                 guard let self, self.sessionID == sid else { return }
                 guard Self.mountSeekCompletionLands(
                     itemIsReadyToPlay: self.playerItem?.status == .readyToPlay) else { return }
+                self.pendingInternalJumpEcho = mountSeconds
                 self.mountSeekPending = false
             }
         }
@@ -2561,6 +2578,50 @@ final class NativeAVPlayerHost {
         avPlayer.pause()
     }
 
+    /// AE#1315: pure filter deciding whether a `timeJumpedNotification` belongs to an external
+    /// AVPlayer seek rather than an internal host seek or a late echo of one.
+    func notifyExternalTimeJumpIfEligible(_ seconds: Double, ready: Bool) {
+        guard seconds.isFinite,
+              ready,
+              !seekInFlight,
+              !mountSeekPending,
+              !prematureEndRecoveryInFlight,
+              !didReachEnd
+        else { return }
+        if let echo = pendingInternalJumpEcho {
+            pendingInternalJumpEcho = nil
+            if abs(seconds - echo) <= Self.internalJumpEchoToleranceSeconds { return }
+        }
+        onExternalTimeJump?(seconds)
+    }
+
+    /// AE#1315: once normal playback advances away from a completed internal seek's echo anchor,
+    /// retire the anchor so a later external seek back to that timestamp is not swallowed.
+    func clearStaleInternalJumpEcho(at seconds: Double) {
+        guard let echo = pendingInternalJumpEcho, seconds.isFinite else { return }
+        if abs(seconds - echo) > Self.internalJumpEchoToleranceSeconds {
+            pendingInternalJumpEcho = nil
+        }
+    }
+
+    /// AE#1315: synchronize the published host clock to an already-landed external jump before
+    /// `AetherEngine` emits `.landed` on `seekEvents`.
+    func syncClockAfterExternalJump(_ seconds: Double) {
+        guard seconds.isFinite else { return }
+        renderedTime = seconds
+        currentTime = seconds
+    }
+
+    /// AE#65 + AE#1315: re-engage a stalled AVPlayer through the host so the nudge seek's
+    /// `timeJumpedNotification` is suppressed as an internal seek rather than a user scrub.
+    func nudgeStalledPlayer(to seconds: Double) {
+        playerItem?.cancelPendingSeeks()
+        pendingInternalJumpEcho = seconds
+        avPlayer.seek(to: CMTime(seconds: seconds, preferredTimescale: 600),
+                      toleranceBefore: .zero, toleranceAfter: .zero) { _ in }
+        play()
+    }
+
     /// AE#711 follow-up: the picture on screen now, for the engine to hold over the gap an in-place
     /// swap opens: `replaceCurrentItem` blanks this layer until the next item's first frame, however
     /// long the old item was kept. An output belongs to one item and is only attached for the read.
@@ -2816,6 +2877,7 @@ final class NativeAVPlayerHost {
                     if gen == self.seekGeneration {
                         self.seekInFlight = false
                         if actual.isFinite {
+                            self.pendingInternalJumpEcho = actual
                             self.currentTime = actual
                             // #49: settle renderedTime so sourceTime settles immediately, BUT only when the
                             // landed frame is actually presented (playing or paused shows the target frame).
@@ -3226,6 +3288,7 @@ final class NativeAVPlayerHost {
         prematureEndRecoveryAttempts = 0
         lastPrematureEndRecoveryPlayhead = nil
         prematureEndRecoveryInFlight = false
+        pendingInternalJumpEcho = nil
         publishedClockPeak = nil
         didSampleSettledRoute = false
         // #168: a reused host must not report the prior session's dynamic range before the new item resolves.

@@ -1323,10 +1323,10 @@ The target is shown only for a hold the engine will actually end: after the sess
 `seekEvents` publishes `.began`, `.landed(renderedTime:)`, `.stalled`, `.superseded` and `.rejected(SeekEvent.Rejection)`. Each carries its `target`, an `id` that spans the seek, and a `SeekEvent.Origin`:
 
 - `.programmatic`: a `seek(to:)` from the host, or the engine's own live rejoin.
-- `.nativeScrub`: a seek AVPlayer made itself (AVKit's scrubber, a receiver) that restarted the producer. A restart for the segment right after the player's previous request is the player reading on past the cache, not a scrub, and publishes no event and no `isSeeking` (AE#1217).
+- `.nativeScrub`: a seek AVPlayer made itself (native PiP skip, AirPlay receiver scrub, AVKit's scrubber, or direct `currentAVPlayer.seek`). Covers `nativeRemoteHLS` (`remoteBypass`), cached `loopback` seeks (observed via `AVPlayerItem.timeJumpedNotification` with `clock.currentTime` synchronized before `.landed`, AE#1315), and uncached `loopback` seeks that restart the producer (sharing one ticket across the jump and restart). A restart for the segment right after the player's previous request is the player reading on past the cache, not a scrub, and publishes no event and no `isSeeking` (AE#1217).
 - `.deferred`: a seek the session could not take yet. This is where the engine publishes an optimistic `currentTime` for a position nothing has reached.
 - `.remoteCommand`: a skip or a position change from the system (Control Center, the lock screen, the iPhone Remote, AirPods) that the engine carried out itself. That happens on a route where the engine owns Now Playing and `nowPlayingCommandInterceptor` did not take the command. A command the host handles, or one AVKit answers on a route the engine does not own, never shows up here.
-- `.pictureInPicture`: a skip button in the software route's PiP window (`softwarePiPSource`). On the native route AVKit seeks the player itself, and the engine sees no seek.
+- `.pictureInPicture`: a skip button in the software route's PiP window (`softwarePiPSource`). On the native route AVKit seeks the player itself, which reports as `.nativeScrub` (AE#1315).
 
 Use it where the moment `$isSeeking` turns false matters. A plain Boolean cannot say whether a seek landed, gave up, or was superseded, and a `.stalled` seek can still land later under the same id.
 

@@ -356,9 +356,35 @@ public final class AetherEngine: ObservableObject {
         var departure: Double? = nil
     }
 
+    enum NativeScrubTicketSource: Equatable {
+        case timeJump(segment: Int)
+        case producerRestart(segment: Int)
+    }
+
     var programmaticSeekTicket: SeekTicket?
     var nativeScrubSeekTicket: SeekTicket?
+    /// Which signal opened `nativeScrubSeekTicket` and at which playlist segment, so a
+    /// `timeJumpedNotification` and its matching `onSeekStateChanged` producer restart (which
+    /// may target the same segment or one segment earlier for the keyframe) share one ticket (AE#1315).
+    var nativeScrubTicketSource: NativeScrubTicketSource?
     private var deferredSeekTicket: SeekTicket?
+
+    nonisolated static func nativeScrubMatches(
+        existing: NativeScrubTicketSource?,
+        incoming: NativeScrubTicketSource
+    ) -> Bool {
+        guard let existing else { return false }
+        switch (existing, incoming) {
+        case let (.timeJump(jumped), .producerRestart(restarted)):
+            return restarted == jumped || restarted == jumped - 1
+        case let (.producerRestart(restarted), .timeJump(jumped)):
+            return jumped == restarted || jumped == restarted + 1
+        case let (.timeJump(a), .timeJump(b)):
+            return a == b
+        case let (.producerRestart(a), .producerRestart(b)):
+            return a == b
+        }
+    }
 
     /// Armed scrub landing watch and its give-up timer; see `setNativeScrubSeek`.
     var pendingScrubLanding: PendingScrubLanding?
@@ -541,7 +567,12 @@ public final class AetherEngine: ObservableObject {
     /// happened. Instead the scrub stays in flight and a landing watch on `$renderedTime` closes it when
     /// the picture actually reaches the target, bounded by `nativeScrubLandingBudgetSeconds` so a source
     /// that never serves it degrades to `.stalled` rather than latching the signal (AE#38 follow-up).
-    func setNativeScrubSeek(inFlight: Bool, target: Double?) {
+    func setNativeScrubSeek(
+        inFlight: Bool,
+        target: Double?,
+        playlistTime: Double? = nil,
+        restartSegment: Int? = nil
+    ) {
         if inFlight {
             // A restart that a programmatic seek caused is that seek's business: it owns the landing, its
             // own target is where the picture will end up, and the restart segment can sit a segment below
@@ -557,14 +588,25 @@ public final class AetherEngine: ObservableObject {
                 recomputeSeekSignal()
                 return
             }
-            if let open = nativeScrubSeekTicket, open.target != target {
+            let resolvedSegment = restartSegment ?? playlistTime.flatMap {
+                nativeVideoSession?.segmentIndexForPlaylistTime($0)
+            }
+            let incomingSource = resolvedSegment.map { NativeScrubTicketSource.producerRestart(segment: $0) }
+            let sameExternalScrub = incomingSource.map {
+                Self.nativeScrubMatches(existing: nativeScrubTicketSource, incoming: $0)
+            } ?? false
+            if let open = nativeScrubSeekTicket, !sameExternalScrub, open.target != target {
                 closeSeekTicket(&nativeScrubSeekTicket, with: .superseded)
+                nativeScrubTicketSource = nil
             }
             // No ticket for a programmatic seek's own restart: that seek's events are the authority, and a
             // second pair reporting a landing at the RESTART target (a segment below where the picture
             // ends up) would contradict them. The level flag is still set, exactly as before.
             if nativeScrubSeekTicket == nil, !scrubRestartOwnedByProgrammaticSeek {
                 nativeScrubSeekTicket = beginSeekTicket(origin: .nativeScrub, target: target)
+                nativeScrubTicketSource = incomingSource
+            } else if sameExternalScrub, let incomingSource {
+                nativeScrubTicketSource = incomingSource
             }
             nativeScrubSeekInFlight = true
             nativeScrubSeekTarget = target
@@ -620,6 +662,7 @@ public final class AetherEngine: ObservableObject {
         pendingScrubLanding = nil
         scrubLandingWatchdog?.cancel()
         scrubLandingWatchdog = nil
+        nativeScrubTicketSource = nil
         closeSeekTicket(&nativeScrubSeekTicket, with: outcome)
         nativeScrubSeekInFlight = false
         nativeScrubSeekTarget = nil
@@ -636,7 +679,128 @@ public final class AetherEngine: ObservableObject {
             ? rendered + liveSessionShiftSeconds + liveItemAxisOffsetSeconds
             : PresentationAxis.display(sourcePTS: rendered + playlistShiftSeconds,
                                        origin: sourcePresentationOrigin)
+        if pendingRecoverySeekClockTarget == nil {
+            nativeClockSeconds = rendered
+            clock.currentTime = renderedTime
+        }
         finishNativeScrubSeek(.landed(renderedTime: renderedTime))
+    }
+
+    /// AE#1315: handles an external discontinuous jump on `AVPlayer` (native PiP skip, AirPlay
+    /// receiver scrub, AVKit transport bar, or direct `currentAVPlayer.seek`). Publishes `.nativeScrub`
+    /// on `seekEvents` for `remoteBypass` and cached `loopback` seeks (synchronizing `clock.currentTime`
+    /// before `.landed`), and opens a shared `.nativeScrub` ticket when an uncached `loopback` seek
+    /// may follow with `onSeekStateChanged`.
+    func handleExternalNativeJump(itemSeconds: Double) {
+        let loopbackBuffer: (targetSegment: Int, inBuffer: Bool)?
+        if videoRoute == .loopback, let session = nativeVideoSession {
+            let targetSegment = session.segmentIndexForPlaylistTime(itemSeconds)
+            let inBuffer = (nativeHost?.loadedVideoRanges.contains {
+                itemSeconds >= $0.0 && (itemSeconds < $0.1
+                    || (duration > 0 && $0.1 >= duration - 0.1 && itemSeconds <= $0.1))
+            } ?? false) || session.isPlaylistTimeCached(itemSeconds)
+            loopbackBuffer = (targetSegment, inBuffer)
+        } else {
+            loopbackBuffer = nil
+        }
+        handleExternalNativeJump(itemSeconds: itemSeconds, loopback: loopbackBuffer)
+    }
+
+    func handleExternalNativeJump(
+        itemSeconds: Double,
+        loopback: (targetSegment: Int, inBuffer: Bool)?
+    ) {
+        guard itemSeconds.isFinite,
+              programmaticSeekTicket == nil,
+              deferredSeekTicket == nil,
+              !liveItemPlacementPending
+        else { return }
+        switch state {
+        case .idle, .loading, .ended, .error:
+            return
+        case .playing, .paused, .seeking:
+            break
+        }
+        let displayTime: Double
+        if videoRoute == .loopback {
+            if let active = presentationAxis.shiftSeconds(atItemSeconds: itemSeconds),
+               active != playlistShiftSeconds {
+                playlistShiftSeconds = active
+            }
+            displayTime = isLive
+                ? itemSeconds + liveSessionShiftSeconds + liveItemAxisOffsetSeconds
+                : displaySeconds(forPlaylistSeconds: itemSeconds)
+        } else {
+            displayTime = itemSeconds
+        }
+        guard displayTime.isFinite else { return }
+
+        guard let loopback else {
+            // `remoteBypass` has no loopback producer restart; the jump has already moved AVPlayer.
+            nativeHost?.syncClockAfterExternalJump(itemSeconds)
+            nativeClockSeconds = itemSeconds
+            clock.currentTime = displayTime
+            var ticket: SeekTicket? = beginSeekTicket(origin: .nativeScrub, target: displayTime)
+            closeSeekTicket(&ticket, with: .landed(renderedTime: displayTime))
+            return
+        }
+
+        let incomingSource = NativeScrubTicketSource.timeJump(segment: loopback.targetSegment)
+        if nativeScrubSeekTicket != nil {
+            if Self.nativeScrubMatches(existing: nativeScrubTicketSource, incoming: incomingSource) {
+                // Shared ticket with an already-open producer restart: if the restart has already
+                // armed `pendingScrubLanding`, push the landed frame through it now; otherwise let
+                // `onSeekStateChanged(false)` arm the watch and land this same ticket.
+                if pendingScrubLanding != nil {
+                    nativeHost?.syncClockAfterExternalJump(itemSeconds)
+                    checkPendingScrubLanding(rendered: itemSeconds)
+                }
+                return
+            }
+            if loopback.inBuffer {
+                finishNativeScrubSeek(.superseded)
+            } else {
+                closeSeekTicket(&nativeScrubSeekTicket, with: .superseded)
+                nativeScrubTicketSource = nil
+            }
+        }
+
+        if loopback.inBuffer {
+            nativeHost?.syncClockAfterExternalJump(itemSeconds)
+            nativeClockSeconds = itemSeconds
+            clock.currentTime = displayTime
+            var ticket: SeekTicket? = beginSeekTicket(origin: .nativeScrub, target: displayTime)
+            closeSeekTicket(&ticket, with: .landed(renderedTime: displayTime))
+            return
+        }
+
+        // Uncached loopback target: a producer restart (`onSeekStateChanged`) may arrive shortly.
+        // Open one `.nativeScrub` ticket keyed by segment index so the restart reuses it instead of
+        // double-counting, and arm the landing watch so a seek that serves without restarting still lands.
+        nativeScrubSeekTicket = beginSeekTicket(origin: .nativeScrub, target: displayTime)
+        nativeScrubTicketSource = incomingSource
+        nativeScrubSeekInFlight = true
+        nativeScrubSeekTarget = displayTime
+        recomputeSeekSignal()
+        let frozenRendered = nativeHost?.renderedTime ?? nativeClockSeconds
+        pendingScrubLanding = PendingScrubLanding(
+            displayTarget: displayTime,
+            playlistTarget: itemSeconds,
+            frozenRendered: frozenRendered
+        )
+        scrubLandingWatchdog?.cancel()
+        let budget = Self.nativeScrubLandingBudgetSeconds
+        scrubLandingWatchdog = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(budget * 1_000_000_000))
+            guard !Task.isCancelled, let self, self.pendingScrubLanding != nil else { return }
+            EngineLog.emit(
+                "[AetherEngine] scrub landing watch expired after \(String(format: "%.0f", budget))s; "
+                + "reporting stalled",
+                category: .engine
+            )
+            self.finishNativeScrubSeek(.stalled)
+        }
+        checkPendingScrubLanding(rendered: frozenRendered)
     }
 
     /// Armed when a coalesced scrub restart drains; retired when the picture reaches the target or the
@@ -4030,7 +4194,7 @@ public final class AetherEngine: ObservableObject {
     /// re-asserts intent. Opens the spurious-pause window, since the nudge can bounce transport.
     func reengageStalledConsumer(position: Double, trigger: String) {
         guard let host = nativeHost, let player = currentAVPlayer,
-              let item = player.currentItem else { return }
+              player.currentItem != nil else { return }
         guard player.timeControlStatus != .paused else { return }
         // AE#422: the rendered position comes from the mirror, not from `player.currentTime()`.
         // Two reasons, and either one is enough. It is the right VALUE: this parameter exists to keep
@@ -4052,10 +4216,7 @@ public final class AetherEngine: ObservableObject {
                 pendingSeekTarget: pendingRecoverySeekClockTarget),
             category: .engine
         )
-        item.cancelPendingSeeks()
-        player.seek(to: CMTime(seconds: anchor, preferredTimescale: 600),
-                    toleranceBefore: .zero, toleranceAfter: .zero) { _ in }
-        host.play()
+        host.nudgeStalledPlayer(to: anchor)
     }
 
     /// AE#459: the one place the process learns that the panel refuses HDR masters. Called by the
@@ -11067,8 +11228,10 @@ public final class AetherEngine: ObservableObject {
         // must not strand (#38). Open tickets are rejected rather than left dangling, so a host tracking
         // "did my target land" never waits on a seek whose session is gone. A ticket kept open by the
         // give-up path (recovery intent) dies here too: the session it aimed at no longer exists.
+        nativeHost?.onExternalTimeJump = nil
         closeSeekTicket(&programmaticSeekTicket, with: .rejected(.noActiveSession))
         closeSeekTicket(&nativeScrubSeekTicket, with: .rejected(.noActiveSession))
+        nativeScrubTicketSource = nil
         // A rebuild that keeps a stashed seek (`rebuildKeepsStashedSeek`) keeps its ticket and its published
         // target too, so `isSeeking` does not drop to false between the teardown and the rebuild.
         if !keepsStashedSeek { closeSeekTicket(&deferredSeekTicket, with: .rejected(.noActiveSession)) }
