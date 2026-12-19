@@ -69,6 +69,36 @@ the public-API contract.
   cycle plays idle frames up to the next burst preamble instead of the rest of a broken burst, as mikhoeg-stack
   proposed. `AETHER_BITSTREAM_REMOTEIO_SILENT_RENDERER` gives the muted renderer zeros instead of the bursts.
 
+- **Eight-channel bursts follow the recipe that got through on a Samsung HW-Q990F (tvOS, experimental, AE#1302).**
+  mickey2266 got TrueHD and DTS-HD to the soundbar with three changes, which the engine now makes too. The
+  renderer gets none of the eight-channel bursts once Remote IO plays them; it stays the clock with an empty
+  queue (`AETHER_BITSTREAM_REMOTEIO_RENDERER_COPY` gives it the muted copy again). The eight-channel transport
+  skips the MAT detour. Its channel count is asked for and the preference cleared again before the rate, so no
+  preference is left while it plays. On that soundbar the first lock after a restart still needed another
+  player, which is open.
+
+- **DTS-HD can go over eight channels at 192 kHz, HDMI high bit rate (tvOS, test-only, AE#1302).**
+  `AETHER_BITSTREAM_DTSHD_HBR` sends DTS-HD under `audioBitstreamPassthroughLossless` as type IV at four times
+  the stereo rate, through Remote IO like TrueHD. That fits the DTS:X peaks the stereo transport sends as core
+  (none of the frames that overflowed on a 3 s DTS:X clip needed the core). A Denon AVR-X1700H and X1800H took
+  no burst in eight-channel PCM at all, so stereo stays the default.
+
+- **A stereo transport first brings the output back to two channels (tvOS, AE#1302).** After a 5.1 PCM movie
+  the output stayed at six channels with no preference, through the MAT detour, and a Denon AVR-X1800H stayed on
+  Atmos. When the output runs another count, `BitstreamOutput.prepare` now asks for two and clears the
+  preference again before the detour. mikhoeg-stack measured that order: DTS-HD on all ten starts, two of them
+  right after PCM.
+
+- **A media services reset under an eight-channel transport keeps later loads off it (tvOS, AE#1302).** On
+  tvOS 27.4 beta the audio server crashed in its resampler as soon as a session ran eight channels at 192 kHz,
+  before anything played (measured by mikhoeg-stack with the session alone). After such a reset TrueHD and
+  DTS-HD over eight channels decode until the app restarts, so a retry cannot crash the server again.
+
+- **Two test switches for the start of a run (AE#1302).** `AETHER_BITSTREAM_START_MS` sets how much of a run's
+  start (a start, a seek, a resume after pause) goes out as silence (default 300 ms), and `AETHER_BITSTREAM_START_FILL=zeros` makes it zeros instead of
+  pause bursts. A Denon AVR-X1800H locked behind zeros and 150 ms where it fell to PCM behind pause bursts
+  (in mikhoeg-stack's own player). A Sonos Beam did the opposite, so the default stays.
+
 ### Fixed
 
 - **An audio track with no identifiable codec is no longer listed (AE#1301, reported by ijuniorfu).** A stream

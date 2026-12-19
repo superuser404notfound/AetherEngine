@@ -16,6 +16,7 @@ import CoreMedia
 ///     ffmpeg -i ma71.dts -c copy -f spdif -dtshd_rate 192000 -dtshd_fallback_time 0 ma71.dts.hd.spdif
 ///     ffmpeg -i <a DTS:X track whose peaks overflow type IV at 192 kHz> -c copy -t 3 dtsx-overflow.dts
 ///     ffmpeg -i dtsx-overflow.dts -c copy -f spdif -dtshd_rate 192000 -dtshd_fallback_time 0 dtsx-overflow.dts.hd.spdif
+///     for f in ma71 dtsx-overflow; do ffmpeg -i $f.dts -c copy -f spdif -dtshd_rate 768000 -dtshd_fallback_time 0 $f.dts.hbr.spdif; done
 ///
 /// `joc.ec3` is any E-AC-3 JOC elementary stream.
 private func iecFixture(_ name: String) -> URL {
@@ -41,6 +42,9 @@ struct SpdifMuxerTests {
         ("ma71.dts", "ma71.dts.hd.spdif", .dtsHD),
         // Frames too large for type IV go as their core, each on its own (AE#1302).
         ("dtsx-overflow.dts", "dtsx-overflow.dts.hd.spdif", .dtsHD),
+        // The same over HDMI high bit rate: eight channels at 192 kHz, room for the frames above.
+        ("ma71.dts", "ma71.dts.hbr.spdif", .dtsHDHighBitRate),
+        ("dtsx-overflow.dts", "dtsx-overflow.dts.hbr.spdif", .dtsHDHighBitRate),
         ("tone51.thd", "tone51.thd.spdif", .trueHD),
     ])
     func matches(name: String, reference: String, codec: SpdifMuxer.Codec) throws {
@@ -170,6 +174,24 @@ struct SpdifMuxerTests {
         #expect(core.codec(for: track("truehd", nil, false)) == nil)
         #expect(SpdifMuxer.Codec.eac3.outputSampleRate(sourceSampleRate: 48_000) == 192_000)
         #expect(SpdifMuxer.Codec.trueHD.channels == 8)
+    }
+
+    @Test("DTS-HD goes over eight channels only when asked for, and only once tvOS granted them")
+    func dtsHDOverHighBitRate() {
+        var hbr = BitstreamPassthroughPolicy(enabled: true, lossless: true, dtsHDOverHighBitRate: true)
+        #expect(hbr.candidate(for: AV_CODEC_ID_DTS, profile: AV_PROFILE_DTS_HD_MA_X, sampleRate: 48_000)
+                == .dtsHDHighBitRate)
+        #expect(hbr.codec(for: AV_CODEC_ID_DTS, profile: AV_PROFILE_DTS_HD_MA, sampleRate: 48_000) == nil,
+                "eight channels never asked")
+        let eight = SpdifMuxer.Codec.dtsHDHighBitRate.transport(sourceSampleRate: 48_000)
+        #expect(eight == BitstreamTransport(sampleRate: 192_000, channels: 8))
+        hbr.checkedTransports[eight] = true
+        #expect(hbr.codec(for: AV_CODEC_ID_DTS, profile: AV_PROFILE_DTS_HD_MA, sampleRate: 48_000) == .dtsHDHighBitRate)
+        #expect(hbr.codec(for: AV_CODEC_ID_DTS, profile: AV_PROFILE_DTS, sampleRate: 48_000) == .dts,
+                "a plain DTS track has nothing for the wide transport")
+        let coreOnly = BitstreamPassthroughPolicy(enabled: true, lossless: false, dtsHDOverHighBitRate: true)
+        #expect(coreOnly.codec(for: AV_CODEC_ID_DTS, profile: AV_PROFILE_DTS_HD_MA, sampleRate: 48_000) == .dts)
+        #expect(SpdifMuxer.Codec.dtsHDHighBitRate.channels == 8)
     }
 
     @Test("passthrough leaves DTS Express and source rates without a transport to the decoder")

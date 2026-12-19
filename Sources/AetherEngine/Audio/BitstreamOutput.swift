@@ -22,6 +22,14 @@ import os
 ///
 /// With Continuous Audio Connection on, tvOS wraps everything in Dolby MAT and no burst survives;
 /// nothing an app can read says which way the user set it.
+///
+/// Two more readings from AE#1302 testers, on receivers connected to the Apple TV directly:
+///
+/// - After a 5.1 PCM movie the output stayed at six channels with no preference, through the MAT detour,
+///   and a Denon AVR-X1800H stayed on Atmos. Asking for two and clearing the preference again brought it
+///   to two, and the next ten starts locked on DTS-HD (`settleOnTransportChannels`).
+/// - Eight channels went through on a Samsung HW-Q990F without the MAT detour, with eight asked for and
+///   the preference cleared again before the rate.
 enum BitstreamOutput {
 
     /// How long the MAT detour plays. 1 s worked once, 2 s and 6 s every time.
@@ -30,6 +38,24 @@ enum BitstreamOutput {
     @MainActor static var settleSeconds: Double = 2
 
     private static let savedRate = OSAllocatedUnfairLock<Double?>(initialState: nil)
+
+    private static let wideTransportsBarredState = OSAllocatedUnfairLock(initialState: false)
+
+    /// Set when media services were reset while a load held an eight-channel transport, until the
+    /// process ends. On tvOS 27.4 beta (24K5531f) the audio server crashed in its resampler right after
+    /// a session reached eight channels at 192 kHz, with nothing played at all (AE#1302), so every retry
+    /// would crash it again. Those transports decode from then on; stereo bursts are not affected.
+    static var wideTransportsBarred: Bool { wideTransportsBarredState.withLock { $0 } }
+
+    static func barWideTransports() {
+        let first = wideTransportsBarredState.withLock { barred -> Bool in
+            defer { barred = true }
+            return !barred
+        }
+        guard first else { return }
+        EngineLog.emit("[Passthrough] media services were reset under an eight-channel transport; TrueHD and "
+                       + "DTS-HD over eight channels decode until the app restarts", category: .engine)
+    }
 
     /// Continuous Audio Connection (Settings > Video and Audio > Audio Format). With it on, tvOS wraps
     /// every output in Dolby MAT and the bursts reach the receiver as PCM. The setting itself is not
@@ -84,6 +110,7 @@ enum BitstreamOutput {
 
     #if os(tvOS)
     /// Channel count, MAT detour, sample rate, in that order. Runs before the renderer's first sample.
+    /// The eight-channel transport skips the detour.
     /// Returns whether the session runs at the transport's rate and channel count: bursts at any other
     /// rate get resampled into noise. False also when `stillCurrent` says the load was superseded during
     /// the detour; then nothing after it is written, so a teardown that already ran keeps what it restored.
@@ -91,25 +118,19 @@ enum BitstreamOutput {
     static func prepare(_ transport: BitstreamTransport, stillCurrent: () -> Bool) async -> Bool {
         let session = AVAudioSession.sharedInstance()
         let started = Date()
-        clearChannelPreference(session)
-        await playMATDetour(seconds: resetSeconds)
-        guard stillCurrent() else {
-            EngineLog.emit("[Passthrough] load superseded during the detour; session left as it is", category: .engine)
-            return false
+        settleOnTransportChannels(transport.channels, session: session)
+        if transport.channels <= 2 {
+            await playMATDetour(seconds: resetSeconds)
+            guard stillCurrent() else {
+                EngineLog.emit("[Passthrough] load superseded during the detour; session left as it is", category: .engine)
+                return false
+            }
         }
         savedRate.withLock { saved in
             if saved == nil { saved = session.preferredSampleRate }
         }
         do { try session.setPreferredSampleRate(Double(transport.sampleRate)) } catch {
             EngineLog.emit("[Passthrough] sample rate \(transport.sampleRate) refused: \(error)", category: .engine)
-        }
-        // TrueHD's transport: eight channels, asked after the rate (the order that landed 8 at 192 kHz).
-        // Two-channel bursts keep no preference at all (`clearChannelPreference`).
-        if transport.channels > 2 {
-            ChannelPreferenceLedger.shared.noteBeforeWrite(preferredNow: session.preferredOutputNumberOfChannels)
-            do { try session.setPreferredOutputNumberOfChannels(transport.channels) } catch {
-                EngineLog.emit("[Passthrough] \(transport.channels) channels refused: \(error)", category: .engine)
-            }
         }
         try? await Task.sleep(nanoseconds: UInt64(settleSeconds * 1_000_000_000))
         let rate = Int(session.sampleRate.rounded())
@@ -137,6 +158,26 @@ enum BitstreamOutput {
         EngineLog.emit("[Passthrough] \(channels)-channel check: tvOS grants \(granted) "
                        + (granted >= channels ? "(the transport goes)" : "(the track decodes)"), category: .engine)
         return granted >= channels
+    }
+
+    /// Asks for the transport's channel count, then clears the preference again: the output keeps the
+    /// count it reached, and no preference is left to change the bursts. Stereo only asks when the output
+    /// runs another count, since a preference of 0 keeps what the link carries (six after a 5.1 movie).
+    /// Eight always asks.
+    nonisolated static func settleOnTransportChannels(_ channels: Int, session: AVAudioSession) {
+        let before = session.outputNumberOfChannels
+        guard channels > 2 || before != channels else {
+            clearChannelPreference(session)
+            return
+        }
+        ChannelPreferenceLedger.shared.noteBeforeWrite(preferredNow: session.preferredOutputNumberOfChannels)
+        do { try session.setPreferredOutputNumberOfChannels(channels) } catch {
+            EngineLog.emit("[Passthrough] \(channels) channels refused: \(error)", category: .engine)
+        }
+        let asked = session.outputNumberOfChannels
+        clearChannelPreference(session)
+        EngineLog.emit("[Passthrough] output channels \(before), asked for \(channels): \(asked), "
+                       + "preference cleared: \(session.outputNumberOfChannels)", category: .engine)
     }
 
     /// "No preference" (0). A preference of 2, the bursts' own count, still reached a Sonos Arc and Beam

@@ -263,6 +263,13 @@ final class RemoteIOBurstOutput: @unchecked Sendable {
         channels == 8 || ProcessInfo.processInfo.environment["AETHER_BITSTREAM_REMOTEIO"] != nil
     }
 
+    /// Whether the renderer is left out of the eight-channel bursts once Remote IO plays them
+    /// (`AudioOutput.burstsBypassRendererLocked`). AETHER_BITSTREAM_REMOTEIO_RENDERER_COPY=1 gives it the
+    /// muted copy again, for comparing the two on a receiver.
+    static var rendererGetsNothing: Bool {
+        ProcessInfo.processInfo.environment["AETHER_BITSTREAM_REMOTEIO_RENDERER_COPY"] == nil
+    }
+
     /// AE#1302 diagnostic: the renderer gets zeros instead of the bursts (AETHER_BITSTREAM_REMOTEIO_SILENT_RENDERER).
     static var rendererGetsSilence: Bool {
         ProcessInfo.processInfo.environment["AETHER_BITSTREAM_REMOTEIO_SILENT_RENDERER"] != nil
