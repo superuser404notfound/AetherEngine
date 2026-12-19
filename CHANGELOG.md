@@ -51,6 +51,12 @@ the public-API contract.
 
 ### Fixed
 
+- **An audio track with no identifiable codec is no longer listed (AE#1301, reported by ijuniorfu).** A stream
+  FFmpeg could not name, such as a Matroska track with an unknown CodecID, showed up in `audioTracks` as
+  "Track 1 (none)". It is now left out of `audioTracks`, and the automatic track pick skips it even when the
+  container flags it default. An `audioSourceStreamIndex` that names it falls back to the automatic pick.
+  Stream indices do not change.
+
 - **`activeVideoDecoder` names VideoToolbox when the hwaccel decodes (Sodalite#276, reported by classicjazz).**
   H.264 and HEVC that the software host decodes through libavcodec's VideoToolbox hwaccel (under the upscaler,
   the tone map or `softwarePathHardwareDecode`) were labelled `libavcodec H264 (SW)`, while the log showed

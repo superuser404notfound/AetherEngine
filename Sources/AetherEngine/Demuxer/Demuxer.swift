@@ -2986,12 +2986,22 @@ public final class Demuxer: @unchecked Sendable {
         return stream.pointee.codecpar.pointee.codec_type == AVMEDIA_TYPE_AUDIO
     }
 
+    /// An audio stream a host may ask for by index: audio, and not one `audioTrackInfos()` leaves out.
+    /// A host that saved the index of an unidentified track before AE#1301 would otherwise still get it.
+    func isSelectableAudioStream(_ index: Int32) -> Bool {
+        accessLock.lock(); defer { accessLock.unlock() }
+        guard let ctx = formatContext, index >= 0, index < ctx.pointee.nb_streams,
+              let par = ctx.pointee.streams[Int(index)]?.pointee.codecpar else { return false }
+        return par.pointee.codec_type == AVMEDIA_TYPE_AUDIO
+            && !Self.isUnidentifiedAudio(codecID: par.pointee.codec_id, codecType: par.pointee.codec_type)
+    }
+
 
     /// Best audio stream index, or -1 (same AVERROR_STREAM_NOT_FOUND clamp as videoStreamIndex).
     /// GOTCHA: av_find_best_stream skips streams with no channels/sample_rate (live MPEG-TS
     /// probe may leave them that way). Use `firstAudioStreamIndexByType` as fallback.
     var audioStreamIndex: Int32 {
-        answeredFromStreams(\.audioStreamIndex) { Self.bestStreamIndex($0, AVMEDIA_TYPE_AUDIO) }
+        answeredFromStreams(\.audioStreamIndex) { Self.bestAudioStreamIndex($0) }
     }
 
     /// First audio stream by codec_type regardless of codecpar completeness.
@@ -3047,10 +3057,51 @@ public final class Demuxer: @unchecked Sendable {
         for i in 0..<Int(ctx.pointee.nb_streams) {
             guard let stream = ctx.pointee.streams[i],
                   let codecpar = stream.pointee.codecpar,
-                  codecpar.pointee.codec_type == AVMEDIA_TYPE_AUDIO else { continue }
+                  codecpar.pointee.codec_type == AVMEDIA_TYPE_AUDIO,
+                  !Self.isUnidentifiedAudio(codecID: codecpar.pointee.codec_id,
+                                            codecType: codecpar.pointee.codec_type) else { continue }
             return Int32(i)
         }
         return -1
+    }
+
+    /// An audio stream libavformat never put a name to: Matroska with a CodecID it does not know, a
+    /// transport stream type with no codec behind it. It carries `AV_CODEC_ID_NONE` after the probe,
+    /// nothing can decode it, and the track list showed it as "Track N (none)" (AE#1301). It stays in
+    /// the container and out of every list, pick and fallback. The live AAC repair cannot rescue it
+    /// either, since that one needs the codec id to already say AAC.
+    static func isUnidentifiedAudio(codecID: AVCodecID, codecType: AVMediaType) -> Bool {
+        codecType == AVMEDIA_TYPE_AUDIO && codecID == AV_CODEC_ID_NONE
+    }
+
+    /// `av_find_best_stream` ranks the default disposition first and never asks for a codec, so a
+    /// container that flags its unidentified track default hands that one back (AE#1301). Then the
+    /// identified streams are ranked the way libavformat ranks them (`avformat.c`): a track not marked
+    /// hearing or visually impaired first, then the default flag, then bitrate. libavformat's frame
+    /// count sits between the last two, but it lives in the private `FFStream`, so ties go to the
+    /// earlier stream instead.
+    private static func bestAudioStreamIndex(_ ctx: UnsafeMutablePointer<AVFormatContext>) -> Int32 {
+        let best = bestStreamIndex(ctx, AVMEDIA_TYPE_AUDIO)
+        guard best >= 0, let codecpar = ctx.pointee.streams[Int(best)]?.pointee.codecpar,
+              isUnidentifiedAudio(codecID: codecpar.pointee.codec_id,
+                                  codecType: codecpar.pointee.codec_type) else { return best }
+        var pick: (index: Int32, rank: (Int32, Int64))?
+        for i in 0..<Int(ctx.pointee.nb_streams) {
+            guard let stream = ctx.pointee.streams[i], let par = stream.pointee.codecpar,
+                  par.pointee.codec_type == AVMEDIA_TYPE_AUDIO,
+                  par.pointee.codec_id != AV_CODEC_ID_NONE,
+                  par.pointee.sample_rate > 0, par.pointee.ch_layout.nb_channels > 0 else { continue }
+            let rank = (audioDispositionRank(stream.pointee.disposition), par.pointee.bit_rate)
+            if pick == nil || rank > pick!.rank { pick = (Int32(i), rank) }
+        }
+        return pick?.index ?? -1
+    }
+
+    /// libavformat's disposition score in `av_find_best_stream`: one point for not being an
+    /// accessibility track, one for the default flag.
+    static func audioDispositionRank(_ disposition: Int32) -> Int32 {
+        let impaired = AV_DISPOSITION_HEARING_IMPAIRED | AV_DISPOSITION_VISUAL_IMPAIRED
+        return ((disposition & impaired) == 0 ? 1 : 0) + ((disposition & AV_DISPOSITION_DEFAULT) != 0 ? 1 : 0)
     }
 
     private func trackInfos(in ctx: UnsafeMutablePointer<AVFormatContext>,
@@ -3059,7 +3110,9 @@ public final class Demuxer: @unchecked Sendable {
         for i in 0..<Int(ctx.pointee.nb_streams) {
             guard let stream = ctx.pointee.streams[i],
                   let codecpar = stream.pointee.codecpar,
-                  codecpar.pointee.codec_type == type else { continue }
+                  codecpar.pointee.codec_type == type,
+                  !Self.isUnidentifiedAudio(codecID: codecpar.pointee.codec_id,
+                                            codecType: codecpar.pointee.codec_type) else { continue }
             tracks.append(trackInfo(from: stream, index: i))
         }
         return tracks
@@ -3098,7 +3151,7 @@ public final class Demuxer: @unchecked Sendable {
         guard let ctx = formatContext else { return TrackSnapshot() }
         return TrackSnapshot(
             videoStreamIndex: bestVideoStreamIndexLocked(ctx),
-            audioStreamIndex: Self.bestStreamIndex(ctx, AVMEDIA_TYPE_AUDIO),
+            audioStreamIndex: Self.bestAudioStreamIndex(ctx),
             firstAudioStreamIndexByType: Self.firstAudioStreamIndexByType(ctx),
             audioTracks: trackInfos(in: ctx, ofType: AVMEDIA_TYPE_AUDIO),
             subtitleTracks: trackInfos(in: ctx, ofType: AVMEDIA_TYPE_SUBTITLE),

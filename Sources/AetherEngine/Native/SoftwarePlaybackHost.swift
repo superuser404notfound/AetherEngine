@@ -1623,7 +1623,7 @@ final class SoftwarePlaybackHost {
         // by-type fallback (live-only) is what keeps SW-routed live TS from coming up silent.
         let bestAudioIdx = dem.audioStreamIndex
         let resolvedAudioIdx = Self.resolveAudioStreamIndex(
-            explicit: audioSourceStreamIndex,
+            explicit: audioSourceStreamIndex.flatMap { dem.isSelectableAudioStream($0) ? $0 : nil },
             bestStream: bestAudioIdx,
             firstByType: dem.firstAudioStreamIndexByType,
             isLive: isLive

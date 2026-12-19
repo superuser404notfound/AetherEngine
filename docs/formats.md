@@ -85,6 +85,7 @@ The audio columns describe the native path. The software host decodes every trac
 | PCM: signed 8, 16, 24 and 32-bit integer and 32 / 64-bit float (either byte order), unsigned 8-bit, G.711, Blu-ray and DVD LPCM | Yes | Bridge | |
 | WMA family, Nellymoser, ADPCM-SWF, Speex, RealAudio, AMR-NB / AMR-WB | Yes | Bridge | |
 | AC-4, MPEG-H 3D Audio | No | | Track is listed, plays silent ([Audio a build has no decoder for](#audio-a-build-has-no-decoder-for)) |
+| A codec FFmpeg cannot identify (`none`) | No | | Track is not listed ([Audio the demuxer cannot name](#audio-the-demuxer-cannot-name)) |
 
 ### Subtitle formats
 
@@ -1197,6 +1198,18 @@ AC-4 (ATSC 3.0 / NextGen TV) and MPEG-H 3D Audio have no decoder in the bundled 
 **What the engine does.** The demuxer hides such a stream from the probe (one whose codec has no decoder AND whose parameters the container left unset), and restores it right after. The open then costs what it would without the track, and the caller still sees the track in `audioTracks`. A host with its own metadata can do better still and refuse the channel with a real sentence (Jellyfin names a live channel's audio codec in PlaybackInfo without opening a tuner).
 
 An ATSC 3.0 channel often also carries an STPP caption track, which had a probe cost of its own. See [Raw live MPEG-TS and the live join](#raw-live-mpeg-ts-and-the-live-join) (AE#1087).
+
+### Audio the demuxer cannot name
+
+Some audio streams reach the engine with no codec at all (`AV_CODEC_ID_NONE`). A Matroska track with a CodecID FFmpeg does not know is the usual case. Nothing can decode such a stream, and before AE#1301 it showed up in `audioTracks` as "Track 1 (none)".
+
+**The engine now leaves it out.** It is missing from `audioTracks`, the automatic track pick skips it, and so does the live fallback that takes the first audio stream. This holds even when the container flags it as the default track. Then the engine picks among the other tracks the way FFmpeg would (accessibility tracks last, then the default flag, then bitrate).
+
+A host cannot ask for it by index either. An `audioSourceStreamIndex` that names such a stream is ignored, and the load takes the automatic pick instead.
+
+The stream stays in the container, so stream indices and every other track's `TrackInfo.id` do not change.
+
+This is different from the AC-4 case above. There FFmpeg knows the codec and only lacks a decoder, so the track is still listed by name.
 
 ### Track language on the native path
 
