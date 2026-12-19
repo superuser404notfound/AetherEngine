@@ -580,6 +580,18 @@ extension AetherEngine {
     // A burst can reach the playlist just after playback rolls. Give the item's
     // range one segment to catch up, then retire this stall even on a quiet source.
     private func catchUpAfterLiveStall() {
+        // An outage swap that carried the held place arms the same catch-up once the fresh item
+        // plays: after the AE#454 fallback seek it may replay, so that seek cannot retire it.
+        if let swap = liveCatchUpAfterOutageSwap {
+            guard let host = nativeHost, host.itemGeneration == swap.item, shouldCatchUpLive else {
+                liveCatchUpAfterOutageSwap = nil
+                return
+            }
+            guard host.hasEverPlayed, pendingPreReadySeek == nil, !isSeeking, !host.seekInFlight,
+                  state == .playing, host.timeControlStatus == .playing else { return }
+            liveCatchUpAfterOutageSwap = nil
+            pendingLiveCatchUp = (host.itemGeneration, currentSeekGeneration, currentTime, .outage)
+        }
         guard let pending = pendingLiveCatchUp else { return }
         guard let host = nativeHost, host.itemGeneration == pending.item,
               currentSeekGeneration == pending.seek, shouldCatchUpLive,
@@ -606,7 +618,7 @@ extension AetherEngine {
             guard self.nativeHost === host, host.itemGeneration == pending.item,
                   self.currentSeekGeneration == pending.seek &+ 1, self.currentTime > from else { return }
             self.liveResumeClamped.send(LiveResumeClamp(
-                skippedSeconds: self.currentTime - from, behindLiveSeconds: offset, cause: .stall))
+                skippedSeconds: self.currentTime - from, behindLiveSeconds: offset, cause: pending.cause))
         }
     }
 

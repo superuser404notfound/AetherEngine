@@ -105,7 +105,7 @@ public final class AetherEngine: ObservableObject {
             // caused it can have landed, making that seek arm another one.
             if isBuffering, !oldValue, shouldCatchUpLive, let host = nativeHost,
                host.hasEverPlayed, !host.seekInFlight, !isSeeking, liveStallStartsAtEdge() {
-                pendingLiveCatchUp = (host.itemGeneration, currentSeekGeneration, currentTime)
+                pendingLiveCatchUp = (host.itemGeneration, currentSeekGeneration, currentTime, .stall)
             }
             recomputePlaybackPhase()
         }
@@ -2782,7 +2782,13 @@ public final class AetherEngine: ObservableObject {
     /// AE#446 round 2: polls for the source coming back after a window was closed with ENDLIST.
     /// Cancelled on stop; see `handleLiveOutageWindowExhausted`.
     var liveOutageResumeWatcher: Task<Void, Never>?
-    var pendingLiveCatchUp: (item: Int, seek: UInt64, held: Double)?
+    /// AE#1304: one catch-up armed for the item under the host, see `catchUpAfterLiveStall`.
+    var pendingLiveCatchUp: (item: Int, seek: UInt64, held: Double, cause: LiveResumeClamp.Cause)?
+    /// AE#1304: an outage swap that carried the held place, because the backlog had not landed when
+    /// it was decided. The swap fires on the first segment the source cuts again, and the rest of a
+    /// burst lands tens of milliseconds later (measured: decision at 12:00:20.325, ten segments cut
+    /// from .360 to .377), so the fresh item gets the stall's catch-up once it plays.
+    var liveCatchUpAfterOutageSwap: (item: Int, held: Double)?
     /// AE#446 round 3: the source read behind that poll has been given up, so the poll cannot come
     /// true. Set when the engine hands the session to the host; cleared with the session.
     var liveOutageSourceGivenUp = false
@@ -4555,11 +4561,15 @@ public final class AetherEngine: ObservableObject {
             let oldItem = nativeHost?.itemGeneration
             reloadStalledConsumerItem(position: heldPosition, allowPausedConsumer: true,
                                       liveRejoinOverride: overridePosition)
-            if let catchUpTarget, let host = nativeHost, host.itemGeneration != oldItem {
-                // The new playlist can grow during the swap. Report the target at
-                // hand-off, just as the pause clamp reports its requested position.
-                liveResumeClamped.send(LiveResumeClamp(
-                    skippedSeconds: catchUpTarget - heldPosition, behindLiveSeconds: 0, cause: .outage))
+            if let host = nativeHost, host.itemGeneration != oldItem {
+                if let catchUpTarget {
+                    // The new playlist can grow during the swap. Report the target at
+                    // hand-off, just as the pause clamp reports its requested position.
+                    liveResumeClamped.send(LiveResumeClamp(
+                        skippedSeconds: catchUpTarget - heldPosition, behindLiveSeconds: 0, cause: .outage))
+                } else if shouldCatchUpLive {
+                    liveCatchUpAfterOutageSwap = (host.itemGeneration, heldPosition)
+                }
             }
             return true
         }
@@ -7884,6 +7894,7 @@ public final class AetherEngine: ObservableObject {
         // AE#1288: the next item, still preparing, then starts paused.
         _ = noteTransportDuringEndOfItemWait(playing: false)
         pendingLiveCatchUp = nil
+        liveCatchUpAfterOutageSwap = nil
         activeTransportHost?.pause()
         isBuffering = false
         // Paused while backgrounded: the background funnel decides (audit LIF-R201). From `.playing`
@@ -10860,6 +10871,7 @@ public final class AetherEngine: ObservableObject {
         liveOutageResumeWatcher = nil
         liveOutageSourceGivenUp = false
         pendingLiveCatchUp = nil
+        liveCatchUpAfterOutageSwap = nil
         liveReloadWatchdogTask?.cancel()
         liveReloadWatchdogTask = nil
         // Audit CORE-1: the #65/#93 recovery rungs belong to the session being torn down. Left

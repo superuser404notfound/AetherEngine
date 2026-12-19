@@ -35,12 +35,16 @@ struct LiveLoopbackRecoveryTests {
     func cancelRecovery() throws {
         let engine = try AetherEngine()
         engine.adoptSessionLiveness(from: LoadOptions(isLive: true))
-        engine.pendingLiveCatchUp = (1, engine.currentSeekGeneration, 4)
+        engine.pendingLiveCatchUp = (1, engine.currentSeekGeneration, 4, .stall)
+        engine.liveCatchUpAfterOutageSwap = (1, 4)
         engine.pause()
         #expect(engine.pendingLiveCatchUp == nil)
-        engine.pendingLiveCatchUp = (1, engine.currentSeekGeneration, 4)
+        #expect(engine.liveCatchUpAfterOutageSwap == nil)
+        engine.pendingLiveCatchUp = (1, engine.currentSeekGeneration, 4, .stall)
+        engine.liveCatchUpAfterOutageSwap = (1, 4)
         engine.stop()
         #expect(engine.pendingLiveCatchUp == nil)
+        #expect(engine.liveCatchUpAfterOutageSwap == nil)
     }
 
     // AE#1304. Feeds FLV bytes up to a gated offset, parking without EOF between stages
@@ -270,7 +274,7 @@ struct LiveLoopbackRecoveryTests {
         }
         let settled = host.avPlayer.currentTime().seconds
         let jumps = engine.currentSeekGeneration - seekGenBefore
-        let pendingAfter = engine.pendingLiveCatchUp != nil
+        let pendingAfter = engine.pendingLiveCatchUp != nil || engine.liveCatchUpAfterOutageSwap != nil
         let summary = Comment(rawValue:
             "custom outage=\(outage) viaOutage=\(viaOutage) mode=\(mode) held=\(String(format: "%.2f", held)) "
             + "edge=\(String(format: "%.2f", edgeAtLanding)) itemEdge=\(String(format: "%.2f", itemEdgeAtLanding)) "
@@ -290,7 +294,13 @@ struct LiveLoopbackRecoveryTests {
         if mode == .liveOnly {
             let move = try #require(moves.first, summary)
             #expect(moves.count == 1, summary)
-            #expect(abs(move.skippedSeconds - (expected - held)) < duration, summary)
+            // The source runs on in real time, so the target the seek took and the edge sampled
+            // after it are seconds apart. What holds at any time: the move cleared the one target
+            // duration a catch-up needs, and skipped no more than the playhead travelled. An outage
+            // swap reports its target, and AVPlayer joins at a segment start up to one before it
+            // (target 17.00, landed 16.00).
+            #expect(move.skippedSeconds > duration, summary)
+            #expect(move.skippedSeconds <= landed - held + (viaOutage ? duration : 0), summary)
             // The item's own edge can lead the target by the segment its playlist has listed since.
             #expect(move.behindLiveSeconds < duration, summary)
             #expect(move.cause == (viaOutage ? .outage : .stall), summary)
@@ -302,6 +312,44 @@ struct LiveLoopbackRecoveryTests {
         // playhead did not go to the next target, a whole backlog on, whatever a loaded machine costs
         // the sample (2 s late in one full-suite run).
         #expect(settled - landed < 1.5 + 2 * duration, "no second catch-up jump after fresh segments arrive. \(summary)")
+    }
+
+    @Test("AE#1304: an outage swap that beat its backlog still catches up once the new item plays")
+    func outageSwapBeforeBacklog() async throws {
+        let bytes = try LiveLoopbackFLVFixture.data()
+        let feed = StagedFeed(bytes: bytes,
+                              initialLimit: LiveLoopbackFLVFixture.byteOffset(in: bytes, atSeconds: 11))
+        let engine = try AetherEngine()
+        defer { feed.close(); engine.stop() }
+        var options = LoadOptions(isLive: true)
+        options.suppressDisplayCriteria = true
+        try await engine.load(source: .custom(feed, formatHint: "flv"), options: options)
+        let host = try #require(engine.nativeHost)
+        var moves: [LiveResumeClamp] = []
+        let subscription = engine.liveResumeClamped.sink { moves.append($0) }
+        defer { subscription.cancel() }
+        try await waitFor { host.renderedTime > 1 }
+        try await waitFor { engine.liveOutageResumeWatcher != nil }
+        let held = host.renderedTime
+        let item = host.itemGeneration
+        let duration = try #require(engine.liveTargetDurationSeconds)
+        // One segment only: the source is cutting again, and nothing past the held place clears
+        // HOLD-BACK, so the swap carries the place it held. The field shape (12:00:20.325).
+        feed.release(upTo: LiveLoopbackFLVFixture.byteOffset(in: bytes, atSeconds: 12.5))
+        try await waitFor { host.itemGeneration != item }
+        #expect(engine.liveCatchUpAfterOutageSwap != nil)
+        // The backlog lands after the swap, and the source runs on.
+        feed.release(upTo: LiveLoopbackFLVFixture.byteOffset(in: bytes, atSeconds: 28))
+        let realTime = Self.deliverInRealTime(after: 28, bytes: bytes) { feed.release(upTo: $0) }
+        defer { realTime.cancel() }
+        try await waitFor { moves.count == 1 }
+        try await waitFor { host.timeControlStatus == .playing && !host.seekInFlight }
+        let landed = host.renderedTime
+        let summary = Comment(rawValue: "held=\(held) landed=\(landed) moves=\(moves)")
+        #expect(moves.first?.cause == .outage, summary)
+        #expect(try #require(moves.first, summary).skippedSeconds > duration, summary)
+        #expect(landed > held + duration, summary)
+        #expect(engine.liveCatchUpAfterOutageSwap == nil, summary)
     }
 
     @Test("AE#1304: HTTP live-FLV stall catches up once without double-jumping")
