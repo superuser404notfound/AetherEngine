@@ -1716,8 +1716,13 @@ public final class HLSVideoEngine: @unchecked Sendable {
     private let liveStartupSingleSegmentMinimumSeconds: TimeInterval?
     /// `LoadOptions.liveEdgeCushionSeconds`, validated.
     private let liveEdgeCushionSeconds: Double?
-    /// Read here because `prepare()` runs detached, where a task-local no longer reaches.
-    private let outageCloseSuppressed = VideoSegmentProvider.outageCloseSuppressedForTesting
+    /// AE#1304: test-only. A test that drives a stall at the edge step by step lifts the two clocks
+    /// that turn a quiet source into an outage: the window close (4.5 s of silence at 3 s segments)
+    /// and the producer's give-up (35 s without a cut). A loaded runner can leave the test task
+    /// unscheduled past either, and the stall under test then became a swap or a dead session.
+    @TaskLocal static var liveStallClocksLiftedForTesting = false
+    /// Read at init because `prepare()` runs detached, where a task-local no longer reaches.
+    private let liveStallClocksLifted = HLSVideoEngine.liveStallClocksLiftedForTesting
     /// `LoadOptions.recordingLookbackSeconds` (AE#1257). Every live producer keeps its own ring.
     private let recordingLookbackSeconds: Double
 
@@ -3205,7 +3210,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             currentShiftSeconds: { [weak self] in (self?.playlistShiftSeconds ?? 0) + (self?.subtitleStreamStartSeconds ?? 0) },
             segmentPlacedHandler: segmentPlacedHandler,
             segmentServedHandler: segmentServedHandler,
-            outageCloseSuppressed: outageCloseSuppressed
+            outageCloseSuppressed: liveStallClocksLifted
         )
         self.provider = prov
         // AE#520 round 2: the close reads it on the playlist-build thread, so it is a closure over a
@@ -4750,6 +4755,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         prod.playedMediaLedger = playedMediaLedger
         prod.jocObjectsProbe = jocObjectsProbe
         prod.sourceAnnouncesDiscontinuities = liveSourceAnnouncesDiscontinuities
+        if liveStallClocksLifted { prod.sourceStarvationTimeoutSeconds = 600 }
         prod.onFirstHDR10PlusDetected = { [weak self] in
             self?.notifyHDR10PlusOnce()
         }

@@ -3292,11 +3292,8 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         return Swift.max(ingest, local)
     }
 
-    /// AE#1304: test-only. A test that drives a stall at the edge step by step lifts the outage close,
-    /// so the silence of a slow runner's startup cannot close the window under it and turn the stall
-    /// it is testing into a swap. `HLSVideoEngine` reads it once, on the task that creates the session.
-    @TaskLocal static var outageCloseSuppressedForTesting = false
-    /// `outageCloseSuppressedForTesting` as the session read it. Always false outside tests.
+    /// AE#1304: test-only, `HLSVideoEngine.liveStallClocksLiftedForTesting` as the session read it.
+    /// Always false outside tests.
     let outageCloseSuppressed: Bool
 
     /// AE#446 round 7: test-only. The close decision is a function of how long the source has been

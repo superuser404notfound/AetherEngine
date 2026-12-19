@@ -192,6 +192,27 @@ struct LiveLoopbackRecoveryTests {
 
     enum Mode: CaseIterable { case liveOnly, dvr, optOut }
 
+    /// What `recovery(outage:mode:)` observes, written on the main actor by sinks on the engine's own
+    /// reports: the stall, then each published time. The test task only waits for the last entry,
+    /// so a runner that leaves it unscheduled cannot move a sample or a release.
+    @MainActor private final class Observation {
+        var held: Double?
+        var itemAtStall: Int?
+        var seekGenerationBefore: UInt64?
+        var landingBar: Double?
+        var landed: Double?
+        var landedItem: Int?
+        var edgeAtLanding: Double?
+        var itemEdgeAtLanding: Double?
+        var refreshed = false
+        var settled: Double?
+        var settledItem: Int?
+        var jumps: UInt64?
+        var pendingAfter: Bool?
+        var moves: [LiveResumeClamp] = []
+        var realTime: Task<Void, Never>?
+    }
+
     /// After its backlog a live source goes on delivering in real time, and the tests have to as
     /// well. A burst followed by silence deadlocked the outage leg: the engine swaps once its 3 s
     /// poll finds the source cutting again, and a poll that a loaded machine ran 4.5 s after the
@@ -223,69 +244,105 @@ struct LiveLoopbackRecoveryTests {
         var options = LoadOptions(isLive: true, dvrWindowSeconds: mode == .dvr ? 120 : nil)
         if mode == .optOut { options.rejoinsLiveEdgeAfterStall = false }
         options.suppressDisplayCriteria = true
-        // The stall leg is about the stall, so the outage close is lifted there. Shipped, the producer
-        // closes the window after 4.5 s of silence, and a slow start on a loaded runner spent that
-        // before the refresh below: the refresh then swapped the item ahead of the backlog (no
-        // catch-up within the swap's one target duration), or a close after the stall added a swap
-        // and its seek (both seen on CI, 2026-12-19).
-        try await VideoSegmentProvider.$outageCloseSuppressedForTesting.withValue(!outage) {
+        // The stall leg is about the stall, so the outage clocks are lifted there. Shipped, the window
+        // can close after 4.5 s of silence, and a slow start on a loaded runner spent that before the
+        // stall came: the refresh then swapped the item ahead of the backlog, or a close after the
+        // stall added a swap and its seek (both on CI, 2026-12-19).
+        try await HLSVideoEngine.$liveStallClocksLiftedForTesting.withValue(!outage) {
             try await engine.load(source: .custom(feed, formatHint: "flv"), options: options)
         }
         #expect(engine.nativeVideoSession?.provider?.outageCloseSuppressed == !outage)
         let host = try #require(engine.nativeHost)
-        var moves: [LiveResumeClamp] = []
-        let subscription = engine.liveResumeClamped.sink { moves.append($0) }
-        defer { subscription.cancel() }
-        let item = host.itemGeneration
-        if !outage {
-            // Move the stall past 5 s of playback, so the wait below cannot take the start for it.
-            try await waitFor { host.renderedTime > 2.5 }
-            feed.release(upTo: stage1Refresh)
-        } else {
+        let seen = Observation()
+        let clampReport = engine.liveResumeClamped.sink { move in
+            MainActor.assumeIsolated { if seen.settled == nil { seen.moves.append(move) } }
+        }
+        // The stall leg hands the producer its refresh and its backlog from the engine's own reports,
+        // in the same main-actor turn, not from this task. A loaded runner left this task unscheduled
+        // for tens of seconds between the stall and the release, and every engine clock shorter than
+        // that gap (the producer's 35 s give-up, the item swap after a long stall) then decided the
+        // test instead of the catch-up (full local run, 2026-12-19).
+        let stallReport = engine.$isBuffering.sink { buffering in
+            MainActor.assumeIsolated {
+                // The rendered time keeps the first gate's brief wait (3.99 s on CI) from counting.
+                guard !outage, buffering, seen.held == nil, host.renderedTime > 5,
+                      let duration = engine.liveTargetDurationSeconds else { return }
+                seen.held = host.renderedTime
+                seen.itemAtStall = host.itemGeneration
+                seen.seekGenerationBefore = engine.currentSeekGeneration
+                seen.landingBar = host.renderedTime + (mode == .liveOnly ? duration : 1)
+                feed.release(upTo: stage2)
+                seen.realTime = Self.deliverInRealTime(after: 28, bytes: bytes) { feed.release(upTo: $0) }
+            }
+        }
+        // The landing and the settled place are sampled on the engine's published times for the same
+        // reason: sampled late, a DVR viewer playing on from the held place reads as one moved to live.
+        let timeReport = engine.clock.$currentTime.sink { _ in
+            MainActor.assumeIsolated {
+                // Move the stall past 5 s of playback, so the stall report cannot take the start for it.
+                if !outage, !seen.refreshed, host.renderedTime > 2.5 {
+                    seen.refreshed = true
+                    feed.release(upTo: stage1Refresh)
+                }
+                guard host.timeControlStatus == .playing, !host.seekInFlight else { return }
+                if let bar = seen.landingBar, seen.landed == nil, host.renderedTime > bar {
+                    seen.landed = host.avPlayer.currentTime().seconds
+                    seen.landedItem = host.itemGeneration
+                    seen.edgeAtLanding = engine.nativeVideoSession?.residentCeilingOutputSeconds()
+                    seen.itemEdgeAtLanding = host.seekableEnd
+                    // Fresh segments past the catch-up window (0.5 s..duration), so any jump-induced
+                    // re-arming would visibly trigger a second jump.
+                    feed.release(upTo: bytes.count)
+                } else if let landed = seen.landed, seen.settled == nil, host.renderedTime > landed + 1.5,
+                          let before = seen.seekGenerationBefore {
+                    seen.settled = host.avPlayer.currentTime().seconds
+                    seen.settledItem = host.itemGeneration
+                    seen.jumps = engine.currentSeekGeneration &- before
+                    seen.pendingAfter = engine.pendingLiveCatchUp != nil || engine.liveCatchUpAfterOutageSwap != nil
+                }
+            }
+        }
+        defer { clampReport.cancel(); stallReport.cancel(); timeReport.cancel(); seen.realTime?.cancel() }
+        // Each leg waits for its own event and compares against the item that was playing then. An
+        // item rebuilt during a slow start is no outage (seen in a full local run: the item changed
+        // before anything played, and the test took that for the outage leg). The outage leg's source
+        // is down until the release below, so its swap cannot come first and the watcher is the sign.
+        let viaOutage = outage
+        if outage {
             try await waitFor { host.renderedTime > 1 }
+            try await waitFor { engine.liveOutageResumeWatcher != nil }
+        } else {
+            try await waitFor { seen.held != nil }
+            #expect(engine.liveOutageResumeWatcher == nil)
         }
-        // A slow playlist refresh can briefly stall at the first gate (3.99 s on CI).
-        // Drain the segment released above before handing the producer its backlog.
-        // Both ends stay in the wait, so a close the seam above failed to lift fails the check
-        // below instead of running into the time limit.
-        try await waitFor {
-            engine.liveOutageResumeWatcher != nil || host.itemGeneration != item
-                || (!outage && engine.isBuffering && host.renderedTime > 5)
-        }
-        let viaOutage = engine.liveOutageResumeWatcher != nil || host.itemGeneration != item
-        #expect(viaOutage == outage)
-        let held = host.renderedTime
-        let seekGenBefore = engine.currentSeekGeneration
         let duration = try #require(engine.liveTargetDurationSeconds)
-        feed.release(upTo: stage2)
-        let realTime = Self.deliverInRealTime(after: 28, bytes: bytes) { feed.release(upTo: $0) }
-        defer { realTime.cancel() }
-        // Wait for recovery to land and playback to roll.
-        let advance = mode == .liveOnly ? duration : 1
-        try await waitFor {
-            host.timeControlStatus == .playing && !host.seekInFlight && host.renderedTime > held + advance
+        if outage {
+            // The outage leg: the engine is watching for the source, which comes back now.
+            seen.itemAtStall = host.itemGeneration
+            seen.held = host.renderedTime
+            seen.seekGenerationBefore = engine.currentSeekGeneration
+            seen.landingBar = host.renderedTime + (mode == .liveOnly ? duration : 1)
+            feed.release(upTo: stage2)
+            seen.realTime = Self.deliverInRealTime(after: 28, bytes: bytes) { feed.release(upTo: $0) }
         }
-        let landed = host.avPlayer.currentTime().seconds
+        try await waitFor { seen.settled != nil }
+        let held = try #require(seen.held)
+        let landed = try #require(seen.landed)
+        let landedItem = try #require(seen.landedItem)
+        let edgeAtLanding = try #require(seen.edgeAtLanding)
+        let itemEdgeAtLanding = try #require(seen.itemEdgeAtLanding)
+        let settled = try #require(seen.settled)
+        let jumps = try #require(seen.jumps)
+        let pendingAfter = try #require(seen.pendingAfter)
+        let moves = seen.moves
         // Generations are allocated across all hosts, including other tests on this runner.
-        let landedItem = host.itemGeneration
-        #expect((landedItem != item) == viaOutage)
-        let edgeAtLanding = try #require(engine.nativeVideoSession?.residentCeilingOutputSeconds())
-        let itemEdgeAtLanding = host.seekableEnd
+        let itemAtStall = try #require(seen.itemAtStall)
+        #expect((landedItem != itemAtStall) == viaOutage)
         let target = edgeAtLanding - 3 * duration
         let expected = mode == .liveOnly ? target : held
-        // Sampled once the wait above sees the playhead past its bar, which a loaded machine reaches
-        // late (2.76 s past the held place in one full-suite run). A wrong outcome is a whole backlog
-        // away, so the side of the midpoint between the held place and the target decides.
+        // A wrong outcome is a whole backlog away, so the side of the midpoint between the held place
+        // and the target decides.
         let movedToLive = landed > (held + target) / 2
-        // Release fresh segments after landing and roll past the catch-up window (0.5 s..duration)
-        // so any jump-induced re-arming would visibly trigger a second jump.
-        feed.release(upTo: bytes.count)
-        try await waitFor {
-            host.timeControlStatus == .playing && !host.seekInFlight && host.renderedTime > landed + 1.5
-        }
-        let settled = host.avPlayer.currentTime().seconds
-        let jumps = engine.currentSeekGeneration - seekGenBefore
-        let pendingAfter = engine.pendingLiveCatchUp != nil || engine.liveCatchUpAfterOutageSwap != nil
         let summary = Comment(rawValue:
             "custom outage=\(outage) viaOutage=\(viaOutage) mode=\(mode) held=\(String(format: "%.2f", held)) "
             + "edge=\(String(format: "%.2f", edgeAtLanding)) itemEdge=\(String(format: "%.2f", itemEdgeAtLanding)) "
@@ -295,7 +352,7 @@ struct LiveLoopbackRecoveryTests {
         #expect(landed < edgeAtLanding, summary)
         if !viaOutage {
             // On the stall path nothing but the catch-up seeks or swaps.
-            #expect(host.itemGeneration == landedItem, summary)
+            #expect(seen.settledItem == landedItem, summary)
             #expect(jumps == (mode == .liveOnly ? 1 : 0), summary)
         }
         // On the outage path the item belongs to the AE#446 swap, which may also replay its
@@ -320,8 +377,7 @@ struct LiveLoopbackRecoveryTests {
         }
         #expect(!pendingAfter, summary)
         // A second catch-up is a seek or a second event, both counted above. This bound only says the
-        // playhead did not go to the next target, a whole backlog on, whatever a loaded machine costs
-        // the sample (2 s late in one full-suite run).
+        // playhead did not go to the next target, a whole backlog on.
         #expect(settled - landed < 1.5 + 2 * duration, "no second catch-up jump after fresh segments arrive. \(summary)")
     }
 
@@ -419,8 +475,7 @@ struct LiveLoopbackRecoveryTests {
         if !viaOutage { #expect(jumps == 1, summary) }
         #expect(!pendingAfter, summary)
         // A second catch-up is a seek or a second event, both counted above. This bound only says the
-        // playhead did not go to the next target, a whole backlog on, whatever a loaded machine costs
-        // the sample (2 s late in one full-suite run).
+        // playhead did not go to the next target, a whole backlog on.
         #expect(settled - landed < 1.5 + 2 * duration, "no second catch-up jump after fresh segments arrive. \(summary)")
     }
 }
