@@ -201,16 +201,24 @@ struct LiveLoopbackRecoveryTests {
         var seekGenerationBefore: UInt64?
         var landingBar: Double?
         var landed: Double?
+        var landedAt: ContinuousClock.Instant?
         var landedItem: Int?
         var edgeAtLanding: Double?
         var itemEdgeAtLanding: Double?
         var refreshed = false
         var settled: Double?
+        var settledAt: ContinuousClock.Instant?
         var settledItem: Int?
         var jumps: UInt64?
         var pendingAfter: Bool?
         var moves: [LiveResumeClamp] = []
         var realTime: Task<Void, Never>?
+    }
+
+    /// How far the playhead got ahead of real time between two samples. Playing at rate 1 it is about
+    /// zero, a stall makes it negative, and only a forward jump makes it large.
+    private static func playheadLead(_ advanced: Double, over gap: Duration) -> Double {
+        advanced - Double(gap.components.seconds) - Double(gap.components.attoseconds) / 1e18
     }
 
     /// After its backlog a live source goes on delivering in real time, and the tests have to as
@@ -293,6 +301,7 @@ struct LiveLoopbackRecoveryTests {
                 guard host.timeControlStatus == .playing, !host.seekInFlight else { return }
                 if let bar = seen.landingBar, seen.landed == nil, host.renderedTime > bar {
                     seen.landed = host.avPlayer.currentTime().seconds
+                    seen.landedAt = .now
                     seen.landedItem = host.itemGeneration
                     seen.edgeAtLanding = engine.nativeVideoSession?.residentCeilingOutputSeconds()
                     seen.itemEdgeAtLanding = host.seekableEnd
@@ -302,6 +311,7 @@ struct LiveLoopbackRecoveryTests {
                 } else if let landed = seen.landed, seen.settled == nil, host.renderedTime > landed + 1.5,
                           let before = seen.seekGenerationBefore {
                     seen.settled = host.avPlayer.currentTime().seconds
+                    seen.settledAt = .now
                     seen.settledItem = host.itemGeneration
                     seen.jumps = engine.currentSeekGeneration &- before
                     seen.pendingAfter = engine.pendingLiveCatchUp != nil || engine.liveCatchUpAfterOutageSwap != nil
@@ -341,6 +351,7 @@ struct LiveLoopbackRecoveryTests {
         let edgeAtLanding = try #require(seen.edgeAtLanding)
         let itemEdgeAtLanding = try #require(seen.itemEdgeAtLanding)
         let settled = try #require(seen.settled)
+        let sampleGap = try #require(seen.settledAt) - #require(seen.landedAt)
         let jumps = try #require(seen.jumps)
         let pendingAfter = try #require(seen.pendingAfter)
         let moves = seen.moves
@@ -386,8 +397,11 @@ struct LiveLoopbackRecoveryTests {
         }
         #expect(!pendingAfter, summary)
         // A second catch-up is a seek or a second event, both counted above. This bound only says the
-        // playhead did not go to the next target, a whole backlog on.
-        #expect(settled - landed < 1.5 + 2 * duration, "no second catch-up jump after fresh segments arrive. \(summary)")
+        // playhead did not go to the next target, a whole backlog on: it may advance as far as real time
+        // did between the two samples, not a segment further. A fixed bound read a main actor that came
+        // back 8 s late as a jump (CI, PR #1324: landed 9.61, settled 17.56, no seek, no event).
+        #expect(Self.playheadLead(settled - landed, over: sampleGap) < duration,
+                "no second catch-up jump after fresh segments arrive. \(summary)")
     }
 
     @Test("AE#1304: an outage swap that beat its backlog still catches up once the new item plays")
@@ -460,6 +474,7 @@ struct LiveLoopbackRecoveryTests {
             host.timeControlStatus == .playing && !host.seekInFlight && host.renderedTime > held + duration
         }
         let landed = host.avPlayer.currentTime().seconds
+        let landedAt = ContinuousClock.now
         let edgeAtLanding = try #require(engine.nativeVideoSession?.residentCeilingOutputSeconds())
         let itemEdgeAtLanding = host.seekableEnd
         let expected = edgeAtLanding - 3 * duration
@@ -469,6 +484,7 @@ struct LiveLoopbackRecoveryTests {
             host.timeControlStatus == .playing && !host.seekInFlight && host.renderedTime > landed + 1.5
         }
         let settled = host.avPlayer.currentTime().seconds
+        let sampleGap = ContinuousClock.now - landedAt
         let jumps = engine.currentSeekGeneration - seekGenBefore
         let pendingAfter = engine.pendingLiveCatchUp != nil || engine.liveCatchUpAfterOutageSwap != nil
         let summary = Comment(rawValue:
@@ -484,8 +500,10 @@ struct LiveLoopbackRecoveryTests {
         if !viaOutage { #expect(jumps == 1, summary) }
         #expect(!pendingAfter, summary)
         // A second catch-up is a seek or a second event, both counted above. This bound only says the
-        // playhead did not go to the next target, a whole backlog on, whatever a loaded machine costs
-        // the sample (2 s late in one full-suite run).
-        #expect(settled - landed < 1.5 + 2 * duration, "no second catch-up jump after fresh segments arrive. \(summary)")
+        // playhead did not go to the next target, a whole backlog on. Measured against the real time
+        // between the samples, since this test takes them from its own task, which a loaded machine
+        // runs late (2 s in one full-suite run).
+        #expect(Self.playheadLead(settled - landed, over: sampleGap) < duration,
+                "no second catch-up jump after fresh segments arrive. \(summary)")
     }
 }
