@@ -175,10 +175,12 @@ struct ItemSwapStillTests {
         let host = try #require(engine.nativeHost)
         try await waitFor { host.isVideoReadyForDisplay }
         engine.pause()
-        let started = ContinuousClock.now
-        let frame = await host.captureDisplayedFrame()
-        #expect(ContinuousClock.now - started < .milliseconds(500))
-        #expect(frame != nil)
+        // The paused read is what this test is about, not its speed. The default UI budget missed
+        // it once in a full run (1.87 s, no frame) while the suite alone passed, like the two
+        // sibling tests that got the same budget.
+        let before = Self.playerReading(host)
+        let frame = await host.captureDisplayedFrame(timeout: .seconds(15))
+        #expect(frame != nil, "no paused frame; before \(before), after \(Self.playerReading(host))")
     }
 
     @Test("an audio-switch rebuild holds the picture over the swap and drops it at the next first frame", .enabled(if: ItemSwapStillTests.vendsPausedFrames))
