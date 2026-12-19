@@ -266,12 +266,13 @@ struct LiveLoopbackRecoveryTests {
             MainActor.assumeIsolated {
                 // The rendered time keeps the first gate's brief wait (3.99 s on CI) from counting.
                 guard !outage, buffering, seen.held == nil, host.renderedTime > 5 else { return }
-                // A missing duration leaves the bar unreachable; the test's #require below reports it.
-                let duration = engine.liveTargetDurationSeconds ?? .nan
                 seen.held = host.renderedTime
                 seen.itemAtStall = host.itemGeneration
                 seen.seekGenerationBefore = engine.currentSeekGeneration
-                seen.landingBar = host.renderedTime + (mode == .liveOnly ? duration : 1)
+                // Without a duration yet, the test task sets the bar after its #require.
+                if let duration = engine.liveTargetDurationSeconds {
+                    seen.landingBar = host.renderedTime + (mode == .liveOnly ? duration : 1)
+                }
                 // @Published reports in willSet, before the engine's didSet arms the catch-up, so the
                 // backlog follows in the next main-actor turn, as it did when the test task sent it.
                 Task { @MainActor in
@@ -321,6 +322,9 @@ struct LiveLoopbackRecoveryTests {
             #expect(engine.liveOutageResumeWatcher == nil)
         }
         let duration = try #require(engine.liveTargetDurationSeconds)
+        if !outage, seen.landingBar == nil, let held = seen.held {
+            seen.landingBar = held + (mode == .liveOnly ? duration : 1)
+        }
         if outage {
             // The outage leg: the engine is watching for the source, which comes back now.
             seen.itemAtStall = host.itemGeneration
