@@ -223,15 +223,22 @@ struct LiveLoopbackRecoveryTests {
         var options = LoadOptions(isLive: true, dvrWindowSeconds: mode == .dvr ? 120 : nil)
         if mode == .optOut { options.rejoinsLiveEdgeAfterStall = false }
         options.suppressDisplayCriteria = true
-        try await engine.load(source: .custom(feed, formatHint: "flv"), options: options)
+        // The stall leg is about the stall, so the outage close is lifted there. Shipped, the producer
+        // closes the window after 4.5 s of silence, and a slow start on a loaded runner spent that
+        // before the refresh below: the refresh then swapped the item ahead of the backlog (no
+        // catch-up within the swap's one target duration), or a close after the stall added a swap
+        // and its seek (both seen on CI, 2026-12-19).
+        try await VideoSegmentProvider.$outageCloseSuppressedForTesting.withValue(!outage) {
+            try await engine.load(source: .custom(feed, formatHint: "flv"), options: options)
+        }
+        #expect(engine.nativeVideoSession?.provider?.outageCloseSuppressed == !outage)
         let host = try #require(engine.nativeHost)
         var moves: [LiveResumeClamp] = []
         let subscription = engine.liveResumeClamped.sink { moves.append($0) }
         defer { subscription.cancel() }
         let item = host.itemGeneration
         if !outage {
-            // Refresh the source finalize clock once playback is rolling so slow startup cannot
-            // trip the outage ENDLIST threshold (4.5 s) before the ordinary buffering stall.
+            // Move the stall past 5 s of playback, so the wait below cannot take the start for it.
             try await waitFor { host.renderedTime > 2.5 }
             feed.release(upTo: stage1Refresh)
         } else {
@@ -239,19 +246,14 @@ struct LiveLoopbackRecoveryTests {
         }
         // A slow playlist refresh can briefly stall at the first gate (3.99 s on CI).
         // Drain the segment released above before handing the producer its backlog.
-        // The stall leg races the outage close: the producer calls the source late after
-        // 1.5 x TARGETDURATION (4.5 s) of silence, and a green run reaches the stall 3.40 s after
-        // the last cut. A slow start spends that margin and the window closes instead, so
-        // waiting for the stall alone hung until the time limit. Either path must keep the
-        // contract below, so the test follows the one the engine took.
-        // The close can also come before the refresh lands, when a slow start leaves the source
-        // quiet that long. The window then runs out with the refresh 3.9 s old, the source counts
-        // as back, and the item is swapped at once with no watcher (seen in a full-suite run).
+        // Both ends stay in the wait, so a close the seam above failed to lift fails the check
+        // below instead of running into the time limit.
         try await waitFor {
             engine.liveOutageResumeWatcher != nil || host.itemGeneration != item
                 || (!outage && engine.isBuffering && host.renderedTime > 5)
         }
         let viaOutage = engine.liveOutageResumeWatcher != nil || host.itemGeneration != item
+        #expect(viaOutage == outage)
         let held = host.renderedTime
         let seekGenBefore = engine.currentSeekGeneration
         let duration = try #require(engine.liveTargetDurationSeconds)

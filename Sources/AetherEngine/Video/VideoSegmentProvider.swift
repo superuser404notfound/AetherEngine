@@ -1255,7 +1255,8 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         nativeSubtitleWholeProgram: Bool = false,
         currentShiftSeconds: @escaping @Sendable () -> Double = { 0 },
         segmentPlacedHandler: (@Sendable (Int) -> Void)? = nil,
-        segmentServedHandler: (@Sendable (Int, Bool, Double?) -> Void)? = nil
+        segmentServedHandler: (@Sendable (Int, Bool, Double?) -> Void)? = nil,
+        outageCloseSuppressed: Bool = false
     ) {
         self.cache = cache
         self.segments = segments
@@ -1321,6 +1322,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         self.currentShiftSeconds = currentShiftSeconds
         self.segmentPlacedHandler = segmentPlacedHandler
         self.segmentServedHandler = segmentServedHandler
+        self.outageCloseSuppressed = outageCloseSuppressed
         if !isLive, decidesForwardWaitByMarchRate {
             cache.setStoreObserver { [weak self] index, bytes, parked in
                 self?.recordMarchStore(index: index, bytes: bytes, parkedBefore: parked)
@@ -3189,7 +3191,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         // it to the decision.
         let outOfRunway = late && LiveEdgePolicy.outageCloseOnDepth(
             depthSeconds: depth, targetDuration: targetDuration ?? 0)
-        guard isLive, hasDepth, pastCeiling || outOfRunway else { return false }
+        guard isLive, hasDepth, !outageCloseSuppressed, pastCeiling || outOfRunway else { return false }
         stateLock.lock()
         _liveOutageEndlistLatched = true
         // The episode is accounted for by the line below; leaving it armed would have the fresh item's
@@ -3289,6 +3291,13 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         guard let local else { return ingest }
         return Swift.max(ingest, local)
     }
+
+    /// AE#1304: test-only. A test that drives a stall at the edge step by step lifts the outage close,
+    /// so the silence of a slow runner's startup cannot close the window under it and turn the stall
+    /// it is testing into a swap. `HLSVideoEngine` reads it once, on the task that creates the session.
+    @TaskLocal static var outageCloseSuppressedForTesting = false
+    /// `outageCloseSuppressedForTesting` as the session read it. Always false outside tests.
+    let outageCloseSuppressed: Bool
 
     /// AE#446 round 7: test-only. The close decision is a function of how long the source has been
     /// quiet, and a unit test cannot wait out three target durations to ask it.

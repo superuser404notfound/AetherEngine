@@ -1716,6 +1716,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
     private let liveStartupSingleSegmentMinimumSeconds: TimeInterval?
     /// `LoadOptions.liveEdgeCushionSeconds`, validated.
     private let liveEdgeCushionSeconds: Double?
+    /// Read here because `prepare()` runs detached, where a task-local no longer reaches.
+    private let outageCloseSuppressed = VideoSegmentProvider.outageCloseSuppressedForTesting
     /// `LoadOptions.recordingLookbackSeconds` (AE#1257). Every live producer keeps its own ring.
     private let recordingLookbackSeconds: Double
 
@@ -3202,7 +3204,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
             nativeSubtitleWholeProgram: nativeSubtitleWholeProgram,
             currentShiftSeconds: { [weak self] in (self?.playlistShiftSeconds ?? 0) + (self?.subtitleStreamStartSeconds ?? 0) },
             segmentPlacedHandler: segmentPlacedHandler,
-            segmentServedHandler: segmentServedHandler
+            segmentServedHandler: segmentServedHandler,
+            outageCloseSuppressed: outageCloseSuppressed
         )
         self.provider = prov
         // AE#520 round 2: the close reads it on the playlist-build thread, so it is a closure over a
