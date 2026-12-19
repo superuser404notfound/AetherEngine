@@ -2417,6 +2417,7 @@ extension AetherEngine {
               (desiredRate ?? 1) == 1, bitstreamPolicyRouteIsHDMI,
               !(bitstreamContinuousAudio ?? BitstreamOutput.reportsMoreThanEightChannels) else { return .off }
         return BitstreamPassthroughPolicy(enabled: true, lossless: loadedOptions.audioBitstreamPassthroughLossless,
+                                          dtsHDOverHighBitRate: BitstreamPassthroughPolicy.dtsHDOverHighBitRateRequested,
                                           checkedTransports: bitstreamCheckedTransports)
     }
 

@@ -298,6 +298,17 @@ final class AudioOutput: @unchecked Sendable {
         }
     }
 
+    /// AE#1302: once Remote IO plays the eight-channel bursts (or is being built for them), the renderer
+    /// gets none. It stays in the synchronizer as the clock, which runs with an empty queue. A Samsung
+    /// HW-Q990F showed TrueHD and DTS-HD only with the renderer left out; with it playing a muted copy,
+    /// tvOS kept a playback mixer on the same output. Called with `lock` held, after `mirrorBurstLocked`.
+    private func burstsBypassRendererLocked(_ buffer: CMSampleBuffer) -> Bool {
+        guard RemoteIOBurstOutput.rendererGetsNothing, burstOutput != nil || burstOutputBuilding,
+              let format = CMSampleBufferGetFormatDescription(buffer),
+              let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee else { return false }
+        return asbd.mChannelsPerFrame == 8
+    }
+
     /// AE#1302 diagnostic (AETHER_BITSTREAM_REMOTEIO_SILENT_RENDERER): the renderer gets zeros of the same
     /// length instead of the bursts Remote IO takes, so only Remote IO carries them into the mix. Rules out
     /// the muted renderer as what changes them on the way. With Remote IO not starting or lost, the session is silent.
@@ -558,6 +569,8 @@ final class AudioOutput: @unchecked Sendable {
         }
     }
     private var _keepsBurstsAcrossPause = false
+    /// The last burst went to Remote IO alone (`burstsBypassRendererLocked`), iOS and tvOS only.
+    private var rendererBypassed = false
     /// What went to the renderer, on the renderer axis, kept to queue again after a pause.
     private var deliveredBursts: [CMSampleBuffer] = []
     /// A bitstream pause between its queue cut and its clock stop. `cutDone` is the flush's answer, nil
@@ -576,8 +589,19 @@ final class AudioOutput: @unchecked Sendable {
 
     /// How far ahead of the clock the cut goes: past what the renderer has already pulled.
     static let burstCutLead = 0.3
-    /// The silence queued in front of the bursts after a pause, long enough for the fade-in.
-    static let burstResumeSilence = 0.3
+    /// The silence queued in front of the bursts after a pause, long enough for the fade-in. Also how much
+    /// of a run's start goes out as silence (`SoftwareBitstreamPassthrough`). AETHER_BITSTREAM_START_MS
+    /// changes it for a receiver test.
+    static let burstResumeSilence: Double = {
+        guard let ms = ProcessInfo.processInfo.environment["AETHER_BITSTREAM_START_MS"].flatMap(Double.init),
+              ms >= 0, ms <= 2000 else { return 0.3 }
+        return ms / 1000
+    }()
+    /// What that silence is made of: pause bursts, or zeros with AETHER_BITSTREAM_START_FILL=zeros. A
+    /// Denon AVR-X1800H locked on DTS-HD after zeros and 150 ms where it fell to PCM behind pause bursts
+    /// (AE#1302, a tester's own player); a Sonos Beam did the opposite. Test-only until more receivers say.
+    static let burstSilenceIsZeros =
+        ProcessInfo.processInfo.environment["AETHER_BITSTREAM_START_FILL"]?.lowercased() == "zeros"
 
     /// Called with `lock` held. Returns the renderer time the clock will stop at, about. A second pause
     /// while one is under way joins it and takes over its revision, so a play in between does not keep
@@ -663,18 +687,19 @@ final class AudioOutput: @unchecked Sendable {
                 let start = CMTimeConvertScale(stopAt, timescale: CMTimeScale(rate), method: .roundTowardZero)
                 let frames = Int(CMTimeSubtract(CMSampleBufferGetPresentationTimeStamp(first), start).seconds * rate)
                 if frames > 0 {
-                    let zeros = SoftwareBitstreamPassthrough.pauseBursts(
-                        frames: frames, channels: Int(asbd.mChannelsPerFrame), gapSourceSamples: frames)
+                    let zeros = (Self.burstSilenceIsZeros ? nil : SoftwareBitstreamPassthrough.pauseBursts(
+                        frames: frames, channels: Int(asbd.mChannelsPerFrame), gapSourceSamples: frames))
                         ?? [UInt8](repeating: 0, count: frames * Int(asbd.mBytesPerFrame))
-                    if let silence = zeros.withUnsafeBytes({
+                    if !rendererBypassed, let silence = zeros.withUnsafeBytes({
                         AudioSampleBuffers.make(bytes: $0, time: start, formatDescription: format,
                                                 sampleCount: frames, compressedPacket: false)
                     }) {
                         renderer.enqueue(silence)
                     }
                 }
+                // Remote IO alone still holds them in its ring; the renderer stays empty.
                 let again = deliveredBursts
-                for buffer in again { renderer.enqueue(buffer) }
+                if !rendererBypassed { for buffer in again { renderer.enqueue(buffer) } }
                 line += ", silence \(frames) frames, then \(again.count) bursts from "
                     + String(format: "%.3f", CMSampleBufferGetPresentationTimeStamp(first).seconds)
             }
@@ -704,13 +729,16 @@ final class AudioOutput: @unchecked Sendable {
                 + String(format: " (sample at %.3fs delivered at %.3fs)", source, source + offset.seconds)
         }
         var toRenderer = delivered
+        var rendererSkipped = false
         #if os(iOS) || os(tvOS)
-        if _keepsBurstsAcrossPause, let silent = Self.silentRendererCopy(of: delivered) { toRenderer = silent }
+        if _keepsBurstsAcrossPause {
+            if let silent = Self.silentRendererCopy(of: delivered) { toRenderer = silent }
+            mirrorBurstLocked(delivered)
+            rendererSkipped = burstsBypassRendererLocked(delivered)
+            rendererBypassed = rendererSkipped
+        }
         #endif
-        renderer.enqueue(toRenderer)
-        #if os(iOS) || os(tvOS)
-        if _keepsBurstsAcrossPause { mirrorBurstLocked(delivered) }
-        #endif
+        if !rendererSkipped { renderer.enqueue(toRenderer) }
         if _keepsBurstsAcrossPause {
             let keepFrom = CMTimeSubtract(synchronizer.currentTime(), CMTime(value: 1, timescale: 2))
             if let first = deliveredBursts.first, CMSampleBufferGetPresentationTimeStamp(first) < keepFrom {
@@ -863,8 +891,23 @@ final class AudioOutput: @unchecked Sendable {
     /// video renderer; in background-audio-only mode (video dropped) it paces on this instead, so it does
     /// not buffer the rest of the file unbounded.
     var isReadyForMoreMediaData: Bool {
-        renderer.isReadyForMoreMediaData
+        #if os(iOS) || os(tvOS)
+        lock.lock()
+        let bypassed = rendererBypassed
+        let lead = deliveredBursts.last.map {
+            CMTimeAdd(CMSampleBufferGetPresentationTimeStamp($0), CMSampleBufferGetDuration($0)).seconds
+                - synchronizer.currentTime().seconds
+        }
+        lock.unlock()
+        // An empty renderer always takes more, so a renderer left out paces on the ring's lead instead.
+        if bypassed, let lead { return lead < Self.burstBypassLead }
+        #endif
+        return renderer.isReadyForMoreMediaData
     }
+
+    /// How far a feeder pacing on `isReadyForMoreMediaData` runs ahead when Remote IO alone plays the
+    /// bursts. Well inside the ring (`RemoteIOBurstOutput.bufferSeconds`).
+    static let burstBypassLead = 4.0
 
     /// Flush the audio renderer (call on seek).
     func flush() {
