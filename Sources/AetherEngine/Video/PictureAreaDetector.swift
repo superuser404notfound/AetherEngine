@@ -50,9 +50,10 @@ public enum PictureAreaDetector {
         return nil
     }
 
-    /// What `image` says about the picture area, or nil when it cannot be read at all.
-    public static func evidence(of image: CGImage) -> PictureAreaEvidence? {
-        guard let luma = GrayFrame(image: image, maxWidth: analysisWidth) else { return nil }
+    /// What `image` says about the picture area, or nil when it cannot be read at all. `maxWidth` is the
+    /// width the frame is measured at; one analysis row is the measurement's precision.
+    public static func evidence(of image: CGImage, maxWidth: Int = analysisWidth) -> PictureAreaEvidence? {
+        guard let luma = GrayFrame(image: image, maxWidth: maxWidth) else { return nil }
         let w = luma.width, h = luma.height
         let limit = UInt8(min(255, (darkThreshold * 255).rounded()))
         let rowNeed = Int(Double(w) * pictureShare)

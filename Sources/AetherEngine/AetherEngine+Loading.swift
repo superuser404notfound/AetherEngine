@@ -1135,6 +1135,9 @@ extension AetherEngine {
         // claimed it was the table the format clamp had used; two reads of a property that answers at call
         // time are not one table. Measured 203 ms apart on a device, they disagreed, and an HDR10+ title
         // whose load had read `dv=true` was served media-direct with its master withheld.
+        // AE#1260: measured here, before the session builds an init, when the host asked for it.
+        let declaredPictureArea = try await declaredPictureAreaForNativeLoad(
+            isLive: isLive, demuxer: preopenedDemuxer, generation: generation)
         let session = HLSVideoEngine(
             url: url,
             sourceHTTPHeaders: sourceHTTPHeaders,
@@ -1156,7 +1159,7 @@ extension AetherEngine {
             foldsDolbyVisionFEL: loadedOptions.foldsDolbyVisionFEL,
             panelPresentsHDR: panelPresentsHDR,
             stereoPresentation: loadedOptions.stereoPresentation,
-            declaredPictureArea: loadedOptions.declaredPictureArea,
+            declaredPictureArea: declaredPictureArea,
             isLiveSession: isLive,
             dvrWindowSeconds: dvrWindowSeconds,
             // AE#195/#208: the session resolves the cut target and enables the bounded first-manifest

@@ -67,7 +67,7 @@ func printUsage() {
 
     Usage:
       aetherctl probe [--title N | --playlist NAME] [--untagged-color hdr10|hlg] [--detect-hdr10plus] [--detect-hdr-vivid] [--detect-dv-el] [--detect-atmos] <url>
-      aetherctl serve [--no-dv] [--force-dv] [--dv-base-layer] [--untagged-color hdr10|hlg] [--start-position S] [--iframes] [--atmos-bed 7.1.4 [--bed-format apac|lpcm|auto]] [--audio-index N] [--stereo auto|mono|sbs|ou] [--picture-area x,y,w,h] <url>
+      aetherctl serve [--no-dv] [--force-dv] [--dv-base-layer] [--untagged-color hdr10|hlg] [--start-position S] [--iframes] [--atmos-bed 7.1.4 [--bed-format apac|lpcm|auto]] [--audio-index N] [--stereo auto|mono|sbs|ou] [--picture-area x,y,w,h | --detect-picture-area [--picture-area-budget S]] <url>
       aetherctl validate [--no-dv] [--force-dv] [--dv-base-layer] <url>
       aetherctl swdecode [--frames N] <url>
       aetherctl bench [--iterations N] [--json out.json] [--baseline base.json] [--tolerance PCT]
@@ -1572,6 +1572,9 @@ if ["probe", "serve", "validate", "swdecode", "extract", "audio", "customio"].co
         }
         return CGRect(x: parts[0], y: parts[1], width: parts[2], height: parts[3])
     }
+    // AE#1260: `--detect-picture-area` surveys the source first, like LoadOptions.declaresDetectedPictureArea.
+    let serveDetectsPictureArea = takeFlag("--detect-picture-area", from: &rest)
+    let servePictureAreaBudget = takeDoubleFlag("--picture-area-budget", from: &rest) ?? 3
     let audioOnlyFlag = takeFlag("--audio-only", from: &rest)
     // AE#445: the custom-source live shape had no harness at all, so a retention question about it
     // could only be reasoned about. These four flags are the reporter's reader in parameters.
@@ -1679,7 +1682,8 @@ if ["probe", "serve", "validate", "swdecode", "extract", "audio", "customio"].co
                  objectAudioRendering: serveObjectAudioRendering,
                  // `--audio-index` (parsed once above, shared with customio): serve that source stream.
                  audioStreamIndex: customAudioIndex, stereo: serveStereo, untaggedColor: untaggedColor,
-                 pictureArea: servePictureArea)
+                 pictureArea: servePictureArea ?? (serveDetectsPictureArea
+                     ? surveyPictureArea(url: url, budgetSeconds: servePictureAreaBudget) : nil))
     case "validate":
         exit(runValidate(url: url, dvModeAvailable: dvModeAvailable, forceDVWithoutDisplay: forceDV,
                          dolbyVisionHandling: dvHandling))

@@ -16,7 +16,10 @@ private actor TimedStills: StillSource {
 
     func thumbnailOutcome(at seconds: Double, maxWidth: Int) async -> StillOutcome {
         asked.append(seconds)
-        if delay > .zero { try? await Task.sleep(for: delay) }
+        if delay > .zero {
+            // The survey cancels a request it abandoned; a real extractor answers that with .yielded.
+            do { try await Task.sleep(for: delay) } catch { return .yielded }
+        }
         guard let image = frameAt(seconds) else { return .unavailable }
         return .image(image)
     }
@@ -41,7 +44,9 @@ struct PictureAreaSurveyTests {
         let stills = TimedStills { _ in scope }
         let result = await PictureAreaSurvey.run(source: stills, duration: runtime, budget: .seconds(30))
         let area = try #require(result.area)
-        #expect(area.snappedRatio.map { (2.39...2.40).contains($0) } == true)
+        // As measured, never snapped: a declared box keeps every line the frames showed.
+        #expect(area.snappedRatio == nil)
+        #expect(abs(area.rect.minY - band.minY) < 0.01 && abs(area.rect.maxY - band.maxY) < 0.01)
         #expect(await stills.asked.count == PictureAreaSurvey.maximumSamples)
     }
 

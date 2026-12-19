@@ -24,6 +24,11 @@ public enum PictureAreaDetection: Sendable, Equatable, Codable {
 /// no stretch of the film between samples went without evidence. Dark frames count as evidence through
 /// `PictureAreaEvidence.lit`: they can agree with the bright frames' area or widen it, never define it.
 ///
+/// It measures at up to `analysisWidth`, not the scanner's 480: at a quarter of 1080 lines the scaler
+/// blurs one analysis row of picture into the bar, and a declared box would keep those four lines of
+/// black. For the same reason the area is not snapped to a cinema ratio; 1920x816 is 2.353:1, and a snap
+/// to 2.35 would cost a line on each side and then two more to the even rounding.
+///
 /// Samples are taken in an order that stays spread over the film whatever number of them fits the
 /// budget (a van der Corput sequence over `span`), so a slow source gets fewer samples, not a cluster.
 /// A passage shorter than the spacing between samples can still be missed; that is the remaining risk.
@@ -39,6 +44,8 @@ public enum PictureAreaSurvey {
     /// The longest stretch, as a share of the runtime, allowed between two samples that gave evidence
     /// (or between one and the edge of `span`). Black frames and failed decodes are not evidence.
     public static let maximumEvidenceGap = 0.15
+    /// Stills are asked for and measured at most this wide: line-exact for 1080p, two lines for UHD.
+    public static let analysisWidth = 1920
 
     /// One answered sample: its time and what its still showed (nil when no still came back).
     struct Sample: Sendable {
@@ -54,7 +61,6 @@ public enum PictureAreaSurvey {
         let started = clock.now
         let deadline = started.advanced(by: budget)
         var samples: [Sample] = []
-        var displayAspect = 0.0
         for t in sampleTimes(duration: duration) {
             if Task.isCancelled { break }
             guard let outcome = await outcome(of: source, at: t, before: deadline, clock: clock) else { break }
@@ -64,11 +70,10 @@ public enum PictureAreaSurvey {
             case .unavailable:
                 samples.append(Sample(seconds: t, evidence: nil))
             case .image(let image):
-                if displayAspect == 0, image.height > 0 { displayAspect = Double(image.width) / Double(image.height) }
-                samples.append(Sample(seconds: t, evidence: PictureAreaDetector.evidence(of: image)))
+                samples.append(Sample(seconds: t, evidence: PictureAreaDetector.evidence(of: image, maxWidth: analysisWidth)))
             }
         }
-        let result = decide(samples, duration: duration, displayAspect: displayAspect)
+        let result = decide(samples, duration: duration)
         log(result, samples: samples, elapsed: clock.now - started)
         return result
     }
@@ -80,8 +85,8 @@ public enum PictureAreaSurvey {
     }
 
     /// The decision on a set of answered samples. See the type's comment for the rule.
-    static func decide(_ samples: [Sample], duration: Double, displayAspect: Double) -> PictureAreaDetection {
-        guard samples.count >= minimumSamples, duration > 0, displayAspect > 0 else { return .unsettled }
+    static func decide(_ samples: [Sample], duration: Double) -> PictureAreaDetection {
+        guard samples.count >= minimumSamples, duration > 0 else { return .unsettled }
         var defining: [PictureAreaReading] = []
         var lit: [CGRect] = []
         var evidenceTimes: [Double] = []
@@ -99,7 +104,8 @@ public enum PictureAreaSurvey {
         }
         guard defining.count >= minimumDefiningFrames,
               largestGap(evidenceTimes.map { $0 / duration }) <= maximumEvidenceGap,
-              let area = PictureAreaDetector.combine(defining, lit: lit, displayAspect: displayAspect)
+              // No display aspect: the union as measured, never snapped (see the type's comment).
+              let area = PictureAreaDetector.combine(rects: defining.map(\.rect), lit: lit, displayAspect: 0)
         else { return .unsettled }
         return .settled(area)
     }
@@ -130,7 +136,7 @@ public enum PictureAreaSurvey {
         guard clock.now < deadline else { return nil }
         let first = FirstAnswer()
         let work = Task {
-            first.give(await source.thumbnailOutcome(at: t, maxWidth: PictureAreaDetector.analysisWidth))
+            first.give(await source.thumbnailOutcome(at: t, maxWidth: analysisWidth))
         }
         let timer = Task {
             try? await Task.sleep(until: deadline, clock: clock)
@@ -162,8 +168,8 @@ public enum PictureAreaSurvey {
             verdict = "unsettled"
         case .settled(let area):
             let r = area.rect
-            verdict = String(format: "settled rect=(%.3f,%.3f,%.3f,%.3f) ratio=", r.minX, r.minY, r.width, r.height)
-                + (area.isFullFrame ? "full" : area.snappedRatio.map { String(format: "%.2f", $0) } ?? "measured")
+            verdict = String(format: "settled rect=(%.4f,%.4f,%.4f,%.4f)", r.minX, r.minY, r.width, r.height)
+                + (area.isFullFrame ? " full frame" : "")
         }
         let ms = Double(elapsed.components.seconds) * 1000 + Double(elapsed.components.attoseconds) / 1e15
         EngineLog.emit("[PictureArea] AE#1260 survey: samples=\(samples.count) defining=\(defining) lit=\(lit) "
