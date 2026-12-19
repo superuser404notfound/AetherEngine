@@ -22,6 +22,14 @@ the public-API contract.
 
 ### Changed
 
+- **Live-only playback on the native loopback catches up after a stall or source outage (AE#1304).**
+  Resuming at the held frame could leave the viewer further behind after each interruption. The engine now
+  skips ahead to the playlist hold-back when fresh media is available. DVR sessions keep their place.
+  It moves only for a backlog more than one target duration past the playhead, and only after a stall
+  that began at the newest media. The engine reports the move through `liveResumeClamped`, whose new
+  `cause` field (`.pause`, `.stall`, `.outage`) tells the three apart. Hosts that manage rewind themselves
+  can set `LoadOptions.rejoinsLiveEdgeAfterStall = false`. Contributed by bulai0408 (PR #1306).
+
 - **A dark frame now counts where it is lit (AE#1260).** `PictureAreaDetector.evidence(of:)` tells a frame
   that defines the edges from one too dark to, whose lit part still joins the union. So a dark frame can widen
   the area or agree with it, never define it, and `PictureAreaScanner` takes the same rule. A night scene that
@@ -122,14 +130,6 @@ the public-API contract.
   reports how long until playback runs at the second target. See [docs/cli.md](docs/cli.md).
 
 ### Changed
-
-- **Live-only playback on the native loopback catches up after a stall or source outage (AE#1304).**
-  Resuming at the held frame could leave the viewer further behind after each interruption. The engine now
-  skips ahead to the playlist hold-back when fresh media is available. DVR sessions keep their place.
-  It moves only for a backlog more than one target duration past the playhead, and only after a stall
-  that began at the newest media. The engine reports the move through `liveResumeClamped`, whose new
-  `cause` field (`.pause`, `.stall`, `.outage`) tells the three apart. Hosts that manage rewind themselves
-  can set `LoadOptions.rejoinsLiveEdgeAfterStall = false`. Contributed by bulai0408 (PR #1306).
 
 - **A frame-accurate still just ahead of the last one no longer re-decodes the whole GOP (AetherPlayer#21).**
   `FrameExtractor.preview` and `snapshot` flushed the decoder and sought back to the keyframe for every request, so a
