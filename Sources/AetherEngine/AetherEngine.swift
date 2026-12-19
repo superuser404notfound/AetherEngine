@@ -1690,6 +1690,12 @@ public final class AetherEngine: ObservableObject {
     func noteMediaServicesReset(lost: Bool) {
         mediaServicesResetPending = true
         dropAtmosOutputActivator()
+        // AE#1302: on tvOS 27.4 beta the audio server crashed in its resampler as soon as the session ran
+        // eight channels at 192 kHz, with no audio played at all. A reset while this load holds that
+        // transport keeps every later load off it, so a retry cannot crash it again.
+        if bitstreamCheckedTransports.contains(where: { $0.key.channels > 2 && $0.value }) {
+            BitstreamOutput.barWideTransports()
+        }
         EngineLog.emit(
             "[AetherEngine] #597 media services were \(lost ? "lost" : "reset"): every audio and "
             + "video object this process holds is invalid, so the next load builds fresh native and "

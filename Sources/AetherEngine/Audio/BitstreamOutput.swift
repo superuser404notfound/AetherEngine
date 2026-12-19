@@ -39,6 +39,24 @@ enum BitstreamOutput {
 
     private static let savedRate = OSAllocatedUnfairLock<Double?>(initialState: nil)
 
+    private static let wideTransportsBarredState = OSAllocatedUnfairLock(initialState: false)
+
+    /// Set when media services were reset while a load held an eight-channel transport, until the
+    /// process ends. On tvOS 27.4 beta (24K5531f) the audio server crashed in its resampler right after
+    /// a session reached eight channels at 192 kHz, with nothing played at all (AE#1302), so every retry
+    /// would crash it again. Those transports decode from then on; stereo bursts are not affected.
+    static var wideTransportsBarred: Bool { wideTransportsBarredState.withLock { $0 } }
+
+    static func barWideTransports() {
+        let first = wideTransportsBarredState.withLock { barred -> Bool in
+            defer { barred = true }
+            return !barred
+        }
+        guard first else { return }
+        EngineLog.emit("[Passthrough] media services were reset under an eight-channel transport; TrueHD and "
+                       + "DTS-HD over eight channels decode until the app restarts", category: .engine)
+    }
+
     /// Continuous Audio Connection (Settings > Video and Audio > Audio Format). With it on, tvOS wraps
     /// every output in Dolby MAT and the bursts reach the receiver as PCM. The setting itself is not
     /// readable. With it on the session reports 32 output channels whatever the preference (2, 6, 8 or 0,

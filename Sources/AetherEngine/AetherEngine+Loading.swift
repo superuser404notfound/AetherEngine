@@ -2453,6 +2453,12 @@ extension AetherEngine {
         guard let codec else { return }
         let transport = codec.transport(sourceSampleRate: sourceSampleRate)
         guard transport.channels > 2, bitstreamCheckedTransports[transport] == nil else { return }
+        if BitstreamOutput.wideTransportsBarred {
+            bitstreamCheckedTransports[transport] = false
+            EngineLog.emit("[Passthrough] \(codec) decodes: eight channels are barred since the audio server "
+                           + "was reset under them", category: .engine)
+            return
+        }
         #if os(tvOS)
         let result = OSAllocatedUnfairLock(initialState: false)
         await performRendererAudioSessionActivation {

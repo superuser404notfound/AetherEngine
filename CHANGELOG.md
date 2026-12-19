@@ -89,8 +89,13 @@ the public-API contract.
   preference again before the detour. mikhoeg-stack measured that order: DTS-HD on all ten starts, two of them
   right after PCM.
 
+- **A media services reset under an eight-channel transport keeps later loads off it (tvOS, AE#1302).** On
+  tvOS 27.4 beta the audio server crashed in its resampler as soon as a session ran eight channels at 192 kHz,
+  before anything played (measured by mikhoeg-stack with the session alone). After such a reset TrueHD and
+  DTS-HD over eight channels decode until the app restarts, so a retry cannot crash the server again.
+
 - **Two test switches for the start of a run (AE#1302).** `AETHER_BITSTREAM_START_MS` sets how much of a run's
-  start goes out as silence (default 300 ms), and `AETHER_BITSTREAM_START_FILL=zeros` makes it zeros instead of
+  start (a start, a seek, a resume after pause) goes out as silence (default 300 ms), and `AETHER_BITSTREAM_START_FILL=zeros` makes it zeros instead of
   pause bursts. A Denon AVR-X1800H locked behind zeros and 150 ms where it fell to PCM behind pause bursts
   (in mikhoeg-stack's own player). A Sonos Beam did the opposite, so the default stays.
 

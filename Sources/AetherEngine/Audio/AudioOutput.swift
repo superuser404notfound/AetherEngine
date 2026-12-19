@@ -333,7 +333,9 @@ final class AudioOutput: @unchecked Sendable {
         burstOutputBuilding = false
         guard let built, !burstOutputRetired else {
             built?.stop()
-            if built == nil {
+            if built == nil, !burstOutputRetired {
+                // What arrived during the build went to Remote IO alone; the renderer takes it after all.
+                endRendererBypassLocked(refill: pending)
                 EngineLog.emit("[AudioOutput] AE#1302 Remote IO did not start; the bursts stay on the renderer",
                                category: .swPlayback)
             }
@@ -351,9 +353,22 @@ final class AudioOutput: @unchecked Sendable {
         let dropped = burstOutput
         burstOutput = nil
         burstOutputRetired = true
+        // Only the ring held what was delivered ahead of the clock. The part not yet due goes to the
+        // renderer, so the gap is the cut lead, not the whole feeder lead.
+        let due = CMTimeAdd(synchronizer.currentTime(), CMTime(seconds: Self.burstCutLead, preferredTimescale: 48_000))
+        endRendererBypassLocked(refill: deliveredBursts.filter { CMSampleBufferGetPresentationTimeStamp($0) >= due })
         applyVolumeLocked()
         lock.unlock()
         dropped?.stop()
+    }
+
+    /// Hands the bursts back to the renderer after a bypass (`burstsBypassRendererLocked`). Called with
+    /// `lock` held.
+    private func endRendererBypassLocked(refill: [CMSampleBuffer]) {
+        guard rendererBypassed else { return }
+        rendererBypassed = false
+        synchronizer.delaysRateChangeUntilHasSufficientMediaData = true
+        for buffer in refill { renderer.enqueue(buffer) }
     }
     #endif
 
@@ -564,7 +579,12 @@ final class AudioOutput: @unchecked Sendable {
         set {
             lock.lock(); defer { lock.unlock() }
             _keepsBurstsAcrossPause = newValue
-            if !newValue { deliveredBursts.removeAll() }
+            if !newValue {
+                deliveredBursts.removeAll()
+                #if os(iOS) || os(tvOS)
+                endRendererBypassLocked(refill: [])
+                #endif
+            }
             applyVolumeLocked()
         }
     }
@@ -735,6 +755,12 @@ final class AudioOutput: @unchecked Sendable {
             if let silent = Self.silentRendererCopy(of: delivered) { toRenderer = silent }
             mirrorBurstLocked(delivered)
             rendererSkipped = burstsBypassRendererLocked(delivered)
+            if rendererSkipped, !rendererBypassed {
+                // The synchronizer holds a rate change until every renderer has enough data, and an
+                // empty audio renderer never does: the clock would stay at 0 through the start and
+                // every seek. Remote IO follows the clock, so the clock must run without it.
+                synchronizer.delaysRateChangeUntilHasSufficientMediaData = false
+            }
             rendererBypassed = rendererSkipped
         }
         #endif
