@@ -10,7 +10,22 @@ the public-API contract.
 
 ## [Unreleased]
 
+### Added
+
+- **The engine can measure the picture area during the load and declare it (AE#1260, proposed by hp561).**
+  `LoadOptions.declaresDetectedPictureArea` samples up to 24 keyframes before the first init, within
+  `pictureAreaDetectionBudgetSeconds` (default 3), and declares the area as a clean aperture only when the
+  samples clearly agree. Otherwise nothing is declared and the film starts normally.
+  `AetherEngine.detectedPictureArea` publishes the answer (`PictureAreaDetection`), so a host can cache it per
+  file and pass it as `declaredPictureArea` next time. On a 1920x1080 test file with 132 lines of bars the
+  survey settled on exactly 1920x816. `aetherctl serve --detect-picture-area` runs the same survey.
+
 ### Changed
+
+- **A dark frame now counts where it is lit (AE#1260).** `PictureAreaDetector.evidence(of:)` tells a frame
+  that defines the edges from one too dark to, whose lit part still joins the union. So a dark frame can widen
+  the area or agree with it, never define it, and `PictureAreaScanner` takes the same rule. A night scene that
+  reaches into the bars now widens the fill area instead of being dropped.
 
 - **Fill with the upscaler on scales only the part on screen, in one pass (Sodalite#118, proposed by classicjazz).**
   Before, Lanczos-3 took the whole frame to the fit size and the compositor zoomed that up bilinearly. Now

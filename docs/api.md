@@ -2134,6 +2134,7 @@ try await engine.startRecording(to: fileURL, from: engine.currentTime)
 | `videoGravity` | Fill mode of whichever layer is mounted (`AVPlayerLayer` or the software display layer). Settable; this is the aspect-fit / aspect-fill control. |
 | `setFillPictureArea(_:scaling:animated:)`, `fillPictureArea`, `fillPictureScaling` | Zooms the picture so a part of it covers (or fits) the bound view: the fill for a film whose black bars are painted into the frame. See [Filling past bars in the picture](#filling-past-bars-in-the-picture). |
 | `declaredCleanAperture` | The part of the frame the native route's init segments declare as a clean aperture for `LoadOptions.declaredPictureArea`, or nil. See [Declaring the picture area to AVKit](#declaring-the-picture-area-to-avkit). |
+| `detectedPictureArea` | What the load's picture area survey found for `LoadOptions.declaresDetectedPictureArea`: a `PictureAreaDetection`, or nil when none ran. See [Measuring the area during the load](#measuring-the-area-during-the-load). |
 | `PictureFillGeometry` | The zoom as plain math, for a host that renders through AVKit or lays overlays out against the zoomed picture. Same section. |
 | `AetherStillView`, `bindStillView(_:)`, `unbindStillView(_:)` | Holds the outgoing picture across the item swap of an audio switch, for a host that renders the native path through AVKit rather than `AetherPlayerView`. See [Held pictures across an audio switch](#held-pictures-across-an-audio-switch). An `AetherStillView` is also the surface for `holdOutgoingPicture(on:)`. |
 | `heldPictureFrameWaitSeconds` | The longest a native audio switch waits for the outgoing frame it holds. Default 0.5 s. See [Held pictures across an audio switch](#held-pictures-across-an-audio-switch). |
@@ -2208,7 +2209,7 @@ try await engine.load(url: url, options: options)
 let shown = engine.declaredCleanAperture  // nil: the engine declared nothing for this source
 ```
 
-- **The area** is normalized like `PictureArea.rect`, 0...1 with the origin top-left. It has to be known before the load. The engine's own `PictureAreaScanner` only answers after playback started, and changing the box mid-session would change the presentation size, so a scanner result goes in with the next load or `reloadAtCurrentPosition(applying:)`.
+- **The area** is normalized like `PictureArea.rect`, 0...1 with the origin top-left. It has to be known before the load. The engine's own `PictureAreaScanner` only answers after playback started, and changing the box mid-session would change the presentation size, so a scanner result goes in with the next load or `reloadAtCurrentPosition(applying:)`. To have the engine measure it during the load instead, see the next section.
 - **The crop is centred.** Each axis keeps the thinner of its two bars on both sides, so the box carries no offset. tvOS applies a `clap` offset with the opposite sign to the spec and to macOS, and a centred box shows the same lines on both. An area off centre is therefore cropped less than asked, never more.
 - **Even lines, no slivers.** Each bar is rounded down to an even count, and an axis whose bars are under 1% stays whole. An area under 25% of an axis is read as a bad measurement and declares nothing.
 - **SDR only.** PQ, HLG and Dolby Vision get no box, because AVFoundation squeezes the whole frame into an HDR aperture instead of cropping (AE#1094).
@@ -2218,6 +2219,30 @@ let shown = engine.declaredCleanAperture  // nil: the engine declared nothing fo
 - **Not on the software path or `nativeRemoteHLS`**, which mux nothing. `declaredCleanAperture` reads nil there.
 - **`$declaredCleanAperture`** publishes the box that was written, normalized to the coded frame. It is set when a native session is installed and cleared when it goes, so a host that zooms AVKit's layer can follow it across reloads. The log names it: `AE#1260 clap declares 1920x816 of 1920x1080`.
 - **With `setFillPictureArea`.** The host keeps giving its fill area in full-frame coordinates. Under a declared box the engine moves it into the presented picture before zooming its own view, so nothing is cropped twice. A host that applies `PictureFillGeometry` to AVKit's layer itself does the same move: AVKit's `videoRect` now describes only the aperture.
+
+### Measuring the area during the load
+
+`LoadOptions.declaresDetectedPictureArea` has the engine measure the picture area itself before the first init is built, and declare it under the rules above. If the measurement has no clear answer within `pictureAreaDetectionBudgetSeconds` (default 3), nothing is declared and the film starts as it would without the option.
+
+```swift
+var options = LoadOptions()
+options.declaresDetectedPictureArea = true
+options.declaredPictureArea = cache[fileID]   // a settled area from an earlier play wins and skips the survey
+try await engine.load(url: url, options: options)
+if case .settled(let area) = engine.detectedPictureArea { cache[fileID] = area.rect }
+```
+
+The measurement is a `PictureAreaSurvey`. It is stricter than `PictureAreaScanner`, because a declared box cannot grow during the session: a wider passage it misses stays cropped even when the viewer never zooms. So it gives up rather than guess.
+
+- **Samples.** Up to 24 keyframes from 5 % to 95 % of the runtime, taken in an order that stays spread over the film however many fit the budget. A still that is not back by the deadline is abandoned, so the load waits at most the budget.
+- **When it settles.** At least 12 samples answered, at least 6 of them bright enough to define the edges, and no stretch longer than 15 % of the runtime without evidence. A dark frame is evidence too (see [Finding the picture area](#finding-the-picture-area)): white credits on black agree with the bars instead of leaving a hole. A fully black frame or a failed decode is not.
+- **Precise, not snapped.** Stills are measured at up to 1920 wide, so a 1080p film is exact to the line. The area is the union as measured, never rounded to a cinema ratio: 1920x816 is 2.353:1, and a snap to 2.35 would cost lines.
+- **Where it runs.** Only where a declared box could apply: an SDR VOD on the native route whose source carries no crop of its own. It also skips an origin that punishes a second request (`sequentialOrigin`, `heldSourceConnection`, a one-request limit) and a source that cannot seek. A set `declaredPictureArea` always wins and skips it. A reload of the same source reuses the answer, so the presentation size stays the same.
+- **`$detectedPictureArea`** publishes a `PictureAreaDetection`: `.settled(area)`, where a full-frame area means there are no bars, or `.unsettled`. nil means no survey ran for this source. Every `load` clears it.
+- **Cost.** The survey opens its own reader and decodes one keyframe per sample. On a Mac, a release build took all 24 samples of a local 1080p file in about 0.35 s, open included. A slow remote source fits fewer samples in the budget and gives up more often; that case is not measured yet.
+- **The remaining risk.** A passage wider than the rest (an IMAX sequence) that falls between two samples is cropped for the session. Samples are about four minutes apart on a two-hour film. So is a wider passage that is dark at every sample: its lit part sits inside the bars, and it agrees just like white credits on black, which the survey cannot tell apart from it. Pass a known area instead when there is one.
+- **The budget** is clamped to 0 to 60 seconds.
+- **Logs.** One line per survey: `[PictureArea] AE#1260 survey: samples=24 defining=22 lit=2 black=0 failed=0 settled rect=(...) took=...ms`.
 
 ### Held pictures across an audio switch
 
@@ -2734,12 +2759,13 @@ if let wider = await scanner.advance(playhead: now) { engine.setFillPictureArea(
 - **First pass.** Twelve samples from 10 % to 90 % of the runtime. Samples that yielded are retried every 2 s until the task is cancelled.
 - **Call order.** Start `advance(playhead:)` only after `firstPass()` returned. The actor would interleave the two, which only duplicates readings, but the look-ahead is meant to build on the first pass.
 - **Look-ahead.** `advance(playhead:)` samples one point of a 30 s grid inside the 180 s ahead of the playhead. The area only grows, so a zoom built on it only shrinks, and it shrinks before a wider passage (an IMAX sequence) is on screen. It stops once the area is the full frame.
-- **Conservative by design.** A mostly dark frame is dropped, never read as bars. Frames combine by union. Burned-in text in a bar counts as picture. Fewer than five usable frames give no answer.
+- **Conservative by design.** A mostly dark frame never defines the edges, so it is never read as bars. Frames combine by union. Burned-in text in a bar counts as picture. Fewer than five usable frames give no answer.
+- **Dark frames still count where they are lit.** Whatever is lit in a dark frame is picture, so it joins the union: a dark frame can widen the area or agree with it, never define it. A fully black frame says nothing.
 - **Snapping** uses `displayAspect`, the frame's presented aspect with the pixel aspect applied. An anamorphic DVD then snaps against the shape it is shown at. The ratios are 4:3, 1.66, 1.78, 1.85, 2.00, 2.20, 2.35, 2.39 and 2.40, within 2 %.
 - **Use a second extractor.** A `FrameExtractor` cancels its in-flight decode on every new request, so sharing the scrub-preview one would cost the user previews.
 - **Logs.** Each first pass and each change writes one `[PictureArea]` line (samples, usable frames, rect, ratio).
 
-`PictureAreaDetector` exposes the per-frame reading (`reading(of:)`) and the union (`combine(_:displayAspect:)`) on their own, with its thresholds as static constants.
+`PictureAreaDetector` exposes the per-frame reading (`reading(of:)`), the per-frame evidence (`evidence(of:maxWidth:)`, a `PictureAreaEvidence`: `.defines`, `.lit` or `.black`) and the union (`combine(_:lit:displayAspect:)`) on their own, with its thresholds as static constants.
 
 ### Live telemetry
 
@@ -3147,6 +3173,8 @@ Neither live startup option (`liveStartupGraceSeconds`, `liveStartupSingleSegmen
 | `keepDvh1TagWithoutDV` | false | Diagnostic lever: force dvh1 tags and a master playlist regardless of display capability. |
 | `stereoPresentation` | `.automatic` | How a 3D source is presented where the system shows stereo. See [`stereoPresentation`](#stereopresentation). |
 | `declaredPictureArea` | nil | The part of the frame that is picture, for a film with bars painted in. On SDR the native route declares it as a clean aperture (`clap`), so AVKit's own zoom works (AE#1260). See [Declaring the picture area to AVKit](#declaring-the-picture-area-to-avkit). |
+| `declaresDetectedPictureArea` | false | Measure the picture area during the load and declare it like `declaredPictureArea` when the samples clearly agree (AE#1260). See [Measuring the area during the load](#measuring-the-area-during-the-load). |
+| `pictureAreaDetectionBudgetSeconds` | 3 | The most that measurement may add to the load. Without a clear answer by then nothing is declared. |
 
 ### Dolby Vision
 

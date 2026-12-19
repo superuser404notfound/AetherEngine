@@ -7,6 +7,7 @@ Which file owns what, folder by folder. Paths are relative to `Sources/AetherEng
 | File | What it does |
 | --- | --- |
 | `AetherEngine.swift` | Engine core: stored state, load dispatch, transport, stop/seek, track selection. |
+| `AetherEngine+PictureAreaDetection.swift` | The picture area a native load declares: the host's own, or a `PictureAreaSurvey` run before the first init for `declaresDetectedPictureArea`, reused on a reload (AE#1260). |
 | `AetherEngine+Probe.swift` | Static probes: `probe(url:)` / `probe(source:)`, shared HDR10+ / Atmos detail, `swDecodeProbe`, format, frame-rate and codec-label detection. |
 | `ProbeControl.swift` | Opt-in input / packet / deadline accounting for a whole probe, and caller cancellation. Native callbacks keep their control until synchronous work returns. |
 | `AetherEngine+DynamicRange.swift` | `dynamicRangeState` (AE#1227): the route format per route, the rebuild clamp, and the one funnel that composes them with the panel's answer. |
@@ -582,8 +583,9 @@ Notes:
 | `HLSVideoEngine.swift` | Native path: session orchestrator (start/stop, producer construction and restart, shift handling). |
 | `DeclaredPictureArea.swift` | `LoadOptions.declaredPictureArea` as the centred, even crop the native init declares as a `clap`, and the move of a fill area into that aperture (AE#1260). |
 | `PictureArea.swift` | `PictureArea`: where the picture sits inside a frame with bars painted in, normalized, with the snapped cinema ratio (Sodalite#118). |
-| `PictureAreaDetector.swift` | Finds the bars in one frame and unions many frames into a `PictureArea`. Dark frames are dropped, never read as bars. |
+| `PictureAreaDetector.swift` | Finds the bars in one frame and unions many frames into a `PictureArea`. Only bright frames define edges; a dark frame's lit part widens or agrees (AE#1260). |
 | `PictureAreaScanner.swift` | Samples a title's keyframes (first pass, then a look-ahead ahead of the playhead) into a `PictureArea` that only grows. |
+| `PictureAreaSurvey.swift` | The bounded, stricter pass before a load that decides whether an area is safe to declare (`LoadOptions.declaresDetectedPictureArea`, AE#1260). |
 | `KeyframeStillLadder.swift` | Native VOD: which keyframe the sparse scrub-still ladder reads next (one a minute, then every 30 s, nearest the playhead first; with an I-frame rendition served, every segment within 30 of the playhead's before that, read back to back) and whether the origin is idle enough to read it (nothing in flight or queued, no recent refusal, 30 s buffered). Lets `scrubPreviewFrame` answer beyond the resident window on a one-connection plan. |
 | `HLSVideoEngine+AudioRoute.swift` | Native path: audio cascade of stream-copy, then `AudioBridge` (E-AC-3 above stereo by default, FLAC with `.lossless`, or the object-audio bed through `SpatialAudioBridge`), then video-only. |
 | `VODSegmentCut.swift` | Native path: the cut of a keyframe-indexed VOD plan (`LoadOptions.vodSegmentDuration`), the fold floor and the window scale that follow from it. |

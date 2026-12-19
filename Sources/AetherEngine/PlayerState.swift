@@ -906,6 +906,24 @@ public struct LoadOptions: Sendable, Equatable {
     /// A tuning field: `reloadAtCurrentPosition(applying:)` carries a change.
     public var declaredPictureArea: CGRect? = nil
 
+    /// Measure the picture area while loading and declare it like `declaredPictureArea` (AE#1260). The
+    /// engine samples keyframes spread over the film (`PictureAreaSurvey`) before the session builds its
+    /// first init, and declares the area only when the samples clearly agree. Otherwise it declares
+    /// nothing and the film starts as it would without the option. `AetherEngine.detectedPictureArea`
+    /// publishes the answer either way.
+    ///
+    /// The survey adds up to `pictureAreaDetectionBudgetSeconds` to the start. It runs only where a
+    /// declared area could apply (an SDR VOD on the native route, no crop in the source), and not at all
+    /// when `declaredPictureArea` is set, which always wins. A reload of the same source reuses the
+    /// answer. A passage wider than the rest that falls between samples stays cropped for the session,
+    /// so pass a known area instead when there is one. Default `false`.
+    public var declaresDetectedPictureArea: Bool = false
+
+    /// The most the `declaresDetectedPictureArea` survey may add to a load, in seconds. A survey that has
+    /// no clear answer by then declares nothing. A Mac took all 24 samples of a local 1080p file in about
+    /// 0.35 s; a slow remote source fits fewer and gives up more often. Default 3.
+    public var pictureAreaDetectionBudgetSeconds: Double = 3
+
     /// Treat the source as a live stream. `seek(to:)` becomes a no-op; `isLive` surface reflects this for host UIs. Set explicitly: auto-detection from `probe.durationSeconds == 0` is too noisy (VOD MKVs with broken duration headers). Default `false`.
     public var isLive: Bool
 
@@ -1696,6 +1714,8 @@ public struct LoadOptions: Sendable, Equatable {
         rendersDTSXObjectAudio: Bool = true,
         stereoPresentation: StereoPresentation = .automatic,
         declaredPictureArea: CGRect? = nil,
+        declaresDetectedPictureArea: Bool = false,
+        pictureAreaDetectionBudgetSeconds: Double = 3,
         isLive: Bool = false,
         audioOnly: Bool = false,
         dvrWindowSeconds: Double? = nil,
@@ -1793,6 +1813,8 @@ public struct LoadOptions: Sendable, Equatable {
         self.rendersDTSXObjectAudio = rendersDTSXObjectAudio
         self.stereoPresentation = stereoPresentation
         self.declaredPictureArea = declaredPictureArea
+        self.declaresDetectedPictureArea = declaresDetectedPictureArea
+        self.pictureAreaDetectionBudgetSeconds = pictureAreaDetectionBudgetSeconds
         self.isLive = isLive
         self.audioOnly = audioOnly
         self.dvrWindowSeconds = dvrWindowSeconds

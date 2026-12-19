@@ -100,6 +100,65 @@ struct PictureAreaDetectorTests {
         #expect(PictureAreaDetector.reading(of: image) == nil)
     }
 
+    @Test("a black frame says nothing (AE#1260)", .timeLimit(.minutes(3)))
+    func blackFrameIsBlack() {
+        let image = SyntheticFrame.make(picture: CGRect(x: 0, y: 0, width: 0, height: 0))
+        #expect(PictureAreaDetector.evidence(of: image) == .black)
+    }
+
+    @Test("a dark frame's lit part is evidence, never edges (AE#1260)", .timeLimit(.minutes(3)))
+    func darkFrameIsLit() throws {
+        let band = SyntheticFrame.centred(ratio: 2.39)
+        // White credits on black inside the band: lit, but far too little to define the picture.
+        let credits = CGRect(x: 0.35, y: 0.45, width: 0.3, height: 0.08)
+        let image = SyntheticFrame.make(picture: CGRect(x: 0, y: 0, width: 0, height: 0), extra: [(credits, 0.95)])
+        guard case .lit(let rect) = PictureAreaDetector.evidence(of: image) else {
+            Issue.record("expected .lit")
+            return
+        }
+        #expect(band.insetBy(dx: -0.01, dy: -0.01).contains(rect))
+        #expect(PictureAreaDetector.reading(of: image) == nil)
+    }
+
+    @Test("a dark frame lit outside the bright frames' area widens it (AE#1260)", .timeLimit(.minutes(3)))
+    func litFrameWidens() throws {
+        let band = SyntheticFrame.centred(ratio: 2.39)
+        let scope = try #require(reading(band))
+        let wider = CGRect(x: 0.4, y: 0.02, width: 0.2, height: 0.05)
+        let area = try #require(PictureAreaDetector.combine(Array(repeating: scope, count: 6), lit: [wider],
+                                                            displayAspect: 16.0 / 9.0))
+        #expect(area.rect.minY <= 0.025)
+        let same = try #require(PictureAreaDetector.combine(Array(repeating: scope, count: 6),
+                                                           displayAspect: 16.0 / 9.0))
+        let agreeing = try #require(PictureAreaDetector.combine(
+            Array(repeating: scope, count: 6), lit: [band.insetBy(dx: 0.2, dy: 0.1)], displayAspect: 16.0 / 9.0))
+        #expect(agreeing == same)
+    }
+
+    @Test("scattered lit rows report only their lit columns and never define (AE#1260 review)",
+          .timeLimit(.minutes(3)))
+    func scatteredRowsStayInTheirColumns() {
+        // A pillarboxed night shot: two thin lit lines inside a 4:3 pillar, too sparse for any column.
+        let pillar = SyntheticFrame.centred(ratio: 4.0 / 3.0)
+        let lines = [CGRect(x: pillar.minX, y: 0.3, width: pillar.width, height: 0.004),
+                     CGRect(x: pillar.minX, y: 0.9, width: pillar.width, height: 0.004)]
+        let image = SyntheticFrame.make(picture: CGRect(x: 0, y: 0, width: 0, height: 0),
+                                        extra: lines.map { ($0, 0.9) })
+        guard case .lit(let rect) = PictureAreaDetector.evidence(of: image) else {
+            Issue.record("expected .lit")
+            return
+        }
+        #expect(rect.minX >= pillar.minX - 0.01 && rect.maxX <= pillar.maxX + 0.01)
+    }
+
+    @Test("lit frames never stand in for bright ones (AE#1260)", .timeLimit(.minutes(3)))
+    func litFramesDoNotCount() throws {
+        let scope = try #require(reading(SyntheticFrame.centred(ratio: 2.39)))
+        let lit = Array(repeating: SyntheticFrame.centred(ratio: 2.39), count: 10)
+        #expect(PictureAreaDetector.combine(Array(repeating: scope, count: 4), lit: lit,
+                                            displayAspect: 16.0 / 9.0) == nil)
+    }
+
     @Test("grain in the bars still reads as bar (Sodalite#118)", .timeLimit(.minutes(3)))
     func grainInBarsStillBar() throws {
         let clean = try #require(reading(SyntheticFrame.centred(ratio: 2.39)))

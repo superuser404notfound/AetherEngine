@@ -2376,6 +2376,13 @@ public final class AetherEngine: ObservableObject {
         didSet { if oldValue != declaredCleanAperture, fillPictureArea != nil { refreshFillTransform() } }
     }
 
+    /// What the load's picture area survey found (`LoadOptions.declaresDetectedPictureArea`, AE#1260):
+    /// `.settled` with the area, which a full frame means has no bars, or `.unsettled` when the evidence
+    /// was too thin within the budget. nil when no survey ran for this source. A host can cache it per
+    /// file and pass a settled area as `declaredPictureArea` next time, which skips the survey. Reset by
+    /// every `load`; a reload of the same source keeps it and declares the same box again.
+    @Published public internal(set) var detectedPictureArea: PictureAreaDetection? = nil
+
     /// `fillPictureArea` in the coordinates of the picture the bound view presents. Under a declared
     /// clean aperture AVPlayer already shows only that part, so the host's full-frame area is moved
     /// into it instead of cropping twice.
@@ -5888,6 +5895,8 @@ public final class AetherEngine: ObservableObject {
         }
         loadedURL = url
         loadedOptions = options
+        // AE#1260: a rebuild of the same source declares the box the first session showed.
+        if !loadKeepsDynamicRange { detectedPictureArea = nil }
         bitstreamCheckedTransports = [:]
         bitstreamContinuousAudio = nil
         // AE#792: a fresh store per load, so a header rotated on the previous session can never reach

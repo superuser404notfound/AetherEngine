@@ -175,3 +175,37 @@ func runValidate(url: URL, dvModeAvailable: Bool, forceDVWithoutDisplay: Bool = 
     print("mediastreamvalidator exit code: \(process.terminationStatus)")
     return process.terminationStatus
 }
+
+// MARK: - picture area survey
+
+/// AE#1260: `serve --detect-picture-area [--picture-area-budget S]` runs the survey a load runs for
+/// `LoadOptions.declaresDetectedPictureArea`, prints it, and serves with the area it would declare.
+func surveyPictureArea(url: URL, budgetSeconds: Double) -> CGRect? {
+    EngineLog.handler = { print($0) }
+    let duration: Double
+    do {
+        duration = try AetherEngine.probe(url: url).durationSeconds
+    } catch {
+        print("ERROR: --detect-picture-area could not probe the source: \(error)")
+        exit(1)
+    }
+    let semaphore = DispatchSemaphore(value: 0)
+    let box = UncheckedBox<PictureAreaDetection?>(nil)
+    Task.detached {
+        let extractor = FrameExtractor(url: url, httpHeaders: [:])
+        box.value = await PictureAreaSurvey.run(
+            source: extractor, duration: duration,
+            budget: .milliseconds(Int64(min(max(0, budgetSeconds.isNaN ? 0 : budgetSeconds), 60) * 1000)))
+        semaphore.signal()
+        await extractor.shutdown()
+    }
+    semaphore.wait()
+    switch box.value {
+    case .settled(let area)?:
+        print("picture area survey: settled \(area.rect)" + (area.isFullFrame ? " (full frame, nothing to declare)" : ""))
+        return area.isFullFrame ? nil : area.rect
+    default:
+        print("picture area survey: unsettled, nothing declared")
+        return nil
+    }
+}
