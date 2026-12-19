@@ -24,8 +24,8 @@ the public-API contract.
 
 - **FFmpegBuild 4.2.2: the GPU deinterlacers get cheaper again (AE#1193, by classicjazz).** `bwdif_videotoolbox`
   runs two luma samples per thread, with the NV12 and P010 sample layouts fixed at compile time: 31% less GPU time
-  per 1080i NV12 field on an M1 Max (P010 11%). `bwdecomb_videotoolbox`'s weave gets the same layouts, 8 to 12% less.
-  The output is unchanged. Not timed on an Apple TV yet; should tvOS refuse the half-width texture view the filter
+  per 1080i NV12 field on an M1 Max (P010 11%). `bwdecomb_videotoolbox`'s weave gets the same layouts, 8 to 12% less at
+  1080i NV12 (P010 unchanged). The output is unchanged. Not timed on an Apple TV yet; should tvOS refuse the half-width texture view the filter
   uses, the existing fallback to CPU bwdif takes over.
 
 - **FFmpegBuild 4.2.1: decomb gets cheaper and more careful (AE#1230, by classicjazz).** `bwdecomb_videotoolbox`
