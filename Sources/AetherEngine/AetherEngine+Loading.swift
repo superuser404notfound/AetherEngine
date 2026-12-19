@@ -1915,6 +1915,7 @@ extension AetherEngine {
                 // for the item (reset only by load()), so a later backward-seek wedge (#93) still trips.
                 if status == .playing { self.hasRenderedFirstFrameMirror.set(true) }
                 // Reconcile state with external transport commands (AVKit bar, Control Center, hardware button); without this togglePlayPause() is a no-op (swallowed press). .waitingToPlayAtSpecifiedRate maps to .playing so the icon doesn't flicker on rebuffer.
+                if status == .paused { self.pendingLiveCatchUp = nil }
                 // isBuffering only once playback has started (not during initial load spin-up).
                 let startedPlaying = self.state == .playing || self.state == .paused
                 self.isBuffering = startedPlaying

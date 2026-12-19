@@ -1951,7 +1951,7 @@ The CONTENT decides (since AE#523 round 2). A freeze is absorbed for as long as 
 - Drop the rewind to 0 and the same 12 s freeze is absorbed too, since AE#520 round 2, because the edge viewer's own buffer is counted: 8.0 s listed plus 3.9 s in hand against a 6.0 s reserve. The listed half alone would close the window 1.84 s before the source delivered again.
 - A 30 s freeze at the same depth still closes, at 16.07 s of silence with 6.0 s of depth left and nothing still to fetch. (The gate before AE#523 round 2 could not close that case at all.)
 
-**`--live-only`** loads with no DVR window: the shape of a client that keeps its rewind outside the engine (where AE#446 round 4 came from). The freeze leg then measures the only timeshift such a session can have, the backlog an outage puts between the closed window's end and the source's return. The sliding 60 s live-only retention makes the fresh item's own axis observable.
+**`--live-only`** models a client that keeps its rewind outside the engine (AE#446 round 4). The freeze leg loads without a DVR window and sets `rejoinsLiveEdgeAfterStall = false` so the verdict can check that the replacement item preserves the viewer's place across an outage. The sliding 60 s live-only retention makes the fresh item's own axis observable.
 
 **The verdict counts SEGMENTS, not seconds.** A forward step in seconds cannot tell a lost position from a source discontinuity the session correctly folded.
 

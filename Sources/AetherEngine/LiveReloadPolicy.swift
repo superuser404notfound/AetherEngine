@@ -76,6 +76,20 @@ enum LiveReloadPolicy {
         return entryMilliseconds.dropFirst().reduce(0, +) >= holdBackMilliseconds
     }
 
+    /// AE#1304: playback advance after a live-only stall before sampling the catch-up target,
+    /// so a burst arriving with the resume is not split on the first tick.
+    static let stallCatchUpLeadSeconds: Double = 0.5
+
+    /// AE#1304: the item's seekable end can already exclude HOLD-BACK. Subtract it
+    /// once from the producer's edge on the session axis, even across an item swap.
+    static func catchUpTarget(after held: Double, resident: ClosedRange<Double>,
+                              targetDuration: Int, cushion: Double?) -> Double? {
+        let holdBack = LiveEdgePolicy.holdBackSeconds(
+            targetDuration: targetDuration, edgeCushionSeconds: LiveEdgePolicy.edgeCushion(cushion))
+        let target = max(resident.lowerBound, resident.upperBound - holdBack)
+        return target > held ? target : nil
+    }
+
     /// AE#442: where a live REJOIN that swapped the item IN PLACE should come back.
     ///
     /// The rules above describe a reload that rebuilt the pipeline: `HLSVideoEngine` and its segment

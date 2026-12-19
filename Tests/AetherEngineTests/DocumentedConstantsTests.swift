@@ -928,4 +928,12 @@ final class DocumentedConstantsTests: XCTestCase {
         XCTAssertEqual(VideoProjection.frontHalfBoundTolerance, 0.01)
         assertDocumented("Up to 1% of the width either way still reads `.halfEquirectangular`", try documentation())
     }
+
+    // MARK: - Live stall catch-up (docs/api.md, Catching up after a stall)
+
+    func testLiveStallCatchUpLeadMatchesDocumentation() throws {
+        XCTAssertEqual(LiveReloadPolicy.stallCatchUpLeadSeconds, 0.5)
+        assertDocumented("lets playback advance for half a second while the producer processes a burst",
+                         try documentation())
+    }
 }
