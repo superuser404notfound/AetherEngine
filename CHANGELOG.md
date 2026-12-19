@@ -40,9 +40,15 @@ the public-API contract.
   decodes went to the display layer with their colour tags but no colour space, which VideoToolbox's own frames
   carry. macOS draws a BT.709 frame without one with a darker curve: on macOS 27.2.1 a grey of 48.9 (of 255) showed
   as 37.9, where AVPlayer shows 56.0. The decoder now attaches `ColorAttachments.colorSpace(for:)` of the frame's
-  tags, so both routes draw the same picture. An interlaced HD stream with no colour tags was drawn darker for the
-  same reason, and so was any interlaced BT.709 stream on the CPU deinterlacer. Both are fixed too. Other interlaced
-  streams, HDR and Dolby Vision look as before.
+  tags, so both routes draw the same picture. SDR BT.2020 changes the same way. So do interlaced HD streams that have no
+  colour tags or name only a matrix, and any interlaced BT.709 stream on the CPU deinterlacer. HDR and Dolby Vision
+  look as before.
+
+- **An interlaced stream with BT.470 colour tags (old PAL and NTSC) is no longer too dark, and no longer freezes.**
+  For these tags the GPU deinterlacer writes a gamma level on its frames, and a colour space made from it. A grey of
+  48.9 showed as 25.1 for PAL and 44.9 for NTSC, where the same stream in progressive form shows 56.0. When the
+  stream started progressive, the renderer lost every interlaced frame and the picture stopped. The decoder now
+  replaces that space with the one of the frame's tags and removes the gamma level.
 
 - **`activeVideoDecoder` names VideoToolbox when the hwaccel decodes (Sodalite#276, reported by classicjazz).**
   H.264 and HEVC that the software host decodes through libavcodec's VideoToolbox hwaccel (under the upscaler,

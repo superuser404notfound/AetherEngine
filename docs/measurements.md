@@ -637,8 +637,17 @@ Values read off a window capture, sRGB, 0 to 255:
 | 167.7 | 163.0 | 177.0 | 177.0 |
 | 140/92/69 | 133/83/59 | 150/103/78 | 150/103/78 |
 
-- An untagged HD clip, a full-range clip and an interlaced HD clip with no colour tags change the same way. The interlaced one does so from either deinterlacer.
-- Interlaced clips tagged BT.709, and an interlaced SD clip with no tags, read the same before and after from the GPU deinterlacer, which writes the space on those itself.
+- An untagged HD clip, a full-range clip, an SDR BT.2020 clip and an interlaced HD clip with no colour tags change the same way. The interlaced one does so from either deinterlacer. An interlaced HD clip that names only its matrix does too.
+- Interlaced clips tagged BT.709, and an interlaced SD clip with no tags, read the same before and after from the GPU deinterlacer. The space it writes on those draws like the decoder's.
+- Clips with BT.470 tags did not, because the GPU deinterlacer makes their space from a gamma level (2.8 for PAL, 2.2 for NTSC). The decoder now replaces it. A source grey of 48.9:
+
+  | Clip | Deinterlacer's space | Tags' space | AVPlayer |
+  |---|---|---|---|
+  | PAL, interlaced | 25.1 | 56.0 | 64.0 |
+  | NTSC, interlaced | 44.9 | 56.0 | 64.0 |
+  | PAL or NTSC, progressive | none written | 56.0 | 64.0 |
+
+- A clip with BT.470 tags that starts progressive and turns interlaced stopped on one picture while the gamma level was on the frames. It plays on without it.
 - A clip tagged SMPTE 170M in all three drew like AVPlayer without the space too, so there it changes nothing.
 - The luma codes that reach the layer are the file's own in every case. Only the drawing differs.
 - The space CoreVideo makes from BT.709 tags is close to a 1.96 power curve, so AVPlayer itself draws the middle greys lighter than their sRGB value. `CGColorSpace.itur_709` draws the same as no space.

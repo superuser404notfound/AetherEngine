@@ -1,3 +1,4 @@
+import CoreMedia
 import CoreVideo
 import Foundation
 import Testing
@@ -9,20 +10,20 @@ import AetherLibavutil
 /// A BT.709 film on the software route went to the display layer with its colour tags and no colour space.
 /// macOS drew it with a darker curve than the same film on the native route, whose frames VideoToolbox gives
 /// the space. An SDR frame now carries `ColorAttachments.colorSpace(for:)` of its own tags, a deinterlaced one
-/// included: the GPU deinterlacer writes it itself, except for a stream with no colour tags. HDR and Dolby
-/// Vision frames are unchanged.
+/// included, whatever the deinterlacer wrote. HDR and Dolby Vision frames are unchanged.
 @Suite("An SDR software frame carries the colour space of its tags", .timeLimit(.minutes(3)))
 struct SoftwareFrameColorSpaceTests {
 
     // MARK: - SDR
 
     @Test("an SDR frame carries the space the native route shows its tags in",
-          arguments: [("BT.709", bt709), ("BT.601", bt601), ("BT.709 primaries, BT.601 matrix", mixed),
-                      ("untagged HD", untaggedHD)])
-    func sdrFrameCarriesItsColorSpace(name: String, h264: String) throws {
-        let frame = try #require(try decode(h264, formatHint: "h264").first)
-        let tags = try #require(frame.tags)
-        #expect(frame.space == ColorAttachments.colorSpace(for: tags), "\(name)")
+          arguments: [("BT.709", "h264", bt709), ("BT.601", "h264", bt601),
+                      ("BT.709 primaries, BT.601 matrix", "h264", mixed), ("untagged HD", "h264", untaggedHD),
+                      ("BT.2020 SDR", "hevc", bt2020SDR)])
+    func sdrFrameCarriesItsColorSpace(name: String, format: String, clip: String) throws {
+        let frame = try #require(try decode(clip, formatHint: format).first)
+        let space = try #require(frame.space, "\(name)")
+        #expect(space == ColorAttachments.colorSpace(for: try #require(frame.tags)), "\(name)")
     }
 
     @Test("the BT.709 space is the one VideoToolbox attaches")
@@ -46,6 +47,28 @@ struct SoftwareFrameColorSpaceTests {
         }
     }
 
+    /// For BT.470 tags the GPU deinterlacer writes a gamma level and a space made from it. The space drew PAL
+    /// far too dark. The gamma level no longer matched the format description the renderer had kept from the
+    /// progressive frames, so it lost every interlaced one and the picture froze.
+    @Test("a BT.470 stream that turns interlaced keeps its colour space, and the renderer loses no frame",
+          arguments: [("PAL", [5, 5, 5]), ("NTSC", [6, 4, 6])] as [(String, [UInt8])], [DeinterlaceMode.auto, .software])
+    @MainActor
+    func bt470StreamThatTurnsInterlaced(clip: (name: String, tags: [UInt8]), mode: DeinterlaceMode) throws {
+        let matroska = try Self.retagged(Self.progressiveThenInterlaced, as: clip.tags)
+        let renderer = SampleBufferRenderer()
+        let frames = try decode(matroska, formatHint: "matroska", deinterlace: mode, into: renderer)
+        renderer.drainReorderBuffer()
+        #expect(frames.count >= 14, "six progressive and eight interlaced pictures")
+        for frame in frames {
+            let space = try #require(frame.space, "\(clip.name), \(mode)")
+            #expect(space == ColorAttachments.colorSpace(for: try #require(frame.tags)), "\(clip.name), \(mode)")
+            #expect(!frame.hasGammaLevel, "\(clip.name), \(mode)")
+        }
+        let cadence = renderer.takeCadence()
+        #expect(cadence.lostBeforeLayer == 0, "\(clip.name), \(mode)")
+        #expect(cadence.handedOver == frames.count, "\(clip.name), \(mode)")
+    }
+
     // MARK: - Unchanged frames
 
     @Test("a PQ or HLG frame gets no colour space", arguments: [("PQ", pq), ("HLG", hlg)])
@@ -65,6 +88,7 @@ struct SoftwareFrameColorSpaceTests {
     private struct Frame {
         var tags: ColorAttachments.Tags?
         var space: CGColorSpace?
+        var hasGammaLevel: Bool
 
         init(_ buffer: CVPixelBuffer) {
             func attachment(_ key: CFString) -> CFTypeRef? { CVBufferCopyAttachment(buffer, key, nil) }
@@ -74,15 +98,16 @@ struct SoftwareFrameColorSpaceTests {
                 tags = .init(primaries: primaries as! CFString, transfer: transfer as! CFString, matrix: matrix as! CFString)
             }
             space = attachment(kCVImageBufferCGColorSpaceKey).map { $0 as! CGColorSpace }
+            hasGammaLevel = attachment(kCVImageBufferGammaLevelKey) != nil
         }
     }
 
     /// Filled on the decoding thread, which is the test's own.
     private final class Frames: @unchecked Sendable { var all: [Frame] = [] }
 
-    /// The colour attachments of every frame.
+    /// The colour attachments of every frame, which also goes to `renderer` when there is one.
     private func decode(_ base64: String, formatHint: String, dolbyVision: Bool = false,
-                        deinterlace: DeinterlaceMode = .auto) throws -> [Frame] {
+                        deinterlace: DeinterlaceMode = .auto, into renderer: SampleBufferRenderer? = nil) throws -> [Frame] {
         let data = try #require(Data(base64Encoded: base64, options: .ignoreUnknownCharacters))
         let demuxer = Demuxer()
         try demuxer.open(reader: DataIOReader(data: data), formatHint: formatHint)
@@ -95,7 +120,10 @@ struct SoftwareFrameColorSpaceTests {
         let decoder = SoftwareVideoDecoder()
         decoder.decodesSingleThreaded = true
         decoder.deinterlaceConfig = DeinterlaceConfig(mode: deinterlace)
-        try decoder.open(stream: stream) { buffer, _, _ in frames.all.append(Frame(buffer)) }
+        try decoder.open(stream: stream) { buffer, pts, _ in
+            frames.all.append(Frame(buffer))
+            renderer?.enqueue(pixelBuffer: buffer, pts: pts)
+        }
         defer { decoder.close() }
         while let packet = try? demuxer.readPacket() {
             if packet.pointee.stream_index == index { decoder.decode(packet: packet) }
@@ -120,6 +148,15 @@ struct SoftwareFrameColorSpaceTests {
             $0.pointee.bl_present_flag = 1
             $0.pointee.dv_bl_signal_compatibility_id = 2
         }
+    }
+
+    /// An MPEG-2 clip with other colour tags: the three bytes after each sequence display extension's header.
+    private static func retagged(_ base64: String, as tags: [UInt8]) throws -> String {
+        var data = try #require(Data(base64Encoded: base64, options: .ignoreUnknownCharacters))
+        let header = Data([0, 0, 1, 0xB5, 0x2B]), old = header + [1, 1, 1]
+        #expect(data.range(of: old) != nil)
+        while let range = data.range(of: old) { data.replaceSubrange(range, with: header + tags) }
+        return data.base64EncodedString()
     }
 
     // MARK: - Fixtures: flat grey from ffmpeg's `color` source, tagged with `setparams`
@@ -150,6 +187,12 @@ struct SoftwareFrameColorSpaceTests {
     /// The same with HLG.
     static let hlg = """
     AAAAAUABDAH//wIgAAADAJAAAAMAAAMAHpWYCQAAAAFCAQECIAAAAwCQAAADAAADAB6gIIEE2WVmkkyvAWoSJBIIAAADAAgAAAMAyEAAAAABRAHB
+    crQiQAAAASgBrwZY/d3KJA==
+    """
+
+    /// The same in SDR: BT.2020 with its own 10-bit transfer, which is the BT.709 curve.
+    static let bt2020SDR = """
+    AAAAAUABDAH//wIgAAADAJAAAAMAAAMAHpWYCQAAAAFCAQECIAAAAwCQAAADAAADAB6gIIEE2WVmkkyvAWoSHBIIAAADAAgAAAMAyEAAAAABRAHB
     crQiQAAAASgBrwZY/d3KJA==
     """
 

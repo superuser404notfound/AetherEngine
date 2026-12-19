@@ -937,11 +937,11 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
                 }
                 pixelBuffer = src
             }
-            attachColorSpace(from: f, to: pixelBuffer, fromGraph: fromGraph)
+            attachColorSpace(from: f, to: pixelBuffer)
             attachPixelAspectRatio(from: f, to: pixelBuffer)
         } else {
             let convertStart = fromGraph ? DispatchTime.now().uptimeNanoseconds : 0
-            let converted = convertFrameToPixelBuffer(f, fromGraph: fromGraph)
+            let converted = convertFrameToPixelBuffer(f)
             if fromGraph { deinterlaceTiming.addConvert(ms: Self.elapsedMs(since: convertStart)) }
             guard let converted else { return }
             pixelBuffer = converted
@@ -1220,7 +1220,7 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
 
     // MARK: - AVFrame → CVPixelBuffer (sws_scale)
 
-    private func convertFrameToPixelBuffer(_ frame: UnsafeMutablePointer<AVFrame>, fromGraph: Bool) -> CVPixelBuffer? {
+    private func convertFrameToPixelBuffer(_ frame: UnsafeMutablePointer<AVFrame>) -> CVPixelBuffer? {
         let width = Int(frame.pointee.width)
         let height = Int(frame.pointee.height)
         guard width > 0, height > 0 else { return nil }
@@ -1246,7 +1246,7 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         let status = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &pixelBuffer)
         guard status == kCVReturnSuccess, let pb = pixelBuffer else { return nil }
 
-        attachColorSpace(from: frame, to: pb, fromGraph: fromGraph)
+        attachColorSpace(from: frame, to: pb)
         attachPixelAspectRatio(from: frame, to: pb)
 
         if let gpuConverter, outputFormat.tenBit, GPUFrameConverter.accepts(frame) {
@@ -1333,20 +1333,19 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
     ///
     /// An SDR frame also gets the tags' colour space, as VideoToolbox's own frames have it. From the tags
     /// alone macOS draws BT.709 with a darker curve, so a film came out darker here than on the native
-    /// route. The GPU deinterlacer writes the space on its frames (`fromGraph`) itself, except for a stream
-    /// with no colour tags, so such a frame keeps the one it has and gets one only when it has none. HDR and
-    /// Dolby Vision frames go out as before.
-    private func attachColorSpace(from frame: UnsafeMutablePointer<AVFrame>, to pb: CVPixelBuffer, fromGraph: Bool) {
+    /// route. It replaces whatever the GPU deinterlacer wrote: for BT.470 tags that is a gamma level (2.8
+    /// PAL, 2.2 NTSC) and a space made from it, which drew PAL far too dark. The gamma level goes too. The
+    /// renderer's cached format description has none when the stream started progressive, so CoreMedia
+    /// refused every later frame. HDR and Dolby Vision frames go out as before.
+    private func attachColorSpace(from frame: UnsafeMutablePointer<AVFrame>, to pb: CVPixelBuffer) {
         let tags = ColorAttachments.presented(ColorDescription(frame: frame))
         CVBufferSetAttachment(pb, kCVImageBufferColorPrimariesKey, tags.primaries, .shouldPropagate)
         CVBufferSetAttachment(pb, kCVImageBufferTransferFunctionKey, tags.transfer, .shouldPropagate)
         CVBufferSetAttachment(pb, kCVImageBufferYCbCrMatrixKey, tags.matrix, .shouldPropagate)
         let isVideoToolbox = frame.pointee.format == AV_PIX_FMT_VIDEOTOOLBOX.rawValue
-        let hasDeinterlacersSpace = fromGraph && isVideoToolbox
-            && CVBufferCopyAttachment(pb, kCVImageBufferCGColorSpaceKey, nil) != nil
-        if !hasDeinterlacersSpace, !isDolbyVision, !ColorAttachments.isHDRTransfer(frame.pointee.color_trc),
-           let space = colorSpace(for: tags) {
+        if !isDolbyVision, !ColorAttachments.isHDRTransfer(frame.pointee.color_trc), let space = colorSpace(for: tags) {
             CVBufferSetAttachment(pb, kCVImageBufferCGColorSpaceKey, space, .shouldPropagate)
+            CVBufferRemoveAttachment(pb, kCVImageBufferGammaLevelKey)
         } else if !isVideoToolbox {
             // A pool buffer keeps what its last frame left on it. A VideoToolbox frame's is its own.
             CVBufferRemoveAttachment(pb, kCVImageBufferCGColorSpaceKey)
