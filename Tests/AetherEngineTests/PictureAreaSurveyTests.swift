@@ -25,6 +25,84 @@ private actor TimedStills: StillSource {
     }
 }
 
+/// A deadline that passes only when the test says so. A survey that is not about its budget never
+/// races a wall clock, which a starved CI runner loses (six main runs on 2026-12-19).
+private final class ManualDeadline: SurveyDeadline, @unchecked Sendable {
+    private let lock = NSLock()
+    private var passed = false
+    private var waiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+
+    var hasPassed: Bool { lock.withLock { passed } }
+
+    func pass() {
+        let resumed = lock.withLock {
+            passed = true
+            defer { waiters.removeAll() }
+            return Array(waiters.values)
+        }
+        resumed.forEach { $0.resume() }
+    }
+
+    func wait() async {
+        let id = UUID()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let now = lock.withLock {
+                    if passed || Task.isCancelled { return true }
+                    waiters[id] = continuation
+                    return false
+                }
+                if now { continuation.resume() }
+            }
+        } onCancel: {
+            lock.withLock { waiters.removeValue(forKey: id) }?.resume()
+        }
+    }
+}
+
+/// A source whose requests block until released and ignore cancellation, the way a decode stuck on a
+/// network read does. One request at a time, as the survey asks; `firstAsked` yields once one started.
+private final class StuckStills: StillSource, @unchecked Sendable {
+    private let lock = NSLock()
+    private var release: CheckedContinuation<Void, Never>?
+    private var released = false
+    private(set) var answered = false
+    let firstAsked: AsyncStream<Void>
+    private let asked: AsyncStream<Void>.Continuation
+    private var count = 0
+
+    init() {
+        (firstAsked, asked) = AsyncStream.makeStream(of: Void.self)
+    }
+
+    var askedCount: Int { lock.withLock { count } }
+    var hasAnswered: Bool { lock.withLock { answered } }
+
+    func thumbnailOutcome(at seconds: Double, maxWidth: Int) async -> StillOutcome {
+        lock.withLock { count += 1 }
+        asked.yield()
+        await withCheckedContinuation { continuation in
+            let now = lock.withLock {
+                if released { return true }
+                release = continuation
+                return false
+            }
+            if now { continuation.resume() }
+        }
+        lock.withLock { answered = true }
+        return .image(scope)
+    }
+
+    func unblock() {
+        let waiting = lock.withLock {
+            released = true
+            defer { release = nil }
+            return release
+        }
+        waiting?.resume()
+    }
+}
+
 private let band = SyntheticFrame.centred(ratio: 2.39)
 private let scope = SyntheticFrame.make(picture: band)
 private let fullPicture = SyntheticFrame.make(picture: CGRect(x: 0, y: 0, width: 1, height: 1))
@@ -42,7 +120,7 @@ struct PictureAreaSurveyTests {
     @Test("a letterboxed film settles on its band (AE#1260)", .timeLimit(.minutes(3)))
     func settlesOnBand() async throws {
         let stills = TimedStills { _ in scope }
-        let result = await PictureAreaSurvey.run(source: stills, duration: runtime, budget: .seconds(30))
+        let result = await PictureAreaSurvey.run(source: stills, duration: runtime, deadline: ManualDeadline())
         let area = try #require(result.area)
         // As measured, never snapped: a declared box keeps every line the frames showed.
         #expect(area.snappedRatio == nil)
@@ -64,7 +142,7 @@ struct PictureAreaSurveyTests {
     func darkStretchAgrees() async throws {
         // The last 40 % of the film is credits on black.
         let stills = TimedStills { t in t > 0.6 * 7200 ? credits : scope }
-        let result = await PictureAreaSurvey.run(source: stills, duration: runtime, budget: .seconds(30))
+        let result = await PictureAreaSurvey.run(source: stills, duration: runtime, deadline: ManualDeadline())
         let area = try #require(result.area)
         #expect(!area.isFullFrame)
         #expect(abs(area.rect.minY - band.minY) < 0.01)
@@ -73,7 +151,7 @@ struct PictureAreaSurveyTests {
     @Test("the same stretch fully black leaves a hole and does not settle (AE#1260)", .timeLimit(.minutes(3)))
     func blackStretchIsUnsettled() async {
         let stills = TimedStills { t in t > 0.6 * 7200 ? black : scope }
-        #expect(await PictureAreaSurvey.run(source: stills, duration: runtime, budget: .seconds(30)) == .unsettled)
+        #expect(await PictureAreaSurvey.run(source: stills, duration: runtime, deadline: ManualDeadline()) == .unsettled)
     }
 
     @Test("a sampled wider passage widens the area, a dark one too (AE#1260)", .timeLimit(.minutes(3)))
@@ -81,14 +159,14 @@ struct PictureAreaSurveyTests {
         let half = PictureAreaSurvey.sampleTimes(duration: runtime)[0]
         let stills = TimedStills { t in abs(t - half) < 1 ? fullPicture : scope }
         let area = try #require(await PictureAreaSurvey.run(source: stills, duration: runtime,
-                                                           budget: .seconds(30)).area)
+                                                           deadline: ManualDeadline()).area)
         #expect(area.isFullFrame)
 
         let darkWide = SyntheticFrame.make(picture: nothing,
                                            extra: [(CGRect(x: 0.4, y: 0.02, width: 0.2, height: 0.05), 0.9)])
         let darkStills = TimedStills { t in abs(t - half) < 1 ? darkWide : scope }
         let widened = try #require(await PictureAreaSurvey.run(source: darkStills, duration: runtime,
-                                                              budget: .seconds(30)).area)
+                                                              deadline: ManualDeadline()).area)
         #expect(widened.rect.minY < band.minY - 0.05)
     }
 
@@ -97,7 +175,7 @@ struct PictureAreaSurveyTests {
         let times = PictureAreaSurvey.sampleTimes(duration: runtime)
         let bright = Set(times.prefix(PictureAreaSurvey.minimumDefiningFrames - 1).map { Int($0) })
         let stills = TimedStills { t in bright.contains(Int(t)) ? scope : credits }
-        #expect(await PictureAreaSurvey.run(source: stills, duration: runtime, budget: .seconds(30)) == .unsettled)
+        #expect(await PictureAreaSurvey.run(source: stills, duration: runtime, deadline: ManualDeadline()) == .unsettled)
     }
 
     @Test("the budget ends the survey on time and too few samples do not settle (AE#1260)",
@@ -112,26 +190,36 @@ struct PictureAreaSurveyTests {
 
     @Test("a still stuck past the deadline is abandoned, not awaited (AE#1260)", .timeLimit(.minutes(3)))
     func stuckStillIsAbandoned() async {
-        let stills = TimedStills(delay: .seconds(120)) { _ in scope }
-        let clock = ContinuousClock()
-        let start = clock.now
-        _ = await PictureAreaSurvey.run(source: stills, duration: runtime, budget: .milliseconds(200))
-        // Generous for a loaded CI runner; awaiting the stuck still would take two minutes.
-        #expect(clock.now - start < .seconds(30))
-        #expect(await stills.asked.count == 1)
+        let stills = StuckStills()
+        defer { stills.unblock() }
+        let deadline = ManualDeadline()
+        let survey = Task { await PictureAreaSurvey.run(source: stills, duration: runtime, deadline: deadline) }
+        for await _ in stills.firstAsked { break }
+        deadline.pass()
+        // A survey that awaited the stuck still would never return; the time limit is the only bound,
+        // and its cancellation frees the still so a regression fails instead of hanging the job.
+        let result = await withTaskCancellationHandler {
+            await survey.value
+        } onCancel: {
+            survey.cancel()
+            stills.unblock()
+        }
+        #expect(result == .unsettled)
+        #expect(!stills.hasAnswered)
+        #expect(stills.askedCount == 1)
     }
 
     @Test("failed stills are not evidence (AE#1260)", .timeLimit(.minutes(3)))
     func failedStillsAreNotEvidence() async {
         let stills = TimedStills { t in t > 0.5 * 7200 ? nil : scope }
-        #expect(await PictureAreaSurvey.run(source: stills, duration: runtime, budget: .seconds(30)) == .unsettled)
+        #expect(await PictureAreaSurvey.run(source: stills, duration: runtime, deadline: ManualDeadline()) == .unsettled)
     }
 
     @Test("a film without bars settles on the full frame (AE#1260)", .timeLimit(.minutes(3)))
     func fullFrameSettles() async throws {
         let stills = TimedStills { _ in fullPicture }
         let area = try #require(await PictureAreaSurvey.run(source: stills, duration: runtime,
-                                                           budget: .seconds(30)).area)
+                                                           deadline: ManualDeadline()).area)
         #expect(area.isFullFrame)
     }
 }
