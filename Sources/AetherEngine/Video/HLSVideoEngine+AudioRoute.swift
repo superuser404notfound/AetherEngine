@@ -179,12 +179,10 @@ extension HLSVideoEngine {
                                 kind: .audioBridgeProducedNoOutput)
     }
 
-    /// Guards `audioSourceStreamIndexOverride` against stale picker selections from a previous title.
+    /// Guards `audioSourceStreamIndexOverride` against stale picker selections from a previous title,
+    /// and against an unidentified stream the track list no longer shows (AE#1301).
     static func isAudioStream(demuxer: Demuxer, index: Int32) -> Bool {
-        guard index >= 0, let stream = demuxer.stream(at: index) else {
-            return false
-        }
-        return stream.pointee.codecpar.pointee.codec_type == AVMEDIA_TYPE_AUDIO
+        demuxer.isSelectableAudioStream(index)
     }
 
     /// Audio routing cascade: stream-copy -> configured bridge mode -> alternate bridge mode (when the

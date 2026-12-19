@@ -204,7 +204,8 @@ final class AudioPlaybackHost {
         self.demuxer = dem
         self.duration = dem.duration
 
-        let resolvedAudioIdx: Int32 = audioSourceStreamIndex ?? dem.audioStreamIndex
+        let resolvedAudioIdx: Int32 = audioSourceStreamIndex.flatMap { dem.isSelectableAudioStream($0) ? $0 : nil }
+            ?? dem.audioStreamIndex
         guard resolvedAudioIdx >= 0, let aStream = dem.stream(at: resolvedAudioIdx) else {
             throw HostError.noAudioStream
         }

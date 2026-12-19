@@ -34,6 +34,26 @@ struct Issue1301UnidentifiedAudioTests {
         #expect(demuxer.audioTrackInfos().map(\.codec) == ["aac"])
         #expect(demuxer.audioStreamIndex == 0)
         #expect(demuxer.firstAudioStreamIndexByType == 0)
+
+        // A host that saved the hidden track's index cannot ask for it either.
+        #expect(demuxer.isSelectableAudioStream(0))
+        #expect(!demuxer.isSelectableAudioStream(1))
+        #expect(!demuxer.isSelectableAudioStream(2))
+        #expect(demuxer.isAudioStream(1))
+    }
+
+    /// The substitute pick ranks like `av_find_best_stream`, so an audio-description track does not
+    /// win over the main track just because it comes first.
+    @Test("the substitute pick ranks accessibility tracks last and the default flag next",
+          .timeLimit(.minutes(3)))
+    func dispositionRank() {
+        let plain = Demuxer.audioDispositionRank(0)
+        let main = Demuxer.audioDispositionRank(AV_DISPOSITION_DEFAULT)
+        let description = Demuxer.audioDispositionRank(AV_DISPOSITION_VISUAL_IMPAIRED)
+        let hearing = Demuxer.audioDispositionRank(AV_DISPOSITION_HEARING_IMPAIRED | AV_DISPOSITION_DEFAULT)
+        #expect(main > plain)
+        #expect(plain > description)
+        #expect(hearing == plain)
     }
 }
 
