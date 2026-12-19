@@ -59,7 +59,7 @@ A live playlist that never grows is a clock too. Seven refreshes without a new s
 
 Where the code under test has a short timer of its own for something the test drives step by step (the 0.3 s settle of a scrub into the timeline gap, the 10 s cushion wait before the font read), give the test a seam to lengthen it, or read the decision the code made instead of timing it.
 
-A budget the code under test spends on the wall clock gets the same seam. `PictureAreaSurvey.run` takes a `SurveyDeadline`, so a test about the measured area ends the deadline itself and a starved runner cannot run the 30 s budget out under it (AE#1260).
+A budget the code under test spends on the wall clock gets the same seam. `PictureAreaSurvey.run` takes a `SurveyDeadline`, so a test about the measured area passes one that never runs out, and a test about abandoning a stuck still ends it by hand (AE#1260).
 
 The same goes for a helper the test parks itself. A waiter on a background thread with a 0.4 s timeout gave up before the test task got round to looking for it, the test then waited for a waiter that was gone, and the whole CI job hung. Give such a waiter a timeout past the time limit, and let whatever the test does next wake it.
 
