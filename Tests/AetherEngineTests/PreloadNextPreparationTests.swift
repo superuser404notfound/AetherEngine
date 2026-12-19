@@ -143,7 +143,7 @@ struct PreloadNextPreparationTests {
         options.audioOnly = true
         options.autoplay = false
         options.preferredDecodePath = .software
-        options.audioBitstreamPassthrough = passthrough
+        options.audioBitstreamPassthroughCodecs = passthrough ? BitstreamCodec.compressed : []
         _ = try await engine.load(url: file, options: options)
         defer { engine.stop() }
         #expect(engine.playbackBackend == .audio)
@@ -166,7 +166,7 @@ struct PreloadNextPreparationTests {
         options.audioOnly = true
         options.autoplay = false
         options.preferredDecodePath = .software
-        options.audioBitstreamPassthrough = true
+        options.audioBitstreamPassthroughCodecs = BitstreamCodec.compressed
         _ = try await engine.load(url: file, options: options)
         defer { engine.stop() }
         let host = try #require(engine.audioHost)

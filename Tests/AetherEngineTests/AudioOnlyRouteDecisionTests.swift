@@ -97,7 +97,7 @@ struct AudioOnlyRouteDecisionTests {
         let sent = AetherEngine.audioOnlyRoute(
             probe: probe, probeOpened: true, streamIndex: index,
             isCustomSource: false, url: file, preferred: .automatic,
-            bitstreamPassthrough: BitstreamPassthroughPolicy(enabled: true))
+            bitstreamPassthrough: BitstreamPassthroughPolicy(codecs: BitstreamCodec.compressed))
         #expect(sent.hostKind == .ffmpeg)
         #expect(sent.passthroughTakesFFmpeg)
         #expect(sent.mightSendBitstream)
@@ -109,7 +109,7 @@ struct AudioOnlyRouteDecisionTests {
     @Test("a transport tvOS was not asked about yet may still send, a refused one does not",
           .timeLimit(.minutes(3)))
     func unaskedTransportMightSend() {
-        let lossless = BitstreamPassthroughPolicy(enabled: true, lossless: true)
+        let lossless = BitstreamPassthroughPolicy(codecs: BitstreamCodec.compressed.union(BitstreamCodec.lossless))
         // TrueHD's eight-channel MAT transport counts as refused until asked.
         #expect(lossless.codec(for: AV_CODEC_ID_TRUEHD, sampleRate: 48_000) == nil)
         #expect(lossless.mightSend(AV_CODEC_ID_TRUEHD, sampleRate: 48_000))
