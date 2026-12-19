@@ -1,7 +1,8 @@
 name: CI
 
 # The gate every push and PR waits for: the tests on macOS with and without the optional components,
-# and the test target for the two simulator SDKs, as four parallel jobs. Everything that only builds
+# the integration tier on its own runner, and the test target for the two simulator SDKs, as five
+# parallel jobs. Everything that only builds
 # a further configuration (Release aetherctl, the device SDKs with every component, visionOS, the
 # probes), and the suite's second pass on a one-thread cooperative pool, runs in `ci-extended.yml`,
 # nightly and by hand before a release tag. The single macOS job
@@ -69,8 +70,12 @@ jobs:
       # (2026-11-04 and 2026-11-06, both in this job). It was 10 min while the step took 2 to 6; by
       # 2026-12-12 the all-traits step took 8 to 10 (XCTest about 80 s, Swift Testing 400 to 525 s)
       # and the watchdog cut a green run at 10 min.
-      - name: swift test
-        run: Scripts/ci-hang-watchdog.sh 15 swift test --skip-build
+      # The gate tier only (Scripts/test-tiers.py): tests that need no engine, player or loopback origin
+      # on the wall clock. Those run in `test-macos-integration` at a narrow width, because on this
+      # fully parallel runner their task could wait tens of seconds for its turn while an engine clock
+      # ran out (36 of 60 main runs red 2026-12-14..19, nearly all that way).
+      - name: swift test (gate tier)
+        run: Scripts/ci-hang-watchdog.sh 15 swift test --skip-build --skip "$(python3 Scripts/test-tiers.py filter)"
 
       # The one-thread cooperative pool pass runs nightly in ci-extended.yml, not here: each extra
       # pass over the suite on every push was one more draw for an unrelated flake (2 of 6 flaky reds
@@ -114,8 +119,39 @@ jobs:
       - name: swift build --build-tests (all traits)
         run: swift build --enable-all-traits --build-tests
 
-      - name: swift test (all traits)
-        run: Scripts/ci-hang-watchdog.sh 15 swift test --enable-all-traits --skip-build
+      - name: swift test (all traits, gate tier)
+        run: Scripts/ci-hang-watchdog.sh 15 swift test --enable-all-traits --skip-build --skip "$(python3 Scripts/test-tiers.py filter)"
+
+  # The integration tier (Scripts/test-tiers.py): every test that drives an AetherEngine, a player
+  # host, an AVPlayer, the HLS engine, a loopback origin or another component with clocks of its own.
+  # Four at a time instead of the whole suite at once, so a test's task gets its turn before an
+  # engine timer decides for it. Locally the tier takes 223 s at width 4 and 414 s at width 2.
+  # It builds with every optional component, which keeps the job count inside the account's five
+  # concurrent macOS runners; the default-trait integration pass runs nightly in ci-extended.yml.
+  test-macos-integration:
+    name: swift test (macOS, all traits, integration tier)
+    runs-on: xcode-27
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/Library/Caches/org.swift.swiftpm/repositories
+          key: swiftpm-repos-${{ hashFiles('Package.resolved') }}
+          restore-keys: swiftpm-repos-
+
+      - name: Check the tier split
+        run: python3 Scripts/test-tiers.py check
+
+      - name: swift build --build-tests (all traits)
+        run: swift build --enable-all-traits --build-tests
+
+      - name: swift test (all traits, integration tier)
+        run: >-
+          Scripts/ci-hang-watchdog.sh 25 swift test --enable-all-traits --skip-build
+          --filter "$(python3 Scripts/test-tiers.py filter)"
+          --experimental-maximum-parallelization-width 4
 
   build-tvos:
     name: xcodebuild (tvOS Simulator)
