@@ -730,7 +730,7 @@ What a reader unlocks:
 | --- | --- |
 | Seekable | Playback, seeking, audio-track switching, background reload |
 | Seekable with `makeIndependentReader()` (a second cursor) | Also embedded subtitles and scrub-preview thumbnails |
-| Forward-only | Plain playback and seeking (VOD on the software path; live sessions stay native) |
+| Forward-only | Plain playback and seeking. VOD is routed to the software path. Live is routed native, and `preferredDecodePath = .software` moves it to the software path |
 
 **Security note.** On the native path, the engine repackages a custom reader's bytes into unencrypted fMP4 in the loopback cache. That is fine for archives encrypted at rest. It is not fine for content-protected sources, because it exposes them in cleartext. Full contract in [api.md › Custom byte sources](api.md#custom-byte-sources-ioreader).
 
