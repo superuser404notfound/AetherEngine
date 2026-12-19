@@ -56,14 +56,19 @@ public enum PictureAreaSurvey {
     /// Samples `source` until `budget` runs out or `maximumSamples` answered, then decides.
     /// A sample still running at the deadline is abandoned, not awaited, so the call returns on time.
     public static func run(source: any StillSource, duration: Double, budget: Duration) async -> PictureAreaDetection {
+        await run(source: source, duration: duration, deadline: WallClockDeadline(budget: budget))
+    }
+
+    /// `run(source:duration:budget:)` against any deadline. Tests end theirs by hand, so a starved CI
+    /// runner cannot run a wall-clock budget out under a survey that is not about the budget.
+    static func run(source: any StillSource, duration: Double, deadline: any SurveyDeadline) async -> PictureAreaDetection {
         guard duration.isFinite, duration > 0 else { return .unsettled }
         let clock = ContinuousClock()
         let started = clock.now
-        let deadline = started.advanced(by: budget)
         var samples: [Sample] = []
         for t in sampleTimes(duration: duration) {
             if Task.isCancelled { break }
-            guard let outcome = await outcome(of: source, at: t, before: deadline, clock: clock) else { break }
+            guard let outcome = await outcome(of: source, at: t, before: deadline) else { break }
             switch outcome {
             case .yielded:
                 continue
@@ -131,15 +136,14 @@ public enum PictureAreaSurvey {
     /// request itself is cancelled and left to finish on its own; awaiting it would overrun the budget,
     /// because a decode blocked on the network does not stop until its read returns.
     private static func outcome(of source: any StillSource, at t: Double,
-                                before deadline: ContinuousClock.Instant,
-                                clock: ContinuousClock) async -> StillOutcome? {
-        guard clock.now < deadline else { return nil }
+                                before deadline: any SurveyDeadline) async -> StillOutcome? {
+        guard !deadline.hasPassed else { return nil }
         let first = FirstAnswer()
         let work = Task {
             first.give(await source.thumbnailOutcome(at: t, maxWidth: analysisWidth))
         }
         let timer = Task {
-            try? await Task.sleep(until: deadline, clock: clock)
+            await deadline.wait()
             first.give(nil)
         }
         let answer = await withTaskCancellationHandler {
@@ -174,6 +178,28 @@ public enum PictureAreaSurvey {
         let ms = Double(elapsed.components.seconds) * 1000 + Double(elapsed.components.attoseconds) / 1e15
         EngineLog.emit("[PictureArea] AE#1260 survey: samples=\(samples.count) defining=\(defining) lit=\(lit) "
                        + "black=\(black) failed=\(failed) \(verdict) took=\(Int(ms))ms", category: .engine)
+    }
+}
+
+/// When a survey's budget runs out. `wait()` returns at the deadline, or early when its task is cancelled.
+protocol SurveyDeadline: Sendable {
+    var hasPassed: Bool { get }
+    func wait() async
+}
+
+/// The production deadline: `budget` from now on the continuous clock.
+struct WallClockDeadline: SurveyDeadline {
+    private let clock = ContinuousClock()
+    private let instant: ContinuousClock.Instant
+
+    init(budget: Duration) {
+        instant = clock.now.advanced(by: budget)
+    }
+
+    var hasPassed: Bool { clock.now >= instant }
+
+    func wait() async {
+        try? await Task.sleep(until: instant, clock: clock)
     }
 }
 
