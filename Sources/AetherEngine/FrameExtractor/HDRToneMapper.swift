@@ -46,7 +46,15 @@ final class HDRToneMapper: @unchecked Sendable {
 
     init() {}
 
-    deinit { freeGraph() }
+    /// The engine's scrub mapper dies with the engine, usually on the main actor, and a still that
+    /// was in flight at stop can have built a graph after the reset. Freed here it would stall the
+    /// main thread the same way (AE#1307).
+    deinit {
+        if let graph {
+            let detached = DetachedGraph(graph: graph)
+            DispatchQueue.global(qos: .utility).async { detached.free() }
+        }
+    }
 
     func toneMap(
         frame: UnsafeMutablePointer<AVFrame>,
