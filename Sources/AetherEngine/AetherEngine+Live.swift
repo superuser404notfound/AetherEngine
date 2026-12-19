@@ -554,10 +554,20 @@ extension AetherEngine {
         return Int64(session.nativeLiveDVRMandatoryBytes)
     }
 
+    /// The loaded window counts too: an expired capacity lease withdraws the effective one, and the
+    /// viewer of a session that advertised rewind keeps their place.
     var shouldCatchUpLive: Bool {
         isLive && videoRoute == .loopback && loadedOptions.rejoinsLiveEdgeAfterStall
-            && liveWindow?.windowSeconds == nil
+            && loadedOptions.dvrWindowSeconds == nil && liveWindow?.windowSeconds == nil
             && nativeHost?.transportIntentIsPlaying == true
+    }
+
+    /// AE#1304: the stall that just began is the source running dry under the viewer.
+    func liveStallStartsAtEdge() -> Bool {
+        guard let duration = liveTargetDurationSeconds,
+              let range = residentLiveRangeSessionSeconds() else { return false }
+        return LiveReloadPolicy.stallStartsAtEdge(
+            playhead: currentTime, ceiling: range.upperBound, targetDuration: duration)
     }
 
     func liveCatchUpTarget(after held: Double) -> Double? {
@@ -596,7 +606,7 @@ extension AetherEngine {
             guard self.nativeHost === host, host.itemGeneration == pending.item,
                   self.currentSeekGeneration == pending.seek &+ 1, self.currentTime > from else { return }
             self.liveResumeClamped.send(LiveResumeClamp(
-                skippedSeconds: self.currentTime - from, behindLiveSeconds: offset))
+                skippedSeconds: self.currentTime - from, behindLiveSeconds: offset, cause: .stall))
         }
     }
 

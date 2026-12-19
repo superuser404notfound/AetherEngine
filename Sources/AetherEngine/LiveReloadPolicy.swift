@@ -82,12 +82,29 @@ enum LiveReloadPolicy {
 
     /// AE#1304: the item's seekable end can already exclude HOLD-BACK. Subtract it
     /// once from the producer's edge on the session axis, even across an item swap.
+    ///
+    /// Nil unless the target is more than one target duration ahead. A viewer at the edge sits
+    /// between HOLD-BACK and HOLD-BACK plus one segment behind the producer, so a smaller gap is
+    /// the ordinary sawtooth, not a backlog, and a seek over it would only drop content after a
+    /// hiccup. The margin also keeps an outage swap from replaying: AVPlayer joins at a segment
+    /// start, at most one segment before the target. The software route holds the same band
+    /// (`SoftwareLiveHoldback.resumeCatchUpSpanSeconds`).
     static func catchUpTarget(after held: Double, resident: ClosedRange<Double>,
                               targetDuration: Int, cushion: Double?) -> Double? {
         let holdBack = LiveEdgePolicy.holdBackSeconds(
             targetDuration: targetDuration, edgeCushionSeconds: LiveEdgePolicy.edgeCushion(cushion))
         let target = max(resident.lowerBound, resident.upperBound - holdBack)
-        return target > held ? target : nil
+        return target - held > Double(targetDuration) ? target : nil
+    }
+
+    /// AE#1304: whether a stall began where the source ran dry, the only stall a catch-up answers.
+    ///
+    /// AVPlayer starves at the end of the playlist it last loaded, which trails the producer by at
+    /// most one segment. A viewer further back stalled for some other reason: a timeshift kept past
+    /// an expired DVR lease, or a recording watched from its start (`liveJoinsAtPlaylistStart`).
+    /// Moving that viewer to live would skip what they chose to watch.
+    static func stallStartsAtEdge(playhead: Double, ceiling: Double, targetDuration: Double) -> Bool {
+        ceiling - playhead <= targetDuration
     }
 
     /// AE#442: where a live REJOIN that swapped the item IN PLACE should come back.

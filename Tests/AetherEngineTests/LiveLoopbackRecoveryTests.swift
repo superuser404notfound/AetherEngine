@@ -21,6 +21,14 @@ struct LiveLoopbackRecoveryTests {
         #expect(landing(5820, cushion: 15) == 5839.95)
         #expect(landing(5852.92) == nil)
         #expect(landing(5845.95) == nil)
+        // Within one target duration of the target is the edge's own sawtooth: no seek.
+        #expect(landing(5843.5) == nil)
+        #expect(landing(5842.9) == 5845.95)
+        // Only a stall at the source's newest segment is answered.
+        #expect(LiveReloadPolicy.stallStartsAtEdge(playhead: 5.88, ceiling: 6, targetDuration: 3))
+        #expect(LiveReloadPolicy.stallStartsAtEdge(playhead: 3, ceiling: 6, targetDuration: 3))
+        #expect(!LiveReloadPolicy.stallStartsAtEdge(playhead: 20, ceiling: 60, targetDuration: 3))
+        #expect(LiveResumeClamp(skippedSeconds: 1, behindLiveSeconds: 0).cause == .pause)
     }
 
     @Test("AE#1304: a pause and a new session discard a pending recovery")
@@ -107,14 +115,15 @@ struct LiveLoopbackRecoveryTests {
             gate.unlock()
         }
 
+        // The serving thread owns its fd and closes it under the gate, after taking it out of
+        // `activeSockets`. So a shutdown made under the gate only ever reaches a socket still
+        // open here, never a number another suite has been handed since (see LoopbackListener).
         func stop() {
             gate.lock()
             stopped = true
-            let fds = activeSockets
-            activeSockets.removeAll()
+            for fd in activeSockets { _ = shutdown(fd, SHUT_RDWR) }
             gate.broadcast()
             gate.unlock()
-            for fd in fds { _ = shutdown(fd, SHUT_RDWR) }
             listener.stop()
         }
 
@@ -127,8 +136,8 @@ struct LiveLoopbackRecoveryTests {
                 defer {
                     gate.lock()
                     activeSockets.removeAll { $0 == fd }
-                    gate.unlock()
                     close(fd)
+                    gate.unlock()
                 }
                 var req = [UInt8](repeating: 0, count: 4096)
                 var got = 0
@@ -227,7 +236,12 @@ struct LiveLoopbackRecoveryTests {
         #expect((landedItem != item) == viaOutage)
         let edgeAtLanding = try #require(engine.nativeVideoSession?.residentCeilingOutputSeconds())
         let itemEdgeAtLanding = host.seekableEnd
-        let expected = mode == .liveOnly ? edgeAtLanding - 3 * duration : held
+        let target = edgeAtLanding - 3 * duration
+        let expected = mode == .liveOnly ? target : held
+        // Sampled once the wait above sees the playhead past its bar, which a loaded machine reaches
+        // late (2.76 s past the held place in one full-suite run). A wrong outcome is a whole backlog
+        // away, so the side of the midpoint between the held place and the target decides.
+        let movedToLive = landed > (held + target) / 2
         // Release fresh segments after landing and roll past the catch-up window (0.5 s..duration)
         // so any jump-induced re-arming would visibly trigger a second jump.
         feed.release(upTo: bytes.count)
@@ -243,7 +257,8 @@ struct LiveLoopbackRecoveryTests {
             + "expected=\(String(format: "%.2f", expected)) landed=\(String(format: "%.2f", landed)) "
             + "settled=\(String(format: "%.2f", settled)) jumps=\(jumps) pendingAfter=\(pendingAfter)")
         #expect(host.itemGeneration == landedItem, summary)
-        #expect(abs(landed - expected) < 2, summary)
+        #expect(movedToLive == (mode == .liveOnly), summary)
+        #expect(landed < edgeAtLanding, summary)
         let expectedJumps: UInt64 = (!viaOutage && mode == .liveOnly) ? 1 : 0
         #expect(jumps == expectedJumps, summary)
         if mode == .liveOnly {
@@ -251,6 +266,7 @@ struct LiveLoopbackRecoveryTests {
             #expect(moves.count == 1, summary)
             #expect(abs(move.skippedSeconds - (expected - held)) < duration, summary)
             #expect(move.behindLiveSeconds == 0, summary)
+            #expect(move.cause == (viaOutage ? .outage : .stall), summary)
         } else {
             #expect(moves.isEmpty, summary)
         }
@@ -290,6 +306,7 @@ struct LiveLoopbackRecoveryTests {
         let edgeAtLanding = try #require(engine.nativeVideoSession?.residentCeilingOutputSeconds())
         let itemEdgeAtLanding = host.seekableEnd
         let expected = edgeAtLanding - 3 * duration
+        let movedToLive = landed > (held + expected) / 2
         origin.release(upTo: bytes.count)
         try await waitFor {
             host.timeControlStatus == .playing && !host.seekInFlight && host.renderedTime > landed + 1.5
@@ -303,7 +320,8 @@ struct LiveLoopbackRecoveryTests {
             + "expected=\(String(format: "%.2f", expected)) landed=\(String(format: "%.2f", landed)) "
             + "settled=\(String(format: "%.2f", settled)) jumps=\(jumps) pendingAfter=\(pendingAfter)")
         #expect((host.itemGeneration != item) == viaOutage, summary)
-        #expect(abs(landed - expected) < 2, summary)
+        #expect(movedToLive, summary)
+        #expect(landed < edgeAtLanding, summary)
         #expect(jumps == (viaOutage ? 0 : 1), summary)
         #expect(!pendingAfter, summary)
         #expect(settled - landed < 3.5, "no second catch-up jump after fresh segments arrive. \(summary)")

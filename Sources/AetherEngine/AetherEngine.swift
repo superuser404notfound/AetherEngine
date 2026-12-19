@@ -104,7 +104,7 @@ public final class AetherEngine: ObservableObject {
             // Decide at the start of the wait. By the time it ends a seek that
             // caused it can have landed, making that seek arm another one.
             if isBuffering, !oldValue, shouldCatchUpLive, let host = nativeHost,
-               host.hasEverPlayed, !host.seekInFlight, !isSeeking {
+               host.hasEverPlayed, !host.seekInFlight, !isSeeking, liveStallStartsAtEdge() {
                 pendingLiveCatchUp = (host.itemGeneration, currentSeekGeneration, currentTime)
             }
             recomputePlaybackPhase()
@@ -4534,10 +4534,12 @@ public final class AetherEngine: ObservableObject {
             // can say how much new media is available before we replace that item.
             // AE#446 measured recoveryRejoinPosition reading zero distance here,
             // joining the edge and discarding the rewind the viewer had kept.
-            // When fresh media already clears HOLD-BACK past the held frame, drop the
-            // override so AVPlayer joins the latest edge minus HOLD-BACK on load instead
-            // of pinning a mid-burst snapshot. Otherwise keep the held frame so DVR,
-            // opt-out, and short outages never seek backward.
+            // When fresh media clears HOLD-BACK plus one segment past the held frame, drop
+            // the override so AVPlayer joins the latest edge minus HOLD-BACK on load instead
+            // of pinning a mid-burst snapshot. It joins at a segment start, at most one
+            // segment before the target, so that margin is what keeps it from replaying.
+            // Otherwise keep the held frame so DVR, opt-out and short outages never seek
+            // backward.
             let heldPosition = currentTime
             let catchUpTarget = liveCatchUpTarget(after: heldPosition)
             let overridePosition: Double? = catchUpTarget == nil && heldPosition > 0 ? heldPosition : nil
@@ -4557,7 +4559,7 @@ public final class AetherEngine: ObservableObject {
                 // The new playlist can grow during the swap. Report the target at
                 // hand-off, just as the pause clamp reports its requested position.
                 liveResumeClamped.send(LiveResumeClamp(
-                    skippedSeconds: catchUpTarget - heldPosition, behindLiveSeconds: 0))
+                    skippedSeconds: catchUpTarget - heldPosition, behindLiveSeconds: 0, cause: .outage))
             }
             return true
         }
@@ -11180,9 +11182,23 @@ public struct LiveResumeClamp: Sendable, Equatable {
     /// which is what a live-only session with no DVR window gets.
     public let behindLiveSeconds: Double
 
-    public init(skippedSeconds: Double, behindLiveSeconds: Double) {
+    /// Why the resume moved (AE#1304). A host that words its notice after a pause ("the pause
+    /// outlasted the buffer") reads this, since a stall or an outage moves a viewer who never paused.
+    public let cause: Cause
+
+    public enum Cause: Sendable, Equatable {
+        /// Play after a pause found the position outside the window (AE#444).
+        case pause
+        /// A live-only session caught up after the source ran dry and handed over a backlog.
+        case stall
+        /// A live-only session caught up when a window closed by a source outage was replaced.
+        case outage
+    }
+
+    public init(skippedSeconds: Double, behindLiveSeconds: Double, cause: Cause = .pause) {
         self.skippedSeconds = skippedSeconds
         self.behindLiveSeconds = behindLiveSeconds
+        self.cause = cause
     }
 }
 
