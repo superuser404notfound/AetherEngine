@@ -1879,7 +1879,7 @@ By default a live-only session on the native loopback skips ahead after a stall 
 - After buffering, the engine lets playback advance for half a second while the producer processes a burst. It seeks forward once, up to the end of the item's current seekable range. The opportunity ends after one target duration of playback.
 - When a source outage drains a closed playlist, the replacement item joins at the live edge minus `HOLD-BACK` once fresh media is past the held position, or stays at the held position so it never replays media.
 
-A DVR session keeps its place. Set `LoadOptions.rejoinsLiveEdgeAfterStall = false` if your app manages rewind itself or needs every frame. `liveRebufferResumeSeconds` controls when playback can resume. `clampsLiveResumeToWindow` applies to a viewer pressing Play after a pause.
+A DVR session keeps its place. Set `LoadOptions.rejoinsLiveEdgeAfterStall = false` if your app manages rewind itself or needs every frame. The software route catches up after a source pause on its own and does not read this option ([architecture-software.md › Live audio look-ahead and edge rebuffer](architecture-software.md#live-audio-look-ahead-and-edge-rebuffer)). `liveRebufferResumeSeconds` controls when playback can resume. `clampsLiveResumeToWindow` applies to a viewer pressing Play after a pause.
 
 ### DVR limits
 

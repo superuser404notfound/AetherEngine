@@ -202,9 +202,16 @@ struct LiveLoopbackRecoveryTests {
         }
         // A slow playlist refresh can briefly stall at the first gate (3.99 s on CI).
         // Drain the segment released above before handing the producer its backlog.
+        // The stall leg races the outage close: the producer calls the source late after
+        // 1.5 x TARGETDURATION (4.5 s) of silence, and a green run reaches the stall 3.40 s after
+        // the last cut. A slow start spends that margin and the window closes instead, so
+        // waiting for the stall alone hung until the time limit. Either path must keep the
+        // contract below, so the test follows the one the engine took.
         try await waitFor {
-            outage ? engine.liveOutageResumeWatcher != nil : engine.isBuffering && host.renderedTime > 5
+            engine.liveOutageResumeWatcher != nil
+                || (!outage && engine.isBuffering && host.renderedTime > 5)
         }
+        let viaOutage = engine.liveOutageResumeWatcher != nil
         let held = host.renderedTime
         let seekGenBefore = engine.currentSeekGeneration
         let duration = try #require(engine.liveTargetDurationSeconds)
@@ -217,7 +224,7 @@ struct LiveLoopbackRecoveryTests {
         let landed = host.avPlayer.currentTime().seconds
         // Generations are allocated across all hosts, including other tests on this runner.
         let landedItem = host.itemGeneration
-        #expect((landedItem != item) == outage)
+        #expect((landedItem != item) == viaOutage)
         let edgeAtLanding = try #require(engine.nativeVideoSession?.residentCeilingOutputSeconds())
         let itemEdgeAtLanding = host.seekableEnd
         let expected = mode == .liveOnly ? edgeAtLanding - 3 * duration : held
@@ -230,26 +237,25 @@ struct LiveLoopbackRecoveryTests {
         let settled = host.avPlayer.currentTime().seconds
         let jumps = engine.currentSeekGeneration - seekGenBefore
         let pendingAfter = engine.pendingLiveCatchUp != nil
-        print(
-            "AE#1304 custom outage=\(outage) mode=\(mode) held=\(String(format: "%.2f", held)) "
+        let summary = Comment(rawValue:
+            "custom outage=\(outage) viaOutage=\(viaOutage) mode=\(mode) held=\(String(format: "%.2f", held)) "
             + "edge=\(String(format: "%.2f", edgeAtLanding)) itemEdge=\(String(format: "%.2f", itemEdgeAtLanding)) "
             + "expected=\(String(format: "%.2f", expected)) landed=\(String(format: "%.2f", landed)) "
-            + "settled=\(String(format: "%.2f", settled)) jumps=\(jumps) pendingAfter=\(pendingAfter)"
-        )
-        #expect(host.itemGeneration == landedItem)
-        #expect(abs(landed - expected) < 2)
-        let expectedJumps: UInt64 = (!outage && mode == .liveOnly) ? 1 : 0
-        #expect(jumps == expectedJumps)
+            + "settled=\(String(format: "%.2f", settled)) jumps=\(jumps) pendingAfter=\(pendingAfter)")
+        #expect(host.itemGeneration == landedItem, summary)
+        #expect(abs(landed - expected) < 2, summary)
+        let expectedJumps: UInt64 = (!viaOutage && mode == .liveOnly) ? 1 : 0
+        #expect(jumps == expectedJumps, summary)
         if mode == .liveOnly {
-            let move = try #require(moves.first)
-            #expect(moves.count == 1)
-            #expect(abs(move.skippedSeconds - (expected - held)) < duration)
-            #expect(move.behindLiveSeconds == 0)
+            let move = try #require(moves.first, summary)
+            #expect(moves.count == 1, summary)
+            #expect(abs(move.skippedSeconds - (expected - held)) < duration, summary)
+            #expect(move.behindLiveSeconds == 0, summary)
         } else {
-            #expect(moves.isEmpty)
+            #expect(moves.isEmpty, summary)
         }
-        #expect(!pendingAfter)
-        #expect(settled - landed < 3.5, "no second catch-up jump after fresh segments arrive")
+        #expect(!pendingAfter, summary)
+        #expect(settled - landed < 3.5, "no second catch-up jump after fresh segments arrive. \(summary)")
     }
 
     @Test("AE#1304: HTTP live-FLV stall catches up once without double-jumping")
@@ -268,7 +274,11 @@ struct LiveLoopbackRecoveryTests {
         let item = host.itemGeneration
         try await waitFor { host.renderedTime > 2.5 }
         origin.release(upTo: stage1Refresh)
-        try await waitFor { engine.isBuffering && host.renderedTime > 5 }
+        // Same race with the outage close as the custom-reader stall leg above.
+        try await waitFor {
+            engine.liveOutageResumeWatcher != nil || (engine.isBuffering && host.renderedTime > 5)
+        }
+        let viaOutage = engine.liveOutageResumeWatcher != nil
         let held = host.renderedTime
         let seekGenBefore = engine.currentSeekGeneration
         let duration = try #require(engine.liveTargetDurationSeconds)
@@ -287,16 +297,15 @@ struct LiveLoopbackRecoveryTests {
         let settled = host.avPlayer.currentTime().seconds
         let jumps = engine.currentSeekGeneration - seekGenBefore
         let pendingAfter = engine.pendingLiveCatchUp != nil
-        print(
-            "AE#1304 http outage=false mode=liveOnly held=\(String(format: "%.2f", held)) "
+        let summary = Comment(rawValue:
+            "http viaOutage=\(viaOutage) held=\(String(format: "%.2f", held)) "
             + "edge=\(String(format: "%.2f", edgeAtLanding)) itemEdge=\(String(format: "%.2f", itemEdgeAtLanding)) "
             + "expected=\(String(format: "%.2f", expected)) landed=\(String(format: "%.2f", landed)) "
-            + "settled=\(String(format: "%.2f", settled)) jumps=\(jumps) pendingAfter=\(pendingAfter)"
-        )
-        #expect(host.itemGeneration == item)
-        #expect(abs(landed - expected) < 2)
-        #expect(jumps == 1)
-        #expect(!pendingAfter)
-        #expect(settled - landed < 3.5, "no second catch-up jump after fresh segments arrive")
+            + "settled=\(String(format: "%.2f", settled)) jumps=\(jumps) pendingAfter=\(pendingAfter)")
+        #expect((host.itemGeneration != item) == viaOutage, summary)
+        #expect(abs(landed - expected) < 2, summary)
+        #expect(jumps == (viaOutage ? 0 : 1), summary)
+        #expect(!pendingAfter, summary)
+        #expect(settled - landed < 3.5, "no second catch-up jump after fresh segments arrive. \(summary)")
     }
 }

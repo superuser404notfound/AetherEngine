@@ -1185,6 +1185,18 @@ An initial `.fastZap` join of a source the engine cuts itself holds its first ma
 
 Measured: [measurements.md › Live join: a connect backlog on a raw stream](measurements.md#live-join-a-connect-backlog-on-a-raw-stream).
 
+### Catching up after a stall or an outage (live-only)
+
+A live session on the loopback with no DVR window moves back up to the live point after a stall or a source outage (AE#1304). A source that pauses and then hands over its backlog at once would otherwise leave the picture the length of the pause further behind after every interruption. The software route has done the same since #882 ([architecture-software.md › Live audio look-ahead and edge rebuffer](architecture-software.md#live-audio-look-ahead-and-edge-rebuffer)).
+
+The target is `LiveReloadPolicy.catchUpTarget`: the producer's newest complete segment minus the playlist's `HOLD-BACK` (`LiveEdgePolicy.holdBackSeconds`, with `liveEdgeCushionSeconds` when it is deeper), never below the oldest resident segment. A target at or behind the playhead means no move, so a recovery never replays media.
+
+- **Stall.** The `isBuffering` edge arms one pending catch-up (`pendingLiveCatchUp`: item generation, seek generation, held position), but only after the item has played once and outside a seek. Each live window publish asks it again (`catchUpAfterLiveStall`). After 0.5 s of playback (`stallCatchUpLeadSeconds`), so a burst that lands with the resume is not cut in half, it seeks once through `seekToLiveEdge`. It retires after one target duration of playback, and a pause, a host seek, an item swap or a stop drop it.
+- **Outage.** When a window closed with `ENDLIST` runs out and the source is delivering again (`handleLiveOutageWindowExhausted`), the swap carries no held position if the target is past it. AVPlayer then places the fresh item at its own edge minus `HOLD-BACK`. Otherwise the held position is carried as before (AE#446).
+- Both send `liveResumeClamped`. For the outage the skipped seconds are those of the target at hand-off.
+
+A session with a DVR window keeps its place: there the held position is rewind the viewer is entitled to. `LoadOptions.rejoinsLiveEdgeAfterStall = false` keeps it for live-only too, for a host that keeps its own rewind. `aetherctl live --live-only` sets that, so its freeze leg still checks the AE#446 hand-off.
+
 ### Exact overlap after a live source reconnect
 
 After a reconnect a live source often re-sends media the engine already has. On the single-demuxer stream-copy path the engine removes that overlap only on proof.
