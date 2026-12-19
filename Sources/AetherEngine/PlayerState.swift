@@ -876,24 +876,34 @@ public struct LoadOptions: Sendable, Equatable {
     /// fewer than eight channels.
     public var audioBitstreamPassthroughCodecs: Set<BitstreamCodec> = []
 
-    /// Shorthand for `audioBitstreamPassthroughCodecs`: true adds `BitstreamCodec.compressed`, false
-    /// empties the set.
+    /// Shorthand for `audioBitstreamPassthroughCodecs`: true adds `BitstreamCodec.compressed` (and
+    /// `BitstreamCodec.lossless` if `audioBitstreamPassthroughLossless` is set), false empties the set.
     @available(*, deprecated, message: "Use audioBitstreamPassthroughCodecs")
     public var audioBitstreamPassthrough: Bool {
         get { !audioBitstreamPassthroughCodecs.isEmpty }
-        set { audioBitstreamPassthroughCodecs = newValue ? audioBitstreamPassthroughCodecs.union(BitstreamCodec.compressed) : [] }
+        set {
+            guard newValue else { audioBitstreamPassthroughCodecs = []; return }
+            audioBitstreamPassthroughCodecs.formUnion(BitstreamCodec.compressed)
+            if legacyBitstreamLossless { audioBitstreamPassthroughCodecs.formUnion(BitstreamCodec.lossless) }
+        }
     }
 
-    /// Shorthand for `audioBitstreamPassthroughCodecs`: true adds `BitstreamCodec.lossless` (TrueHD and
-    /// DTS-HD whole), false takes them out again.
+    /// Shorthand for `audioBitstreamPassthroughCodecs`, with the old rule that it only counts while
+    /// passthrough is on: true adds `BitstreamCodec.lossless` to a set that is not empty, false takes it out.
     @available(*, deprecated, message: "Use audioBitstreamPassthroughCodecs")
     public var audioBitstreamPassthroughLossless: Bool {
-        get { audioBitstreamPassthroughCodecs.isSuperset(of: BitstreamCodec.lossless) }
+        get { legacyBitstreamLossless || audioBitstreamPassthroughCodecs.isSuperset(of: BitstreamCodec.lossless) }
         set {
+            legacyBitstreamLossless = newValue
+            guard !audioBitstreamPassthroughCodecs.isEmpty else { return }
             if newValue { audioBitstreamPassthroughCodecs.formUnion(BitstreamCodec.lossless) }
             else { audioBitstreamPassthroughCodecs.subtract(BitstreamCodec.lossless) }
         }
     }
+
+    /// The deprecated lossless switch as the host last set it. Lossless set first and passthrough after
+    /// still sends TrueHD and DTS-HD, as it did when the two were separate flags.
+    var legacyBitstreamLossless = false
 
     /// How a 3D source is presented where the system shows stereo (visionOS; elsewhere every source plays
     /// 2D as before). `.automatic` (default) keeps an MV-HEVC stream's second view and presents the frame

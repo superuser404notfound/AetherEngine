@@ -1536,7 +1536,7 @@ Those runs predate the decoder in FFmpeg. The activator still runs for a rendere
 
 Each codec is its own choice, because sinks differ per format. A Sonos decodes TrueHD but not DTS-HD, so it takes `[.ac3, .eac3, .dts, .trueHD]`: TrueHD goes whole, and a DTS-HD track goes as its core (AE#1327). A DTS-HD track goes whole only with `.dtsHD`, as its core with `.dts`, and decodes with neither. A plain DTS track needs `.dts`.
 
-The older switches still work and map onto the set. `audioBitstreamPassthrough = true` adds `BitstreamCodec.compressed`, `false` empties it. `audioBitstreamPassthroughLossless = true` adds `BitstreamCodec.lossless`, `false` takes it out. Both are deprecated.
+The older switches still work and map onto the set. `audioBitstreamPassthrough = true` adds `BitstreamCodec.compressed`, `false` empties it. `audioBitstreamPassthroughLossless = true` adds `BitstreamCodec.lossless`, `false` takes it out. As before, the lossless switch only counts while passthrough is on, in whichever order the two are set. Both are deprecated.
 
 **How it works.** tvOS has no API for a compressed HDMI stream, but it passes PCM to HDMI unchanged. FFmpeg's `spdif` muxer (FFmpegBuild 4.2.0) wraps each frame into an IEC 61937 burst, which is the compressed stream disguised as PCM. The receiver finds the burst's sync words and decodes what is inside. The bursts go to the sample-buffer renderer as 16-bit PCM:
 
@@ -1559,12 +1559,12 @@ With `.dtsHD`, only the frame that does not fit goes as its core, and the next o
 
 **TrueHD and DTS-HD whole (`.trueHD`, `.dtsHD`).** Built for an AV receiver connected to the Apple TV directly. Two testers measured it there (AE#1302), and TrueHD did not get through:
 
-| Sink, connected directly | TrueHD over eight channels | Same file in a player that writes through Remote IO |
+| Sink, connected directly | TrueHD over eight channels | Same file in Zappy, which writes through Remote IO |
 | --- | --- | --- |
 | Samsung HW-Q990F (the engine) | "Multichannel PCM" | Dolby Atmos |
 | Denon AVR-X1700H (a test app with the engine's recipe) | "Multi Ch In", no sound | "M In", white noise (a test app with that player's recipe) |
 
-On the Samsung the HDMI side was the same for both players (eight channels, 192 kHz, "Passthrough" in the system log). The difference sits before it. The engine's `AVSampleBufferAudioRenderer` plays through an audio queue that tvOS runs through a time-stretcher even at speed 1, and two channels survive that bit for bit while eight do not. A 7.1 label was refused (-10851), and `audioTimePitchAlgorithm = .varispeed` did not help. A player that writes the eight channels through Remote IO (`AURemoteIO`, unlabelled Int16 at 192 kHz) got them through. So the engine does that too.
+On the Samsung the HDMI side was the same for both players (eight channels, 192 kHz, "Passthrough" in the system log). The difference sits before it. The engine's `AVSampleBufferAudioRenderer` plays through an audio queue that tvOS runs through a time-stretcher even at speed 1, and two channels survive that bit for bit while eight do not. A 7.1 label was refused (-10851), and `audioTimePitchAlgorithm = .varispeed` did not help. Zappy, a tvOS player that had TrueHD and DTS-HD passthrough working first, writes the eight channels through Remote IO (`AURemoteIO`, unlabelled Int16 at 192 kHz), as the tvOS system log showed while it played, and got them through. So the engine does that too.
 
 **The eight-channel transport goes out through Remote IO** (`RemoteIOBurstOutput`). The renderer stays in the session and keeps being the master clock, so video, seek, pause and the end work as on every other route. Once Remote IO plays the bursts, the renderer gets none of them and the clock runs with its queue empty. For that the synchronizer stops waiting for enough media before a rate change (`delaysRateChangeUntilHasSufficientMediaData` off), since an empty renderer never has enough. A feeder that paces on the renderer (background audio) paces on the ring instead and stays at most 4 s ahead. Every buffer the renderer gets is also kept in a ring by its frame on the renderer axis. Each Remote IO cycle plays the frames the synchronizer says are due at that cycle's output time. Both outputs write to the same HDMI device and so run on one hardware clock. The cycle only follows the clock after a jump of more than 40 ms (the start, a seek), so the bursts stay contiguous. A stopped clock, a mute or a speed other than 1 plays idle frames instead (zeros, since the eight-channel transport has no pause bursts), and the next cycle that plays starts exactly where the clock says.
 
@@ -1588,12 +1588,20 @@ A resync that lands inside a burst would hand the receiver half of one. The cycl
 
 Measured with two channels, because no test setup here takes eight: AC-3 through Remote IO, forced on with the environment variable `AETHER_BITSTREAM_REMOTEIO`, showed "Dolby 5.1" on a Sonos Arc through a whole video, a seek without a dropout, and a pause like the renderer's (about 5 s back to "Dolby 5.1" after the resume). Whether the eight-channel transport reaches a receiver this way is for testers with one on the Apple TV's own port (AE#1302). `AETHER_BITSTREAM_REMOTEIO_OFFSET_MS` moves the bursts later (plus) or earlier (minus) against the picture, for a lip-sync check. Without it they are timed with the session's output latency.
 
-Only a sink on the Apple TV's own HDMI port can take the eight-channel transport. Behind a TV it does not get through, measured in a test app on two setups:
+Behind a TV the eight-channel transport did not get through on either setup measured here, in a test app:
 
 | Setup | What tvOS gives an app | What arrived |
 | --- | --- | --- |
 | Apple TV 4K into a TV, eARC into a Sonos Arc | at most six PCM channels, through the renderer and through Remote IO alike | nothing to send, six channels are too few |
 | Apple TV 4K into a TV, eARC into a Sonos Beam | eight channels at 192 kHz, through both | "Multichannel PCM 5.1" for an eight-channel tone, "Multichannel PCM 5.1, no audio" for TrueHD |
+
+Zappy's developer reports chains behind a TV that do work, in [an FAQ on r/ZappyApp](https://www.reddit.com/r/ZappyApp/comments/1yoshwl/direct_hdmi_passthrough_on_apple_tv_honest_faq/). None of them is measured with the engine yet:
+
+- Apple TV 4K (3rd gen) into a Sony Bravia 8, eARC into a Samsung HW-Q930F: TrueHD Atmos and DTS:X.
+- Apple TV 4K (3rd gen) into a projector, eARC into a Sonos: TrueHD Atmos, Dolby Digital Plus 7.1, DTS 5.1, Dolby Digital 5.1.
+- Apple TV 4K (3rd gen) into an LG C3, eARC into a Sonos Arc: TrueHD Atmos, also reported by a user here.
+
+The conditions it names: the TV has to tell the Apple TV it takes 192 kHz, and pass the samples through without volume scaling, DSP or resampling. A stock LG advertises only 48 kHz when a Sonos is on its eARC port (it copies the soundbar's limit), so tvOS never opens the 192 kHz output. The LG chains above lifted that cap with a homebrew webOS tool or an EDID adapter. On the LG: Pass Through and Bitstream. On a Sony: digital audio out volume at maximum. The same kind of limit may be why tvOS granted only six channels on the Arc setup here (not checked).
 
 Before the producer is built, the engine asks tvOS for eight output channels (`BitstreamOutput.grants(channels:)`) and clears the preference again. It asks on every load that could send TrueHD (or DTS-HD over eight channels), on the software host too, and again when an audio switch lands on a TrueHD track. Fewer than eight (6 behind the Arc's TV) proves the transport cannot get through, and TrueHD decodes as without the option. Eight does not prove it can: on the Beam they were granted and mixed down after. So the option stays a user's choice, and the log names the grant (`8-channel check: tvOS grants N`). DTS-HD needs no extra channels. Neither Sonos decodes its bursts: a Sonos Arc behind a TV on eARC showed `Unknown audio input format: 38` for a whole DTS-HD MA + DTS:X clip sent this way through the engine, where the same clip as its core showed `DTS 5.1` (AE#1327). That is why a Sonos setup leaves `.dtsHD` out. TrueHD's eight-channel transport gets no pause bursts in holes.
 

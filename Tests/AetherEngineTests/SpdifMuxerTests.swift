@@ -238,6 +238,12 @@ struct SpdifMuxerTests {
         #expect(options.audioBitstreamPassthroughLossless)
         options.audioBitstreamPassthroughLossless = false
         #expect(options.audioBitstreamPassthroughCodecs == BitstreamCodec.compressed)
+        var losslessAlone = LoadOptions()
+        losslessAlone.audioBitstreamPassthroughLossless = true
+        #expect(losslessAlone.audioBitstreamPassthroughCodecs.isEmpty, "lossless alone never sent anything")
+        losslessAlone.audioBitstreamPassthrough = true
+        #expect(losslessAlone.audioBitstreamPassthroughCodecs == Set(BitstreamCodec.allCases),
+                "lossless set before the main switch still counts")
         options.audioBitstreamPassthroughCodecs = [.ac3, .eac3, .dts, .trueHD]
         #expect(!options.audioBitstreamPassthroughLossless, "DTS-HD is not in, so the old lossless switch reads off")
         options.audioBitstreamPassthrough = false
