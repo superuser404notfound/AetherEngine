@@ -40,7 +40,9 @@ the public-API contract.
   decodes went to the display layer with their colour tags but no colour space, which VideoToolbox's own frames
   carry. macOS draws a BT.709 frame without one with a darker curve: on macOS 27.2.1 a grey of 48.9 (of 255) showed
   as 37.9, where AVPlayer shows 56.0. The decoder now attaches `ColorAttachments.colorSpace(for:)` of the frame's
-  tags, so both routes draw the same picture. HDR, Dolby Vision and deinterlaced frames are unchanged.
+  tags, so both routes draw the same picture. An interlaced HD stream with no colour tags was drawn darker for the
+  same reason, and so was any interlaced BT.709 stream on the CPU deinterlacer. Both are fixed too. Other interlaced
+  streams, HDR and Dolby Vision look as before.
 
 - **`activeVideoDecoder` names VideoToolbox when the hwaccel decodes (Sodalite#276, reported by classicjazz).**
   H.264 and HEVC that the software host decodes through libavcodec's VideoToolbox hwaccel (under the upscaler,

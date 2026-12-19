@@ -637,7 +637,9 @@ Values read off a window capture, sRGB, 0 to 255:
 | 167.7 | 163.0 | 177.0 | 177.0 |
 | 140/92/69 | 133/83/59 | 150/103/78 | 150/103/78 |
 
-- An untagged HD clip and a full-range clip change the same way. A clip tagged SMPTE 170M in all three drew like AVPlayer without the space too, so there it changes nothing.
+- An untagged HD clip, a full-range clip and an interlaced HD clip with no colour tags change the same way. The interlaced one does so from either deinterlacer.
+- Interlaced clips tagged BT.709, and an interlaced SD clip with no tags, read the same before and after from the GPU deinterlacer, which writes the space on those itself.
+- A clip tagged SMPTE 170M in all three drew like AVPlayer without the space too, so there it changes nothing.
 - The luma codes that reach the layer are the file's own in every case. Only the drawing differs.
 - The space CoreVideo makes from BT.709 tags is close to a 1.96 power curve, so AVPlayer itself draws the middle greys lighter than their sRGB value. `CGColorSpace.itur_709` draws the same as no space.
 - macOS only. tvOS and iOS have not been measured.

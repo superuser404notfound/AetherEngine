@@ -8,8 +8,9 @@ import AetherLibavutil
 
 /// A BT.709 film on the software route went to the display layer with its colour tags and no colour space.
 /// macOS drew it with a darker curve than the same film on the native route, whose frames VideoToolbox gives
-/// the space. An SDR frame now carries `ColorAttachments.colorSpace(for:)` of its own tags. HDR, Dolby Vision
-/// and deinterlaced frames are unchanged.
+/// the space. An SDR frame now carries `ColorAttachments.colorSpace(for:)` of its own tags, a deinterlaced one
+/// included: the GPU deinterlacer writes it itself, except for a stream with no colour tags. HDR and Dolby
+/// Vision frames are unchanged.
 @Suite("An SDR software frame carries the colour space of its tags", .timeLimit(.minutes(3)))
 struct SoftwareFrameColorSpaceTests {
 
@@ -30,6 +31,21 @@ struct SoftwareFrameColorSpaceTests {
         #expect(frame.space?.name as String? == "kCGColorSpaceCoreMedia709")
     }
 
+    // MARK: - Deinterlaced frames
+
+    /// The untagged stream's frames came off the GPU deinterlacer without a space, and the CPU one writes none.
+    @Test("a deinterlaced SDR frame carries the space of its tags, whichever deinterlacer made it",
+          arguments: [("untagged HD", interlacedUntaggedHD), ("BT.709", progressiveThenInterlaced)],
+          [DeinterlaceMode.auto, .software])
+    func deinterlacedFrameCarriesItsColorSpace(clip: (name: String, matroska: String), mode: DeinterlaceMode) throws {
+        let frames = try decode(clip.matroska, formatHint: "matroska", deinterlace: mode)
+        #expect(!frames.isEmpty)
+        for frame in frames {
+            let tags = try #require(frame.tags)
+            #expect(frame.space == ColorAttachments.colorSpace(for: tags), "\(clip.name), \(mode)")
+        }
+    }
+
     // MARK: - Unchanged frames
 
     @Test("a PQ or HLG frame gets no colour space", arguments: [("PQ", pq), ("HLG", hlg)])
@@ -42,23 +58,6 @@ struct SoftwareFrameColorSpaceTests {
     func dolbyVisionFrameGetsNone() throws {
         let frames = try decode(Self.bt709, formatHint: "h264", dolbyVision: true)
         #expect(try #require(frames.first).space == nil)
-    }
-
-    @Test("a deinterlaced frame keeps what the deinterlacer left on it, which is nothing for an untagged stream")
-    func deinterlacedFrameIsLeftAlone() throws {
-        let frames = try decode(Self.interlacedUntaggedHD, formatHint: "matroska")
-        #expect(!frames.isEmpty)
-        #expect(frames.allSatisfy { $0.space == nil })
-    }
-
-    /// Six progressive frames, then eight interlaced ones that the CPU deinterlacer takes, so both kinds come
-    /// out of one pool.
-    @Test("the CPU deinterlacer's frames get none, after progressive ones that did")
-    func cpuDeinterlacedFrameGetsNone() throws {
-        let frames = try decode(Self.progressiveThenInterlaced, formatHint: "matroska", deinterlace: .software)
-        #expect(frames.count > 6)
-        #expect(frames.prefix(6).allSatisfy { $0.space != nil })
-        #expect(frames.dropFirst(6).allSatisfy { $0.space == nil })
     }
 
     // MARK: - Decoding

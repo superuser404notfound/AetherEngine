@@ -1333,17 +1333,21 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
     ///
     /// An SDR frame also gets the tags' colour space, as VideoToolbox's own frames have it. From the tags
     /// alone macOS draws BT.709 with a darker curve, so a film came out darker here than on the native
-    /// route. HDR and Dolby Vision frames go out as before, and so does a deinterlaced frame (`fromGraph`),
-    /// which carries the space the GPU deinterlacer wrote.
+    /// route. The GPU deinterlacer writes the space on its frames (`fromGraph`) itself, except for a stream
+    /// with no colour tags, so such a frame keeps the one it has and gets one only when it has none. HDR and
+    /// Dolby Vision frames go out as before.
     private func attachColorSpace(from frame: UnsafeMutablePointer<AVFrame>, to pb: CVPixelBuffer, fromGraph: Bool) {
         let tags = ColorAttachments.presented(ColorDescription(frame: frame))
         CVBufferSetAttachment(pb, kCVImageBufferColorPrimariesKey, tags.primaries, .shouldPropagate)
         CVBufferSetAttachment(pb, kCVImageBufferTransferFunctionKey, tags.transfer, .shouldPropagate)
         CVBufferSetAttachment(pb, kCVImageBufferYCbCrMatrixKey, tags.matrix, .shouldPropagate)
-        if !fromGraph, !isDolbyVision, !ColorAttachments.isHDRTransfer(frame.pointee.color_trc),
+        let isVideoToolbox = frame.pointee.format == AV_PIX_FMT_VIDEOTOOLBOX.rawValue
+        let hasDeinterlacersSpace = fromGraph && isVideoToolbox
+            && CVBufferCopyAttachment(pb, kCVImageBufferCGColorSpaceKey, nil) != nil
+        if !hasDeinterlacersSpace, !isDolbyVision, !ColorAttachments.isHDRTransfer(frame.pointee.color_trc),
            let space = colorSpace(for: tags) {
             CVBufferSetAttachment(pb, kCVImageBufferCGColorSpaceKey, space, .shouldPropagate)
-        } else if frame.pointee.format != AV_PIX_FMT_VIDEOTOOLBOX.rawValue {
+        } else if !isVideoToolbox {
             // A pool buffer keeps what its last frame left on it. A VideoToolbox frame's is its own.
             CVBufferRemoveAttachment(pb, kCVImageBufferCGColorSpaceKey)
         }
