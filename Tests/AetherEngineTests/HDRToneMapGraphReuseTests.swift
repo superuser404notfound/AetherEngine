@@ -100,4 +100,26 @@ struct HDRToneMapGraphReuseTests {
         #expect(try map(mapper, frame!) == before)
         #expect(mapper.graphsBuilt == 2)
     }
+
+    /// AE#1307: stop runs on the main actor, and freeing the graph joins its slice threads.
+    @Test("a background reset returns before the old graph is freed, and the mapper goes on")
+    func backgroundResetFreesElsewhere() throws {
+        let mapper = HDRToneMapper()
+        var frame: UnsafeMutablePointer<AVFrame>? = try pqFrame(pts: 0)
+        defer { av_frame_free(&frame) }
+        let before = try map(mapper, frame!)
+        let queue = DispatchQueue(label: "test.tonemap.free")
+        queue.suspend()
+        mapper.resetInBackground(on: queue)
+        // The free is parked on the suspended queue, so the mapper already builds a new graph
+        // while the old one still exists.
+        #expect(try map(mapper, frame!) == before)
+        #expect(mapper.graphsBuilt == 2)
+        queue.resume()
+        queue.sync {}
+        mapper.resetInBackground(on: queue)
+        queue.sync {}
+        #expect(try map(mapper, frame!) == before)
+        #expect(mapper.graphsBuilt == 3)
+    }
 }

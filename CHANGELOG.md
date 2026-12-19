@@ -101,6 +101,9 @@ the public-API contract.
 
 ### Fixed
 
+- **Stopping an HDR session no longer holds the main thread while the scrub tone-map graph is freed (AE#1307, reported by RootBloader).**
+  Freeing the graph waits for its worker threads, which took 685 ms on a Mac's main thread in an Instruments trace. `stop()`
+  and `releaseScrubPreviewDecoders()` now drop the graph at once and free it on a background queue.
 - **An audio track with no identifiable codec is no longer listed (AE#1301, reported by ijuniorfu).** A stream
   FFmpeg could not name, such as a Matroska track with an unknown CodecID, showed up in `audioTracks` as
   "Track 1 (none)". It is now left out of `audioTracks`, and the automatic track pick skips it even when the

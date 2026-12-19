@@ -46,7 +46,15 @@ final class HDRToneMapper: @unchecked Sendable {
 
     init() {}
 
-    deinit { freeGraph() }
+    /// The engine's scrub mapper dies with the engine, usually on the main actor, and a still that
+    /// was in flight at stop can have built a graph after the reset. Freed here it would stall the
+    /// main thread the same way (AE#1307).
+    deinit {
+        if let graph {
+            let detached = DetachedGraph(graph: graph)
+            DispatchQueue.global(qos: .utility).async { detached.free() }
+        }
+    }
 
     func toneMap(
         frame: UnsafeMutablePointer<AVFrame>,
@@ -105,11 +113,38 @@ final class HDRToneMapper: @unchecked Sendable {
         return out
     }
 
-    /// Frees the kept graph. The owning decode context calls it when it closes.
+    /// Frees the kept graph on the calling thread. The owning decode context calls it when it
+    /// closes, on its own decode queue.
     func reset() {
+        detachGraph()?.free()
+    }
+
+    /// Drops the kept graph now and frees it on `queue`. Freeing joins the graph's slice threads,
+    /// which held a Mac's main thread for 685 ms when playback stopped (AE#1307), so the engine's
+    /// main-actor callers use this one.
+    func resetInBackground(on queue: DispatchQueue = .global(qos: .utility)) {
+        guard let detached = detachGraph() else { return }
+        queue.async { detached.free() }
+    }
+
+    /// A graph nobody else points at any more, so whichever thread frees it needs no lock.
+    private struct DetachedGraph: @unchecked Sendable {
+        var graph: UnsafeMutablePointer<AVFilterGraph>?
+        func free() {
+            var graph = graph
+            avfilter_graph_free(&graph)
+        }
+    }
+
+    private func detachGraph() -> DetachedGraph? {
         lock.lock()
         defer { lock.unlock() }
-        freeGraph()
+        let detached = graph.map { DetachedGraph(graph: $0) }
+        graph = nil
+        source = nil
+        sink = nil
+        key = nil
+        return detached
     }
 
     private func freeGraph() {
