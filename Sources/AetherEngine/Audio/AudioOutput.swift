@@ -231,7 +231,8 @@ final class AudioOutput: @unchecked Sendable {
     }
 
     /// On the bitstream route the renderer stays at full volume and only a mute reaches it: any other
-    /// gain scales the burst words, and the receiver plays noise.
+    /// gain scales the burst words, and the receiver plays noise. With the bursts on Remote IO (AE#1302)
+    /// the renderer is muted for good and the mute reaches Remote IO instead.
     var volume: Float {
         get { lock.lock(); defer { lock.unlock() }; return requestedVolume }
         set {
@@ -247,8 +248,131 @@ final class AudioOutput: @unchecked Sendable {
     private func applyVolumeLocked() {
         guard _keepsBurstsAcrossPause else { renderer.volume = requestedVolume; return }
         let stretched = commandedRate != 0 && commandedRate != 1
+        #if os(iOS) || os(tvOS)
+        // AE#1302: with the bursts on Remote IO the renderer only keeps the clock.
+        if let burstOutput {
+            renderer.volume = 0
+            burstOutput.setSilenced(requestedVolume == 0 || stretched)
+            return
+        }
+        #endif
         renderer.volume = requestedVolume == 0 || stretched ? 0 : 1
     }
+
+    #if os(iOS) || os(tvOS)
+    /// AE#1302: the bursts' second way out, decided on the first burst buffer and built off `lock`
+    /// (an IPC round trip and a ring of megabytes). Until it is attached the renderer plays the bursts as
+    /// before, and what it got meanwhile waits in `burstOutputPending`. All guarded by `lock`.
+    private var burstOutput: RemoteIOBurstOutput?
+    private var burstOutputDecided = false
+    private var burstOutputBuilding = false
+    private var burstOutputPending: [CMSampleBuffer] = []
+    private var burstOutputRetired = false
+
+    /// Called with `lock` held, for every burst buffer the renderer gets.
+    private func mirrorBurstLocked(_ buffer: CMSampleBuffer) {
+        if let burstOutput {
+            burstOutput.store(buffer)
+            return
+        }
+        if burstOutputBuilding {
+            burstOutputPending.append(buffer)
+            return
+        }
+        guard !burstOutputDecided, !burstOutputRetired else { return }
+        burstOutputDecided = true
+        guard let format = CMSampleBufferGetFormatDescription(buffer),
+              let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee,
+              RemoteIOBurstOutput.takes(channels: Int(asbd.mChannelsPerFrame)) else { return }
+        burstOutputBuilding = true
+        burstOutputPending = [buffer]
+        let channels = Int(asbd.mChannelsPerFrame)
+        let rate = asbd.mSampleRate
+        let timebase = synchronizer.timebase
+        let latency = AudioRouteDescription.routeCache.outputLatency ?? 0
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let built = RemoteIOBurstOutput(channels: channels, sampleRate: rate, timebase: timebase,
+                                            outputLatency: latency)
+            guard let self else { built?.stop(); return }
+            self.attachBurstOutput(built)
+        }
+    }
+
+    /// AE#1302: once Remote IO plays the eight-channel bursts (or is being built for them), the renderer
+    /// gets none. It stays in the synchronizer as the clock, which runs with an empty queue. A Samsung
+    /// HW-Q990F showed TrueHD and DTS-HD only with the renderer left out; with it playing a muted copy,
+    /// tvOS kept a playback mixer on the same output. Called with `lock` held, after `mirrorBurstLocked`.
+    private func burstsBypassRendererLocked(_ buffer: CMSampleBuffer) -> Bool {
+        guard RemoteIOBurstOutput.rendererGetsNothing, burstOutput != nil || burstOutputBuilding,
+              let format = CMSampleBufferGetFormatDescription(buffer),
+              let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee else { return false }
+        return asbd.mChannelsPerFrame == 8
+    }
+
+    /// AE#1302 diagnostic (AETHER_BITSTREAM_REMOTEIO_SILENT_RENDERER): the renderer gets zeros of the same
+    /// length instead of the bursts Remote IO takes, so only Remote IO carries them into the mix. Rules out
+    /// the muted renderer as what changes them on the way. With Remote IO not starting or lost, the session is silent.
+    private static func silentRendererCopy(of buffer: CMSampleBuffer) -> CMSampleBuffer? {
+        guard RemoteIOBurstOutput.rendererGetsSilence,
+              let format = CMSampleBufferGetFormatDescription(buffer),
+              let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(format)?.pointee,
+              RemoteIOBurstOutput.takes(channels: Int(asbd.mChannelsPerFrame)) else { return nil }
+        let frames = CMSampleBufferGetNumSamples(buffer)
+        let zeros = [UInt8](repeating: 0, count: frames * Int(asbd.mBytesPerFrame))
+        return zeros.withUnsafeBytes {
+            AudioSampleBuffers.make(bytes: $0, time: CMSampleBufferGetPresentationTimeStamp(buffer),
+                                    formatDescription: format, sampleCount: frames, compressedPacket: false)
+        }
+    }
+
+    private func attachBurstOutput(_ built: RemoteIOBurstOutput?) {
+        lock.lock()
+        defer { lock.unlock() }
+        let pending = burstOutputPending
+        burstOutputPending.removeAll()
+        burstOutputBuilding = false
+        guard let built, !burstOutputRetired else {
+            built?.stop()
+            if built == nil, !burstOutputRetired {
+                // What arrived during the build went to Remote IO alone; the renderer takes it after all.
+                endRendererBypassLocked(refill: pending)
+                EngineLog.emit("[AudioOutput] AE#1302 Remote IO did not start; the bursts stay on the renderer",
+                               category: .swPlayback)
+            }
+            return
+        }
+        for buffer in pending { built.store(buffer) }
+        built.setOnLost { [weak self] in self?.dropBurstOutput() }
+        burstOutput = built
+        applyVolumeLocked()
+    }
+
+    /// Remote IO went away under the session: the renderer plays the bursts again, unmuted.
+    private func dropBurstOutput() {
+        lock.lock()
+        let dropped = burstOutput
+        burstOutput = nil
+        burstOutputRetired = true
+        // Only the ring held what was delivered ahead of the clock. The part not yet due goes to the
+        // renderer, so the gap is the cut lead, not the whole feeder lead.
+        let due = CMTimeAdd(synchronizer.currentTime(), CMTime(seconds: Self.burstCutLead, preferredTimescale: 48_000))
+        endRendererBypassLocked(refill: deliveredBursts.filter { CMSampleBufferGetPresentationTimeStamp($0) >= due })
+        applyVolumeLocked()
+        lock.unlock()
+        dropped?.stop()
+    }
+
+    /// Hands the bursts back to the renderer after a bypass (`burstsBypassRendererLocked`). Called with
+    /// `lock` held.
+    private func endRendererBypassLocked(refill: [CMSampleBuffer]) {
+        guard rendererBypassed else { return }
+        rendererBypassed = false
+        synchronizer.delaysRateChangeUntilHasSufficientMediaData = true
+        // A bitstream pause under way queues `deliveredBursts` itself when it finishes.
+        guard burstPause == nil else { return }
+        for buffer in refill { renderer.enqueue(buffer) }
+    }
+    #endif
 
     /// Update transport authority without starting an unanchored clock. A disabled output can
     /// still seek at rate zero; only an explicit play enables positive rates again.
@@ -382,6 +506,9 @@ final class AudioOutput: @unchecked Sendable {
             lock.unlock()
             return false
         }
+        #if DEBUG
+        enqueueObserverForTesting?(sampleBuffer)
+        #endif
         if enqueueHeld {
             heldBuffers.append(sampleBuffer)
             lock.unlock()
@@ -454,11 +581,18 @@ final class AudioOutput: @unchecked Sendable {
         set {
             lock.lock(); defer { lock.unlock() }
             _keepsBurstsAcrossPause = newValue
-            if !newValue { deliveredBursts.removeAll() }
+            if !newValue {
+                deliveredBursts.removeAll()
+                #if os(iOS) || os(tvOS)
+                endRendererBypassLocked(refill: [])
+                #endif
+            }
             applyVolumeLocked()
         }
     }
     private var _keepsBurstsAcrossPause = false
+    /// The last burst went to Remote IO alone (`burstsBypassRendererLocked`), iOS and tvOS only.
+    private var rendererBypassed = false
     /// What went to the renderer, on the renderer axis, kept to queue again after a pause.
     private var deliveredBursts: [CMSampleBuffer] = []
     /// A bitstream pause between its queue cut and its clock stop. `cutDone` is the flush's answer, nil
@@ -477,8 +611,19 @@ final class AudioOutput: @unchecked Sendable {
 
     /// How far ahead of the clock the cut goes: past what the renderer has already pulled.
     static let burstCutLead = 0.3
-    /// The silence queued in front of the bursts after a pause, long enough for the fade-in.
-    static let burstResumeSilence = 0.3
+    /// The silence queued in front of the bursts after a pause, long enough for the fade-in. Also how much
+    /// of a run's start goes out as silence (`SoftwareBitstreamPassthrough`). AETHER_BITSTREAM_START_MS
+    /// changes it for a receiver test.
+    static let burstResumeSilence: Double = {
+        guard let ms = ProcessInfo.processInfo.environment["AETHER_BITSTREAM_START_MS"].flatMap(Double.init),
+              ms >= 0, ms <= 2000 else { return 0.3 }
+        return ms / 1000
+    }()
+    /// What that silence is made of: pause bursts, or zeros with AETHER_BITSTREAM_START_FILL=zeros. A
+    /// Denon AVR-X1800H locked on DTS-HD after zeros and 150 ms where it fell to PCM behind pause bursts
+    /// (AE#1302, a tester's own player); a Sonos Beam did the opposite. Test-only until more receivers say.
+    static let burstSilenceIsZeros =
+        ProcessInfo.processInfo.environment["AETHER_BITSTREAM_START_FILL"]?.lowercased() == "zeros"
 
     /// Called with `lock` held. Returns the renderer time the clock will stop at, about. A second pause
     /// while one is under way joins it and takes over its revision, so a play in between does not keep
@@ -498,8 +643,8 @@ final class AudioOutput: @unchecked Sendable {
         burstPause = BurstPause(cut: cut, revision: _clockCommandRevision)
         renderer.flush(fromSourceTime: cut) { [weak self] flushed in
             // Off this call: the handler may run inside flush(fromSourceTime:), with `lock` still held.
-            DispatchQueue.global(qos: .userInitiated).async {
-                self?.burstCutAnswered(flushed, epoch: epoch)
+            DispatchQueue.global(qos: .userInitiated).async { [weak owner = self] in
+                owner?.burstCutAnswered(flushed, epoch: epoch)
             }
             EngineLog.emit("[AudioOutput] bitstream pause: queue cut \(String(format: "%.0f", lead * 1000)) ms ahead "
                            + (flushed ? "done" : "REFUSED (already rendered)"), category: .swPlayback)
@@ -564,18 +709,19 @@ final class AudioOutput: @unchecked Sendable {
                 let start = CMTimeConvertScale(stopAt, timescale: CMTimeScale(rate), method: .roundTowardZero)
                 let frames = Int(CMTimeSubtract(CMSampleBufferGetPresentationTimeStamp(first), start).seconds * rate)
                 if frames > 0 {
-                    let zeros = SoftwareBitstreamPassthrough.pauseBursts(
-                        frames: frames, channels: Int(asbd.mChannelsPerFrame), gapSourceSamples: frames)
+                    let zeros = (Self.burstSilenceIsZeros ? nil : SoftwareBitstreamPassthrough.pauseBursts(
+                        frames: frames, channels: Int(asbd.mChannelsPerFrame), gapSourceSamples: frames))
                         ?? [UInt8](repeating: 0, count: frames * Int(asbd.mBytesPerFrame))
-                    if let silence = zeros.withUnsafeBytes({
+                    if !rendererBypassed, let silence = zeros.withUnsafeBytes({
                         AudioSampleBuffers.make(bytes: $0, time: start, formatDescription: format,
                                                 sampleCount: frames, compressedPacket: false)
                     }) {
                         renderer.enqueue(silence)
                     }
                 }
+                // Remote IO alone still holds them in its ring; the renderer stays empty.
                 let again = deliveredBursts
-                for buffer in again { renderer.enqueue(buffer) }
+                if !rendererBypassed { for buffer in again { renderer.enqueue(buffer) } }
                 line += ", silence \(frames) frames, then \(again.count) bursts from "
                     + String(format: "%.3f", CMSampleBufferGetPresentationTimeStamp(first).seconds)
             }
@@ -604,13 +750,29 @@ final class AudioOutput: @unchecked Sendable {
                 + String(format: "%+.0f ms", offset.seconds * 1000)
                 + String(format: " (sample at %.3fs delivered at %.3fs)", source, source + offset.seconds)
         }
-        renderer.enqueue(delivered)
+        var toRenderer = delivered
+        var rendererSkipped = false
+        #if os(iOS) || os(tvOS)
+        if _keepsBurstsAcrossPause {
+            if let silent = Self.silentRendererCopy(of: delivered) { toRenderer = silent }
+            mirrorBurstLocked(delivered)
+            rendererSkipped = burstsBypassRendererLocked(delivered)
+            if rendererSkipped, !rendererBypassed {
+                // The synchronizer holds a rate change until every renderer has enough data, and an
+                // empty audio renderer never does: the clock would stay at 0 through the start and
+                // every seek. Remote IO follows the clock, so the clock must run without it.
+                synchronizer.delaysRateChangeUntilHasSufficientMediaData = false
+            }
+            rendererBypassed = rendererSkipped
+        }
+        #endif
+        if !rendererSkipped { renderer.enqueue(toRenderer) }
         if _keepsBurstsAcrossPause {
             let keepFrom = CMTimeSubtract(synchronizer.currentTime(), CMTime(value: 1, timescale: 2))
             if let first = deliveredBursts.first, CMSampleBufferGetPresentationTimeStamp(first) < keepFrom {
                 deliveredBursts.removeAll { CMSampleBufferGetPresentationTimeStamp($0) < keepFrom }
             }
-            deliveredBursts.append(delivered)
+            deliveredBursts.append(toRenderer)
         }
         #if DEBUG
         afterRendererEnqueueForTesting?()
@@ -654,6 +816,9 @@ final class AudioOutput: @unchecked Sendable {
     /// Test-only: runs inside `enqueue`'s locked section, right after the renderer took the buffer, which
     /// is where a renderer that posts its notifications from inside `enqueue` would post them.
     var afterRendererEnqueueForTesting: (@Sendable () -> Void)?
+
+    /// Test-only: every buffer `enqueue` accepts, as the caller stamped it, in order (AE#1288).
+    var enqueueObserverForTesting: (@Sendable (CMSampleBuffer) -> Void)?
 
     /// Holds a pending start without its timeout, so transport tests exercise cancellation
     /// independently of how long the main actor takes to run on a loaded test runner.
@@ -754,8 +919,23 @@ final class AudioOutput: @unchecked Sendable {
     /// video renderer; in background-audio-only mode (video dropped) it paces on this instead, so it does
     /// not buffer the rest of the file unbounded.
     var isReadyForMoreMediaData: Bool {
-        renderer.isReadyForMoreMediaData
+        #if os(iOS) || os(tvOS)
+        lock.lock()
+        let bypassed = rendererBypassed
+        let lead = deliveredBursts.last.map {
+            CMTimeAdd(CMSampleBufferGetPresentationTimeStamp($0), CMSampleBufferGetDuration($0)).seconds
+                - synchronizer.currentTime().seconds
+        }
+        lock.unlock()
+        // An empty renderer always takes more, so a renderer left out paces on the ring's lead instead.
+        if bypassed, let lead { return lead < Self.burstBypassLead }
+        #endif
+        return renderer.isReadyForMoreMediaData
     }
+
+    /// How far a feeder pacing on `isReadyForMoreMediaData` runs ahead when Remote IO alone plays the
+    /// bursts. Well inside the ring (`RemoteIOBurstOutput.bufferSeconds`).
+    static let burstBypassLead = 4.0
 
     /// Flush the audio renderer (call on seek).
     func flush() {
@@ -768,6 +948,10 @@ final class AudioOutput: @unchecked Sendable {
         burstPause = nil
         burstPauseHeld.removeAll()
         renderer.flush()
+        #if os(iOS) || os(tvOS)
+        burstOutput?.flush()
+        burstOutputPending.removeAll()
+        #endif
     }
 
     func stop() {
@@ -789,6 +973,14 @@ final class AudioOutput: @unchecked Sendable {
         }
         commandedRate = 0
         renderer.flush()
+        #if os(iOS) || os(tvOS)
+        burstOutputRetired = true
+        burstOutputPending.removeAll()
+        let stopped = burstOutput
+        burstOutput = nil
+        // Off `lock`: stopping Remote IO is an IPC round trip.
+        if let stopped { DispatchQueue.global(qos: .userInitiated).async { stopped.stop() } }
+        #endif
     }
 
     /// Atomically jump the master clock to a time and resume at a rate. The ONLY way the clock is (re)anchored:

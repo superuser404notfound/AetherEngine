@@ -113,7 +113,8 @@ final class SoftwareBitstreamPassthrough: SoftwareAudioProducing, @unchecked Sen
             silentFramesLeft -= frames
             // Pause bursts, not zeros: after zeros a Sonos Beam fell back to "PCM 2.0" for seconds,
             // behind pause bursts it stayed on Dolby Digital Plus through a seek.
-            if let pause = Self.pauseBursts(frames: frames, channels: codec.channels,
+            if !AudioOutput.burstSilenceIsZeros,
+               let pause = Self.pauseBursts(frames: frames, channels: codec.channels,
                                             gapSourceSamples: frames * sourceSampleRate / outputSampleRate) {
                 bytes = pause
             } else {

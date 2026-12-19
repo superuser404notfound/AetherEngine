@@ -554,6 +554,75 @@ extension AetherEngine {
         return Int64(session.nativeLiveDVRMandatoryBytes)
     }
 
+    /// The loaded window counts too: an expired capacity lease withdraws the effective one, and the
+    /// viewer of a session that advertised rewind keeps their place.
+    var shouldCatchUpLive: Bool {
+        isLive && videoRoute == .loopback && loadedOptions.rejoinsLiveEdgeAfterStall
+            && loadedOptions.dvrWindowSeconds == nil && liveWindow?.windowSeconds == nil
+            && nativeHost?.transportIntentIsPlaying == true
+    }
+
+    /// AE#1304: the stall that just began is the source running dry under the viewer.
+    func liveStallStartsAtEdge() -> Bool {
+        guard let duration = liveTargetDurationSeconds,
+              let range = residentLiveRangeSessionSeconds() else { return false }
+        return LiveReloadPolicy.stallStartsAtEdge(
+            playhead: currentTime, ceiling: range.upperBound, targetDuration: duration)
+    }
+
+    func liveCatchUpTarget(after held: Double) -> Double? {
+        guard shouldCatchUpLive, let duration = nativeVideoSession?.sealedLiveTargetDurationSeconds(),
+              let range = residentLiveRangeSessionSeconds() else { return nil }
+        return LiveReloadPolicy.catchUpTarget(after: held, resident: range, targetDuration: duration,
+                                              cushion: loadedOptions.liveEdgeCushionSeconds)
+    }
+
+    // A burst can reach the playlist just after playback rolls. Give the item's
+    // range one segment to catch up, then retire this stall even on a quiet source.
+    private func catchUpAfterLiveStall() {
+        // An outage swap that carried the held place arms the same catch-up once the fresh item
+        // plays: after the AE#454 fallback seek it may replay, so that seek cannot retire it.
+        if let swap = liveCatchUpAfterOutageSwap {
+            guard let host = nativeHost, host.itemGeneration == swap.item, shouldCatchUpLive,
+                  currentSeekGeneration &- swap.seek <= 1 else {
+                liveCatchUpAfterOutageSwap = nil
+                return
+            }
+            guard host.hasEverPlayed, pendingPreReadySeek == nil, !isSeeking, !host.seekInFlight,
+                  state == .playing, host.timeControlStatus == .playing else { return }
+            liveCatchUpAfterOutageSwap = nil
+            pendingLiveCatchUp = (host.itemGeneration, currentSeekGeneration, currentTime, .outage)
+        }
+        guard let pending = pendingLiveCatchUp else { return }
+        guard let host = nativeHost, host.itemGeneration == pending.item,
+              currentSeekGeneration == pending.seek, shouldCatchUpLive,
+              !isSeeking, !host.seekInFlight, let duration = liveTargetDurationSeconds,
+              currentTime - pending.held <= duration else {
+            pendingLiveCatchUp = nil
+            return
+        }
+        // Sample after half a second of playback, as for live cadence below. The first
+        // tick can split a delivery burst (5 s target with the producer still cutting).
+        guard currentTime - pending.held >= LiveReloadPolicy.stallCatchUpLeadSeconds,
+              state == .playing, host.timeControlStatus == .playing,
+              let edge = currentItemLiveEdgeTime, edge > currentTime,
+              let target = liveCatchUpTarget(after: currentTime) else { return }
+        pendingLiveCatchUp = nil
+        Task { @MainActor [weak self, weak host] in
+            guard let self, let host, self.nativeHost === host, host.itemGeneration == pending.item,
+                  self.currentSeekGeneration == pending.seek, self.shouldCatchUpLive,
+                  self.state == .playing, host.timeControlStatus == .playing, !host.seekInFlight,
+                  let edge = self.currentItemLiveEdgeTime, min(edge, target) > self.currentTime else { return }
+            let from = self.currentTime
+            let offset = max(0, edge - target)
+            await self.seekToLiveEdge(offsetSeconds: offset)
+            guard self.nativeHost === host, host.itemGeneration == pending.item,
+                  self.currentSeekGeneration == pending.seek &+ 1, self.currentTime > from else { return }
+            self.liveResumeClamped.send(LiveResumeClamp(
+                skippedSeconds: self.currentTime - from, behindLiveSeconds: offset, cause: pending.cause))
+        }
+    }
+
     /// Publish the live timeline after reconciling actual resident history.
     func publishLiveWindow(edgeSessionTime: Double) {
         guard var w = liveWindow else { return }
@@ -600,6 +669,7 @@ extension AetherEngine {
         w.settleEdgeVerdict(tracking: tracking)
         auditLiveRejoinPlacement()
         liveWindow = w
+        catchUpAfterLiveStall()
         // AE#442: tick-to-tick advancement, not a running maximum: a backward DVR seek drops the
         // playhead, and the next advancing publish has to be able to record the new, larger distance.
         if let previous = lastPublishedLivePlayhead, currentTime > previous + 0.05 {

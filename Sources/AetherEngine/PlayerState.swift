@@ -875,8 +875,10 @@ public struct LoadOptions: Sendable, Equatable {
     /// tvOS, experimental, with `audioBitstreamPassthrough`: TrueHD and DTS-HD MA / HRA (DTS:X included)
     /// go whole instead of decoded (TrueHD) or as their core (DTS). For an AV receiver on the Apple TV's
     /// own HDMI output: TrueHD needs eight PCM channels at 192 kHz arriving bit for bit, and a TV between
-    /// the two mixed them down to 5.1 on every setup tested. Where tvOS grants fewer than eight channels,
-    /// TrueHD decodes as before. Off by default.
+    /// the two mixed them down to 5.1 on every setup tested. The renderer's queue does not pass eight
+    /// channels bit for bit, so TrueHD goes out through Remote IO, with the muted renderer as the clock
+    /// (AE#1302, see `docs/formats.md`). Where tvOS grants fewer than eight channels, TrueHD decodes as
+    /// before. Off by default.
     public var audioBitstreamPassthroughLossless: Bool = false
 
     /// How a 3D source is presented where the system shows stereo (visionOS; elsewhere every source plays
@@ -903,6 +905,24 @@ public struct LoadOptions: Sendable, Equatable {
     /// the same box, so the presentation size never changes mid-session. nil (default) changes nothing.
     /// A tuning field: `reloadAtCurrentPosition(applying:)` carries a change.
     public var declaredPictureArea: CGRect? = nil
+
+    /// Measure the picture area while loading and declare it like `declaredPictureArea` (AE#1260). The
+    /// engine samples keyframes spread over the film (`PictureAreaSurvey`) before the session builds its
+    /// first init, and declares the area only when the samples clearly agree. Otherwise it declares
+    /// nothing and the film starts as it would without the option. `AetherEngine.detectedPictureArea`
+    /// publishes the answer either way.
+    ///
+    /// The survey adds up to `pictureAreaDetectionBudgetSeconds` to the start. It runs only where a
+    /// declared area could apply (an SDR VOD on the native route, no crop in the source), and not at all
+    /// when `declaredPictureArea` is set, which always wins. A reload of the same source reuses the
+    /// answer. A passage wider than the rest that falls between samples stays cropped for the session,
+    /// so pass a known area instead when there is one. Default `false`.
+    public var declaresDetectedPictureArea: Bool = false
+
+    /// The most the `declaresDetectedPictureArea` survey may add to a load, in seconds. A survey that has
+    /// no clear answer by then declares nothing. A Mac took all 24 samples of a local 1080p file in about
+    /// 0.35 s; a slow remote source fits fewer and gives up more often. Default 3.
+    public var pictureAreaDetectionBudgetSeconds: Double = 3
 
     /// Treat the source as a live stream. `seek(to:)` becomes a no-op; `isLive` surface reflects this for host UIs. Set explicitly: auto-detection from `probe.durationSeconds == 0` is too noisy (VOD MKVs with broken duration headers). Default `false`.
     public var isLive: Bool
@@ -1087,6 +1107,10 @@ public struct LoadOptions: Sendable, Equatable {
     /// the join, a seek or a pause. Ignored for VOD, and on the software path, whose resume rule is its
     /// own (`liveEdgeCushionSeconds` sets its cushion). Non-finite or non-positive values read as nil.
     public var liveRebufferResumeSeconds: Double? = nil
+
+    /// Catch up to the playlist hold-back after a live-only loopback stall or outage.
+    /// Turn off when the host manages its own rewind. A DVR window always keeps its position.
+    public var rejoinsLiveEdgeAfterStall: Bool = true
 
     /// Join a live HLS ingest at the oldest segment its playlist lists instead of near the live edge.
     /// Default `false` (AE#1090).
@@ -1694,6 +1718,8 @@ public struct LoadOptions: Sendable, Equatable {
         rendersDTSXObjectAudio: Bool = true,
         stereoPresentation: StereoPresentation = .automatic,
         declaredPictureArea: CGRect? = nil,
+        declaresDetectedPictureArea: Bool = false,
+        pictureAreaDetectionBudgetSeconds: Double = 3,
         isLive: Bool = false,
         audioOnly: Bool = false,
         dvrWindowSeconds: Double? = nil,
@@ -1709,6 +1735,7 @@ public struct LoadOptions: Sendable, Equatable {
         recordingLookbackSeconds: Double = 0,
         liveJoinStartsImmediately: Bool = true,
         liveRebufferResumeSeconds: Double? = nil,
+        rejoinsLiveEdgeAfterStall: Bool = true,
         liveJoinsAtPlaylistStart: Bool = false,
         clampsLiveResumeToWindow: Bool = true,
         nativeRemoteHLS: Bool = false,
@@ -1791,6 +1818,8 @@ public struct LoadOptions: Sendable, Equatable {
         self.rendersDTSXObjectAudio = rendersDTSXObjectAudio
         self.stereoPresentation = stereoPresentation
         self.declaredPictureArea = declaredPictureArea
+        self.declaresDetectedPictureArea = declaresDetectedPictureArea
+        self.pictureAreaDetectionBudgetSeconds = pictureAreaDetectionBudgetSeconds
         self.isLive = isLive
         self.audioOnly = audioOnly
         self.dvrWindowSeconds = dvrWindowSeconds
@@ -1806,6 +1835,7 @@ public struct LoadOptions: Sendable, Equatable {
         self.recordingLookbackSeconds = recordingLookbackSeconds
         self.liveJoinStartsImmediately = liveJoinStartsImmediately
         self.liveRebufferResumeSeconds = liveRebufferResumeSeconds
+        self.rejoinsLiveEdgeAfterStall = rejoinsLiveEdgeAfterStall
         self.liveJoinsAtPlaylistStart = liveJoinsAtPlaylistStart
         self.clampsLiveResumeToWindow = clampsLiveResumeToWindow
         self.nativeRemoteHLS = nativeRemoteHLS
@@ -2695,11 +2725,17 @@ public struct UpscaleStatus: Sendable, Equatable {
     /// The EWA settings a `.lanczos` stage runs (`LoadOptions.ewaLanczos`), nil for the separable Lanczos-3
     /// and every other scaler. nil again after EWA overran and fell back.
     public let ewaLanczos: EWALanczosSettings?
+    /// Set while the picture is zoomed (`AetherEngine.setFillPictureArea`) and the stage scales only the
+    /// visible part of it, normalized to the source picture, in one Lanczos-3 pass to the screen pixels it
+    /// covers. `scaler` then reads `.lanczos` and `targetSize` is that part's size on screen, whatever scaler
+    /// runs on the whole frame; both come back when the zoom ends. nil for the whole frame.
+    public let window: CGRect?
 
     init(plan: UpscalePlan, degraded: Bool = false, disabledReason: String? = nil) {
         sourceSize = CGSize(width: plan.sourceWidth, height: plan.sourceHeight)
         scaler = plan.scaler
         ewaLanczos = plan.ewa
+        window = plan.window?.normalized(toWidth: plan.sourceWidth, height: plan.sourceHeight)
         mlScale = plan.mlScale
         targetSize = CGSize(width: plan.targetWidth, height: plan.targetHeight)
         self.degraded = degraded
@@ -2721,14 +2757,16 @@ public struct UpscaleStatus: Sendable, Equatable {
                       degraded: current?.degraded ?? false,
                       scaler: current?.scaler ?? plan.scaler,
                       ewaLanczos: current.map(\.ewaLanczos) ?? plan.ewa,
+                      window: current?.window,
                       disabledReason: reason)
     }
 
     private init(sourceSize: CGSize, mlScale: Float?, targetSize: CGSize, degraded: Bool, scaler: UpscaleScaler,
-                 ewaLanczos: EWALanczosSettings?, disabledReason: String?) {
+                 ewaLanczos: EWALanczosSettings?, window: CGRect?, disabledReason: String?) {
         self.sourceSize = sourceSize
         self.scaler = scaler
         self.ewaLanczos = ewaLanczos
+        self.window = window
         self.mlScale = mlScale
         self.targetSize = targetSize
         self.degraded = degraded

@@ -113,12 +113,16 @@ extension AetherEngine {
                         framePlan, degraded: true, current: self.activeUpscale)
                 case let .disabled(reason: reason, stats: _):
                     self.latchUpscaleDisabled(reason: reason, plan: plan)
+                case let .window(framePlan, degraded):
+                    self.activeUpscale = UpscaleStatus.afterFirstFrame(
+                        framePlan, degraded: degraded, current: self.activeUpscale)
                 }
             }
         }
         if let delivered = upscaler.delivered {
             activeUpscale = UpscaleStatus.afterFirstFrame(delivered.plan, degraded: delivered.degraded, current: activeUpscale)
         }
+        wireUpscaleWindow(to: host, upscaler: upscaler)
         if let reason = upscaler.disabledReason {
             latchUpscaleDisabled(reason: reason, plan: plan)
         }

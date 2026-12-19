@@ -49,8 +49,9 @@ struct Issue378SourceRefusedTests {
 
     // MARK: - The reader, against the reported origin
 
-    @Test("the open fails typed with the status, sends no probes and accepts no error page")
-    func refusedOpenFailsTypedWithTheStatus() throws {
+    @Test("the open fails typed with the status, sends no probes and accepts no error page",
+          .timeLimit(.minutes(3)))
+    func refusedOpenFailsTypedWithTheStatus() async throws {
         let server = try Self.refusingOrigin()
         defer { server.stop() }
         let url = URL(string: "http://127.0.0.1:\(server.port)/1325105.mkv")!
@@ -60,13 +61,19 @@ struct Issue378SourceRefusedTests {
         #expect(throws: AVIOReaderError.httpStatus(403)) { try reader.open() }
         #expect(reader.cumulativeBytesFetched == 0, "the 403 body was accepted as media")
 
+        // The tail prefetch is fire-and-forget, and the refused open cancels it in close() before it
+        // throws. On a loaded run it had not reached the origin when the list was read (0 recorded),
+        // and one cancelled before URLSession wrote it never will. So: at most one, given time to land.
+        try await waitFor(upTo: .seconds(2)) {
+            server.requests.contains { $0.range?.hasPrefix("bytes=-") == true }
+        }
         let requests = server.requests
         #expect(!requests.contains { $0.method == "HEAD" }, "the HEAD probe ran after a 403 at byte 0")
         #expect(!requests.contains { $0.range == "bytes=0-1" }, "the bytes=0-1 probe ran after a 403 at byte 0")
         #expect(requests.filter { $0.range == nil && $0.method == "GET" }.count == 1,
                 "expected exactly one unranged GET: \(requests)")
-        #expect(requests.filter { $0.range?.hasPrefix("bytes=-") == true }.count == 1,
-                "expected exactly one suffix tail prefetch: \(requests)")
+        #expect(requests.filter { $0.range?.hasPrefix("bytes=-") == true }.count <= 1,
+                "expected at most one suffix tail prefetch: \(requests)")
     }
 
     @Test("a refusal does not latch the suffix-range denial for the origin", .timeLimit(.minutes(3)))

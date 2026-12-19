@@ -536,7 +536,7 @@ What `.fastZap` changes:
 
 - **Shorter segments.** Live segments are cut at every keyframe after 0.5 s instead of the standard ~4 s. The served `TARGETDURATION` drops to 1.5 x the source GOP length: 1 s GOPs serve 2, and so do segments up to 1.666 s. The headroom covers a broadcast's irregular GOPs (#670).
 - **Smaller holdback.** The live-edge holdback (`HOLD-BACK` = 3 x `TARGETDURATION`, the RFC 8216bis minimum, #189) shrinks with it.
-- **A bounded start.** The first manifest goes out once the window holds the full holdback or two finished segments, whichever comes first. A shallow first window is normal, and on a source that delivers strictly in real time it can cause one early `-16832` warning or a short rebuffer. `liveStartupGraceSeconds` adds a wait for a deeper window if a host prefers that.
+- **A bounded start.** The first manifest goes out once the window holds the full holdback or two finished segments, whichever comes first. On a raw stream that opens with a backlog it first waits, briefly, for the backlog to land, so the session starts near the live point ([api.md › A raw stream that opens with a backlog](api.md#a-raw-stream-that-opens-with-a-backlog)). A shallow first window is normal, and on a source that delivers strictly in real time it can cause one early `-16832` warning or a short rebuffer. `liveStartupGraceSeconds` adds a wait for a deeper window if a host prefers that.
 - **Less patience.** A smaller `TARGETDURATION` also makes AVPlayer less patient with an unchanged playlist, and keeps a smaller buffer at the live edge. Origins that stall or deliver in bursts mid-stream rebuffer more easily.
 
 ### The retune request: `liveSourceReset`
@@ -730,7 +730,7 @@ What a reader unlocks:
 | --- | --- |
 | Seekable | Playback, seeking, audio-track switching, background reload |
 | Seekable with `makeIndependentReader()` (a second cursor) | Also embedded subtitles and scrub-preview thumbnails |
-| Forward-only | Plain playback and seeking (VOD on the software path; live sessions stay native) |
+| Forward-only | Plain playback and seeking. VOD is routed to the software path. Live is routed native, and `preferredDecodePath = .software` moves it to the software path |
 
 **Security note.** On the native path, the engine repackages a custom reader's bytes into unencrypted fMP4 in the loopback cache. That is fine for archives encrypted at rest. It is not fine for content-protected sources, because it exposes them in cleartext. Full contract in [api.md › Custom byte sources](api.md#custom-byte-sources-ioreader).
 

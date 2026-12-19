@@ -466,6 +466,7 @@ final class DoviFelComposer: @unchecked Sendable {
         #endif
         if let failure = Self.commandBufferFailure(work.commandBuffer, forced: forcedCommandBufferFailure.withLock { $0 }) {
             // The GPU did not finish writing the destination: it is not a frame, so no frame is returned.
+            fallbackCountsStorage.withLock { $0.gpuFailed += 1 }
             Self.logOnce("[DoviFelComposer] Command buffer error: \(failure)")
             return nil
         }
@@ -484,6 +485,23 @@ final class DoviFelComposer: @unchecked Sendable {
     /// Test seam: makes every command buffer count as failed, so a test can drive the failure path without
     /// a GPU fault. Read once per command buffer; a plain unfair lock, never held across anything.
     let forcedCommandBufferFailure = OSAllocatedUnfairLock(initialState: false)
+
+    /// Compositions that handed back nil on purpose, by reason. Through the pool the caller then shows the
+    /// base layer. In place a GPU failure leaves the base-layer buffer half written, so it is reported corrupt.
+    struct FallbackCounts: Equatable, Sendable, CustomStringConvertible {
+        /// The output pool and its reserve were both at their threshold through every retry. Any other pool
+        /// error is not counted: it is a bug, not load.
+        var poolRefused = 0
+        /// The command buffer reported an error, so the destination is not a finished frame.
+        var gpuFailed = 0
+        var description: String { "poolRefused=\(poolRefused) gpuFailed=\(gpuFailed)" }
+    }
+    /// Its own unfair lock, not `lock`: the GPU count is taken on Metal's completion queue, which must
+    /// never wait on a lock a caller can hold.
+    private let fallbackCountsStorage = OSAllocatedUnfairLock(initialState: FallbackCounts())
+    /// Totals since creation. A test that issues many frames accounts for these instead of assuming every
+    /// frame composes: a loaded machine can starve the delivery queue until the pool runs dry (AE#1292).
+    var fallbackCounts: FallbackCounts { fallbackCountsStorage.withLock { $0 } }
 
     /// The command buffer's error, as text, or nil when it completed cleanly.
     private static func commandBufferFailure(_ cb: MTLCommandBuffer, forced: Bool) -> String? {
@@ -646,6 +664,7 @@ final class DoviFelComposer: @unchecked Sendable {
         // if a semaphore is destroyed below its initial count, and `self` is weak in the handler.
         let inFlightSemaphore = self.inFlight
         let forcedFailure = self.forcedCommandBufferFailure
+        let fallbackCounts = self.fallbackCountsStorage
         work.commandBuffer.addCompletedHandler { [weak self] cb in
             // Metal runs these handlers on ONE serial queue per command queue, so
             // this block must never take a lock the caller above might be holding
@@ -695,6 +714,8 @@ final class DoviFelComposer: @unchecked Sendable {
             // closure (which is what the "captured var 'self' in
             // concurrently-executing code" warning was about).
             let errorDescription = Self.commandBufferFailure(cb, forced: forcedFailure.withLock { $0 })
+            // Counted here, before the hop, so it is in the totals by the time `completion` runs.
+            if errorDescription != nil { fallbackCounts.withLock { $0.gpuFailed += 1 } }
             let gpuMs = (cb.gpuEndTime - cb.gpuStartTime) * 1000
             let composer = self
             deliveryQueue.async {
@@ -1060,6 +1081,9 @@ final class DoviFelComposer: @unchecked Sendable {
             if attempt < Self.outputPoolAttempts - 1 { Thread.sleep(forTimeInterval: Self.outputPoolRetryInterval) }
         }
         guard poolStatus == kCVReturnSuccess, let dst = outBuffer else {
+            if poolStatus == kCVReturnWouldExceedAllocationThreshold {
+                fallbackCountsStorage.withLock { $0.poolRefused += 1 }
+            }
             EngineLog.emit("[DoviFelComposer] output pool refused a buffer (status \(poolStatus)); frame falls back to the base layer", category: .swPlayback, level: .verbose)
             return nil
         }

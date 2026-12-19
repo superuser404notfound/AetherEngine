@@ -30,6 +30,24 @@ struct SeekBufferSnapshot: Sendable {
 
 @MainActor
 final class NativeAVPlayerHost {
+    /// How a load placed its item with the mount seek.
+    enum LiveMountSeek: Equatable {
+        /// No seek: a rejoin, which AVPlayer places itself.
+        case none
+        /// The seek made at mount.
+        case atMount
+        /// A live join still waiting for its first playlist.
+        case awaitingFirstPlaylist
+        /// The seek to the window head, made once the first playlist left AVPlayer at the head.
+        case afterFirstPlaylist
+        /// No seek: the first playlist held the holdback after its head, so AVPlayer placed the item.
+        case leftToPlayer
+        /// No seek: the first playlist left AVPlayer at its head, and the item was already ready there.
+        case notMadeForReadyItem
+        /// No seek: a host seek took the item over before its first playlist was served.
+        case supersededBySeek
+    }
+
 
     // MARK: - Published state
 
@@ -66,7 +84,7 @@ final class NativeAVPlayerHost {
     /// engine because the host owns none of it. Set at mount, read only while classifying a failure.
     var softwarePathAvailability: (@MainActor () -> SoftwarePathEscalation.Availability?)?
     /// #50: latched on first .playing; discriminates startup failures (never played) from mid-playback transients. .failed and timeControlStatus KVOs are unsynchronized, so instantaneous status is unreliable. Reset with the item on a reused host.
-    private var hasEverPlayed = false
+    private(set) var hasEverPlayed = false
     @Published private(set) var didReachEnd: Bool = false
 
     /// #315: `AVPlayerLayer.isReadyForDisplay` for the item this host holds, which is the only
@@ -92,6 +110,17 @@ final class NativeAVPlayerHost {
     /// not where the session first started (#98). A startup-failed item has no reliable
     /// `renderedTime`, which is why the fallback reads the placement rather than the clock.
     private(set) var mountedStartPosition: Double?
+    /// How the current load settled its mount seek (`LiveMountSeek`).
+    private(set) var liveMountSeek: LiveMountSeek = .none
+    /// The mount seek a live join left to its first playlist, for the session that left it and the
+    /// seek generation current then: a later seek owns the item's position.
+    private var deferredLiveMountSeek: (session: Int, seekGeneration: UInt64, position: Double)?
+    #if DEBUG
+    /// Test seams: the AVPlayer seek a mount seek makes, and whether the item is ready to play when a
+    /// deferred mount seek settles. Nil unless a test sets them; release builds carry neither.
+    var mountSeekForTesting: ((_ target: CMTime) -> Void)?
+    var itemReadyForTesting: (() -> Bool)?
+    #endif
 
     /// Set per load; gates the AE#287 premature-end recovery, which only makes sense for a fixed-length
     /// presentation. A live session has no advertised end to fall short of.
@@ -680,11 +709,19 @@ final class NativeAVPlayerHost {
     /// after an in-PiP recovery reload) and the pause bounces transport for nothing. The swap
     /// keeps transport intent, clocks and the old item alive until replaceCurrentItem hands
     /// AVPlayer the fresh one.
+    ///
+    /// `defersLiveMountSeek`: a live join whose placement waits for the first playlist the item loads
+    /// (`LiveReloadPolicy.holdsFirstServeForConnectBacklog`). The mount seek is not made here; the
+    /// engine settles it with `settleDeferredLiveMountSeek` once that playlist has been served.
     func load(url: URL, startPosition: Double?, perFrameHDR: Bool = true, skipInitialSeek: Bool = false,
+              defersLiveMountSeek: Bool = false,
               inPlaceSwap: Bool = false, diagnosticContext: SourceNetworkDiagnostics.Context? = nil,
               contract: SessionLoadContract) {
         let outgoingDiagnostics = inPlaceSwap ? itemDiagnostics : nil
         unloadCurrentItem(inPlaceSwap: inPlaceSwap)
+        // Per load: a seek left to the previous item's first playlist is not this item's to make.
+        deferredLiveMountSeek = nil
+        liveMountSeek = .none
 
         self.sessionContract = contract
         self.sourceDiagnosticContext = diagnosticContext
@@ -1241,30 +1278,97 @@ final class NativeAVPlayerHost {
 
         // Explicit seek prevents AVPlayer from defaulting to the EVENT-playlist live edge. Remote-HLS and loopback live REJOINS set skipInitialSeek (backlog-start seek was the prime suspect for permanent waitingToPlay on rejoin; see LiveReloadPolicy.skipInitialSeek).
         if !skipInitialSeek {
-            // AE#509: name the seek and the axis it is spent on. This is the only unconditional
-            // reposition of a fresh item, it happens before the item can answer for itself, and
-            // nothing logged it: a session parked at an unreachable position looked exactly like a
-            // session that placed nothing. `startPosition` is an ITEM-axis anchor, while a live
-            // host only ever sees the published clock (item + shift), so a live anchor that is not
-            // nil is the one shape where those two axes can be confused.
-            EngineLog.emit(
-                "[NativeAVPlayerHost] #\(sid) mount seek: item axis "
-                + String(format: "%.2f", startPosition ?? 0) + "s "
-                + "(startPosition=\(startPosition.map { String(format: "%.2f", $0) } ?? "nil"), "
-                + "live=\(contract.isLive))",
-                category: .engine)
-            // Load-time seek (not a user scrub): no seekInFlight needed; the async seek(to:) carries #37/#38 semantics for user seeks.
-            avPlayer.seek(to: CMTime(seconds: startPosition ?? 0, preferredTimescale: 600),
-                          toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
-                guard finished else { return }
-                Task { @MainActor in
-                    guard let self, self.sessionID == sid else { return }
-                    guard Self.mountSeekCompletionLands(
-                        itemIsReadyToPlay: self.playerItem?.status == .readyToPlay) else { return }
-                    self.mountSeekPending = false
-                }
+            if defersLiveMountSeek && contract.isLive {
+                // AVPlayer places a live item once, against the first playlist it loads, and the window
+                // can still grow between here and that request. So the seek waits for that playlist.
+                deferredLiveMountSeek = (sid, seekGeneration, startPosition ?? 0)
+                liveMountSeek = .awaitingFirstPlaylist
+                EngineLog.emit(
+                    "[NativeAVPlayerHost] #\(sid) mount seek waits for the first live playlist",
+                    category: .engine)
+            } else {
+                issueMountSeek(startPosition: startPosition, isLive: contract.isLive, session: sid)
+                liveMountSeek = .atMount
             }
         }
+    }
+
+    /// The seek a load makes to place a fresh item, at mount or once a live join's first playlist
+    /// has been served (`settleDeferredLiveMountSeek`).
+    private func issueMountSeek(startPosition: Double?, isLive: Bool, session sid: Int) {
+        // AE#509: name the seek and the axis it is spent on. This is the only unconditional
+        // reposition of a fresh item, it happens before the item can answer for itself, and
+        // nothing logged it: a session parked at an unreachable position looked exactly like a
+        // session that placed nothing. `startPosition` is an ITEM-axis anchor, while a live
+        // host only ever sees the published clock (item + shift), so a live anchor that is not
+        // nil is the one shape where those two axes can be confused.
+        EngineLog.emit(
+            "[NativeAVPlayerHost] #\(sid) mount seek: item axis "
+            + String(format: "%.2f", startPosition ?? 0) + "s "
+            + "(startPosition=\(startPosition.map { String(format: "%.2f", $0) } ?? "nil"), "
+            + "live=\(isLive))",
+            category: .engine)
+        let target = CMTime(seconds: startPosition ?? 0, preferredTimescale: 600)
+        #if DEBUG
+        if let seek = mountSeekForTesting {
+            seek(target)
+            return
+        }
+        #endif
+        // Load-time seek (not a user scrub): no seekInFlight needed; the async seek(to:) carries #37/#38 semantics for user seeks.
+        avPlayer.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
+            guard finished else { return }
+            Task { @MainActor in
+                guard let self, self.sessionID == sid else { return }
+                guard Self.mountSeekCompletionLands(
+                    itemIsReadyToPlay: self.playerItem?.status == .readyToPlay) else { return }
+                self.mountSeekPending = false
+            }
+        }
+    }
+
+    /// Settles a mount seek the load left to the first live playlist: the seek to the window head
+    /// when that playlist leaves AVPlayer at its head, none when AVPlayer places the item past it
+    /// (`LiveReloadPolicy.skipInitialSeek`). Returns whether it seeked, or nil when this item left
+    /// nothing to settle: a later load or swap has replaced it, a host seek has taken it over, or the
+    /// seek is already settled.
+    ///
+    /// A host seek made before the first playlist owns the item's position, so the mount seek is
+    /// retired: neither a seek to the head after it nor clearing its landing.
+    ///
+    /// An item already ready to play has placed itself, at the head of a list that leaves it there,
+    /// so a seek that late would only take back what it has started to play: it is not made.
+    @discardableResult
+    func settleDeferredLiveMountSeek(seeksToWindowHead: Bool) -> Bool? {
+        guard let pending = deferredLiveMountSeek, pending.session == sessionID else { return nil }
+        deferredLiveMountSeek = nil
+        guard pending.seekGeneration == seekGeneration else {
+            EngineLog.emit(
+                "[NativeAVPlayerHost] #\(pending.session) mount seek retired: a host seek took the item "
+                + "over before its first live playlist", category: .engine)
+            liveMountSeek = .supersededBySeek
+            return nil
+        }
+        var itemIsReady = playerItem?.status == .readyToPlay
+        #if DEBUG
+        if let itemReadyForTesting { itemIsReady = itemReadyForTesting() }
+        #endif
+        if seeksToWindowHead, itemIsReady {
+            EngineLog.emit(
+                "[NativeAVPlayerHost] #\(pending.session) mount seek not made: the item was ready, at the "
+                + "head of its first live playlist", category: .engine)
+            liveMountSeek = .notMadeForReadyItem
+            return false
+        }
+        if seeksToWindowHead {
+            issueMountSeek(startPosition: pending.position, isLive: true, session: pending.session)
+            liveMountSeek = .afterFirstPlaylist
+        } else {
+            mountedStartPosition = nil
+            noteSeekLanding(nil)
+            liveMountSeek = .leftToPlayer
+        }
+        return seeksToWindowHead
     }
 
     func tearDown() {

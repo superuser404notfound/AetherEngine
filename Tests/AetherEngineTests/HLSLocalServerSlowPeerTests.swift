@@ -61,21 +61,30 @@ struct HLSLocalServerSlowPeerTests {
           .enabled(if: HLSLocalServer.localActiveIPAddress() != nil))
     func lanPeersLeaveLoopbackSlots() async throws {
         let lanIP = try #require(HLSLocalServer.localActiveIPAddress())
-        let server = HLSLocalServer(provider: StubProvider(), unauthenticatedHeadSeconds: 60)
+        // A head deadline past the time limit, so the server never drops a peer on its own here: at
+        // 60 s it closed a wrongly admitted extra just as the 60 s close check gave up, and passed it.
+        let server = HLSLocalServer(provider: StubProvider(), unauthenticatedHeadSeconds: 600)
         try server.start()
         defer { server.stop() }
 
+        // One peer at a time, each counted before the next. A burst overflowed the listen queue
+        // (backlog 16) whenever the accept thread was not scheduled: macOS reports a blocking
+        // connect as done once the handshake completes, before accept, and drops the queue's
+        // overflow later, so 34 connects "succeeded" and the server counted 23 (AE#1295).
         var held: [Int32] = []
         defer { held.forEach { close($0) } }
-        for _ in 0 ..< HLSLocalServer.maxConcurrentConnections + 2 {
-            if let fd = Self.connect(port: server.port, host: lanIP) { held.append(fd) }
+        for taken in 1 ... HLSLocalServer.maxNonLoopbackConnections {
+            held.append(try #require(Self.connect(port: server.port, host: lanIP)))
+            try await waitFor { server.activeConnectionCount >= taken }
         }
-        // Both waits are bounded under the suite's limit only to say which one stalled: CI ran this
-        // test into the limit once (2026-11-08) with nothing to read, and it does not reproduce locally.
-        let lanShareTaken = try await waitFor(upTo: .seconds(50)) {
-            server.activeConnectionCount >= HLSLocalServer.maxNonLoopbackConnections
+
+        // Peers past the share are accepted and closed at once, without a slot.
+        for _ in 0 ..< 2 {
+            let extra = try #require(Self.connect(port: server.port, host: lanIP))
+            held.append(extra)
+            #expect(await Self.onOwnThread { Self.peerCloses(fd: extra, within: 20) },
+                    "a LAN peer past the share kept its connection; server counts \(server.activeConnectionCount)")
         }
-        try #require(lanShareTaken, "\(held.count) LAN connects succeeded, server counts \(server.activeConnectionCount)")
         #expect(server.activeConnectionCount == HLSLocalServer.maxNonLoopbackConnections)
 
         let fd = try #require(Self.connect(port: server.port, host: "127.0.0.1"))

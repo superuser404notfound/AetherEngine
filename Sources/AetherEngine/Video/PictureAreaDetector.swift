@@ -7,11 +7,23 @@ public struct PictureAreaReading: Sendable, Equatable {
     public init(rect: CGRect) { self.rect = rect }
 }
 
+/// What one frame says about where the picture sits (AE#1260).
+public enum PictureAreaEvidence: Sendable, Equatable {
+    /// A bright frame. Its lit rows and columns are the picture's edges.
+    case defines(PictureAreaReading)
+    /// A frame too dark, or with too little lit, to say where the picture ends. Its lit part is still
+    /// picture, so it can widen an area or agree with one, never define one.
+    case lit(CGRect)
+    /// Nothing in the frame is above `PictureAreaDetector.darkThreshold`. It says nothing.
+    case black
+}
+
 /// Finds baked-in bars in decoded frames and combines many frames into one `PictureArea`.
 ///
-/// Conservative on purpose (Sodalite#118). A frame that is mostly dark says nothing and is dropped,
-/// never read as bars, and frames combine by UNION: one frame that shows picture in a band keeps that
-/// band, so a film with IMAX passages or a single night scene can only end up zooming less.
+/// Conservative on purpose (Sodalite#118). Only a bright frame defines edges; a mostly dark frame is
+/// never read as bars. Frames combine by UNION: one frame that shows picture in a band keeps that
+/// band, so a film with IMAX passages or a single night scene can only end up zooming less. A dark
+/// frame's lit part joins that union too (AE#1260), since whatever is lit is picture.
 public enum PictureAreaDetector {
     /// Luma under this (fraction of full scale) is black. Film grain and compression noise in a bar
     /// stay well under it.
@@ -34,7 +46,14 @@ public enum PictureAreaDetector {
     public static let analysisWidth = 480
 
     public static func reading(of image: CGImage) -> PictureAreaReading? {
-        guard let luma = GrayFrame(image: image, maxWidth: analysisWidth) else { return nil }
+        if case .defines(let reading) = evidence(of: image) { return reading }
+        return nil
+    }
+
+    /// What `image` says about the picture area, or nil when it cannot be read at all. `maxWidth` is the
+    /// width the frame is measured at; one analysis row is the measurement's precision.
+    public static func evidence(of image: CGImage, maxWidth: Int = analysisWidth) -> PictureAreaEvidence? {
+        guard let luma = GrayFrame(image: image, maxWidth: maxWidth) else { return nil }
         let w = luma.width, h = luma.height
         let limit = UInt8(min(255, (darkThreshold * 255).rounded()))
         let rowNeed = Int(Double(w) * pictureShare)
@@ -44,7 +63,7 @@ public enum PictureAreaDetector {
             if top < 0 { top = y }
             bottom = y
         }
-        guard top >= 0 else { return nil }
+        guard top >= 0 else { return .black }
 
         let colNeed = Int(Double(bottom - top + 1) * pictureShare)
         var left = -1, right = -1
@@ -52,28 +71,44 @@ public enum PictureAreaDetector {
             if left < 0 { left = x }
             right = x
         }
-        guard left >= 0 else { return nil }
+        // Lit rows whose pixels are too scattered for any column to pass. Whatever is lit is still
+        // picture, so the extent is every column holding a lit pixel, and such a frame never defines.
+        if left < 0 {
+            for x in 0..<w where luma.countAbove(limit, column: x, rows: top...bottom) > 0 {
+                if left < 0 { left = x }
+                right = x
+            }
+            return .lit(CGRect(x: Double(left) / Double(w), y: Double(top) / Double(h),
+                               width: Double(right - left + 1) / Double(w),
+                               height: Double(bottom - top + 1) / Double(h)))
+        }
 
         let rect = CGRect(x: Double(left) / Double(w), y: Double(top) / Double(h),
                           width: Double(right - left + 1) / Double(w),
                           height: Double(bottom - top + 1) / Double(h))
-        guard rect.width >= minimumPictureExtent, rect.height >= minimumPictureExtent else { return nil }
-        guard luma.mean(columns: left...right, rows: top...bottom) >= minimumPictureLuma else { return nil }
-        return PictureAreaReading(rect: rect)
+        guard rect.width >= minimumPictureExtent, rect.height >= minimumPictureExtent,
+              luma.mean(columns: left...right, rows: top...bottom) >= minimumPictureLuma else {
+            return .lit(rect)
+        }
+        return .defines(PictureAreaReading(rect: rect))
     }
 
     /// Union of the readings, snapped to a cinema ratio when one is within `snapTolerance`.
     /// `displayAspect` is the frame's PRESENTED aspect (pixel aspect applied), so an anamorphic
     /// source snaps against the shape it is shown at, not the shape it is coded at.
-    public static func combine(_ readings: [PictureAreaReading], displayAspect: Double) -> PictureArea? {
+    ///
+    /// `lit` are the lit parts of frames that could not define edges (`PictureAreaEvidence.lit`). They
+    /// widen the union but never count toward `minimumUsableFrames`.
+    public static func combine(_ readings: [PictureAreaReading], lit: [CGRect] = [],
+                               displayAspect: Double) -> PictureArea? {
         guard readings.count >= minimumUsableFrames, displayAspect > 0 else { return nil }
-        return combine(rects: readings.map(\.rect), displayAspect: displayAspect)
+        return combine(rects: readings.map(\.rect), lit: lit, displayAspect: displayAspect)
     }
 
     /// Union and snap without the frame minimum; a scanner seeded from an earlier scan adds its seed.
-    static func combine(rects: [CGRect], displayAspect: Double) -> PictureArea? {
+    static func combine(rects: [CGRect], lit: [CGRect] = [], displayAspect: Double) -> PictureArea? {
         guard let first = rects.first else { return nil }
-        let area = PictureArea(rect: rects.dropFirst().reduce(first) { $0.union($1) })
+        let area = PictureArea(rect: (rects.dropFirst() + lit).reduce(first) { $0.union($1) })
         if area.isFullFrame { return .fullFrame }
         guard displayAspect > 0 else { return area }
         return snapped(area.rect, displayAspect: displayAspect)

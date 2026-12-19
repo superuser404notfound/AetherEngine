@@ -1,13 +1,13 @@
 {
-  "originHash" : "040d884c5cb0ec1c7fd0fd49c8fd59f52d63e5d65703950deec4a3d087566649",
+  "originHash" : "a7614d1791793e65522b09476d94134ba603f8a26a2ee00294b24fc6d057568a",
   "pins" : [
     {
       "identity" : "ffmpegbuild",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/superuser404notfound/FFmpegBuild",
       "state" : {
-        "revision" : "1640e724dd7502ce0daf02fb57d1bf630a2f8055",
-        "version" : "4.2.0"
+        "revision" : "1d079deaf86e1bc54e223951a77920bcb266db05",
+        "version" : "4.2.2"
       }
     },
     {
@@ -17,6 +17,15 @@
       "state" : {
         "revision" : "caff700968700467c089a3f38c8b4180620518b5",
         "version" : "2.2.0"
+      }
+    },
+    {
+      "identity" : "libtruehd",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/superuser404notfound/LibTrueHD",
+      "state" : {
+        "revision" : "75d2090039f09a52ac7bcc81e78fb2dafb1371af",
+        "version" : "3.2.1"
       }
     },
     {

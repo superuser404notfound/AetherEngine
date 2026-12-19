@@ -37,7 +37,7 @@ extension AetherEngine {
                 group.addTask { await host.releaseStillDecoder() }
             }
         }
-        scrubToneMapper.reset()
+        scrubToneMapper.resetInBackground()
     }
 
     /// Keeps the open decoders inside `scrubDecoderPixelBudget` before `incoming` decodes. The

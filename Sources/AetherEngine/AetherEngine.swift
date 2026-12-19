@@ -100,7 +100,15 @@ public final class AetherEngine: ObservableObject {
     /// Always false during initial load spin-up (`state == .loading`). On the AVPlayer paths a wait
     /// AVPlayer spends evaluating its buffering rate (every resume from pause) does not count.
     @Published public internal(set) var isBuffering: Bool = false {
-        didSet { recomputePlaybackPhase() }
+        didSet {
+            // Decide at the start of the wait. By the time it ends a seek that
+            // caused it can have landed, making that seek arm another one.
+            if isBuffering, !oldValue, shouldCatchUpLive, let host = nativeHost,
+               host.hasEverPlayed, !host.seekInFlight, !isSeeking, liveStallStartsAtEdge() {
+                pendingLiveCatchUp = (host.itemGeneration, currentSeekGeneration, currentTime, .stall)
+            }
+            recomputePlaybackPhase()
+        }
     }
 
     /// How far a mid-playback rebuffer is from resuming (AE#1168). Non-nil exactly while `playbackPhase`
@@ -703,7 +711,7 @@ public final class AetherEngine: ObservableObject {
     // internal(set): the disc title-switch reload republishes the new title's tracks from AetherEngine+Loading.
     @Published public internal(set) var subtitleTracks: [TrackInfo] = []
     /// Container metadata (tags + cover). Populated from the probe demuxer before backend dispatch; nil while idle.
-    @Published public private(set) var metadata: MediaMetadata?
+    @Published public internal(set) var metadata: MediaMetadata?
     /// Active audio stream index (matches TrackInfo.id), or nil when no audio is wired. Updated synchronously
     /// on `selectAudioTrack` reload so the picker reflects the actual muxed track.
     @Published public internal(set) var activeAudioTrackIndex: Int?
@@ -1287,6 +1295,7 @@ public final class AetherEngine: ObservableObject {
             updatePictureInPictureTracking()
             #endif
             updatePictureFit()
+            refreshUpscaleWindowRequest()
             nativeHost?.pictureInPictureActive = pictureInPictureActive
             // SW-PiP Phase C: flip the frame compositor with the PiP state so subtitles appear in the
             // window and never double-draw under the fullscreen host overlay.
@@ -1681,6 +1690,14 @@ public final class AetherEngine: ObservableObject {
     func noteMediaServicesReset(lost: Bool) {
         mediaServicesResetPending = true
         dropAtmosOutputActivator()
+        // AE#1302: on tvOS 27.4 beta the audio server crashed in its resampler as soon as the session ran
+        // eight channels at 192 kHz, with no audio played at all. A reset while this load holds that
+        // transport keeps every later load off it, so a retry cannot crash it again.
+        let sendsWide = sessionSendsBitstream && (bitstreamPassthroughCodec()?.codec.channels ?? 0) > 2
+        let setUpWide = bitstreamWideTransportTouchedAt.map { Date().timeIntervalSince($0) < 10 } ?? false
+        if sendsWide || setUpWide {
+            BitstreamOutput.barWideTransports()
+        }
         EngineLog.emit(
             "[AetherEngine] #597 media services were \(lost ? "lost" : "reset"): every audio and "
             + "video object this process holds is invalid, so the next load builds fresh native and "
@@ -2244,8 +2261,7 @@ public final class AetherEngine: ObservableObject {
         return true
     }
 
-    /// AE#444 follow-up (Sodalite#104): fires when a resume found the playhead outside the DVR window
-    /// and moved it forward.
+    /// Fires when a resume moves forward after a pause (AE#444) or live-only stall (AE#1304).
     ///
     /// The clamp itself has been right since AE#444 and is the only sane thing to do: a session paused
     /// for longer than its own buffer depth has had the position it was parked on evicted by the
@@ -2311,11 +2327,39 @@ public final class AetherEngine: ObservableObject {
     public func setFillPictureArea(_ area: CGRect?, scaling: PictureScaling = .cover, animated: Bool = false) {
         let scaling = area == nil ? .cover : scaling
         guard area != fillPictureArea || scaling != fillPictureScaling else { return }
+        let shownBefore = visibleFillArea
         fillPictureArea = area
         fillPictureScaling = scaling
         applyEffectiveVideoGravity()
+        // A zoom that reveals more of the picture while windowed frames play would show black where the
+        // window ends until the wider frames arrive: those are asked for first, and the zoom follows them.
+        if upscaleWindowInFlight, !shownBefore.insetBy(dx: -0.001, dy: -0.001).contains(visibleFillArea) {
+            refreshUpscaleWindowRequest()
+            deferFillTransform(animated: animated)
+            // Paused, no frame comes until play: one is decoded again in place, as the stage now cuts it.
+            if state == .paused, !loadedOptions.isLive {
+                Task { @MainActor [weak self] in
+                    guard let self, self.state == .paused else { return }
+                    await self.seek(to: self.currentTime, exact: true)
+                }
+            }
+            return
+        }
         refreshFillTransform(animated: animated)
+        refreshUpscaleWindowRequest(afterAnimation: animated)
     }
+
+    /// The upscaler's window follows the zoom (Sodalite#118 follow-up); see `AetherEngine+UpscaleWindow`.
+    /// Bumped by every new request, so a delayed one that was overtaken is dropped.
+    var upscaleWindowRequestGeneration = 0
+    /// The loop that lays the software layer out to each frame's window on time, while transitions wait.
+    var upscaleWindowPresentationTask: Task<Void, Never>?
+    /// The last view pixel size a request was made for, so a layout pass that changed nothing is quiet.
+    var upscaleWindowViewPixels: CGSize?
+    /// A zoom change held until the frames it needs are on the layer, with whether it animates.
+    var deferredFillTransform: (animated: Bool, generation: Int)?
+    /// The running stage was last asked for a window (`sendUpscaleWindowRequest`).
+    var upscaleWindowRequested = false
 
     /// `.resizeAspect` while a fill area zooms the picture, the host's gravity otherwise.
     var effectiveVideoGravity: AVLayerVideoGravity { fillPictureArea == nil ? _videoGravity : .resizeAspect }
@@ -2346,6 +2390,13 @@ public final class AetherEngine: ObservableObject {
     @Published public private(set) var declaredCleanAperture: CGRect? = nil {
         didSet { if oldValue != declaredCleanAperture, fillPictureArea != nil { refreshFillTransform() } }
     }
+
+    /// What the load's picture area survey found (`LoadOptions.declaresDetectedPictureArea`, AE#1260):
+    /// `.settled` with the area, which a full frame means has no bars, or `.unsettled` when the evidence
+    /// was too thin within the budget. nil when no survey ran for this source. A host can cache it per
+    /// file and pass a settled area as `declaredPictureArea` next time, which skips the survey. Reset by
+    /// every `load`; a reload of the same source keeps it and declares the same box again.
+    @Published public internal(set) var detectedPictureArea: PictureAreaDetection? = nil
 
     /// `fillPictureArea` in the coordinates of the picture the bound view presents. Under a declared
     /// clean aperture AVPlayer already shows only that part, so the host's full-frame area is moved
@@ -2671,6 +2722,11 @@ public final class AetherEngine: ObservableObject {
         } else if let host = softwareHost {
             view.attachOverlay(nil)
             view.attach(host.displayLayer)
+            // The view starts out on the whole frame; a windowed frame on screen needs its window now, as
+            // the next transition may be a zoom change away.
+            if case let .some(window) = host.displayedUpscaleWindow {
+                view.setPresentedWindow(window)
+            }
         }
     }
 
@@ -2734,6 +2790,15 @@ public final class AetherEngine: ObservableObject {
     /// AE#446 round 2: polls for the source coming back after a window was closed with ENDLIST.
     /// Cancelled on stop; see `handleLiveOutageWindowExhausted`.
     var liveOutageResumeWatcher: Task<Void, Never>?
+    /// AE#1304: one catch-up armed for the item under the host, see `catchUpAfterLiveStall`.
+    var pendingLiveCatchUp: (item: Int, seek: UInt64, held: Double, cause: LiveResumeClamp.Cause)?
+    /// AE#1304: an outage swap that carried the held place, because the backlog had not landed when
+    /// it was decided. The swap fires on the first segment the source cuts again, and the rest of a
+    /// burst lands tens of milliseconds later (measured: decision at 12:00:20.325, ten segments cut
+    /// from .360 to .377), so the fresh item gets the stall's catch-up once it plays.
+    /// `seek` is the generation at the swap. The swap's AE#454 fallback seek may replay once on top
+    /// of it; any further seek is the viewer's and retires the mark.
+    var liveCatchUpAfterOutageSwap: (item: Int, seek: UInt64, held: Double)?
     /// AE#446 round 3: the source read behind that poll has been given up, so the poll cannot come
     /// true. Set when the engine hands the session to the host; cleared with the session.
     var liveOutageSourceGivenUp = false
@@ -2836,7 +2901,8 @@ public final class AetherEngine: ObservableObject {
     /// Combine subscriptions mirroring audioHost's @Published. Cleared in stopInternal.
     var audioCancellables = Set<AnyCancellable>()
 
-    /// AVPlayer audio host. Kept alive for the engine's lifetime and reused across tracks via replaceCurrentItem:
+    /// AVPlayer audio host. Kept alive for the engine's lifetime and reused across tracks, each load swapping the
+    /// items of its queue player:
     /// its MPNowPlayingSession must persist for stable system Now-Playing across a playlist. `audioAVPlayerActive`
     /// gates whether this is the active backend.
     var audioAVPlayerHost: AudioAVPlayerHost?
@@ -3020,6 +3086,33 @@ public final class AetherEngine: ObservableObject {
         didSet { resumeLoadSettleWaiters() }
     }
 
+    /// The audio-only item the host handed over with `preloadNext` (AE#1288). Stored here because Swift
+    /// has no stored properties in extensions; the API lives in AetherEngine+PreloadNext.swift.
+    @Published public internal(set) var preloadedNext: PreloadState = .none
+    let didAdvanceSubject = PassthroughSubject<String, Never>()
+    let didFailAdvanceSubject = PassthroughSubject<String, Never>()
+    /// The opened next item while the slot is `.ready`. The demux loop or the queue player takes it at the join.
+    var preparedNext: PreparedNext?
+    /// The preparation in flight, if any. Its id tells a finishing preparation whether it still owns the slot.
+    var preloadPreparation: PreloadPreparationHandle?
+    var preloadPreparationCounter: UInt64 = 0
+    /// Sample rate and layout of the audio-only item that is playing, recorded at its route decision.
+    var currentAudioOnlyFormat: PreloadAudioFormat?
+    /// The next item a running audio host holds for a gapless join, until it crosses into it.
+    var audioJoinHandover: AudioJoinHandover?
+    /// Set while the current item has ended and the slot is still `.preparing`.
+    var endOfItemWait: EndOfItemWait?
+    var fallbackAdvanceHop: FallbackAdvanceHop?
+    #if DEBUG
+    /// Runs in the fallback load's own turn, before it checks that its session is still current.
+    var beforeFallbackAdvanceRunsForTesting: (@MainActor () async -> Void)?
+    /// Runs in a preparation after its probe returned, before it writes the slot.
+    var beforePreloadPreparationSettlesForTesting: (@MainActor () async -> Void)?
+    /// Runs between a cancel or replace deciding to withdraw the handed-over item and the host's answer.
+    var beforeHandoverWithdrawForTesting: (() -> Void)?
+    #endif
+    var preloadPreparationObserverForTesting: (@Sendable (PreloadPreparationStep) -> Void)?
+
     /// Separates cache lifecycle callbacks from superseding sessions.
     var sessionCacheStatusToken: UInt64 = 0
     /// Bumped by every host subtitle selection or clear on either channel (#829): a
@@ -3193,10 +3286,18 @@ public final class AetherEngine: ObservableObject {
     /// (`checkBitstreamTransport`, `BitstreamOutput.prepare`). Cleared with every load, since the route
     /// can change between.
     var bitstreamCheckedTransports: [BitstreamTransport: Bool] = [:]
+    /// When this engine last asked tvOS for an eight-channel transport or prepared one. A media services
+    /// reset within 10 s of it counts as one under that transport, even before a burst went out.
+    var bitstreamWideTransportTouchedAt: Date?
     /// This load's ruling on Continuous Audio Connection, nil until made (`resolveBitstreamContinuousAudio`).
     var bitstreamContinuousAudio: Bool?
     var bitstreamContinuousAudioCheckRunning = false
     var bitstreamContinuousAudioCheckedAt: Date?
+    #if DEBUG
+    /// Stands in for `BitstreamOutput.routeIsHDMI` in `bitstreamPolicy`, so a test on a Mac gets the
+    /// ruling tvOS on HDMI would. The producer factory still asks the real route and decodes.
+    var bitstreamRouteIsHDMIForTesting: Bool?
+    #endif
 
     /// #364: the one narrow write into `loadedOptions` outside a load, so a mid-session teletext page
     /// change survives the internal reopens that replay these options (audio switch, background
@@ -3223,6 +3324,10 @@ public final class AetherEngine: ObservableObject {
 
     /// Sodalite#242: the narrow write for `setNormalizationGain`, same reason as the delay above.
     func setLoadedNormalizationGain(_ gainDB: Double?) { loadedOptions.normalizationGainDB = gainDB }
+
+    /// AE#1288: a gapless crossing into a preloaded item. The declared duration described the item that
+    /// ended, and the new one brings none.
+    func clearLoadedDeclaredDuration() { loadedOptions.declaredDurationSeconds = nil }
 
     /// AE#464 round 2: the fourth narrow write, and the one that makes a session-preserving reload
     /// preserve the session's transport. `autoplay` describes a MOUNT, and a rebuild is not a mount;
@@ -4444,22 +4549,41 @@ public final class AetherEngine: ObservableObject {
             return true
         }
         if session.liveOutageProductionResumed {
-            // The place to come back to, decided BEFORE the swap. It cannot be left to
-            // `LiveReloadPolicy.recoveryRejoinPosition`, which reads how far behind live the item was:
-            // a window closed with ENDLIST is a finite asset whose seekable end IS the playhead, so that
-            // distance reads zero and the rejoin aims at the edge. Measured doing exactly that, and it
-            // discards the rewind the viewer just spent the whole outage keeping.
+            // ENDLIST makes the old item's edge the held frame. Only the producer
+            // can say how much new media is available before we replace that item.
+            // AE#446 measured recoveryRejoinPosition reading zero distance here,
+            // joining the edge and discarding the rewind the viewer had kept.
+            // When fresh media clears HOLD-BACK plus one segment past the held frame, drop
+            // the override so AVPlayer joins the latest edge minus HOLD-BACK on load instead
+            // of pinning a mid-burst snapshot. It joins at a segment start, at most one
+            // segment before the target, so that margin is what keeps it from replaying.
+            // Otherwise keep the held frame so DVR, opt-out and short outages never seek
+            // backward.
             let heldPosition = currentTime
+            let catchUpTarget = liveCatchUpTarget(after: heldPosition)
+            let overridePosition: Double? = catchUpTarget == nil && heldPosition > 0 ? heldPosition : nil
             EngineLog.emit(
                 "[AetherEngine] #446 the window ran out and the source is delivering again; swapping "
-                + "the item so the session is live once more, at \(String(format: "%.2f", heldPosition))s, "
-                + "the place it held",
+                + (catchUpTarget.map {
+                    "the item to the live edge (target \(String(format: "%.2f", $0))s, held \(String(format: "%.2f", heldPosition))s)"
+                } ?? "the item at \(String(format: "%.2f", heldPosition))s, the place it held"),
                 category: .engine)
             session.clearLiveOutageEndlist()
             liveRejoinAuditUntil = Date().addingTimeInterval(20)
             liveRejoinAuditLastEmit = nil
+            let oldItem = nativeHost?.itemGeneration
             reloadStalledConsumerItem(position: heldPosition, allowPausedConsumer: true,
-                                      liveRejoinOverride: heldPosition > 0 ? heldPosition : nil)
+                                      liveRejoinOverride: overridePosition)
+            if let host = nativeHost, host.itemGeneration != oldItem {
+                if let catchUpTarget {
+                    // The new playlist can grow during the swap. Report the target at
+                    // hand-off, just as the pause clamp reports its requested position.
+                    liveResumeClamped.send(LiveResumeClamp(
+                        skippedSeconds: catchUpTarget - heldPosition, behindLiveSeconds: 0, cause: .outage))
+                } else if shouldCatchUpLive {
+                    liveCatchUpAfterOutageSwap = (host.itemGeneration, currentSeekGeneration, heldPosition)
+                }
+            }
             return true
         }
         guard liveOutageResumeWatcher == nil else { return true }
@@ -5561,6 +5685,15 @@ public final class AetherEngine: ObservableObject {
         }
         settleHeldExternalPlaybackEdgeBeforeFreshLoad(enteredAsRebuild: enteredAsRebuild)
         loadKeepsDynamicRange = keepsDynamicRange
+        // A rebuild or reroute continues the same session, so it keeps the slot's item. Its host stops
+        // here though, and a handed-over or queued item with it, so the item is prepared again afterwards.
+        let carriedPreload = keepsDynamicRange ? takePreloadAcrossRebuild() : nil
+        defer { if let carriedPreload { restorePreloadAfterRebuild(carriedPreload) } }
+        if !keepsDynamicRange {
+            dropPreload()
+            endOfItemWait = nil
+            fallbackAdvanceHop = nil
+        }
         let attempt = LoadAttempt()
         defer { if let gen = attempt.generation { waitingLoadGenerations.remove(gen) } }
         do {
@@ -5808,6 +5941,8 @@ public final class AetherEngine: ObservableObject {
         }
         loadedURL = url
         loadedOptions = options
+        // AE#1260: a rebuild of the same source declares the box the first session showed.
+        if !loadKeepsDynamicRange { detectedPictureArea = nil }
         bitstreamCheckedTransports = [:]
         bitstreamContinuousAudio = nil
         // AE#792: a fresh store per load, so a header rotated on the previous session can never reach
@@ -6466,72 +6601,24 @@ public final class AetherEngine: ObservableObject {
             if Self.loadDisplayCriteriaAction(engineWritesCriteria: options.engineWritesDisplayCriteria, audioOnlyPath: true) == .clearStale {
                 resetDisplayCriteriaRespectingOthers()
             }
-            // Read codec before closing the probe; custom sources always use FFmpeg (AVPlayer can't consume a custom demuxer).
-            let audioCodecID: AVCodecID = (probeOpened && resolvedInitialAudio >= 0)
-                ? (probe.stream(at: resolvedInitialAudio)?.pointee.codecpar.pointee.codec_id ?? AV_CODEC_ID_NONE)
-                : AV_CODEC_ID_NONE
-            // AE#764: AVPlayer reads the source's own STREAMINFO here, so a FLAC with blocks under
-            // CoreMedia's floor goes to libavcodec rather than failing to open.
-            let flacBlocksTooSmall = probeOpened && resolvedInitialAudio >= 0
-                && (probe.stream(at: resolvedInitialAudio).map {
-                    FLACStreamInfo.coreMediaRejectsSource(UnsafePointer($0.pointee.codecpar))
-                } ?? false)
-            let flacSeeksMisplaced = Self.coreMediaMisplacesSeeks(
-                codecID: audioCodecID, containerFormatName: probeOpened ? probe.containerFormatName : nil)
-            // AE#1047: an AAC whose layout lives in a PCE opens on AVPlayer and ends at 0 s.
-            let aacLayoutInPCE = probeOpened && resolvedInitialAudio >= 0
-                && (probe.stream(at: resolvedInitialAudio).map {
-                    AACAudioSpecificConfig.coreMediaRejects(UnsafePointer($0.pointee.codecpar))
-                } ?? false)
-            let containerUnreadable = !Self.avPlayerReadsAudioContainer(probeOpened ? probe.containerFormatName : nil)
-            // AE#1196: AVPlayer would fetch this URL itself, and follow a redirect, without the
-            // host's proxy configurations.
-            let proxied = !isCustomSource && EngineNetwork.keepsFromAVPlayer(url)
-            // AE#946: AVPlayer times every fixed-blocksize FLAC frame by STREAMINFO's max_blocksize, so a
-            // stream whose frames are smaller runs its clock past the real length or fails. Peeked only
-            // when AVPlayer would otherwise get the stream.
-            let flacFrameBlockSize: UInt16? = audioCodecID == AV_CODEC_ID_FLAC
-                && Self.audioOnlyUsesAVPlayer(
-                    codecID: audioCodecID, isCustomSource: isCustomSource,
-                    flacBlocksTooSmall: flacBlocksTooSmall, flacFramesMistimed: false,
-                    flacSeeksMisplaced: flacSeeksMisplaced, containerUnreadable: containerUnreadable,
-                    proxied: proxied, preferred: options.preferredDecodePath)
-                ? Self.firstFLACFrameBlockSize(demuxer: probe, streamIndex: resolvedInitialAudio)
-                : nil
-            let flacDeclaredMax = probe.stream(at: resolvedInitialAudio)
-                .flatMap { FLACStreamInfo.blockSizes(UnsafePointer($0.pointee.codecpar))?.max }
-            let flacFramesMistimed = flacFrameBlockSize.map { size in
-                probe.stream(at: resolvedInitialAudio).map {
-                    FLACStreamInfo.coreMediaMistimesFrames(UnsafePointer($0.pointee.codecpar), frameBlockSize: size)
-                } ?? false
-            } ?? false
-            // AVPlayer decodes; only the FFmpeg host can hand the receiver the undecoded stream.
-            let audioPar = probe.stream(at: resolvedInitialAudio)?.pointee.codecpar
-            let audioProfile = audioPar?.pointee.profile ?? AV_PROFILE_UNKNOWN
+            // The policy reads what these two checks find, so both run before the route is decided.
+            let audioPar = (probeOpened && resolvedInitialAudio >= 0)
+                ? probe.stream(at: resolvedInitialAudio)?.pointee.codecpar : nil
             let audioRate = Int(audioPar?.pointee.sample_rate ?? 0)
             await resolveBitstreamContinuousAudio()
             await checkBitstreamTransport(
-                for: bitstreamPolicy.candidate(for: audioCodecID, profile: audioProfile, sampleRate: audioRate),
+                for: bitstreamPolicy.candidate(for: audioPar?.pointee.codec_id ?? AV_CODEC_ID_NONE,
+                                               profile: audioPar?.pointee.profile ?? AV_PROFILE_UNKNOWN,
+                                               sampleRate: audioRate),
                 sourceSampleRate: audioRate)
-            let passthroughTakesFFmpeg = bitstreamPolicy.codec(for: audioCodecID, profile: audioProfile,
-                                                               sampleRate: audioRate) != nil
-            let useNativeAudio = !passthroughTakesFFmpeg && Self.audioOnlyUsesAVPlayer(
-                codecID: audioCodecID, isCustomSource: isCustomSource,
-                flacBlocksTooSmall: flacBlocksTooSmall, flacFramesMistimed: flacFramesMistimed,
-                flacSeeksMisplaced: flacSeeksMisplaced, aacLayoutInPCE: aacLayoutInPCE,
-                containerUnreadable: containerUnreadable, proxied: proxied,
-                preferred: options.preferredDecodePath)
-            // Named only when it decided the route (AVPlayer otherwise), so a host can tell its
-            // preference arrived.
-            let hostAskedSoftware = !useNativeAudio && Self.audioOnlyUsesAVPlayer(
-                codecID: audioCodecID, isCustomSource: isCustomSource,
-                flacBlocksTooSmall: flacBlocksTooSmall, flacFramesMistimed: flacFramesMistimed,
-                flacSeeksMisplaced: flacSeeksMisplaced, aacLayoutInPCE: aacLayoutInPCE,
-                containerUnreadable: containerUnreadable, proxied: proxied, preferred: .automatic)
-            let mistimedNote = flacFramesMistimed
-                ? " (FLAC frames carry \(flacFrameBlockSize ?? 0) samples, STREAMINFO declares \(flacDeclaredMax ?? 0), AE#946)"
-                : ""
-            EngineLog.emit("[AetherEngine] audio dispatch: codec=\(audioCodecID.rawValue) -> \(useNativeAudio ? "AVPlayer" : "FFmpeg")\(flacBlocksTooSmall ? " (FLAC min_blocksize below CoreMedia's floor)" : "")\(mistimedNote)\(flacSeeksMisplaced ? " (raw FLAC, CoreMedia misplaces its seeks, AE#946)" : "")\(aacLayoutInPCE ? " (AAC layout in a PCE, CoreMedia refuses it, AE#1047)" : "")\(containerUnreadable && Self.avPlayerCanDecodeAudio(audioCodecID) ? " (container \(probe.containerFormatName ?? "?") is not one AVPlayer opens)" : "")\(proxied && Self.avPlayerCanDecodeAudio(audioCodecID) ? " (host behind EngineNetwork.proxyConfigurations, AE#1196)" : "")\(hostAskedSoftware ? " (host asked for the software path, #461)" : "")\(passthroughTakesFFmpeg ? " (bitstream passthrough)" : "")", category: .engine)
+            let route = Self.audioOnlyRoute(
+                probe: probe, probeOpened: probeOpened, streamIndex: resolvedInitialAudio,
+                isCustomSource: isCustomSource, url: url, preferred: options.preferredDecodePath,
+                bitstreamPassthrough: bitstreamPolicy)
+            currentAudioOnlyFormat = probeOpened
+                ? Self.preloadAudioFormat(demuxer: probe, streamIndex: resolvedInitialAudio) : nil
+            let useNativeAudio = route.useNativeAudio
+            EngineLog.emit("[AetherEngine] audio dispatch: codec=\(route.audioCodecID.rawValue) -> \(useNativeAudio ? "AVPlayer" : "FFmpeg")\(route.dispatchLogNote)", category: .engine)
             // A preserved video NativeAVPlayerHost from a native->native reload must be released before an audio
             // session; otherwise the old AVPlayer stays alive in currentAVPlayer and the volume setter writes into it.
             if nativeHost != nil {
@@ -7771,6 +7858,8 @@ public final class AetherEngine: ObservableObject {
 
     public func play() {
         recordTransportDuringRebuild(playing: true)
+        // AE#1288: the item ended and the next one is still preparing. It starts playing once it is there.
+        if noteTransportDuringEndOfItemWait(playing: true) { return }
         if deferPlayForInterruption() { return }
         if Self.playWaitsForLoad(state: state, loadInFlight: loadInFlight,
                                  sessionPreservingReload: sessionPreservingReloadInFlight) {
@@ -7815,6 +7904,10 @@ public final class AetherEngine: ObservableObject {
         playDeferredByInterruption = false
         playRequestedDuringLoad = false
         userPauseCount &+= 1
+        // AE#1288: the next item, still preparing, then starts paused.
+        _ = noteTransportDuringEndOfItemWait(playing: false)
+        pendingLiveCatchUp = nil
+        liveCatchUpAfterOutageSwap = nil
         activeTransportHost?.pause()
         isBuffering = false
         // Paused while backgrounded: the background funnel decides (audit LIF-R201). From `.playing`
@@ -7841,6 +7934,10 @@ public final class AetherEngine: ObservableObject {
             isPlaying = nativeHost.isEffectivelyPlaying
         } else {
             isPlaying = (state == .playing)
+        }
+        if let wait = endOfItemWait, wait.generation == loadGeneration {
+            if wait.resumesPlaying { pause() } else { play() }
+            return
         }
         // AE#1117: a second press during the load takes back the play the first one left waiting.
         if playRequestedDuringLoad,
@@ -9003,6 +9100,9 @@ public final class AetherEngine: ObservableObject {
 
     public func stop(resetDisplayCriteria: Bool = true, finalTeardown: Bool? = nil) {
         cancelPendingAudioSelection()
+        dropPreload()
+        endOfItemWait = nil
+        fallbackAdvanceHop = nil
         releaseHeldPicture(reason: "stop")
         releaseOutgoingPicture(reason: "stop")
         nextLoadRequestsInPlaceItemHandover = false
@@ -10783,6 +10883,8 @@ public final class AetherEngine: ObservableObject {
         liveOutageResumeWatcher?.cancel()
         liveOutageResumeWatcher = nil
         liveOutageSourceGivenUp = false
+        pendingLiveCatchUp = nil
+        liveCatchUpAfterOutageSwap = nil
         liveReloadWatchdogTask?.cancel()
         liveReloadWatchdogTask = nil
         // Audit CORE-1: the #65/#93 recovery rungs belong to the session being torn down. Left
@@ -10896,7 +10998,7 @@ public final class AetherEngine: ObservableObject {
         for entry in scrubThumbs {
             Task { await entry.extractor.shutdown() }
         }
-        scrubToneMapper.reset()
+        scrubToneMapper.resetInBackground()
 
         softwareCancellables.removeAll()
         stopNowPlayingPublisher(clearCard: false)
@@ -10933,7 +11035,7 @@ public final class AetherEngine: ObservableObject {
         audioHost = nil
 
         // AVPlayer audio host is KEPT alive (MPNowPlayingSession must persist). Mark inactive; next audio load
-        // reuses via replaceCurrentItem.
+        // reuses it and swaps the items of its queue player.
         audioNativeCancellables.removeAll()
         audioAVPlayerActive = false
         audioAVPlayerHost?.stop()
@@ -11096,19 +11198,32 @@ public final class AetherEngine: ObservableObject {
     }
 }
 
-/// AE#444 follow-up (Sodalite#104): what a resume after a long pause had to do, for a host that wants
-/// to say so.
+/// How far a resume moved after a pause or a live-only interruption.
 public struct LiveResumeClamp: Sendable, Equatable {
-    /// Seconds the playhead was moved FORWARD: the content the sliding window took while the session
-    /// was paused, which is what the viewer does not get to see.
+    /// Seconds skipped by the resume. An outage swap reports the target at hand-off,
+    /// before the replacement item chooses its starting segment.
     public let skippedSeconds: Double
     /// How far behind the live edge the resumed position is. Zero when the clamp was an edge snap,
     /// which is what a live-only session with no DVR window gets.
     public let behindLiveSeconds: Double
 
-    public init(skippedSeconds: Double, behindLiveSeconds: Double) {
+    /// Why the resume moved (AE#1304). A host that words its notice after a pause ("the pause
+    /// outlasted the buffer") reads this, since a stall or an outage moves a viewer who never paused.
+    public let cause: Cause
+
+    public enum Cause: Sendable, Equatable {
+        /// Play after a pause found the position outside the window (AE#444).
+        case pause
+        /// A live-only session caught up after the source ran dry and handed over a backlog.
+        case stall
+        /// A live-only session caught up when a window closed by a source outage was replaced.
+        case outage
+    }
+
+    public init(skippedSeconds: Double, behindLiveSeconds: Double, cause: Cause = .pause) {
         self.skippedSeconds = skippedSeconds
         self.behindLiveSeconds = behindLiveSeconds
+        self.cause = cause
     }
 }
 

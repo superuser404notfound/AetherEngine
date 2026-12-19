@@ -37,7 +37,9 @@ struct Issue1113OutgoingPictureTests {
         let tile = AetherStillView(frame: CGRect(x: 0, y: 0, width: 320, height: 180))
         #expect(await engine.holdOutgoingPicture(on: tile))
         #expect(tile.isHoldingStill)
-        #expect(engine.state == .paused)
+        // The fixture runs 4 s and plays from the load, so a loaded runner can reach its end before
+        // the hold (44 s for this test in a full suite run, state `.ended`). Either way nothing plays on.
+        #expect([.paused, .ended].contains(engine.state), "state \(engine.state)")
         #expect(engine.outgoingPictureLastRoute == "software renderer")
 
         // Software to native: the hold watches the engine's first-frame edge, not one host's.

@@ -288,7 +288,8 @@ final class Issue684PumpJoinSpentTests: XCTestCase {
         let lines = text[gateStart.upperBound..<gateEnd.lowerBound]
             .split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
         let snapshots = lines.indices.filter { lines[$0].contains("= liveCushionSnapshot()") }
-        XCTAssertEqual(snapshots.count, 2, "the loop's read and the timed-out re-read")
+        XCTAssertEqual(snapshots.count, 4,
+                       "the loop's read, the timed-out re-read, and the connect-backlog hold's look and serve")
         for index in snapshots {
             XCTAssertTrue(lines[index - 1].contains("liveCadencePolicy?.joinIsSpent"),
                           "snapshot at gate line \(index) is not preceded by the spent read: \(lines[index - 1])")
