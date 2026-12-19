@@ -2991,7 +2991,7 @@ public final class Demuxer: @unchecked Sendable {
     /// GOTCHA: av_find_best_stream skips streams with no channels/sample_rate (live MPEG-TS
     /// probe may leave them that way). Use `firstAudioStreamIndexByType` as fallback.
     var audioStreamIndex: Int32 {
-        answeredFromStreams(\.audioStreamIndex) { Self.bestStreamIndex($0, AVMEDIA_TYPE_AUDIO) }
+        answeredFromStreams(\.audioStreamIndex) { Self.bestAudioStreamIndex($0) }
     }
 
     /// First audio stream by codec_type regardless of codecpar completeness.
@@ -3047,7 +3047,36 @@ public final class Demuxer: @unchecked Sendable {
         for i in 0..<Int(ctx.pointee.nb_streams) {
             guard let stream = ctx.pointee.streams[i],
                   let codecpar = stream.pointee.codecpar,
-                  codecpar.pointee.codec_type == AVMEDIA_TYPE_AUDIO else { continue }
+                  codecpar.pointee.codec_type == AVMEDIA_TYPE_AUDIO,
+                  !Self.isUnidentifiedAudio(codecID: codecpar.pointee.codec_id,
+                                            codecType: codecpar.pointee.codec_type) else { continue }
+            return Int32(i)
+        }
+        return -1
+    }
+
+    /// An audio stream libavformat never put a name to: Matroska with a CodecID it does not know, a
+    /// transport stream type with no codec behind it. It carries `AV_CODEC_ID_NONE` after the probe,
+    /// nothing can decode it, and the track list showed it as "Track N (none)" (AE#1301). It stays in
+    /// the container and out of every list, pick and fallback. The live AAC repair cannot rescue it
+    /// either, since that one needs the codec id to already say AAC.
+    static func isUnidentifiedAudio(codecID: AVCodecID, codecType: AVMediaType) -> Bool {
+        codecType == AVMEDIA_TYPE_AUDIO && codecID == AV_CODEC_ID_NONE
+    }
+
+    /// `av_find_best_stream` ranks the default disposition first and never asks for a codec, so a
+    /// container that flags its unidentified track default hands that one back (AE#1301). Then the
+    /// first identified audio stream with parameters takes its place.
+    private static func bestAudioStreamIndex(_ ctx: UnsafeMutablePointer<AVFormatContext>) -> Int32 {
+        let best = bestStreamIndex(ctx, AVMEDIA_TYPE_AUDIO)
+        guard best >= 0, let codecpar = ctx.pointee.streams[Int(best)]?.pointee.codecpar,
+              isUnidentifiedAudio(codecID: codecpar.pointee.codec_id,
+                                  codecType: codecpar.pointee.codec_type) else { return best }
+        for i in 0..<Int(ctx.pointee.nb_streams) {
+            guard let par = ctx.pointee.streams[i]?.pointee.codecpar,
+                  par.pointee.codec_type == AVMEDIA_TYPE_AUDIO,
+                  par.pointee.codec_id != AV_CODEC_ID_NONE,
+                  par.pointee.sample_rate > 0, par.pointee.ch_layout.nb_channels > 0 else { continue }
             return Int32(i)
         }
         return -1
@@ -3059,7 +3088,9 @@ public final class Demuxer: @unchecked Sendable {
         for i in 0..<Int(ctx.pointee.nb_streams) {
             guard let stream = ctx.pointee.streams[i],
                   let codecpar = stream.pointee.codecpar,
-                  codecpar.pointee.codec_type == type else { continue }
+                  codecpar.pointee.codec_type == type,
+                  !Self.isUnidentifiedAudio(codecID: codecpar.pointee.codec_id,
+                                            codecType: codecpar.pointee.codec_type) else { continue }
             tracks.append(trackInfo(from: stream, index: i))
         }
         return tracks
@@ -3098,7 +3129,7 @@ public final class Demuxer: @unchecked Sendable {
         guard let ctx = formatContext else { return TrackSnapshot() }
         return TrackSnapshot(
             videoStreamIndex: bestVideoStreamIndexLocked(ctx),
-            audioStreamIndex: Self.bestStreamIndex(ctx, AVMEDIA_TYPE_AUDIO),
+            audioStreamIndex: Self.bestAudioStreamIndex(ctx),
             firstAudioStreamIndexByType: Self.firstAudioStreamIndexByType(ctx),
             audioTracks: trackInfos(in: ctx, ofType: AVMEDIA_TYPE_AUDIO),
             subtitleTracks: trackInfos(in: ctx, ofType: AVMEDIA_TYPE_SUBTITLE),
