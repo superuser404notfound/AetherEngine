@@ -60,8 +60,8 @@ private final class ManualDeadline: SurveyDeadline, @unchecked Sendable {
     }
 }
 
-/// A source whose first request blocks until released and ignores cancellation, the way a decode
-/// stuck on a network read does. `firstAsked` resolves once that request has started.
+/// A source whose requests block until released and ignore cancellation, the way a decode stuck on a
+/// network read does. One request at a time, as the survey asks; `firstAsked` yields once one started.
 private final class StuckStills: StillSource, @unchecked Sendable {
     private let lock = NSLock()
     private var release: CheckedContinuation<Void, Never>?
