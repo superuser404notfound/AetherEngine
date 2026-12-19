@@ -52,6 +52,10 @@ jobs:
           swift --version
           xcodebuild -version
 
+      # An empty split would turn --skip into a skip of everything.
+      - name: Check the tier split
+        run: python3 Scripts/test-tiers.py check
+
       - name: swift build --build-tests
         run: swift build --build-tests
 
@@ -115,6 +119,10 @@ jobs:
           path: ~/Library/Caches/org.swift.swiftpm/repositories
           key: swiftpm-repos-${{ hashFiles('Package.resolved') }}
           restore-keys: swiftpm-repos-
+
+      # An empty split would turn --skip into a skip of everything.
+      - name: Check the tier split
+        run: python3 Scripts/test-tiers.py check
 
       - name: swift build --build-tests (all traits)
         run: swift build --enable-all-traits --build-tests

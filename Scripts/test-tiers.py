@@ -50,11 +50,12 @@ EXTENSION = re.compile(r"^(?:(?:public|internal|private|fileprivate)\s+)*extensi
 FREE_TEST = re.compile(r"^@Test\b[^\n]*?\bfunc\s+([A-Za-z_]\w*)", re.M)
 
 
+# One pass, so a string holding "/*" (a Content-Range "bytes 0-3/*") is not read as a comment start.
+TOKEN = re.compile(r'"""(?:.|\n)*?"""|"(?:\\.|[^"\\\n])*"|/\*.*?\*/|//[^\n]*', re.S)
+
+
 def strip_comments_and_strings(src: str) -> str:
-    src = re.sub(r"/\*.*?\*/", " ", src, flags=re.S)
-    src = re.sub(r'"""(?:.|\n)*?"""', '""', src)
-    src = re.sub(r'"(?:\\.|[^"\\\n])*"', '""', src)
-    return re.sub(r"//[^\n]*", "", src)
+    return TOKEN.sub(lambda m: '""' if m.group(0).startswith('"') else " ", src)
 
 
 def classify(root: pathlib.Path):
@@ -80,7 +81,7 @@ def regex(types, free) -> str:
     if alternatives:
         parts.append(rf"{MODULE}\.({'|'.join(alternatives)})(/|\.|$)")
     if free:
-        parts.append(rf"{MODULE}/({'|'.join(sorted(free))})\(")
+        parts.append(rf"{MODULE}\.({'|'.join(sorted(free))})\(")
     return "|".join(parts)
 
 

@@ -9,6 +9,10 @@ Swift Testing reports a red test as `✘ Test "<name>" ... failed after`, and an
 `✘ Test "<name>" recorded an issue ... at <file>:<line>:<col>: <text>`. XCTest reports
 `error: -[<Module>.<Class> <method>] : <text>`.
 
+A pass that crashed or was killed as a hang prints no such line. When `<log>.exit` exists and holds a
+non-zero status but the log names no red test, the report lists that pass on its own, so a crash
+never reads as a green run.
+
 Usage: flake-census.py <title> <log>...   (prints Markdown; exit 0 even when tests were red)
 """
 import collections
@@ -43,14 +47,23 @@ def main(argv):
     title, logs = argv[1], argv[2:]
     seen = collections.Counter()
     places = {}
+    unexplained = []
     for log in logs:
-        for name, place in red_tests(pathlib.Path(log).read_text(errors="replace")).items():
+        red = red_tests(pathlib.Path(log).read_text(errors="replace"))
+        for name, place in red.items():
             seen[name] += 1
             places.setdefault(name, place)
+        status_file = pathlib.Path(log + ".exit")
+        status = status_file.read_text().strip() if status_file.exists() else "0"
+        if status != "0" and not red:
+            reason = "killed as a hang (watchdog)" if status == "124" else f"exit {status}, likely a crash"
+            unexplained.append(f"- `{pathlib.Path(log).name}`: {reason}, no red test named. Read the log.")
     lines = [f"### {title}", ""]
-    if not seen:
+    if unexplained:
+        lines += ["Passes that ended without naming a red test:", *unexplained, ""]
+    if not seen and not unexplained:
         lines.append(f"All {len(logs)} runs green.")
-    else:
+    elif seen:
         lines += [f"{len(seen)} red test(s) across {len(logs)} run(s).", "",
                   "| Test | Red in | First issue at |", "|---|---|---|"]
         for name, count in seen.most_common():

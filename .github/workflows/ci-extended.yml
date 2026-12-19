@@ -80,9 +80,12 @@ jobs:
 
       - name: Three passes
         run: |
+          # The step shell runs with -e, so each pass records its exit instead of ending the loop.
           for pass in 1 2 3; do
-            Scripts/ci-hang-watchdog.sh 25 Scripts/ci-test-tiers.sh > "census-$pass.log" 2>&1
-            echo "pass $pass exit $?"
+            status=0
+            Scripts/ci-hang-watchdog.sh 25 Scripts/ci-test-tiers.sh > "census-$pass.log" 2>&1 || status=$?
+            echo "$status" > "census-$pass.log.exit"
+            echo "pass $pass exit $status"
           done
 
       - name: Report
