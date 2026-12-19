@@ -10998,7 +10998,7 @@ public final class AetherEngine: ObservableObject {
         for entry in scrubThumbs {
             Task { await entry.extractor.shutdown() }
         }
-        scrubToneMapper.reset()
+        scrubToneMapper.resetInBackground()
 
         softwareCancellables.removeAll()
         stopNowPlayingPublisher(clearCard: false)
