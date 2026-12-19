@@ -265,14 +265,19 @@ struct LiveLoopbackRecoveryTests {
         let stallReport = engine.$isBuffering.sink { buffering in
             MainActor.assumeIsolated {
                 // The rendered time keeps the first gate's brief wait (3.99 s on CI) from counting.
-                guard !outage, buffering, seen.held == nil, host.renderedTime > 5,
-                      let duration = engine.liveTargetDurationSeconds else { return }
+                guard !outage, buffering, seen.held == nil, host.renderedTime > 5 else { return }
+                // A missing duration leaves the bar unreachable; the test's #require below reports it.
+                let duration = engine.liveTargetDurationSeconds ?? .nan
                 seen.held = host.renderedTime
                 seen.itemAtStall = host.itemGeneration
                 seen.seekGenerationBefore = engine.currentSeekGeneration
                 seen.landingBar = host.renderedTime + (mode == .liveOnly ? duration : 1)
-                feed.release(upTo: stage2)
-                seen.realTime = Self.deliverInRealTime(after: 28, bytes: bytes) { feed.release(upTo: $0) }
+                // @Published reports in willSet, before the engine's didSet arms the catch-up, so the
+                // backlog follows in the next main-actor turn, as it did when the test task sent it.
+                Task { @MainActor in
+                    feed.release(upTo: stage2)
+                    seen.realTime = Self.deliverInRealTime(after: 28, bytes: bytes) { feed.release(upTo: $0) }
+                }
             }
         }
         // The landing and the settled place are sampled on the engine's published times for the same
