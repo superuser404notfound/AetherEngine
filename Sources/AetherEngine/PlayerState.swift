@@ -883,8 +883,9 @@ public struct LoadOptions: Sendable, Equatable {
         get { !audioBitstreamPassthroughCodecs.isEmpty }
         set {
             guard newValue else { audioBitstreamPassthroughCodecs = []; return }
+            let wasEmpty = audioBitstreamPassthroughCodecs.isEmpty
             audioBitstreamPassthroughCodecs.formUnion(BitstreamCodec.compressed)
-            if legacyBitstreamLossless { audioBitstreamPassthroughCodecs.formUnion(BitstreamCodec.lossless) }
+            if wasEmpty, legacyBitstreamLossless { audioBitstreamPassthroughCodecs.formUnion(BitstreamCodec.lossless) }
         }
     }
 
@@ -892,7 +893,10 @@ public struct LoadOptions: Sendable, Equatable {
     /// passthrough is on: true adds `BitstreamCodec.lossless` to a set that is not empty, false takes it out.
     @available(*, deprecated, message: "Use audioBitstreamPassthroughCodecs")
     public var audioBitstreamPassthroughLossless: Bool {
-        get { legacyBitstreamLossless || audioBitstreamPassthroughCodecs.isSuperset(of: BitstreamCodec.lossless) }
+        get {
+            audioBitstreamPassthroughCodecs.isEmpty ? legacyBitstreamLossless
+                : audioBitstreamPassthroughCodecs.isSuperset(of: BitstreamCodec.lossless)
+        }
         set {
             legacyBitstreamLossless = newValue
             guard !audioBitstreamPassthroughCodecs.isEmpty else { return }
@@ -902,7 +906,8 @@ public struct LoadOptions: Sendable, Equatable {
     }
 
     /// The deprecated lossless switch as the host last set it. Lossless set first and passthrough after
-    /// still sends TrueHD and DTS-HD, as it did when the two were separate flags.
+    /// still sends TrueHD and DTS-HD, as it did when the two were separate flags. It only counts while the
+    /// set is empty: a set the host wrote itself is never widened by it.
     var legacyBitstreamLossless = false
 
     /// How a 3D source is presented where the system shows stereo (visionOS; elsewhere every source plays
