@@ -2788,7 +2788,9 @@ public final class AetherEngine: ObservableObject {
     /// it was decided. The swap fires on the first segment the source cuts again, and the rest of a
     /// burst lands tens of milliseconds later (measured: decision at 12:00:20.325, ten segments cut
     /// from .360 to .377), so the fresh item gets the stall's catch-up once it plays.
-    var liveCatchUpAfterOutageSwap: (item: Int, held: Double)?
+    /// `seek` is the generation at the swap. The swap's AE#454 fallback seek may replay once on top
+    /// of it; any further seek is the viewer's and retires the mark.
+    var liveCatchUpAfterOutageSwap: (item: Int, seek: UInt64, held: Double)?
     /// AE#446 round 3: the source read behind that poll has been given up, so the poll cannot come
     /// true. Set when the engine hands the session to the host; cleared with the session.
     var liveOutageSourceGivenUp = false
@@ -4568,7 +4570,7 @@ public final class AetherEngine: ObservableObject {
                     liveResumeClamped.send(LiveResumeClamp(
                         skippedSeconds: catchUpTarget - heldPosition, behindLiveSeconds: 0, cause: .outage))
                 } else if shouldCatchUpLive {
-                    liveCatchUpAfterOutageSwap = (host.itemGeneration, heldPosition)
+                    liveCatchUpAfterOutageSwap = (host.itemGeneration, currentSeekGeneration, heldPosition)
                 }
             }
             return true

@@ -1916,6 +1916,11 @@ extension AetherEngine {
                 if status == .playing { self.hasRenderedFirstFrameMirror.set(true) }
                 // Reconcile state with external transport commands (AVKit bar, Control Center, hardware button); without this togglePlayPause() is a no-op (swallowed press). .waitingToPlayAtSpecifiedRate maps to .playing so the icon doesn't flicker on rebuffer.
                 if status == .paused { self.pendingLiveCatchUp = nil }
+                // A fresh item reports .paused while it loads with the intent still to play, so only
+                // a pause the viewer made (AVKit bar, Control Center) drops an outage swap's mark.
+                if status == .paused, host?.transportIntentIsPlaying == false {
+                    self.liveCatchUpAfterOutageSwap = nil
+                }
                 // isBuffering only once playback has started (not during initial load spin-up).
                 let startedPlaying = self.state == .playing || self.state == .paused
                 self.isBuffering = startedPlaying

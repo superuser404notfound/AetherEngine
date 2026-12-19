@@ -36,12 +36,12 @@ struct LiveLoopbackRecoveryTests {
         let engine = try AetherEngine()
         engine.adoptSessionLiveness(from: LoadOptions(isLive: true))
         engine.pendingLiveCatchUp = (1, engine.currentSeekGeneration, 4, .stall)
-        engine.liveCatchUpAfterOutageSwap = (1, 4)
+        engine.liveCatchUpAfterOutageSwap = (1, engine.currentSeekGeneration, 4)
         engine.pause()
         #expect(engine.pendingLiveCatchUp == nil)
         #expect(engine.liveCatchUpAfterOutageSwap == nil)
         engine.pendingLiveCatchUp = (1, engine.currentSeekGeneration, 4, .stall)
-        engine.liveCatchUpAfterOutageSwap = (1, 4)
+        engine.liveCatchUpAfterOutageSwap = (1, engine.currentSeekGeneration, 4)
         engine.stop()
         #expect(engine.pendingLiveCatchUp == nil)
         #expect(engine.liveCatchUpAfterOutageSwap == nil)
@@ -238,11 +238,14 @@ struct LiveLoopbackRecoveryTests {
         // the last cut. A slow start spends that margin and the window closes instead, so
         // waiting for the stall alone hung until the time limit. Either path must keep the
         // contract below, so the test follows the one the engine took.
+        // The close can also come before the refresh lands, when a slow start leaves the source
+        // quiet that long. The window then runs out with the refresh 3.9 s old, the source counts
+        // as back, and the item is swapped at once with no watcher (seen in a full-suite run).
         try await waitFor {
-            engine.liveOutageResumeWatcher != nil
+            engine.liveOutageResumeWatcher != nil || host.itemGeneration != item
                 || (!outage && engine.isBuffering && host.renderedTime > 5)
         }
-        let viaOutage = engine.liveOutageResumeWatcher != nil
+        let viaOutage = engine.liveOutageResumeWatcher != nil || host.itemGeneration != item
         let held = host.renderedTime
         let seekGenBefore = engine.currentSeekGeneration
         let duration = try #require(engine.liveTargetDurationSeconds)
@@ -368,11 +371,12 @@ struct LiveLoopbackRecoveryTests {
         let item = host.itemGeneration
         try await waitFor { host.renderedTime > 2.5 }
         origin.release(upTo: stage1Refresh)
-        // Same race with the outage close as the custom-reader stall leg above.
+        // Same race with the outage close as the custom-reader stall leg above, all three ways.
         try await waitFor {
-            engine.liveOutageResumeWatcher != nil || (engine.isBuffering && host.renderedTime > 5)
+            engine.liveOutageResumeWatcher != nil || host.itemGeneration != item
+                || (engine.isBuffering && host.renderedTime > 5)
         }
-        let viaOutage = engine.liveOutageResumeWatcher != nil
+        let viaOutage = engine.liveOutageResumeWatcher != nil || host.itemGeneration != item
         let held = host.renderedTime
         let seekGenBefore = engine.currentSeekGeneration
         let duration = try #require(engine.liveTargetDurationSeconds)
@@ -393,7 +397,7 @@ struct LiveLoopbackRecoveryTests {
         }
         let settled = host.avPlayer.currentTime().seconds
         let jumps = engine.currentSeekGeneration - seekGenBefore
-        let pendingAfter = engine.pendingLiveCatchUp != nil
+        let pendingAfter = engine.pendingLiveCatchUp != nil || engine.liveCatchUpAfterOutageSwap != nil
         let summary = Comment(rawValue:
             "http viaOutage=\(viaOutage) held=\(String(format: "%.2f", held)) "
             + "edge=\(String(format: "%.2f", edgeAtLanding)) itemEdge=\(String(format: "%.2f", itemEdgeAtLanding)) "
@@ -402,7 +406,9 @@ struct LiveLoopbackRecoveryTests {
         #expect((host.itemGeneration != item) == viaOutage, summary)
         #expect(movedToLive, summary)
         #expect(landed < edgeAtLanding, summary)
-        #expect(jumps == (viaOutage ? 0 : 1), summary)
+        // The outage path may seek twice over (the AE#454 fallback, then a catch-up after a swap
+        // that beat its backlog); the custom-reader test above says why the count is the stall's.
+        if !viaOutage { #expect(jumps == 1, summary) }
         #expect(!pendingAfter, summary)
         // A second catch-up is a seek or a second event, both counted above. This bound only says the
         // playhead did not go to the next target, a whole backlog on, whatever a loaded machine costs

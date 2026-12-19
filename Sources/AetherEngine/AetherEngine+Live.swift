@@ -583,7 +583,8 @@ extension AetherEngine {
         // An outage swap that carried the held place arms the same catch-up once the fresh item
         // plays: after the AE#454 fallback seek it may replay, so that seek cannot retire it.
         if let swap = liveCatchUpAfterOutageSwap {
-            guard let host = nativeHost, host.itemGeneration == swap.item, shouldCatchUpLive else {
+            guard let host = nativeHost, host.itemGeneration == swap.item, shouldCatchUpLive,
+                  currentSeekGeneration &- swap.seek <= 1 else {
                 liveCatchUpAfterOutageSwap = nil
                 return
             }
