@@ -1,6 +1,22 @@
 import AetherLibavcodec
 import Foundation
 
+/// A codec a host lets through to the receiver undecoded (`LoadOptions.audioBitstreamPassthroughCodecs`).
+public enum BitstreamCodec: String, CaseIterable, Sendable, Hashable {
+    case ac3, eac3
+    /// DTS as its core. A DTS-HD track goes as its core too unless `.dtsHD` is in the set.
+    case dts
+    /// DTS-HD MA / HRA, DTS:X included, whole.
+    case dtsHD
+    /// TrueHD, Atmos included, whole.
+    case trueHD
+
+    /// What `audioBitstreamPassthrough` used to send: Dolby Digital, Dolby Digital Plus and the DTS core.
+    public static let compressed: Set<BitstreamCodec> = [.ac3, .eac3, .dts]
+    /// What `audioBitstreamPassthroughLossless` added: TrueHD and DTS-HD whole.
+    public static let lossless: Set<BitstreamCodec> = [.dtsHD, .trueHD]
+}
+
 /// The PCM a codec's bursts travel as: rate and channel count the session has to run at.
 struct BitstreamTransport: Hashable, Sendable, CustomStringConvertible {
     let sampleRate: Int
@@ -8,14 +24,13 @@ struct BitstreamTransport: Hashable, Sendable, CustomStringConvertible {
     var description: String { "\(channels)ch at \(sampleRate) Hz" }
 }
 
-/// Which codecs one load sends to the receiver as IEC 61937 bursts (`LoadOptions.audioBitstreamPassthrough`
-/// and `.audioBitstreamPassthroughLossless`). Every other codec, and these where the route cannot carry
-/// their transport, decodes as without the option.
+/// Which codecs one load sends to the receiver as IEC 61937 bursts (`LoadOptions.audioBitstreamPassthroughCodecs`).
+/// Every other codec, and these where the route cannot carry their transport, decodes as without the option.
 struct BitstreamPassthroughPolicy: Sendable, Equatable {
-    var enabled = false
-    /// TrueHD (MAT, eight channels at 192 kHz) and DTS-HD MA / HRA (type IV, stereo at 192 kHz) whole.
-    /// Without it DTS goes as its core and TrueHD decodes.
-    var lossless = false
+    /// TrueHD goes in MAT over eight channels at 192 kHz, DTS-HD as type IV in stereo at 192 kHz. A DTS-HD
+    /// track without `.dtsHD` goes as its core if `.dts` is in, and decodes otherwise.
+    var codecs: Set<BitstreamCodec> = []
+    var enabled: Bool { !codecs.isEmpty }
     /// DTS-HD over eight channels at 192 kHz (HDMI high bit rate) instead of stereo, through Remote IO.
     /// Fits the DTS:X peaks the stereo transport sends as core. A Samsung HW-Q990F took it, two Denons
     /// (AVR-X1700H, X1800H) took no burst in eight-channel PCM at all (AE#1302). Test-only for now:
@@ -39,18 +54,20 @@ struct BitstreamPassthroughPolicy: Sendable, Equatable {
     /// refuses its frames without a DTS-HD rate, so it decodes, as do source rates the muxer has no
     /// transport for.
     func candidate(for codecID: AVCodecID, profile: Int32 = AV_PROFILE_UNKNOWN, sampleRate: Int) -> SpdifMuxer.Codec? {
-        guard enabled else { return nil }
         let codec: SpdifMuxer.Codec
         switch codecID {
-        case AV_CODEC_ID_AC3: codec = .ac3
-        case AV_CODEC_ID_EAC3: codec = .eac3
+        case AV_CODEC_ID_AC3 where codecs.contains(.ac3): codec = .ac3
+        case AV_CODEC_ID_EAC3 where codecs.contains(.eac3): codec = .eac3
         case AV_CODEC_ID_DTS:
             guard profile != AV_PROFILE_DTS_EXPRESS else { return nil }
-            codec = !lossless || !Self.dtsHDProfiles.contains(profile) ? .dts
-                : dtsHDOverHighBitRate ? .dtsHDHighBitRate : .dtsHD
-        case AV_CODEC_ID_TRUEHD:
-            guard lossless else { return nil }
-            codec = .trueHD
+            if codecs.contains(.dtsHD), Self.dtsHDProfiles.contains(profile) {
+                codec = dtsHDOverHighBitRate ? .dtsHDHighBitRate : .dtsHD
+            } else if codecs.contains(.dts) {
+                codec = .dts
+            } else {
+                return nil
+            }
+        case AV_CODEC_ID_TRUEHD where codecs.contains(.trueHD): codec = .trueHD
         default: return nil
         }
         return SoftwareBitstreamPassthrough.carries(codec, sourceSampleRate: sampleRate) ? codec : nil
@@ -103,4 +120,9 @@ extension SpdifMuxer.Codec {
     func transport(sourceSampleRate: Int) -> BitstreamTransport {
         BitstreamTransport(sampleRate: outputSampleRate(sourceSampleRate: sourceSampleRate), channels: channels)
     }
+}
+
+extension LoadOptions {
+    /// Whether this load lets any codec through undecoded.
+    var sendsAnyBitstream: Bool { !audioBitstreamPassthroughCodecs.isEmpty }
 }

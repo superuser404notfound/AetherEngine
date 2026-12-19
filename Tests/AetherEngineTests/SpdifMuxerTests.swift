@@ -137,7 +137,7 @@ struct SpdifMuxerTests {
 
     @Test("the policy sends the DTS core and keeps TrueHD decoded unless lossless and eight channels")
     func codecChoice() {
-        let core = BitstreamPassthroughPolicy(enabled: true)
+        let core = BitstreamPassthroughPolicy(codecs: BitstreamCodec.compressed)
         #expect(core.codec(for: AV_CODEC_ID_AC3, sampleRate: 48_000) == .ac3)
         #expect(core.codec(for: AV_CODEC_ID_EAC3, sampleRate: 48_000) == .eac3)
         #expect(core.codec(for: AV_CODEC_ID_DTS, profile: AV_PROFILE_DTS_HD_MA, sampleRate: 48_000) == .dts)
@@ -145,7 +145,7 @@ struct SpdifMuxerTests {
         #expect(core.codec(for: AV_CODEC_ID_AAC, sampleRate: 48_000) == nil)
         #expect(BitstreamPassthroughPolicy.off.codec(for: AV_CODEC_ID_AC3, sampleRate: 48_000) == nil)
 
-        let lossless = BitstreamPassthroughPolicy(enabled: true, lossless: true)
+        let lossless = BitstreamPassthroughPolicy(codecs: BitstreamCodec.compressed.union(BitstreamCodec.lossless))
         #expect(lossless.codec(for: AV_CODEC_ID_DTS, profile: AV_PROFILE_DTS, sampleRate: 48_000) == .dts)
         #expect(lossless.codec(for: AV_CODEC_ID_DTS, profile: AV_PROFILE_DTS_HD_MA_X, sampleRate: 48_000) == .dtsHD)
         #expect(lossless.candidate(for: AV_CODEC_ID_TRUEHD, sampleRate: 48_000) == .trueHD)
@@ -178,7 +178,7 @@ struct SpdifMuxerTests {
 
     @Test("DTS-HD goes over eight channels only when asked for, and only once tvOS granted them")
     func dtsHDOverHighBitRate() {
-        var hbr = BitstreamPassthroughPolicy(enabled: true, lossless: true, dtsHDOverHighBitRate: true)
+        var hbr = BitstreamPassthroughPolicy(codecs: BitstreamCodec.compressed.union(BitstreamCodec.lossless), dtsHDOverHighBitRate: true)
         #expect(hbr.candidate(for: AV_CODEC_ID_DTS, profile: AV_PROFILE_DTS_HD_MA_X, sampleRate: 48_000)
                 == .dtsHDHighBitRate)
         #expect(hbr.codec(for: AV_CODEC_ID_DTS, profile: AV_PROFILE_DTS_HD_MA, sampleRate: 48_000) == nil,
@@ -189,19 +189,58 @@ struct SpdifMuxerTests {
         #expect(hbr.codec(for: AV_CODEC_ID_DTS, profile: AV_PROFILE_DTS_HD_MA, sampleRate: 48_000) == .dtsHDHighBitRate)
         #expect(hbr.codec(for: AV_CODEC_ID_DTS, profile: AV_PROFILE_DTS, sampleRate: 48_000) == .dts,
                 "a plain DTS track has nothing for the wide transport")
-        let coreOnly = BitstreamPassthroughPolicy(enabled: true, lossless: false, dtsHDOverHighBitRate: true)
+        let coreOnly = BitstreamPassthroughPolicy(codecs: BitstreamCodec.compressed, dtsHDOverHighBitRate: true)
         #expect(coreOnly.codec(for: AV_CODEC_ID_DTS, profile: AV_PROFILE_DTS_HD_MA, sampleRate: 48_000) == .dts)
         #expect(SpdifMuxer.Codec.dtsHDHighBitRate.channels == 8)
     }
 
     @Test("passthrough leaves DTS Express and source rates without a transport to the decoder")
     func decodesWhatHasNoTransport() {
-        let lossless = BitstreamPassthroughPolicy(enabled: true, lossless: true)
+        let lossless = BitstreamPassthroughPolicy(codecs: BitstreamCodec.compressed.union(BitstreamCodec.lossless))
         #expect(lossless.codec(for: AV_CODEC_ID_DTS, profile: AV_PROFILE_DTS_EXPRESS, sampleRate: 48_000) == nil)
         #expect(lossless.codec(for: TrackInfo(id: 1, name: "", codec: "dts", language: nil, isDefault: true,
                                               sampleRate: 48_000, profile: "DTS Express")) == nil)
         #expect(lossless.codec(for: AV_CODEC_ID_DTS, profile: AV_PROFILE_DTS_96_24, sampleRate: 96_000) == nil)
         #expect(lossless.codec(for: AV_CODEC_ID_AC3, sampleRate: 32_000) == nil)
         #expect(lossless.codec(for: AV_CODEC_ID_AC3, sampleRate: 44_100) == .ac3)
+    }
+
+    @Test("each codec goes through on its own: TrueHD whole with DTS-HD as its core for a Sonos (AE#1327)")
+    func codecsChosenOneByOne() {
+        var sonos = BitstreamPassthroughPolicy(codecs: [.ac3, .eac3, .dts, .trueHD])
+        sonos.checkedTransports[SpdifMuxer.Codec.trueHD.transport(sourceSampleRate: 48_000)] = true
+        #expect(sonos.codec(for: AV_CODEC_ID_TRUEHD, sampleRate: 48_000) == .trueHD)
+        #expect(sonos.codec(for: AV_CODEC_ID_DTS, profile: AV_PROFILE_DTS_HD_MA_X, sampleRate: 48_000) == .dts)
+        #expect(sonos.codec(for: AV_CODEC_ID_DTS, profile: AV_PROFILE_DTS_HD_MA, sampleRate: 48_000) == .dts)
+
+        let hdOnly = BitstreamPassthroughPolicy(codecs: [.dtsHD])
+        #expect(hdOnly.codec(for: AV_CODEC_ID_DTS, profile: AV_PROFILE_DTS_HD_MA, sampleRate: 48_000) == .dtsHD)
+        #expect(hdOnly.codec(for: AV_CODEC_ID_DTS, profile: AV_PROFILE_DTS, sampleRate: 48_000) == nil,
+                "a plain DTS track has no DTS-HD to send and its core was not asked for")
+        #expect(hdOnly.codec(for: AV_CODEC_ID_AC3, sampleRate: 48_000) == nil)
+
+        let dolbyOnly = BitstreamPassthroughPolicy(codecs: [.ac3])
+        #expect(dolbyOnly.codec(for: AV_CODEC_ID_AC3, sampleRate: 48_000) == .ac3)
+        #expect(dolbyOnly.codec(for: AV_CODEC_ID_EAC3, sampleRate: 48_000) == nil)
+        #expect(!BitstreamPassthroughPolicy.off.enabled)
+        #expect(dolbyOnly.enabled)
+    }
+
+    @Test("the old switches map onto the codec set")
+    @available(*, deprecated)
+    func shorthandsMapOntoTheSet() {
+        var options = LoadOptions()
+        #expect(!options.audioBitstreamPassthrough)
+        options.audioBitstreamPassthrough = true
+        #expect(options.audioBitstreamPassthroughCodecs == BitstreamCodec.compressed)
+        options.audioBitstreamPassthroughLossless = true
+        #expect(options.audioBitstreamPassthroughCodecs == Set(BitstreamCodec.allCases))
+        #expect(options.audioBitstreamPassthroughLossless)
+        options.audioBitstreamPassthroughLossless = false
+        #expect(options.audioBitstreamPassthroughCodecs == BitstreamCodec.compressed)
+        options.audioBitstreamPassthroughCodecs = [.ac3, .eac3, .dts, .trueHD]
+        #expect(!options.audioBitstreamPassthroughLossless, "DTS-HD is not in, so the old lossless switch reads off")
+        options.audioBitstreamPassthrough = false
+        #expect(options.audioBitstreamPassthroughCodecs.isEmpty)
     }
 }

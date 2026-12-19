@@ -12,6 +12,12 @@ the public-API contract.
 
 ### Added
 
+- **Bitstream passthrough is chosen per codec (tvOS, experimental, AE#1327).** `LoadOptions.audioBitstreamPassthroughCodecs`
+  takes a set of `BitstreamCodec` (`.ac3`, `.eac3`, `.dts`, `.dtsHD`, `.trueHD`). A Sonos decodes TrueHD but not
+  DTS-HD: on an Arc, DTS-HD sent whole showed "Unknown audio input format: 38" where its core showed DTS 5.1. With
+  `[.ac3, .eac3, .dts, .trueHD]` TrueHD goes whole and DTS-HD as its core. `audioBitstreamPassthrough` and
+  `audioBitstreamPassthroughLossless` still work, map onto the set, and are deprecated.
+
 - **The engine can measure the picture area during the load and declare it (AE#1260, proposed by hp561).**
   `LoadOptions.declaresDetectedPictureArea` samples up to 24 keyframes before the first init, within
   `pictureAreaDetectionBudgetSeconds` (default 3), and declares the area as a clean aperture only when the
