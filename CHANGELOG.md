@@ -36,6 +36,12 @@ the public-API contract.
 
 ### Fixed
 
+- **An SDR film on the software route is no longer drawn darker than on the native route.** The frames libavcodec
+  decodes went to the display layer with their colour tags but no colour space, which VideoToolbox's own frames
+  carry. macOS draws a BT.709 frame without one with a darker curve: on macOS 27.2.1 a grey of 48.9 (of 255) showed
+  as 37.9, where AVPlayer shows 56.0. The decoder now attaches `ColorAttachments.colorSpace(for:)` of the frame's
+  tags, so both routes draw the same picture. HDR, Dolby Vision and deinterlaced frames are unchanged.
+
 - **`activeVideoDecoder` names VideoToolbox when the hwaccel decodes (Sodalite#276, reported by classicjazz).**
   H.264 and HEVC that the software host decodes through libavcodec's VideoToolbox hwaccel (under the upscaler,
   the tone map or `softwarePathHardwareDecode`) were labelled `libavcodec H264 (SW)`, while the log showed

@@ -59,6 +59,10 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
     /// display management needs to apply an attached RPU (see `HardwareVideoDecoder.handleDecodedFrame`).
     private var attachesAV1DolbyVisionRPU = false
     private let rpuTable = AV1DolbyVisionRPUTable(logPrefix: "[SWDecoder]")
+    /// The stream has a Dolby Vision record, whatever its tags say. Set in `open`, before the first frame.
+    private var isDolbyVision = false
+    /// The colour space last made for a frame's tags. Making an SD one takes about 50 us. Guarded by `lock`.
+    private var lastColorSpace: (tags: ColorAttachments.Tags, space: CGColorSpace)?
 
     /// 10-bit AV1: frames reach P010 on the GPU with their film grain applied there, and dav1d is told at
     /// open to export the grain instead of applying it (see `GPUFrameConverter`). Nil for everything else,
@@ -463,6 +467,7 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         let isHDRTransfer = ColorAttachments.isHDRTransfer(codecpar.pointee.color_trc)
         use10Bit = bitsPerSample > 8 || isHDRTransfer
         attachesAV1DolbyVisionRPU = AV1DolbyVisionRPU.carriesProfile10_1(stream: stream)
+        isDolbyVision = AetherEngine.dvConfig(stream: stream) != nil
 
         // Release-visible log (no #if DEBUG): needed for TestFlight users and DrHurt #4 black-screen reports.
         EngineLog.emit("[SWDecoder] Opened: \(codecpar.pointee.width)x\(codecpar.pointee.height), codec=\(String(cString: codec.pointee.name)), threads=\(ctx.pointee.thread_count), \(use10Bit ? "10-bit" : "8-bit")"
@@ -932,11 +937,11 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
                 }
                 pixelBuffer = src
             }
-            attachColorSpace(from: f, to: pixelBuffer)
+            attachColorSpace(from: f, to: pixelBuffer, fromGraph: fromGraph)
             attachPixelAspectRatio(from: f, to: pixelBuffer)
         } else {
             let convertStart = fromGraph ? DispatchTime.now().uptimeNanoseconds : 0
-            let converted = convertFrameToPixelBuffer(f)
+            let converted = convertFrameToPixelBuffer(f, fromGraph: fromGraph)
             if fromGraph { deinterlaceTiming.addConvert(ms: Self.elapsedMs(since: convertStart)) }
             guard let converted else { return }
             pixelBuffer = converted
@@ -1215,7 +1220,7 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
 
     // MARK: - AVFrame → CVPixelBuffer (sws_scale)
 
-    private func convertFrameToPixelBuffer(_ frame: UnsafeMutablePointer<AVFrame>) -> CVPixelBuffer? {
+    private func convertFrameToPixelBuffer(_ frame: UnsafeMutablePointer<AVFrame>, fromGraph: Bool) -> CVPixelBuffer? {
         let width = Int(frame.pointee.width)
         let height = Int(frame.pointee.height)
         guard width > 0, height > 0 else { return nil }
@@ -1241,7 +1246,7 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         let status = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &pixelBuffer)
         guard status == kCVReturnSuccess, let pb = pixelBuffer else { return nil }
 
-        attachColorSpace(from: frame, to: pb)
+        attachColorSpace(from: frame, to: pb, fromGraph: fromGraph)
         attachPixelAspectRatio(from: frame, to: pb)
 
         if let gpuConverter, outputFormat.tenBit, GPUFrameConverter.accepts(frame) {
@@ -1325,13 +1330,33 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
     /// Map FFmpeg color metadata to CVPixelBuffer attachments for correct HDR10 rendering (BT.2020 + PQ).
     /// Every field is written, a gap included (AE#654): VideoToolbox never hands the display layer an
     /// untagged buffer, and neither may this decoder.
-    private func attachColorSpace(from frame: UnsafeMutablePointer<AVFrame>, to pb: CVPixelBuffer) {
+    ///
+    /// An SDR frame also gets the tags' colour space, as VideoToolbox's own frames have it. From the tags
+    /// alone macOS draws BT.709 with a darker curve, so a film came out darker here than on the native
+    /// route. HDR and Dolby Vision frames go out as before, and so does a deinterlaced frame (`fromGraph`),
+    /// which carries the space the GPU deinterlacer wrote.
+    private func attachColorSpace(from frame: UnsafeMutablePointer<AVFrame>, to pb: CVPixelBuffer, fromGraph: Bool) {
         let tags = ColorAttachments.presented(ColorDescription(frame: frame))
         CVBufferSetAttachment(pb, kCVImageBufferColorPrimariesKey, tags.primaries, .shouldPropagate)
         CVBufferSetAttachment(pb, kCVImageBufferTransferFunctionKey, tags.transfer, .shouldPropagate)
         CVBufferSetAttachment(pb, kCVImageBufferYCbCrMatrixKey, tags.matrix, .shouldPropagate)
+        if !fromGraph, !isDolbyVision, !ColorAttachments.isHDRTransfer(frame.pointee.color_trc),
+           let space = colorSpace(for: tags) {
+            CVBufferSetAttachment(pb, kCVImageBufferCGColorSpaceKey, space, .shouldPropagate)
+        } else if frame.pointee.format != AV_PIX_FMT_VIDEOTOOLBOX.rawValue {
+            // A pool buffer keeps what its last frame left on it. A VideoToolbox frame's is its own.
+            CVBufferRemoveAttachment(pb, kCVImageBufferCGColorSpaceKey)
+        }
         Self.attachChromaLocation(frame.pointee.chroma_location, to: pb)
         attachHDR10(from: frame, to: pb)
+    }
+
+    /// `ColorAttachments.colorSpace(for:)`, kept while the tags stay the same.
+    private func colorSpace(for tags: ColorAttachments.Tags) -> CGColorSpace? {
+        if let last = lastColorSpace, last.tags == tags { return last.space }
+        guard let space = ColorAttachments.colorSpace(for: tags) else { return nil }
+        lastColorSpace = (tags, space)
+        return space
     }
 
     /// The stream's 4:2:0 chroma siting, which the upscale and tone-map stages read (`ChromaSiting`). An
