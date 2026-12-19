@@ -284,7 +284,6 @@ What stays the same: per-origin caps, FIFO ordering, pacing, cancellation drains
 
 **Testing it.** `LIBDISPATCH_COOPERATIVE_POOL_STRICT=1` narrows the pool to one thread and reproduces pool exhaustion on any Mac. The full suite has to pass under it. How CI found the problem: [measurements.md, Cooperative pool exhaustion on CI](measurements.md#cooperative-pool-exhaustion-on-ci).
 
-
 **HTTP/1.1 body reads.** Persistent HTTP/1.1 body reads inherit the caller's isolation through the isolated parameter of `PersistentHTTP1Connection.readChunk`. The reason: the framing can own a mutable chunked-body decoder, and only one consumer may use it. So a read from a cancellation handler must not send that state to another executor. Cancellation still abandons the body through its existing drain-or-close path.
 
 ### Subtitle recognition scheduling
