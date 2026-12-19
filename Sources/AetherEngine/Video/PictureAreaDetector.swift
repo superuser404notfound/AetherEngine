@@ -71,8 +71,17 @@ public enum PictureAreaDetector {
             if left < 0 { left = x }
             right = x
         }
-        // Lit rows whose pixels are too scattered for any column to pass: still lit, across the band.
-        if left < 0 { left = 0; right = w - 1 }
+        // Lit rows whose pixels are too scattered for any column to pass. Whatever is lit is still
+        // picture, so the extent is every column holding a lit pixel, and such a frame never defines.
+        if left < 0 {
+            for x in 0..<w where luma.countAbove(limit, column: x, rows: top...bottom) > 0 {
+                if left < 0 { left = x }
+                right = x
+            }
+            return .lit(CGRect(x: Double(left) / Double(w), y: Double(top) / Double(h),
+                               width: Double(right - left + 1) / Double(w),
+                               height: Double(bottom - top + 1) / Double(h)))
+        }
 
         let rect = CGRect(x: Double(left) / Double(w), y: Double(top) / Double(h),
                           width: Double(right - left + 1) / Double(w),

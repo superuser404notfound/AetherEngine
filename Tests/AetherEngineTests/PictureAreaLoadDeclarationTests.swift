@@ -43,6 +43,30 @@ struct PictureAreaLoadDeclarationTests {
         #expect(engine.detectedPictureArea == nil)
     }
 
+    @Test("the budget is clamped, so .infinity or NaN cannot trap (AE#1260 review)", .timeLimit(.minutes(3)))
+    func budgetIsClamped() {
+        #expect(AetherEngine.clampedSurveyBudgetSeconds(.infinity) == 60)
+        #expect(AetherEngine.clampedSurveyBudgetSeconds(.nan) == 0)
+        #expect(AetherEngine.clampedSurveyBudgetSeconds(-3) == 0)
+        #expect(AetherEngine.clampedSurveyBudgetSeconds(2.5) == 2.5)
+    }
+
+    @Test("an origin that punishes a second request is not surveyed (AE#1260 review)", .timeLimit(.minutes(3)))
+    func skipsRationedOrigins() async throws {
+        let engine = try AetherEngine()
+        var sequential = LoadOptions()
+        sequential.declaresDetectedPictureArea = true
+        sequential.sequentialOrigin = true
+        var held = LoadOptions()
+        held.declaresDetectedPictureArea = true
+        held.heldSourceConnection = true
+        for options in [sequential, held] {
+            engine.setLoadedOptionsForTesting(options)
+            #expect(try await engine.declaredPictureAreaForNativeLoad(isLive: false, demuxer: nil, generation: 0) == nil)
+            #expect(engine.detectedPictureArea == nil)
+        }
+    }
+
     @Test("live and HDR sources are not surveyed (AE#1260)", .timeLimit(.minutes(3)))
     func skipsWhereNothingCouldBeDeclared() async throws {
         let engine = try AetherEngine()

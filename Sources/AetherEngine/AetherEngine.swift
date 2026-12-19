@@ -5895,7 +5895,8 @@ public final class AetherEngine: ObservableObject {
         }
         loadedURL = url
         loadedOptions = options
-        detectedPictureArea = nil
+        // AE#1260: a rebuild of the same source declares the box the first session showed.
+        if !loadKeepsDynamicRange { detectedPictureArea = nil }
         bitstreamCheckedTransports = [:]
         bitstreamContinuousAudio = nil
         // AE#792: a fresh store per load, so a header rotated on the previous session can never reach

@@ -195,7 +195,7 @@ func surveyPictureArea(url: URL, budgetSeconds: Double) -> CGRect? {
         let extractor = FrameExtractor(url: url, httpHeaders: [:])
         box.value = await PictureAreaSurvey.run(
             source: extractor, duration: duration,
-            budget: .milliseconds(Int64(max(0, budgetSeconds) * 1000)))
+            budget: .milliseconds(Int64(min(max(0, budgetSeconds.isNaN ? 0 : budgetSeconds), 60) * 1000)))
         semaphore.signal()
         await extractor.shutdown()
     }

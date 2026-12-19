@@ -23,13 +23,20 @@ extension AetherEngine {
                            category: .engine)
             return nil
         }
-        let budget = Duration.milliseconds(Int64(max(0, options.pictureAreaDetectionBudgetSeconds) * 1000))
+        let budget = Duration.milliseconds(Int64(Self.clampedSurveyBudgetSeconds(options.pictureAreaDetectionBudgetSeconds) * 1000))
         let detection = await PictureAreaSurvey.run(source: extractor, duration: runtime, budget: budget)
         // A still abandoned at the deadline finishes on the extractor's queue; the shutdown waits behind it.
         Task { await extractor.shutdown() }
         try checkLoadCurrent(generation)
         detectedPictureArea = detection
         return Self.declarableRect(detection)
+    }
+
+    /// The budget as a finite number of seconds: negative or NaN is none, anything past a minute
+    /// (`.infinity` included) is a minute.
+    nonisolated static func clampedSurveyBudgetSeconds(_ seconds: Double) -> Double {
+        guard !seconds.isNaN else { return 0 }
+        return min(max(0, seconds), 60)
     }
 
     /// The rect a detection declares: none for an unsettled one or a full frame.
@@ -43,6 +50,15 @@ extension AetherEngine {
     /// spare the load a survey whose answer could never be declared.
     private func pictureAreaSurveySkipReason(isLive: Bool, demuxer: Demuxer?) -> String? {
         if isLive { return "live" }
+        // A second reader seeking 24 times is the parallel traffic these origins punish; same rule as the
+        // Atmos confirmation pass.
+        if isSourceSeekable == false { return "the source cannot seek" }
+        if let reason = Self.atmosConfirmationDeclineReason(
+            originSerial: !isCustomSource && loadedURL.map { OriginRequestBudget.shared.requiresSerialRequests($0) } == true,
+            sequentialOrigin: loadedOptions.sequentialOrigin,
+            heldSourceConnection: loadedOptions.heldSourceConnection) {
+            return reason
+        }
         if sourceVideoFormat != .sdr || sourceDVProfile != nil { return "not SDR (\(sourceVideoFormat))" }
         if let demuxer, let stream = demuxer.stream(at: demuxer.videoStreamIndex),
            let codecpar = stream.pointee.codecpar,
