@@ -167,12 +167,6 @@ The SEI payloads are byte for byte what Core Video's attachments hold, so they a
 
 Frames that are not PQ, or have no values, get both keys removed, because a pool buffer keeps what its last use left on it.
 
-**The libavcodec decoder attaches a colour space to SDR frames.** VideoToolbox's frames carry `kCVImageBufferCGColorSpaceKey` beside their colour tags. Without it macOS draws a BT.709 frame with a darker curve, though its pixels and tags are the same. So `SoftwareVideoDecoder` attaches `ColorAttachments.colorSpace(for:)` of the frame's tags, and a title looks the same on this host as on the native route. Numbers: [measurements.md](measurements.md#colour-space-on-sdr-software-frames).
-
-- **Deinterlaced frames:** they get it too, from either deinterlacer. It replaces what the GPU deinterlacer wrote.
-- **BT.470 tags (old PAL and NTSC):** for these the GPU deinterlacer also writes `kCVImageBufferGammaLevelKey` (2.8 or 2.2) and makes its space from it, which draws PAL far too dark. The decoder removes the key. A stream that started progressive has a format description without it, and CoreMedia refuses to build a sample from that description and a frame that has the key.
-- **HDR:** the decoder attaches none to a PQ or HLG frame, nor to any frame of a stream with a Dolby Vision record.
-
 **The decoder's format description carries the same values (AE#957).** The owned copy costs about 7 ms per 4K frame on an A12 Apple TV, so the normalizer should only ever need it as a fallback. For HEVC, AV1 and VP9 the description VideoToolbox decodes with names the stream's colour, and the HDR10 values known at `open()`. VideoToolbox then attaches both itself and the frames match as decoded. Without the colour keys it tagged a PQ BT.2020 HEVC clip as BT.709, and every frame was copied.
 
 Values found later, in a key frame, go into a new description and session at that key frame, before it decodes, the way a VP9 size change does. Many AV1 HDR10 encodes carry them in-band only.
@@ -184,6 +178,12 @@ Values found later, in a key frame, go into a new description and session at tha
 At `close()` the decoder logs how each frame went: `output metadata over N frames: A as decoded, B in place, C copied, D copy failed`. Copies on every frame mean the description and the normalizer disagree. Numbers: [measurements.md](measurements.md#per-frame-cost-of-the-software-path-ae957); to time it on a device, [`aetherctl bench`](cli.md#bench).
 
 **The renderer's format description follows the HDR10 values.** `SampleBufferRenderer` reuses one format description while the frames look the same. Its cache key includes the frame's mastering display and content light level bytes, so a change of those values at the same size and colour gets a new description (`FormatDescriptionFollowsHDR10MetadataTests`).
+
+**The libavcodec decoder attaches a colour space to SDR frames.** VideoToolbox's frames carry `kCVImageBufferCGColorSpaceKey` beside their colour tags. Without it macOS draws a BT.709 frame with a darker curve, though its pixels and tags are the same. So `SoftwareVideoDecoder` attaches `ColorAttachments.colorSpace(for:)` of the frame's tags, and a title looks the same on this host as on the native route. Numbers: [measurements.md](measurements.md#colour-space-on-sdr-software-frames).
+
+- **Deinterlaced frames:** they get it too, from either deinterlacer. It replaces what the GPU deinterlacer wrote.
+- **BT.470 tags (old PAL and NTSC):** for these the GPU deinterlacer also writes `kCVImageBufferGammaLevelKey` (2.8 or 2.2) and makes its space from it, which draws PAL far too dark. The decoder removes the key. A stream that started progressive has a format description without it, and CoreMedia refuses to build a sample from that description and a frame that has the key.
+- **HDR:** the decoder attaches none to a PQ or HLG frame, nor to any frame of a stream with a Dolby Vision record.
 
 **AV1 Dolby Vision RPU path.** (The RPU is the per-frame Dolby Vision metadata.) This path reuses that owned output, or makes its own copy, before changing buffer and IOSurface metadata. If copying fails, it delivers the original without setting or clearing RPU keys, including when RPU attachment is disabled.
 
