@@ -484,7 +484,8 @@ struct LiveLoopbackRecoveryTests {
         if !viaOutage { #expect(jumps == 1, summary) }
         #expect(!pendingAfter, summary)
         // A second catch-up is a seek or a second event, both counted above. This bound only says the
-        // playhead did not go to the next target, a whole backlog on.
+        // playhead did not go to the next target, a whole backlog on, whatever a loaded machine costs
+        // the sample (2 s late in one full-suite run).
         #expect(settled - landed < 1.5 + 2 * duration, "no second catch-up jump after fresh segments arrive. \(summary)")
     }
 }
