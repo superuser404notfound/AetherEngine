@@ -597,7 +597,9 @@ extension AetherEngine {
         guard let host = nativeHost, host.itemGeneration == pending.item,
               currentSeekGeneration == pending.seek, shouldCatchUpLive,
               !isSeeking, !host.seekInFlight, let duration = liveTargetDurationSeconds,
-              currentTime - pending.held <= duration else {
+              !LiveReloadPolicy.stallCatchUpExpired(
+                  held: pending.held, playhead: currentTime, targetDuration: duration,
+                  backlogResident: liveCatchUpTarget(after: currentTime) != nil) else {
             pendingLiveCatchUp = nil
             return
         }

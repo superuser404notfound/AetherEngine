@@ -107,6 +107,26 @@ enum LiveReloadPolicy {
         ceiling - playhead <= targetDuration
     }
 
+    /// AE#1328: whether a pending stall catch-up has run out.
+    ///
+    /// A quiet source gets one target duration of playback past the held place to deliver. When
+    /// that is over and the segment cache holds nothing to catch up to, the stall is retired, so a
+    /// segment that comes much later does not move the viewer. When the backlog is already in the
+    /// cache, the catch-up waits for AVPlayer's own view of the edge instead: that view and these
+    /// checks run on the main actor while AVPlayer plays on, and a main actor back 4 s late saw the
+    /// backlog resident (to 30.02) with the item's edge still at 1.02 and retired it (CI: held 7.88,
+    /// edge 34, landed 12.16, no move). `stallCatchUpHardLimitTargetDurations` bounds that wait.
+    static func stallCatchUpExpired(held: Double, playhead: Double, targetDuration: Double,
+                                    backlogResident: Bool) -> Bool {
+        let played = playhead - held
+        if played > targetDuration * stallCatchUpHardLimitTargetDurations { return true }
+        return played > targetDuration && !backlogResident
+    }
+
+    /// AE#1328: how long, in target durations of playback, a catch-up with its backlog resident may
+    /// wait for AVPlayer's edge before it is retired anyway.
+    static let stallCatchUpHardLimitTargetDurations: Double = 4
+
     /// AE#442: where a live REJOIN that swapped the item IN PLACE should come back.
     ///
     /// The rules above describe a reload that rebuilt the pipeline: `HLSVideoEngine` and its segment
