@@ -1,0 +1,132 @@
+import CoreGraphics
+import Foundation
+import Testing
+@testable import AetherEngine
+
+/// A still source that answers by time, optionally after a delay, and records every ask.
+private actor TimedStills: StillSource {
+    var asked: [Double] = []
+    private let delay: Duration
+    private let frameAt: @Sendable (Double) -> CGImage?
+
+    init(delay: Duration = .zero, frameAt: @escaping @Sendable (Double) -> CGImage?) {
+        self.delay = delay
+        self.frameAt = frameAt
+    }
+
+    func thumbnailOutcome(at seconds: Double, maxWidth: Int) async -> StillOutcome {
+        asked.append(seconds)
+        if delay > .zero { try? await Task.sleep(for: delay) }
+        guard let image = frameAt(seconds) else { return .unavailable }
+        return .image(image)
+    }
+}
+
+private let band = SyntheticFrame.centred(ratio: 2.39)
+private let scope = SyntheticFrame.make(picture: band)
+private let fullPicture = SyntheticFrame.make(picture: CGRect(x: 0, y: 0, width: 1, height: 1))
+/// No picture region at all: every pixel is 0.
+private let nothing = CGRect(x: 0, y: 0, width: 0, height: 0)
+private let black = SyntheticFrame.make(picture: nothing)
+/// White credits on black inside the band: dark, lit only where the band is.
+private let credits = SyntheticFrame.make(picture: nothing,
+                                          extra: [(CGRect(x: 0.35, y: 0.45, width: 0.3, height: 0.08), 0.95)])
+
+@Suite("Picture area survey")
+struct PictureAreaSurveyTests {
+    private let runtime = 7200.0
+
+    @Test("a letterboxed film settles on its band (AE#1260)", .timeLimit(.minutes(3)))
+    func settlesOnBand() async throws {
+        let stills = TimedStills { _ in scope }
+        let result = await PictureAreaSurvey.run(source: stills, duration: runtime, budget: .seconds(30))
+        let area = try #require(result.area)
+        #expect(area.snappedRatio.map { (2.39...2.40).contains($0) } == true)
+        #expect(await stills.asked.count == PictureAreaSurvey.maximumSamples)
+    }
+
+    @Test("any prefix of the sample order is spread over the film (AE#1260)", .timeLimit(.minutes(3)))
+    func sampleOrderIsSpread() {
+        let shares = PictureAreaSurvey.sampleTimes(duration: 1).prefix(PictureAreaSurvey.minimumSamples)
+        #expect(PictureAreaSurvey.largestGap(Array(shares)) < PictureAreaSurvey.maximumEvidenceGap)
+        let all = PictureAreaSurvey.sampleTimes(duration: 1)
+        #expect(Set(all).count == all.count)
+        #expect(all.allSatisfy { PictureAreaSurvey.span.contains($0) })
+    }
+
+    @Test("a long stretch of white-on-black credits agrees instead of leaving a hole (AE#1260)",
+          .timeLimit(.minutes(3)))
+    func darkStretchAgrees() async throws {
+        // The last 40 % of the film is credits on black.
+        let stills = TimedStills { t in t > 0.6 * 7200 ? credits : scope }
+        let result = await PictureAreaSurvey.run(source: stills, duration: runtime, budget: .seconds(30))
+        let area = try #require(result.area)
+        #expect(!area.isFullFrame)
+        #expect(abs(area.rect.minY - band.minY) < 0.01)
+    }
+
+    @Test("the same stretch fully black leaves a hole and does not settle (AE#1260)", .timeLimit(.minutes(3)))
+    func blackStretchIsUnsettled() async {
+        let stills = TimedStills { t in t > 0.6 * 7200 ? black : scope }
+        #expect(await PictureAreaSurvey.run(source: stills, duration: runtime, budget: .seconds(30)) == .unsettled)
+    }
+
+    @Test("a sampled wider passage widens the area, a dark one too (AE#1260)", .timeLimit(.minutes(3)))
+    func widerPassageWidens() async throws {
+        let half = PictureAreaSurvey.sampleTimes(duration: runtime)[0]
+        let stills = TimedStills { t in abs(t - half) < 1 ? fullPicture : scope }
+        let area = try #require(await PictureAreaSurvey.run(source: stills, duration: runtime,
+                                                           budget: .seconds(30)).area)
+        #expect(area.isFullFrame)
+
+        let darkWide = SyntheticFrame.make(picture: nothing,
+                                           extra: [(CGRect(x: 0.4, y: 0.02, width: 0.2, height: 0.05), 0.9)])
+        let darkStills = TimedStills { t in abs(t - half) < 1 ? darkWide : scope }
+        let widened = try #require(await PictureAreaSurvey.run(source: darkStills, duration: runtime,
+                                                              budget: .seconds(30)).area)
+        #expect(widened.rect.minY < band.minY - 0.05)
+    }
+
+    @Test("too few bright frames do not settle, however many dark ones agree (AE#1260)", .timeLimit(.minutes(3)))
+    func darkFilmIsUnsettled() async {
+        let times = PictureAreaSurvey.sampleTimes(duration: runtime)
+        let bright = Set(times.prefix(PictureAreaSurvey.minimumDefiningFrames - 1).map { Int($0) })
+        let stills = TimedStills { t in bright.contains(Int(t)) ? scope : credits }
+        #expect(await PictureAreaSurvey.run(source: stills, duration: runtime, budget: .seconds(30)) == .unsettled)
+    }
+
+    @Test("the budget ends the survey on time and too few samples do not settle (AE#1260)",
+          .timeLimit(.minutes(3)))
+    func budgetBoundsTheSurvey() async {
+        let stills = TimedStills(delay: .milliseconds(500)) { _ in scope }
+        let result = await PictureAreaSurvey.run(source: stills, duration: runtime, budget: .seconds(2))
+        #expect(result == .unsettled)
+        // Twelve answers would need six seconds. Parallel suites can stretch the timers, not this count.
+        #expect(await stills.asked.count < PictureAreaSurvey.minimumSamples)
+    }
+
+    @Test("a still stuck past the deadline is abandoned, not awaited (AE#1260)", .timeLimit(.minutes(3)))
+    func stuckStillIsAbandoned() async {
+        let stills = TimedStills(delay: .seconds(120)) { _ in scope }
+        let clock = ContinuousClock()
+        let start = clock.now
+        _ = await PictureAreaSurvey.run(source: stills, duration: runtime, budget: .milliseconds(200))
+        // Generous for a loaded CI runner; awaiting the stuck still would take two minutes.
+        #expect(clock.now - start < .seconds(30))
+        #expect(await stills.asked.count == 1)
+    }
+
+    @Test("failed stills are not evidence (AE#1260)", .timeLimit(.minutes(3)))
+    func failedStillsAreNotEvidence() async {
+        let stills = TimedStills { t in t > 0.5 * 7200 ? nil : scope }
+        #expect(await PictureAreaSurvey.run(source: stills, duration: runtime, budget: .seconds(30)) == .unsettled)
+    }
+
+    @Test("a film without bars settles on the full frame (AE#1260)", .timeLimit(.minutes(3)))
+    func fullFrameSettles() async throws {
+        let stills = TimedStills { _ in fullPicture }
+        let area = try #require(await PictureAreaSurvey.run(source: stills, duration: runtime,
+                                                           budget: .seconds(30)).area)
+        #expect(area.isFullFrame)
+    }
+}

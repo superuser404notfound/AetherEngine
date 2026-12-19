@@ -28,7 +28,9 @@ private actor ScriptedStills: StillSource {
 
 private let scope = SyntheticFrame.make(picture: SyntheticFrame.centred(ratio: 2.39))
 private let fullPicture = SyntheticFrame.make(picture: CGRect(x: 0, y: 0, width: 1, height: 1))
-private let dark = SyntheticFrame.make(picture: CGRect(x: 0, y: 0, width: 1, height: 1), pictureLuma: 0.02)
+/// A night scene inside the scope band. Its grain is lit, so since AE#1260 it agrees with the band;
+/// a dark scene filling the whole frame would widen the area to it, which is right.
+private let dark = SyntheticFrame.make(picture: SyntheticFrame.centred(ratio: 2.39), pictureLuma: 0.02)
 
 @Suite("Picture area scanner")
 struct PictureAreaScannerTests {

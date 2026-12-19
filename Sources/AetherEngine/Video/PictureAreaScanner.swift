@@ -20,6 +20,8 @@ public actor PictureAreaScanner {
     private let retryDelay: Duration
     private let seed: PictureArea?
     private var readings: [PictureAreaReading] = []
+    /// Lit parts of frames too dark to define edges (AE#1260). They only widen.
+    private var lit: [CGRect] = []
     private var sampledMillis: Set<Int64> = []
     private var samplesAsked = 0
     public private(set) var current: PictureArea?
@@ -92,16 +94,24 @@ public actor PictureAreaScanner {
             return .unusable
         case .image(let image):
             sampledMillis.insert(Self.key(t))
-            guard let reading = PictureAreaDetector.reading(of: image) else { return .unusable }
-            readings.append(reading)
-            return .usable
+            switch PictureAreaDetector.evidence(of: image) {
+            case .defines(let reading):
+                readings.append(reading)
+                return .usable
+            case .lit(let rect):
+                lit.append(rect)
+                return .unusable
+            case .black, nil:
+                return .unusable
+            }
         }
     }
 
     private func recompute() -> PictureArea? {
-        guard let seed else { return PictureAreaDetector.combine(readings, displayAspect: displayAspect) }
-        guard !readings.isEmpty else { return seed }
-        return PictureAreaDetector.combine(rects: [seed.rect] + readings.map(\.rect), displayAspect: displayAspect)
+        guard let seed else { return PictureAreaDetector.combine(readings, lit: lit, displayAspect: displayAspect) }
+        guard !readings.isEmpty || !lit.isEmpty else { return seed }
+        return PictureAreaDetector.combine(rects: [seed.rect] + readings.map(\.rect), lit: lit,
+                                           displayAspect: displayAspect)
     }
 
     /// Snapping recomputes a rect from its ratio, so an unchanged union can come back a few ulps off.
@@ -122,7 +132,8 @@ public actor PictureAreaScanner {
                 + (a.isFullFrame ? "full" : ratio)
         } ?? "none"
         let took = elapsed.map { String(format: " took=%.1fs", $0) } ?? ""
-        EngineLog.emit("[PictureArea] \(what): samples=\(samplesAsked) usable=\(readings.count) \(area)\(took)",
+        EngineLog.emit("[PictureArea] \(what): samples=\(samplesAsked) usable=\(readings.count) lit=\(lit.count) "
+                       + "\(area)\(took)",
                        category: .engine)
     }
 }
