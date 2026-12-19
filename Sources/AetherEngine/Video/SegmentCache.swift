@@ -1436,13 +1436,6 @@ final class SegmentCache: @unchecked Sendable {
     /// Largest K such that every index in [startIdx ... K] is resident, walking forward until the first
     /// gap. Returns startIdx - 1 when startIdx itself is absent (nothing cached from there). Used to
     /// express the disk read-ahead frontier as a segment index. Thread-safe.
-    /// Whether `index` currently has a stored segment in cache (AE#1315).
-    func hasSegment(at index: Int) -> Bool {
-        condition.lock()
-        defer { condition.unlock() }
-        return entries[index] != nil
-    }
-
     func contiguousForwardFrontier(from startIdx: Int) -> Int {
         condition.lock()
         defer { condition.unlock() }

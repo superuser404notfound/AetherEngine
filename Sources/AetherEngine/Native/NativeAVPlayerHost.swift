@@ -398,11 +398,15 @@ final class NativeAVPlayerHost {
     /// Center) included. AVPlayer's first loaded range after an exact seek opens here, which the #418
     /// readings must not take for a placement.
     private(set) var lastSeekItemSeconds: Double?
-    /// AE#1315: item-axis echo suppression for the host's own `avPlayer.seek` calls (mount seek,
-    /// `seek(to:)`, premature-end recovery, stall nudge) whose `timeJumpedNotification` can land on
-    /// `.main` one turn after the seek completion cleared `seekInFlight`.
-    private var pendingInternalJumpEcho: Double?
-    nonisolated static let internalJumpEchoToleranceSeconds: Double = 0.05
+    private var nudgeInFlight = false
+    // The tick can arrive before or after the jump. Only another jump at the same
+    // stationary position repeats the evidence, even when the two seeks are close.
+    private var stationaryJump: Double?
+
+    func noteStationaryJump(at seconds: Double) {
+        stationaryJump = seconds
+    }
+
     /// AE#1315: called on the main actor when AVPlayer jumps discontinuously without an engine-owned
     /// seek (native PiP skip, AirPlay receiver scrub, AVKit transport bar, or direct `AVPlayer.seek`).
     var onExternalTimeJump: ((Double) -> Void)?
@@ -1228,9 +1232,7 @@ final class NativeAVPlayerHost {
         }
         notificationObservers.append(rateObs)
 
-        // 100ms periodic observer drives scrub bar. Delivered on `.main`, so `MainActor.assumeIsolated`
-        // keeps it strictly FIFO with `timeJumpedNotification` and prevents a pre-jump tick from
-        // landing after an external jump has already updated the clock (AE#1315).
+        // Already on .main. Avoid delaying the sample by another actor hop (#1315).
         timeObserver = avPlayer.addPeriodicTimeObserver(
             forInterval: CMTime(seconds: 0.1, preferredTimescale: 600),
             queue: .main
@@ -1243,7 +1245,7 @@ final class NativeAVPlayerHost {
                 self.renderedTime = value
                 // seekInFlight suppresses currentTime: AVPlayer still reports pre-seek clock until physical landing (issue #37).
                 guard !self.seekInFlight else { return }
-                self.clearStaleInternalJumpEcho(at: value)
+                if value != self.stationaryJump { self.stationaryJump = nil }
                 self.currentTime = value
                 if value >= (self.publishedClockPeak?.seconds ?? -.infinity) {
                     self.publishedClockPeak = (value, DispatchTime.now().uptimeNanoseconds)
@@ -1330,15 +1332,12 @@ final class NativeAVPlayerHost {
         }
         #endif
         // Load-time seek (not a user scrub): no seekInFlight needed; the async seek(to:) carries #37/#38 semantics for user seeks.
-        let mountSeconds = startPosition ?? 0
-        pendingInternalJumpEcho = mountSeconds
         avPlayer.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
             guard finished else { return }
             Task { @MainActor in
                 guard let self, self.sessionID == sid else { return }
                 guard Self.mountSeekCompletionLands(
                     itemIsReadyToPlay: self.playerItem?.status == .readyToPlay) else { return }
-                self.pendingInternalJumpEcho = mountSeconds
                 self.mountSeekPending = false
             }
         }
@@ -2578,30 +2577,14 @@ final class NativeAVPlayerHost {
         avPlayer.pause()
     }
 
-    /// AE#1315: pure filter deciding whether a `timeJumpedNotification` belongs to an external
-    /// AVPlayer seek rather than an internal host seek or a late echo of one.
-    func notifyExternalTimeJumpIfEligible(_ seconds: Double, ready: Bool) {
-        guard seconds.isFinite,
-              ready,
-              !seekInFlight,
-              !mountSeekPending,
-              !prematureEndRecoveryInFlight,
-              !didReachEnd
-        else { return }
-        if let echo = pendingInternalJumpEcho {
-            pendingInternalJumpEcho = nil
-            if abs(seconds - echo) <= Self.internalJumpEchoToleranceSeconds { return }
-        }
-        onExternalTimeJump?(seconds)
+    var ownsInternalJump: Bool {
+        seekInFlight || nudgeInFlight || mountSeekPending || prematureEndRecoveryInFlight || didReachEnd
     }
 
-    /// AE#1315: once normal playback advances away from a completed internal seek's echo anchor,
-    /// retire the anchor so a later external seek back to that timestamp is not swallowed.
-    func clearStaleInternalJumpEcho(at seconds: Double) {
-        guard let echo = pendingInternalJumpEcho, seconds.isFinite else { return }
-        if abs(seconds - echo) > Self.internalJumpEchoToleranceSeconds {
-            pendingInternalJumpEcho = nil
-        }
+    func notifyExternalTimeJumpIfEligible(_ seconds: Double, ready: Bool) {
+        guard seconds.isFinite, ready, !ownsInternalJump, stationaryJump != seconds else { return }
+        noteStationaryJump(at: seconds)
+        onExternalTimeJump?(seconds)
     }
 
     /// AE#1315: synchronize the published host clock to an already-landed external jump before
@@ -2615,10 +2598,17 @@ final class NativeAVPlayerHost {
     /// AE#65 + AE#1315: re-engage a stalled AVPlayer through the host so the nudge seek's
     /// `timeJumpedNotification` is suppressed as an internal seek rather than a user scrub.
     func nudgeStalledPlayer(to seconds: Double) {
+        guard !nudgeInFlight else { return }
         playerItem?.cancelPendingSeeks()
-        pendingInternalJumpEcho = seconds
+        nudgeInFlight = true
+        let session = sessionID
         avPlayer.seek(to: CMTime(seconds: seconds, preferredTimescale: 600),
-                      toleranceBefore: .zero, toleranceAfter: .zero) { _ in }
+                      toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.sessionID == session else { return }
+                self.nudgeInFlight = false
+            }
+        }
         play()
     }
 
@@ -2843,6 +2833,7 @@ final class NativeAVPlayerHost {
         if opensLanding { vodPromptStart.beganLanding(at: seconds) } else { vodPromptStart.endedLanding() }
         seekGeneration &+= 1
         let gen = seekGeneration
+        stationaryJump = nil
         seekInFlight = true
         publishedClockPeak = nil
         // AE#629: this seek's own landing publishes the clock from here on.
@@ -2877,7 +2868,6 @@ final class NativeAVPlayerHost {
                     if gen == self.seekGeneration {
                         self.seekInFlight = false
                         if actual.isFinite {
-                            self.pendingInternalJumpEcho = actual
                             self.currentTime = actual
                             // #49: settle renderedTime so sourceTime settles immediately, BUT only when the
                             // landed frame is actually presented (playing or paused shows the target frame).
@@ -3170,19 +3160,23 @@ final class NativeAVPlayerHost {
         #if os(iOS) || os(tvOS) || os(visionOS)
         foreground = UIApplication.shared.applicationState == .active
         #endif
-        var eligible = foreground && !pictureInPictureActive && detectedVideoFormat == .sdr && isReady
-            && !seekInFlight && !mountSeekPending
+        var mayAttach = foreground && !pictureInPictureActive && detectedVideoFormat == .sdr && isReady
         #if !os(visionOS)
-        eligible = eligible && !avPlayer.isExternalPlaybackActive
+        mayAttach = mayAttach && !avPlayer.isExternalPlaybackActive
         #endif
+        var eligible = mayAttach && !seekInFlight && !mountSeekPending
         let mayContinueRepair = eligible && playIntent
         eligible = eligible && avPlayer.timeControlStatus == .playing && avPlayer.rate > 0
         guard eligible else {
             videoFrameProgress.reset(preservingRecovery: mayContinueRepair)
             videoFrameSampleAt = nil
             videoFrameSummaryAt = nil
-            // Do not keep an extra video consumer attached across HDR/external/background modes.
-            if let output = diagnosticVideoOutput { item.remove(output); diagnosticVideoOutput = nil }
+            // Removing the output while paused causes an item time jump (#1315).
+            // Suspend sampling across pause and seek, detach when the route requires it.
+            if !mayAttach, let output = diagnosticVideoOutput {
+                item.remove(output)
+                diagnosticVideoOutput = nil
+            }
             return true
         }
         if diagnosticVideoOutput == nil {
@@ -3288,7 +3282,8 @@ final class NativeAVPlayerHost {
         prematureEndRecoveryAttempts = 0
         lastPrematureEndRecoveryPlayhead = nil
         prematureEndRecoveryInFlight = false
-        pendingInternalJumpEcho = nil
+        nudgeInFlight = false
+        stationaryJump = nil
         publishedClockPeak = nil
         didSampleSettledRoute = false
         // #168: a reused host must not report the prior session's dynamic range before the new item resolves.

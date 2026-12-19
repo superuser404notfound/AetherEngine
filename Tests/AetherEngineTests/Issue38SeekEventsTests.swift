@@ -177,7 +177,7 @@ struct Issue38SeekEventsTests {
 
         engine.nativeScrubSeekTicket = AetherEngine.SeekTicket(id: 7, target: 100, origin: .nativeScrub)
         engine.pendingScrubLanding = AetherEngine.PendingScrubLanding(
-            displayTarget: 100, playlistTarget: 100, frozenRendered: 20)
+            itemTarget: 100, frozenRendered: 20)
 
         engine.checkPendingScrubLanding(rendered: 30)      // producer restarted, picture still behind
         #expect(events.isEmpty)
@@ -207,7 +207,7 @@ struct Issue38SeekEventsTests {
         #expect(engine.isSeeking)
         #expect(engine.seekTarget == 84)
         // No programmatic seek is in flight, so this restart is a user scrub and the landing watch owns it.
-        #expect(engine.scrubRestartOwnedByProgrammaticSeek == false)
+        #expect(engine.nativeScrubSeekTicket?.origin == .nativeScrub)
 
         // Without a native host there is nothing to watch, so the drain settles it as before.
         engine.setNativeScrubSeek(inFlight: false, target: nil)

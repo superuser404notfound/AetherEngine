@@ -51,13 +51,11 @@ struct Issue37RecoveryClockHoldTests {
         // Before the bounded wait expires, the normal seek continuation owns finalization.
         #expect(!engine.settleRecoveryClockIfRenderedTargetLanded(
             rendered: 120.0,
-            shift: 0,
             completionRenderedTimePublished: true
         ))
         engine.pendingRecoverySeekDeadlineExpired = true
         #expect(!engine.settleRecoveryClockIfRenderedTargetLanded(
             rendered: 80.0,
-            shift: 0,
             completionRenderedTimePublished: false
         ))
         #expect(engine.pendingRecoverySeekClockTarget == 120.0)
@@ -65,7 +63,6 @@ struct Issue37RecoveryClockHoldTests {
 
         #expect(engine.settleRecoveryClockIfRenderedTargetLanded(
             rendered: 120.0,
-            shift: 0,
             completionRenderedTimePublished: true
         ))
         #expect(engine.pendingRecoverySeekClockTarget == nil)

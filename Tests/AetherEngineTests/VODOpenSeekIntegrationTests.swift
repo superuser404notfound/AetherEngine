@@ -14,6 +14,40 @@ struct VODOpenSeekIntegrationTests {
         return try Data(contentsOf: URL(fileURLWithPath: path))
     }
 
+    @Test("paused loopback with frame recovery reports one landing per external AVPlayer seek",
+          .enabled(if: ProcessInfo.processInfo.environment["AETHER_VOD_FIXTURE"] != nil))
+    func loopbackPausedExternalSeekPublishesOnce() async throws {
+        let origin = try ProbeHTTPTestOrigin(data: fixture())
+        defer { origin.stop() }
+        let engine = try AetherEngine()
+        defer { engine.stop() }
+        let url = try #require(URL(string: "http://127.0.0.1:\(origin.port)/media.mkv"))
+        try await engine.load(url: url, options: LoadOptions(nativeVideoFrameRecovery: true))
+        try #require(engine.videoRoute == .loopback)
+        let player = try #require(engine.currentAVPlayer)
+        try await waitFor { player.currentItem?.outputs.contains { $0 is AVPlayerItemVideoOutput } == true }
+        var events: [SeekEvent] = []
+        let sub = engine.seekEvents.sink { events.append($0) }
+        defer { sub.cancel() }
+        engine.pause()
+        try await waitFor { engine.playbackPhase == .paused }
+        let falseJump = try await waitFor(upTo: .milliseconds(300)) { !events.isEmpty }
+        #expect(!falseJump)
+        for seconds in [7.0, 2.0] {
+            events.removeAll()
+            let finished = await player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600))
+            #expect(finished)
+            try await waitFor { events.count >= 2 }
+            #expect(abs(player.currentTime().seconds - seconds) < 1)
+            #expect(abs(engine.clock.currentTime - seconds) < 1)
+            let duplicate = try await waitFor(upTo: .milliseconds(300)) { events.count > 2 }
+            #expect(!duplicate)
+            #expect(events.map(\.origin) == [.nativeScrub, .nativeScrub])
+            #expect(events.first?.id == events.last?.id)
+            #expect(events.last?.outcome == .landed(renderedTime: engine.clock.currentTime))
+        }
+    }
+
     @Test("A silent first request recovers once, then native forward and backward seeks land",
           .enabled(if: ProcessInfo.processInfo.environment["AETHER_VOD_FIXTURE"] != nil))
     func recoveredSourceSeeks() async throws {

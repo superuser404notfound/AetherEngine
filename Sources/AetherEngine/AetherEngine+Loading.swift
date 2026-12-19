@@ -150,13 +150,7 @@ extension AetherEngine {
             playlistShiftSeconds = active
         }
         if pendingRecoverySeekClockTarget == nil {
-            // AE#105: fold the disc's clip-0 STC base back out so the published playhead sits on the same
-            // 0-based axis as the MPLS duration (origin 0 for normal/live -> no-op).
-            clock.currentTime = isLive && videoRoute == .loopback
-                ? value + liveSessionShiftSeconds + liveItemAxisOffsetSeconds
-                : PresentationAxis.display(
-                    sourcePTS: value + playlistShiftSeconds + liveItemAxisOffsetSeconds,
-                    origin: displayOrigin(forShift: playlistShiftSeconds))
+            clock.currentTime = displaySeconds(forItemSeconds: value)
         }
         // The live edge and playhead use the same stable session shift across source PTS rebases.
         if isLive {
@@ -172,7 +166,6 @@ extension AetherEngine {
     @discardableResult
     func settleRecoveryClockIfRenderedTargetLanded(
         rendered: Double,
-        shift: Double,
         completionRenderedTimePublished: Bool
     ) -> Bool {
         guard pendingRecoverySeekDeadlineExpired,
@@ -191,10 +184,7 @@ extension AetherEngine {
             reanchorSubtitleOverlays()
         }
         setPendingRecoverySeekTarget(nil)
-        clock.currentTime = PresentationAxis.display(
-            sourcePTS: rendered + shift,
-            origin: sourcePresentationOrigin
-        )
+        clock.currentTime = displaySeconds(forItemSeconds: rendered)
         return true
     }
 
@@ -564,7 +554,7 @@ extension AetherEngine {
             .sink { [weak self] value in
                 guard let self = self else { return }
                 self.nativeClockSeconds = value
-                self.clock.currentTime = value
+                self.clock.currentTime = self.displaySeconds(forItemSeconds: value)
                 // sourceTime owned by $renderedTime to track the picture across a seek (issue #49); shift=0 here so it equals currentTime in steady play.
                 if self.isLive {
                     self.publishLiveWindow(edgeSessionTime: host.seekableEnd)
@@ -1271,10 +1261,8 @@ extension AetherEngine {
         session.onSeekStateChanged = { [weak self] inFlight, playlistTime in
             self?.hop(for: generation) { [weak self] in
                 guard let self = self else { return }
-                // Fold playlist-axis segment time onto the published display axis (#38); the origin keeps a disc
-                // scrub target 0-based like currentTime (0 off disc). nil clears without disturbing the last value.
-                let target = playlistTime.map { self.displaySeconds(forPlaylistSeconds: $0) }
-                self.setNativeScrubSeek(inFlight: inFlight, target: target, playlistTime: playlistTime)
+                let target = playlistTime.map { $0 - self.liveItemAxisOffsetSeconds }
+                self.setNativeScrubSeek(inFlight: inFlight, target: target)
                 // #112: a producer restart settles here (out-of-range fetch on a fast-forward, or a wedge reconcile)
                 // without going through seek()'s landing, so the embedded PGS side reader is never re-armed. Give it
                 // a debounced re-anchor once the restart run drains; it no-ops unless the retained store fails to
@@ -1810,7 +1798,6 @@ extension AetherEngine {
                 if let pending = self.pendingRecoverySeekClockTarget {
                     if self.settleRecoveryClockIfRenderedTargetLanded(
                         rendered: value,
-                        shift: shift,
                         completionRenderedTimePublished:
                             self.nativeHost?.latestSeekRenderedTimePublished ?? false
                     ) {
@@ -1818,9 +1805,7 @@ extension AetherEngine {
                         // clock at the target and returned without finalizing (slow-source spinner path),
                         // leave `.seeking` now that the frame is presented. Also where a seek that already
                         // gave up (`.stalled`) finally reports `.landed` (AE#38 follow-up).
-                        self.finalizeLateRecoverySeekLanding(
-                            rendered: PresentationAxis.display(sourcePTS: value + shift,
-                                                               origin: self.sourcePresentationOrigin))
+                        self.finalizeLateRecoverySeekLanding(rendered: self.clock.currentTime)
                     } else {
                         let prev = self.lastRenderedForPendingSeek
                         if value > prev, value - prev < 1.0 {
@@ -1832,15 +1817,7 @@ extension AetherEngine {
                                     + "s dropped (playback resumed elsewhere)",
                                     category: .engine
                                 )
-                                self.setPendingRecoverySeekTarget(nil)
-                                // Deliberately does NOT finalize the programmatic seek here. This branch
-                                // only proves "organic playback moved on", which is also true while a seek
-                                // is legitimately still suspended in its initial budget or an extension
-                                // window (a slow source drains the old-position buffer for seconds while
-                                // the seek is pending). Clearing `programmaticSeekInFlight` from here would
-                                // drop `isSeeking` and the host's spinner mid-recovery, and the loop's own
-                                // idempotent clear means it would never come back. The deadline loop owns
-                                // that state on every one of its exits, including the parked give-up.
+                                self.abandonRecoverySeek()
                             }
                         }
                         self.lastRenderedForPendingSeek = value

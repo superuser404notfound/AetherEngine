@@ -4,9 +4,7 @@ import Foundation
 import Testing
 @testable import AetherEngine
 
-/// AE#1315: external AVPlayer seeks on `remoteBypass` and cached `loopback` publish `.nativeScrub`
-/// on `seekEvents`, synchronize `clock.currentTime` before `.landed`, do not duplicate engine-owned
-/// seeks, and share one ticket with any `onSeekStateChanged` producer restart that follows.
+/// AE#1315: a paused native seek must reach subscribers with the display clock already settled.
 @Suite("Native external seek events", .serialized, .timeLimit(.minutes(3)))
 @MainActor
 struct NativeExternalSeekEventTests {
@@ -118,7 +116,7 @@ struct NativeExternalSeekEventTests {
         let sub = engine.seekEvents.sink { seen.append(($0, engine.clock.currentTime)) }
         defer { sub.cancel() }
 
-        engine.handleExternalNativeJump(itemSeconds: 50, loopback: (targetSegment: 8, inBuffer: true))
+        engine.handleExternalNativeJump(itemSeconds: 50)
 
         #expect(seen.count == 2)
         #expect(seen[0].event.origin == .nativeScrub)
@@ -134,103 +132,41 @@ struct NativeExternalSeekEventTests {
         }
     }
 
-    @Test("uncached loopback jump and following producer restart share one ticket even one segment below")
-    func uncachedLoopbackJumpThenProducerRestartSharesTicket() async throws {
+    @Test("dropping recovery intent retires a stalled ticket")
+    func abandonedRecoveryRetiresStalledTicket() throws {
         let engine = try AetherEngine()
-        engine.setLoadedOptionsForTesting(LoadOptions(nativeRemoteHLS: false))
-        engine.playbackBackend = .native
-        engine.state = .paused
-        engine.duration = 200
-        engine.nativeClockSeconds = 10
-        engine.clock.currentTime = 10
-
         var events: [SeekEvent] = []
         let sub = engine.seekEvents.sink { events.append($0) }
         defer { sub.cancel() }
-
-        // AVPlayer jumps to 90s (segment 15); producer restarts at segment 14 (84s).
-        engine.handleExternalNativeJump(itemSeconds: 90, loopback: (targetSegment: 15, inBuffer: false))
-        #expect(events.count == 1)
-        #expect(events[0].outcome == .began)
-        let ticketID = events[0].id
-
-        engine.setNativeScrubSeek(inFlight: true, target: 84, playlistTime: 84, restartSegment: 14)
-        #expect(events.count == 1, "matching producer restart must reuse the open ticket without superseding")
-
-        engine.pendingScrubLanding = AetherEngine.PendingScrubLanding(
-            displayTarget: 84, playlistTarget: 84, frozenRendered: 10
-        )
-        engine.checkPendingScrubLanding(rendered: 90)
-
-        #expect(events.count == 2)
-        #expect(events[1].id == ticketID)
-        #expect(engine.clock.currentTime == 90)
-        if case let .landed(rendered) = events[1].outcome {
-            #expect(rendered == 90)
-        } else {
-            Issue.record("expected .landed(90), got \(events[1])")
-        }
-    }
-
-    @Test("producer restart followed by matching timeJumpedNotification shares one ticket")
-    func producerRestartThenTimeJumpSharesTicket() async throws {
-        let engine = try AetherEngine()
-        engine.setLoadedOptionsForTesting(LoadOptions(nativeRemoteHLS: false))
-        engine.playbackBackend = .native
-        engine.state = .paused
-        engine.duration = 200
-        engine.nativeClockSeconds = 10
-        engine.clock.currentTime = 10
-
-        var events: [SeekEvent] = []
-        let sub = engine.seekEvents.sink { events.append($0) }
-        defer { sub.cancel() }
-
-        // Producer restarts first at segment 14 (84s), then drains and arms the landing watch.
-        engine.setNativeScrubSeek(inFlight: true, target: 84, playlistTime: 84, restartSegment: 14)
-        #expect(events.count == 1)
-        let ticketID = events[0].id
-        engine.pendingScrubLanding = AetherEngine.PendingScrubLanding(
-            displayTarget: 84, playlistTarget: 84, frozenRendered: 10
-        )
-
-        // Matching timeJumped arrives at 90s (segment 15, now in buffer): lands the same ticket once.
-        engine.handleExternalNativeJump(itemSeconds: 90, loopback: (targetSegment: 15, inBuffer: true))
-
-        #expect(events.count == 2)
-        #expect(events[1].id == ticketID)
-        #expect(engine.clock.currentTime == 90)
-        if case let .landed(rendered) = events[1].outcome {
-            #expect(rendered == 90)
-        } else {
-            Issue.record("expected .landed(90), got \(events[1])")
-        }
-    }
-
-    @Test("stalled programmatic seek ticket suppresses external jumps until late landing closes it")
-    func stalledProgrammaticTicketSuppressesExternalJump() async throws {
-        let engine = try AetherEngine()
-        engine.state = .paused
-        engine.duration = 200
-        var events: [SeekEvent] = []
-        let sub = engine.seekEvents.sink { events.append($0) }
-        defer { sub.cancel() }
-
-        engine.programmaticSeekTicket = AetherEngine.SeekTicket(
-            id: 42, target: 90, origin: .programmatic, departure: 10
-        )
+        engine.programmaticSeekTicket = .init(id: 42, target: 90, origin: .programmatic)
+        engine.setPendingRecoverySeekTarget(90)
         engine.reportSeekStalled()
-        engine.handleExternalNativeJump(itemSeconds: 90)
-        #expect(events.count == 1, "open stalled ticket must suppress external jump emission")
+        engine.abandonRecoverySeek()
+        #expect(events.map(\.outcome) == [.stalled, .superseded])
+        #expect(engine.programmaticSeekTicket == nil)
+        #expect(engine.pendingRecoverySeekClockTarget == nil)
+    }
 
+    @Test("an external jump supersedes a stalled seek and releases the recovery clock")
+    func externalJumpSupersedesStalledSeek() throws {
+        let engine = try AetherEngine()
+        engine.state = .paused
+        var events: [SeekEvent] = []
+        let sub = engine.seekEvents.sink { events.append($0) }
+        defer { sub.cancel() }
+
+        engine.programmaticSeekTicket = .init(id: 42, target: 90, origin: .programmatic)
+        engine.setPendingRecoverySeekTarget(90)
+        engine.pendingRecoverySeekDeadlineExpired = true
+        engine.reportSeekStalled()
+        engine.handleExternalNativeJump(itemSeconds: 12)
         engine.finalizeLateRecoverySeekLanding(rendered: 90)
-        #expect(events.count == 2)
-        #expect(events[1].id == 42)
-        if case let .landed(rendered) = events[1].outcome {
-            #expect(rendered == 90)
-        } else {
-            Issue.record("expected late .landed, got \(events[1])")
-        }
+
+        #expect(events.map(\.outcome) == [.stalled, .superseded, .began, .landed(renderedTime: 12)])
+        #expect(events.prefix(2).map(\.id) == [42, 42])
+        #expect(events.last?.origin == .nativeScrub)
+        #expect(engine.pendingRecoverySeekClockTarget == nil)
+        #expect(engine.clock.currentTime == 12)
     }
 
     @Test("checkPendingScrubLanding synchronizes clock.currentTime before emitting .landed")
@@ -249,9 +185,9 @@ struct NativeExternalSeekEventTests {
         }
         defer { sub.cancel() }
 
-        engine.setNativeScrubSeek(inFlight: true, target: 150)
+        engine.setNativeScrubSeek(inFlight: true, target: 50)
         engine.pendingScrubLanding = AetherEngine.PendingScrubLanding(
-            displayTarget: 150, playlistTarget: 50, frozenRendered: 10
+            itemTarget: 50, frozenRendered: 10
         )
         engine.checkPendingScrubLanding(rendered: 52)
 
@@ -259,36 +195,49 @@ struct NativeExternalSeekEventTests {
         #expect(engine.clock.currentTime == 152)
     }
 
-    @Test("NativeAVPlayerHost suppresses internal echoes, retires stale echoes on playback, and forwards external jumps")
+    @Test("the scrub watch, external landing and clock follow the same seam and live item offset")
+    func itemAxisLandings() throws {
+        let engine = try AetherEngine()
+        engine.state = .paused
+        engine.videoRoute = .loopback
+        var map = PresentationAxisMap.anchored(shiftSeconds: 100)
+        map.appendSeam(shiftSeconds: 200, activatingAtItemSeconds: 50)
+        engine.setPresentationAxis(map)
+        engine.playlistShiftSeconds = 100
+        var events: [SeekEvent] = []
+        let sub = engine.seekEvents.sink { events.append($0) }
+        defer { sub.cancel() }
+        for expected in [252.0, 52.0, 82.0] {
+            engine.displayAxisIsItemAxis = expected == 52
+            engine.isLive = expected == 82
+            if engine.isLive {
+                engine.liveDisplayShiftSeconds = 20
+                engine.liveItemAxisOffsetSeconds = 10
+            }
+            engine.setNativeScrubSeek(inFlight: true, target: 50)
+            engine.pendingScrubLanding = .init(itemTarget: 50, frozenRendered: 10)
+            engine.checkPendingScrubLanding(rendered: 52)
+            #expect(events.last?.outcome == .landed(renderedTime: expected))
+            #expect(engine.clock.currentTime == expected)
+            engine.handleExternalNativeJump(itemSeconds: 53)
+            #expect(engine.clock.currentTime == expected + 1)
+            engine.applyNativeHostClockTick(54)
+            #expect(engine.clock.currentTime == expected + 2)
+        }
+    }
+
+    @Test("repeat evidence at rest is ignored, but a nearby jump still lands")
     func hostExternalJumpFilter() {
         let host = NativeAVPlayerHost()
         var received: [Double] = []
         host.onExternalTimeJump = { received.append($0) }
-
-        // Not ready yet: ignored.
         host.notifyExternalTimeJumpIfEligible(12, ready: false)
         #expect(received.isEmpty)
-
         host.notifyExternalTimeJumpIfEligible(12, ready: true)
-        #expect(received == [12])
-
-        // Stall nudge suppresses its own echo, then allows a later jump elsewhere.
-        host.nudgeStalledPlayer(to: 12)
+        host.notifyExternalTimeJumpIfEligible(12, ready: true)
         host.notifyExternalTimeJumpIfEligible(12.01, ready: true)
-        #expect(received == [12])
-        host.notifyExternalTimeJumpIfEligible(24, ready: true)
-        #expect(received == [12, 24])
-
-        // If playback advances away from an internal seek echo anchor without firing a late echo,
-        // a later external seek back to that timestamp is NOT swallowed.
-        host.nudgeStalledPlayer(to: 12)
-        host.clearStaleInternalJumpEcho(at: 18)
-        host.notifyExternalTimeJumpIfEligible(12, ready: true)
-        #expect(received == [12, 24, 12])
-
-        // End-of-media suppresses captureDisplayedFrame seeks.
         host.markEndOfMediaReached()
-        host.notifyExternalTimeJumpIfEligible(23.999, ready: true)
-        #expect(received == [12, 24, 12])
+        host.notifyExternalTimeJumpIfEligible(24, ready: true)
+        #expect(received == [12, 12.01])
     }
 }
