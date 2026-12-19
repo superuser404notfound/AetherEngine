@@ -728,6 +728,10 @@ struct FlushRecoveryHostTests {
         let host = try await loadedHost(targets)
         defer { host.stop() }
         installQuietDecoder(host)
+        // The rule inside the backoff is the subject, not its 3 s length. A loaded runner spent those
+        // 3 s on the wait for the first recovery, and the second trigger then repositioned (CI,
+        // 2026-12-19, failed after 4.5 s).
+        host.setRepositionBackoffForTesting(600)
         try presentFrame(host)
         host.seekClockForTesting(to: 20)
         #expect(host.handleFlushTrigger(.videoQueueFailed) == .reposition)
