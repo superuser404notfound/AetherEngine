@@ -9,9 +9,9 @@ Swift Testing reports a red test as `✘ Test "<name>" ... failed after`, and an
 `✘ Test "<name>" recorded an issue ... at <file>:<line>:<col>: <text>`. XCTest reports
 `error: -[<Module>.<Class> <method>] : <text>`.
 
-A pass that crashed or was killed as a hang prints no such line. When `<log>.exit` exists and holds a
-non-zero status but the log names no red test, the report lists that pass on its own, so a crash
-never reads as a green run.
+A pass that crashed or was killed as a hang may print no such line. When `<log>.exit` exists, a 124
+(the watchdog's hang exit) is always listed, and any other non-zero status is listed when the log
+names no red test, so neither reads as a green run.
 
 Usage: flake-census.py <title> <log>...   (prints Markdown; exit 0 even when tests were red)
 """
@@ -20,8 +20,10 @@ import pathlib
 import re
 import sys
 
-FAILED = re.compile(r'✘ Test "(?P<name>[^"]+)"(?: with \d+ test cases)? failed after')
-ISSUE = re.compile(r'✘ Test "(?P<name>[^"]+)" recorded an issue.*? at (?P<where>[\w+./-]+\.swift:\d+)')
+# A test with a display name prints it quoted; one without prints its function, `foo()` or `bar(_:)`.
+NAME = r'(?:"(?P<quoted>[^"]+)"|(?P<function>\w+\([\w:]*\)))'
+FAILED = re.compile(r'✘ Test ' + NAME + r'(?: with \d+ test cases)? failed after')
+ISSUE = re.compile(r'✘ Test ' + NAME + r' recorded an issue.*? at (?P<where>[\w+./-]+\.swift:\d+)')
 XCTEST = re.compile(r"error: -\[(?P<name>[\w.]+ \w+)\]")
 TIMESTAMP = re.compile(r"^\S+\t[^\t]*\t\d{4}-\d\d-\d\dT[\d:.]+Z ")
 
@@ -32,9 +34,9 @@ def red_tests(text: str):
     for line in text.splitlines():
         line = TIMESTAMP.sub("", line)
         if m := ISSUE.search(line):
-            where.setdefault(m["name"], m["where"])
+            where.setdefault(m["quoted"] or m["function"], m["where"])
         elif m := FAILED.search(line):
-            where.setdefault(m["name"], "")
+            where.setdefault(m["quoted"] or m["function"], "")
         elif m := XCTEST.search(line):
             where.setdefault(m["name"], "")
     return where
@@ -55,12 +57,14 @@ def main(argv):
             places.setdefault(name, place)
         status_file = pathlib.Path(log + ".exit")
         status = status_file.read_text().strip() if status_file.exists() else "0"
-        if status != "0" and not red:
-            reason = "killed as a hang (watchdog)" if status == "124" else f"exit {status}, likely a crash"
-            unexplained.append(f"- `{pathlib.Path(log).name}`: {reason}, no red test named. Read the log.")
+        # A hang is reported even when the pass also named red tests: the watchdog cut the rest.
+        if status == "124":
+            unexplained.append(f"- `{pathlib.Path(log).name}`: killed as a hang by the watchdog. Read the log.")
+        elif status != "0" and not red:
+            unexplained.append(f"- `{pathlib.Path(log).name}`: exit {status} without a red test named, likely a crash. Read the log.")
     lines = [f"### {title}", ""]
     if unexplained:
-        lines += ["Passes that ended without naming a red test:", *unexplained, ""]
+        lines += ["Passes that ended abnormally:", *unexplained, ""]
     if not seen and not unexplained:
         lines.append(f"All {len(logs)} runs green.")
     elif seen:
