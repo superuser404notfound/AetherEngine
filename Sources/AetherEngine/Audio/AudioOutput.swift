@@ -368,6 +368,8 @@ final class AudioOutput: @unchecked Sendable {
         guard rendererBypassed else { return }
         rendererBypassed = false
         synchronizer.delaysRateChangeUntilHasSufficientMediaData = true
+        // A bitstream pause under way queues `deliveredBursts` itself when it finishes.
+        guard burstPause == nil else { return }
         for buffer in refill { renderer.enqueue(buffer) }
     }
     #endif

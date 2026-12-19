@@ -2386,8 +2386,10 @@ extension AetherEngine {
             let transport = codec.transport(sourceSampleRate: sourceRate)
             let generation = loadGeneration
             bitstreamPrepareInFlight = true
+            if transport.channels > 2 { bitstreamWideTransportTouchedAt = Date() }
             let ready = await BitstreamOutput.prepare(transport) { [weak self] in self?.loadGeneration == generation }
             bitstreamPrepareInFlight = false
+            if transport.channels > 2 { bitstreamWideTransportTouchedAt = Date() }
             // Mid-session (an interruption's end) a host may already send; the owed reconcile stops it
             // when the session no longer runs at its rate.
             defer { if bitstreamReconcileOwed || !ready { reconcileBitstreamRoute(reason: "session reactivated") } }
@@ -2460,6 +2462,7 @@ extension AetherEngine {
             return
         }
         #if os(tvOS)
+        bitstreamWideTransportTouchedAt = Date()
         let result = OSAllocatedUnfairLock(initialState: false)
         await performRendererAudioSessionActivation {
             let granted = BitstreamOutput.grants(channels: transport.channels)

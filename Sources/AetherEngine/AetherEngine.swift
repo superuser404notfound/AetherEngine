@@ -1693,7 +1693,9 @@ public final class AetherEngine: ObservableObject {
         // AE#1302: on tvOS 27.4 beta the audio server crashed in its resampler as soon as the session ran
         // eight channels at 192 kHz, with no audio played at all. A reset while this load holds that
         // transport keeps every later load off it, so a retry cannot crash it again.
-        if bitstreamCheckedTransports.contains(where: { $0.key.channels > 2 && $0.value }) {
+        let sendsWide = sessionSendsBitstream && (bitstreamPassthroughCodec()?.codec.channels ?? 0) > 2
+        let setUpWide = bitstreamWideTransportTouchedAt.map { Date().timeIntervalSince($0) < 10 } ?? false
+        if sendsWide || setUpWide {
             BitstreamOutput.barWideTransports()
         }
         EngineLog.emit(
@@ -3284,6 +3286,9 @@ public final class AetherEngine: ObservableObject {
     /// (`checkBitstreamTransport`, `BitstreamOutput.prepare`). Cleared with every load, since the route
     /// can change between.
     var bitstreamCheckedTransports: [BitstreamTransport: Bool] = [:]
+    /// When this engine last asked tvOS for an eight-channel transport or prepared one. A media services
+    /// reset within 10 s of it counts as one under that transport, even before a burst went out.
+    var bitstreamWideTransportTouchedAt: Date?
     /// This load's ruling on Continuous Audio Connection, nil until made (`resolveBitstreamContinuousAudio`).
     var bitstreamContinuousAudio: Bool?
     var bitstreamContinuousAudioCheckRunning = false
