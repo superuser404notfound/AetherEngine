@@ -38,8 +38,8 @@ What CI runs:
 
 | Job | When | What |
 | --- | --- | --- |
-| `ci.yml` | Every change | Tests on macOS with and without the optional components, builds the test target for the iOS and tvOS Simulator, and checks the doc links |
-| `ci-extended.yml` | Nightly, and before each release | Release build, visionOS, the device SDKs with every optional component, a test pass on a one-thread pool, and the probe harnesses |
+| `ci.yml` | Every change | Tests on macOS with and without the optional components, the integration tests in a job of their own, builds the test target for the iOS and tvOS Simulator, and checks the doc links |
+| `ci-extended.yml` | Nightly, and before each release | Release build, visionOS, the device SDKs with every optional component, a test pass on a one-thread pool, the probe harnesses, and the flake census (three passes, red tests reported on [#1325](https://github.com/superuser404notfound/AetherEngine/issues/1325)) |
 | `xcode26-compat.yml` | Weekly (best effort), and before each release | Builds the package for tvOS and iOS with Xcode 26.3 (Swift 6.2). A break there is known before a release ships, but it does not block one. |
 | `floor-smoke.yml` | Weekly (best effort), and before each release | Plays a VP9 and an H.264 clip on the iOS 17.5 and tvOS 17.5 Simulators ([Probes/FloorSmoke](../Probes/FloorSmoke/README.md)), so the code paths below 18 run somewhere. |
 

@@ -47,6 +47,15 @@ Why each one:
 3. A full parallel run blocks every worker of the global dispatch pool. Measured with 192 workers blocked, the global queue had not started a block after 35 seconds, while a detached thread ran in 3 milliseconds.
 4. Swift cancellation is cooperative (a task stops only where it checks for cancellation), so a test parked in a blocking syscall never sees the `.timeLimit` trait. The job then dies at its own `timeout-minutes` and the log, test name included, is lost. Measured on this suite: a launch helper parked in `FileHandle.availableData` ran past a one minute limit for more than ten, and the only trace was the subprocess in the runner's orphan-process cleanup. Give the cancellation handler whatever ends the call (close the handle, kill the subprocess). `Support/PythonOrigin.swift` is the worked example.
 
+CI runs the suite in two tiers. A test file that drives an `AetherEngine`, a player host, an `AVPlayer`, the HLS engine, a loopback origin, or a component with its own timers (segment provider, producer, frame extractor) is an integration test. `Scripts/test-tiers.py` sorts every file by what it uses, so a new test lands in its tier without a list to update. The gate tier runs fully parallel. The integration tier runs four tests at a time in its own job, because on a fully parallel runner a test's task could wait tens of seconds for its turn while an engine clock ran out. That was the cause of nearly every red main run in December 2026. To run one tier locally:
+
+```bash
+swift test --skip "$(python3 Scripts/test-tiers.py filter)"     # gate
+swift test --filter "$(python3 Scripts/test-tiers.py filter)" --experimental-maximum-parallelization-width 4
+```
+
+A test that goes red without a code reason is a flake. Look it up on the flake census issue ([#1325](https://github.com/superuser404notfound/AetherEngine/issues/1325)), which a nightly job fills from three passes of the suite. A listed flake does not block an unrelated merge. It gets fixed in a planned batch, with a reproduction, on its own branch.
+
 CI enforces the mechanical parts with `Scripts/check-test-hygiene.py`: no `try? await Task.sleep` and no `DispatchQueue.global().async` (or `asyncAfter`) under `Tests/`, and no `.timeLimit` under three minutes (a green run has hundreds of tests above 60 s and trivial ones near 100 s; use `.minutes(3)`). A line that is a real exception says why, with `// hygiene: allow <reason>` on it.
 
 A suite or test with `.offCooperativePoolOneLane` needs a `.timeLimit` of at least ten minutes, and the lint checks that too. Every suite with that trait shares one lane, and the time a case waits for it counts against its limit. A new GPU suite with three minutes timed out on CI while its first case was still waiting behind the other GPU suites (274 s in the queue). Five minutes went the same way on 2026-12-12, when a test that only computes two numbers ran out at 332 s.
