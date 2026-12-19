@@ -22,6 +22,12 @@ the public-API contract.
 
 ### Changed
 
+- **FFmpegBuild 4.2.1: decomb gets cheaper and more careful (AE#1230, by classicjazz).** `bwdecomb_videotoolbox`
+  takes 29 to 47% less GPU time per field on an M1 Max with the same output. Its frame clock recovers from a pts
+  glitch instead of freezing the vote, `psf_frame=0` and `psf_cut=0` work, every first field is counted (recycled
+  buffers could reuse another frame's counts), and init refuses a GPU without Apple7 or Mac2. The engine's
+  behaviour around it is unchanged.
+
 - **Live-only playback on the native loopback catches up after a stall or source outage (AE#1304).**
   Resuming at the held frame could leave the viewer further behind after each interruption. The engine now
   skips ahead to the playlist hold-back when fresh media is available. DVR sessions keep their place.
