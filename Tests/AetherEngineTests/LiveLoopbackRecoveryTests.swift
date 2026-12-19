@@ -31,6 +31,26 @@ struct LiveLoopbackRecoveryTests {
         #expect(LiveResumeClamp(skippedSeconds: 1, behindLiveSeconds: 0).cause == .pause)
     }
 
+    @Test("AE#1304: a late publish still catches up, an item with an old playlist waits")
+    func step() {
+        func step(_ played: Double, _ lead: Double?, _ cause: LiveResumeClamp.Cause = .stall) -> LiveReloadPolicy.CatchUpStep {
+            LiveReloadPolicy.catchUpStep(played: played, reachableLead: lead, targetDuration: 3, cause: cause)
+        }
+        #expect(step(0.4, 13) == .wait)
+        #expect(step(0.5, 13) == .seek)
+        // The first publish came 4.09 s after the stall on a busy CI runner, with 13 s of backlog there.
+        #expect(step(4.09, 13) == .seek)
+        // The item still ended where the swap loaded it, 0.5 s ahead, and the one catch-up went there.
+        #expect(step(0.5, 0.5, .outage) == .wait)
+        #expect(step(4, 0.5, .outage) == .wait)
+        #expect(step(4, 9, .outage) == .seek)
+        // A quiet source: nothing to catch up to, so the pending one ends with its window.
+        #expect(step(3, nil) == .wait)
+        #expect(step(3.1, nil) == .retire)
+        #expect(step(6, nil, .outage) == .wait)
+        #expect(step(6.1, nil, .outage) == .retire)
+    }
+
     @Test("AE#1304: a pause and a new session discard a pending recovery")
     func cancelRecovery() throws {
         let engine = try AetherEngine()
@@ -241,21 +261,26 @@ struct LiveLoopbackRecoveryTests {
         // The close can also come before the refresh lands, when a slow start leaves the source
         // quiet that long. The window then runs out with the refresh 3.9 s old, the source counts
         // as back, and the item is swapped at once with no watcher (seen in a full-suite run).
+        // The place the viewer had, so read off the item they watched: an item swapped in since reads
+        // 0 until it renders, and the landing below was then sampled before the catch-up had run.
+        var held = host.renderedTime
         try await waitFor {
-            engine.liveOutageResumeWatcher != nil || host.itemGeneration != item
+            if host.itemGeneration == item { held = host.renderedTime }
+            return engine.liveOutageResumeWatcher != nil || host.itemGeneration != item
                 || (!outage && engine.isBuffering && host.renderedTime > 5)
         }
         let viaOutage = engine.liveOutageResumeWatcher != nil || host.itemGeneration != item
-        let held = host.renderedTime
         let seekGenBefore = engine.currentSeekGeneration
         let duration = try #require(engine.liveTargetDurationSeconds)
         feed.release(upTo: stage2)
         let realTime = Self.deliverInRealTime(after: 28, bytes: bytes) { feed.release(upTo: $0) }
         defer { realTime.cancel() }
-        // Wait for recovery to land and playback to roll.
+        // Wait for recovery to land and playback to roll. Progress alone does not say the catch-up ran:
+        // plain playback covers the same distance before a starved publish gets to it.
         let advance = mode == .liveOnly ? duration : 1
         try await waitFor {
-            host.timeControlStatus == .playing && !host.seekInFlight && host.renderedTime > held + advance
+            (mode != .liveOnly || !moves.isEmpty)
+                && host.timeControlStatus == .playing && !host.seekInFlight && host.renderedTime > held + advance
         }
         let landed = host.avPlayer.currentTime().seconds
         // Generations are allocated across all hosts, including other tests on this runner.
@@ -340,7 +365,8 @@ struct LiveLoopbackRecoveryTests {
         // HOLD-BACK, so the swap carries the place it held. The field shape (12:00:20.325).
         feed.release(upTo: LiveLoopbackFLVFixture.byteOffset(in: bytes, atSeconds: 12.5))
         try await waitFor { host.itemGeneration != item }
-        #expect(engine.liveCatchUpAfterOutageSwap != nil)
+        // The mark turns into the pending catch-up once the fresh item plays.
+        #expect(engine.liveCatchUpAfterOutageSwap != nil || engine.pendingLiveCatchUp?.cause == .outage)
         // The backlog lands after the swap, and the source runs on.
         feed.release(upTo: LiveLoopbackFLVFixture.byteOffset(in: bytes, atSeconds: 28))
         let realTime = Self.deliverInRealTime(after: 28, bytes: bytes) { feed.release(upTo: $0) }
@@ -368,23 +394,30 @@ struct LiveLoopbackRecoveryTests {
         options.suppressDisplayCriteria = true
         try await engine.load(url: origin.url, options: options)
         let host = try #require(engine.nativeHost)
+        var moves: [LiveResumeClamp] = []
+        let subscription = engine.liveResumeClamped.sink { moves.append($0) }
+        defer { subscription.cancel() }
         let item = host.itemGeneration
         try await waitFor { host.renderedTime > 2.5 }
         origin.release(upTo: stage1Refresh)
         // Same race with the outage close as the custom-reader stall leg above, all three ways.
+        // The place the viewer had, so read off the item they watched: an item swapped in since reads
+        // 0 until it renders, and the landing below was then sampled before the catch-up had run.
+        var held = host.renderedTime
         try await waitFor {
-            engine.liveOutageResumeWatcher != nil || host.itemGeneration != item
+            if host.itemGeneration == item { held = host.renderedTime }
+            return engine.liveOutageResumeWatcher != nil || host.itemGeneration != item
                 || (engine.isBuffering && host.renderedTime > 5)
         }
         let viaOutage = engine.liveOutageResumeWatcher != nil || host.itemGeneration != item
-        let held = host.renderedTime
         let seekGenBefore = engine.currentSeekGeneration
         let duration = try #require(engine.liveTargetDurationSeconds)
         origin.release(upTo: stage2)
         let realTime = Self.deliverInRealTime(after: 28, bytes: bytes) { origin.release(upTo: $0) }
         defer { realTime.cancel() }
         try await waitFor {
-            host.timeControlStatus == .playing && !host.seekInFlight && host.renderedTime > held + duration
+            !moves.isEmpty && host.timeControlStatus == .playing && !host.seekInFlight
+                && host.renderedTime > held + duration
         }
         let landed = host.avPlayer.currentTime().seconds
         let edgeAtLanding = try #require(engine.nativeVideoSession?.residentCeilingOutputSeconds())

@@ -97,6 +97,31 @@ enum LiveReloadPolicy {
         return target - held > Double(targetDuration) ? target : nil
     }
 
+    enum CatchUpStep: Equatable { case wait, seek, retire }
+
+    /// AE#1304: what a live window publish does with a pending catch-up.
+    ///
+    /// `reachableLead` is how far ahead of the playhead the item can seek toward the target now, nil
+    /// without a target. An item that has not reloaded its playlist since the burst ends just ahead of
+    /// the playhead. Seeking there would spend the one catch-up on a fraction of a second, so it waits
+    /// until the move clears one target duration, the bar `catchUpTarget` sets for the target itself.
+    ///
+    /// The seek is asked before the window, so a publish that a busy main actor ran after the window
+    /// had passed still catches up instead of dropping a backlog that is there.
+    static func catchUpStep(played: Double, reachableLead: Double?, targetDuration: Double,
+                            cause: LiveResumeClamp.Cause) -> CatchUpStep {
+        guard played >= stallCatchUpLeadSeconds else { return .wait }
+        if let reachableLead, reachableLead > targetDuration { return .seek }
+        return played > catchUpWindowSeconds(targetDuration: targetDuration, cause: cause) ? .retire : .wait
+    }
+
+    /// How much playback a catch-up may wait for. A stalled item is already polling its playlist. The
+    /// item an outage swap made loaded its playlist at the swap and reloads it one target duration
+    /// later at the earliest, so it gets two.
+    static func catchUpWindowSeconds(targetDuration: Double, cause: LiveResumeClamp.Cause) -> Double {
+        cause == .outage ? 2 * targetDuration : targetDuration
+    }
+
     /// AE#1304: whether a stall began where the source ran dry, the only stall a catch-up answers.
     ///
     /// AVPlayer starves at the end of the playlist it last loaded, which trails the producer by at

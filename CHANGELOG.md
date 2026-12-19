@@ -38,7 +38,8 @@ the public-API contract.
   Resuming at the held frame could leave the viewer further behind after each interruption. The engine now
   skips ahead to the playlist hold-back when fresh media is available. DVR sessions keep their place.
   It moves only for a backlog more than one target duration past the playhead, and only after a stall
-  that began at the newest media. The engine reports the move through `liveResumeClamped`, whose new
+  that began at the newest media. It waits for the item's playlist to list the backlog, and a check that a
+  busy main actor runs late still catches up. The engine reports the move through `liveResumeClamped`, whose new
   `cause` field (`.pause`, `.stall`, `.outage`) tells the three apart. Hosts that manage rewind themselves
   can set `LoadOptions.rejoinsLiveEdgeAfterStall = false`. Contributed by bulai0408 (PR #1306).
 
