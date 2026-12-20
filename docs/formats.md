@@ -1555,7 +1555,7 @@ Those runs predate the decoder in FFmpeg. The activator still runs for a rendere
 
 `LoadOptions.audioBitstreamPassthroughCodecs` names the codecs that go to the receiver undecoded, so the receiver decodes the original track and shows its format. Empty by default, which decodes everything. `BitstreamCodec.compressed` is Dolby Digital, Dolby Digital Plus and the DTS core. `BitstreamCodec.lossless` adds TrueHD and DTS-HD whole, built for an AV receiver on the Apple TV's own HDMI output.
 
-Each codec is its own choice, because sinks differ per format. A Sonos decodes TrueHD but not DTS-HD, so it takes `[.ac3, .eac3, .dts, .trueHD]`: TrueHD goes whole, and a DTS-HD track goes as its core (AE#1327). A DTS-HD track goes whole only with `.dtsHD`, as its core with `.dts`, and decodes with neither. A plain DTS track needs `.dts`.
+Each codec is its own choice, because sinks differ per format. A Sonos decodes TrueHD but not DTS-HD, so it takes `[.ac3, .eac3, .dts, .trueHD]`: TrueHD goes whole, and a DTS-HD track goes as its core (AE#1327). A DTS-HD track goes whole only with `.dtsHD`, as its core with `.dts`, and decodes with neither. With both, it also goes as its core where the session refuses 192 kHz. With `.dtsHD` alone it decodes there. A plain DTS track needs `.dts`.
 
 The older switches still work and map onto the set. `audioBitstreamPassthrough = true` adds `BitstreamCodec.compressed`, `false` empties it. `audioBitstreamPassthroughLossless = true` adds `BitstreamCodec.lossless`, `false` takes it out. As before, the lossless switch only counts while passthrough is on, in whichever order the two are set. Both are deprecated.
 
