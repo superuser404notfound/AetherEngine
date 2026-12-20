@@ -300,9 +300,12 @@ struct SourceByteStoreSharesBytesTests {
         try await Task.sleep(for: .milliseconds(10))
         Self.bytes(b..<(2 * b)).withUnsafeBytes { _ = s.write($0, at: b, claim: claim) }
         s.noteReadPosition(pump, offset: 2 * b)
-        #expect(s.storeOnlyReach(at: 30 * b) == .coming, "the claim brings it")
-        #expect(s.storeOnlyReach(at: 30 * b, maxAhead: SourceByteStore.openWaitAheadBytes) == .never,
-                "a reader still opening must not wait 112 MB ahead because the claim is fast")
+        // Just past the bound: the claim covers it at any rate above about 3.5 MB/s, so the two writes
+        // may sit more than a second apart on a slow runner and the claim still reaches it.
+        let past = 2 * b + SourceByteStore.openWaitAheadBytes + 1024 * 1024
+        #expect(s.storeOnlyReach(at: past) == .coming, "the claim brings it")
+        #expect(s.storeOnlyReach(at: past, maxAhead: SourceByteStore.openWaitAheadBytes) == .never,
+                "a reader still opening must not wait past the bound because the claim is fast")
     }
 
     @Test("a feed that reaches the end of the source releases its subscription")
