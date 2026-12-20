@@ -1174,6 +1174,16 @@ Current rule: [architecture-software.md › Audio channel layout and timestamps]
 
 Only 5.0 and 5.1 lined up, which is why nobody noticed. The two functions now live side by side, and a test holds them against each other twice: once structurally, and once by rendering each channel through a real downmix. 6.1 is the one channel count CoreAudio has no matching tag for, so the resampler is pointed at 6.1(back) rather than leaving the common tags for a `UseChannelDescriptions` layout.
 
+**7.1's side and back pairs were still swapped (2026-12-20, AE#1313).** That fix stamped 7.1 as `MPEG_7_1_C` (L R C LFE Ls Rs Rls Rrs) on FFmpeg's FL FR FC LFE BL BR SL SR, so CoreAudio took the back pair for the surrounds and the side pair for the rear surrounds. The downmix check passed because a stereo downmix places both pairs alike. Heard by jwinhd-tech with a 7.1 channel-ID clip on a Dolby Vision Profile 7 FEL picture (software host), Apple TV into a Sonos Beam Ultra with two rear speakers:
+
+| Channel | Native route | Software host, `MPEG_7_1_C` |
+| --- | --- | --- |
+| Side left, side right | the bar and that side's rear | that side's rear only |
+| Back left, back right | that side's rear only | the bar and that side's rear |
+| Front left, centre, front right | in place | in place |
+
+With `WAVE_7_1` (L R C LFE Rls Rrs Ls Rs) every channel played where it does on the native route. The test pins the two pairs by label.
+
 ### Parked video read wait
 
 Observed on sources slower than real time (AE#1025): the on-demand loop paused at the wrong times, starved the renderer while it waited, and resumed 2 s late. Three rules came out of it: a pause arm, a 20 ms cap on the parked read wait, and a full layer counting as ready on resume.
