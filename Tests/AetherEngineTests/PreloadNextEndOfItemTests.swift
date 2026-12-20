@@ -54,11 +54,15 @@ struct PreloadNextEndOfItemTests {
                 self.states.append($0)
                 guard $0 == .ended else { return }
                 guard let advancedAt = self.advancedAt else { self.endedInPlaceOfHandover = true; return }
-                // Played at 1x, the next item cannot run out sooner than its own length after the
-                // handover; a starved test only sees it later. An end well before that is a stale end
-                // of the item that was handed over.
+                // The next item's own end stands at its end (the clock reads its length) and, played at
+                // 1x, comes no sooner than its length after the handover. Either is enough: the FFmpeg
+                // host publishes the advance off a 0.25 s main run loop timer, so a stalled main actor
+                // can deliver it late, even after the item ran out. A stale end of the item that was
+                // handed over has neither.
+                let length = engine.duration
                 let played = advancedAt.duration(to: .now) / .seconds(1)
-                if !(engine.duration > 0 && played >= engine.duration * 0.75) { self.endedInPlaceOfHandover = true }
+                let ranOut = length > 0 && (engine.currentTime >= length * 0.75 || played >= length * 0.75)
+                if !ranOut { self.endedInPlaceOfHandover = true }
             }.store(in: &cancellables)
             engine.didFailAdvanceToPreloaded.sink { [unowned self] in self.failedAdvances.append($0) }
                 .store(in: &cancellables)

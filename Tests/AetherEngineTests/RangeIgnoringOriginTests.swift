@@ -182,8 +182,10 @@ struct RangeIgnoringOriginTests {
         // self-hosted runner 2026-12-20). The tail fetch of the open is not a refill.
         let refills = server.requestLog.filter { $0.start > 0 && $0.start < total - Int64(AVIOReader.tailPrefetchBytes) }
         #expect(!refills.isEmpty, "no refill past the first range: \(server.requestLog)")
-        #expect(reader.rangeProbesStartedForTesting == refills.count,
-                "\(reader.rangeProbesStartedForTesting) probes for \(refills.count) refills: \(server.requestLog)")
+        // The count goes up before the request leaves, so one refill may still be on its way.
+        let probes = reader.rangeProbesStartedForTesting
+        #expect(probes == refills.count || probes == refills.count + 1,
+                "\(probes) probes for \(refills.count) refills: \(server.requestLog)")
         #expect(!server.requestLog.contains { $0.start == 1 && $0.end == 1 },
                 "an honoured range needs no confirmation")
     }
@@ -223,8 +225,10 @@ struct RangeIgnoringOriginTests {
         // self-hosted runner 2026-12-20). The tail fetch of the open is not a refill.
         let refills = server.requestLog.filter { $0.start > 0 && $0.start < total - Int64(AVIOReader.tailPrefetchBytes) }
         #expect(!refills.isEmpty, "no refill past the first range: \(server.requestLog)")
-        #expect(reader.rangeProbesStartedForTesting == refills.count,
-                "\(reader.rangeProbesStartedForTesting) probes for \(refills.count) refills: \(server.requestLog)")
+        // The count goes up before the request leaves, so one refill may still be on its way.
+        let probes = reader.rangeProbesStartedForTesting
+        #expect(probes == refills.count || probes == refills.count + 1,
+                "\(probes) probes for \(refills.count) refills: \(server.requestLog)")
         #expect(!server.requestLog.contains { $0.start == 1 && $0.end == 1 },
                 "an honoured range needs no confirmation")
     }

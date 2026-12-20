@@ -395,8 +395,8 @@ struct ResolvedURLInvalidationTests {
         let cdnPort = cdn.port
         let sourceMaybe = ThrottledOriginServer(
             totalSize: totalSize,
-            respond: { _, _, _ in
-                .redirect(to: "http://127.0.0.1:\(cdnPort)/cdn/movie.bin?lease=\(leases.mint())")
+            respond: { _, offset, _ in
+                .redirect(to: "http://127.0.0.1:\(cdnPort)/cdn/movie.bin?lease=\(leases.mint(offset: offset))")
             }
         )
         let source = try #require(sourceMaybe)
@@ -423,8 +423,14 @@ struct ResolvedURLInvalidationTests {
         let attemptsAtTheCut = cdn.requestLog.filter { $0.start == cutAfter - Int64(AVIOReader.rangeCheckBytes) }.count
         #expect(attemptsAtTheCut == 2,
                 "expected one refusal, then the re-resolved attempt, got \(attemptsAtTheCut): \(cdn.requestLog)")
-        #expect(leases.mintsAfterFault == 1,
-                "healing must cost exactly one source resolve, spent \(leases.mintsAfterFault): \(source.requestLog)")
+        // The open's speculative tail fetch may mint its lease after the fault began; it is not a heal.
+        let healAt = cutAfter - Int64(AVIOReader.rangeCheckBytes)
+        let tailStart = totalSize - Int64(AVIOReader.tailPrefetchBytes)
+        let lateMints = leases.offsetsMintedAfterFault
+        #expect(lateMints.filter { $0 == healAt }.count == 1,
+                "healing must cost exactly one source resolve, spent \(lateMints): \(source.requestLog)")
+        #expect(lateMints.allSatisfy { $0 == healAt || $0 >= tailStart },
+                "a source resolve after the fault that is neither the heal nor the tail fetch: \(lateMints)")
     }
 
     /// A consumer still being served from the window must not soften the ladder: window
