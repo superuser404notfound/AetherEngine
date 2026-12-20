@@ -64,6 +64,10 @@ the public-API contract.
 - **DTS-HD falls back to its DTS core before it decodes (tvOS, AE#1302).** When the session does not take
   192 kHz (a TV that copies a soundbar's 48 kHz limit), a DTS-HD track used to decode. It now goes as its DTS core
   at the source rate when the host lets the core through, and decodes only when that is refused too.
+- **The engine notices a host that changes the audio session under the bursts (tvOS, AE#1302).** Remote IO
+  checks the session's sample rate and mode twice a second. A change logs who to look at and takes the Remote IO
+  failure path: one rebuild, then decoding. A host's Now Playing code that reset both on every seek played white
+  noise on a Denon for days before anyone could see why.
 
 - **Bitstream passthrough starts about 5 s sooner, and Remote IO idles on zeros (tvOS, AE#1302).** Through Remote IO
   the MAT detour (4 s) and its 2 s settle are gone for stereo, a 0.5 s settle stays for the sample rate (eight

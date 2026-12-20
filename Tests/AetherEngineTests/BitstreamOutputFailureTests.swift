@@ -59,3 +59,27 @@ struct BurstOutputFailureKindTests {
         #expect(AetherEngine.bitstreamFailureCount(after: ("a", 2), on: "b") == 1)
     }
 }
+
+@Suite("AE#1302 Remote IO notices a session changed under the bursts")
+struct BitstreamSessionWatchTests {
+    @Test("a rate or a mode another part of the app set is a change, the ones the engine set are not")
+    func sessionChange() {
+        let watch = { (rate: Double, holds: Bool, mode: String) in
+            BitstreamSessionWatch.change(expectedRate: 192_000, rate: rate, expectsDefaultMode: holds, mode: mode,
+                                         defaultMode: "AVAudioSessionModeDefault")
+        }
+        #expect(watch(192_000, true, "AVAudioSessionModeDefault") == nil)
+        #expect(watch(48_000, true, "AVAudioSessionModeDefault")
+                == "the session's sample rate went from 192000 to 48000 Hz")
+        #expect(watch(192_000, true, "AVAudioSessionModeMoviePlayback")
+                == "the session's mode went from AVAudioSessionModeDefault to AVAudioSessionModeMoviePlayback")
+        #expect(watch(192_000, false, "AVAudioSessionModeMoviePlayback") == nil,
+                "without the default-mode hold the mode is not the engine's")
+        #expect(watch(0, true, "AVAudioSessionModeDefault") == nil, "no rate read yet")
+        #expect(watch(191_999.99, true, "AVAudioSessionModeDefault") == nil, "a rate off by rounding is the same")
+        #expect(BitstreamSessionWatch.change(expectedRate: 192_000, rate: 48_000, expectsDefaultMode: true,
+                                             mode: "AVAudioSessionModeDefault", defaultMode: "AVAudioSessionModeDefault",
+                                             routeIsHDMI: false) == nil,
+                "off HDMI the route change rebuilds, and it does not count")
+    }
+}
