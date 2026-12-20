@@ -191,8 +191,12 @@ struct SpdifMuxerTests {
         #expect(hbr.mightSend(AV_CODEC_ID_DTS, profile: AV_PROFILE_DTS_HD_MA, sampleRate: 48_000))
         let stereo = SpdifMuxer.Codec.dtsHD.transport(sourceSampleRate: 48_000)
         hbr.checkedTransports[stereo] = false
+        #expect(hbr.codec(for: AV_CODEC_ID_DTS, profile: AV_PROFILE_DTS_HD_MA, sampleRate: 48_000) == .dts,
+                "neither 192 kHz transport taken, so the core at 48 kHz")
+        #expect(hbr.mightSend(AV_CODEC_ID_DTS, profile: AV_PROFILE_DTS_HD_MA, sampleRate: 48_000))
+        hbr.checkedTransports[SpdifMuxer.Codec.dts.transport(sourceSampleRate: 48_000)] = false
         #expect(hbr.codec(for: AV_CODEC_ID_DTS, profile: AV_PROFILE_DTS_HD_MA, sampleRate: 48_000) == nil,
-                "neither transport taken")
+                "no transport left")
         #expect(!hbr.mightSend(AV_CODEC_ID_DTS, profile: AV_PROFILE_DTS_HD_MA, sampleRate: 48_000))
         hbr.checkedTransports = [eight: true]
         #expect(hbr.codec(for: AV_CODEC_ID_DTS, profile: AV_PROFILE_DTS_HD_MA, sampleRate: 48_000) == .dtsHDHighBitRate)
@@ -201,6 +205,21 @@ struct SpdifMuxerTests {
         let coreOnly = BitstreamPassthroughPolicy(codecs: BitstreamCodec.compressed, dtsHDOverHighBitRate: true)
         #expect(coreOnly.codec(for: AV_CODEC_ID_DTS, profile: AV_PROFILE_DTS_HD_MA, sampleRate: 48_000) == .dts)
         #expect(SpdifMuxer.Codec.dtsHDHighBitRate.channels == 8)
+    }
+
+    @Test("DTS-HD a sink capped at 48 kHz refuses goes as its core, never as a core nobody asked for")
+    func dtsHDStepsDownToItsCore() {
+        let stereo192 = SpdifMuxer.Codec.dtsHD.transport(sourceSampleRate: 48_000)
+        var capped = BitstreamPassthroughPolicy(codecs: BitstreamCodec.compressed.union(BitstreamCodec.lossless))
+        capped.checkedTransports[stereo192] = false
+        #expect(capped.codec(for: AV_CODEC_ID_DTS, profile: AV_PROFILE_DTS_HD_MA_X, sampleRate: 48_000) == .dts)
+        #expect(SpdifMuxer.Codec.dts.transport(sourceSampleRate: 48_000)
+                == BitstreamTransport(sampleRate: 48_000, channels: 2))
+        var hdOnly = BitstreamPassthroughPolicy(codecs: [.dtsHD])
+        hdOnly.checkedTransports[stereo192] = false
+        #expect(hdOnly.codec(for: AV_CODEC_ID_DTS, profile: AV_PROFILE_DTS_HD_MA, sampleRate: 48_000) == nil,
+                "the core was not asked for, so the track decodes")
+        #expect(capped.codec(for: AV_CODEC_ID_TRUEHD, sampleRate: 48_000) == nil, "TrueHD has no core to send")
     }
 
     @Test("the load option asks for DTS-HD over eight channels")
