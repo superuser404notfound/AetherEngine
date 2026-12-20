@@ -22,6 +22,7 @@ struct SideReadersReadOnlyTheStoreOnOneRequestOriginsTests {
     /// registered at `pumpAt`: what the session's one request has brought so far.
     static func store(_ data: Data, head: Int, pumpAt: Int64) -> (SourceByteStore, UInt64) {
         let store = SourceByteStore(hostDescription: "test")
+        store.playbackAbsenceGraceSeconds = 0.2
         store.forbidSideFetches()
         #expect(store.admitResponse(totalLength: Int64(data.count), etag: nil, lastModified: nil))
         write(store, data, 0..<head)
@@ -187,6 +188,99 @@ struct SideReadersReadOnlyTheStoreOnOneRequestOriginsTests {
         #expect(Self.read(side, at: 0, count: Self.mb / 2).0 == data.prefix(Self.mb / 2))
     }
 
+    @Test("a side reader still opening gives up at once on a read far ahead of the playback reader, end of file")
+    func openingReadFarAheadEndsAtOnce() throws {
+        let data = ReadersShareSourceBytesTests.blob(48 * Self.mb)
+        let origin = try #require(KeepAliveRangeOrigin(data: data))
+        defer { origin.stop() }
+        let (store, _) = Self.store(data, head: Self.mb, pumpAt: Int64(Self.mb))
+        defer { store.end() }
+
+        let side = Self.side(origin, store: store)
+        defer { side.markClosed(); side.close() }
+        try side.open()
+        // A container's open seeks to its trailing elements; on a sequential origin the playback
+        // reader brings them only after the whole file. The open must not wait for that.
+        let (bytes, last) = Self.read(side, at: Int64(44 * Self.mb), count: 64 * 1024)
+        #expect(bytes.isEmpty)
+        #expect(last == FFmpegErr.eof, "a parse tolerates end of file there, as on a truncated file")
+        #expect(store.status.feeds == 0, "the far read waited on a feed")
+        #expect(origin.servedRanges.isEmpty, "a side reader asked the origin: \(origin.servedRanges)")
+    }
+
+    @Test("after the open, a side reader waits however far ahead of the playback reader it reads")
+    func readFarAheadWaitsAfterTheOpen() async throws {
+        let data = ReadersShareSourceBytesTests.blob(48 * Self.mb)
+        let origin = try #require(KeepAliveRangeOrigin(data: data))
+        defer { origin.stop() }
+        let (store, pump) = Self.store(data, head: Self.mb, pumpAt: Int64(Self.mb))
+        defer { store.end() }
+
+        let side = Self.side(origin, store: store)
+        defer { side.markClosed(); side.close() }
+        try side.open()
+        side.markOpenPhaseFinished()
+        let ahead = OwnThreadResult<Data> { Self.read(side, at: Int64(44 * Self.mb), count: Self.mb).0 }
+        try await waitFor { store.status.feeds == 1 }
+        Self.write(store, data, (44 * Self.mb)..<(46 * Self.mb))
+        store.noteReadPosition(pump, offset: Int64(46 * Self.mb))
+        #expect(ahead.value() == data.subdata(in: (44 * Self.mb)..<(45 * Self.mb)))
+        #expect(origin.servedRanges.isEmpty, "a side reader asked the origin: \(origin.servedRanges)")
+    }
+
+    @Test("after the open, a side reader that gives up reports an I/O error, not end of file")
+    func giveUpAfterTheOpenIsAnError() throws {
+        let data = ReadersShareSourceBytesTests.blob(16 * Self.mb)
+        let origin = try #require(KeepAliveRangeOrigin(data: data))
+        defer { origin.stop() }
+        let (store, _) = Self.store(data, head: Self.mb, pumpAt: Int64(10 * Self.mb))
+        defer { store.end() }
+
+        let side = Self.side(origin, store: store)
+        defer { side.markClosed(); side.close() }
+        try side.open()
+        side.markOpenPhaseFinished()
+        // Behind the playback reader on bytes the store does not hold: the track is not over, so a
+        // subtitle reader must not mark it finished (it restarts on an error instead).
+        let (bytes, last) = Self.read(side, at: Int64(6 * Self.mb), count: Self.mb)
+        #expect(bytes.isEmpty)
+        #expect(last == FFmpegErr.eio)
+        #expect(side.storeOnlyGaveUp)
+        #expect(origin.servedRanges.isEmpty, "a side reader asked the origin: \(origin.servedRanges)")
+    }
+
+    @Test("a waiting side reader keeps waiting through a playback reader restart and reads the new reader's bytes")
+    func waitsThroughAPlaybackRestart() async throws {
+        let data = ReadersShareSourceBytesTests.blob(16 * Self.mb)
+        let origin = try #require(KeepAliveRangeOrigin(data: data))
+        defer { origin.stop() }
+        let (store, oldPump) = Self.store(data, head: Self.mb, pumpAt: Int64(Self.mb / 2))
+        store.playbackAbsenceGraceSeconds = 30
+        defer { store.end() }
+
+        let side = Self.side(origin, store: store)
+        defer { side.markClosed(); side.close() }
+        try side.open()
+        side.markOpenPhaseFinished()
+        let opened = side.connectionGenerationForTesting
+        // The next byte after the head: the open's feed waits there for the playback reader.
+        let ahead = OwnThreadResult<(Data, Int32)> { Self.read(side, at: Int64(Self.mb), count: Self.mb) }
+        try await waitFor { store.status.feeds == 1 }
+        // The old pump leaves before the new one registers, as a restart does.
+        store.unregisterReader(oldPump)
+        try await Task.sleep(for: .milliseconds(200))
+        let newPump = store.registerReader(priority: .playback)
+        store.noteReadPosition(newPump, offset: Int64(Self.mb / 2))
+        Self.write(store, data, Self.mb..<(4 * Self.mb))
+        store.noteReadPosition(newPump, offset: Int64(4 * Self.mb))
+        let (bytes, _) = ahead.value()
+        #expect(bytes == data.subdata(in: Self.mb..<(2 * Self.mb)))
+        #expect(!side.storeOnlyGaveUp)
+        #expect(side.connectionGenerationForTesting == opened,
+                "the feed ended in the gap and the reader planned again instead of waiting through it")
+        #expect(origin.servedRanges.isEmpty, "a side reader asked the origin: \(origin.servedRanges)")
+    }
+
     @Test("a side reader does not open when the store does not hold the source's head, and asks nothing")
     func noHeadNoOpen() throws {
         let data = ReadersShareSourceBytesTests.blob(8 * Self.mb)
@@ -248,6 +342,7 @@ struct SideReadersReadOnlyTheStoreOnOneRequestOriginsTests {
         let origin = try #require(KeepAliveRangeOrigin(data: data))
         defer { origin.stop() }
         let store = SourceByteStore(hostDescription: "test")
+        store.playbackAbsenceGraceSeconds = 0.05
         defer { store.end() }
         #expect(store.admitResponse(totalLength: Int64(data.count), etag: nil, lastModified: nil))
         data.prefix(Self.mb).withUnsafeBytes { _ = store.write($0, at: 0, claim: nil) }
@@ -261,7 +356,8 @@ struct SideReadersReadOnlyTheStoreOnOneRequestOriginsTests {
         let (_, code) = Self.read(side, at: Int64(4 * Self.mb), count: 64 * 1024)
         let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds - start.uptimeNanoseconds) / 1_000_000
         #expect(code < 0)
-        #expect(elapsedMs < 200, "seekable store-only miss spent \(Int(elapsedMs))ms in retry sleeps")
+        // No playback reader is registered, so the miss waits out the (shortened) absence grace once.
+        #expect(elapsedMs < 500, "seekable store-only miss spent \(Int(elapsedMs))ms in retry sleeps")
         #expect(origin.servedRanges.isEmpty)
     }
 

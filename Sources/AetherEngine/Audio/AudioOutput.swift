@@ -259,6 +259,15 @@ final class AudioOutput: @unchecked Sendable {
         renderer.volume = requestedVolume == 0 || stretched ? 0 : 1
     }
 
+    /// Told when the bursts land on the renderer after all: Remote IO did not start or went away. The
+    /// renderer is only the stopgap. It plays bursts without the MAT detour that settles a stereo link,
+    /// and receivers have turned that into noise (AE#1302), so the engine rebuilds at the playhead.
+    var onBurstOutputFailed: (@Sendable (BurstOutputFailure) -> Void)? {
+        get { lock.lock(); defer { lock.unlock() }; return _onBurstOutputFailed }
+        set { lock.lock(); _onBurstOutputFailed = newValue; lock.unlock() }
+    }
+    private var _onBurstOutputFailed: (@Sendable (BurstOutputFailure) -> Void)?  // guarded by lock
+
     #if os(iOS) || os(tvOS)
     /// AE#1302: the bursts' second way out, decided on the first burst buffer and built off `lock`
     /// (an IPC round trip and a ring of megabytes). Until it is attached the renderer plays the bursts as
@@ -328,30 +337,38 @@ final class AudioOutput: @unchecked Sendable {
 
     private func attachBurstOutput(_ built: RemoteIOBurstOutput?) {
         lock.lock()
-        defer { lock.unlock() }
         let pending = burstOutputPending
         burstOutputPending.removeAll()
         burstOutputBuilding = false
         guard let built, !burstOutputRetired else {
-            built?.stop()
-            if built == nil, !burstOutputRetired {
-                // What arrived during the build went to Remote IO alone; the renderer takes it after all.
+            let failed = built == nil && !burstOutputRetired
+            if failed {
+                // What arrived during the build went to Remote IO alone; the renderer takes it after all,
+                // until the engine rebuilds (`onBurstOutputFailed`).
                 endRendererBypassLocked(refill: pending)
+            }
+            let report = _onBurstOutputFailed
+            lock.unlock()
+            built?.stop()
+            if failed {
                 EngineLog.emit("[AudioOutput] AE#1302 Remote IO did not start; the bursts stay on the renderer",
                                category: .swPlayback)
+                report?(BurstOutputFailure(kind: .didNotStart))
             }
             return
         }
         for buffer in pending { built.store(buffer) }
-        built.setOnLost { [weak self] in self?.dropBurstOutput() }
+        built.setOnLost { [weak self] kind in self?.dropBurstOutput(kind) }
         burstOutput = built
         applyVolumeLocked()
+        lock.unlock()
     }
 
     /// Remote IO went away under the session: the renderer plays the bursts again, unmuted.
-    private func dropBurstOutput() {
+    private func dropBurstOutput(_ kind: BurstOutputFailure.Kind) {
         lock.lock()
-        let dropped = burstOutput
+        // A loss queued before `stop()` retired this output belongs to a session that is gone.
+        guard let dropped = burstOutput, !burstOutputRetired else { lock.unlock(); return }
         burstOutput = nil
         burstOutputRetired = true
         // Only the ring held what was delivered ahead of the clock. The part not yet due goes to the
@@ -359,8 +376,10 @@ final class AudioOutput: @unchecked Sendable {
         let due = CMTimeAdd(synchronizer.currentTime(), CMTime(seconds: Self.burstCutLead, preferredTimescale: 48_000))
         endRendererBypassLocked(refill: deliveredBursts.filter { CMSampleBufferGetPresentationTimeStamp($0) >= due })
         applyVolumeLocked()
+        let report = _onBurstOutputFailed
         lock.unlock()
-        dropped?.stop()
+        dropped.stop()
+        report?(BurstOutputFailure(kind: kind))
     }
 
     /// Hands the bursts back to the renderer after a bypass (`burstsBypassRendererLocked`). Called with
@@ -1220,4 +1239,27 @@ final class AudioOutput: @unchecked Sendable {
         prerollRate = rate
         return true
     }
+}
+
+/// Why the bursts went to the renderer after all (`AudioOutput.onBurstOutputFailed`).
+struct BurstOutputFailure: Sendable, Equatable {
+    enum Kind: Sendable, Equatable {
+        case didNotStart, lost
+        /// An interruption took Remote IO. It ends on its own, so the engine waits for its end.
+        case interrupted
+        /// The audio server restarted under it. Nothing the source did, so a rebuild does not count.
+        case servicesReset
+    }
+    var kind: Kind
+
+    var reason: String {
+        switch kind {
+        case .didNotStart: "Remote IO did not start"
+        case .lost: "Remote IO went away"
+        case .interrupted: "Remote IO went away in an interruption"
+        case .servicesReset: "Remote IO went away in a media services reset"
+        }
+    }
+    /// Whether it counts toward decoding the source: only what the source's own session ran into.
+    var counts: Bool { kind == .didNotStart || kind == .lost }
 }

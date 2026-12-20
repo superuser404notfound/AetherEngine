@@ -279,13 +279,14 @@ final class RemoteIOBurstOutput: @unchecked Sendable {
     }
 
     /// Called once, off any lock, when Remote IO stops for good under the session (an interruption, a
-    /// media services reset). The owner then hands the bursts back to the renderer.
-    func setOnLost(_ handler: @escaping @Sendable () -> Void) {
+    /// media services reset). The owner then hands the bursts back to the renderer. The argument says
+    /// what took it.
+    func setOnLost(_ handler: @escaping @Sendable (BurstOutputFailure.Kind) -> Void) {
         os_unfair_lock_lock(lock)
         onLost = handler
         os_unfair_lock_unlock(lock)
     }
-    private var onLost: (@Sendable () -> Void)?
+    private var onLost: (@Sendable (BurstOutputFailure.Kind) -> Void)?
     private var observers: [NSObjectProtocol] = []
 
     // The clock timer's own.
@@ -333,8 +334,9 @@ final class RemoteIOBurstOutput: @unchecked Sendable {
 
     /// Remote IO's undocumented media clock device property (not in the public headers through the 27.3
     /// SDK). Takes the UID of an output as a CFString; audiomxd then times the mix by that device's clock
-    /// instead of Apple's time-sync clock. mickey2266 found it in the system log of a cold start of
-    /// another player, and with it TrueHD and DTS-HD locked on the first play on a Samsung HW-Q990F.
+    /// instead of Apple's time-sync clock. mickey2266 saw it set in the tvOS system log of a cold start of
+    /// Zappy, then found the value by trying what Remote IO accepts. With it, TrueHD and DTS-HD locked on
+    /// the first play on a Samsung HW-Q990F.
     static let mediaClockDeviceProperty: AudioUnitPropertyID = 2024
 
     /// AE#1302 comparison switches: AETHER_BITSTREAM_REMOTEIO_NO_MEDIA_CLOCK leaves property 2024 unset,
@@ -399,7 +401,9 @@ final class RemoteIOBurstOutput: @unchecked Sendable {
         os_unfair_lock_unlock(lock)
         guard let handler else { return }
         EngineLog.emit("[RemoteIOBurst] lost (\(reason)); the bursts go back to the renderer", category: .swPlayback)
-        DispatchQueue.global(qos: .userInitiated).async { handler() }
+        let kind: BurstOutputFailure.Kind = reason == AVAudioSession.interruptionNotification.rawValue ? .interrupted
+            : reason == AVAudioSession.mediaServicesWereResetNotification.rawValue ? .servicesReset : .lost
+        DispatchQueue.global(qos: .userInitiated).async { handler(kind) }
     }
 
     deinit {
@@ -575,8 +579,8 @@ final class RemoteIOBurstOutput: @unchecked Sendable {
         AudioUnitGetProperty(unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Output, 0, &hardware, &hardwareSize)
         if status == noErr { status = AudioOutputUnitStart(unit) }
         if status == noErr, Self.setsMediaClock {
-            // Start, stop about 60 ms in, name the clock, start again: the order another player used on a cold
-            // start. A Denon AVR-X1700H took DTS-HD at 192 kHz that way and played white noise with the clock
+            // Start, stop about 60 ms in, name the clock, start again. Zappy's cold start shows this order in the
+            // tvOS system log. A Denon AVR-X1700H took DTS-HD at 192 kHz that way and played white noise with the clock
             // set on the running unit (AE#1302, JordanDelorme). Runs on a background queue, never the main one.
             usleep(60_000)
             AudioOutputUnitStop(unit)

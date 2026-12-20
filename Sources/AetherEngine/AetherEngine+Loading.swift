@@ -2388,19 +2388,19 @@ extension AetherEngine {
             var transport = codec.transport(sourceSampleRate: sourceRate)
             let generation = loadGeneration
             var ready = await prepareBitstreamTransport(transport, generation: generation)
-            // Eight channels granted but not taken: DTS-HD still fits the stereo transport.
-            if !ready, loadGeneration == generation, codec == .dtsHDHighBitRate {
+            // A transport the session did not take steps down to the next one the policy still sends:
+            // DTS-HD from eight channels to stereo, then to its core at 48 kHz for a sink capped there.
+            while !ready, loadGeneration == generation {
                 bitstreamCheckedTransports[transport] = false
-                if let fallback = bitstreamPassthroughCodec(audioSourceStreamIndex: audioSourceStreamIndex),
-                   fallback.codec == .dtsHD {
-                    EngineLog.emit("[Passthrough] DTS-HD goes in stereo: the session did not take \(transport)",
-                                   category: .engine)
-                    // Mid-session the host still holds the eight-channel producer; reconcile rebuilds it.
-                    if state != .loading, sessionSendsBitstream { bitstreamTransportChangedUnderHost = true }
-                    (codec, sourceRate) = fallback
-                    transport = codec.transport(sourceSampleRate: sourceRate)
-                    ready = await prepareBitstreamTransport(transport, generation: generation)
-                }
+                guard let fallback = bitstreamPassthroughCodec(audioSourceStreamIndex: audioSourceStreamIndex),
+                      fallback.codec != codec else { break }
+                EngineLog.emit("[Passthrough] \(codec) goes as \(fallback.codec): the session did not take "
+                               + "\(transport)", category: .engine)
+                // Mid-session the host still holds the old producer; reconcile rebuilds it.
+                if state != .loading, sessionSendsBitstream { bitstreamTransportChangedUnderHost = true }
+                (codec, sourceRate) = fallback
+                transport = codec.transport(sourceSampleRate: sourceRate)
+                ready = await prepareBitstreamTransport(transport, generation: generation)
             }
             // Mid-session (an interruption's end) a host may already send; the owed reconcile stops it
             // when the session no longer runs at its rate.
@@ -2441,7 +2441,7 @@ extension AetherEngine {
     /// rewriting samples, and on live sessions, which the factory always decodes.
     var bitstreamPolicy: BitstreamPassthroughPolicy {
         guard loadedOptions.sendsAnyBitstream, !loadedOptions.isLive, !loadedOptions.audioShaping.isActive,
-              (desiredRate ?? 1) == 1, bitstreamPolicyRouteIsHDMI,
+              (desiredRate ?? 1) == 1, bitstreamPolicyRouteIsHDMI, !bitstreamOutputGaveUp,
               !(bitstreamContinuousAudio ?? BitstreamOutput.reportsMoreThanEightChannels) else { return .off }
         return BitstreamPassthroughPolicy(codecs: loadedOptions.audioBitstreamPassthroughCodecs,
                                           dtsHDOverHighBitRate: BitstreamPassthroughPolicy.dtsHDOverHighBitRateRequested(by: loadedOptions),
@@ -2689,6 +2689,7 @@ extension AetherEngine {
         host.elType = elType ?? sourceElType
         host.objectAudioRendering = loadedOptions.objectAudioRendering
         host.bitstreamPassthrough = bitstreamPolicy
+        host.bitstreamOutputFailed = bitstreamOutputFailureReporter(for: host)
         host.rendersDTSXObjectAudio = loadedOptions.rendersDTSXObjectAudio
         host.setAudioDelay(loadedOptions.audioDelaySeconds)   // AE#464: before the decoder opens
         host.audioShaping = loadedOptions.audioShaping        // AE#923: likewise
@@ -2992,6 +2993,7 @@ extension AetherEngine {
         host.objectAudioRendering = loadedOptions.objectAudioRendering
         host.rendersDTSXObjectAudio = loadedOptions.rendersDTSXObjectAudio
         host.bitstreamPassthrough = bitstreamPolicy
+        host.bitstreamOutputFailed = bitstreamOutputFailureReporter(for: host)
         self.audioHost = host
         startNowPlayingPublisher(.audioFFmpeg, sessionCenter: nil)
         applyDesiredVolume(to: host)

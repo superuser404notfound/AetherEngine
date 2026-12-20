@@ -35,27 +35,30 @@ final class ChannelLayoutOrderTests: XCTestCase {
     /// CoreAudio's own expansion of a layout, so the comparison is against Apple's data rather
     /// than against a second table of ours.
     private func coreAudioOrder(_ labels: [AudioChannelLabel]) -> [String] {
-        labels.map { Self.name(for: $0) }
+        let hasRearPair = labels.contains(kAudioChannelLabel_RearSurroundLeft)
+            || labels.contains(kAudioChannelLabel_RearSurroundRight)
+        return labels.map { Self.name(for: $0, hasRearPair: hasRearPair) }
     }
 
-    private static func name(for label: AudioChannelLabel) -> String {
+    /// FFmpeg's name for a CoreAudio label. Next to a rear pair (7.1), Ls Rs are FFmpeg's sides and
+    /// Rls Rrs its backs, as in Apple's WAVE_7_1. Without one (5.0, 5.1, 6.1), Ls Rs are the only
+    /// surround pair, which FFmpeg calls back. Comparing the 7.1 pairs by position instead let
+    /// MPEG_7_1_C, which swaps them, pass (AE#1313).
+    private static func name(for label: AudioChannelLabel, hasRearPair: Bool) -> String {
         switch label {
         case kAudioChannelLabel_Left: return "FL"
         case kAudioChannelLabel_Right: return "FR"
         case kAudioChannelLabel_Center: return "FC"
         case kAudioChannelLabel_LFEScreen: return "LFE"
-        case kAudioChannelLabel_LeftSurround: return "BL"
-        case kAudioChannelLabel_RightSurround: return "BR"
+        case kAudioChannelLabel_LeftSurround: return hasRearPair ? "SL" : "BL"
+        case kAudioChannelLabel_RightSurround: return hasRearPair ? "SR" : "BR"
+        case kAudioChannelLabel_RearSurroundLeft: return "BL"
+        case kAudioChannelLabel_RearSurroundRight: return "BR"
         case kAudioChannelLabel_LeftCenter: return "FLC"
         case kAudioChannelLabel_RightCenter: return "FRC"
         case kAudioChannelLabel_CenterSurround: return "BC"
-        // CoreAudio names the extra 7.1 surround pair "rear" where FFmpeg names it "side".
-        // Measured through a real downmix: both place identically, so the pair is compared by
-        // position rather than by which of the two names each library prefers.
-        case kAudioChannelLabel_LeftSurroundDirect, kAudioChannelLabel_RearSurroundLeft:
-            return "SL"
-        case kAudioChannelLabel_RightSurroundDirect, kAudioChannelLabel_RearSurroundRight:
-            return "SR"
+        case kAudioChannelLabel_LeftSurroundDirect: return "SL"
+        case kAudioChannelLabel_RightSurroundDirect: return "SR"
         case kAudioChannelLabel_Mono: return "MONO"
         default: return "label\(label)"
         }
@@ -141,6 +144,21 @@ final class ChannelLayoutOrderTests: XCTestCase {
         }
     }
 
+    /// A stereo downmix places the side and back pairs alike, so the downmix check below cannot
+    /// tell them apart. MPEG_7_1_C, stamped before, named them the other way round, and a 7.1
+    /// track on the software host played its sides from the back speakers (AE#1313).
+    func testSevenOneStampsTheBackPairAsRearSurroundsAndTheSidesAsSurrounds() {
+        let expectedLabels: [AudioChannelLabel] = [
+            kAudioChannelLabel_Left, kAudioChannelLabel_Right,
+            kAudioChannelLabel_Center, kAudioChannelLabel_LFEScreen,
+            kAudioChannelLabel_RearSurroundLeft, kAudioChannelLabel_RearSurroundRight,
+            kAudioChannelLabel_LeftSurround, kAudioChannelLabel_RightSurround,
+        ]
+        XCTAssertEqual(resamplerOrder(8), ["FL", "FR", "FC", "LFE", "BL", "BR", "SL", "SR"])
+        XCTAssertEqual(stampedChannelLabels(8), expectedLabels)
+        XCTAssertEqual(expandTag(kAudioChannelLayoutTag_WAVE_7_1), expectedLabels)
+    }
+
     /// Anchors the mapping against CoreAudio's own layouts wherever a tag with the same order
     /// exists, so the test cannot pass by agreeing with itself.
     func testAgreesWithCoreAudiosOwnLayoutsWhereOneMatches() {
@@ -179,12 +197,17 @@ final class ChannelLayoutOrderTests: XCTestCase {
     }
 
     private static func descriptionsLayout(labelsMatching names: [String]) -> AVAudioChannelLayout {
+        // The naming `name(for:hasRearPair:)` reads back: with both pairs present the back pair is
+        // CoreAudio's rear pair and the side pair its surrounds, a lone back pair is Ls Rs.
+        let sevenOne = names.contains("BL") && names.contains("SL")
         let byName: [String: AudioChannelLabel] = [
             "FL": kAudioChannelLabel_Left, "FR": kAudioChannelLabel_Right,
             "FC": kAudioChannelLabel_Center, "LFE": kAudioChannelLabel_LFEScreen,
-            "BL": kAudioChannelLabel_LeftSurround, "BR": kAudioChannelLabel_RightSurround,
+            "BL": sevenOne ? kAudioChannelLabel_RearSurroundLeft : kAudioChannelLabel_LeftSurround,
+            "BR": sevenOne ? kAudioChannelLabel_RearSurroundRight : kAudioChannelLabel_RightSurround,
             "BC": kAudioChannelLabel_CenterSurround,
-            "SL": kAudioChannelLabel_LeftSurroundDirect, "SR": kAudioChannelLabel_RightSurroundDirect,
+            "SL": sevenOne ? kAudioChannelLabel_LeftSurround : kAudioChannelLabel_LeftSurroundDirect,
+            "SR": sevenOne ? kAudioChannelLabel_RightSurround : kAudioChannelLabel_RightSurroundDirect,
         ]
         let labels = names.map { byName[$0] ?? kAudioChannelLabel_Unknown }
         let size = MemoryLayout<AudioChannelLayout>.size

@@ -28,6 +28,11 @@ struct VODPromptStart: Sendable, Equatable {
     let isEnabled: Bool
     /// Item seconds the landing aims at; nil while none is open.
     private(set) var landing: Double?
+    /// When the landing opened, on the clock `bufferReached` is given.
+    private var openedAt: Double?
+    /// Where the buffer over the landing ended when it opened. Media up to here was already there, so it
+    /// says nothing about the link.
+    private var base: Double?
     private var first: Growth?
     private var latest: Growth?
 
@@ -35,9 +40,12 @@ struct VODPromptStart: Sendable, Equatable {
         self.isEnabled = isEnabled
     }
 
-    /// A mount or a seek aims at `seconds`. A target that is not a number opens nothing.
-    mutating func beganLanding(at seconds: Double?) {
+    /// A mount or a seek aims at `seconds`, at `now` seconds of the clock `bufferReached` is given, with
+    /// the buffer over it already reaching `bufferedEnd`. A target that is not a number opens nothing.
+    mutating func beganLanding(at seconds: Double?, now: Double? = nil, bufferedEnd: Double? = nil) {
         landing = isEnabled ? seconds.flatMap { $0.isFinite ? $0 : nil } : nil
+        openedAt = landing == nil ? nil : now.flatMap { $0.isFinite ? $0 : nil }
+        base = landing.map { max($0, bufferedEnd.flatMap { $0.isFinite ? $0 : nil } ?? $0) }
         first = nil
         latest = nil
     }
@@ -46,6 +54,8 @@ struct VODPromptStart: Sendable, Equatable {
     /// AVPlayer's wait is the right answer to one.
     mutating func endedLanding() {
         landing = nil
+        openedAt = nil
+        base = nil
         first = nil
         latest = nil
     }
@@ -53,10 +63,17 @@ struct VODPromptStart: Sendable, Equatable {
     /// The contiguous buffer over the landing reaches `end`, at `now` seconds of a monotonic clock.
     mutating func bufferReached(_ end: Double, now: Double) {
         guard let landing, end.isFinite, now.isFinite else { return }
+        // Read before the landing opened, and still on its way to the main actor when it did: no growth of
+        // this landing, but what it shows over the landing was already there.
+        if let openedAt, now < openedAt {
+            if end > landing, let base { self.base = max(base, end) }
+            return
+        }
         guard end > landing else {
-            // Flushed: what arrived before says nothing about what comes now.
+            // Flushed: what arrived before says nothing about what comes now, and what comes now is all new.
             first = nil
             latest = nil
+            base = landing
             return
         }
         guard let last = latest else {
@@ -67,13 +84,23 @@ struct VODPromptStart: Sendable, Equatable {
         if end > last.end { latest = Growth(at: now, end: end) }
     }
 
-    /// Seconds of media gained per second since the landing's first media. nil until
-    /// `minimumMeasuredSeconds` arrived after it. The clock starts at that first media, so the wait for
-    /// the connection is not in it, which is not what the question is about.
+    /// Seconds of media gained per second. Read from the landing's first media once
+    /// `minimumMeasuredSeconds` arrived after it, so the wait for the connection is not in it.
+    ///
+    /// Until then, from the moment the landing opened, once that much arrived past what was buffered then
+    /// (AE#1312). AVPlayer asks for the next segment only after it rolls, so a landing whose first segment
+    /// arrived whole grows in one step and then not again until the hold is over. Counted from the
+    /// landing, that step still shows how fast it came, and the connection's wait only makes the reading
+    /// slower. Media buffered before the landing is not counted: a seek into it shows nothing new.
     var fillRate: Double? {
-        guard let first, let latest, latest.end - first.end >= Self.minimumMeasuredSeconds else { return nil }
-        let elapsed = latest.at - first.at
-        return elapsed > 0 ? (latest.end - first.end) / elapsed : .infinity
+        guard let latest else { return nil }
+        if let first, latest.end - first.end >= Self.minimumMeasuredSeconds {
+            let elapsed = latest.at - first.at
+            return elapsed > 0 ? (latest.end - first.end) / elapsed : .infinity
+        }
+        guard let base, let openedAt, latest.end - base >= Self.minimumMeasuredSeconds else { return nil }
+        let elapsed = latest.at - openedAt
+        return elapsed > 0 ? (latest.end - base) / elapsed : .infinity
     }
 
     /// Whether to end the hold now.

@@ -1632,6 +1632,25 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     /// reader will bring at its position, so the generation ended without a request and the read
     /// reports end of file. Guarded by `winCond`.
     private(set) var storeOnlyGaveUp = false
+    /// The give-up came while the demuxer was still opening: the read reports end of file, as a
+    /// truncated file would, which the parse tolerates. After the open it reports an I/O error, so a
+    /// subtitle reader restarts later instead of taking the track for finished. Guarded by `winCond`.
+    private var storeOnlyGaveUpWhileOpening = false
+    /// From `open()` until the demuxer reports its open done (`markOpenPhaseFinished`), for every
+    /// reader, unlike `openPhaseActive`, which only a prefetching reader sets. A store-only side
+    /// reader waits for the playback reader at most `SourceByteStore.openWaitAheadBytes` ahead then.
+    /// Guarded by `winCond`.
+    private var demuxerOpening = false
+    /// `withBoundedStoreWaits` nesting depth: a side reader's index prewarm right after the open reads
+    /// the tail too (Matroska defers its Cues to the first seek). Guarded by `winCond`.
+    private var boundedStoreWaitDepth = 0
+    /// The open or an index prewarm is running: store-only waits are bounded and a give-up is end of
+    /// file. Guarded by `winCond`.
+    private var storeWaitsBounded: Bool { demuxerOpening || boundedStoreWaitDepth > 0 }
+    /// Where and since when a store-only side reader has found no playback reader at or before its
+    /// position. A feed ends after `playbackAbsenceGraceSeconds`; the plan after it at the same
+    /// position gives up instead of starting the grace again. Guarded by `winCond`.
+    private var storeOnlyAbsence: (offset: Int64, since: DispatchTime)?
     /// The current connection generation, for tests that check a waiting reader does not reconnect.
     var connectionGenerationForTesting: Int { winCond.lock(); defer { winCond.unlock() }; return connGeneration }
     /// `SourceByteStore.sideFetchesAllowed`: this side reader may read only the store.
@@ -1741,6 +1760,9 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     func open() throws {
         try probeControl?.check()
         guard !isClosed else { throw CancellationError() }
+        winCond.lock()
+        demuxerOpening = true
+        winCond.unlock()
         guard let buf = av_malloc(Int(Self.avioBufferSize)) else {
             throw AVIOReaderError.allocationFailed
         }
@@ -3465,6 +3487,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             let endedByBackpressure = connEndedByBackpressure
             let endedByRangeEnd = connEndedAtRangeEnd
             let gaveUpStoreOnly = storeOnlyGaveUp
+            let gaveUpWhileOpening = storeOnlyGaveUpWhileOpening
             let waitsForPlayback = connWaitsForPlayback && connFromStore
             let status = connStatus
             let retryAfter = connRetryAfter
@@ -3596,7 +3619,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             // A side reader on a one-request origin that the store cannot serve here reads
             // no further. A seek starts a new generation, which plans again.
             if gaveUpStoreOnly {
-                return totalRead > 0 ? Int32(totalRead) : FFmpegErr.eof
+                return totalRead > 0 ? Int32(totalRead) : (gaveUpWhileOpening ? FFmpegErr.eof : FFmpegErr.eio)
             }
             // #220/#310: we ended it ourselves at high water and the consumer has now emptied
             // the window (the low-water refill normally fires first; this is the backstop for
@@ -4799,9 +4822,18 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     /// post-open read it cannot answer, which is either playback moving past it or a resume position
     /// nowhere near it. The tail span stays for the same reason it always did: it is 64 KB, and a
     /// container that re-reads its trailing index during playback should keep hitting it.
+    /// Runs `body` with store-only waits bounded as during the open (`SourceByteStore.openWaitAheadBytes`).
+    @discardableResult
+    func withBoundedStoreWaits<T>(_ body: () throws -> T) rethrows -> T {
+        winCond.lock(); boundedStoreWaitDepth += 1; winCond.unlock()
+        defer { winCond.lock(); boundedStoreWaitDepth -= 1; winCond.unlock() }
+        return try body()
+    }
+
     func markOpenPhaseFinished() {
         winCond.lock()
         openPhaseActive = false
+        demuxerOpening = false
         // Fragment headers: the parse has what it came for.
         let served = fragmentHeaders?.served ?? 0
         fragmentHeaders = nil
@@ -5000,10 +5032,29 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         var storeOnlyGivesUp = false
         connWaitsForPlayback = false
         storeOnlyGaveUp = false
+        let maxAheadOfPlayback = storeOnly && storeWaitsBounded ? SourceByteStore.openWaitAheadBytes : nil
         if storeOnly {
             let store = sourceByteStore!
             let known = fileSize > 0 && target < fileSize && !rangeAnswersFabricated
-            if known, store.canFeedOrWaitForPlayback(at: target) {
+            var waits = false
+            if known {
+                switch store.storeOnlyReach(at: target, maxAhead: maxAheadOfPlayback) {
+                case .coming:
+                    storeOnlyAbsence = nil
+                    waits = true
+                case .absent:
+                    let now = DispatchTime.now()
+                    if let absence = storeOnlyAbsence, absence.offset == target {
+                        waits = now < absence.since + store.playbackAbsenceGraceSeconds
+                    } else {
+                        storeOnlyAbsence = (target, now)
+                        waits = true
+                    }
+                case .never:
+                    break
+                }
+            }
+            if waits {
                 connFromStore = true
                 connWaitsForPlayback = true
                 feedFollowsClaims = true
@@ -5112,12 +5163,13 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             if generation == connGeneration, !isClosed {
                 connEnded = true
                 storeOnlyGaveUp = true
+                storeOnlyGaveUpWhileOpening = storeWaitsBounded
                 winCond.broadcast()
             }
             winCond.unlock()
             EngineLog.emit(
                 "[AVIOReader] \(label) gen=\(generation) offset=\(target): not in the store and the playback "
-                + "reader will not bring it; one request by contract, so no fetch (end of file for this reader)",
+                + "reader will not bring it; one request by contract, so no fetch (this reader gives up here)",
                 category: .demux)
             return
         }
@@ -5125,7 +5177,8 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         if feeding, let store = sourceByteStore {
             let transfer = StoreFeedTransfer(reader: self, store: store, generation: generation, offset: target,
                                              label: label, followsClaims: feedFollowsClaims,
-                                             waitsForPlayback: storeOnly)
+                                             waitsForPlayback: storeOnly,
+                                             maxAheadOfPlayback: maxAheadOfPlayback)
             winCond.lock()
             guard generation == connGeneration, !isClosed else {
                 winCond.unlock()
@@ -7214,12 +7267,13 @@ final class StoreFeedTransfer: PersistentTransfer, @unchecked Sendable {
     private let label: String
     private let followsClaims: Bool
     private let waitsForPlayback: Bool
+    private let maxAheadOfPlayback: Int64?
     private let lock = NSLock()
     private var feed: SourceByteStore.Feed?
     private var cancelled = false
 
     init(reader: AVIOReader, store: SourceByteStore, generation: Int, offset: Int64, label: String,
-         followsClaims: Bool, waitsForPlayback: Bool = false) {
+         followsClaims: Bool, waitsForPlayback: Bool = false, maxAheadOfPlayback: Int64? = nil) {
         self.reader = reader
         self.store = store
         self.generation = generation
@@ -7227,12 +7281,14 @@ final class StoreFeedTransfer: PersistentTransfer, @unchecked Sendable {
         self.label = label
         self.followsClaims = followsClaims
         self.waitsForPlayback = waitsForPlayback
+        self.maxAheadOfPlayback = maxAheadOfPlayback
     }
 
     func startTransfer() {
         let generation = self.generation
         let feed = store.subscribe(
             at: offset, label: label, followsClaims: followsClaims, waitsForPlayback: waitsForPlayback,
+            maxAheadOfPlayback: maxAheadOfPlayback,
             deliver: { [weak reader] data, at in
                 reader?.appendPersistentData(data, generation: generation, storeOffset: at) ?? false
             },
