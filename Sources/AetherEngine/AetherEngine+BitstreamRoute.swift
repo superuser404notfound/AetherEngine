@@ -53,12 +53,6 @@ extension AetherEngine {
         }
     }
 
-    /// Whether an audio switch on the native host should move to the software host because the new track
-    /// goes to the receiver as bursts (AE#1338). Asks tvOS what `load` asks before it decides. Never for a
-    /// picture only the native route shows (Dolby Vision the software path cannot represent), a live or
-    /// transcoded session, or any session but a picture on the native host: the software host decides in
-    /// its factory, and an audio-only session keeps its own host. The native item pauses before tvOS is
-    /// asked, so the probe's session calls do not land under audio that is still playing.
     /// Where an audio switch rebuilds: the software host when the host prefers it, when the new track goes
     /// as bursts (AE#1338), or when the AirPlay transcode no longer applies.
     nonisolated static func audioSwitchTargetsSoftwarePath(preferenceRoutesSoftware: Bool, switchSendsBitstream: Bool,
@@ -66,6 +60,12 @@ extension AetherEngine {
         preferenceRoutesSoftware || switchSendsBitstream || transcodeDropped
     }
 
+    /// Whether an audio switch on the native host should move to the software host because the new track
+    /// goes to the receiver as bursts (AE#1338). Asks tvOS what `load` asks before it decides. Never for a
+    /// picture only the native route shows (Dolby Vision the software path cannot represent), a live or
+    /// transcoded session, or any session but a picture on the native host: the software host decides in
+    /// its factory, and an audio-only session keeps its own host. The native item pauses before tvOS is
+    /// asked, so the probe's session calls do not land under audio that is still playing.
     func audioSwitchTakesBitstream(to streamIndex: Int32?, onNativeVideoHost: Bool, transcodes: Bool) async -> Bool {
         guard onNativeVideoHost, !transcodes, loadedOptions.sendsAnyBitstream, !loadedOptions.isLive,
               let streamIndex, let track = audioTracks.first(where: { $0.id == Int(streamIndex) }),
