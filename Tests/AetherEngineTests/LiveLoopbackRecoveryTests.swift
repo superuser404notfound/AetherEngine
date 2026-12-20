@@ -215,6 +215,18 @@ struct LiveLoopbackRecoveryTests {
         var realTime: Task<Void, Never>?
     }
 
+    /// Whether a live-only stall leg's catch-up has been decided: it jumped, or it ran out of time.
+    /// The bar alone is not enough: a main actor back late first sees the playhead past it before
+    /// the catch-up had its turn (AE#1328: landed 9.90 with the jump to 21 still to come).
+    @MainActor private static func catchUpDecided(engine: AetherEngine, host: NativeAVPlayerHost, seen: Observation,
+                                       stallLeg: Bool, mode: Mode) -> Bool {
+        guard stallLeg, mode == .liveOnly else { return true }
+        guard engine.pendingLiveCatchUp == nil else { return false }
+        if let before = seen.seekGenerationBefore, engine.currentSeekGeneration != before { return true }
+        guard let held = seen.held, let duration = engine.liveTargetDurationSeconds else { return false }
+        return host.renderedTime - held > duration * LiveReloadPolicy.stallCatchUpHardLimitTargetDurations
+    }
+
     /// How far the playhead got ahead of real time between two samples. Playing at rate 1 it is about
     /// zero, a stall makes it negative, and only a forward jump makes it large.
     private static func playheadLead(_ advanced: Double, over gap: Duration) -> Double {
@@ -299,14 +311,16 @@ struct LiveLoopbackRecoveryTests {
                     feed.release(upTo: stage1Refresh)
                 }
                 guard host.timeControlStatus == .playing, !host.seekInFlight else { return }
-                if let bar = seen.landingBar, seen.landed == nil, host.renderedTime > bar {
+                if let bar = seen.landingBar, seen.landed == nil, host.renderedTime > bar,
+                   Self.catchUpDecided(engine: engine, host: host, seen: seen, stallLeg: !outage, mode: mode) {
                     seen.landed = host.avPlayer.currentTime().seconds
                     seen.landedAt = .now
                     seen.landedItem = host.itemGeneration
                     seen.edgeAtLanding = engine.nativeVideoSession?.residentCeilingOutputSeconds()
                     seen.itemEdgeAtLanding = host.seekableEnd
-                    // Fresh segments past the catch-up window (0.5 s..duration), so any jump-induced
-                    // re-arming would visibly trigger a second jump.
+                    // Fresh segments after the catch-up has been decided (it opens 0.5 s after the
+                    // stall and waits up to four target durations while a backlog is cached), so
+                    // any jump-induced re-arming would visibly trigger a second jump.
                     feed.release(upTo: bytes.count)
                 } else if let landed = seen.landed, seen.settled == nil, host.renderedTime > landed + 1.5,
                           let before = seen.seekGenerationBefore {
