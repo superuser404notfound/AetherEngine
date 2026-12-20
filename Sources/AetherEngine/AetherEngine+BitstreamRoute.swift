@@ -21,7 +21,7 @@ extension AetherEngine {
     /// detour changes the route itself. A request that meets a load or a rebuild in flight is kept and
     /// runs when it ends.
     func reconcileBitstreamRoute(reason: String) {
-        guard loadedOptions.audioBitstreamPassthrough else { return }
+        guard loadedOptions.sendsAnyBitstream else { return }
         guard state != .loading, !bitstreamReanchorInFlight, !bitstreamPrepareInFlight else {
             bitstreamReconcileOwed = true
             return

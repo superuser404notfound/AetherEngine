@@ -12,6 +12,12 @@ the public-API contract.
 
 ### Added
 
+- **Bitstream passthrough is chosen per codec (tvOS, experimental, AE#1327).** `LoadOptions.audioBitstreamPassthroughCodecs`
+  takes a set of `BitstreamCodec` (`.ac3`, `.eac3`, `.dts`, `.dtsHD`, `.trueHD`). A Sonos decodes TrueHD but not
+  DTS-HD: on an Arc, DTS-HD sent whole showed "Unknown audio input format: 38" where its core showed DTS 5.1. With
+  `[.ac3, .eac3, .dts, .trueHD]` TrueHD goes whole and DTS-HD as its core. `audioBitstreamPassthrough` and
+  `audioBitstreamPassthroughLossless` still work, map onto the set, and are deprecated.
+
 - **The engine can measure the picture area during the load and declare it (AE#1260, proposed by hp561).**
   `LoadOptions.declaresDetectedPictureArea` samples up to 24 keyframes before the first init, within
   `pictureAreaDetectionBudgetSeconds` (default 3), and declares the area as a clean aperture only when the
@@ -38,8 +44,7 @@ the public-API contract.
   Resuming at the held frame could leave the viewer further behind after each interruption. The engine now
   skips ahead to the playlist hold-back when fresh media is available. DVR sessions keep their place.
   It moves only for a backlog more than one target duration past the playhead, and only after a stall
-  that began at the newest media. It waits for the item's playlist to list the backlog, and a check that a
-  busy main actor runs late still catches up. The engine reports the move through `liveResumeClamped`, whose new
+  that began at the newest media. The engine reports the move through `liveResumeClamped`, whose new
   `cause` field (`.pause`, `.stall`, `.outage`) tells the three apart. Hosts that manage rewind themselves
   can set `LoadOptions.rejoinsLiveEdgeAfterStall = false`. Contributed by bulai0408 (PR #1306).
 
@@ -102,6 +107,11 @@ the public-API contract.
 
 ### Fixed
 
+- **A live stall whose backlog arrives with the resume catches up even when the main thread was busy (AE#1328).**
+  The pending catch-up retired once the playhead it saw was one target duration past the stall. AVPlayer plays on
+  while the main thread is busy, so a check that ran a few seconds late retired a catch-up whose backlog was
+  already there, and the viewer stayed one backlog behind live. A catch-up whose backlog is in the segment cache
+  now waits for AVPlayer's edge, for up to four target durations; a quiet source still retires after one.
 - **Stopping an HDR session no longer holds the main thread while the scrub tone-map graph is freed (AE#1307, reported by RootBloader).**
   Freeing the graph waits for its worker threads, which took 685 ms on a Mac's main thread in an Instruments trace. `stop()`
   and `releaseScrubPreviewDecoders()` now drop the graph at once and free it on a background queue.
@@ -110,6 +120,11 @@ the public-API contract.
   "Track 1 (none)". It is now left out of `audioTracks`, and the automatic track pick skips it even when the
   container flags it default. An `audioSourceStreamIndex` that names it falls back to the automatic pick.
   Stream indices do not change.
+
+- **A live catch-up after an outage swap no longer stops half a second on (AE#1304).** The new item could still
+  have its playlist from before the backlog, and the one catch-up went to the end of that. The engine now waits
+  until the item can move more than one target duration ahead. A swapped item that runs dry first still reports
+  its catch-up as `.outage`.
 
 - **`activeVideoDecoder` names VideoToolbox when the hwaccel decodes (Sodalite#276, reported by classicjazz).**
   H.264 and HEVC that the software host decodes through libavcodec's VideoToolbox hwaccel (under the upscaler,

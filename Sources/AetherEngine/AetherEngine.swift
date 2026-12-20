@@ -7428,14 +7428,14 @@ public final class AetherEngine: ObservableObject {
         let initialAudioPar = probeOpened && resolvedInitialAudio >= 0
             ? probe.stream(at: resolvedInitialAudio)?.pointee.codecpar : nil
         // Asked on the software path too: the host it builds reads the answer through `bitstreamPolicy`.
-        if options.audioBitstreamPassthrough, !options.isLive, videoTranscodeCodec == nil, let apar = initialAudioPar {
+        if options.sendsAnyBitstream, !options.isLive, videoTranscodeCodec == nil, let apar = initialAudioPar {
             let rate = Int(apar.pointee.sample_rate)
             await resolveBitstreamContinuousAudio()
             await checkBitstreamTransport(
                 for: bitstreamPolicy.candidate(for: apar.pointee.codec_id, profile: apar.pointee.profile, sampleRate: rate),
                 sourceSampleRate: rate)
         }
-        if options.audioBitstreamPassthrough, !useSoftwarePath, !options.isLive, videoTranscodeCodec == nil,
+        if options.sendsAnyBitstream, !useSoftwarePath, !options.isLive, videoTranscodeCodec == nil,
            let apar = initialAudioPar,
            let passthroughCodec = bitstreamPolicy.codec(for: apar.pointee.codec_id, profile: apar.pointee.profile,
                                                         sampleRate: Int(apar.pointee.sample_rate)) {

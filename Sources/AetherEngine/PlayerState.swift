@@ -865,21 +865,50 @@ public struct LoadOptions: Sendable, Equatable {
     /// a DTS:X track for its heights.
     public var rendersDTSXObjectAudio: Bool = true
 
-    /// tvOS, experimental: AC-3, E-AC-3 and DTS (as its core) go to an HDMI receiver undecoded, wrapped
-    /// into IEC 61937 bursts, so the receiver shows and decodes the original format. TrueHD stays decoded.
+    /// tvOS, experimental: the codecs that go to an HDMI receiver undecoded, wrapped into IEC 61937 bursts,
+    /// so the receiver shows and decodes the original format. Empty (the default) decodes everything.
+    /// A DTS-HD track goes whole with `.dtsHD`, as its core with only `.dts`, and decodes with neither, so
+    /// a sink that decodes TrueHD but not DTS-HD (a Sonos) takes `[.ac3, .eac3, .dts, .trueHD]` (AE#1327).
     /// Takes the FFmpeg host, also under a picture. Needs Continuous Audio Connection off in the tvOS
     /// settings: with it on, tvOS wraps every output in Dolby MAT, so the engine detects it and decodes as
-    /// before. Off by default.
-    public var audioBitstreamPassthrough: Bool = false
+    /// before. TrueHD needs eight PCM channels at 192 kHz arriving bit for bit, goes out through Remote IO
+    /// with the muted renderer as the clock (AE#1302, see `docs/formats.md`), and decodes where tvOS grants
+    /// fewer than eight channels.
+    public var audioBitstreamPassthroughCodecs: Set<BitstreamCodec> = []
 
-    /// tvOS, experimental, with `audioBitstreamPassthrough`: TrueHD and DTS-HD MA / HRA (DTS:X included)
-    /// go whole instead of decoded (TrueHD) or as their core (DTS). For an AV receiver on the Apple TV's
-    /// own HDMI output: TrueHD needs eight PCM channels at 192 kHz arriving bit for bit, and a TV between
-    /// the two mixed them down to 5.1 on every setup tested. The renderer's queue does not pass eight
-    /// channels bit for bit, so TrueHD goes out through Remote IO, with the muted renderer as the clock
-    /// (AE#1302, see `docs/formats.md`). Where tvOS grants fewer than eight channels, TrueHD decodes as
-    /// before. Off by default.
-    public var audioBitstreamPassthroughLossless: Bool = false
+    /// Shorthand for `audioBitstreamPassthroughCodecs`: true adds `BitstreamCodec.compressed` (and
+    /// `BitstreamCodec.lossless` if `audioBitstreamPassthroughLossless` is set), false empties the set.
+    @available(*, deprecated, message: "Use audioBitstreamPassthroughCodecs")
+    public var audioBitstreamPassthrough: Bool {
+        get { !audioBitstreamPassthroughCodecs.isEmpty }
+        set {
+            guard newValue else { audioBitstreamPassthroughCodecs = []; return }
+            let wasEmpty = audioBitstreamPassthroughCodecs.isEmpty
+            audioBitstreamPassthroughCodecs.formUnion(BitstreamCodec.compressed)
+            if wasEmpty, legacyBitstreamLossless { audioBitstreamPassthroughCodecs.formUnion(BitstreamCodec.lossless) }
+        }
+    }
+
+    /// Shorthand for `audioBitstreamPassthroughCodecs`, with the old rule that it only counts while
+    /// passthrough is on: true adds `BitstreamCodec.lossless` to a set that is not empty, false takes it out.
+    @available(*, deprecated, message: "Use audioBitstreamPassthroughCodecs")
+    public var audioBitstreamPassthroughLossless: Bool {
+        get {
+            audioBitstreamPassthroughCodecs.isEmpty ? legacyBitstreamLossless
+                : audioBitstreamPassthroughCodecs.isSuperset(of: BitstreamCodec.lossless)
+        }
+        set {
+            legacyBitstreamLossless = newValue
+            guard !audioBitstreamPassthroughCodecs.isEmpty else { return }
+            if newValue { audioBitstreamPassthroughCodecs.formUnion(BitstreamCodec.lossless) }
+            else { audioBitstreamPassthroughCodecs.subtract(BitstreamCodec.lossless) }
+        }
+    }
+
+    /// The deprecated lossless switch as the host last set it. Lossless set first and passthrough after
+    /// still sends TrueHD and DTS-HD, as it did when the two were separate flags. It only counts while the
+    /// set is empty: a set the host wrote itself is never widened by it.
+    var legacyBitstreamLossless = false
 
     /// How a 3D source is presented where the system shows stereo (visionOS; elsewhere every source plays
     /// 2D as before). `.automatic` (default) keeps an MV-HEVC stream's second view and presents the frame

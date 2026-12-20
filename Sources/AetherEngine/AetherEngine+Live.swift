@@ -577,8 +577,9 @@ extension AetherEngine {
                                               cushion: loadedOptions.liveEdgeCushionSeconds)
     }
 
-    // A burst can reach the playlist just after playback rolls. Give the item's range the
-    // window of `catchUpStep` to catch up, then retire this stall even on a quiet source.
+    // A burst can reach the playlist just after playback rolls. A quiet source gets one segment
+    // of playback to deliver; a backlog already cached waits for the item's edge, up to four
+    // (LiveReloadPolicy.stallCatchUpExpired, AE#1328).
     private func catchUpAfterLiveStall() {
         // An outage swap that carried the held place arms the same catch-up once the fresh item
         // plays: after the AE#454 fallback seek it may replay, so that seek cannot retire it.
@@ -596,21 +597,21 @@ extension AetherEngine {
         guard let pending = pendingLiveCatchUp else { return }
         guard let host = nativeHost, host.itemGeneration == pending.item,
               currentSeekGeneration == pending.seek, shouldCatchUpLive,
-              !isSeeking, !host.seekInFlight, let duration = liveTargetDurationSeconds else {
+              !isSeeking, !host.seekInFlight, let duration = liveTargetDurationSeconds,
+              !LiveReloadPolicy.stallCatchUpExpired(
+                  held: pending.held, playhead: currentTime, targetDuration: duration,
+                  backlogResident: liveCatchUpTarget(after: currentTime) != nil) else {
             pendingLiveCatchUp = nil
             return
         }
         // Sample after half a second of playback, as for live cadence below. The first
         // tick can split a delivery burst (5 s target with the producer still cutting).
-        guard state == .playing, host.timeControlStatus == .playing else { return }
-        let target = liveCatchUpTarget(after: currentTime)
-        let reachable = target.flatMap { target in currentItemLiveEdgeTime.map { min($0, target) } }
-        let step = LiveReloadPolicy.catchUpStep(
-            played: currentTime - pending.held, reachableLead: reachable.map { $0 - currentTime },
-            targetDuration: duration, cause: pending.cause)
-        if step == .wait { return }
+        guard currentTime - pending.held >= LiveReloadPolicy.stallCatchUpLeadSeconds,
+              state == .playing, host.timeControlStatus == .playing,
+              let target = liveCatchUpTarget(after: currentTime), let edge = currentItemLiveEdgeTime,
+              LiveReloadPolicy.catchUpReachesTarget(playhead: currentTime, edge: edge, target: target,
+                                                    targetDuration: duration) else { return }
         pendingLiveCatchUp = nil
-        guard step == .seek, let target else { return }
         Task { @MainActor [weak self, weak host] in
             guard let self, let host, self.nativeHost === host, host.itemGeneration == pending.item,
                   self.currentSeekGeneration == pending.seek, self.shouldCatchUpLive,

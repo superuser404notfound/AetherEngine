@@ -239,6 +239,9 @@ final class HLSSegmentProducer: @unchecked Sendable {
 
     /// Fires synchronously on the pump thread per finalized live segment (index, duration, startSeconds, discontinuous).
     var onLiveSegmentFinalized: (@Sendable (Int, Double, Double, Bool) -> Void)?
+    /// `liveSourceStarvationTimeoutSeconds` for this producer. Only a test changes it, through
+    /// `HLSVideoEngine.liveStallClocksLiftedForTesting`; set before the pump starts.
+    var sourceStarvationTimeoutSeconds = HLSSegmentProducer.liveSourceStarvationTimeoutSeconds
     /// AE#684: the sound a finalized live segment carries (index, first and last audio packet on the
     /// output axis, seconds). Fired just before `onLiveSegmentFinalized` for the same index.
     var onLiveSegmentSound: (@Sendable (Int, Double, Double) -> Void)?
@@ -853,13 +856,14 @@ final class HLSSegmentProducer: @unchecked Sendable {
         videoPtsAdvanceSeconds: Double,
         consecutiveHolds: Int,
         servingOutageRunway: Bool = false,
-        hasEverProduced: Bool = true
+        hasEverProduced: Bool = true,
+        starvationTimeoutSeconds: TimeInterval = liveSourceStarvationTimeoutSeconds
     ) -> NoCutStallAction {
         let isWedge = hasEverProduced && readRate >= liveWedgeProgressRateThreshold
         guard hasEverProduced else {
-            return stalledFor > liveSourceStarvationTimeoutSeconds ? .exitForRetune : .keepReading
+            return stalledFor > starvationTimeoutSeconds ? .exitForRetune : .keepReading
         }
-        let timeout = isWedge ? liveSegmentStallTimeoutSeconds : liveSourceStarvationTimeoutSeconds
+        let timeout = isWedge ? liveSegmentStallTimeoutSeconds : starvationTimeoutSeconds
         guard stalledFor > timeout else { return .keepReading }
         if isWedge,
            videoPtsAdvanceSeconds >= liveSlowDeliveryPtsAdvanceSeconds,
@@ -3818,7 +3822,8 @@ final class HLSSegmentProducer: @unchecked Sendable {
     /// Arm the watchdog and the timer that reads it. Live only: a sequential source finalizes on
     /// its own plan and has no live edge to fall behind.
     private func startNoCutWatchdog() {
-        let watchdog = NoCutStallWatchdog(videoTimeBaseSeconds: sourceVideoTbSeconds)
+        let watchdog = NoCutStallWatchdog(videoTimeBaseSeconds: sourceVideoTbSeconds,
+                                          starvationTimeoutSeconds: sourceStarvationTimeoutSeconds)
         // AE#446 round 8: the window used to begin at the first cut, which is stamped when the video
         // gate opens. A source that stops before it delivers one video packet therefore had no
         // deadline at all: nothing to time out, nothing logged, the host never told. Arm the window

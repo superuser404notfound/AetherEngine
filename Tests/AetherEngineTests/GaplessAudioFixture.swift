@@ -1,7 +1,7 @@
 import Foundation
 
-/// Writes a short sine as a real FLAC file (verbatim subframes, no encoder needed), so a test can
-/// open it with `Demuxer` and drive code that reads a probed stream.
+/// Writes a real FLAC file without an encoder, so a test can open it with `Demuxer` and drive code that
+/// reads a probed stream: a short sine (verbatim subframes), or silence of any length (constant ones).
 enum GaplessAudioFixture {
     static let blockSize = 4096
 

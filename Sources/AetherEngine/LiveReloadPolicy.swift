@@ -97,31 +97,6 @@ enum LiveReloadPolicy {
         return target - held > Double(targetDuration) ? target : nil
     }
 
-    enum CatchUpStep: Equatable { case wait, seek, retire }
-
-    /// AE#1304: what a live window publish does with a pending catch-up.
-    ///
-    /// `reachableLead` is how far ahead of the playhead the item can seek toward the target now, nil
-    /// without a target. An item that has not reloaded its playlist since the burst ends just ahead of
-    /// the playhead. Seeking there would spend the one catch-up on a fraction of a second, so it waits
-    /// until the move clears one target duration, the bar `catchUpTarget` sets for the target itself.
-    ///
-    /// The seek is asked before the window, so a publish that a busy main actor ran after the window
-    /// had passed still catches up instead of dropping a backlog that is there.
-    static func catchUpStep(played: Double, reachableLead: Double?, targetDuration: Double,
-                            cause: LiveResumeClamp.Cause) -> CatchUpStep {
-        guard played >= stallCatchUpLeadSeconds else { return .wait }
-        if let reachableLead, reachableLead > targetDuration { return .seek }
-        return played > catchUpWindowSeconds(targetDuration: targetDuration, cause: cause) ? .retire : .wait
-    }
-
-    /// How much playback a catch-up may wait for. A stalled item is already polling its playlist. The
-    /// item an outage swap made loaded its playlist at the swap and reloads it one target duration
-    /// later at the earliest, so it gets two.
-    static func catchUpWindowSeconds(targetDuration: Double, cause: LiveResumeClamp.Cause) -> Double {
-        cause == .outage ? 2 * targetDuration : targetDuration
-    }
-
     /// AE#1304: whether a stall began where the source ran dry, the only stall a catch-up answers.
     ///
     /// AVPlayer starves at the end of the playlist it last loaded, which trails the producer by at
@@ -131,6 +106,37 @@ enum LiveReloadPolicy {
     static func stallStartsAtEdge(playhead: Double, ceiling: Double, targetDuration: Double) -> Bool {
         ceiling - playhead <= targetDuration
     }
+
+    /// AE#1304: whether the item can seek far enough toward `target` to spend the one catch-up on it.
+    ///
+    /// An item that has not reloaded its playlist since the burst ends just ahead of the playhead. A
+    /// seek there took the viewer 0.5 s on (held 9.99, landed 11.0) and left the backlog behind. So
+    /// the move has to clear one target duration, the bar `catchUpTarget` sets for the target itself.
+    /// Until then the catch-up stays pending, within `stallCatchUpExpired`.
+    static func catchUpReachesTarget(playhead: Double, edge: Double, target: Double,
+                                     targetDuration: Double) -> Bool {
+        min(edge, target) - playhead > targetDuration
+    }
+
+    /// AE#1328: whether a pending stall catch-up has run out.
+    ///
+    /// A quiet source gets one target duration of playback past the held place to deliver. When
+    /// that is over and the segment cache holds nothing to catch up to, the stall is retired, so a
+    /// segment that comes much later does not move the viewer. When the backlog is already in the
+    /// cache, the catch-up waits for AVPlayer's own view of the edge instead: that view and these
+    /// checks run on the main actor while AVPlayer plays on, and a main actor back 4 s late saw the
+    /// backlog resident (to 30.02) with the item's edge still at 1.02 and retired it (CI: held 7.88,
+    /// edge 34, landed 12.16, no move). `stallCatchUpHardLimitTargetDurations` bounds that wait.
+    static func stallCatchUpExpired(held: Double, playhead: Double, targetDuration: Double,
+                                    backlogResident: Bool) -> Bool {
+        let played = playhead - held
+        if played > targetDuration * stallCatchUpHardLimitTargetDurations { return true }
+        return played > targetDuration && !backlogResident
+    }
+
+    /// AE#1328: how long, in target durations of playback, a catch-up with its backlog resident may
+    /// wait for AVPlayer's edge before it is retired anyway.
+    static let stallCatchUpHardLimitTargetDurations: Double = 4
 
     /// AE#442: where a live REJOIN that swapped the item IN PLACE should come back.
     ///

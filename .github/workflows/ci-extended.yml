@@ -3,7 +3,7 @@ name: CI (extended)
 # The builds that moved out of the per-push gate (ci.yml) because they only check that a further
 # configuration still compiles, and break rarely: Release aetherctl, the device SDKs with every
 # optional component, visionOS, and the device harnesses under Probes/. Also the one-thread
-# cooperative pool pass over the test suite. Nightly against main, and by
+# cooperative pool pass over the test suite, and the flake census. Nightly against main, and by
 # hand before every release tag (`gh workflow run ci-extended.yml`), so a break is found the next
 # morning at the latest and never ships. A PR that touches this file runs it too.
 on:
@@ -53,6 +53,58 @@ jobs:
         env:
           LIBDISPATCH_COOPERATIVE_POOL_STRICT: "1"
         run: Scripts/ci-hang-watchdog.sh 20 swift test --skip-build --disable-xctest ${{ matrix.traits && '--enable-all-traits' || '' }}
+
+  # Three passes of the suite in its two tiers with the default traits (the per-push integration job
+  # builds with every optional component), and a comment on the flake tracking issue (#1325) listing
+  # every test that went red, how often, and where. A flake that blocks an unrelated merge is looked
+  # up there and fixed in a planned batch instead of in the middle of that merge (2026-12-19). The
+  # job itself stays green when tests go red: its output is the report, not a verdict.
+  flake-census:
+    name: flake census (3 passes, both tiers)
+    runs-on: xcode-27
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/Library/Caches/org.swift.swiftpm/repositories
+          key: swiftpm-repos-${{ hashFiles('Package.resolved') }}
+          restore-keys: swiftpm-repos-
+
+      - name: swift build --build-tests
+        run: swift build --build-tests
+
+      - name: Three passes
+        run: |
+          # The step shell runs with -e, so each pass records its exit instead of ending the loop.
+          for pass in 1 2 3; do
+            status=0
+            Scripts/ci-hang-watchdog.sh 25 Scripts/ci-test-tiers.sh > "census-$pass.log" 2>&1 || status=$?
+            echo "$status" > "census-$pass.log.exit"
+            echo "pass $pass exit $status"
+          done
+
+      - name: Report
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 Scripts/flake-census.py "Census $(date -u +%F), ${GITHUB_SHA::9}, run ${{ github.run_id }}" census-*.log > census.md
+          cat census.md >> "$GITHUB_STEP_SUMMARY"
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            gh issue comment 1325 --body-file census.md
+          fi
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: census-logs
+          path: census-*.log
+          retention-days: 14
 
   # Every other Swift step in CI is Debug, and aetherctl is not a product, so no consumer compiles
   # it either: a DEBUG-only engine hook called without a guard kept Release broken from 7.6.0 to
