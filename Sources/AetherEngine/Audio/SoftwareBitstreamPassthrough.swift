@@ -30,9 +30,10 @@ final class SoftwareBitstreamPassthrough: SoftwareAudioProducing, @unchecked Sen
     /// The output frame the next burst starts on, nil until the first one and after a flush.
     private var nextFrame: Int64?
     private var loggedPackError = false
-    /// The start of a run goes out as pause bursts: the renderer fades in the first samples it plays,
-    /// over more than 100 ms (`AudioOutput.keepsBurstsAcrossPause`), and a faded burst sends the receiver
-    /// back to PCM. Counted in output frames.
+    /// The start of a run goes out as silence: the renderer fades in the first samples it plays, over more
+    /// than 100 ms (`AudioOutput.keepsBurstsAcrossPause`), and a faded burst sends the receiver back to PCM.
+    /// Pause bursts, marked so Remote IO plays zeros instead (`AudioOutput.burstLeadInKey`). Counted in
+    /// output frames.
     private var silentFramesLeft = 0
     private lazy var silentFramesAtStart = Int(AudioOutput.burstResumeSilence * Double(outputSampleRate))
 
@@ -109,11 +110,12 @@ final class SoftwareBitstreamPassthrough: SoftwareAudioProducing, @unchecked Sen
         guard !bytes.isEmpty, let start = burstStart else { return [] }
         burstStart = nil
         let frames = bytes.count / muxer.bytesPerFrame
+        var leadIn = false
         if silentFramesLeft > 0 {
             silentFramesLeft -= frames
-            // Pause bursts, not zeros: after zeros a Sonos Beam fell back to "PCM 2.0" for seconds,
-            // behind pause bursts it stayed on Dolby Digital Plus through a seek.
-            if !AudioOutput.burstSilenceIsZeros,
+            leadIn = true
+            // Pause bursts, marked: Remote IO turns them into zeros (`AudioOutput.burstLeadInKey`).
+            if AudioOutput.burstSilenceForcedZeros != true,
                let pause = Self.pauseBursts(frames: frames, channels: codec.channels,
                                             gapSourceSamples: frames * sourceSampleRate / outputSampleRate) {
                 bytes = pause
@@ -144,7 +146,10 @@ final class SoftwareBitstreamPassthrough: SoftwareAudioProducing, @unchecked Sen
         }
         nextFrame = frame + Int64(frames)
         nextSeconds = Double(frame + Int64(frames)) / Double(rate)
-        if let buffer = makeBuffer(bytes, at: frame, frames: frames) { out.append(buffer) }
+        if let buffer = makeBuffer(bytes, at: frame, frames: frames) {
+            if leadIn { AudioOutput.markLeadIn(buffer) }
+            out.append(buffer)
+        }
         return out
     }
 

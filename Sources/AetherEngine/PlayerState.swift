@@ -871,9 +871,9 @@ public struct LoadOptions: Sendable, Equatable {
     /// a sink that decodes TrueHD but not DTS-HD (a Sonos) takes `[.ac3, .eac3, .dts, .trueHD]` (AE#1327).
     /// Takes the FFmpeg host, also under a picture. Needs Continuous Audio Connection off in the tvOS
     /// settings: with it on, tvOS wraps every output in Dolby MAT, so the engine detects it and decodes as
-    /// before. TrueHD needs eight PCM channels at 192 kHz arriving bit for bit, goes out through Remote IO
-    /// with the muted renderer as the clock (AE#1302, see `docs/formats.md`), and decodes where tvOS grants
-    /// fewer than eight channels.
+    /// before. The bursts go out through Remote IO with the renderer as the clock (AE#1302, see
+    /// `docs/formats.md`). TrueHD needs eight PCM channels at 192 kHz arriving bit for bit, and decodes where
+    /// tvOS grants fewer than eight channels.
     public var audioBitstreamPassthroughCodecs: Set<BitstreamCodec> = []
 
     /// tvOS, experimental: DTS-HD under `.dtsHD` goes over eight channels at 192 kHz (HDMI high bit rate)
