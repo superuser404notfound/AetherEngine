@@ -892,10 +892,11 @@ extension AetherEngine {
     }
 
     /// AE#1303: a lossy track that a lossless track of the same dub replaces under `.lossless`. The lossless
-    /// one must carry at least as many channels, so a TrueHD 2.0 never beats an AAC 5.1. E-AC-3 JOC keeps
-    /// its heights on the stream copy, which no channel bridge gives back, so it never yields.
+    /// one must carry at least as many channels, so a TrueHD 2.0 never beats an AAC 5.1. E-AC-3 never yields:
+    /// a JOC track keeps its heights on the stream copy, which no channel bridge gives back, and the probe
+    /// cannot tell JOC yet (`isAtmos` stays false until a frame is decoded).
     nonisolated static func yieldsToLosslessTrack(_ track: TrackInfo, in tracks: [TrackInfo]) -> Bool {
-        guard !isLosslessAudio(track), !track.isAtmos else { return false }
+        guard !isLosslessAudio(track), track.codec.lowercased() != "eac3" else { return false }
         return tracks.contains { other in
             guard isLosslessAudio(other), !other.isCommentary, !other.isVisualImpaired,
                   other.channels >= track.channels else { return false }

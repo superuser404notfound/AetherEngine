@@ -31,7 +31,7 @@ the public-API contract.
 - **A language pick prefers lossless audio under `audioBridgeMode = .lossless` (AE#1303, proposed by secunit404).**
   A remux with an English AAC 5.1 listed before its English TrueHD 5.1 now opens on the TrueHD when the host
   asked for the lossless bridge. The rank comes after commentary, audio description and object audio, and
-  never crosses a language. A lossless track with fewer channels does not win, E-AC-3 JOC keeps its heights,
+  never crosses a language. A lossless track with fewer channels does not win, E-AC-3 never yields (it may be JOC),
   and with no language preference the container default stays.
 
 - **FFmpegBuild 4.2.2: the GPU deinterlacers get cheaper again (AE#1193, by classicjazz).** `bwdif_videotoolbox`

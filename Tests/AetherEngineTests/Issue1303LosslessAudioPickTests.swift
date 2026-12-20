@@ -46,9 +46,10 @@ struct Issue1303LosslessAudioPickTests {
         #expect(pick(wider) == 2)
     }
 
-    @Test("E-AC-3 JOC keeps its heights and never yields")
-    func jocStays() {
-        let tracks = [audio(1, "eng", codec: "eac3", isAtmos: true), audio(2, "eng", codec: "truehd", channels: 8)]
+    @Test("E-AC-3 never yields: the probe cannot tell JOC yet, and JOC keeps its heights on the stream copy")
+    func eac3Stays() {
+        // isAtmos is false here, as the probe delivers it before a frame is decoded.
+        let tracks = [audio(1, "eng", codec: "eac3"), audio(2, "eng", codec: "truehd", channels: 8)]
         #expect(pick(tracks) == 1)
     }
 
