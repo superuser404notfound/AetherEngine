@@ -1598,7 +1598,7 @@ On the Samsung the HDMI side was the same for both players (eight channels, 192 
 | Samsung HW-Q990F | Connected directly | DD+ plays. DTS:X shows plain DTS, since nearly every frame goes as its core | Plays, even on the first play after a restart (mickey2266) |
 | Samsung HW-Q935GH | Connected directly, a fork before AE#1337 that already used Remote IO | DD and DD+ Atmos play. DTS stays silent, most likely because the soundbar has no DTS decoder | TrueHD Atmos plays (antazidumhalte0j) |
 | Sonos Beam | Behind a TV on eARC | DD, DD+ and DTS play. DTS-HD does not | Arrives as "Multichannel PCM 5.1, no audio" |
-| Denon AVR-X1700H | Connected directly | DTS-HD and DD+ play from the first second, once the host left the session alone | Noise (JordanDelorme) |
+| Denon AVR-X1700H | Connected directly | DTS-HD and DD+ play from the first second, once the host left the session alone | Noise, TrueHD and DTS:X alike, measured with a standalone probe that never touched the session between plays (JordanDelorme) |
 | Denon AVR-X1800H | Connected directly | DD, DD+ Atmos and DTS-HD 7.1 play, DTS-HD drops to its core in loud parts | Open: TrueHD was noise in another player, and own tests crashed the tvOS audio service (mikhoeg-stack) |
 | Sony STR-DH790 | Through another app on an older engine release, not known to have used Remote IO | DTS:X plays | TrueHD plays as noise (vZone71) |
 
