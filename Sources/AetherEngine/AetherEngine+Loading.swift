@@ -3213,6 +3213,18 @@ extension AetherEngine {
             EngineLog.emit("[AetherEngine] reload superseded before start; ignored", category: .engine)
             return nil
         }
+        // AE#1338: a switch decides passthrough again, the way `load` does. A title that started on a decoded
+        // track (TrueHD left out, played native) moves to the software host for a track it may send. Asked
+        // first, since it waits on the audio session: a stop or load meanwhile supersedes the switch, and
+        // the playhead is read after it.
+        let switchSendsBitstream = await audioSwitchTakesBitstream(
+            to: audioStreamIndex, wasOnSoftwarePath: playbackBackend == .software,
+            transcodes: sessionVideoTranscodeCodec != nil)
+        guard loadGeneration == expectedGeneration, loadedURL != nil else {
+            EngineLog.emit("[AetherEngine] reload superseded while the bitstream route was checked; ignored",
+                           category: .engine)
+            return nil
+        }
         // AE#1100: a live URL that replays its session when opened twice gets a fresh one from the host.
         let url = urlForLiveReopen(of: url, site: "session rebuild")
         // #227 round 2: this is a session-preserving rebuild exactly like `reloadAtCurrentPosition`'s
@@ -3331,10 +3343,6 @@ extension AetherEngine {
                     .refuses(codec, at: Self.monotonicSeconds()) ?? false
             } ?? false)
         let preservedTranscodeReceiverAtLoad = preservedVideoTranscode != nil ? transcodeRouteReceiverAtLoad : nil
-        // AE#1338: a switch decides passthrough again, the way `load` does. A title that started on a decoded
-        // track (TrueHD left out, played native) moves to the software host for a track it may send.
-        let switchSendsBitstream = await audioSwitchTakesBitstream(
-            to: audioStreamIndex, wasOnSoftwarePath: wasOnSoftwarePath, transcodes: sessionTranscode != nil)
         let targetSoftwarePath = preferenceRoutesSoftware || switchSendsBitstream
             || (sessionTranscode != nil && preservedVideoTranscode == nil)
         if sessionTranscode != nil, preservedVideoTranscode == nil {
