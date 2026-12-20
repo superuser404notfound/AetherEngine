@@ -93,27 +93,45 @@ struct DolbyVisionRecordWithoutRPUTests {
         #expect(Self.survey([]) == nil)
     }
 
-    @Test("foreign packets count against the fuse, so audio cannot make the walk endless")
+    @Test("TrueHD's packet rate leaves the walk its eight pictures")
+    func trueHDInterleaveReachesTheBudget() {
+        // About 46 TrueHD packets per picture at 23.976 fps (1100 a second, measured on a Matroska mux).
+        #expect(Self.survey(Array(repeating: false, count: 8), foreignBetween: 46) == true)
+        #expect(Self.survey([false, false, true], foreignBetween: 46) == false)
+    }
+
+    @Test("foreign packets still hit a fuse, so a head without video cannot make the walk endless")
     func foreignPacketsHitTheFuse() {
-        // 16 audio packets per picture: the fuse (8 x 16 packets) trips before the eighth picture.
-        #expect(Self.survey(Array(repeating: false, count: 8), foreignBetween: 16) == nil)
-        #expect(Self.survey(Array(repeating: false, count: 8), foreignBetween: 1) == true)
+        #expect(Self.survey(Array(repeating: false, count: 8), foreignBetween: 600) == nil)
+    }
+
+    @Test("an RPU is found when the config record names the other framing")
+    func framingMismatch() {
+        let lengthPrefixed = Self.packet([Self.slice, Self.realProfile81RPU])
+        defer { Self.free(lengthPrefixed) }
+        #expect(DolbyVisionRecordAudit.carriesRPU(lengthPrefixed, framing: .annexB))
+
+        let annexB: [UInt8] = [0, 0, 0, 1] + Self.slice + [0, 0, 0, 1] + Self.realProfile81RPU
+        let pkt = av_packet_alloc()!
+        defer { Self.free(pkt) }
+        _ = av_new_packet(pkt, Int32(annexB.count))
+        annexB.withUnsafeBytes { _ = memcpy(pkt.pointee.data, $0.baseAddress, annexB.count) }
+        #expect(DolbyVisionRecordAudit.carriesRPU(pkt, framing: .lengthPrefixed(size: 4)))
     }
 
     // MARK: - The gate
 
-    @Test("only an automatic, non-live HEVC source with a presentable base layer is checked")
+    @Test("only a non-live HEVC source with a presentable base layer is checked")
     func gate() {
         func check(codec: AVCodecID = AV_CODEC_ID_HEVC, presentable: Bool = true,
-                   handling: DolbyVisionHandling = .automatic, live: Bool = false, assembles: Bool = false) -> Bool {
+                   live: Bool = false, assembles: Bool = false) -> Bool {
             DolbyVisionRecordAudit.rpuAbsenceIsWorthChecking(
-                codecID: codec, baseLayerPresentable: presentable, handling: handling,
+                codecID: codec, baseLayerPresentable: presentable,
                 isLive: live, demuxerAssemblesLayers: assembles)
         }
         #expect(check())
         #expect(!check(codec: AV_CODEC_ID_AV1))
         #expect(!check(presentable: false))   // a genuine Profile 5 has nothing else to show
-        #expect(!check(handling: .baseLayerOnly))   // already the base layer
         #expect(!check(live: true))
         #expect(!check(assembles: true))   // UHD Blu-ray PIDs, dual-track files
     }
@@ -128,6 +146,14 @@ struct DolbyVisionRecordWithoutRPUTests {
             == .automatic)
         #expect(DolbyVisionRecordAudit.sessionHandling(
             option: .baseLayerOnlyForProfile7, routedProfile: 7, rpuMissing: false) == .baseLayerOnly)
+    }
+
+    @Test("a dual-layer handling change on a custom source without an RPU is not refused")
+    func dualLayerRefusal() {
+        let current = LoadOptions(dolbyVisionHandling: .baseLayerOnly, preferDualLayerDolbyVision: true)
+        let proposed = LoadOptions(dolbyVisionHandling: .automatic, preferDualLayerDolbyVision: true)
+        #expect(SessionOptionCorrection.dualLayerRouteRefusal(
+            isCustomSource: true, current: current, proposed: proposed, dvProfile: 7, rpuMissing: true) == nil)
     }
 
     @Test("no handling change moves the route of a source without an RPU")

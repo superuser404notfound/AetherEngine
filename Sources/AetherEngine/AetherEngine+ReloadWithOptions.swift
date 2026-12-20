@@ -125,7 +125,8 @@ extension AetherEngine {
             isCustomSource: isCustomSource,
             current: loadedOptions,
             proposed: proposed,
-            dvProfile: routedDVProfile
+            dvProfile: routedDVProfile,
+            rpuMissing: sourceDolbyVisionRPUMissing
         ) {
             EngineLog.emit(
                 "[AetherEngine] DV P7 dual-layer: preferDualLayerDolbyVision / dualLayerRoute / dolbyVisionHandling correction refused, "
@@ -557,14 +558,18 @@ enum SessionOptionCorrection {
         isCustomSource: Bool,
         current: LoadOptions,
         proposed: LoadOptions,
-        dvProfile: Int?
+        dvProfile: Int?,
+        rpuMissing: Bool = false
     ) -> SessionReloadRefusal? {
         guard DualLayerRouteDecision.isBuiltIn, isCustomSource, dvProfile == 7 else { return nil }
         let preferenceChanged = proposed.preferDualLayerDolbyVision != current.preferDualLayerDolbyVision
         // AE#1157: compared as this Profile 7 source resolves them, so `.baseLayerOnly` and
         // `.baseLayerOnlyForProfile7` are the same route here.
-        let handlingMovesRoute = proposed.dolbyVisionHandling.resolved(forDolbyVisionProfile: 7)
-            != current.dolbyVisionHandling.resolved(forDolbyVisionProfile: 7)
+        // AE#1310: a stream without an RPU plays its base layer under every handling.
+        let handlingMovesRoute = DolbyVisionRecordAudit.sessionHandling(
+            option: proposed.dolbyVisionHandling, routedProfile: 7, rpuMissing: rpuMissing)
+            != DolbyVisionRecordAudit.sessionHandling(
+                option: current.dolbyVisionHandling, routedProfile: 7, rpuMissing: rpuMissing)
             && proposed.preferDualLayerDolbyVision
         let routeMoves = proposed.dualLayerRoute != current.dualLayerRoute && proposed.preferDualLayerDolbyVision
         guard preferenceChanged || handlingMovesRoute || routeMoves else { return nil }

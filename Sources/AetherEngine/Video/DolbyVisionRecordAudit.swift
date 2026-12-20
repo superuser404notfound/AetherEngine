@@ -87,16 +87,15 @@ public enum DolbyVisionRecordAudit {
     /// that base layer. HEVC only, because the walk reads `unspec62` NALs (an AV1 RPU rides in a
     /// metadata OBU). Live is left alone, and so is a source whose layers the demuxer assembles itself
     /// (UHD Blu-ray PIDs, dual-track files): its record was written from an enhancement layer the
-    /// demuxer saw.
+    /// demuxer saw. A session that starts on `.baseLayerOnly` is checked too, so a later correction to
+    /// `.automatic` on a custom reader, which rebuilds without a new probe, still knows.
     static func rpuAbsenceIsWorthChecking(
         codecID: AVCodecID,
         baseLayerPresentable: Bool,
-        handling: DolbyVisionHandling,
         isLive: Bool,
         demuxerAssemblesLayers: Bool
     ) -> Bool {
-        codecID == AV_CODEC_ID_HEVC && baseLayerPresentable && handling == .automatic
-            && !isLive && !demuxerAssemblesLayers
+        codecID == AV_CODEC_ID_HEVC && baseLayerPresentable && !isLive && !demuxerAssemblesLayers
     }
 
     /// The handling a session plays under once the RPU check has run: the base layer when the stream
@@ -109,13 +108,23 @@ public enum DolbyVisionRecordAudit {
 
     /// Whether any NAL in this packet is an RPU (`unspec62`). Presence only, no parse: the decoder
     /// cares whether one is there.
+    ///
+    /// Walked in the framing the config record names and, failing that, in the other one. The record
+    /// and the packets can disagree (#365: an Annex-B record over length-prefixed packets), and a walk
+    /// in the wrong framing finds nothing, which here would strip a genuine source's Dolby Vision. A
+    /// stray match in the wrong framing only keeps the record, which is the safe side.
     static func carriesRPU(_ packet: UnsafePointer<AVPacket>, framing: VideoNALFraming) -> Bool {
         guard let data = packet.pointee.data, packet.pointee.size > 2 else { return false }
-        var found = false
-        A53SEIParser.forEachNAL(data, Int(packet.pointee.size), framing) { nal, len in
-            if !found, len > 0, (nal[0] >> 1) & 0x3F == nalTypeRPU { found = true }
+        let size = Int(packet.pointee.size)
+        let other: VideoNALFraming = framing == .annexB ? .lengthPrefixed(size: 4) : .annexB
+        for candidate in [framing, other] {
+            var found = false
+            A53SEIParser.forEachNAL(data, size, candidate) { nal, len in
+                if !found, len > 0, (nal[0] >> 1) & 0x3F == nalTypeRPU { found = true }
+            }
+            if found { return true }
         }
-        return found
+        return false
     }
 
     /// Video packets to see before calling the RPU missing. A Dolby Vision stream has one on every
@@ -124,8 +133,11 @@ public enum DolbyVisionRecordAudit {
     /// for, 11 of every 24 pictures without an RPU) missed four in a row, never eight.
     static let rpuAbsenceVideoPacketBudget = 8
     /// Ceilings on what the peek holds in memory. Peeked packets stay queued for playback, so this
-    /// is RAM, not network.
-    static let rpuAbsencePacketFuse = rpuAbsenceVideoPacketBudget * foreignPacketFuseMultiplier
+    /// is RAM, not network. The packet count is generous on purpose: TrueHD in Matroska arrives as
+    /// about 1100 packets a second (measured on an ffmpeg mux, 24 video packets beside it), so eight
+    /// video packets sit among some 370 audio ones. A fuse of 128 ended the walk after three pictures
+    /// and left the picture black. The byte budget is what bounds the memory.
+    static let rpuAbsencePacketFuse = 4096
     static let rpuAbsenceByteBudget = 32 * 1024 * 1024
 
     /// Counts what the head of the stream says, one packet at a time.

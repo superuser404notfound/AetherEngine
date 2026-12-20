@@ -6282,8 +6282,6 @@ public final class AetherEngine: ObservableObject {
                 if DolbyVisionRecordAudit.rpuAbsenceIsWorthChecking(
                     codecID: detectedCodecID,
                     baseLayerPresentable: detectedDVBaseLayerPresentable,
-                    handling: options.dolbyVisionHandling.resolved(
-                        forDolbyVisionProfile: correctedDVProfile ?? detectedDVProfileNum),
                     isLive: options.isLive,
                     demuxerAssemblesLayers: probe.foldsBluRayDolbyVisionLayers
                         || probe.joinsDolbyVisionEnhancementLayer) {
