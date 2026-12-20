@@ -69,6 +69,8 @@ struct SideReadersReadOnlyTheStoreOnOneRequestOriginsTests {
         store.forbidSideFetches()
         store.end(keepsSideFetchBan: true)
         #expect(!store.sideFetchesAllowed)
+        store.liftSideFetchBan()
+        #expect(store.sideFetchesAllowed, "after the teardown a kept extractor reads the origin again")
 
         let open = SourceByteStore(hostDescription: "test")
         open.end(keepsSideFetchBan: true)

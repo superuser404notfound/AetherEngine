@@ -47,11 +47,18 @@ extension AetherEngine {
     /// old bytes while suspended.
     /// `keepsSideFetchBan` is for a failure: the session's readers may still be mounted, and on a
     /// one-request origin they must not all ask it for bytes the moment the store ends.
+    /// Every other end is a teardown, after which the failed session's readers are closed, so it lifts
+    /// a ban an earlier failure kept.
     func endSourceByteStore(keepsSharing: Bool = false, keepsSideFetchBan: Bool = false) {
+        if !keepsSideFetchBan {
+            sourceByteStoreEndedByFailure?.liftSideFetchBan()
+            sourceByteStoreEndedByFailure = nil
+        }
         guard let store = sourceByteStore else { return }
         if keepsSharing && !store.isEnabled { return }
         let storeOnly = !store.sideFetchesAllowed
         store.end(keepsSideFetchBan: keepsSideFetchBan)
+        if keepsSideFetchBan { sourceByteStoreEndedByFailure = store }
         sourceByteStore = nil
         guard keepsSharing, let url = loadedURL else { return }
         makeSourceByteStoreIfShared(url: url, options: loadedOptions)
