@@ -799,13 +799,20 @@ public final class AetherEngine: ObservableObject {
     /// RPU could not be read. Held for the same reason as `sourceDVBLCompatID`: a reload has to judge the
     /// source after the probe that measured it is gone.
     var sourceDolbyVisionRPUProfile: Int? = nil
+    /// AE#1310: the loaded source has a Dolby Vision record but its stream head carries no RPU, so the
+    /// session presents the base layer whatever `dolbyVisionHandling` says. Held for rebuilds, which
+    /// no longer have the probe that looked. Reset on load and stop.
+    var sourceDolbyVisionRPUMissing = false
     /// The `LoadOptions.dolbyVisionHandling` this session plays under, resolved against the loaded
     /// source (AE#1157): `.automatic` or `.baseLayerOnly`, never `.baseLayerOnlyForProfile7`. A host that
     /// shows what the Profile 7-only choice did reads this after `load` returns; it already counts a
     /// Profile 5 record its own RPU corrected to 7 (AE#532), which `sourceDVProfile` does not show.
     /// Every rebuild hands this to the routes.
+    /// A source whose stream carries no RPU plays under `.baseLayerOnly` (AE#1310).
     public var sessionDolbyVisionHandling: DolbyVisionHandling {
-        loadedOptions.dolbyVisionHandling.resolved(forDolbyVisionProfile: routedDVProfile)
+        DolbyVisionRecordAudit.sessionHandling(
+            option: loadedOptions.dolbyVisionHandling, routedProfile: routedDVProfile,
+            rpuMissing: sourceDolbyVisionRPUMissing)
     }
     /// The Dolby Vision profile the loaded session routes as: the record's, or the one its own RPU
     /// corrected it to (AE#532).
@@ -6137,6 +6144,8 @@ public final class AetherEngine: ObservableObject {
         // the record. Both stay nil for every source but a Profile 5 record over a BT.2020 YCbCr HDR VUI.
         var detectedDVRPUProfile: Int? = nil
         var correctedDVProfile: Int? = nil
+        // AE#1310: a Dolby Vision record over a stream whose head carries no RPU at all.
+        var detectedDVRPUMissing = false
         var detectedCodecID: AVCodecID = AV_CODEC_ID_NONE
         var detectedFieldOrder: AVFieldOrder = AV_FIELD_UNKNOWN
         var probedAudioTracks: [TrackInfo] = []
@@ -6267,10 +6276,40 @@ public final class AetherEngine: ObservableObject {
                               + "; the record stands"),
                         category: .engine)
                 }
+                // AE#1310: a record whose stream carries no RPU is served as its base layer. Served as
+                // Dolby Vision, AVPlayer never presents a frame. Peeks the probe demuxer's own head, so
+                // playback gets the same packets and a genuine source pays one packet.
+                if DolbyVisionRecordAudit.rpuAbsenceIsWorthChecking(
+                    codecID: detectedCodecID,
+                    baseLayerPresentable: detectedDVBaseLayerPresentable,
+                    handling: options.dolbyVisionHandling.resolved(
+                        forDolbyVisionProfile: correctedDVProfile ?? detectedDVProfileNum),
+                    isLive: options.isLive,
+                    demuxerAssemblesLayers: probe.foldsBluRayDolbyVisionLayers
+                        || probe.joinsDolbyVisionEnhancementLayer) {
+                    let rpuWalkIndex = videoIdx
+                    let missing = await BlockingWork.detached(priority: .userInitiated) { [probe] in
+                        DolbyVisionRecordAudit.headLacksRPU(demuxer: probe, videoStreamIndex: rpuWalkIndex)
+                    }.value
+                    detectedDVRPUMissing = missing == true
+                    if missing != false {
+                        EngineLog.emit(
+                            missing == true
+                                ? "[AetherEngine] AE#1310: DV Profile \(correctedDVProfile ?? detectedDVProfileNum ?? 0) "
+                                    + "record, but the first \(DolbyVisionRecordAudit.rpuAbsenceVideoPacketBudget) "
+                                    + "video packets carry no RPU; presenting the base layer"
+                                : "[AetherEngine] AE#1310: RPU check on the stream head ended before "
+                                    + "\(DolbyVisionRecordAudit.rpuAbsenceVideoPacketBudget) video packets; "
+                                    + "the record stands",
+                            category: .engine)
+                    }
+                }
                 // AE#1157: resolved against the profile the session routes as, so a Profile 5 record the
                 // RPU corrected to 7 counts as 7. Every route decision below reads `sessionDVHandling`.
-                sessionDVHandling = options.dolbyVisionHandling.resolved(
-                    forDolbyVisionProfile: correctedDVProfile ?? detectedDVProfileNum)
+                sessionDVHandling = DolbyVisionRecordAudit.sessionHandling(
+                    option: options.dolbyVisionHandling,
+                    routedProfile: correctedDVProfile ?? detectedDVProfileNum,
+                    rpuMissing: detectedDVRPUMissing)
                 presentsDolbyVisionBaseLayer = sessionDVHandling == .baseLayerOnly
                     && detectedDVBaseLayerPresentable
                 if detectedFormat == .dolbyVision,
@@ -6505,6 +6544,7 @@ public final class AetherEngine: ObservableObject {
         sourceDolbyVisionBaseLayerPresentable = detectedDVBaseLayerPresentable
         // Before `sourceDVProfile`: its sinks may read `sessionDolbyVisionHandling`, which needs both.
         sourceDolbyVisionRPUProfile = detectedDVRPUProfile
+        sourceDolbyVisionRPUMissing = detectedDVRPUMissing
         sourceVideoFormat = detectedFormat
         sessionClampedVideoFormat = effectiveFormat
         sessionVideoBaseTransfer = detectedBaseTransfer
@@ -9087,6 +9127,7 @@ public final class AetherEngine: ObservableObject {
         sourceSoftwareOnlyForVideoProcessing = false
         sourceVideoProcessingFrameRate = nil
         sourceDolbyVisionRPUProfile = nil
+        sourceDolbyVisionRPUMissing = false
         sourceMeasuredFrameRate = nil
         sessionPanelHDRReadout = nil
         sessionObservedDisplayCaps = nil

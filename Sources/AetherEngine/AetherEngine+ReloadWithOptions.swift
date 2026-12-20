@@ -102,8 +102,9 @@ extension AetherEngine {
             // The proposal's handling against the loaded source's base layer: a correction that turns
             // the base layer on and moves to software in one step is honoured, one that keeps the
             // Dolby Vision on a Profile 5 record is refused as before.
-            presentsDolbyVisionBaseLayer: proposed.dolbyVisionHandling.resolved(
-                forDolbyVisionProfile: routedDVProfile) == .baseLayerOnly
+            presentsDolbyVisionBaseLayer: DolbyVisionRecordAudit.sessionHandling(
+                option: proposed.dolbyVisionHandling, routedProfile: routedDVProfile,
+                rpuMissing: sourceDolbyVisionRPUMissing) == .baseLayerOnly
                 && sourceDolbyVisionBaseLayerPresentable,
             isLive: loadedOptions.isLive,
             hasCompanionAudioReader: (customReader as? LiveIngestSourceInfo)?.companionAudioReader != nil
@@ -251,7 +252,8 @@ extension AetherEngine {
         // on an 8.1) would rebuild into the route the session is on. Install it and keep the session.
         if !resumesTornDownSession, sessionOwned.isEmpty, loadDecided.isEmpty,
            SessionOptionCorrection.handlingChangeKeepsRoute(
-               applied: applied, current: loadedOptions, proposed: proposed, routedProfile: routedDVProfile) {
+               applied: applied, current: loadedOptions, proposed: proposed, routedProfile: routedDVProfile,
+               rpuMissing: sourceDolbyVisionRPUMissing) {
             setLoadedDolbyVisionHandling(proposed.dolbyVisionHandling)
             EngineLog.emit(
                 "[AetherEngine] #460: correction complete without a rebuild, dolbyVisionHandling="
@@ -525,12 +527,17 @@ enum SessionOptionCorrection {
     /// AE#1157: true when a correction changes nothing but `dolbyVisionHandling`, and both values resolve
     /// to the same handling for the profile the session routes as. The rebuild would land on the route
     /// the session already plays, so the correction is installed without one.
+    /// A source whose stream carries no RPU plays its base layer under every handling (AE#1310), so
+    /// no handling change moves its route.
     static func handlingChangeKeepsRoute(
-        applied: [String], current: LoadOptions, proposed: LoadOptions, routedProfile: Int?
+        applied: [String], current: LoadOptions, proposed: LoadOptions, routedProfile: Int?,
+        rpuMissing: Bool = false
     ) -> Bool {
         applied == ["dolbyVisionHandling"]
-            && current.dolbyVisionHandling.resolved(forDolbyVisionProfile: routedProfile)
-                == proposed.dolbyVisionHandling.resolved(forDolbyVisionProfile: routedProfile)
+            && DolbyVisionRecordAudit.sessionHandling(
+                option: current.dolbyVisionHandling, routedProfile: routedProfile, rpuMissing: rpuMissing)
+                == DolbyVisionRecordAudit.sessionHandling(
+                    option: proposed.dolbyVisionHandling, routedProfile: routedProfile, rpuMissing: rpuMissing)
     }
 
     /// Why a `preferDualLayerDolbyVision` or `dolbyVisionHandling` correction cannot be honoured, or nil

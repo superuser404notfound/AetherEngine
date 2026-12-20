@@ -125,6 +125,12 @@ the public-API contract.
 
 ### Fixed
 
+- **A Dolby Vision record over a stream with no RPU plays its HDR10 base layer instead of a black picture (AE#1310,
+  found by qoli).** Some remuxes drop the RPU and the enhancement layer but keep the container's Profile 7 or 8
+  record. Served as Dolby Vision, AVPlayer never showed a frame. The load now peeks the first video packets, and
+  when eight go by without an RPU the session takes the `.baseLayerOnly` route. A 12 s run of such a file on macOS
+  went from 0 frames to 258.
+
 - **Remote HLS subtitle and caption options keep their own name (AE#1311, found and patched by rideor11).**
   `subtitleTracks` named every option after AVFoundation's `displayName`, which comes from the language alone, so
   CC1, CC2 and "English SDH" all read the same in a host menu. The name is now the rendition's playlist `NAME`, and
