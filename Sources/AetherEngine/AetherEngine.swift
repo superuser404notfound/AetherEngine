@@ -3294,7 +3294,8 @@ public final class AetherEngine: ObservableObject {
     /// can change between.
     var bitstreamCheckedTransports: [BitstreamTransport: Bool] = [:]
     /// The running host sends a codec this session can no longer carry, though the track still goes as
-    /// bursts on another transport (DTS-HD whose eight channels failed on a reactivation): the next
+    /// bursts on another transport (DTS-HD whose eight channels failed on a reactivation, or DTS-HD that
+    /// steps down to its core): the next
     /// reconcile rebuilds even though the track stays on passthrough.
     var bitstreamTransportChangedUnderHost = false
     /// When this engine last asked tvOS for an eight-channel transport or prepared one. A media services
