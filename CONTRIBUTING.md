@@ -66,6 +66,10 @@ A test that holds a request at a gated origin must not race the engine's own clo
 
 A live playlist that never grows is a clock too. Seven refreshes without a new segment end the ingest as `ingestStalled`, about 18 s in for 6 s segments. A test that waits for a reader state on such a playlist takes `.patientPlaylistStall`, which lifts only that rule. `.patientLiveIngest` leaves it alone on purpose, because some tests end their load through it. Three tests failed every night on the one-thread runner until they had it.
 
+Outage handling adds two more clocks. After 4.5 s of silence at 3 s segments the source counts as late, the window can close, and the item is swapped when the source returns. After 35 s without a cut the producer gives the source up. A test about a stall at the edge runs its load inside `HLSVideoEngine.$liveStallClocksLiftedForTesting.withValue(true)`, which lifts both. A slow start on a loaded runner spent the 4.5 s before the stall (AE#1304).
+
+A step the test must take between two engine events goes in a sink on the engine's own report, not in the test task. The test task can be left unscheduled for tens of seconds, and any engine clock shorter than that gap then decides the result. The AE#1304 stall test releases its backlog from an `engine.$isBuffering` sink and samples the landing from `engine.clock.$currentTime`, and its task only waits for the last sample.
+
 Where the code under test has a short timer of its own for something the test drives step by step (the 0.3 s settle of a scrub into the timeline gap, the 10 s cushion wait before the font read), give the test a seam to lengthen it, or read the decision the code made instead of timing it.
 
 A budget the code under test spends on the wall clock gets the same seam. `PictureAreaSurvey.run` takes a `SurveyDeadline`, so a test about the measured area passes one that never runs out, and a test about abandoning a stuck still ends it by hand (AE#1260).

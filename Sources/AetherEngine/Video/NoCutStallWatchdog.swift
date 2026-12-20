@@ -100,7 +100,12 @@ final class NoCutStallWatchdog: @unchecked Sendable {
     private let exitGate = NSLock()
     private var retired = false
 
-    init(videoTimeBaseSeconds: Double) {
+    /// `HLSSegmentProducer.liveSourceStarvationTimeoutSeconds` unless a test lifted it.
+    private let starvationTimeoutSeconds: TimeInterval
+
+    init(videoTimeBaseSeconds: Double,
+         starvationTimeoutSeconds: TimeInterval = HLSSegmentProducer.liveSourceStarvationTimeoutSeconds) {
+        self.starvationTimeoutSeconds = starvationTimeoutSeconds
         self.videoTimeBaseSeconds = videoTimeBaseSeconds
     }
 
@@ -241,7 +246,7 @@ final class NoCutStallWatchdog: @unchecked Sendable {
             // The producer is checking an already-muxed overlap and cannot finalize yet. A dead
             // source must still be interruptible while it is parked inside av_read_frame.
             let quietFor = now.timeIntervalSince(replayLastPacketAt ?? finalizeAt)
-            guard quietFor > HLSSegmentProducer.liveSourceStarvationTimeoutSeconds else { return nil }
+            guard quietFor > starvationTimeoutSeconds else { return nil }
             exitLatched = true
             return .exitForRetune(makeWindow(stalledFor: quietFor,
                                              progress: packetsRead - packetsReadAtWindowStart,
@@ -260,7 +265,8 @@ final class NoCutStallWatchdog: @unchecked Sendable {
             videoPtsAdvanceSeconds: ptsAdvance,
             consecutiveHolds: consecutiveHolds,
             servingOutageRunway: servingOutageRunway,
-            hasEverProduced: everFinalized
+            hasEverProduced: everFinalized,
+            starvationTimeoutSeconds: starvationTimeoutSeconds
         ) {
         case .keepReading:
             return nil
