@@ -45,11 +45,13 @@ extension AetherEngine {
     /// `keepsSharing` puts an empty store in its place for the same source, for a teardown the
     /// session rebuilds from (the background), so the rebuild shares again without holding the
     /// old bytes while suspended.
-    func endSourceByteStore(keepsSharing: Bool = false) {
+    /// `keepsSideFetchBan` is for a failure: the session's readers may still be mounted, and on a
+    /// one-request origin they must not all ask it for bytes the moment the store ends.
+    func endSourceByteStore(keepsSharing: Bool = false, keepsSideFetchBan: Bool = false) {
         guard let store = sourceByteStore else { return }
         if keepsSharing && !store.isEnabled { return }
         let storeOnly = !store.sideFetchesAllowed
-        store.end()
+        store.end(keepsSideFetchBan: keepsSideFetchBan)
         sourceByteStore = nil
         guard keepsSharing, let url = loadedURL else { return }
         makeSourceByteStoreIfShared(url: url, options: loadedOptions)

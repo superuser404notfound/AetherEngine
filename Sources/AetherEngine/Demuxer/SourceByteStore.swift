@@ -236,6 +236,7 @@ final class SourceByteStore: @unchecked Sendable {
     private var disabledReason: String?
     private var ended = false
     private var sideFetchesForbidden = false
+    private var sideFetchBanOutlivesEnd = false
     /// Exact live backing bytes in `blocks`.
     private var residentMemoryBytes = 0
     /// Exact live backing bytes across all queued, active, and cancelled-but-not-yet-freed spills.
@@ -401,7 +402,11 @@ final class SourceByteStore: @unchecked Sendable {
     /// falls back to a request beside the playback reader's. True again once the store has ended: the
     /// session's one request is gone, and a reader that outlives it (an extractor a host kept) reads the
     /// origin as it would without a store.
-    var sideFetchesAllowed: Bool { lock.withLock { !sideFetchesForbidden || ended } }
+    /// An end after a failure (`end(keepsSideFetchBan: true)`) keeps the ban: the readers of the failed
+    /// session are still mounted, and lifting it would send each of them to the origin at once.
+    var sideFetchesAllowed: Bool {
+        lock.withLock { !sideFetchesForbidden || (ended && !sideFetchBanOutlivesEnd) }
+    }
 
     /// Forbids side fetches for the rest of the session (`sideFetchesAllowed`). Called at load for a
     /// declared held or sequential origin, and by the playback reader when it finds the origin
@@ -525,10 +530,11 @@ final class SourceByteStore: @unchecked Sendable {
     }
 
     /// The session ended: frees every byte, drops claims and ends every feed.
-    func end() {
+    func end(keepsSideFetchBan: Bool = false) {
         let (cleanup, summary): (PurgeCleanup, String) = lock.withLock {
             guard !ended else { return (PurgeCleanup(), "") }
             ended = true
+            sideFetchBanOutlivesEnd = keepsSideFetchBan
             let diskNote = peakDiskBytes > 0
                 ? ", diskHit \(diskHitBytes / 1_048_576)MB, peakDisk \(peakDiskBytes / 1_048_576)MB"
                 : ""

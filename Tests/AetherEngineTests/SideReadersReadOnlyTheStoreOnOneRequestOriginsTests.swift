@@ -63,6 +63,18 @@ struct SideReadersReadOnlyTheStoreOnOneRequestOriginsTests {
         #expect(store.sideFetchesAllowed, "a reader that outlives the session reads the origin again")
     }
 
+    @Test("an end after a failure keeps the ban, so still-mounted side readers do not all ask the origin")
+    func failureEndKeepsTheBan() {
+        let store = SourceByteStore(hostDescription: "test")
+        store.forbidSideFetches()
+        store.end(keepsSideFetchBan: true)
+        #expect(!store.sideFetchesAllowed)
+
+        let open = SourceByteStore(hostDescription: "test")
+        open.end(keepsSideFetchBan: true)
+        #expect(open.sideFetchesAllowed, "a ranged origin never had a ban to keep")
+    }
+
     @Test("a side reader that outlives the session reads the origin as it would without a store")
     func readerAfterTheSessionEnded() throws {
         let data = ReadersShareSourceBytesTests.blob(8 * Self.mb)

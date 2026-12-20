@@ -188,8 +188,9 @@ extension AetherEngine {
         } == true
         let info = Self.reclassifiedForFabricatedRanges(info, caught: caught)
         errorInfo = info
-        // Nothing plays after a failure, whatever route is still mounted.
-        endSourceByteStore()
+        // Nothing plays after a failure, whatever route is still mounted. Those readers may still run,
+        // so a one-request origin keeps its ban instead of taking a request from each of them.
+        endSourceByteStore(keepsSideFetchBan: true)
         publishNoDynamicRange()
         state = .error(info.message)
     }
