@@ -318,8 +318,12 @@ final class RemoteIOBurstOutput: @unchecked Sendable {
     private var clockTimer: DispatchSourceTimer?
     private var reportedResyncs = 0
     private var ticks = 0
-    /// Clock-timer queue only, like `ticks`.
+    /// Under `lock`: the session watch reports once, and runs one check at a time.
     private var sessionChangeReported = false
+    private var sessionCheckBusy = false
+    /// The session getters can wait on the audio server, so the watch asks them here and never on the
+    /// clock timer, whose anchor must keep moving.
+    private let sessionWatchQueue = DispatchQueue(label: "AetherEngine.RemoteIOBurst.sessionWatch", qos: .utility)
 
     /// How far the clock may sit from the frame due next before the output follows it. Past a seek or a
     /// pause the gap is the jump itself; while playing it stays near zero, both sides on one clock.
@@ -435,6 +439,20 @@ final class RemoteIOBurstOutput: @unchecked Sendable {
                                             routeIsHDMI: BitstreamOutput.routeIsHDMI)
     }
 
+    private func checkSession() {
+        let change = sessionChange()
+        os_unfair_lock_lock(lock)
+        sessionCheckBusy = false
+        let report = change != nil && !sessionChangeReported
+        if report { sessionChangeReported = true }
+        os_unfair_lock_unlock(lock)
+        guard report, let change else { return }
+        lost(reason: "session changed",
+             explanation: "[Passthrough] \(change) while bursts play: something outside the engine changed the "
+                + "audio session. A host must leave its category, mode and preferred sample rate alone "
+                + "during a bitstream title (AE#1302)")
+    }
+
     private func lost(reason: String, explanation: String? = nil) {
         os_unfair_lock_lock(lock)
         let handler = onLost
@@ -533,13 +551,12 @@ final class RemoteIOBurstOutput: @unchecked Sendable {
         let snapshot = snapshotLocked()
         os_unfair_lock_unlock(lock)
         ticks += 1
-        if !sessionChangeReported, ticks % Self.sessionCheckTicks == 0, let change = sessionChange() {
-            sessionChangeReported = true
-            lost(reason: "session changed",
-                 explanation: "[Passthrough] \(change) while bursts play: something outside the engine changed the "
-                    + "audio session. A host must leave its category, mode and preferred sample rate alone "
-                    + "during a bitstream title (AE#1302)")
-            return
+        if ticks % Self.sessionCheckTicks == 0 {
+            os_unfair_lock_lock(lock)
+            let check = !sessionChangeReported && !sessionCheckBusy
+            if check { sessionCheckBusy = true }
+            os_unfair_lock_unlock(lock)
+            if check { sessionWatchQueue.async { [weak self] in self?.checkSession() } }
         }
         // Every second for the first 15, every 30 after, and on every resync.
         let due = ticks % 100 == 0 && (ticks <= 1500 || ticks % 3000 == 0)
