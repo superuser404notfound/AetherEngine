@@ -168,6 +168,8 @@ extension AetherEngine {
                     let backgroundSafe = true
                     #endif
                     let deferredPlay = self.noteAudioInterruptionEnded()
+                    // After the resume below, which reactivates the session the rebuild then runs in.
+                    defer { self.settleBitstreamRetryAfterInterruption() }
                     let firing = Self.interruptionEndShouldPlay(
                         armed: self.resumeAfterInterruption, shouldResume: shouldResume,
                         deferredPlay: deferredPlay, backgroundSafe: backgroundSafe)

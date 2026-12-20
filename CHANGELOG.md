@@ -159,6 +159,11 @@ the public-API contract.
 
 ### Fixed
 
+- **A Remote IO failure rebuilds instead of leaving the bursts on the renderer (tvOS, AE#1302).** When Remote IO
+  did not start or went away (an interruption, a media services reset), the renderer kept playing the bursts, the
+  path that played noise on receivers. The session now rebuilds at the playhead with a fresh Remote IO, and a
+  source that fails twice decodes.
+
 - **No white noise at the start, after a pause or after a seek with stereo bitstream passthrough (tvOS, AE#1302).**
   Stereo bursts (AC-3, E-AC-3, DTS, DTS-HD type IV) now go out through Remote IO like the eight-channel ones, the
   renderer only keeps the clock, and a run starts behind zeros instead of pause bursts. Through the renderer a Sonos

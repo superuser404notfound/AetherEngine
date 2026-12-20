@@ -43,6 +43,8 @@ extension AetherEngine {
         let loadBefore = loadGeneration
         Task { @MainActor [weak self] in
             guard let self else { return }
+            // A BEGAN without its ENDED never ran the retry the interruption owes the bursts.
+            defer { self.settleBitstreamRetryAfterInterruption() }
             await self.activateRendererAudioSession()
             // AE#1110: covers an opted-in native host that turned the renderer activation off.
             if self.nativeHost != nil, !self.rendererAudioSessionActivationEnabled {
