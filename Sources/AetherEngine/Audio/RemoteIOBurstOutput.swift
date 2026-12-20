@@ -305,21 +305,28 @@ final class RemoteIOBurstOutput: @unchecked Sendable {
         (ProcessInfo.processInfo.environment["AETHER_BITSTREAM_REMOTEIO_OFFSET_MS"].flatMap(Double.init) ?? 0) / 1000
     }
 
-    /// Whether bursts in this format go out here instead of through the renderer: the eight-channel
-    /// transport (TrueHD in MAT frames), or every transport when AETHER_BITSTREAM_REMOTEIO is set, which
-    /// checks this output with a two-channel stream on a setup that has no eight-channel sink.
+    /// Whether bursts in this format go out here instead of through the renderer: every transport. Stereo
+    /// bursts through the renderer made a Sonos Beam play seconds of white noise at the start of a run, after
+    /// a pause and after a seek, with AC-3 and DTS alike, and a Samsung HW-Q990F did the same with DD+; through
+    /// here both stayed clean (AE#1302). AETHER_BITSTREAM_RENDERER puts stereo back on the renderer for a
+    /// comparison; the eight-channel transport always goes here.
     static func takes(channels: Int) -> Bool {
-        channels == 8 || ProcessInfo.processInfo.environment["AETHER_BITSTREAM_REMOTEIO"] != nil
+        channels == 8 || !stereoOnRenderer
     }
 
-    /// Whether the renderer is left out of the eight-channel bursts once Remote IO plays them
+    static var stereoOnRenderer: Bool {
+        ProcessInfo.processInfo.environment["AETHER_BITSTREAM_RENDERER"] != nil
+    }
+
+    /// Whether the renderer is left out of the bursts once Remote IO plays them
     /// (`AudioOutput.burstsBypassRendererLocked`). AETHER_BITSTREAM_REMOTEIO_RENDERER_COPY=1 gives it the
     /// muted copy again, for comparing the two on a receiver.
     static var rendererGetsNothing: Bool {
         ProcessInfo.processInfo.environment["AETHER_BITSTREAM_REMOTEIO_RENDERER_COPY"] == nil
     }
 
-    /// AE#1302 diagnostic: the renderer gets zeros instead of the bursts (AETHER_BITSTREAM_REMOTEIO_SILENT_RENDERER).
+    /// AE#1302 diagnostic: the renderer gets zeros instead of the bursts (AETHER_BITSTREAM_REMOTEIO_SILENT_RENDERER),
+    /// together with AETHER_BITSTREAM_REMOTEIO_RENDERER_COPY.
     static var rendererGetsSilence: Bool {
         ProcessInfo.processInfo.environment["AETHER_BITSTREAM_REMOTEIO_SILENT_RENDERER"] != nil
     }
@@ -419,6 +426,15 @@ final class RemoteIOBurstOutput: @unchecked Sendable {
         guard CMBlockBufferGetDataPointer(source, atOffset: 0, lengthAtOffsetOut: nil, totalLengthOut: nil,
                                           dataPointerOut: &pointer) == noErr, let pointer else { return }
         let start = Int64((pts.seconds * sampleRate).rounded())
+        // The start of a run goes out as zeros here (`AudioOutput.burstLeadInKey`).
+        if AudioOutput.burstSilenceForcedZeros != false,
+           CMGetAttachment(buffer, key: AudioOutput.burstLeadInKey, attachmentModeOut: nil) != nil {
+            let zeros = [UInt8](repeating: 0, count: frames * bytesPerFrame)
+            os_unfair_lock_lock(lock)
+            zeros.withUnsafeBytes { ring.write($0.baseAddress!, at: start, frames: Int64(frames)) }
+            os_unfair_lock_unlock(lock)
+            return
+        }
         os_unfair_lock_lock(lock)
         ring.write(UnsafeRawPointer(pointer), at: start, frames: Int64(frames))
         os_unfair_lock_unlock(lock)
