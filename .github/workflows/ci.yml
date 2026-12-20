@@ -32,9 +32,14 @@ jobs:
   # beta 6; the image moved to macOS 27 on 2026-09-16. If it turns unstable again, that shows as
   # a lane red for its image, which is the signal to wait for the GA label, not to lower the bar.
   # The four macOS jobs stay within the account's five concurrent macOS runners.
+  # A PR from a branch of this repo runs on the maintainer's Mac (self-hosted runner, label
+  # `aether-local`), where the suite takes minutes instead of the half hour to an hour these jobs took
+  # on GitHub's image. It runs one job at a time. Pushes to main, manual runs and PRs from forks stay on
+  # GitHub's `xcode-27` image: a fork must never run code on that Mac, and the repo asks for approval
+  # before any outside contributor's workflow runs at all.
   test-macos:
     name: swift test (macOS)
-    runs-on: xcode-27
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && 'aether-local' || 'xcode-27' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -109,7 +114,7 @@ jobs:
   # and its tests running, in parallel instead of after the default run.
   test-macos-all-traits:
     name: swift test (macOS, all traits)
-    runs-on: xcode-27
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && 'aether-local' || 'xcode-27' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -138,7 +143,7 @@ jobs:
   # concurrent macOS runners; the default-trait integration pass runs nightly in ci-extended.yml.
   test-macos-integration:
     name: swift test (macOS, all traits, integration tier)
-    runs-on: xcode-27
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && 'aether-local' || 'xcode-27' }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -163,7 +168,7 @@ jobs:
 
   build-tvos:
     name: xcodebuild (tvOS Simulator)
-    runs-on: xcode-27
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && 'aether-local' || 'xcode-27' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -197,7 +202,7 @@ jobs:
 
   build-ios:
     name: xcodebuild (iOS Simulator)
-    runs-on: xcode-27
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && 'aether-local' || 'xcode-27' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
