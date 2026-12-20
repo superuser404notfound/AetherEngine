@@ -12,6 +12,11 @@ the public-API contract.
 
 ### Added
 
+- **DTS-HD over eight channels is a load option (tvOS, experimental, AE#1302).** `LoadOptions.audioBitstreamDTSHDHighBitRate`
+  replaces the test switch `AETHER_BITSTREAM_DTSHD_HBR`, which still works for receiver tests. A Samsung HW-Q990F
+  locked on it, two Denons played it as noise, so it stays off by default. Where tvOS refuses eight channels, DTS-HD
+  now goes in stereo instead of decoding.
+
 - **The eight-channel bitstream route locks on the first play after a restart (tvOS, experimental, AE#1302, found by
   mickey2266).** While Remote IO plays the bursts, the audio session runs in the default mode instead of movie
   playback, whose Enhance Dialogue processor turned the bursts into static. Remote IO's undocumented property 2024
