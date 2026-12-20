@@ -284,8 +284,7 @@ struct Issue1302LeadInMarkTests {
                                     formatDescription: description, sampleCount: 1536, compressedPacket: false)
         }
         let buffer = try #require(made)
-        CMSetAttachment(buffer, key: AudioOutput.burstLeadInKey, value: kCFBooleanTrue,
-                        attachmentMode: kCMAttachmentMode_ShouldPropagate)
+        AudioOutput.markLeadIn(buffer)
         let copy = AudioOutput.retimed(buffer, by: CMTime(value: 150, timescale: 1000))
         #expect(CMSampleBufferGetPresentationTimeStamp(copy) != CMSampleBufferGetPresentationTimeStamp(buffer))
         #expect(CMGetAttachment(copy, key: AudioOutput.burstLeadInKey, attachmentModeOut: nil) != nil)

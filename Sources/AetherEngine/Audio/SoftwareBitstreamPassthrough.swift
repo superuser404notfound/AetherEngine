@@ -147,10 +147,7 @@ final class SoftwareBitstreamPassthrough: SoftwareAudioProducing, @unchecked Sen
         nextFrame = frame + Int64(frames)
         nextSeconds = Double(frame + Int64(frames)) / Double(rate)
         if let buffer = makeBuffer(bytes, at: frame, frames: frames) {
-            if leadIn {
-                CMSetAttachment(buffer, key: AudioOutput.burstLeadInKey, value: kCFBooleanTrue,
-                                attachmentMode: kCMAttachmentMode_ShouldPropagate)
-            }
+            if leadIn { AudioOutput.markLeadIn(buffer) }
             out.append(buffer)
         }
         return out

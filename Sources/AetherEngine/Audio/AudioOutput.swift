@@ -637,6 +637,11 @@ final class AudioOutput: @unchecked Sendable {
     /// delay or the timeline headroom makes (`retimed`) keeps it.
     static var burstLeadInKey: CFString { "AetherBitstreamLeadIn" as CFString }
 
+    static func markLeadIn(_ buffer: CMSampleBuffer) {
+        CMSetAttachment(buffer, key: burstLeadInKey, value: kCFBooleanTrue,
+                        attachmentMode: kCMAttachmentMode_ShouldPropagate)
+    }
+
     /// Called with `lock` held. Returns the renderer time the clock will stop at, about. A second pause
     /// while one is under way joins it and takes over its revision, so a play in between does not keep
     /// the clock running past the newer pause.
