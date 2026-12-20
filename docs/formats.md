@@ -1591,6 +1591,19 @@ On the Samsung the HDMI side was the same for both players (eight channels, 192 
 
 **Where this route comes from.** Zappy was the reference. On mickey2266's Apple TV and Samsung soundbar it passed TrueHD and DTS-HD through while the engine did not. Most of this route was rebuilt by comparing the two in the tvOS system log. That gave the Remote IO output, its format (Int16, no channel layout) and the start, stop and media clock order. That log is written by Apple's own audio stack (`AURemoteIO`, audiomxd) for every app, and anyone can read it off their own Apple TV. Nothing from Zappy's app went into the engine. The comparisons were done by mickey2266, JordanDelorme and mikhoeg-stack in AE#1302.
 
+**What testers reported so far** (AE#1302). Whether a sink plays the bursts depends on the sink itself: an app on tvOS can only send PCM, so the sink has to find the IEC 61937 sync words in it by itself. Many soundbars do, many AV receivers only do it in stereo.
+
+| Sink | Setup | Stereo transport (DD, DD+, DTS, DTS-HD in stereo) | Eight channels (TrueHD, DTS-HD over 8) |
+| --- | --- | --- | --- |
+| Samsung HW-Q990F | Connected directly | Plays | Plays, on the first play after a restart (mickey2266) |
+| Samsung HW-Q935GH | Connected directly | DD and DD+ Atmos play. DTS stays silent: the soundbar has no DTS decoder | TrueHD Atmos plays (antazidumhalte0j, a build before AE#1337) |
+| Sonos Beam | Behind a TV on eARC | Plays | Arrives as "Multichannel PCM 5.1, no audio" |
+| Denon AVR-X1700H | Connected directly | DTS-HD and DD+ play from the first second, once the host left the session alone | Noise (JordanDelorme) |
+| Denon AVR-X1800H | Connected directly | DD, DD+ Atmos and DTS-HD 7.1 play, DTS-HD drops to its core in loud parts | Noise (mikhoeg-stack) |
+| Sony STR-DH790 | Through another app on an older engine release | DTS:X plays | TrueHD plays as noise (vZone71) |
+
+A sink that has no decoder for a format stays silent for it, so a host should let users turn single formats off. A sink that does not recognise eight-channel bursts plays them as noise, and the app cannot tell beforehand.
+
 **Every transport goes out through Remote IO** (`RemoteIOBurstOutput`), the eight-channel one and stereo alike. The renderer stays in the session and keeps being the master clock, so video, seek, pause and the end work as on every other route. Once Remote IO plays the bursts, the renderer gets none of them and the clock runs with its queue empty. For that the synchronizer stops waiting for enough media before a rate change (`delaysRateChangeUntilHasSufficientMediaData` off), since an empty renderer never has enough. A feeder that paces on the renderer (background audio) paces on the ring instead and stays at most 4 s ahead. Every buffer the renderer gets is also kept in a ring by its frame on the renderer axis. Each Remote IO cycle plays the frames the synchronizer says are due at that cycle's output time. Both outputs write to the same HDMI device and so run on one hardware clock. The cycle only follows the clock after a jump of more than 40 ms (the start, a seek), so the bursts stay contiguous. A stopped clock, a mute or a speed other than 1 plays idle frames instead (zeros), and the next cycle that plays starts exactly where the clock says.
 
 Remote IO is built off the output's lock, on the first burst. The bursts that arrive while it is built wait for it, not in the renderer. If it does not start, the renderer gets those waiting bursts and plays every burst from then on. With Remote IO attached the renderer is muted for good, and a mute reaches Remote IO instead. If the session takes Remote IO away (an interruption, a media services reset), the renderer gets the bursts back, unmuted, from 300 ms past the clock on, and the log says `[RemoteIOBurst] lost`.
