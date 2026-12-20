@@ -574,7 +574,15 @@ final class RemoteIOBurstOutput: @unchecked Sendable {
         var hardwareSize = size
         AudioUnitGetProperty(unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Output, 0, &hardware, &hardwareSize)
         if status == noErr { status = AudioOutputUnitStart(unit) }
-        if status == noErr { setMediaClock(unit) }
+        if status == noErr, Self.setsMediaClock {
+            // Start, stop about 60 ms in, name the clock, start again: the order another player used on a cold
+            // start. A Denon AVR-X1700H took DTS-HD at 192 kHz that way and played white noise with the clock
+            // set on the running unit (AE#1302, JordanDelorme). Runs on a background queue, never the main one.
+            usleep(60_000)
+            AudioOutputUnitStop(unit)
+            setMediaClock(unit)
+            status = AudioOutputUnitStart(unit)
+        }
         // The hardware side is the proof: any other channel count or rate means CoreAudio converts, and a
         // converted burst is noise at the receiver.
         let matches = Int(hardware.mChannelsPerFrame) == channels && hardware.mSampleRate == sampleRate
