@@ -2167,8 +2167,13 @@ extension AetherEngine {
                         isPlaying: host.timeControlStatus == .playing,
                         clockAtFailure: clockAtFailure,
                         clockNow: host.renderedTime) else { return }
-                    let position = Self.itemDeathPosition(rendered: host.renderedTime,
-                                                          session: self.positionForSessionRebuild)
+                    // The session's position is on the display axis, the revive reloads on the item's.
+                    let sessionItemSeconds = self.isLive ? self.positionForSessionRebuild
+                        : Self.vodItemSeekTarget(
+                            sourceSeconds: PresentationAxis.source(displayTime: self.positionForSessionRebuild,
+                                                                   origin: self.sourcePresentationOrigin),
+                            playlistShift: self.playlistShiftSeconds)
+                    let position = Self.itemDeathPosition(rendered: host.renderedTime, session: sessionItemSeconds)
                     guard self.itemDeathReviveGate.admit(position: position) else {
                         EngineLog.emit(
                             "[AetherEngine] #93 item death (failedToPlayToEndTime) at "
