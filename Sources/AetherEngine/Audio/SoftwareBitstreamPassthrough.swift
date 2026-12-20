@@ -109,10 +109,12 @@ final class SoftwareBitstreamPassthrough: SoftwareAudioProducing, @unchecked Sen
         guard !bytes.isEmpty, let start = burstStart else { return [] }
         burstStart = nil
         let frames = bytes.count / muxer.bytesPerFrame
+        var leadIn = false
         if silentFramesLeft > 0 {
             silentFramesLeft -= frames
-            // Zeros on Remote IO, pause bursts on the renderer (`AudioOutput.burstSilenceIsZeros`).
-            if !AudioOutput.burstSilenceIsZeros,
+            leadIn = true
+            // Pause bursts, marked: Remote IO turns them into zeros (`AudioOutput.burstLeadInKey`).
+            if AudioOutput.burstSilenceForcedZeros != true,
                let pause = Self.pauseBursts(frames: frames, channels: codec.channels,
                                             gapSourceSamples: frames * sourceSampleRate / outputSampleRate) {
                 bytes = pause
@@ -143,7 +145,13 @@ final class SoftwareBitstreamPassthrough: SoftwareAudioProducing, @unchecked Sen
         }
         nextFrame = frame + Int64(frames)
         nextSeconds = Double(frame + Int64(frames)) / Double(rate)
-        if let buffer = makeBuffer(bytes, at: frame, frames: frames) { out.append(buffer) }
+        if let buffer = makeBuffer(bytes, at: frame, frames: frames) {
+            if leadIn {
+                CMSetAttachment(buffer, key: AudioOutput.burstLeadInKey, value: kCFBooleanTrue,
+                                attachmentMode: kCMAttachmentMode_ShouldNotPropagate)
+            }
+            out.append(buffer)
+        }
         return out
     }
 

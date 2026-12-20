@@ -426,6 +426,15 @@ final class RemoteIOBurstOutput: @unchecked Sendable {
         guard CMBlockBufferGetDataPointer(source, atOffset: 0, lengthAtOffsetOut: nil, totalLengthOut: nil,
                                           dataPointerOut: &pointer) == noErr, let pointer else { return }
         let start = Int64((pts.seconds * sampleRate).rounded())
+        // The start of a run goes out as zeros here (`AudioOutput.burstLeadInKey`).
+        if AudioOutput.burstSilenceForcedZeros != false,
+           CMGetAttachment(buffer, key: AudioOutput.burstLeadInKey, attachmentModeOut: nil) != nil {
+            let zeros = [UInt8](repeating: 0, count: frames * bytesPerFrame)
+            os_unfair_lock_lock(lock)
+            zeros.withUnsafeBytes { ring.write($0.baseAddress!, at: start, frames: Int64(frames)) }
+            os_unfair_lock_unlock(lock)
+            return
+        }
         os_unfair_lock_lock(lock)
         ring.write(UnsafeRawPointer(pointer), at: start, frames: Int64(frames))
         os_unfair_lock_unlock(lock)

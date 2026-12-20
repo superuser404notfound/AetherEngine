@@ -620,22 +620,21 @@ final class AudioOutput: @unchecked Sendable {
               ms >= 0, ms <= 2000 else { return 0.3 }
         return ms / 1000
     }()
-    /// What that silence is made of: zeros while Remote IO plays the bursts, pause bursts on the renderer.
+    /// What that silence is made of. The producer writes pause bursts and marks the buffers
+    /// (`burstLeadInKey`); Remote IO stores marked buffers as zeros, the renderer plays them as they are.
     /// Through Remote IO a Sonos Beam stayed clean behind zeros, and a Samsung HW-Q990F lost its last click
-    /// with them; through the renderer the Beam fell to "PCM 2.0" behind zeros (AE#1302).
-    /// AETHER_BITSTREAM_START_FILL=zeros or =pause picks one for a receiver test.
-    static let burstSilenceIsZeros: Bool = {
+    /// with them; through the renderer the Beam fell to "PCM 2.0" behind zeros (AE#1302). Deciding at the
+    /// output keeps a session whose Remote IO fails or is lost on pause bursts.
+    /// AETHER_BITSTREAM_START_FILL=zeros or =pause forces one on both outputs for a receiver test.
+    static let burstSilenceForcedZeros: Bool? = {
         switch ProcessInfo.processInfo.environment["AETHER_BITSTREAM_START_FILL"]?.lowercased() {
         case "zeros": return true
         case "pause": return false
-        default:
-            #if os(iOS) || os(tvOS)
-            return !RemoteIOBurstOutput.stereoOnRenderer
-            #else
-            return false
-            #endif
+        default: return nil
         }
     }()
+    /// Sample buffer attachment on the start-of-run silence.
+    static var burstLeadInKey: CFString { "AetherBitstreamLeadIn" as CFString }
 
     /// Called with `lock` held. Returns the renderer time the clock will stop at, about. A second pause
     /// while one is under way joins it and takes over its revision, so a play in between does not keep
@@ -721,7 +720,8 @@ final class AudioOutput: @unchecked Sendable {
                 let start = CMTimeConvertScale(stopAt, timescale: CMTimeScale(rate), method: .roundTowardZero)
                 let frames = Int(CMTimeSubtract(CMSampleBufferGetPresentationTimeStamp(first), start).seconds * rate)
                 if frames > 0 {
-                    let zeros = (Self.burstSilenceIsZeros ? nil : SoftwareBitstreamPassthrough.pauseBursts(
+                    // Only the renderer gets this silence, so pause bursts unless a test forces zeros.
+                    let zeros = (Self.burstSilenceForcedZeros == true ? nil : SoftwareBitstreamPassthrough.pauseBursts(
                         frames: frames, channels: Int(asbd.mChannelsPerFrame), gapSourceSamples: frames))
                         ?? [UInt8](repeating: 0, count: frames * Int(asbd.mBytesPerFrame))
                     if !rendererBypassed, let silence = zeros.withUnsafeBytes({
