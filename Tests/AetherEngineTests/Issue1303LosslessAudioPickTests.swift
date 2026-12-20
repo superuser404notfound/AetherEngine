@@ -54,11 +54,15 @@ struct Issue1303LosslessAudioPickTests {
 
     @Test("never across a language or a dub")
     func sameDubOnly() {
-        // The German TrueHD does not lift the English pick off the AAC.
-        let tracks = [audio(1, "eng", codec: "aac"), audio(2, "ger", codec: "truehd")]
+        // Each case pairs a lossy track a foreign lossless one could demote with a wider one it never can,
+        // so a missing language check would move the pick to the second track.
+        // The German TrueHD does not push the English AAC behind the English AC-3.
+        let tracks = [audio(1, "eng", codec: "aac"), audio(2, "eng", codec: "ac3", channels: 8),
+                      audio(3, "ger", codec: "truehd")]
         #expect(pick(tracks) == 1)
-        // es-ES and es-419 are two dubs: a lossless Castilian track is no reason to leave Latin American.
-        let spanish = [audio(1, "es-419", codec: "aac"), audio(2, "es-419", codec: "ac3"), audio(3, "es-ES", codec: "truehd")]
+        // es-ES and es-419 are two dubs: a lossless Castilian track says nothing about the Latin American ones.
+        let spanish = [audio(1, "es-419", codec: "aac"), audio(2, "es-419", codec: "ac3", channels: 8),
+                       audio(3, "es-ES", codec: "truehd")]
         #expect(pick(spanish, ["es-419"]) == 1)
     }
 
