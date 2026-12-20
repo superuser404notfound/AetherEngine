@@ -3598,8 +3598,9 @@ extension AetherEngine {
     /// it and it survives leaving the view hierarchy.
     ///
     /// Matched by NAME: `name` is the one the served master declares (`RemoteHLSMasterRewrite`
-    /// disambiguates it against the origin's names and every other sidecar, and escapes it), and
-    /// `AVMediaSelectionOption.displayName` is the rendition's NAME attribute.
+    /// disambiguates it against the origin's names and every other sidecar, and escapes it). The option
+    /// is found through `injectionKey`, the verbatim `m3u8/NAME`, because `displayName` is a localized
+    /// language name and not the NAME attribute.
     /// A miss leaves the previous selection alone and says so rather than silently reporting success.
     ///
     /// AE#984 R2: the pick is published at once, but AVPlayer is handed the rendition only once its
