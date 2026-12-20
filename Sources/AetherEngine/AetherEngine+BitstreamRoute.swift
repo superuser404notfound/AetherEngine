@@ -78,11 +78,16 @@ extension AetherEngine {
             reconcileBitstreamRoute(reason: "\(failure.reason), rebuilding")
             return
         }
-        let count = bitstreamOutputFailures?.source == source ? (bitstreamOutputFailures?.count ?? 0) + 1 : 1
+        let count = Self.bitstreamFailureCount(after: bitstreamOutputFailures, on: source)
         bitstreamOutputFailures = (source, count)
         if count == 1 { bitstreamTransportChangedUnderHost = true }
         reconcileBitstreamRoute(reason: count == 1 ? "\(failure.reason), trying Remote IO again"
                                                    : "\(failure.reason) again, decoding this source")
+    }
+
+    /// The count after one more counted failure on `source`: up by one on the same source, 1 on another.
+    nonisolated static func bitstreamFailureCount(after previous: (source: String, count: Int)?, on source: String) -> Int {
+        previous?.source == source ? (previous?.count ?? 0) + 1 : 1
     }
 
     /// The interruption that took Remote IO ended: the bursts get a fresh one at the playhead.

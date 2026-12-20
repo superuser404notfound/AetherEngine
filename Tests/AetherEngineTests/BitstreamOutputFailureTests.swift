@@ -51,4 +51,11 @@ struct BurstOutputFailureKindTests {
         #expect(!BurstOutputFailure(kind: .interrupted).counts)
         #expect(!BurstOutputFailure(kind: .servicesReset).counts)
     }
+
+    @Test("the count goes up on the same source and starts over on another")
+    func countsPerSource() {
+        #expect(AetherEngine.bitstreamFailureCount(after: nil, on: "a") == 1)
+        #expect(AetherEngine.bitstreamFailureCount(after: ("a", 1), on: "a") == 2)
+        #expect(AetherEngine.bitstreamFailureCount(after: ("a", 2), on: "b") == 1)
+    }
 }
