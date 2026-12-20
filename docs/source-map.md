@@ -134,7 +134,7 @@ Notes:
 | `RemoteIOBurstOutput.swift` | tvOS: every bitstream transport (stereo bursts and TrueHD in MAT frames) written straight to Remote IO beside the muted renderer, which stays the clock. `BurstRing` keeps the frames by their place on the renderer axis. |
 | `SpdifMuxer.swift` | Wraps FFmpeg's spdif muxer: packets in, IEC 61937 bursts out, with the transport (rate and channels) each codec needs. |
 | `BitstreamPassthroughPolicy.swift` | Which tracks go to the receiver as bitstream: `BitstreamCodec`, the codec set, the codec and profile, and which transports this load proved the session grants. |
-| `BitstreamOutput.swift` | The tvOS audio session side of passthrough: HDMI-only route, Continuous Audio Connection, the MAT detour and the sample rate and channel count the bursts need. |
+| `BitstreamOutput.swift` | The tvOS audio session side of passthrough: HDMI-only route, Continuous Audio Connection, the MAT detour (stereo on the renderer only) and the sample rate and channel count the bursts need. |
 | `AACAudioSpecificConfig.swift` | Reads the `channelConfiguration` of an AAC AudioSpecificConfig and decides when CoreMedia refuses the record because its layout sits in a PCE (AE#1047). |
 | `EAC3JOCObjectsProbe.swift` | Native path: decodes a stream-copied E-AC-3 JOC track's first frames through the system's object decoder and its core decoder. When the core is audible and the objects are exact zeros, the init goes out without the `dec3` JOC extension (`EAC3SampleEntry`), so AVPlayer plays the 5.1 core instead of silence. |
 | `AtmosDecoderPrimer.swift` | Registers the system's Atmos decoders in the process once (by creating an AVPlayer). The renderer needs this before it decodes compressed E-AC-3 as Atmos. |
@@ -153,7 +153,7 @@ Notes:
 | `SoftwareEAC3AtmosDecoder.swift` | Software path on tvOS, and on iOS and macOS under a shaping that runs on the bed: decodes E-AC-3 JOC through the system Atmos decoder into the speaker bed and hands it to the renderer as PCM. |
 | `EAC3JOCBedBridge.swift` | AE#923: E-AC-3 JOC on the native path while a shaping runs on the bed. Wraps `SoftwareEAC3AtmosDecoder` (system decode, shaping, timing) and hands its PCM bed to the HLS producer as `ipcm` packets, in place of stream copy. |
 | `BitstreamPassthroughPolicy.swift` | `LoadOptions.audioBitstreamPassthrough` (and `...Lossless`): which codecs one load sends to the receiver as IEC 61937 bursts, and the PCM transport each needs. |
-| `BitstreamOutput.swift` | tvOS: readies the HDMI output for bursts (channel count, a short Dolby MAT detour, then the sample rate) and reads whether the route carries a transport. |
+| `BitstreamOutput.swift` | tvOS: readies the HDMI output for bursts (channel count, a short Dolby MAT detour for stereo on the renderer, then the sample rate) and reads whether the route carries a transport. |
 | `SpdifMuxer.swift` | FFmpeg's `spdif` muxer writing into memory: source packets in, IEC 61937 bursts out. |
 | `SoftwareBitstreamPassthrough.swift` | Software path: AC-3, E-AC-3, DTS and TrueHD sent to the receiver undecoded, as bursts inside 16-bit PCM, with pause bursts for holes and run starts. |
 
