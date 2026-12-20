@@ -56,9 +56,11 @@ extension AetherEngine {
     /// Whether an audio switch on the native host should move to the software host because the new track
     /// goes to the receiver as bursts (AE#1338). Asks tvOS what `load` asks before it decides. Never for a
     /// picture only the native route shows (Dolby Vision the software path cannot represent), a live or
-    /// transcoded session, or a session already on the software host, which decides in its factory.
-    func audioSwitchTakesBitstream(to streamIndex: Int32?, wasOnSoftwarePath: Bool, transcodes: Bool) async -> Bool {
-        guard !wasOnSoftwarePath, !transcodes, loadedOptions.sendsAnyBitstream, !loadedOptions.isLive,
+    /// transcoded session, or any session but a picture on the native host: the software host decides in
+    /// its factory, and an audio-only session keeps its own host. The native item pauses before tvOS is
+    /// asked, so the probe's session calls do not land under audio that is still playing.
+    func audioSwitchTakesBitstream(to streamIndex: Int32?, onNativeVideoHost: Bool, transcodes: Bool) async -> Bool {
+        guard onNativeVideoHost, !transcodes, loadedOptions.sendsAnyBitstream, !loadedOptions.isLive,
               let streamIndex, let track = audioTracks.first(where: { $0.id == Int(streamIndex) }),
               bitstreamPolicy.candidate(for: track) != nil else { return false }
         guard !VideoRoutingPolicy.softwarePathCannotRepresent(
@@ -68,6 +70,7 @@ extension AetherEngine {
                            + "needs the native route", category: .engine)
             return false
         }
+        nativeHost?.pause()
         await resolveBitstreamContinuousAudio()
         await checkBitstreamTransport(for: bitstreamPolicy.candidate(for: track),
                                       sourceSampleRate: track.sampleRate > 0 ? track.sampleRate : 48_000)

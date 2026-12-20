@@ -26,12 +26,12 @@ struct AudioSwitchBitstreamTests {
         let track = try #require(engine.audioTracks.first)
         let index = Int32(track.id)
 
-        #expect(await engine.audioSwitchTakesBitstream(to: index, wasOnSoftwarePath: false, transcodes: false)
+        #expect(await engine.audioSwitchTakesBitstream(to: index, onNativeVideoHost: true, transcodes: false)
                 == passthrough)
-        #expect(await !engine.audioSwitchTakesBitstream(to: index, wasOnSoftwarePath: true, transcodes: false),
+        #expect(await !engine.audioSwitchTakesBitstream(to: index, onNativeVideoHost: false, transcodes: false),
                 "the software host decides in its factory")
-        #expect(await !engine.audioSwitchTakesBitstream(to: index, wasOnSoftwarePath: false, transcodes: true))
-        #expect(await !engine.audioSwitchTakesBitstream(to: nil, wasOnSoftwarePath: false, transcodes: false))
-        #expect(await !engine.audioSwitchTakesBitstream(to: 99, wasOnSoftwarePath: false, transcodes: false))
+        #expect(await !engine.audioSwitchTakesBitstream(to: index, onNativeVideoHost: true, transcodes: true))
+        #expect(await !engine.audioSwitchTakesBitstream(to: nil, onNativeVideoHost: true, transcodes: false))
+        #expect(await !engine.audioSwitchTakesBitstream(to: 99, onNativeVideoHost: true, transcodes: false))
     }
 }
