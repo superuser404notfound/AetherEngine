@@ -357,10 +357,14 @@ final class RemoteIOBurstOutput: @unchecked Sendable {
         var info = mach_timebase_info_data_t()
         mach_timebase_info(&info)
         hostTicksPerSecond = 1e9 * Double(info.denom) / Double(info.numer)
-        // A second of pause bursts for whenever nothing is due (zeros for eight channels, which have none).
+        // A second of zeros for whenever nothing is due (a pause, a seek, up to the next preamble). With
+        // pause bursts there, a Samsung HW-Q990F clicked on every DD+ seek and a Denon AVR-X1800H once
+        // stayed on "PCM ZERO" after a resume; both testers' own players idle on zeros (AE#1302).
+        // AETHER_BITSTREAM_IDLE=pause brings the pause bursts back for a receiver test.
         let idleCount = Int(sampleRate)
-        let pattern = SoftwareBitstreamPassthrough.pauseBursts(frames: idleCount, channels: channels,
-                                                              gapSourceSamples: idleCount)
+        let idlePauseBursts = ProcessInfo.processInfo.environment["AETHER_BITSTREAM_IDLE"]?.lowercased() == "pause"
+        let pattern = (idlePauseBursts ? SoftwareBitstreamPassthrough.pauseBursts(
+            frames: idleCount, channels: channels, gapSourceSamples: idleCount) : nil)
             ?? [UInt8](repeating: 0, count: idleCount * 2 * channels)
         ring = BurstRing(channels: channels, capacityFrames: Int64(Self.bufferSeconds * sampleRate),
                          idlePattern: pattern, toleranceFrames: Int64(Self.resyncTolerance * sampleRate))
@@ -570,7 +574,15 @@ final class RemoteIOBurstOutput: @unchecked Sendable {
         var hardwareSize = size
         AudioUnitGetProperty(unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Output, 0, &hardware, &hardwareSize)
         if status == noErr { status = AudioOutputUnitStart(unit) }
-        if status == noErr { setMediaClock(unit) }
+        if status == noErr, Self.setsMediaClock {
+            // Start, stop about 60 ms in, name the clock, start again: the order another player used on a cold
+            // start. A Denon AVR-X1700H took DTS-HD at 192 kHz that way and played white noise with the clock
+            // set on the running unit (AE#1302, JordanDelorme). Runs on a background queue, never the main one.
+            usleep(60_000)
+            AudioOutputUnitStop(unit)
+            setMediaClock(unit)
+            status = AudioOutputUnitStart(unit)
+        }
         // The hardware side is the proof: any other channel count or rate means CoreAudio converts, and a
         // converted burst is noise at the receiver.
         let matches = Int(hardware.mChannelsPerFrame) == channels && hardware.mSampleRate == sampleRate

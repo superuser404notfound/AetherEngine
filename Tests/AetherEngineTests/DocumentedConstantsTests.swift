@@ -18,6 +18,17 @@ import AetherLibavcodec
 /// Adding a number to the docs? Pin it here in the same commit.
 @MainActor
 final class DocumentedConstantsTests: XCTestCase {
+    /// docs/formats.md › Preparing the session: the bitstream settle times and the renderer's detour (AE#1302).
+    func testBitstreamPrepareTimesMatchDocumentation() throws {
+        let docs = try documentation()
+        XCTAssertEqual(BitstreamOutput.remoteIOSettleSeconds, 0.5)
+        XCTAssertEqual(BitstreamOutput.rendererSettleSeconds, 2)
+        XCTAssertEqual(BitstreamOutput.eightChannelSettleSeconds, 2)
+        XCTAssertEqual(BitstreamOutput.rendererDetourSeconds, 4)
+        assertDocumented("0.5 s for stereo through Remote IO, 2 s after a detour and for eight channels", docs)
+        assertDocumented("(`4000,2000` is the renderer's pair)", docs)
+    }
+
     /// docs/api.md › `ewaLanczos` states the kernels' limits and libplacebo's values.
     func testEWALanczosLimitsMatchDocumentation() throws {
         let docs = try documentation()
