@@ -1385,6 +1385,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
         freeUnreplayedPregateAudio()
         audioCadence = nil
         audioCadenceChecked = false
+        audioCadenceSilenceEncodable = nil
         pregateAudioReplaySorted = false
         pregateAudioOverflowLogged = false
         pregateVideoDropCount = 0
@@ -5626,6 +5627,21 @@ final class HLSSegmentProducer: @unchecked Sendable {
     /// state when the gate re-aims, and with the producer on a restart.
     private var audioCadence: AudioCadenceLedger?
     private var audioCadenceChecked = false
+    private var audioCadenceSilenceEncodable: Bool?
+
+    /// Whether this track's silence encodes at all, asked once with zero frames. A shortened frame
+    /// whose fill then fails would start the next fragment early by the step.
+    private func audioCadenceSilenceEncodes(_ audio: AudioConfig) -> Bool {
+        if let known = audioCadenceSilenceEncodable { return known }
+        let outcome = AudioTailPadding.streamSilence(codecpar: audio.codecpar, startTicks: 0, endTicks: 0,
+                                                     timeBase: AVRational(num: 1, den: 1), frames: 0,
+                                                     write: { silent in
+            var pkt: UnsafeMutablePointer<AVPacket>? = silent
+            trackedPacketFree(&pkt)
+        })
+        if case .streamed = outcome { audioCadenceSilenceEncodable = true } else { audioCadenceSilenceEncodable = false }
+        return audioCadenceSilenceEncodable!
+    }
     private var audioCadenceFills = 0
     private var audioCadenceFrames = 0
 
@@ -6037,7 +6053,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
             if let nextDts, nextDts != Int64.min, dts != Int64.min,
                let start = audioCadence?.fillStart(
                    afterWriting: dts, before: av_rescale_q(nextDts, audio.inputTimeBase, muxer.muxerAudioTimeBase)),
-               start > dts, packet.pointee.duration > start - dts {
+               start > dts, packet.pointee.duration > start - dts, audioCadenceSilenceEncodes(audio) {
                 packet.pointee.duration = start - dts
             }
         }
