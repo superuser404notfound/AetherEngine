@@ -12,6 +12,11 @@ the public-API contract.
 
 ### Added
 
+- **A test switch for how long DTS-HD falls back to its core (tvOS, AE#1302).** `AETHER_BITSTREAM_DTSHD_FALLBACK_S`
+  holds the core alone for that many seconds after a frame too large for the stereo transport, instead of only that
+  frame. DTS:X tracks overflowed on 16 to 57 % of their frames and a Denon dropped out on the switches. The default
+  stays 0.
+
 - **DTS-HD over eight channels is a load option (tvOS, experimental, AE#1302).** `LoadOptions.audioBitstreamDTSHDHighBitRate`
   replaces the test switch `AETHER_BITSTREAM_DTSHD_HBR`, which still works for receiver tests. A Samsung HW-Q990F
   locked on it, two Denons played it as noise, so it stays off by default. Where tvOS refuses eight channels, DTS-HD
