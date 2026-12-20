@@ -33,9 +33,9 @@ jobs:
   # a lane red for its image, which is the signal to wait for the GA label, not to lower the bar.
   # The five macOS jobs of a main run stay within the account's five concurrent macOS runners.
   # A PR from a branch of this repo runs its three `swift test` jobs on the maintainer's Mac
-  # (self-hosted runner, label `aether-local`, Xcode 27.3), one job at a time, with the build kept
+  # (self-hosted runner, label `aether-local`, a newer Xcode 27), one job at a time, with the build kept
   # between runs. On GitHub's image these jobs took half an hour to an hour. The two simulator
-  # builds stay on GitHub and run beside them. That PR run is a fast pre-check; the toolchain gate
+  # builds stay on GitHub and run beside them. That PR run is a pre-check; the toolchain gate
   # is main's run on the image above, which every merge gets. Pushes to main, manual runs, PRs from
   # forks and Dependabot's PRs (new action code nobody has read yet) stay on GitHub's `xcode-27`
   # image entirely: a fork must never run code on that Mac, and the repo asks for approval before
