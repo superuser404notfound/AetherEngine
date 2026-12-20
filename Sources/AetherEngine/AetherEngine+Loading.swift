@@ -2443,9 +2443,12 @@ extension AetherEngine {
         guard loadedOptions.sendsAnyBitstream, !loadedOptions.isLive, !loadedOptions.audioShaping.isActive,
               (desiredRate ?? 1) == 1, bitstreamPolicyRouteIsHDMI,
               !(bitstreamContinuousAudio ?? BitstreamOutput.reportsMoreThanEightChannels) else { return .off }
+        let decodes = dtsxLedger.confirmed(source: trackLedgerSource, title: ledgerDiscTitleID)
+            .union(dtsHDOverflowLedger.confirmed(source: trackLedgerSource, title: ledgerDiscTitleID))
         return BitstreamPassthroughPolicy(codecs: loadedOptions.audioBitstreamPassthroughCodecs,
                                           dtsHDOverHighBitRate: BitstreamPassthroughPolicy.dtsHDOverHighBitRateRequested(by: loadedOptions),
-                                          checkedTransports: bitstreamCheckedTransports)
+                                          checkedTransports: bitstreamCheckedTransports,
+                                          stereoDTSHDDecodes: decodes)
     }
 
     private var bitstreamPolicyRouteIsHDMI: Bool {
@@ -2689,6 +2692,7 @@ extension AetherEngine {
         host.elType = elType ?? sourceElType
         host.objectAudioRendering = loadedOptions.objectAudioRendering
         host.bitstreamPassthrough = bitstreamPolicy
+        host.bitstreamOverflow = bitstreamOverflowReporter
         host.rendersDTSXObjectAudio = loadedOptions.rendersDTSXObjectAudio
         host.setAudioDelay(loadedOptions.audioDelaySeconds)   // AE#464: before the decoder opens
         host.audioShaping = loadedOptions.audioShaping        // AE#923: likewise
@@ -2992,6 +2996,7 @@ extension AetherEngine {
         host.objectAudioRendering = loadedOptions.objectAudioRendering
         host.rendersDTSXObjectAudio = loadedOptions.rendersDTSXObjectAudio
         host.bitstreamPassthrough = bitstreamPolicy
+        host.bitstreamOverflow = bitstreamOverflowReporter
         self.audioHost = host
         startNowPlayingPublisher(.audioFFmpeg, sessionCenter: nil)
         applyDesiredVolume(to: host)

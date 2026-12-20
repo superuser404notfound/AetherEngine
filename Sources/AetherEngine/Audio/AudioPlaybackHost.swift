@@ -272,6 +272,7 @@ final class AudioPlaybackHost {
         let made = try await SoftwareAudioProducerFactory(
             objectAudioRendering: objectAudioRendering,
             bitstreamPassthrough: bitstreamPassthrough,
+            bitstreamOverflow: bitstreamOverflow,
             rendersDTSXObjectAudio: rendersDTSXObjectAudio,
             audioShaping: audioShaping,
             audioBridgeMode: audioBridgeMode,
@@ -502,6 +503,8 @@ final class AudioPlaybackHost {
     /// track is delivered. `.off` keeps the PCM decode every audio-only session had.
     var objectAudioRendering: ObjectAudioRendering = .off
     var bitstreamPassthrough: BitstreamPassthroughPolicy = .off
+    /// Told when a DTS-HD stream outgrows the stereo transport (`SoftwareAudioProducerFactory.bitstreamOverflow`).
+    var bitstreamOverflow: (@Sendable (Int32) -> Void)?
     /// From `LoadOptions.rendersDTSXObjectAudio`: false keeps DTS on the PCM decode (AE#1060).
     var rendersDTSXObjectAudio = true
     /// The route the session's track took, `.pcm` until a load picked one.

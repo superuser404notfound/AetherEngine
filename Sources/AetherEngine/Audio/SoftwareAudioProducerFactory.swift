@@ -17,6 +17,8 @@ struct SoftwareAudioProducerFactory {
     var objectAudioRendering: ObjectAudioRendering
     /// The codecs that go to an HDMI receiver as IEC 61937 bursts instead of any decode.
     var bitstreamPassthrough: BitstreamPassthroughPolicy = .off
+    /// Told, once, when this stream's DTS-HD frames outgrow the stereo transport (`SoftwareBitstreamPassthrough`).
+    var bitstreamOverflow: (@Sendable (Int32) -> Void)? = nil
     /// From `LoadOptions.rendersDTSXObjectAudio`: false keeps DTS on the PCM decode (AE#1060).
     var rendersDTSXObjectAudio: Bool
     var audioShaping: AudioShaping
@@ -38,7 +40,8 @@ struct SoftwareAudioProducerFactory {
             throw AudioDecoderError.noCodecParameters
         }
         if !isLive, let codec = bitstreamPassthrough.codec(for: par.pointee.codec_id, profile: par.pointee.profile,
-                                                                  sampleRate: Int(par.pointee.sample_rate)) {
+                                                                  sampleRate: Int(par.pointee.sample_rate),
+                                                                  streamIndex: streamIndex) {
             // The engine's policy already ruled on Continuous Audio; a read here could still see the MAT
             // detour's link.
             if !BitstreamOutput.routeIsHDMI {
@@ -47,6 +50,7 @@ struct SoftwareAudioProducerFactory {
             } else {
                 do {
                     let producer = try SoftwareBitstreamPassthrough(stream: stream, codec: codec)
+                    if let report = bitstreamOverflow { producer.onOverflow = { report(streamIndex) } }
                     EngineLog.emit("\(logPrefix) audio: \(codec) goes to the receiver as IEC 61937 at "
                                    + "\(producer.outputSampleRate) Hz", category: .swPlayback)
                     return (producer, .bitstream(sampleRate: producer.outputSampleRate))

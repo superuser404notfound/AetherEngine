@@ -399,6 +399,8 @@ final class SoftwarePlaybackHost {
     var objectAudioRendering: ObjectAudioRendering = .off
     /// `LoadOptions.audioBitstreamPassthroughCodecs`.
     var bitstreamPassthrough: BitstreamPassthroughPolicy = .off
+    /// Told when a DTS-HD stream outgrows the stereo transport (`SoftwareAudioProducerFactory.bitstreamOverflow`).
+    var bitstreamOverflow: (@Sendable (Int32) -> Void)?
     /// From `LoadOptions.rendersDTSXObjectAudio`: false keeps DTS on the PCM decode (AE#1060).
     var rendersDTSXObjectAudio = true
 

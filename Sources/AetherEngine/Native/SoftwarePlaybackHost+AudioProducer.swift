@@ -13,6 +13,7 @@ extension SoftwarePlaybackHost {
         try await SoftwareAudioProducerFactory(
             objectAudioRendering: objectAudioRendering,
             bitstreamPassthrough: bitstreamPassthrough,
+            bitstreamOverflow: bitstreamOverflow,
             rendersDTSXObjectAudio: rendersDTSXObjectAudio,
             audioShaping: audioShaping,
             audioBridgeMode: audioBridgeMode,

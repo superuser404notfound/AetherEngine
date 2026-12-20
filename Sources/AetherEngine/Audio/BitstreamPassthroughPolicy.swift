@@ -39,6 +39,9 @@ struct BitstreamPassthroughPolicy: Sendable, Equatable {
     /// refused one decodes. A granted one is no proof the samples arrive unchanged: a Sonos Beam behind a
     /// TV got eight channels granted and showed "Multichannel PCM 5.1" for them.
     var checkedTransports: [BitstreamTransport: Bool] = [:]
+    /// Streams of this item whose DTS-HD frames outgrew the stereo transport during playback, or that
+    /// decoded as DTS:X: they decode unless DTS-HD goes over eight channels (`codec(for:)`).
+    var stereoDTSHDDecodes: Set<Int32> = []
 
     static let off = BitstreamPassthroughPolicy()
 
@@ -50,6 +53,16 @@ struct BitstreamPassthroughPolicy: Sendable, Equatable {
 
     static let dtsHDProfiles: Set<Int32> = [AV_PROFILE_DTS_HD_MA, AV_PROFILE_DTS_HD_HRA, AV_PROFILE_DTS_HD_MA_X,
                                             AV_PROFILE_DTS_HD_MA_X_IMAX]
+    static let dtsXProfiles: Set<Int32> = [AV_PROFILE_DTS_HD_MA_X, AV_PROFILE_DTS_HD_MA_X_IMAX]
+
+    /// The stereo transport carries at most about 8170 bytes per 512-sample frame at 48 kHz, and the muxer
+    /// sends the lossy core alone for every frame above that. DTS:X tracks were over it on 16 to 57 % of
+    /// their frames (two films), so the receiver kept switching between DTS-HD and the core and dropped out;
+    /// DTS-HD MA without X was never over (AE#1302, JordanDelorme). Decoded, the bed stays lossless, and
+    /// with object rendering on the heights play too. Over eight channels a DTS:X frame fits whole.
+    private func decodesOnStereo(profile: Int32, streamIndex: Int32?) -> Bool {
+        Self.dtsXProfiles.contains(profile) || streamIndex.map(stereoDTSHDDecodes.contains) == true
+    }
 
     /// The codec this policy would send, before the route is asked. DTS Express has no core and the muxer
     /// refuses its frames without a DTS-HD rate, so it decodes, as do source rates the muxer has no
@@ -77,10 +90,13 @@ struct BitstreamPassthroughPolicy: Sendable, Equatable {
     /// The codec this load sends: the candidate, unless the route refused its transport. A transport not
     /// asked about counts as carried in stereo and as refused in eight channels, which a receiver behind a
     /// TV mixes down. DTS-HD over eight channels falls back to the stereo transport.
-    func codec(for codecID: AVCodecID, profile: Int32 = AV_PROFILE_UNKNOWN, sampleRate: Int) -> SpdifMuxer.Codec? {
+    /// DTS:X, and a stream that overflowed the stereo transport, decode instead of going in stereo.
+    func codec(for codecID: AVCodecID, profile: Int32 = AV_PROFILE_UNKNOWN, sampleRate: Int,
+               streamIndex: Int32? = nil) -> SpdifMuxer.Codec? {
         guard let codec = candidate(for: codecID, profile: profile, sampleRate: sampleRate) else { return nil }
-        if carries(codec, sampleRate: sampleRate) { return codec }
-        if codec == .dtsHDHighBitRate, carries(.dtsHD, sampleRate: sampleRate) { return .dtsHD }
+        let stereoDecodes = decodesOnStereo(profile: profile, streamIndex: streamIndex)
+        if carries(codec, sampleRate: sampleRate) { return codec == .dtsHD && stereoDecodes ? nil : codec }
+        if codec == .dtsHDHighBitRate, !stereoDecodes, carries(.dtsHD, sampleRate: sampleRate) { return .dtsHD }
         return nil
     }
 
@@ -91,17 +107,21 @@ struct BitstreamPassthroughPolicy: Sendable, Equatable {
 
     /// Whether a load could send this codec: `codec` would, or its transport is one tvOS was not asked
     /// about yet, which a load asks before it decides. A preload cannot ask while another track plays.
-    func mightSend(_ codecID: AVCodecID, profile: Int32 = AV_PROFILE_UNKNOWN, sampleRate: Int) -> Bool {
+    func mightSend(_ codecID: AVCodecID, profile: Int32 = AV_PROFILE_UNKNOWN, sampleRate: Int,
+                   streamIndex: Int32? = nil) -> Bool {
         guard let codec = candidate(for: codecID, profile: profile, sampleRate: sampleRate) else { return false }
+        if codec == .dtsHD, decodesOnStereo(profile: profile, streamIndex: streamIndex) { return false }
         return checkedTransports[codec.transport(sourceSampleRate: sampleRate)] != false
-            || self.codec(for: codecID, profile: profile, sampleRate: sampleRate) != nil
+            || self.codec(for: codecID, profile: profile, sampleRate: sampleRate, streamIndex: streamIndex) != nil
     }
 
     /// The same choices for a published track, read off its codec name and profile the way FFmpeg names
     /// the profiles the codec ID path reads ("DTS-HD MA", "DTS-HD MA + DTS:X", "DTS Express", ...). Not
     /// off `isDTSX`, which playback can set later: the factory only ever sees the codec parameters.
     func codec(for track: TrackInfo) -> SpdifMuxer.Codec? {
-        Self.source(of: track).flatMap { codec(for: $0.id, profile: $0.profile, sampleRate: $0.rate) }
+        Self.source(of: track).flatMap {
+            codec(for: $0.id, profile: $0.profile, sampleRate: $0.rate, streamIndex: Int32(exactly: track.id))
+        }
     }
 
     func candidate(for track: TrackInfo) -> SpdifMuxer.Codec? {
@@ -117,6 +137,7 @@ struct BitstreamPassthroughPolicy: Sendable, Equatable {
         case "dts", "dca":
             let name = (track.profile ?? "").uppercased()
             let profile: Int32 = name.contains("EXPRESS") ? AV_PROFILE_DTS_EXPRESS
+                : name.contains("DTS:X") ? (name.contains("IMAX") ? AV_PROFILE_DTS_HD_MA_X_IMAX : AV_PROFILE_DTS_HD_MA_X)
                 : name.contains("HD") ? AV_PROFILE_DTS_HD_MA : AV_PROFILE_DTS
             return (AV_CODEC_ID_DTS, profile, rate)
         default: return nil

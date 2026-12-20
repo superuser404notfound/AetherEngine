@@ -3638,6 +3638,8 @@ public final class AetherEngine: ObservableObject {
     /// #744 follow-up: the stream indices the DTS:X decoder confirmed as DTS:X while they played, keyed to their
     /// source like the Atmos ledger above and republished through `applyConfirmedTrackFlags()`.
     var dtsxLedger = ConfirmedTrackLedger()
+    /// Streams whose DTS-HD frames outgrew the stereo bitstream transport, per item like `dtsxLedger`.
+    var dtsHDOverflowLedger = ConfirmedTrackLedger()
 
     /// AE#154: publishes the remote-HLS bypass item's legible options as `subtitleTracks`.
     /// Session-scoped; cancelled on load()/stop() alongside the other subtitle tasks.

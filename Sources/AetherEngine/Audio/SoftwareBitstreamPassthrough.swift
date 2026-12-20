@@ -30,6 +30,12 @@ final class SoftwareBitstreamPassthrough: SoftwareAudioProducing, @unchecked Sen
     /// The output frame the next burst starts on, nil until the first one and after a flush.
     private var nextFrame: Int64?
     private var loggedPackError = false
+    /// DTS-HD frames too large for the stereo transport, which the muxer cut to their core.
+    private var oversizedFrames = 0
+    /// Called once, off the main actor, when `oversizedFramesBeforeReport` frames were too large.
+    var onOverflow: (@Sendable () -> Void)?
+    /// A few, not one: a single peak costs a blip, a DTS:X track keeps doing it (16 to 57 % of frames).
+    static let oversizedFramesBeforeReport = 3
     /// The start of a run goes out as silence: the renderer fades in the first samples it plays, over more
     /// than 100 ms (`AudioOutput.keepsBurstsAcrossPause`), and a faded burst sends the receiver back to PCM.
     /// Pause bursts, marked so Remote IO plays zeros instead (`AudioOutput.burstLeadInKey`). Counted in
@@ -96,6 +102,7 @@ final class SoftwareBitstreamPassthrough: SoftwareAudioProducing, @unchecked Sen
         if burstStart == nil { burstStart = seconds }
         var bytes: [UInt8]
         do {
+            noteFrameSize(packet)
             bytes = try muxer.write(packet)
         } catch {
             if !loggedPackError {
@@ -151,6 +158,30 @@ final class SoftwareBitstreamPassthrough: SoftwareAudioProducing, @unchecked Sen
             out.append(buffer)
         }
         return out
+    }
+
+    /// The largest DTS-HD frame the stereo transport carries whole: the burst period in bytes, less the
+    /// burst header (8), the DTS-HD start code (12) and its length word (2). 8170 bytes for a 512-sample
+    /// frame at 48 kHz into 192 kHz, which matches where the muxer starts sending the core alone.
+    static func stereoDTSHDCapacity(frameSamples: Int, sourceRate: Int, outputRate: Int) -> Int {
+        frameSamples * outputRate / max(1, sourceRate) * 4 - 22
+    }
+
+    /// Called with `lock` held.
+    private func noteFrameSize(_ packet: UnsafeMutablePointer<AVPacket>) {
+        guard codec == .dtsHD, onOverflow != nil, oversizedFrames < Self.oversizedFramesBeforeReport else { return }
+        let duration = packet.pointee.duration
+        let samples = duration > 0 && timeBase.den > 0
+            ? Int((Double(duration) * Double(timeBase.num) / Double(timeBase.den) * Double(sourceSampleRate)).rounded())
+            : 512
+        let capacity = Self.stereoDTSHDCapacity(frameSamples: samples > 0 ? samples : 512,
+                                                sourceRate: sourceSampleRate, outputRate: outputSampleRate)
+        guard Int(packet.pointee.size) > capacity else { return }
+        oversizedFrames += 1
+        guard oversizedFrames == Self.oversizedFramesBeforeReport, let report = onOverflow else { return }
+        EngineLog.emit("[Passthrough] DTS-HD frames up to \(packet.pointee.size) bytes outgrow the stereo transport "
+                       + "(\(capacity)); the muxer sends their core alone", category: .swPlayback)
+        report()
     }
 
     private func makeBuffer(_ bytes: [UInt8], at frame: Int64, frames: Int) -> CMSampleBuffer? {

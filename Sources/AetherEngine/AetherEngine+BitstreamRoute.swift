@@ -52,4 +52,16 @@ extension AetherEngine {
             if self.bitstreamReconcileOwed { self.reconcileBitstreamRoute(reason: "after the rebuild") }
         }
     }
+
+    /// Hands the producer a way back: a DTS-HD stream whose frames outgrow the stereo transport is noted
+    /// for this item and rebuilt at the playhead, where `bitstreamPolicy` decodes it.
+    var bitstreamOverflowReporter: @Sendable (Int32) -> Void {
+        { [weak self] index in Task { @MainActor in self?.noteBitstreamOverflow(streamIndex: index) } }
+    }
+
+    func noteBitstreamOverflow(streamIndex: Int32) {
+        guard let source = trackLedgerSource,
+              dtsHDOverflowLedger.insert(streamIndex, source: source, title: ledgerDiscTitleID) else { return }
+        reconcileBitstreamRoute(reason: "DTS-HD stream \(streamIndex) outgrew the stereo transport")
+    }
 }
