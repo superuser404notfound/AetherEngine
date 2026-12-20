@@ -670,7 +670,7 @@ Notes:
 | `ForcedDolbyVisionHDR10Plus.swift` | Sodalite#245: when the load reads the head of the stream for HDR10+, and when the forced Dolby Vision route (AE#455) steps aside for it. |
 | `HDR10PassThroughProbe.swift` | AE#957: with `AETHER_HDR10_PROBE`, runs software-path frames through the frame chain and/or sets HDR10 metadata of its own, to check on a television whether that metadata arrives (`Probes/HDR10PassThrough`). |
 | `HDRVividMetadataScan.swift` | Decoder-free HDR Vivid (CUVA) confirmation for the detail probe (#699). |
-| `DolbyVisionRecordAudit.swift` | AE#532: what a DV source's own RPU says about the profile its container record claims. |
+| `DolbyVisionRecordAudit.swift` | AE#532: what a DV source's own RPU says about the profile its container record claims. AE#1310: whether the stream head carries an RPU at all, so a record over plain HDR10 plays its base layer. |
 | `DoviRpuGuard.swift` | CRC-checks every RPU before libdovi (built panic=abort) parses it. |
 | `DoviDmDigest.swift` | `DualLayerDolbyVision` trait: a field-by-field reading of one RPU's display-management metadata, for comparing two. |
 | `DoviDmPassthroughProbe.swift` | `DualLayerDolbyVision` trait: checks that composed frames keep the source RPU's display metadata (`aetherctl dmpass`). |

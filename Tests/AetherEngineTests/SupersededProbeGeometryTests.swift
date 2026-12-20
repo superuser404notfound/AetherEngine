@@ -22,7 +22,13 @@ struct SupersededProbeGeometryTests {
 
     /// The 64x64 HDR10 fixture under a Dolby Vision record of any profile and compatibility ID. The
     /// samples carry no RPU, so only the record and the VUI speak for the source.
-    static func dolbyVisionRecordOverHDR10(profile: UInt8, blCompatID: UInt8) throws -> Data {
+    ///
+    /// `passes` writes the fixture's video that many times back to back (timestamps continued), so a
+    /// head walk has more pictures to read than the fixture holds. `rpuNAL`, when given, is appended
+    /// to every sample as a length-prefixed NAL (AE#1310).
+    static func dolbyVisionRecordOverHDR10(
+        profile: UInt8, blCompatID: UInt8, passes: Int = 1, rpuNAL: [UInt8]? = nil
+    ) throws -> Data {
         let video = Demuxer()
         defer { video.close() }
         try video.open(reader: DataIOReader(data: ProbeTestFixtures.hdr10Plus()), formatHint: "mp4")
@@ -65,14 +71,35 @@ struct SupersededProbeGeometryTests {
         }
 
         try #require(avformat_write_header(context, nil) >= 0)
-        while let packet = try video.readPacket() {
-            var owned: UnsafeMutablePointer<AVPacket>? = packet
-            defer { trackedPacketFree(&owned) }
-            guard packet.pointee.stream_index == video.videoStreamIndex else { continue }
-            av_packet_rescale_ts(packet, source.pointee.time_base, target.pointee.time_base)
-            packet.pointee.stream_index = 0
-            packet.pointee.pos = -1
-            try #require(av_interleaved_write_frame(context, packet) >= 0)
+        var passOffset: Int64 = 0
+        for pass in 0..<max(passes, 1) {
+            if pass > 0 { _ = video.seek(to: 0) }
+            var passEnd: Int64 = 0
+            while let packet = try video.readPacket() {
+                var owned: UnsafeMutablePointer<AVPacket>? = packet
+                defer { trackedPacketFree(&owned) }
+                guard packet.pointee.stream_index == video.videoStreamIndex else { continue }
+                if let rpuNAL {
+                    let size = Int(packet.pointee.size)
+                    let grown = size + 4 + rpuNAL.count
+                    try #require(av_grow_packet(packet, Int32(4 + rpuNAL.count)) >= 0)
+                    let n = rpuNAL.count
+                    let prefix: [UInt8] = [UInt8((n >> 24) & 0xFF), UInt8((n >> 16) & 0xFF),
+                                           UInt8((n >> 8) & 0xFF), UInt8(n & 0xFF)]
+                    let tail = prefix + rpuNAL
+                    tail.withUnsafeBytes { _ = memcpy(packet.pointee.data! + size, $0.baseAddress, tail.count) }
+                    try #require(Int(packet.pointee.size) == grown)
+                }
+                av_packet_rescale_ts(packet, source.pointee.time_base, target.pointee.time_base)
+                if packet.pointee.pts != Int64.min { packet.pointee.pts += passOffset }
+                if packet.pointee.dts != Int64.min { packet.pointee.dts += passOffset }
+                passEnd = max(passEnd, (packet.pointee.pts != Int64.min ? packet.pointee.pts : packet.pointee.dts)
+                    + max(packet.pointee.duration, 1))
+                packet.pointee.stream_index = 0
+                packet.pointee.pos = -1
+                try #require(av_interleaved_write_frame(context, packet) >= 0)
+            }
+            passOffset = passEnd
         }
         try #require(av_write_trailer(context) >= 0)
         let count = avio_close_dyn_buf(buffer, &bytes)

@@ -150,6 +150,7 @@ extension AetherEngine {
         // First: the `sourceDVProfile` sinks may read `sessionDolbyVisionHandling`, and the outgoing title's
         // RPU reading would correct the new title's record there (AE#532). The new title has not been read.
         sourceDolbyVisionRPUProfile = nil
+        sourceDolbyVisionRPUMissing = false
         sourceDVBLCompatID = inputs.dvBLCompatID
         sourceDolbyVisionBaseLayerPresentable = inputs.baseLayerPresentable
         sourceVideoFormat = inputs.format

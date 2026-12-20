@@ -72,6 +72,122 @@ public enum DolbyVisionRecordAudit {
         return (rpu == 7 || rpu == 8) ? rpu : nil
     }
 
+    // MARK: - A record over a stream with no RPU (AE#1310)
+
+    /// Whether a source is worth checking for an RPU at all before its Dolby Vision is served.
+    ///
+    /// Some remuxes keep the container's Profile 7 or 8 record after the RPU and the enhancement layer
+    /// were dropped from the bitstream. Served as Dolby Vision (P7 converted to 8.1, or 8.1 as it is),
+    /// the init carries a `dvvC` and AVPlayer's Dolby Vision decoder presents nothing: the clock runs,
+    /// no frame is ever ready. Measured on macOS 27 with a La La Land Profile 7 excerpt whose NAL 62
+    /// and 63 units were filtered out: 0 frames in 12 s as Dolby Vision, 260 as the base layer. The
+    /// reporter saw the same on an Apple TV 4K (1st gen).
+    ///
+    /// Only a source whose base layer can stand on its own qualifies, since the answer is to present
+    /// that base layer. HEVC only, because the walk reads `unspec62` NALs (an AV1 RPU rides in a
+    /// metadata OBU). Live is left alone, and so is a source whose layers the demuxer assembles itself
+    /// (UHD Blu-ray PIDs, dual-track files): its record was written from an enhancement layer the
+    /// demuxer saw. A session that starts on `.baseLayerOnly` is checked too, so a later correction to
+    /// `.automatic` on a custom reader, which rebuilds without a new probe, still knows.
+    static func rpuAbsenceIsWorthChecking(
+        codecID: AVCodecID,
+        baseLayerPresentable: Bool,
+        isLive: Bool,
+        demuxerAssemblesLayers: Bool
+    ) -> Bool {
+        codecID == AV_CODEC_ID_HEVC && baseLayerPresentable && !isLive && !demuxerAssemblesLayers
+    }
+
+    /// The handling a session plays under once the RPU check has run: the base layer when the stream
+    /// carries no RPU, whatever the host asked for, because there is no Dolby Vision to present.
+    static func sessionHandling(
+        option: DolbyVisionHandling, routedProfile: Int?, rpuMissing: Bool
+    ) -> DolbyVisionHandling {
+        rpuMissing ? .baseLayerOnly : option.resolved(forDolbyVisionProfile: routedProfile)
+    }
+
+    /// Whether any NAL in this packet is an RPU (`unspec62`). Presence only, no parse: the decoder
+    /// cares whether one is there.
+    ///
+    /// Walked in the framing the config record names and, failing that, in the other one. The record
+    /// and the packets can disagree (#365: an Annex-B record over length-prefixed packets), and a walk
+    /// in the wrong framing finds nothing, which here would strip a genuine source's Dolby Vision. A
+    /// stray match in the wrong framing only keeps the record, which is the safe side.
+    static func carriesRPU(_ packet: UnsafePointer<AVPacket>, framing: VideoNALFraming) -> Bool {
+        guard let data = packet.pointee.data, packet.pointee.size > 2 else { return false }
+        let size = Int(packet.pointee.size)
+        let other: VideoNALFraming = framing == .annexB ? .lengthPrefixed(size: 4) : .annexB
+        for candidate in [framing, other] {
+            var found = false
+            A53SEIParser.forEachNAL(data, size, candidate) { nal, len in
+                if !found, len > 0, (nal[0] >> 1) & 0x3F == nalTypeRPU { found = true }
+            }
+            if found { return true }
+        }
+        return false
+    }
+
+    /// Video packets to see before calling the RPU missing. A Dolby Vision stream has one on every
+    /// picture and the walk stops at the first, so a real source costs one packet. The slack covers
+    /// a damaged mux that drops some: the worst one measured (the remux `DoviRpuGapFiller` was written
+    /// for, 11 of every 24 pictures without an RPU) missed four in a row, never eight.
+    static let rpuAbsenceVideoPacketBudget = 8
+    /// Ceilings on what the peek holds in memory. Peeked packets stay queued for playback, so this
+    /// is RAM, not network. The packet count is generous on purpose: TrueHD in Matroska arrives as
+    /// about 1100 packets a second (measured on an ffmpeg mux, 24 video packets beside it), so eight
+    /// video packets sit among some 370 audio ones. A fuse of 128 ended the walk after three pictures
+    /// and left the picture black. The byte budget is what bounds the memory.
+    static let rpuAbsencePacketFuse = 4096
+    static let rpuAbsenceByteBudget = 32 * 1024 * 1024
+
+    /// Counts what the head of the stream says, one packet at a time.
+    struct HeadRPUSurvey {
+        let videoStreamIndex: Int32
+        let framing: VideoNALFraming
+        private(set) var videoPackets = 0
+        private(set) var packets = 0
+        private(set) var bytes = 0
+        private(set) var foundRPU = false
+
+        /// True once the survey has an answer or hit a ceiling.
+        mutating func observe(_ packet: UnsafePointer<AVPacket>) -> Bool {
+            packets += 1
+            bytes += Int(max(packet.pointee.size, 0))
+            if packet.pointee.stream_index == videoStreamIndex {
+                videoPackets += 1
+                if DolbyVisionRecordAudit.carriesRPU(packet, framing: framing) { foundRPU = true }
+            }
+            return foundRPU
+                || videoPackets >= DolbyVisionRecordAudit.rpuAbsenceVideoPacketBudget
+                || packets >= DolbyVisionRecordAudit.rpuAbsencePacketFuse
+                || bytes >= DolbyVisionRecordAudit.rpuAbsenceByteBudget
+        }
+
+        /// true: the full video budget went by without an RPU. false: one turned up. nil: the walk
+        /// ended early (end of source, a read error, a ceiling), which is no evidence, so the record
+        /// stands.
+        var rpuMissing: Bool? {
+            if foundRPU { return false }
+            return videoPackets >= DolbyVisionRecordAudit.rpuAbsenceVideoPacketBudget ? true : nil
+        }
+    }
+
+    /// Looks at the first video packets of the session's own probe demuxer for an RPU. Peeks, so
+    /// playback gets the same packets next and nothing seeks. Blocking; call off the main actor.
+    static func headLacksRPU(demuxer: Demuxer, videoStreamIndex: Int32) -> Bool? {
+        guard let stream = demuxer.stream(at: videoStreamIndex) else { return nil }
+        let codecpar = stream.pointee.codecpar
+        var survey = HeadRPUSurvey(
+            videoStreamIndex: videoStreamIndex,
+            framing: A53SEIParser.nalFraming(
+                codec: .hevc, extradata: codecpar?.pointee.extradata,
+                size: Int(codecpar?.pointee.extradata_size ?? 0)))
+        try? demuxer.peekPackets(maxPackets: rpuAbsencePacketFuse) { packet in
+            survey.observe(packet)
+        }
+        return survey.rpuMissing
+    }
+
     // MARK: - A record the container never wrote
 
     /// Whether a stream with NO Dolby Vision record is worth reading for one. The mirror image of
