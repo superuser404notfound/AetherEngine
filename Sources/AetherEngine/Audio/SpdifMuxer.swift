@@ -72,6 +72,13 @@ final class SpdifMuxer {
         var bytes: [UInt8] = []
     }
 
+    /// How long the core alone goes out after a DTS-HD frame too large for the transport (AE#1302).
+    static let dtsHDFallbackSeconds: Int = {
+        guard let raw = ProcessInfo.processInfo.environment["AETHER_BITSTREAM_DTSHD_FALLBACK_S"],
+              let seconds = Int(raw), (0...60).contains(seconds) else { return 0 }
+        return seconds
+    }()
+
     init(codec: Codec, codecpar source: UnsafePointer<AVCodecParameters>) throws {
         self.codec = codec
         self.outputSampleRate = codec.outputSampleRate(sourceSampleRate: Int(source.pointee.sample_rate))
@@ -150,8 +157,9 @@ final class SpdifMuxer {
             av_dict_set(&options, "dtshd_rate", codec == .dtsHD ? "192000" : "768000", 0)
             // FFmpeg's default sends the core alone for 60 s after one frame too large for the transport.
             // A DTS:X track overflows several times a second, so the core never let go (AE#1302).
-            // 0 strips only the frame that does not fit.
-            av_dict_set(&options, "dtshd_fallback_time", "0", 0)
+            // 0 strips only the frame that does not fit. AETHER_BITSTREAM_DTSHD_FALLBACK_S (whole seconds, 0 to
+            // 60) holds the core that long instead, to hear whether fewer switches drop out less.
+            av_dict_set(&options, "dtshd_fallback_time", "\(Self.dtsHDFallbackSeconds)", 0)
         }
         let status = avformat_write_header(context, &options)
         // The muxer takes out every option it knows. One left over is a misspelled name, ignored silently.
