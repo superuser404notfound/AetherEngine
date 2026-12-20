@@ -159,6 +159,12 @@ the public-API contract.
 
 ### Fixed
 
+- **7.1 on the software host plays its side and back pairs from the right speakers (AE#1313, found by
+  jwinhd-tech, fixed by Dev-ManishTomar in PR #1309).** The format description named FFmpeg's 7.1 order with
+  `MPEG_7_1_C`, which calls the back pair the surrounds and the side pair the rear surrounds. A 7.1 track on the
+  Dolby Vision FEL route, a DVD or a software codec played its sides from the back speakers and its backs from
+  the sides. The tag is now `WAVE_7_1` (L R C LFE Rls Rrs Ls Rs), the order FFmpeg writes. Follow-up to #401.
+
 - **`vodStartsPromptly` ends AVPlayer's hold when the first segment arrives in one piece (AE#1312, found by
   secunit404).** AVPlayer asks for the second segment only once it plays, so the buffer never grew after the first one
   and the fill rate was never read. A start on a 50 Hz panel held its first frame for 2.2 to 2.5 s with 60 s of

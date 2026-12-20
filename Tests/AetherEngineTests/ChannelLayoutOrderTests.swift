@@ -49,13 +49,8 @@ final class ChannelLayoutOrderTests: XCTestCase {
         case kAudioChannelLabel_LeftCenter: return "FLC"
         case kAudioChannelLabel_RightCenter: return "FRC"
         case kAudioChannelLabel_CenterSurround: return "BC"
-        // CoreAudio names the extra 7.1 surround pair "rear" where FFmpeg names it "side".
-        // Measured through a real downmix: both place identically, so the pair is compared by
-        // position rather than by which of the two names each library prefers.
-        case kAudioChannelLabel_LeftSurroundDirect, kAudioChannelLabel_RearSurroundLeft:
-            return "SL"
-        case kAudioChannelLabel_RightSurroundDirect, kAudioChannelLabel_RearSurroundRight:
-            return "SR"
+        case kAudioChannelLabel_LeftSurroundDirect: return "SL"
+        case kAudioChannelLabel_RightSurroundDirect: return "SR"
         case kAudioChannelLabel_Mono: return "MONO"
         default: return "label\(label)"
         }
@@ -132,12 +127,59 @@ final class ChannelLayoutOrderTests: XCTestCase {
     // MARK: - The contract
 
     func testStampedLayoutDescribesTheChannelsTheResamplerActuallyWrote() {
-        for count in Int32(1)...8 {
+        for count in Int32(1)...7 {
             let stamped = coreAudioOrder(stampedChannelLabels(count))
             // A mono track is a mono track, not a centre channel: it keeps the Mono tag, whose
             // up-mix to stereo is full gain where a Centre description would cost 3 dB.
             let expected = count == 1 ? ["MONO"] : resamplerOrder(count)
             XCTAssertEqual(stamped, expected, "\(count)ch is stamped as something else")
+        }
+    }
+
+    /// Stereo downmixes merge the sides and rears. Keep eight channels and send a pulse through
+    /// each one to verify that Core Audio routes the stamped PCM to the intended speaker.
+    func testSevenOnePCMReachesTheCorrectSideAndRearChannels() throws {
+        let expectedLabels: [AudioChannelLabel] = [
+            kAudioChannelLabel_Left, kAudioChannelLabel_Right,
+            kAudioChannelLabel_Center, kAudioChannelLabel_LFEScreen,
+            kAudioChannelLabel_RearSurroundLeft, kAudioChannelLabel_RearSurroundRight,
+            kAudioChannelLabel_LeftSurround, kAudioChannelLabel_RightSurround,
+        ]
+        XCTAssertEqual(resamplerOrder(8), ["FL", "FR", "FC", "LFE", "BL", "BR", "SL", "SR"])
+        XCTAssertEqual(stampedChannelLabels(8), expectedLabels)
+        XCTAssertEqual(expandTag(kAudioChannelLayoutTag_WAVE_7_1), expectedLabels)
+
+        let stamped = try XCTUnwrap(AVAudioChannelLayout(layoutTag: audioChannelLayoutTag(for: 8)))
+        let reference = try XCTUnwrap(AVAudioChannelLayout(layoutTag: kAudioChannelLayoutTag_WAVE_7_1))
+        let inputFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000,
+                                        interleaved: true, channelLayout: stamped)
+        let outputFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000,
+                                         interleaved: true, channelLayout: reference)
+        let channels = expectedLabels.count
+        let frames: AVAudioFrameCount = 256
+        let input = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: inputFormat, frameCapacity: frames))
+        input.frameLength = frames
+        let inputSamples = try XCTUnwrap(input.floatChannelData)[0]
+        for index in 0..<(Int(frames) * channels) {
+            inputSamples[index] = 0
+        }
+        for channel in expectedLabels.indices {
+            inputSamples[(channel + 1) * 16 * channels + channel] = 0.5
+        }
+
+        let output = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: frames))
+        let converter = try XCTUnwrap(AVAudioConverter(from: inputFormat, to: outputFormat))
+        try converter.convert(to: output, from: input)
+        XCTAssertEqual(output.frameLength, frames)
+        guard output.frameLength == frames else { return }
+        let outputSamples = try XCTUnwrap(output.floatChannelData)[0]
+        for channel in expectedLabels.indices {
+            let frameStart = (channel + 1) * 16 * channels
+            for destination in expectedLabels.indices {
+                XCTAssertEqual(outputSamples[frameStart + destination],
+                               channel == destination ? 0.5 : 0, accuracy: 0.001,
+                               "7.1 input channel \(channel), output channel \(destination)")
+            }
         }
     }
 
@@ -164,7 +206,7 @@ final class ChannelLayoutOrderTests: XCTestCase {
     /// a time through a real downmix and asserts the stamped tag puts it exactly where a layout
     /// built from the resampler's own order puts it. It is the measurement that found #401, kept.
     func testStampedTagPlacesEveryChannelWhereTheResamplerPutIt() throws {
-        for count in Int32(2)...8 {
+        for count in Int32(2)...7 {
             let truth = Self.descriptionsLayout(labelsMatching: resamplerOrder(count))
             let stamped = try XCTUnwrap(AVAudioChannelLayout(layoutTag: audioChannelLayoutTag(for: count)))
             for channel in 0..<Int(count) {
