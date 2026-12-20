@@ -576,7 +576,7 @@ final class RemoteIOBurstOutput: @unchecked Sendable {
         AudioUnitGetProperty(unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Output, 0, &hardware, &hardwareSize)
         if status == noErr { status = AudioOutputUnitStart(unit) }
         if status == noErr, Self.setsMediaClock {
-            // Start, stop about 60 ms in, name the clock, start again: the order Zappy's cold start shows in the
+            // Start, stop about 60 ms in, name the clock, start again. Zappy's cold start shows this order in the
             // tvOS system log. A Denon AVR-X1700H took DTS-HD at 192 kHz that way and played white noise with the clock
             // set on the running unit (AE#1302, JordanDelorme). Runs on a background queue, never the main one.
             usleep(60_000)
