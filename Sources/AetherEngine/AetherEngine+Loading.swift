@@ -2167,7 +2167,8 @@ extension AetherEngine {
                         isPlaying: host.timeControlStatus == .playing,
                         clockAtFailure: clockAtFailure,
                         clockNow: host.renderedTime) else { return }
-                    let position = host.renderedTime
+                    let position = Self.itemDeathPosition(rendered: host.renderedTime,
+                                                          session: self.positionForSessionRebuild)
                     guard self.itemDeathReviveGate.admit(position: position) else {
                         EngineLog.emit(
                             "[AetherEngine] #93 item death (failedToPlayToEndTime) at "

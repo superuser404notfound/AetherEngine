@@ -10,6 +10,17 @@ import Foundation
 /// this one trigger, and bounding the reload storm.
 struct Issue93ItemDeathReviveTests {
 
+    // MARK: - Revive position
+
+    @Test("an item that dies before its first frame revives where the session was rebuilt for (AE#1338)",
+          .timeLimit(.minutes(3)))
+    func revivesAtSessionPosition() {
+        #expect(AetherEngine.itemDeathPosition(rendered: 0, session: 181.94) == 181.94)
+        #expect(AetherEngine.itemDeathPosition(rendered: 354.8, session: 181.94) == 354.8)
+        #expect(AetherEngine.itemDeathPosition(rendered: .nan, session: 12) == 12)
+        #expect(AetherEngine.itemDeathPosition(rendered: 0, session: 0) == 0)
+    }
+
     // MARK: - ItemDeathReviveGate
 
     @Test("admits reloads up to the cap at a frozen position")

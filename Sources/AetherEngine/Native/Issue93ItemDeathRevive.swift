@@ -36,6 +36,13 @@ struct ItemDeathReviveGate {
 }
 
 extension AetherEngine {
+    /// Where an item death revives. An item swapped in by a rebuild (an audio switch, AE#1338) that dies
+    /// before its first frame reads 0, while the session knows the place it was rebuilt for. Reviving at
+    /// 0 started the switch's title over.
+    nonisolated static func itemDeathPosition(rendered: Double, session: Double) -> Double {
+        rendered.isFinite && rendered > 0 ? rendered : max(0, session.isFinite ? session : 0)
+    }
+
     /// Pure decision: may a stalled-consumer recovery (nudge / stage-2 reload) act on a consumer
     /// whose `timeControlStatus` is `.paused`? A genuine user pause must never be fought; the
     /// item-death escalation bypasses the guard because `failedToPlayToEndTime` parks the dead
