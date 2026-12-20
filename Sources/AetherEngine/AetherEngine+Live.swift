@@ -577,8 +577,9 @@ extension AetherEngine {
                                               cushion: loadedOptions.liveEdgeCushionSeconds)
     }
 
-    // A burst can reach the playlist just after playback rolls. Give the item's
-    // range one segment to catch up, then retire this stall even on a quiet source.
+    // A burst can reach the playlist just after playback rolls. A quiet source gets one segment
+    // of playback to deliver; a backlog already cached waits for the item's edge, up to four
+    // (LiveReloadPolicy.stallCatchUpExpired, AE#1328).
     private func catchUpAfterLiveStall() {
         // An outage swap that carried the held place arms the same catch-up once the fresh item
         // plays: after the AE#454 fallback seek it may replay, so that seek cannot retire it.
@@ -597,7 +598,9 @@ extension AetherEngine {
         guard let host = nativeHost, host.itemGeneration == pending.item,
               currentSeekGeneration == pending.seek, shouldCatchUpLive,
               !isSeeking, !host.seekInFlight, let duration = liveTargetDurationSeconds,
-              currentTime - pending.held <= duration else {
+              !LiveReloadPolicy.stallCatchUpExpired(
+                  held: pending.held, playhead: currentTime, targetDuration: duration,
+                  backlogResident: liveCatchUpTarget(after: currentTime) != nil) else {
             pendingLiveCatchUp = nil
             return
         }

@@ -28,6 +28,12 @@ struct LiveLoopbackRecoveryTests {
         #expect(LiveReloadPolicy.stallStartsAtEdge(playhead: 5.88, ceiling: 6, targetDuration: 3))
         #expect(LiveReloadPolicy.stallStartsAtEdge(playhead: 3, ceiling: 6, targetDuration: 3))
         #expect(!LiveReloadPolicy.stallStartsAtEdge(playhead: 20, ceiling: 60, targetDuration: 3))
+        // AE#1328: a quiet source retires after one segment of playback; a backlog already in the
+        // cache waits for AVPlayer's edge, up to four segments.
+        #expect(!LiveReloadPolicy.stallCatchUpExpired(held: 5.9, playhead: 8.5, targetDuration: 3, backlogResident: false))
+        #expect(LiveReloadPolicy.stallCatchUpExpired(held: 5.9, playhead: 9.9, targetDuration: 3, backlogResident: false))
+        #expect(!LiveReloadPolicy.stallCatchUpExpired(held: 5.9, playhead: 9.9, targetDuration: 3, backlogResident: true))
+        #expect(LiveReloadPolicy.stallCatchUpExpired(held: 5.9, playhead: 18.5, targetDuration: 3, backlogResident: true))
         #expect(LiveResumeClamp(skippedSeconds: 1, behindLiveSeconds: 0).cause == .pause)
     }
 
