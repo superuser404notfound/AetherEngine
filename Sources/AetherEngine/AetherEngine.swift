@@ -6563,6 +6563,7 @@ public final class AetherEngine: ObservableObject {
             preferredLanguages: options.preferredAudioLanguages,
             prefersObjectAudio: Self.prefersObjectAudio(options),
             rendersDTSX: options.rendersDTSXObjectAudio,
+            prefersLossless: options.audioBridgeMode == .lossless,
             defaultIndex: probedDefaultAudioIndex
         ) ?? (probeOpened ? nil : audioSourceStreamIndex)
         let resolvedInitialAudio = selectedAudio ?? probedDefaultAudioIndex

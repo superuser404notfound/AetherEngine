@@ -408,7 +408,7 @@ extension AetherEngine {
         selectAudioIndex(
             tracks: tracks, override: nil, preferredLanguages: options.preferredAudioLanguages,
             prefersObjectAudio: prefersObjectAudio(options), rendersDTSX: options.rendersDTSXObjectAudio,
-            defaultIndex: defaultIndex) ?? defaultIndex
+            prefersLossless: options.audioBridgeMode == .lossless, defaultIndex: defaultIndex) ?? defaultIndex
     }
 
     /// The warm, the open and the route check, all off the main actor. The open runs on the blocking

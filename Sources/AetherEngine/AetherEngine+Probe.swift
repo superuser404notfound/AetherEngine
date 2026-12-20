@@ -832,6 +832,7 @@ extension AetherEngine {
         preferredLanguages: [String],
         prefersObjectAudio: Bool = false,
         rendersDTSX: Bool = true,
+        prefersLossless: Bool = false,
         defaultIndex: Int32 = -1
     ) -> Int32? {
         // Explicit host override wins, but only when it names a real audio track (else fall through).
@@ -844,13 +845,15 @@ extension AetherEngine {
         }
         // AE#919: within a language the programme mix wins over audio description and commentary, which a
         // file may list first. #731: with object rendering on, TrueHD Atmos and DTS:X keep their heights,
-        // which no other track of the same language does better, so they win the remaining ties. Never
+        // which no other track of the same language does better, so they win the remaining ties. AE#1303:
+        // under the lossless bridge a lossy track then yields to a lossless one of its own dub. Never
         // across a language.
         let secondaryRank: (Int) -> Int = { index in
             let track = tracks[index]
             let descriptorRank = track.isVisualImpaired || track.isCommentary ? 1 : 0
             let atmosRank = prefersObjectAudio && !isRenderableObjectAudio(track) ? 1 : 0
-            return descriptorRank * 2 + atmosRank
+            let lossyRank = prefersLossless && Self.yieldsToLosslessTrack(track, in: tracks) ? 1 : 0
+            return descriptorRank * 4 + atmosRank * 2 + lossyRank
         }
         // Each preference is scanned across all tracks in order, so an earlier preference on a later
         // track still beats a later preference on an earlier track. Within one preference the most
@@ -887,6 +890,40 @@ extension AetherEngine {
         guard let atmos = candidates.min(by: { $0.rank < $1.rank })?.track else { return nil }
         return Int32(atmos.id)
     }
+
+    /// AE#1303: a lossy track that a lossless track of the same dub replaces under `.lossless`. The lossless
+    /// one must carry at least as many channels, so a TrueHD 2.0 never beats an AAC 5.1. E-AC-3 JOC keeps
+    /// its heights on the stream copy, which no channel bridge gives back, so it never yields.
+    nonisolated static func yieldsToLosslessTrack(_ track: TrackInfo, in tracks: [TrackInfo]) -> Bool {
+        guard !isLosslessAudio(track), !track.isAtmos else { return false }
+        return tracks.contains { other in
+            guard isLosslessAudio(other), !other.isCommentary, !other.isVisualImpaired,
+                  other.channels >= track.channels else { return false }
+            // Same dub test as the object-audio fallback below: es-ES and es-419 are two dubs.
+            guard let language = track.language,
+                  let rank = languageMatchRank(other.language, language, kind: .audio) else { return false }
+            return rank / 3 < 2 && rank % 3 < 2
+        }
+    }
+
+    /// Whether the track's codec carries the master losslessly. `codec` is the decoder's name; DTS counts
+    /// only as DTS-HD MA, since a plain DTS, DTS-HD HRA or DTS Express track is lossy.
+    nonisolated static func isLosslessAudio(_ track: TrackInfo) -> Bool {
+        let codec = track.codec.lowercased()
+        if codec.hasPrefix("pcm_") { return true }
+        switch codec {
+        case "truehd", "mlp", "flac", "alac", "wavpack", "tta":
+            return true
+        case "dca", "dts":
+            return dtsMasterAudioProfileNames.contains(track.profile ?? "")
+        default:
+            return false
+        }
+    }
+
+    nonisolated private static let dtsMasterAudioProfileNames = Set(
+        [AV_PROFILE_DTS_HD_MA, AV_PROFILE_DTS_HD_MA_X, AV_PROFILE_DTS_HD_MA_X_IMAX]
+            .compactMap { VideoStreamFormat.profileName(codecID: AV_CODEC_ID_DTS, profile: $0) })
 
     /// TrueHD that FFmpeg marked Atmos while probing (mlpdec sets the profile from the major sync), and
     /// not a commentary or an audio description. `TrackInfo.isAtmos` stays the E-AC-3 JOC answer it is
