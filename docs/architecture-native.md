@@ -494,6 +494,7 @@ So a VOD serve still running at 2 s sends the response headers early: a `200` wi
 - The `#35` readiness gate never holds such a death: its poll only sees `item.status == .failed`, and this death leaves the status at `readyToPlay`. While the gate runs, the decision waits for it, because the gate may still replace the item.
 - A repeat death of the same item joins the running window instead of restarting it, so a source that dies every few seconds is still decided.
 - The engine confirms the death through the same deferred window as the `.failed` KVO. It then reloads the item through the stage-2 chain (the engine's item-reload recovery) with the pause guard bypassed.
+- The reload aims at the item's rendered position. An item that died before its first frame reads 0 there, so it aims at the position the session was rebuilt for instead (`itemDeathPosition`). An audio switch whose new item failed used to start the title over (AE#1338).
 - `ItemDeathReviveGate` caps this at 3 attempts per dead spot. Playback progress, or a user seek away, restores the budget.
 - The fresh item resumes only if the host's play intent says the viewer was playing. A paused title whose item dies (a tvOS screensaver taking the display is one way) is reloaded and stays paused.
 

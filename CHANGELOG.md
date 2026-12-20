@@ -163,6 +163,11 @@ the public-API contract.
 
 ### Fixed
 
+- **An item that dies right after an audio switch revives where the switch was (AE#1338, found by
+  JordanDelorme).** The new item failed before its first frame, read position 0, and every revive reloaded it
+  from the start, so the title came back far from where the viewer was. It now revives at the position the
+  session was rebuilt for.
+
 - **An audio switch decides bitstream passthrough again (tvOS, AE#1338, found by JordanDelorme).** A title that
   started on a decoded track played native, and every later switch stayed there: a DTS-HD track the host allows
   as bitstream decoded too. The switch now moves to the software host for a track the host lets through, unless
