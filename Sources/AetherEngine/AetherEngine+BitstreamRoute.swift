@@ -59,6 +59,13 @@ extension AetherEngine {
     /// transcoded session, or any session but a picture on the native host: the software host decides in
     /// its factory, and an audio-only session keeps its own host. The native item pauses before tvOS is
     /// asked, so the probe's session calls do not land under audio that is still playing.
+    /// Where an audio switch rebuilds: the software host when the host prefers it, when the new track goes
+    /// as bursts (AE#1338), or when the AirPlay transcode no longer applies.
+    nonisolated static func audioSwitchTargetsSoftwarePath(preferenceRoutesSoftware: Bool, switchSendsBitstream: Bool,
+                                                           transcodeDropped: Bool) -> Bool {
+        preferenceRoutesSoftware || switchSendsBitstream || transcodeDropped
+    }
+
     func audioSwitchTakesBitstream(to streamIndex: Int32?, onNativeVideoHost: Bool, transcodes: Bool) async -> Bool {
         guard onNativeVideoHost, !transcodes, loadedOptions.sendsAnyBitstream, !loadedOptions.isLive,
               let streamIndex, let track = audioTracks.first(where: { $0.id == Int(streamIndex) }),
@@ -71,7 +78,9 @@ extension AetherEngine {
             return false
         }
         nativeHost?.pause()
-        await resolveBitstreamContinuousAudio()
+        // The load's answer stands: a paused AVPlayer can still hold its MAT link, which reads like the
+        // setting, so asking again here would keep the AE#1302 case native.
+        if bitstreamContinuousAudio == nil { await resolveBitstreamContinuousAudio() }
         await checkBitstreamTransport(for: bitstreamPolicy.candidate(for: track),
                                       sourceSampleRate: track.sampleRate > 0 ? track.sampleRate : 48_000)
         guard let codec = bitstreamPolicy.codec(for: track) else { return false }

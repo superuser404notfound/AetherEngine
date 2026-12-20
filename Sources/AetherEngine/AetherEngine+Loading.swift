@@ -3344,8 +3344,9 @@ extension AetherEngine {
                     .refuses(codec, at: Self.monotonicSeconds()) ?? false
             } ?? false)
         let preservedTranscodeReceiverAtLoad = preservedVideoTranscode != nil ? transcodeRouteReceiverAtLoad : nil
-        let targetSoftwarePath = preferenceRoutesSoftware || switchSendsBitstream
-            || (sessionTranscode != nil && preservedVideoTranscode == nil)
+        let targetSoftwarePath = Self.audioSwitchTargetsSoftwarePath(
+            preferenceRoutesSoftware: preferenceRoutesSoftware, switchSendsBitstream: switchSendsBitstream,
+            transcodeDropped: sessionTranscode != nil && preservedVideoTranscode == nil)
         if sessionTranscode != nil, preservedVideoTranscode == nil {
             EngineLog.emit("[AirPlay] reload: the transcode route no longer applies to this session; "
                            + "rebuilding on the software host", category: .engine)
