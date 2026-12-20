@@ -21,6 +21,19 @@ struct Issue93ItemDeathReviveTests {
         #expect(AetherEngine.itemDeathPosition(rendered: 0, session: 0) == 0)
     }
 
+    @Test("the session's display position moves to the item axis like a seek")
+    func sessionPositionOnItemAxis() {
+        // A title whose PTS start at 10 s, played from a playlist shifted by 4 s.
+        #expect(AetherEngine.itemDeathSessionItemSeconds(display: 181.94, isLive: false,
+                                                         origin: 10, playlistShift: 4) == 187.94)
+        #expect(AetherEngine.itemDeathSessionItemSeconds(display: 181.94, isLive: false,
+                                                         origin: 0, playlistShift: 0) == 181.94)
+        #expect(AetherEngine.itemDeathSessionItemSeconds(display: 1, isLive: false,
+                                                         origin: 0, playlistShift: 4) == 0)
+        #expect(AetherEngine.itemDeathSessionItemSeconds(display: 42, isLive: true,
+                                                         origin: 10, playlistShift: 4) == 42)
+    }
+
     // MARK: - ItemDeathReviveGate
 
     @Test("admits reloads up to the cap at a frozen position")

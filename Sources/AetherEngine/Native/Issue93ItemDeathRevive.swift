@@ -43,6 +43,15 @@ extension AetherEngine {
         rendered.isFinite && rendered > 0 ? rendered : max(0, session.isFinite ? session : 0)
     }
 
+    /// The session's position, which is on the display axis, moved to the item axis the revive reloads
+    /// on, the way a seek moves it. Live has no origin or shift.
+    nonisolated static func itemDeathSessionItemSeconds(display: Double, isLive: Bool,
+                                                        origin: Double, playlistShift: Double) -> Double {
+        isLive ? display
+            : vodItemSeekTarget(sourceSeconds: PresentationAxis.source(displayTime: display, origin: origin),
+                                playlistShift: playlistShift)
+    }
+
     /// Pure decision: may a stalled-consumer recovery (nudge / stage-2 reload) act on a consumer
     /// whose `timeControlStatus` is `.paused`? A genuine user pause must never be fought; the
     /// item-death escalation bypasses the guard because `failedToPlayToEndTime` parks the dead
