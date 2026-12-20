@@ -57,7 +57,8 @@ the public-API contract.
 ### Changed
 
 - **Bitstream passthrough starts about 5 s sooner, and Remote IO idles on zeros (tvOS, AE#1302).** Through Remote IO
-  the MAT detour (4 s) and its 2 s settle are gone, a 0.5 s settle stays for the sample rate. The first burst goes out
+  the MAT detour (4 s) and its 2 s settle are gone for stereo, a 0.5 s settle stays for the sample rate (eight
+  channels keep 2 s). The first burst goes out
   0.6 to 0.8 s after the session is active instead of 6.2 s, and a Sonos Beam locked on DTS, AC-3 and E-AC-3 at
   every start, pause and seek, also right after the Apple TV slept. Remote IO's idle frames (a pause, up to the next
   preamble after a seek) are zeros instead of pause bursts, which a Samsung HW-Q990F clicked on and two Denons

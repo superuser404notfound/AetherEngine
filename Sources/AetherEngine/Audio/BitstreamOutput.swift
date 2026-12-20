@@ -37,9 +37,12 @@ enum BitstreamOutput {
     /// path, and it cost 4 s of every start. AETHER_BITSTREAM_MAT_DETOUR=<detour ms>,<settle ms> sets
     /// both for a receiver test (4000,2000 is the renderer's pair).
     @MainActor static var resetSeconds: Double = detourOverride?.detour ?? (stereoOnRemoteIO ? 0 : 4)
-    /// The pause before the first burst: after the detour 1 s and 3 s worked, none did not. Without a
-    /// detour it only lets the sample rate change land.
+    /// The pause before the first stereo burst: after the detour 1 s and 3 s worked, none did not. Without
+    /// a detour it only lets the sample rate change land. Eight channels keep `eightChannelSettleSeconds`.
     @MainActor static var settleSeconds: Double = detourOverride?.settle ?? (stereoOnRemoteIO ? 0.5 : 2)
+
+    /// Eight channels never had a detour, and 0.5 s was only measured on stereo transports.
+    static let eightChannelSettleSeconds: Double = 2
 
     private static var stereoOnRemoteIO: Bool {
         #if os(iOS) || os(tvOS)
@@ -151,7 +154,8 @@ enum BitstreamOutput {
         do { try session.setPreferredSampleRate(Double(transport.sampleRate)) } catch {
             EngineLog.emit("[Passthrough] sample rate \(transport.sampleRate) refused: \(error)", category: .engine)
         }
-        try? await Task.sleep(nanoseconds: UInt64(settleSeconds * 1_000_000_000))
+        let settle = transport.channels > 2 ? eightChannelSettleSeconds : settleSeconds
+        try? await Task.sleep(nanoseconds: UInt64(settle * 1_000_000_000))
         let rate = Int(session.sampleRate.rounded())
         let channels = session.outputNumberOfChannels
         let ready = rate == transport.sampleRate && channels >= transport.channels
