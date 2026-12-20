@@ -97,7 +97,13 @@ extension AVIOReader {
 
     // MARK: - Streaming Download (background)
 
-    func startStreamingDownload() {
+    func startStreamingDownload() throws {
+        // A failed range open must not bypass the one-request rule via an unranged GET.
+        if readsStoreOnly {
+            markClosed()
+            close()
+            throw AVIOReaderError.sideFetchForbidden
+        }
         prefetchQueue.async { [weak self] in
             self?.streamDownloadSync()
         }
@@ -127,6 +133,23 @@ extension AVIOReader {
         let lease = OriginRequestBudget.Lease(streamTicket)
         defer { lease.release() }
 
+        // Shared source bytes: this GET is the session's one request. Its bytes go to the store
+        // under a claim from byte 0, so side readers follow them and never ask the origin themselves.
+        // Only playback can declare the source sequential for the rest of the session.
+        let byteStore = storePriority == .playback ? sourceByteStore : nil
+        if let byteStore {
+            byteStore.forbidSideFetches()
+            let claim = byteStore.claimForFetch(at: 0, end: nil, label: label, priority: .playback, preempt: {})
+            streamLock.withLock { streamClaim = claim; streamStoreAdmitted = false }
+        }
+        defer {
+            let claim: SourceByteStore.Claim? = streamLock.withLock {
+                defer { streamClaim = nil }
+                return streamClaim
+            }
+            if let claim { byteStore?.release(claim) }
+        }
+
         let semaphore = DispatchSemaphore(value: 0)
 
         let delegate = StreamingDelegate(
@@ -141,8 +164,19 @@ extension AVIOReader {
                 }
                 let expected = response.expectedContentLength
                 guard expected > 0 else { return }
+                // The store keeps the bytes only of an answer from byte 0 whose length it can check.
+                let admitted = byteStore.flatMap { store in
+                    (response as? HTTPURLResponse).flatMap { http in
+                        Self.sizeFromResponse(http, requestedOffset: 0).map { total in
+                            store.admitResponse(
+                                totalLength: total, etag: http.value(forHTTPHeaderField: "ETag"),
+                                lastModified: http.value(forHTTPHeaderField: "Last-Modified"))
+                        }
+                    }
+                } ?? false
                 self.streamLock.lock()
                 self.streamExpectedBytes = expected
+                self.streamStoreAdmitted = admitted
                 self.streamLock.unlock()
             },
             onRefused: { [weak self] status, respondedBy in
@@ -172,6 +206,8 @@ extension AVIOReader {
             // Owned bytes: the chunk is retained until it is consumed, and a delivery that still
             // references the transport's dispatch_data would pin its buffer for that long.
             let firstDelivery = self.streamBuffer.isEmpty && self.streamBytesRead == 0
+            let storeOffset = self.streamBytesRead + Int64(self.streamBuffer.count)
+            let storeClaim = self.streamStoreAdmitted ? self.streamClaim : nil
             self.streamBuffer.append(data.withUnsafeBytes { Data($0) })
             if firstDelivery { self.clearRecordedTransportFailure() }
             self.streamPeakBytes = max(self.streamPeakBytes, self.streamBuffer.count)
@@ -203,6 +239,10 @@ extension AVIOReader {
                 toSuspend?.suspend()
             }
             self.addBytesFetched(data.count)
+            if let storeClaim, let byteStore {
+                // One GET cannot skip ahead, so a stop answer is moot: the bytes go on regardless.
+                data.withUnsafeBytes { _ = byteStore.write($0, at: storeOffset, claim: storeClaim) }
+            }
             self.streamDataReady.signal()
         } onComplete: { [weak self] error in
             lease.release()

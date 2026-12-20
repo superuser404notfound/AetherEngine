@@ -38,6 +38,22 @@ the public-API contract.
   file and pass it as `declaredPictureArea` next time. On a 1920x1080 test file with 132 lines of bars the
   survey settled on exactly 1920x816. `aetherctl serve --detect-picture-area` runs the same survey.
 
+- **`aetherctl play` names who downloaded what.** The tick line has a `bytes=[...]` field and the run ends with a
+  `bytes:` line: the network bytes each source reader pulled, by label (`pump`, `prefetch`, `subs`, ...). Before, only
+  the pump's bytes were reported, so a second download of the same source by a side reader was visible only in the
+  origin's own log. `Scripts/slowrange.py` now names the start offset of a body the client closed, so unique bytes can
+  be counted from its log.
+
+- **`LoadOptions.sharesSourceBytes` (default off): one download per source byte.** Every reader of a session downloads
+  its own copy of the source. At the default subtitle reach, an embedded subtitle on a remote file still downloads the
+  video a second time (#1015; reach 0 avoids it only by turning the forward prefetch off), and the attachment read,
+  the Atmos pass, the I-frame reader and every reopen add more. With the option on, the session keeps the bytes it
+  fetched and every reader reads them before it asks the origin. On a held connection at 18 Mbit/s with subtitles and
+  seeks, a session fetches 210 MB instead of 290 MB and rebuffers 9.2 s instead of 27.0 s. Memory stays inside
+  `sourceByteStoreMemoryBytes` (64 MiB on iOS, tvOS and visionOS, 256 MiB on macOS), and evicted blocks move into the
+  session cache folder, inside its budget. With the option off nothing changes. See
+  [docs/api.md](docs/api.md#sharessourcebytes).
+
 ### Changed
 
 - **A language pick prefers lossless audio under `audioBridgeMode = .lossless` (AE#1303, proposed by secunit404).**

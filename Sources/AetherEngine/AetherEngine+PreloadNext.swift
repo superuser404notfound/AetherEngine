@@ -294,6 +294,15 @@ extension AetherEngine {
             channelLayout: PreloadChannelLayout(channels: layout.nb_channels, mask: mask))
     }
 
+    /// The same profile `load` opens with (probe budget, sequential origin, decryption, session headers).
+    /// An item that brings its own headers opens with them instead of the session's store. The session's
+    /// source byte store holds the playing item's bytes, and the next item is another source, so it opens
+    /// without one (`LoadOptions.sharesSourceBytes`).
+    func preloadOpenProfile(options: LoadOptions, itemHeaders: RequestHeaderStore?) -> DemuxerOpenProfile {
+        let profile = playbackOpenProfile(options: options).withSourceByteStore(nil)
+        return itemHeaders.map { profile.withRequestHeaders($0) } ?? profile
+    }
+
     private func startPreparation(_ item: PreloadItem) {
         preloadPreparationCounter &+= 1
         let id = preloadPreparationCounter
@@ -306,11 +315,8 @@ extension AetherEngine {
         // or route change that rebuilt nothing leaves behind the live one. Any other item loads fresh at
         // the end and meets the live policy there.
         let passthrough = currentHost == .ffmpeg ? (audioHost?.bitstreamPassthrough ?? bitstreamPolicy) : bitstreamPolicy
-        // The same profile `load` opens with (probe budget, sequential origin, decryption, session headers).
-        // An item that brings its own headers opens with them instead of the session's store.
         let itemHeaders = item.httpHeaders.isEmpty ? nil : RequestHeaderStore(item.httpHeaders)
-        let profile = itemHeaders.map { playbackOpenProfile(options: options).withRequestHeaders($0) }
-            ?? playbackOpenProfile(options: options)
+        let profile = preloadOpenProfile(options: options, itemHeaders: itemHeaders)
         let observer = preloadPreparationObserverForTesting
         if let reason = Self.preloadDeclineReason(url: item.url, options: options) {
             // No probe, no reopen and no warm. Each is one more request on an origin that takes one at a
@@ -577,6 +583,9 @@ extension AetherEngine {
             sessionRequestHeaders = store
             relayCredentialRefusals(of: store)
         }
+        // The old item's source bytes are no use to the new one. Its reader opened without a store, so the
+        // fresh one serves what opens from here on (a reload, for example).
+        makeSourceByteStoreIfShared(url: handover.item.url, options: loadedOptions)
         setLoadedNormalizationGain(handover.item.normalizationGainDB)
         // A host declared it for the item that ended. Left in place, the duration sink writes it back over
         // the new item's own whenever its host republishes a duration.

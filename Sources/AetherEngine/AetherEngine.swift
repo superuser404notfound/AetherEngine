@@ -3357,6 +3357,11 @@ public final class AetherEngine: ObservableObject {
     /// replaced in place by `updateRequestHeaders(_:)`.
     var sessionRequestHeaders = RequestHeaderStore([:])
 
+    /// `LoadOptions.sharesSourceBytes`: the session's store of source bytes, shared by the playback
+    /// reader, the subtitle forward prefetcher and every reopen. Made per load by
+    /// `makeSourceByteStoreIfShared`, kept across restarts and reloads, ended by `endSourceByteStore`.
+    var sourceByteStore: SourceByteStore?
+
     /// AE#792: the audio-only session is an `AVPlayer` item, whose request headers AVFoundation fixed
     /// at asset creation. Reset by every load.
     var audioSessionRequestsOwnedByAVFoundation = false
@@ -5713,7 +5718,8 @@ public final class AetherEngine: ObservableObject {
                     try await loadSession(
                         source: source, startPosition: startPosition, options: options,
                         audioSourceStreamIndex: audioSourceStreamIndex, discTitleID: discTitleID,
-                        discPlaylist: discPlaylist, attempt: attempt)
+                        discPlaylist: discPlaylist, attempt: attempt,
+                        keepsSourceByteStore: enteredAsRebuild)
                 }
             } onCancel: {
                 Task { @MainActor [weak self] in self?.abandonCancelledLoad(attempt) }
@@ -5798,6 +5804,7 @@ public final class AetherEngine: ObservableObject {
             mediaServicesWereReset: mediaServicesResetPending)
         stopInternal(resetDisplayCriteria: false, keepNativeHost: keepNativeHost,
                      keepCurrentItem: keepNativeHost && pendingInPlaceItemHandover)
+        endSourceByteStore()
         pendingInPlaceItemHandover = false
         state = .idle
         startupProgress = nil
@@ -5815,7 +5822,8 @@ public final class AetherEngine: ObservableObject {
         audioSourceStreamIndex: Int32?,
         discTitleID: Int?,
         discPlaylist: String? = nil,
-        attempt: LoadAttempt
+        attempt: LoadAttempt,
+        keepsSourceByteStore: Bool = false
     ) async throws -> SourceProbe? {
         var source = source
         // AE#1171: a folder that reads only its preferred playlist has a one-title list, and every later
@@ -5935,6 +5943,8 @@ public final class AetherEngine: ObservableObject {
         // one already running rather than starting a second.
         let startupGen = beginStartupProgress()
         // For custom sources this is a synthetic placeholder; all I/O runs against the preopened probe demuxer.
+        let priorURL = loadedURL
+        let wasCustomSource = isCustomSource
         let url: URL
         switch source {
         case .url(let u):
@@ -5977,6 +5987,9 @@ public final class AetherEngine: ObservableObject {
                 ingest.setJoinsAtPlaylistStart(options.liveJoinsAtPlaylistStart)
             }
         }
+        makeSourceByteStoreIfShared(
+            url: url, options: options,
+            keepExisting: keepsSourceByteStore && !wasCustomSource && priorURL == url)
         // AE#1129: after the host limit above, which decides whether this origin takes a second reader.
         attachmentReadPlan = resolveAttachmentReadPlan(options: options, url: url)
         // #170: the carryover is consumed by THIS load only (registration site below, or never on
@@ -9155,6 +9168,7 @@ public final class AetherEngine: ObservableObject {
         stopInternal(resetDisplayCriteria: resetDisplayCriteria,
                      finalTeardown: finalTeardown ?? resetDisplayCriteria,
                      cacheCleanupReason: .sessionStopped)
+        endSourceByteStore()
         state = .idle
         // #361: the sequence ends here without ever reaching its last checkpoint, which is the whole
         // point: nothing about a stop should read as a finished startup. Cleared in stop() and not in
@@ -11017,6 +11031,7 @@ public final class AetherEngine: ObservableObject {
         playbackPanelProbe = nil
         airPlayServedMasterToReceiver = false
         extractorYieldState.deactivate()
+        sideReaderLinkGate.setVideoBufferedAhead(nil)
         setPendingRecoverySeekTarget(nil)
         // #127: readiness + deferred host seeks are session-scoped; the host-side sink can't clear them
         // once nativeCancellables are gone.

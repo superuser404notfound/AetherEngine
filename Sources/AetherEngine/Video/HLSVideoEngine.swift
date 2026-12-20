@@ -1685,6 +1685,9 @@ public final class HLSVideoEngine: @unchecked Sendable {
     public var onSessionCacheStatusChanged: (@Sendable (SessionCacheStatus) -> Void)?
     /// #687: this session's entry in the process-wide ledger, released on `stop()`.
     private var retentionClaim: RetentionClaims.Claim?
+    /// Shared source bytes: links the session's byte store disk tier to `cache`'s folder
+    /// and budget; detached in `stop()` before `cache.close()` deletes the directory.
+    private var storeDiskLink: SourceByteStoreDiskLink?
 
     /// Clamp for `forwardWindowSegments`: below 4 the window would undercut AVPlayer's own ~5-7-segment
     /// prefetch and starve it (see `LiveWindowSizing.minSafeSegments`). The 2700 ceiling (~3 h at 4 s
@@ -1911,7 +1914,13 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// `.livePlayback` for live sessions and `.playback` for VOD, unless the caller set
     /// `LoadOptions.probesize` / `maxAnalyzeDuration`. Read in the `+LiveReopen` extension, so it
     /// cannot be file-private.
-    let openProfile: DemuxerOpenProfile
+    private(set) var openProfile: DemuxerOpenProfile
+
+    /// Installed before start, like requestHeaders. Companion audio has its own byte offsets.
+    func installSourceByteStore(_ store: SourceByteStore?) {
+        openProfile.sourceByteStore = store
+    }
+
     /// Open profile for `openCompanionAudio`: `.liveHLSAudioIngest` when backed by `HLSLiveIngestReader`
     /// (with caller overrides preserved), matching `openProfile` otherwise.
     let companionOpenProfile: DemuxerOpenProfile
@@ -1930,6 +1939,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
             .withTailPrefetchBytes(openProfile.avioTailPrefetchBytes)
             .withUntaggedVideoColor(openProfile.untaggedVideoColor)
             .withDecryption(openProfile.decryption)
+            // A restart at a keyframe inside delivered bytes reads them from the session's store.
+            .withSourceByteStore(openProfile.sourceByteStore)
             .withDiagnosticContext(openProfile.diagnosticContext)
             .withSequentialOrigin(sequentialOrigin, declaredDuration: declaredDurationSeconds)
             .withHeldSourceConnection(heldSourceConnection)
@@ -2636,6 +2647,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         let budget = resolvedBudget ?? Self.resolveSessionCacheBudget(
             requestedBytes: nil, volumeAvailableBytes: availableBytes, capRelaxed: capRelaxed)
         let retentionBudget = claim.bytes
+        let storeDiskLink = SourceByteStoreDiskLink.Slot()
         let segmentCache = SegmentCache(
             forwardWindow: forwardWindowSegments,
             backwardWindow: backwardWindowSegments,
@@ -2644,14 +2656,27 @@ public final class HLSVideoEngine: @unchecked Sendable {
             hardDiskLimitBytes: isLiveSession ? nil : sessionCacheHardLimitBytes,
             freeDiskReserveBytes: sessionCacheFreeReserveBytes,
             nativeLiveDVRPolicy: isLiveSession ? nativeLiveDVRPolicy : nil,
-            onResidentSetChanged: { [weak self] in self?.noteResidentSetChanged() }
+            onResidentSetChanged: { [weak self] in
+                storeDiskLink.value?.refresh()
+                self?.noteResidentSetChanged()
+            }
         )
-        claim.track { [weak segmentCache] in segmentCache?.totalBytes ?? 0 }
+        // Shared source bytes: the store's disk tier lives in this cache's folder, on what
+        // the segments leave of the retention budget. Not for live: its window moves.
+        // Only the segment writer participates in hard admission and free-space checks.
+        // Keep source bytes in memory when either protection is requested.
+        if !isLiveSession, sessionCacheHardLimitBytes == nil, sessionCacheFreeReserveBytes == 0,
+           let byteStore = openProfile.sourceByteStore, byteStore.isEnabled {
+            storeDiskLink.value = SourceByteStoreDiskLink(store: byteStore, cache: segmentCache,
+                                                          budgetBytes: retentionBudget)
+        }
+        claim.track { [weak segmentCache] in (segmentCache?.totalBytes ?? 0) + (storeDiskLink.value?.diskBytes ?? 0) }
         restartLock.lock()
         self.retentionBudgetBytes = retentionBudget
         self.sessionCacheVolumeSafetyLimitBytes = budget.volumeSafetyLimitBytes
         self.sessionCacheBaseEffectiveBytes = min(retentionBudget, budget.baseEffectiveBytes)
         self.retentionClaim = claim
+        self.storeDiskLink = storeDiskLink.value
         self.cache = segmentCache
         restartLock.unlock()
         onSessionCacheStatusChanged?(sessionCacheStatus())
@@ -4373,6 +4398,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
         sessionEpoch &+= 1
         retentionClaim?.release()
         retentionClaim = nil
+        let diskLink = storeDiskLink
+        storeDiskLink = nil
         let p = producer
         producer = nil
         liveRecoveryProducer = nil
@@ -4450,6 +4477,10 @@ public final class HLSVideoEngine: @unchecked Sendable {
         d?.markClosed()
         sd?.markClosed()
         preopened?.markClosed()
+        // Shared source bytes: detach the disk tier before detached cleanup closes the
+        // segment cache and deletes its session folder, so its resident-set callback cannot clobber
+        // a replacement session's allowance and no disk reads or spills touch the deleted directory.
+        diskLink?.detach()
 
         // Detached cleanup: producer waitForFinish must precede demuxer/cache/server close
         // (pump accesses them during unwind). ownedParams released last (pump read them).
@@ -4568,6 +4599,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             size: Int(cfg.codecpar.pointee.extradata_size))
         let url = sourceURL, headers = sourceHTTPHeaders, headerStore = requestHeaders
         let decryption = openProfile.decryption
+        let byteStore = openProfile.sourceByteStore
         let reader = IFrameSideReader(
             open: { dem in
                 if let custom {
@@ -4576,7 +4608,10 @@ public final class HLSVideoEngine: @unchecked Sendable {
                 } else {
                     try dem.open(url: url, extraHeaders: headers,
                                  profile: DemuxerOpenProfile.iFrameSideDemuxer.withRequestHeaders(headerStore)
-                                    .withDecryption(decryption),
+                                    .withDecryption(decryption)
+                                    // Shared source bytes: keyframes the session holds are
+                                    // store hits, and fetched ones are there for the pump.
+                                    .withSourceByteStore(byteStore),
                                  isLive: false)
                 }
             },

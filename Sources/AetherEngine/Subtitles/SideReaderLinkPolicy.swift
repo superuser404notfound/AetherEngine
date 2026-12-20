@@ -39,10 +39,18 @@ enum SideReaderLinkPolicy {
     /// never trips it and only a stuck signal does.
     static let maxYieldSeconds: Double = 60
 
+    /// Shared source bytes (spec, Link sharing rule 3): with a session byte store the valve fires only
+    /// while the video has at least this much buffered ahead, the floor the keyframe still ladder
+    /// uses. A valve that fires during a stall takes half the link from a video path that is not
+    /// parked because it cannot keep up; measured without the store this alone moved the 3 Mbit/s
+    /// subtitled case from 46.3 s to 51.8 s reached (rejected option E).
+    static let valveVideoLeadFloorSeconds: Double = KeyframeStillLadder.minimumForwardBufferSeconds
+
     /// Whether the side reader must leave the link to the video path right now.
     ///
     /// Ordered so each rule is decidable on its own:
-    /// 1. the cap fires first, because its whole purpose is to override a signal that is not clearing
+    /// 1. the cap fires first, because its whole purpose is to override a signal that is not clearing,
+    ///    unless a `valveVideoLeadFloor` is set and the video is known to have less than it buffered
     /// 2. a seek in flight yields unconditionally: the landing budget is what this exists to protect
     /// 3. inside its anchor grace the reader fetches, so a fresh selection is not left with an empty
     ///    store on a busy link
@@ -52,12 +60,23 @@ enum SideReaderLinkPolicy {
         videoProducing: Bool,
         inAnchorGrace: Bool,
         yieldedSeconds: Double,
-        maxYieldSeconds: Double = SideReaderLinkPolicy.maxYieldSeconds
+        maxYieldSeconds: Double = SideReaderLinkPolicy.maxYieldSeconds,
+        valveVideoLeadFloor: Double? = nil,
+        videoBufferedAheadSeconds: Double? = nil
     ) -> Bool {
-        if yieldedSeconds >= maxYieldSeconds { return false }
+        if yieldedSeconds >= maxYieldSeconds,
+           valveMayFire(floor: valveVideoLeadFloor, videoBufferedAheadSeconds: videoBufferedAheadSeconds) {
+            return false
+        }
         if seeking { return true }
         if inAnchorGrace { return false }
         return videoProducing
+    }
+
+    /// Rule 3: no floor (no store), or an unknown video lead, keeps the valve as it was.
+    static func valveMayFire(floor: Double?, videoBufferedAheadSeconds: Double?) -> Bool {
+        guard let floor, let ahead = videoBufferedAheadSeconds else { return true }
+        return ahead >= floor
     }
 }
 
@@ -70,6 +89,7 @@ final class SideReaderLinkGate: @unchecked Sendable {
     private let lock = NSLock()
     private var seeking = false
     private var producingCount = 0
+    private var videoBufferedAhead: Double?
 
     init() {}
 
@@ -94,6 +114,20 @@ final class SideReaderLinkGate: @unchecked Sendable {
         lock.unlock()
     }
 
+    /// The contiguous video buffer ahead of the playhead, nil when unknown (no native session, a seek
+    /// pending). Fed by the engine's 1 Hz still-ladder tick; read by the valve's rule 3.
+    func setVideoBufferedAhead(_ seconds: Double?) {
+        lock.lock()
+        videoBufferedAhead = seconds
+        lock.unlock()
+    }
+
+    var videoBufferedAheadSeconds: Double? {
+        lock.lock()
+        defer { lock.unlock() }
+        return videoBufferedAhead
+    }
+
     var state: (seeking: Bool, videoProducing: Bool) {
         lock.lock()
         defer { lock.unlock() }
@@ -107,6 +141,11 @@ final class SideReaderLinkGate: @unchecked Sendable {
 /// drive every rule without an engine, a producer or a network.
 struct SideReaderLinkArbiter: Sendable {
     let state: @Sendable () -> (seeking: Bool, videoProducing: Bool)
+    /// The video's buffered lead, for rule 3. Nil when the source does not know it.
+    var videoBufferedAhead: @Sendable () -> Double? = { nil }
+    /// Rule 3: set (to `SideReaderLinkPolicy.valveVideoLeadFloorSeconds`) when the session shares
+    /// source bytes; nil keeps the valve unconditional.
+    var valveVideoLeadFloor: Double?
     var anchorGraceSeconds: Double = SideReaderLinkPolicy.anchorGraceSeconds
     var maxYieldSeconds: Double = SideReaderLinkPolicy.maxYieldSeconds
     /// How long the reader keeps the link once the cap has fired, before it starts asking again.
@@ -119,6 +158,7 @@ struct SideReaderLinkArbiter: Sendable {
 
     init(gate: SideReaderLinkGate) {
         self.state = { gate.state }
+        self.videoBufferedAhead = { gate.videoBufferedAheadSeconds }
     }
 
     init(state: @escaping @Sendable () -> (seeking: Bool, videoProducing: Bool)) {
@@ -138,7 +178,17 @@ struct SideReaderLinkArbiter: Sendable {
             videoProducing: now.videoProducing,
             inAnchorGrace: inAnchorGrace,
             yieldedSeconds: yieldedSeconds,
-            maxYieldSeconds: maxYieldSeconds)
+            maxYieldSeconds: maxYieldSeconds,
+            valveVideoLeadFloor: valveVideoLeadFloor,
+            videoBufferedAheadSeconds: valveVideoLeadFloor == nil ? nil : videoBufferedAhead())
+    }
+
+    /// Whether a wait of `yieldedSeconds` is past the cap and the valve may fire now (rule 3).
+    func valveFires(yieldedSeconds: Double) -> Bool {
+        yieldedSeconds >= maxYieldSeconds
+            && SideReaderLinkPolicy.valveMayFire(
+                floor: valveVideoLeadFloor,
+                videoBufferedAheadSeconds: valveVideoLeadFloor == nil ? nil : videoBufferedAhead())
     }
 
     var pollSeconds: Double { Double(pollNanoseconds) / 1_000_000_000 }

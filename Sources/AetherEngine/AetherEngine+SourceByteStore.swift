@@ -1,0 +1,69 @@
+import Foundation
+
+/// `LoadOptions.sharesSourceBytes`: when the session makes its store of source bytes and when it
+/// ends it. The store itself is `SourceByteStore`; the readers find it on their open profile.
+extension AetherEngine {
+
+    /// Whether a load with these options on this URL gets a store. HTTP(S) VOD read by the engine's
+    /// own reader only: live windows move, a custom reader does its own I/O, and `nativeRemoteHLS`
+    /// hands the URL to AVPlayer. A `sequentialOrigin` or `heldSourceConnection` session gets one too:
+    /// its one request writes into it and side readers read only from it.
+    nonisolated static func sharesSourceBytes(url: URL, options: LoadOptions, isCustomSource: Bool) -> Bool {
+        guard options.sharesSourceBytes, !isCustomSource, !options.isLive, !options.nativeRemoteHLS
+        else { return false }
+        let scheme = url.scheme?.lowercased()
+        return scheme == "http" || scheme == "https"
+    }
+
+    /// Ends the previous load's store and makes this load's, when the options ask for one. Called
+    /// once per `load()`, before the first open, so every reader of the session finds it.
+    /// `keepExisting` reuses a live store for the same source across session-preserving reloads
+    /// (`reloadAtCurrentPosition`, software escalation, AirPlay swap).
+    func makeSourceByteStoreIfShared(url: URL, options: LoadOptions, keepExisting: Bool = false) {
+        // A validator rejection and a discovered one-request origin both belong to the
+        // session. Replacing a disabled store here would forget both.
+        if keepExisting, let existing = sourceByteStore,
+           Self.sharesSourceBytes(url: url, options: options, isCustomSource: isCustomSource) {
+            if Self.sideReadersReadStoreOnly(options) { existing.forbidSideFetches() }
+            return
+        }
+        endSourceByteStore()
+        guard Self.sharesSourceBytes(url: url, options: options, isCustomSource: isCustomSource) else { return }
+        let store = SourceByteStore.forSession(url: url, memoryBudgetBytes: options.sourceByteStoreMemoryBytes)
+        if Self.sideReadersReadStoreOnly(options) { store.forbidSideFetches() }
+        sourceByteStore = store
+    }
+
+    /// An origin that takes one request by contract: the playback reader's request is the only one, and
+    /// every side reader reads the store (`SourceByteStore.sideFetchesAllowed`). The reader also sets
+    /// this itself when it finds an undeclared origin sequential.
+    nonisolated static func sideReadersReadStoreOnly(_ options: LoadOptions) -> Bool {
+        options.heldSourceConnection || options.sequentialOrigin
+    }
+
+    /// Ends the session's store: its bytes are freed and its readers fall back to the network.
+    /// `keepsSharing` puts an empty store in its place for the same source, for a teardown the
+    /// session rebuilds from (the background), so the rebuild shares again without holding the
+    /// old bytes while suspended.
+    func endSourceByteStore(keepsSharing: Bool = false) {
+        guard let store = sourceByteStore else { return }
+        if keepsSharing && !store.isEnabled { return }
+        let storeOnly = !store.sideFetchesAllowed
+        store.end()
+        sourceByteStore = nil
+        guard keepsSharing, let url = loadedURL else { return }
+        makeSourceByteStoreIfShared(url: url, options: loadedOptions)
+        if storeOnly { sourceByteStore?.forbidSideFetches() }
+    }
+}
+
+extension AetherEngine {
+    /// The memprobe field for the session's store: `store=<held>/<peak>MB hit=<served>MB`, plus
+    /// `off` once validators disabled it. Empty without a store.
+    nonisolated static func sourceByteStoreFragment(_ status: SourceByteStore.Status?) -> String {
+        guard let status else { return "" }
+        let mb = { (bytes: Int64) in bytes / 1_048_576 }
+        return "store=\(mb(Int64(status.allocatedBytes)))/\(mb(Int64(status.peakAllocatedBytes)))MB "
+            + "storeHitMB=\(mb(status.hitBytes)) " + (status.isEnabled ? "" : "storeOff ")
+    }
+}

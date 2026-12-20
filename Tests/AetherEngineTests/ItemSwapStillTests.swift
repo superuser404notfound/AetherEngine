@@ -147,6 +147,11 @@ struct ItemSwapStillTests {
         // A quarter speed stretches the 4 s clip to 16 s of wall clock: a starved CI run (132 s for
         // this test) reached `.ended` before the read, which then had no item to vend from.
         engine.setRate(0.25)
+        // "Playing" means the item's clock moves. A starved media server can hold it at 0 with the
+        // rate set and `timeControlStatus` playing (a full all-traits run beside four other AVPlayer
+        // processes: 15 s at t=0.000, no frame decoded, so no output could vend one). That is the
+        // player not starting, not the capture failing, so the test waits for it first.
+        try await waitFor { host.avPlayer.currentTime().seconds > 0 }
         // A playing item needs ~300 ms before a fresh output sees a frame (measured here); the
         // rebuild pauses first for that reason, but the playing read still has to work. The timeout
         // only has to catch an output that never vends: 2 s ran out once in a starved CI run (this

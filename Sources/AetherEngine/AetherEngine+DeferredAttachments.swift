@@ -144,6 +144,9 @@ extension AetherEngine {
             .withDetourBlockCap(loadedOptions.detourBlockBudgetSeconds)
             .withDiagnosticContext(loadedOptions.sourceDiagnosticsContext)
             .withRequestHeaders(sessionRequestHeaders)
+            // Shared source bytes: the header and any attachment the pump already read come
+            // from the store, and what this reader fetches is there for the others.
+            .withSourceByteStore(isCustomSource ? nil : sourceByteStore)
         let headers = loadedOptions.httpHeaders
         let formatHint = customFormatHint
         let hasPicture = sessionPublishesVideoDisplaySignal && !loadedOptions.audioOnly
