@@ -2783,7 +2783,9 @@ final class NativeAVPlayerHost {
         let target = CMTime(seconds: seconds, preferredTimescale: 600)
         noteSeekLanding(seconds)
         if opensLanding {
-            vodPromptStart.beganLanding(at: seconds, now: Self.uptimeSeconds)
+            vodPromptStart.beganLanding(
+                at: seconds, now: Self.uptimeSeconds,
+                bufferedEnd: Self.contiguousBufferedEnd(ranges: loadedVideoRanges, now: seconds))
         } else {
             vodPromptStart.endedLanding()
         }

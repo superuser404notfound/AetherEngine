@@ -172,7 +172,7 @@ struct VODPromptStartTests {
 
         start.beganLanding(at: 0, now: 10)
         start.bufferReached(4, now: 9)
-        #expect(start.fillRate == nil, "ranges read before the landing opened belong to the one before it")
+        #expect(start.fillRate == nil, "a reading from before the landing opened is dropped")
 
         start.beganLanding(at: 0, now: 10)
         start.bufferReached(4, now: 10)
@@ -182,6 +182,35 @@ struct VODPromptStartTests {
         start.beganLanding(at: 0)
         start.bufferReached(4, now: 10.3)
         #expect(start.fillRate == nil, "an ended landing's time does not carry into the next one")
+    }
+
+    /// Review of the AE#1312 fix: a seek into media already buffered shows nothing about the link.
+    @Test("media buffered before the landing is not counted as fill")
+    func bufferedBeforeTheLanding() {
+        var start = VODPromptStart(isEnabled: true)
+        start.beganLanding(at: 60, now: 10, bufferedEnd: 62)
+        start.bufferReached(62.1, now: 10.05)
+        #expect(start.fillRate == nil, "0.1 s of new media, not 2.1 s")
+        start.bufferReached(63.05, now: 10.5)
+        #expect(abs((start.fillRate ?? 0) - 1.05 / 0.5) < 1e-6, "only the 1.05 s past what was there count")
+
+        // A flush throws the old buffer away, so all that follows is new.
+        start.beganLanding(at: 60, now: 10, bufferedEnd: 62)
+        start.bufferReached(60, now: 10.1)
+        start.bufferReached(64, now: 10.4)
+        #expect(abs((start.fillRate ?? 0) - 4 / 0.4) < 1e-6)
+    }
+
+    /// Review of the AE#1312 fix: a reading taken before the seek but delivered after it used to sit in
+    /// `latest`, and the fresh reading of the same end never replaced it.
+    @Test("a reading from before the landing does not block the one after it")
+    func staleReadingDropped() {
+        var start = VODPromptStart(isEnabled: true)
+        start.beganLanding(at: 0, now: 10)
+        start.bufferReached(4, now: 9.999)
+        #expect(start.fillRate == nil)
+        start.bufferReached(4, now: 10.3)
+        #expect(abs((start.fillRate ?? 0) - 4 / 0.3) < 1e-6)
     }
 
     @Test("growth after the first media wins over the reading from the landing")
@@ -267,17 +296,19 @@ struct VODPromptStartTests {
         defer { host.tearDown() }
         host.load(url: Self.unreadFile, startPosition: 1,
                   contract: .init(vodStartsPromptly: holdCase != .notAskedFor))
+        // The landing's own clock: ranges read before it opened are dropped.
+        let opened = NativeAVPlayerHost.uptimeSeconds
         player.defaultRate = 1.25
         host.play()
         if holdCase == .paused { host.pause() }
         if holdCase == .anotherReason { player.reason = .evaluatingBufferingRate }
 
-        host.noteLoadedRanges([(0, 1.5)], arrivedAt: 100)
+        host.noteLoadedRanges([(0, 1.5)], arrivedAt: opened + 0.1)
         #expect(player.immediateStarts.isEmpty, "half a second is no depth and no rate")
-        host.noteLoadedRanges([(0, 4)], arrivedAt: 101)
+        host.noteLoadedRanges([(0, 4)], arrivedAt: opened + 1.1)
         #expect(player.immediateStarts == (holdCase == .holding ? [1.25] : []))
         // AVPlayer may decline and go on holding. Asking again on every edge would be asking in a loop.
-        host.noteLoadedRanges([(0, 8)], arrivedAt: 102)
+        host.noteLoadedRanges([(0, 8)], arrivedAt: opened + 2.1)
         #expect(player.immediateStarts == (holdCase == .holding ? [1.25] : []))
     }
 
