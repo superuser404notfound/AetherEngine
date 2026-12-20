@@ -32,10 +32,29 @@ import os
 ///   the preference cleared again before the rate.
 enum BitstreamOutput {
 
-    /// How long the MAT detour plays. 1 s worked once, 2 s and 6 s every time.
-    @MainActor static var resetSeconds: Double = 4
-    /// The pause after it, before the first burst. 1 s and 3 s worked, none did not.
-    @MainActor static var settleSeconds: Double = 2
+    /// How long the MAT detour plays. On the renderer 1 s worked once, 2 s and 6 s every time. Through
+    /// Remote IO with zeros in front there is none: the detour was measured against the renderer's
+    /// path, and it cost 4 s of every start. AETHER_BITSTREAM_MAT_DETOUR=<detour ms>,<settle ms> sets
+    /// both for a receiver test (4000,2000 is the renderer's pair).
+    @MainActor static var resetSeconds: Double = detourOverride?.detour ?? (stereoOnRemoteIO ? 0 : 4)
+    /// The pause before the first burst: after the detour 1 s and 3 s worked, none did not. Without a
+    /// detour it only lets the sample rate change land.
+    @MainActor static var settleSeconds: Double = detourOverride?.settle ?? (stereoOnRemoteIO ? 0.5 : 2)
+
+    private static var stereoOnRemoteIO: Bool {
+        #if os(iOS) || os(tvOS)
+        return RemoteIOBurstOutput.takes(channels: 2)
+        #else
+        return false
+        #endif
+    }
+
+    private static var detourOverride: (detour: Double, settle: Double)? {
+        guard let raw = ProcessInfo.processInfo.environment["AETHER_BITSTREAM_MAT_DETOUR"] else { return nil }
+        let parts = raw.split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
+        guard parts.count == 2, parts.allSatisfy({ $0 >= 0 && $0 <= 10_000 }) else { return nil }
+        return (parts[0] / 1000, parts[1] / 1000)
+    }
 
     private static let savedRate = OSAllocatedUnfairLock<Double?>(initialState: nil)
 
@@ -119,7 +138,7 @@ enum BitstreamOutput {
         let session = AVAudioSession.sharedInstance()
         let started = Date()
         settleOnTransportChannels(transport.channels, session: session)
-        if transport.channels <= 2 {
+        if transport.channels <= 2, resetSeconds > 0 {
             await playMATDetour(seconds: resetSeconds)
             guard stillCurrent() else {
                 EngineLog.emit("[Passthrough] load superseded during the detour; session left as it is", category: .engine)
