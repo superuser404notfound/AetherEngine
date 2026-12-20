@@ -3331,15 +3331,21 @@ extension AetherEngine {
                     .refuses(codec, at: Self.monotonicSeconds()) ?? false
             } ?? false)
         let preservedTranscodeReceiverAtLoad = preservedVideoTranscode != nil ? transcodeRouteReceiverAtLoad : nil
-        let targetSoftwarePath = preferenceRoutesSoftware || (sessionTranscode != nil && preservedVideoTranscode == nil)
+        // AE#1338: a switch decides passthrough again, the way `load` does. A title that started on a decoded
+        // track (TrueHD left out, played native) moves to the software host for a track it may send.
+        let switchSendsBitstream = await audioSwitchTakesBitstream(
+            to: audioStreamIndex, wasOnSoftwarePath: wasOnSoftwarePath, transcodes: sessionTranscode != nil)
+        let targetSoftwarePath = preferenceRoutesSoftware || switchSendsBitstream
+            || (sessionTranscode != nil && preservedVideoTranscode == nil)
         if sessionTranscode != nil, preservedVideoTranscode == nil {
             EngineLog.emit("[AirPlay] reload: the transcode route no longer applies to this session; "
                            + "rebuilding on the software host", category: .engine)
         }
         if targetSoftwarePath != wasOnSoftwarePath {
             EngineLog.emit(
-                "[AetherEngine] #461: reload re-routing this session native -> software on the host's "
-                + "preference (custom source: \(isCustomSource))",
+                "[AetherEngine] #461: reload re-routing this session native -> software on "
+                + (switchSendsBitstream ? "an audio switch to a bitstream track (AE#1338)" : "the host's preference")
+                + " (custom source: \(isCustomSource))",
                 category: .engine
             )
         }

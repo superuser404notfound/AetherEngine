@@ -52,4 +52,28 @@ extension AetherEngine {
             if self.bitstreamReconcileOwed { self.reconcileBitstreamRoute(reason: "after the rebuild") }
         }
     }
+
+    /// Whether an audio switch on the native host should move to the software host because the new track
+    /// goes to the receiver as bursts (AE#1338). Asks tvOS what `load` asks before it decides. Never for a
+    /// picture only the native route shows (Dolby Vision the software path cannot represent), a live or
+    /// transcoded session, or a session already on the software host, which decides in its factory.
+    func audioSwitchTakesBitstream(to streamIndex: Int32?, wasOnSoftwarePath: Bool, transcodes: Bool) async -> Bool {
+        guard !wasOnSoftwarePath, !transcodes, loadedOptions.sendsAnyBitstream, !loadedOptions.isLive,
+              let streamIndex, let track = audioTracks.first(where: { $0.id == Int(streamIndex) }),
+              bitstreamPolicy.candidate(for: track) != nil else { return false }
+        guard !VideoRoutingPolicy.softwarePathCannotRepresent(
+            codecID: lastDetectedVideoCodec, dvProfile: routedDVProfile, dvBlCompatID: sourceDVBLCompatID,
+            presentsDolbyVisionBaseLayer: false) else {
+            EngineLog.emit("[AetherEngine] bitstream passthrough: track \(streamIndex) stays decoded, the picture "
+                           + "needs the native route", category: .engine)
+            return false
+        }
+        await resolveBitstreamContinuousAudio()
+        await checkBitstreamTransport(for: bitstreamPolicy.candidate(for: track),
+                                      sourceSampleRate: track.sampleRate > 0 ? track.sampleRate : 48_000)
+        guard let codec = bitstreamPolicy.codec(for: track) else { return false }
+        EngineLog.emit("[AetherEngine] bitstream passthrough: track \(streamIndex) goes as \(codec), the switch "
+                       + "takes the software host (AE#1338)", category: .engine)
+        return true
+    }
 }

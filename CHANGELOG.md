@@ -150,6 +150,11 @@ the public-API contract.
 
 ### Fixed
 
+- **An audio switch decides bitstream passthrough again (tvOS, AE#1338, found by JordanDelorme).** A title that
+  started on a decoded track played native, and every later switch stayed there: a DTS-HD track the host allows
+  as bitstream decoded too. The switch now moves to the software host for a track the host lets through, unless
+  the picture needs the native route.
+
 - **No white noise at the start, after a pause or after a seek with stereo bitstream passthrough (tvOS, AE#1302).**
   Stereo bursts (AC-3, E-AC-3, DTS, DTS-HD type IV) now go out through Remote IO like the eight-channel ones, the
   renderer only keeps the clock, and a run starts behind zeros instead of pause bursts. Through the renderer a Sonos
