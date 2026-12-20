@@ -125,6 +125,11 @@ the public-API contract.
 
 ### Fixed
 
+- **A silent frame the AE#1262 drift fill puts at the start of a fragment keeps its duration (AE#1262, found by
+  qoli).** The real frame before it still lasted the whole timestamp step. When a fragment closed after it, movenc
+  started the next fragment where that duration ended, so the silent frame landed on the next packet's timestamp with
+  duration 0: 21 of the 27 fills in the issue's synthetic file. That frame now ends where the silence starts.
+
 - **A live stall whose backlog arrives with the resume catches up even when the main thread was busy (AE#1328).**
   The pending catch-up retired once the playhead it saw was one target duration past the stall. AVPlayer plays on
   while the main thread is busy, so a check that ran a few seconds late retired a catch-up whose backlog was

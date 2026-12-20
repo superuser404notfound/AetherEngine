@@ -6034,6 +6034,12 @@ final class HLSSegmentProducer: @unchecked Sendable {
             // The hole fill already wrote silence up to this packet; a remainder waits for the next one.
             if holeFrames == 0 { fillAudioCadence(before: packet, audio: audio, muxer: muxer) }
             settleAudioHoles(muxer: muxer)
+            if let nextDts, nextDts != Int64.min, dts != Int64.min,
+               let start = audioCadence?.fillStart(
+                   afterWriting: dts, before: av_rescale_q(nextDts, audio.inputTimeBase, muxer.muxerAudioTimeBase)),
+               start > dts, packet.pointee.duration > start - dts {
+                packet.pointee.duration = start - dts
+            }
         }
         let prime = copyAudioPrimeCandidate(packet)
         let corrupt = (packet.pointee.flags & AV_PKT_FLAG_CORRUPT) != 0

@@ -1069,6 +1069,8 @@ Limits:
 - Only codecs whose frames all decode to the same length and whose silence the engine can encode: AAC-LC and AC-3. Bridged tracks fill their own gaps (AE#1208). Live sources are not filled.
 - A step of a quarter second or more is a hole. In an MP4 the frame before it already lasts the whole step, so the hole fill above never saw it. The ledger fills it and hands it to the same damage check.
 
+The real frame before a fill is written one frame long, ending where the silence starts, instead of with the step in its duration. movenc starts each fragment where the last sample of the previous one ended, so a fragment that closed after that frame put the silent frame on the next packet's timestamp with duration 0 (21 of 27 fills on the synthetic file). The decoded sound was the same, but a sample of length 0 is one a strict parser may drop.
+
 Each fill logs `AE#1262 … silent … frame(s) before …s` (the first three, then every hundredth).
 
 ### Audio shaping

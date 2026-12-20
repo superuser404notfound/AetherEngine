@@ -93,6 +93,23 @@ struct AudioCadenceLedgerTests {
         #expect(fill?.timestamps.count == 46)
     }
 
+    @Test("The packet before a fill learns where the silence starts, and the ledger stays as it was")
+    func fillStartPeek() {
+        var l = ledger()
+        // The issue's pattern: two 12 ms steps put the next packet a whole frame ahead.
+        _ = run(&l, [0, 1024, 2048 + 576])
+        let last: Int64 = 3072 + 576
+        #expect(l.fill(before: last) == nil)
+        let next = last + 1024 + 576
+        #expect(l.fillStart(afterWriting: last, before: next) == last + 1024)
+        // Peeking twice gives the same answer: nothing was counted.
+        #expect(l.fillStart(afterWriting: last, before: next) == last + 1024)
+        // On cadence, nothing to shorten.
+        #expect(l.fillStart(afterWriting: last, before: last + 1024) == nil)
+        l.noteWritten(dts: last)
+        #expect(l.fill(before: next)?.timestamps == [last + 1024])
+    }
+
     @Test("A jump far behind or past the cap starts counting over")
     func reanchor() {
         var l = ledger()

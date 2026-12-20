@@ -101,6 +101,16 @@ struct AudioCadenceLedger {
         return Fill(timestamps: stamps, isHole: isHole)
     }
 
+    /// Where the first silent frame would go before `next` once a packet at `dts` is written, without
+    /// changing the ledger. The packet at `dts` has to end there: when a fragment closes after it,
+    /// movenc moves the next fragment's first sample to the end of the last one, so a duration that
+    /// still spans the step put the silent frame on the next packet's timestamp with duration 0.
+    func fillStart(afterWriting dts: Int64, before next: Int64) -> Int64? {
+        var probe = self
+        probe.noteWritten(dts: dts)
+        return probe.fill(before: next)?.timestamps.first
+    }
+
     /// A real packet at `dts` was written.
     mutating func noteWritten(dts: Int64) {
         let position = samples(dts)
