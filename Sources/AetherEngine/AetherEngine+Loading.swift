@@ -2394,7 +2394,7 @@ extension AetherEngine {
                     EngineLog.emit("[Passthrough] DTS-HD goes in stereo: the session did not take \(transport)",
                                    category: .engine)
                     // Mid-session the host still holds the eight-channel producer; reconcile rebuilds it.
-                    if sessionSendsBitstream { bitstreamTransportChangedUnderHost = true }
+                    if state != .loading, sessionSendsBitstream { bitstreamTransportChangedUnderHost = true }
                     (codec, sourceRate) = fallback
                     transport = codec.transport(sourceSampleRate: sourceRate)
                     ready = await prepareBitstreamTransport(transport, generation: generation)
