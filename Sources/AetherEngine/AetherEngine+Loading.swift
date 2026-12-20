@@ -2393,6 +2393,8 @@ extension AetherEngine {
                    fallback.codec == .dtsHD {
                     EngineLog.emit("[Passthrough] DTS-HD goes in stereo: the session did not take \(transport)",
                                    category: .engine)
+                    // Mid-session the host still holds the eight-channel producer; reconcile rebuilds it.
+                    if sessionSendsBitstream { bitstreamTransportChangedUnderHost = true }
                     (codec, sourceRate) = fallback
                     transport = codec.transport(sourceSampleRate: sourceRate)
                     ready = await prepareBitstreamTransport(transport, generation: generation)
@@ -2400,7 +2402,11 @@ extension AetherEngine {
             }
             // Mid-session (an interruption's end) a host may already send; the owed reconcile stops it
             // when the session no longer runs at its rate.
-            defer { if bitstreamReconcileOwed || !ready { reconcileBitstreamRoute(reason: "session reactivated") } }
+            defer {
+                if bitstreamReconcileOwed || !ready || bitstreamTransportChangedUnderHost {
+                    reconcileBitstreamRoute(reason: "session reactivated")
+                }
+            }
             guard !ready, loadGeneration == generation else { return }
             // The session runs at another rate or channel count than the bursts need, and the renderer
             // would resample them into noise. The track decodes; the activation below is the decoded one.

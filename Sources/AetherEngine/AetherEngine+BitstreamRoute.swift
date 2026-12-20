@@ -28,19 +28,22 @@ extension AetherEngine {
         }
         bitstreamReconcileOwed = false
         let sends = sessionSendsBitstream
-        let stop = sends && !bitstreamPassthroughCandidate()
+        let candidate = bitstreamPassthroughCandidate()
+        let stop = sends && !candidate
         let start = !sends && bitstreamYieldedToSpeed && (desiredRate ?? 1) == 1
-        guard stop || start else { return }
+        let retransport = sends && candidate && bitstreamTransportChangedUnderHost
+        guard stop || start || retransport else { return }
         guard Self.audioDelayRecutIsPossible(state: state, isLive: isLive, liveWindow: liveWindow),
               sessionReloadRefusal == nil else {
-            EngineLog.emit("[Passthrough] \(reason): would \(stop ? "stop" : "start") the bursts, but this "
+            EngineLog.emit("[Passthrough] \(reason): would \(stop ? "stop" : retransport ? "move" : "start") the bursts, but this "
                            + "session cannot rebuild at the playhead; the next load decides", category: .engine)
             return
         }
         bitstreamYieldedToSpeed = stop && (desiredRate ?? 1) != 1
+        bitstreamTransportChangedUnderHost = false
         bitstreamReanchorInFlight = true
-        EngineLog.emit("[Passthrough] \(reason): rebuilding at the playhead to \(stop ? "decode" : "send bursts")",
-                       category: .engine)
+        let goal = stop ? "decode" : retransport ? "send bursts on another transport" : "send bursts"
+        EngineLog.emit("[Passthrough] \(reason): rebuilding at the playhead to \(goal)", category: .engine)
         Task { @MainActor in
             do { try await self.reloadAtCurrentPosition() } catch {
                 EngineLog.emit("[Passthrough] rebuild for \(reason) did not finish: \(error)", category: .engine)
