@@ -76,5 +76,10 @@ struct BitstreamSessionWatchTests {
         #expect(watch(192_000, false, "AVAudioSessionModeMoviePlayback") == nil,
                 "without the default-mode hold the mode is not the engine's")
         #expect(watch(0, true, "AVAudioSessionModeDefault") == nil, "no rate read yet")
+        #expect(watch(191_999.99, true, "AVAudioSessionModeDefault") == nil, "a rate off by rounding is the same")
+        #expect(BitstreamSessionWatch.change(expectedRate: 192_000, rate: 48_000, expectsDefaultMode: true,
+                                             mode: "AVAudioSessionModeDefault", defaultMode: "AVAudioSessionModeDefault",
+                                             routeIsHDMI: false) == nil,
+                "off HDMI the route change rebuilds, and it does not count")
     }
 }

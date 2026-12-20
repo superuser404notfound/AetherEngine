@@ -187,9 +187,11 @@ struct BurstRing: ~Copyable {
 /// What Remote IO checks in the session while bursts play (`RemoteIOBurstOutput.sessionChange`). Plain
 /// values, so it is testable where there is no audio session.
 enum BitstreamSessionWatch {
+    /// Off HDMI the route change owns the session, and its own rebuild does not count as a failure.
     static func change(expectedRate: Double, rate: Double, expectsDefaultMode: Bool, mode: String,
-                       defaultMode: String) -> String? {
-        if rate > 0, rate != expectedRate {
+                       defaultMode: String, routeIsHDMI: Bool = true) -> String? {
+        guard routeIsHDMI else { return nil }
+        if rate > 0, Int(rate.rounded()) != Int(expectedRate.rounded()) {
             return "the session's sample rate went from \(Int(expectedRate)) to \(Int(rate)) Hz"
         }
         if expectsDefaultMode, mode != defaultMode {
@@ -211,20 +213,25 @@ enum DefaultModeHold {
     nonisolated(unsafe) private static var holders = 0
     nonisolated(unsafe) private static var replaced: AVAudioSession.Mode?
 
-    static func acquire() {
+    /// Whether the session is in `.default` afterwards. Where tvOS refuses the switch, the bursts play in
+    /// the old mode as before, and the session watch must not read that as a host's change.
+    @discardableResult
+    static func acquire() -> Bool {
         lock.lock()
         defer { lock.unlock() }
         holders += 1
-        guard holders == 1 else { return }
         let session = AVAudioSession.sharedInstance()
+        guard holders == 1 else { return session.mode == .default }
         let previous = session.mode
-        guard previous != .default else { return }
+        guard previous != .default else { return true }
         do {
             try session.setMode(.default)
             replaced = previous
             EngineLog.emit("[RemoteIOBurst] session mode \(previous.rawValue) -> default while Remote IO plays", category: .swPlayback)
+            return true
         } catch {
             EngineLog.emit("[RemoteIOBurst] session mode stays \(previous.rawValue): \(error)", category: .swPlayback)
+            return false
         }
     }
 
@@ -271,6 +278,9 @@ final class RemoteIOBurstOutput: @unchecked Sendable {
     private var unit: AudioUnit?
     /// Whether this output holds a share of `DefaultModeHold`, given back once at the stop.
     private var holdsDefaultMode = false
+    /// Set once before the clock timer starts and never after, so the timer reads it without a lock
+    /// (`holdsDefaultMode` is written by `stop()` on another thread).
+    private var expectsDefaultMode = false
     /// The UID handed to property 2024. Kept for the output's life, since Remote IO gets only the reference.
     private var mediaClockUID: CFString?
 
@@ -390,7 +400,7 @@ final class RemoteIOBurstOutput: @unchecked Sendable {
         lock.initialize(to: os_unfair_lock())
         latencySeconds = outputLatency - Self.extraOffsetSeconds
         if Self.switchesToDefaultMode {
-            DefaultModeHold.acquire()
+            expectsDefaultMode = DefaultModeHold.acquire()
             holdsDefaultMode = true
         }
         guard start() else {
@@ -419,17 +429,19 @@ final class RemoteIOBurstOutput: @unchecked Sendable {
     private func sessionChange() -> String? {
         let session = AVAudioSession.sharedInstance()
         return BitstreamSessionWatch.change(expectedRate: sampleRate, rate: session.sampleRate,
-                                            expectsDefaultMode: holdsDefaultMode,
+                                            expectsDefaultMode: expectsDefaultMode,
                                             mode: session.mode.rawValue,
-                                            defaultMode: AVAudioSession.Mode.default.rawValue)
+                                            defaultMode: AVAudioSession.Mode.default.rawValue,
+                                            routeIsHDMI: BitstreamOutput.routeIsHDMI)
     }
 
-    private func lost(reason: String) {
+    private func lost(reason: String, explanation: String? = nil) {
         os_unfair_lock_lock(lock)
         let handler = onLost
         onLost = nil
         os_unfair_lock_unlock(lock)
         guard let handler else { return }
+        if let explanation { EngineLog.emit(explanation, category: .swPlayback) }
         EngineLog.emit("[RemoteIOBurst] lost (\(reason)); the bursts go back to the renderer", category: .swPlayback)
         let kind: BurstOutputFailure.Kind = reason == AVAudioSession.interruptionNotification.rawValue ? .interrupted
             : reason == AVAudioSession.mediaServicesWereResetNotification.rawValue ? .servicesReset : .lost
@@ -523,10 +535,10 @@ final class RemoteIOBurstOutput: @unchecked Sendable {
         ticks += 1
         if !sessionChangeReported, ticks % Self.sessionCheckTicks == 0, let change = sessionChange() {
             sessionChangeReported = true
-            EngineLog.emit("[Passthrough] \(change) while bursts play: something outside the engine changed the "
-                           + "audio session. A host must leave its category, mode and preferred sample rate alone "
-                           + "during a bitstream title (AE#1302)", category: .swPlayback)
-            lost(reason: "session changed")
+            lost(reason: "session changed",
+                 explanation: "[Passthrough] \(change) while bursts play: something outside the engine changed the "
+                    + "audio session. A host must leave its category, mode and preferred sample rate alone "
+                    + "during a bitstream title (AE#1302)")
             return
         }
         // Every second for the first 15, every 30 after, and on every resync.
