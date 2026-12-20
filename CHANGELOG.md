@@ -159,6 +159,11 @@ the public-API contract.
 
 ### Fixed
 
+- **`vodStartsPromptly` ends AVPlayer's hold when the first segment arrives in one piece (AE#1312, found by
+  secunit404).** AVPlayer asks for the second segment only once it plays, so the buffer never grew after the first one
+  and the fill rate was never read. A start on a 50 Hz panel held its first frame for 2.2 to 2.5 s with 60 s of
+  segments already produced. The rate now counts from the start or the seek until later growth can be read.
+
 - **A Remote IO failure rebuilds instead of leaving the bursts on the renderer (tvOS, AE#1302).** When Remote IO
   did not start or went away (an interruption, a media services reset), the renderer kept playing the bursts, the
   path that played noise on receivers. The session now rebuilds at the playhead with a fresh Remote IO, and a
