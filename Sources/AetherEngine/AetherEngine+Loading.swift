@@ -2689,7 +2689,7 @@ extension AetherEngine {
         host.elType = elType ?? sourceElType
         host.objectAudioRendering = loadedOptions.objectAudioRendering
         host.bitstreamPassthrough = bitstreamPolicy
-        host.bitstreamOutputFailed = bitstreamOutputFailureReporter
+        host.bitstreamOutputFailed = bitstreamOutputFailureReporter(for: host)
         host.rendersDTSXObjectAudio = loadedOptions.rendersDTSXObjectAudio
         host.setAudioDelay(loadedOptions.audioDelaySeconds)   // AE#464: before the decoder opens
         host.audioShaping = loadedOptions.audioShaping        // AE#923: likewise
@@ -2993,7 +2993,7 @@ extension AetherEngine {
         host.objectAudioRendering = loadedOptions.objectAudioRendering
         host.rendersDTSXObjectAudio = loadedOptions.rendersDTSXObjectAudio
         host.bitstreamPassthrough = bitstreamPolicy
-        host.bitstreamOutputFailed = bitstreamOutputFailureReporter
+        host.bitstreamOutputFailed = bitstreamOutputFailureReporter(for: host)
         self.audioHost = host
         startNowPlayingPublisher(.audioFFmpeg, sessionCenter: nil)
         applyDesiredVolume(to: host)

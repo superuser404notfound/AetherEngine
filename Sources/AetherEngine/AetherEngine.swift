@@ -3300,6 +3300,8 @@ public final class AetherEngine: ObservableObject {
     /// Remote IO failures under bursts for one source (`noteBitstreamOutputFailure`). Not cleared per load,
     /// since the rebuild it asks for is a load of the same source.
     var bitstreamOutputFailures: (source: String, count: Int)?
+    /// An interruption took Remote IO from the bursts; its end rebuilds them (`noteBitstreamOutputFailure`).
+    var bitstreamRemoteIORetryOwed = false
     /// When this engine last asked tvOS for an eight-channel transport or prepared one. A media services
     /// reset within 10 s of it counts as one under that transport, even before a burst went out.
     var bitstreamWideTransportTouchedAt: Date?
@@ -5972,6 +5974,9 @@ public final class AetherEngine: ObservableObject {
         if !loadKeepsDynamicRange { detectedPictureArea = nil }
         bitstreamCheckedTransports = [:]
         bitstreamTransportChangedUnderHost = false
+        bitstreamRemoteIORetryOwed = false
+        // Kept across a rebuild of the same source, which is what the first failure asks for.
+        if bitstreamOutputFailures?.source != trackLedgerSource { bitstreamOutputFailures = nil }
         bitstreamContinuousAudio = nil
         // AE#792: a fresh store per load, so a header rotated on the previous session can never reach
         // this one through a reader that outlived it.

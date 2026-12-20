@@ -279,13 +279,14 @@ final class RemoteIOBurstOutput: @unchecked Sendable {
     }
 
     /// Called once, off any lock, when Remote IO stops for good under the session (an interruption, a
-    /// media services reset). The owner then hands the bursts back to the renderer.
-    func setOnLost(_ handler: @escaping @Sendable () -> Void) {
+    /// media services reset). The owner then hands the bursts back to the renderer. The argument says
+    /// what took it.
+    func setOnLost(_ handler: @escaping @Sendable (BurstOutputFailure.Kind) -> Void) {
         os_unfair_lock_lock(lock)
         onLost = handler
         os_unfair_lock_unlock(lock)
     }
-    private var onLost: (@Sendable () -> Void)?
+    private var onLost: (@Sendable (BurstOutputFailure.Kind) -> Void)?
     private var observers: [NSObjectProtocol] = []
 
     // The clock timer's own.
@@ -399,7 +400,9 @@ final class RemoteIOBurstOutput: @unchecked Sendable {
         os_unfair_lock_unlock(lock)
         guard let handler else { return }
         EngineLog.emit("[RemoteIOBurst] lost (\(reason)); the bursts go back to the renderer", category: .swPlayback)
-        DispatchQueue.global(qos: .userInitiated).async { handler() }
+        let kind: BurstOutputFailure.Kind = reason == AVAudioSession.interruptionNotification.rawValue ? .interrupted
+            : reason == AVAudioSession.mediaServicesWereResetNotification.rawValue ? .servicesReset : .lost
+        DispatchQueue.global(qos: .userInitiated).async { handler(kind) }
     }
 
     deinit {

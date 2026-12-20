@@ -400,7 +400,7 @@ final class SoftwarePlaybackHost {
     /// `LoadOptions.audioBitstreamPassthroughCodecs`.
     var bitstreamPassthrough: BitstreamPassthroughPolicy = .off
     /// Told when the bursts fell back to the renderer (`AudioOutput.onBurstOutputFailed`).
-    var bitstreamOutputFailed: (@Sendable (String) -> Void)? {
+    var bitstreamOutputFailed: (@Sendable (BurstOutputFailure) -> Void)? {
         didSet { audioOutput?.onBurstOutputFailed = bitstreamOutputFailed }
     }
     /// From `LoadOptions.rendersDTSXObjectAudio`: false keeps DTS on the PCM decode (AE#1060).

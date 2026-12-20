@@ -26,6 +26,10 @@ struct BitstreamOutputFailureTests {
 
         let host = try #require(engine.audioHost)
         #expect(host.bitstreamOutputFailed != nil, "the host hands failures back to the engine")
+        // The Mac sends no bursts, so a report is dropped before it counts, from this host or another.
+        engine.noteBitstreamOutputFailure(BurstOutputFailure(kind: .lost),
+                                          from: ObjectIdentifier(host))
+        #expect(engine.bitstreamOutputFailures == nil)
 
         let source = try #require(engine.trackLedgerSource)
         #expect(engine.bitstreamPolicy.enabled)
@@ -35,5 +39,16 @@ struct BitstreamOutputFailureTests {
         #expect(!engine.bitstreamPolicy.enabled, "the second one decodes")
         engine.bitstreamOutputFailures = ("aether-custom://another", 2)
         #expect(engine.bitstreamPolicy.enabled, "another source starts over")
+    }
+}
+
+@Suite("AE#1302 which Remote IO failures count toward decoding")
+struct BurstOutputFailureKindTests {
+    @Test("only what the source's own session ran into counts")
+    func counts() {
+        #expect(BurstOutputFailure(kind: .didNotStart).counts)
+        #expect(BurstOutputFailure(kind: .lost).counts)
+        #expect(!BurstOutputFailure(kind: .interrupted).counts)
+        #expect(!BurstOutputFailure(kind: .servicesReset).counts)
     }
 }
