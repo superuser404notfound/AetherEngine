@@ -32,7 +32,7 @@ Next step: [guide.md › First player](guide.md#first-player).
 | Swift | 6.4 |
 | Xcode | 27.0 |
 
-**Toolchain.** The Swift and Xcode rows are the toolchain CI builds and tests with (GitHub's `xcode-27` image). PRs from branches of this repo run the same jobs on the maintainer's Mac with Xcode 27.3, which is faster; main and fork PRs stay on GitHub's image. Older toolchains are not supported. The OS floor is iOS / tvOS 17.4 and macOS 14.4, with newer calls behind `#available`. Every build checks those calls against the floor, so a call that needs a newer OS without a check does not compile.
+**Toolchain.** The Swift and Xcode rows are the toolchain CI builds and tests with (GitHub's `xcode-27` image). PRs from branches of this repo run the three `swift test` jobs on the maintainer's Mac with Xcode 27.3, which is faster. Main and fork PRs stay on GitHub's image. Older toolchains are not supported. The OS floor is iOS / tvOS 17.4 and macOS 14.4, with newer calls behind `#available`. Every build checks those calls against the floor, so a call that needs a newer OS without a check does not compile.
 
 What CI runs:
 

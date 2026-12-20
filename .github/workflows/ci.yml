@@ -32,10 +32,11 @@ jobs:
   # beta 6; the image moved to macOS 27 on 2026-09-16. If it turns unstable again, that shows as
   # a lane red for its image, which is the signal to wait for the GA label, not to lower the bar.
   # The four macOS jobs stay within the account's five concurrent macOS runners.
-  # A PR from a branch of this repo runs on the maintainer's Mac (self-hosted runner, label
-  # `aether-local`), where the suite takes minutes instead of the half hour to an hour these jobs took
-  # on GitHub's image. It runs one job at a time. Pushes to main, manual runs and PRs from forks stay on
-  # GitHub's `xcode-27` image: a fork must never run code on that Mac, and the repo asks for approval
+  # A PR from a branch of this repo runs its three `swift test` jobs on the maintainer's Mac
+  # (self-hosted runner, label `aether-local`), one job at a time, with the build kept between runs.
+  # On GitHub's image these jobs took half an hour to an hour. The two simulator builds stay on
+  # GitHub and run beside them. Pushes to main, manual runs and PRs from forks stay on GitHub's
+  # `xcode-27` image entirely: a fork must never run code on that Mac, and the repo asks for approval
   # before any outside contributor's workflow runs at all.
   test-macos:
     name: swift test (macOS)
@@ -44,9 +45,20 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # On the maintainer's Mac the build stays between runs, one folder per trait set, so a run only
+      # rebuilds what changed. The checkout's clean removes the link, not what it points to.
+      - name: Keep the build between runs (self-hosted)
+        if: runner.environment == 'self-hosted'
+        run: |
+          dir="$RUNNER_WORKSPACE/../builds/default"
+          mkdir -p "$dir"
+          rm -rf .build
+          ln -s "$dir" .build
+
       # SwiftPM's shared clone cache. Fetching FFmpegBuild alone took ~45 s per job; a cached clone
       # only fetches what changed. A miss or a failed restore costs nothing but that fetch.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: runner.environment != 'self-hosted'
         with:
           path: ~/Library/Caches/org.swift.swiftpm/repositories
           key: swiftpm-repos-${{ hashFiles('Package.resolved') }}
@@ -119,7 +131,18 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # On the maintainer's Mac the build stays between runs, one folder per trait set, so a run only
+      # rebuilds what changed. The checkout's clean removes the link, not what it points to.
+      - name: Keep the build between runs (self-hosted)
+        if: runner.environment == 'self-hosted'
+        run: |
+          dir="$RUNNER_WORKSPACE/../builds/all-traits"
+          mkdir -p "$dir"
+          rm -rf .build
+          ln -s "$dir" .build
+
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: runner.environment != 'self-hosted'
         with:
           path: ~/Library/Caches/org.swift.swiftpm/repositories
           key: swiftpm-repos-${{ hashFiles('Package.resolved') }}
@@ -148,7 +171,18 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # On the maintainer's Mac the build stays between runs, one folder per trait set, so a run only
+      # rebuilds what changed. The checkout's clean removes the link, not what it points to.
+      - name: Keep the build between runs (self-hosted)
+        if: runner.environment == 'self-hosted'
+        run: |
+          dir="$RUNNER_WORKSPACE/../builds/all-traits"
+          mkdir -p "$dir"
+          rm -rf .build
+          ln -s "$dir" .build
+
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: runner.environment != 'self-hosted'
         with:
           path: ~/Library/Caches/org.swift.swiftpm/repositories
           key: swiftpm-repos-${{ hashFiles('Package.resolved') }}
@@ -168,12 +202,13 @@ jobs:
 
   build-tvos:
     name: xcodebuild (tvOS Simulator)
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && 'aether-local' || 'xcode-27' }}
+    runs-on: xcode-27
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: runner.environment != 'self-hosted'
         with:
           path: ~/Library/Caches/org.swift.swiftpm/repositories
           key: swiftpm-repos-${{ hashFiles('Package.resolved') }}
@@ -202,12 +237,13 @@ jobs:
 
   build-ios:
     name: xcodebuild (iOS Simulator)
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && 'aether-local' || 'xcode-27' }}
+    runs-on: xcode-27
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: runner.environment != 'self-hosted'
         with:
           path: ~/Library/Caches/org.swift.swiftpm/repositories
           key: swiftpm-repos-${{ hashFiles('Package.resolved') }}
