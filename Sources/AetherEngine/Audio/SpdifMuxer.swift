@@ -74,8 +74,12 @@ final class SpdifMuxer {
 
     /// How long the core alone goes out after a DTS-HD frame too large for the transport (AE#1302).
     static let dtsHDFallbackSeconds: Int = {
-        guard let raw = ProcessInfo.processInfo.environment["AETHER_BITSTREAM_DTSHD_FALLBACK_S"],
-              let seconds = Int(raw), (0...60).contains(seconds) else { return 0 }
+        guard let raw = ProcessInfo.processInfo.environment["AETHER_BITSTREAM_DTSHD_FALLBACK_S"] else { return 0 }
+        guard let seconds = Int(raw), (0...60).contains(seconds) else {
+            EngineLog.emit("[Passthrough] AETHER_BITSTREAM_DTSHD_FALLBACK_S=\(raw) is not 0 to 60 whole seconds; "
+                           + "using 0", category: .swPlayback)
+            return 0
+        }
         return seconds
     }()
 
