@@ -56,6 +56,10 @@ the public-API contract.
 
 ### Changed
 
+- **DTS-HD falls back to its DTS core before it decodes (tvOS, AE#1302).** When the session does not take
+  192 kHz (a TV that copies a soundbar's 48 kHz limit), a DTS-HD track used to decode. It now goes as its DTS core
+  at 48 kHz when the host lets the core through, and decodes only when that is refused too.
+
 - **Bitstream passthrough starts about 5 s sooner, and Remote IO idles on zeros (tvOS, AE#1302).** Through Remote IO
   the MAT detour (4 s) and its 2 s settle are gone for stereo, a 0.5 s settle stays for the sample rate (eight
   channels keep 2 s). The first burst goes out

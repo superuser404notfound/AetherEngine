@@ -76,12 +76,21 @@ struct BitstreamPassthroughPolicy: Sendable, Equatable {
 
     /// The codec this load sends: the candidate, unless the route refused its transport. A transport not
     /// asked about counts as carried in stereo and as refused in eight channels, which a receiver behind a
-    /// TV mixes down. DTS-HD over eight channels falls back to the stereo transport.
+    /// TV mixes down. A refused DTS-HD transport steps down before the track decodes: eight channels to
+    /// stereo at 192 kHz, then, with `.dts` in the set, the DTS core at the source rate, which a sink that
+    /// only takes 48 kHz still decodes.
     func codec(for codecID: AVCodecID, profile: Int32 = AV_PROFILE_UNKNOWN, sampleRate: Int) -> SpdifMuxer.Codec? {
         guard let codec = candidate(for: codecID, profile: profile, sampleRate: sampleRate) else { return nil }
-        if carries(codec, sampleRate: sampleRate) { return codec }
-        if codec == .dtsHDHighBitRate, carries(.dtsHD, sampleRate: sampleRate) { return .dtsHD }
-        return nil
+        let rungs: [SpdifMuxer.Codec] = switch codec {
+        case .dtsHDHighBitRate: [.dtsHDHighBitRate, .dtsHD, .dts]
+        case .dtsHD: [.dtsHD, .dts]
+        default: [codec]
+        }
+        return rungs.first { rung in
+            (rung != .dts || codecs.contains(.dts))
+                && SoftwareBitstreamPassthrough.carries(rung, sourceSampleRate: sampleRate)
+                && carries(rung, sampleRate: sampleRate)
+        }
     }
 
     private func carries(_ codec: SpdifMuxer.Codec, sampleRate: Int) -> Bool {
