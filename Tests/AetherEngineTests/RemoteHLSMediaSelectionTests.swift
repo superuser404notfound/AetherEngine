@@ -93,6 +93,25 @@ struct RemoteHLSMediaSelectionTests {
         #expect(!tracks[1].isForced)
     }
 
+    @Test("Playlist NAME is the track name, so same-language renditions stay apart")
+    func playlistNameWinsOverDisplayName() {
+        let sameLanguage = ["CC1", "CC2", "English SDH"].map {
+            RemoteHLSMediaSelection.LegibleOption(
+                displayName: "English", extendedLanguageTag: "en",
+                isDefault: false, isForced: false, isSDH: false, playlistName: $0)
+        }
+        let tracks = RemoteHLSMediaSelection.subtitleTrackInfos(from: sameLanguage)
+        #expect(tracks.map(\.name) == ["CC1", "CC2", "English SDH"])
+    }
+
+    @Test("An empty playlist NAME falls back to the display name")
+    func emptyPlaylistNameFallsBack() {
+        let blank = RemoteHLSMediaSelection.LegibleOption(
+            displayName: "English", extendedLanguageTag: "en",
+            isDefault: false, isForced: false, isSDH: false, playlistName: "")
+        #expect(RemoteHLSMediaSelection.subtitleTrackInfos(from: [blank])[0].name == "English")
+    }
+
     @Test("Empty display name falls back to a numbered label")
     func emptyNameFallback() {
         let tracks = RemoteHLSMediaSelection.subtitleTrackInfos(from: [

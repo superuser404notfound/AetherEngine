@@ -125,6 +125,11 @@ the public-API contract.
 
 ### Fixed
 
+- **Remote HLS subtitle and caption options keep their own name (AE#1311, found and patched by rideor11).**
+  `subtitleTracks` named every option after AVFoundation's `displayName`, which comes from the language alone, so
+  CC1, CC2 and "English SDH" all read the same in a host menu. The name is now the rendition's playlist `NAME`, and
+  `displayName` is only the fallback when the `NAME` is missing or empty.
+
 - **A silent frame the AE#1262 drift fill puts at the start of a fragment keeps its duration (AE#1262, found by
   qoli).** The real frame before it still lasted the whole timestamp step. When a fragment closed after it, movenc
   started the next fragment where that duration ended, so the silent frame landed on the next packet's timestamp with

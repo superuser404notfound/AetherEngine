@@ -134,6 +134,10 @@ enum RemoteHLSMediaSelection {
     /// Map the legible group's options (in group order) onto the public track model. HLS subtitle
     /// renditions are WebVTT by spec on Apple origins; the codec is informational for host UIs.
     ///
+    /// The track name is the rendition's own playlist NAME when it survived, so "English", "English CC"
+    /// and "English SDH" stay apart. `displayName` is only the fallback, because AVFoundation derives it
+    /// from LANGUAGE and gives every same-language rendition the same text.
+    ///
     /// #316: `skippingNames` drops the renditions the engine itself injected for host-declared sidecars;
     /// those are already published under their external ids, and listing them twice would offer the same
     /// file as two tracks. The id stays the option's index in the FULL group, because that is what
@@ -142,9 +146,11 @@ enum RemoteHLSMediaSelection {
                                    skippingNames: Set<String> = []) -> [TrackInfo] {
         options.enumerated().compactMap { i, option in
             guard !skippingNames.contains(injectionKey(option)) else { return nil }
+            let label = [option.playlistName, option.displayName]
+                .compactMap { $0 }.first { !$0.isEmpty }
             return TrackInfo(
                 id: subtitleTrackIDBase + i,
-                name: option.displayName.isEmpty ? "Subtitle \(i + 1)" : option.displayName,
+                name: label ?? "Subtitle \(i + 1)",
                 codec: "webvtt",
                 language: option.extendedLanguageTag,
                 isDefault: option.isDefault,
