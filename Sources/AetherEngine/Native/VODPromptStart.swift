@@ -28,6 +28,8 @@ struct VODPromptStart: Sendable, Equatable {
     let isEnabled: Bool
     /// Item seconds the landing aims at; nil while none is open.
     private(set) var landing: Double?
+    /// When the landing opened, on the clock `bufferReached` is given.
+    private var openedAt: Double?
     private var first: Growth?
     private var latest: Growth?
 
@@ -35,9 +37,11 @@ struct VODPromptStart: Sendable, Equatable {
         self.isEnabled = isEnabled
     }
 
-    /// A mount or a seek aims at `seconds`. A target that is not a number opens nothing.
-    mutating func beganLanding(at seconds: Double?) {
+    /// A mount or a seek aims at `seconds`, at `now` seconds of the clock `bufferReached` is given. A
+    /// target that is not a number opens nothing.
+    mutating func beganLanding(at seconds: Double?, now: Double? = nil) {
         landing = isEnabled ? seconds.flatMap { $0.isFinite ? $0 : nil } : nil
+        openedAt = landing == nil ? nil : now.flatMap { $0.isFinite ? $0 : nil }
         first = nil
         latest = nil
     }
@@ -46,6 +50,7 @@ struct VODPromptStart: Sendable, Equatable {
     /// AVPlayer's wait is the right answer to one.
     mutating func endedLanding() {
         landing = nil
+        openedAt = nil
         first = nil
         latest = nil
     }
@@ -67,13 +72,24 @@ struct VODPromptStart: Sendable, Equatable {
         if end > last.end { latest = Growth(at: now, end: end) }
     }
 
-    /// Seconds of media gained per second since the landing's first media. nil until
-    /// `minimumMeasuredSeconds` arrived after it. The clock starts at that first media, so the wait for
-    /// the connection is not in it, which is not what the question is about.
+    /// Seconds of media gained per second. Read from the landing's first media once
+    /// `minimumMeasuredSeconds` arrived after it, so the wait for the connection is not in it.
+    ///
+    /// Until then, from the landing itself, once that much is buffered past it (AE#1312). AVPlayer asks
+    /// for the next segment only after it rolls, so a landing whose first segment arrived whole grows in
+    /// one step and then not again until the hold is over. Counted from the landing, that step still
+    /// shows how fast it came, and the connection's wait only makes the reading slower.
     var fillRate: Double? {
-        guard let first, let latest, latest.end - first.end >= Self.minimumMeasuredSeconds else { return nil }
-        let elapsed = latest.at - first.at
-        return elapsed > 0 ? (latest.end - first.end) / elapsed : .infinity
+        guard let latest else { return nil }
+        if let first, latest.end - first.end >= Self.minimumMeasuredSeconds {
+            let elapsed = latest.at - first.at
+            return elapsed > 0 ? (latest.end - first.end) / elapsed : .infinity
+        }
+        guard let landing, let openedAt, latest.end - landing >= Self.minimumMeasuredSeconds else { return nil }
+        let elapsed = latest.at - openedAt
+        // Ranges read before the landing opened were on their way from the one before it.
+        guard elapsed >= 0 else { return nil }
+        return elapsed > 0 ? (latest.end - landing) / elapsed : .infinity
     }
 
     /// Whether to end the hold now.

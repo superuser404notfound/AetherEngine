@@ -150,6 +150,11 @@ the public-API contract.
 
 ### Fixed
 
+- **`vodStartsPromptly` ends AVPlayer's hold when the first segment arrives in one piece (AE#1312, found by
+  secunit404).** AVPlayer asks for the second segment only once it plays, so the buffer never grew after the first one
+  and the fill rate was never read. A start on a 50 Hz panel held its first frame for 2.2 to 2.5 s with 60 s of
+  segments already produced. The rate now counts from the start or the seek until later growth can be read.
+
 - **No white noise at the start, after a pause or after a seek with stereo bitstream passthrough (tvOS, AE#1302).**
   Stereo bursts (AC-3, E-AC-3, DTS, DTS-HD type IV) now go out through Remote IO like the eight-channel ones, the
   renderer only keeps the clock, and a run starts behind zeros instead of pause bursts. Through the renderer a Sonos

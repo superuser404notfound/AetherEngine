@@ -143,6 +143,56 @@ struct VODPromptStartTests {
         #expect(starts(start, bufferedEnd: 4))
     }
 
+    /// AE#1312: AVPlayer asks for the second segment only once it rolls, so a hold over a first segment
+    /// that arrived whole never saw growth after it, and the start waited out AVPlayer's estimate.
+    @Test("a first segment that arrives whole is read from the landing")
+    func wholeFirstSegment() {
+        var start = VODPromptStart(isEnabled: true)
+        start.beganLanding(at: 0, now: 10)
+        start.bufferReached(4, now: 10.3)
+        #expect(abs((start.fillRate ?? 0) - 4 / 0.3) < 1e-6)
+        #expect(starts(start, bufferedEnd: 4))
+
+        // The same segment after three seconds is a link at 1.3x, which the hold is right about.
+        start.beganLanding(at: 0, now: 10)
+        start.bufferReached(4, now: 13)
+        #expect(!starts(start, bufferedEnd: 4))
+    }
+
+    @Test("the reading from the landing needs a second past it and a clock to read it on")
+    func landingReadingGuards() {
+        var start = VODPromptStart(isEnabled: true)
+        start.beganLanding(at: 0, now: 10)
+        start.bufferReached(0.8, now: 10.1)
+        #expect(start.fillRate == nil, "less than a second past the landing is no measurement")
+
+        start.beganLanding(at: 0)
+        start.bufferReached(4, now: 10.3)
+        #expect(start.fillRate == nil, "a landing opened without a time has nothing to count from")
+
+        start.beganLanding(at: 0, now: 10)
+        start.bufferReached(4, now: 9)
+        #expect(start.fillRate == nil, "ranges read before the landing opened belong to the one before it")
+
+        start.beganLanding(at: 0, now: 10)
+        start.bufferReached(4, now: 10)
+        #expect(start.fillRate == .infinity)
+
+        start.endedLanding()
+        start.beganLanding(at: 0)
+        start.bufferReached(4, now: 10.3)
+        #expect(start.fillRate == nil, "an ended landing's time does not carry into the next one")
+    }
+
+    @Test("growth after the first media wins over the reading from the landing")
+    func firstMediaReadingWins() {
+        var start = VODPromptStart(isEnabled: true)
+        start.beganLanding(at: 0, now: 0)
+        start.bufferReached(2, now: 0.1)
+        start.bufferReached(3, now: 1.1)
+        #expect(start.fillRate == 1, "1 s of growth in 1 s, not 3 s of media in 1.1 s")
+    }
+
     @Test("a flush starts the measurement again, a trim behind the playhead does not")
     func flushRestartsTheMeasurement() {
         var start = filled(depth: 3, rate: 3)
@@ -232,6 +282,22 @@ struct VODPromptStartTests {
     }
 
     enum HoldCase: CaseIterable { case holding, paused, anotherReason, notAskedFor }
+
+    /// AE#1312, on the host: the mount opens the landing on the clock the loaded ranges arrive on.
+    @Test("the host starts a mount whose first segment arrived whole, and only a fast one")
+    @MainActor
+    func hostStartsAWholeFirstSegment() {
+        for (delay, startsNow) in [(0.3, true), (4.0, false)] {
+            let player = HoldingPlayer()
+            let host = NativeAVPlayerHost(player: player)
+            defer { host.tearDown() }
+            let opened = NativeAVPlayerHost.uptimeSeconds
+            host.load(url: Self.unreadFile, startPosition: 1, contract: .init(vodStartsPromptly: true))
+            host.play()
+            host.noteLoadedRanges([(1, 5)], arrivedAt: opened + delay)
+            #expect(player.immediateStarts == (startsNow ? [1] : []), "first segment after \(delay) s")
+        }
+    }
 
     @Test("live and a load that did not ask have no landing")
     @MainActor
