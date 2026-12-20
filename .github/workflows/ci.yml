@@ -27,20 +27,25 @@ jobs:
   # `latest-stable` to Xcode 26.3, whose Swift 6.2 disagreed with 6.4 in both directions (6.4
   # rejects isolation shapes 6.3 accepted, 2026-09-16; 6.2 timed out type-checking a literal sum
   # inside #expect, 2026-09-30), and nothing downstream builds with 26.x any more, so the README's
-  # requirement is Xcode 27 and CI tests exactly that. `xcode-27` is still a GitHub preview image.
+  # requirement is Xcode 27 and main's CI tests exactly that. `xcode-27` is still a GitHub preview image.
   # Its flaky `swift test` runs of mid-September were on a beta macOS 27 base with Xcode 27
   # beta 6; the image moved to macOS 27 on 2026-09-16. If it turns unstable again, that shows as
   # a lane red for its image, which is the signal to wait for the GA label, not to lower the bar.
-  # The four macOS jobs stay within the account's five concurrent macOS runners.
+  # The five macOS jobs of a main run stay within the account's five concurrent macOS runners.
   # A PR from a branch of this repo runs its three `swift test` jobs on the maintainer's Mac
-  # (self-hosted runner, label `aether-local`), one job at a time, with the build kept between runs.
-  # On GitHub's image these jobs took half an hour to an hour. The two simulator builds stay on
-  # GitHub and run beside them. Pushes to main, manual runs and PRs from forks stay on GitHub's
-  # `xcode-27` image entirely: a fork must never run code on that Mac, and the repo asks for approval
-  # before any outside contributor's workflow runs at all.
+  # (self-hosted runner, label `aether-local`, Xcode 27.3), one job at a time, with the build kept
+  # between runs. On GitHub's image these jobs took half an hour to an hour. The two simulator
+  # builds stay on GitHub and run beside them. That PR run is a fast pre-check; the toolchain gate
+  # is main's run on the image above, which every merge gets. Pushes to main, manual runs, PRs from
+  # forks and Dependabot's PRs (new action code nobody has read yet) stay on GitHub's `xcode-27`
+  # image entirely: a fork must never run code on that Mac, and the repo asks for approval before
+  # any outside contributor's workflow runs at all. While the Mac is off, a same-repo PR's test jobs
+  # wait in the queue for it.
+  # The two all-traits jobs share one kept build folder. That is safe because the Mac has one
+  # runner, which takes one job at a time; a second `aether-local` runner needs a folder per job.
   test-macos:
     name: swift test (macOS)
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && 'aether-local' || 'xcode-27' }}
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]') && 'aether-local' || 'xcode-27' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -126,7 +131,7 @@ jobs:
   # and its tests running, in parallel instead of after the default run.
   test-macos-all-traits:
     name: swift test (macOS, all traits)
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && 'aether-local' || 'xcode-27' }}
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]') && 'aether-local' || 'xcode-27' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -166,7 +171,7 @@ jobs:
   # concurrent macOS runners; the default-trait integration pass runs nightly in ci-extended.yml.
   test-macos-integration:
     name: swift test (macOS, all traits, integration tier)
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && 'aether-local' || 'xcode-27' }}
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]') && 'aether-local' || 'xcode-27' }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -208,7 +213,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: runner.environment != 'self-hosted'
         with:
           path: ~/Library/Caches/org.swift.swiftpm/repositories
           key: swiftpm-repos-${{ hashFiles('Package.resolved') }}
@@ -243,7 +247,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: runner.environment != 'self-hosted'
         with:
           path: ~/Library/Caches/org.swift.swiftpm/repositories
           key: swiftpm-repos-${{ hashFiles('Package.resolved') }}

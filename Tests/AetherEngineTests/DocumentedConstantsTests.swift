@@ -841,13 +841,13 @@ final class DocumentedConstantsTests: XCTestCase {
     }
 
     /// The Swift and Xcode rows in README and docs/installation.md are the toolchain CI builds and tests with, not a taste
-    /// (audit OPS-103): every macOS job runs on the `xcode-27` image and none selects another Xcode.
+    /// (audit OPS-103): every macOS job on main runs on the `xcode-27` image and none selects another Xcode.
     /// Moving CI to another image without the rows, or the rows without CI, fails here. The one other
     /// choice is the maintainer's Mac for a same-repo PR, which still falls back to `xcode-27`; main always
     /// runs on the image, so the rows stay what main is tested with.
     func testToolchainRowsAreTheOnesCITestsWith() throws {
         let ci = try sourceFile(".github/workflows/ci.yml")
-        let sameRepoPROnMac = "${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && 'aether-local' || 'xcode-27' }}"
+        let sameRepoPROnMac = "${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]') && 'aether-local' || 'xcode-27' }}"
         let macOSJobs = ci.components(separatedBy: "runs-on: ").dropFirst()
             .map { entry in entry.prefix { !$0.isNewline } }
             .filter { !$0.hasPrefix("ubuntu") }
