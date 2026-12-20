@@ -184,6 +184,21 @@ struct BurstRing: ~Copyable {
     }
 }
 
+/// What Remote IO checks in the session while bursts play (`RemoteIOBurstOutput.sessionChange`). Plain
+/// values, so it is testable where there is no audio session.
+enum BitstreamSessionWatch {
+    static func change(expectedRate: Double, rate: Double, expectsDefaultMode: Bool, mode: String,
+                       defaultMode: String) -> String? {
+        if rate > 0, rate != expectedRate {
+            return "the session's sample rate went from \(Int(expectedRate)) to \(Int(rate)) Hz"
+        }
+        if expectsDefaultMode, mode != defaultMode {
+            return "the session's mode went from \(defaultMode) to \(mode)"
+        }
+        return nil
+    }
+}
+
 #if os(iOS) || os(tvOS)
 
 /// AE#1302: in movie playback mode audiomxd adds the Enhance Dialogue processor to the mix once Remote IO
@@ -293,6 +308,8 @@ final class RemoteIOBurstOutput: @unchecked Sendable {
     private var clockTimer: DispatchSourceTimer?
     private var reportedResyncs = 0
     private var ticks = 0
+    /// Clock-timer queue only, like `ticks`.
+    private var sessionChangeReported = false
 
     /// How far the clock may sit from the frame due next before the output follows it. Past a seek or a
     /// pause the gap is the jump itself; while playing it stays near zero, both sides on one clock.
@@ -393,6 +410,20 @@ final class RemoteIOBurstOutput: @unchecked Sendable {
         }
     }
 
+    /// How often the clock timer (every 10 ms) looks at the session: twice a second.
+    static let sessionCheckTicks = 50
+
+    /// What moved in the session since Remote IO started, or nil. Bursts only survive at the rate they were
+    /// built for, and movie playback's dialogue processor turns them into noise. A host's Now Playing code
+    /// that reset the mode and asked for 48 kHz on every play and seek did exactly that (AE#1302).
+    private func sessionChange() -> String? {
+        let session = AVAudioSession.sharedInstance()
+        return BitstreamSessionWatch.change(expectedRate: sampleRate, rate: session.sampleRate,
+                                            expectsDefaultMode: holdsDefaultMode,
+                                            mode: session.mode.rawValue,
+                                            defaultMode: AVAudioSession.Mode.default.rawValue)
+    }
+
     private func lost(reason: String) {
         os_unfair_lock_lock(lock)
         let handler = onLost
@@ -490,6 +521,14 @@ final class RemoteIOBurstOutput: @unchecked Sendable {
         let snapshot = snapshotLocked()
         os_unfair_lock_unlock(lock)
         ticks += 1
+        if !sessionChangeReported, ticks % Self.sessionCheckTicks == 0, let change = sessionChange() {
+            sessionChangeReported = true
+            EngineLog.emit("[Passthrough] \(change) while bursts play: something outside the engine changed the "
+                           + "audio session. A host must leave its category, mode and preferred sample rate alone "
+                           + "during a bitstream title (AE#1302)", category: .swPlayback)
+            lost(reason: "session changed")
+            return
+        }
         // Every second for the first 15, every 30 after, and on every resync.
         let due = ticks % 100 == 0 && (ticks <= 1500 || ticks % 3000 == 0)
         if due || snapshot.resyncs != reportedResyncs {
