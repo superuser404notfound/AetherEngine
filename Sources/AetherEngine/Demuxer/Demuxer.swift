@@ -663,6 +663,15 @@ public final class Demuxer: @unchecked Sendable {
         (avioProvider as? AVIOReader)?.nextReadIsShared ?? false
     }
 
+    /// Shared source bytes: run an index prewarm with store-only waits bounded as during the open
+    /// (`AVIOReader.withBoundedStoreWaits`). Matroska parses its Cues at the first seek, from the tail,
+    /// which a sequential playback reader reaches only after the whole file.
+    @discardableResult
+    func withBoundedSourceStoreWaits<T>(_ body: () throws -> T) rethrows -> T {
+        guard let reader = avioProvider as? AVIOReader else { return try body() }
+        return try reader.withBoundedStoreWaits(body)
+    }
+
     /// Shared source bytes: end this side demuxer's request on the link while it waits for the video
     /// path (`AVIOReader.parkForLinkYield`). A no-op for every provider without a store.
     func parkSourceForLinkYield() {

@@ -3361,7 +3361,7 @@ Readers of an HTTP(S) VOD source reuse bytes the session still holds. Concurrent
 What a side reader does there:
 
 - It reads what the store holds, and waits for bytes the playback reader has not reached yet. The playback reader's writes wake it, never a timer.
-- While its demuxer is still opening, it waits only for bytes up to 32 MiB ahead of the playback reader. A container's open reads its trailing elements (Matroska keeps Tags and Cues near the end), and on a sequential origin the playback reader gets there only after the whole file. Such a read ends at once with end of file, as on a truncated file, and the open goes on without them.
+- While its demuxer is still opening, it waits only for bytes up to 32 MiB ahead of the playback reader. A container's open reads its trailing elements (Matroska keeps Tags and Cues near the end), and on a sequential origin the playback reader gets there only after the whole file. Such a read ends at once with end of file, as on a truncated file, and the open goes on without them. The same holds while a subtitle reader prewarms its index right after the open. On a sequential origin that side reader then seeks by byte estimate instead of the Matroska index.
 - When no playback reader is at or before its position (it has passed, or a restart has not registered the new one yet), it waits 2 seconds before it gives up.
 - Giving up after the open is an I/O error, not end of file, until a seek moves the reader. So a subtitle reader restarts later instead of taking the track for finished. During the open it is end of file.
 - A side reader whose open finds neither the source's length nor its head in the store does not open.

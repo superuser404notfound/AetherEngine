@@ -1641,6 +1641,12 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     /// reader waits for the playback reader at most `SourceByteStore.openWaitAheadBytes` ahead then.
     /// Guarded by `winCond`.
     private var demuxerOpening = false
+    /// `withBoundedStoreWaits` nesting depth: a side reader's index prewarm right after the open reads
+    /// the tail too (Matroska defers its Cues to the first seek). Guarded by `winCond`.
+    private var boundedStoreWaitDepth = 0
+    /// The open or an index prewarm is running: store-only waits are bounded and a give-up is end of
+    /// file. Guarded by `winCond`.
+    private var storeWaitsBounded: Bool { demuxerOpening || boundedStoreWaitDepth > 0 }
     /// Where and since when a store-only side reader has found no playback reader at or before its
     /// position. A feed ends after `playbackAbsenceGraceSeconds`; the plan after it at the same
     /// position gives up instead of starting the grace again. Guarded by `winCond`.
@@ -4816,6 +4822,14 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     /// post-open read it cannot answer, which is either playback moving past it or a resume position
     /// nowhere near it. The tail span stays for the same reason it always did: it is 64 KB, and a
     /// container that re-reads its trailing index during playback should keep hitting it.
+    /// Runs `body` with store-only waits bounded as during the open (`SourceByteStore.openWaitAheadBytes`).
+    @discardableResult
+    func withBoundedStoreWaits<T>(_ body: () throws -> T) rethrows -> T {
+        winCond.lock(); boundedStoreWaitDepth += 1; winCond.unlock()
+        defer { winCond.lock(); boundedStoreWaitDepth -= 1; winCond.unlock() }
+        return try body()
+    }
+
     func markOpenPhaseFinished() {
         winCond.lock()
         openPhaseActive = false
@@ -5018,7 +5032,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         var storeOnlyGivesUp = false
         connWaitsForPlayback = false
         storeOnlyGaveUp = false
-        let maxAheadOfPlayback = storeOnly && demuxerOpening ? SourceByteStore.openWaitAheadBytes : nil
+        let maxAheadOfPlayback = storeOnly && storeWaitsBounded ? SourceByteStore.openWaitAheadBytes : nil
         if storeOnly {
             let store = sourceByteStore!
             let known = fileSize > 0 && target < fileSize && !rangeAnswersFabricated
@@ -5149,7 +5163,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             if generation == connGeneration, !isClosed {
                 connEnded = true
                 storeOnlyGaveUp = true
-                storeOnlyGaveUpWhileOpening = demuxerOpening
+                storeOnlyGaveUpWhileOpening = storeWaitsBounded
                 winCond.broadcast()
             }
             winCond.unlock()

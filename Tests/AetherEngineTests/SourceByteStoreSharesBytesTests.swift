@@ -286,6 +286,25 @@ struct SourceByteStoreSharesBytesTests {
         #expect(s.storeOnlyReach(at: 2 * b) == .absent)
     }
 
+    @Test("a fast claim ahead of the reader does not lift the open bound")
+    func openBoundHoldsUnderAFastClaim() async throws {
+        let b = Int64(block)
+        let s = Self.store(length: 40 * b)
+        s.forbidSideFetches()
+        let pump = s.registerReader(priority: .playback)
+        let made = s.claimForFetch(at: 0, end: nil, label: "pump", priority: .playback, preempt: {})
+        let claim = try #require(made)
+        defer { s.release(claim) }
+        // Two writes 10 ms apart give the claim a rate of hundreds of MB/s, so it reaches far.
+        Self.bytes(0..<b).withUnsafeBytes { _ = s.write($0, at: 0, claim: claim) }
+        try await Task.sleep(for: .milliseconds(10))
+        Self.bytes(b..<(2 * b)).withUnsafeBytes { _ = s.write($0, at: b, claim: claim) }
+        s.noteReadPosition(pump, offset: 2 * b)
+        #expect(s.storeOnlyReach(at: 30 * b) == .coming, "the claim brings it")
+        #expect(s.storeOnlyReach(at: 30 * b, maxAhead: SourceByteStore.openWaitAheadBytes) == .never,
+                "a reader still opening must not wait 112 MB ahead because the claim is fast")
+    }
+
     @Test("a feed that reaches the end of the source releases its subscription")
     func feedReachesEOF() {
         let store = Self.store(length: 10)

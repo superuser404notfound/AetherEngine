@@ -462,6 +462,13 @@ final class SourceByteStore: @unchecked Sendable {
         case never
     }
 
+    /// A claim reaches ahead by its measured rate (`reachLocked`); a fast pump on a LAN covers hundreds
+    /// of MB. The open bound counts from the claim's cursor as well, or the bound would not hold there.
+    private static func within(_ maxAhead: Int64?, _ offset: Int64, of claim: Claim) -> Bool {
+        guard let maxAhead else { return true }
+        return offset - claim.cursor <= maxAhead
+    }
+
     func playbackReach(_ offset: Int64, maxAhead: Int64?) -> PlaybackReach {
         lock.withLock { playbackReachLocked(offset, maxAhead: maxAhead) }
     }
@@ -1081,7 +1088,8 @@ final class SourceByteStore: @unchecked Sendable {
     func storeOnlyReach(at offset: Int64, maxAhead: Int64? = nil) -> PlaybackReach {
         lock.withLock {
             guard usableLocked else { return .never }
-            if resident.run(from: offset) > 0 || claimCoveringLocked(offset, excluding: nil) != nil {
+            if resident.run(from: offset) > 0 { return .coming }
+            if let claim = claimCoveringLocked(offset, excluding: nil), Self.within(maxAhead, offset, of: claim) {
                 return .coming
             }
             return playbackReachLocked(offset, maxAhead: maxAhead)
@@ -1380,7 +1388,10 @@ final class SourceByteStore: @unchecked Sendable {
                     feeds.removeValue(forKey: feed.id)
                     return .end
                 }
-                if feed.followsClaims, claimCoveringLocked(cursor, excluding: nil) != nil { return .wait }
+                if feed.followsClaims, let claim = claimCoveringLocked(cursor, excluding: nil),
+                   Self.within(feed.maxAheadOfPlayback, cursor, of: claim) {
+                    return .wait
+                }
                 // One request by contract: the playback reader's writes bring it, however far (and
                 // within `maxAheadOfPlayback` while the reader opens).
                 if feed.waitsForPlayback {
