@@ -399,6 +399,10 @@ final class SoftwarePlaybackHost {
     var objectAudioRendering: ObjectAudioRendering = .off
     /// `LoadOptions.audioBitstreamPassthroughCodecs`.
     var bitstreamPassthrough: BitstreamPassthroughPolicy = .off
+    /// Told when the bursts fell back to the renderer (`AudioOutput.onBurstOutputFailed`).
+    var bitstreamOutputFailed: (@Sendable (String) -> Void)? {
+        didSet { audioOutput?.onBurstOutputFailed = bitstreamOutputFailed }
+    }
     /// From `LoadOptions.rendersDTSXObjectAudio`: false keeps DTS on the PCM decode (AE#1060).
     var rendersDTSXObjectAudio = true
 
@@ -1953,6 +1957,7 @@ final class SoftwarePlaybackHost {
 
         // AudioOutput owns the AVSampleBufferRenderSynchronizer (master clock). Created unconditionally: video-only previously got no clock (frozen frame, currentTime=0). Layer attached in play() after the engine hangs it in the view hierarchy (attaching free-floating fails FigVideoQueueRemote -12080 on tvOS 26+).
         let audioOutput = AudioOutput()
+        audioOutput.onBurstOutputFailed = bitstreamOutputFailed
         self.audioOutput = audioOutput
         if case .bitstream = audioRoute { audioOutput.keepsBurstsAcrossPause = true }
         renderer.setTimeline(audioOutput.timeline)   // AE#395

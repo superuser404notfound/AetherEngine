@@ -52,4 +52,26 @@ extension AetherEngine {
             if self.bitstreamReconcileOwed { self.reconcileBitstreamRoute(reason: "after the rebuild") }
         }
     }
+
+    /// Remote IO did not start or went away, so the renderer plays the bursts: the stopgap receivers have
+    /// turned into noise. The first time a source sees it, the session rebuilds at the playhead and the
+    /// bursts get a fresh Remote IO. The second time, the source decodes.
+    var bitstreamOutputFailureReporter: @Sendable (String) -> Void {
+        { [weak self] reason in Task { @MainActor in self?.noteBitstreamOutputFailure(reason) } }
+    }
+
+    func noteBitstreamOutputFailure(_ reason: String) {
+        guard sessionSendsBitstream, let source = trackLedgerSource else { return }
+        let count = bitstreamOutputFailures?.source == source ? (bitstreamOutputFailures?.count ?? 0) + 1 : 1
+        bitstreamOutputFailures = (source, count)
+        if count == 1 { bitstreamTransportChangedUnderHost = true }
+        reconcileBitstreamRoute(reason: count == 1 ? "\(reason), trying Remote IO again"
+                                                   : "\(reason) again, decoding this source")
+    }
+
+    /// Whether Remote IO failed this source twice (`noteBitstreamOutputFailure`).
+    var bitstreamOutputGaveUp: Bool {
+        guard let failures = bitstreamOutputFailures else { return false }
+        return failures.count >= 2 && failures.source == trackLedgerSource
+    }
 }

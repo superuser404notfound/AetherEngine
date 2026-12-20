@@ -56,6 +56,11 @@ the public-API contract.
 
 ### Changed
 
+- **A Remote IO failure rebuilds instead of leaving the bursts on the renderer (tvOS, AE#1302).** When Remote IO
+  did not start or went away (an interruption, a media services reset), the renderer kept playing the bursts, the
+  path that played noise on receivers. The session now rebuilds at the playhead with a fresh Remote IO, and a
+  source that fails twice decodes.
+
 - **Bitstream passthrough starts about 5 s sooner, and Remote IO idles on zeros (tvOS, AE#1302).** Through Remote IO
   the MAT detour (4 s) and its 2 s settle are gone for stereo, a 0.5 s settle stays for the sample rate (eight
   channels keep 2 s). The first burst goes out

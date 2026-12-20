@@ -3297,6 +3297,9 @@ public final class AetherEngine: ObservableObject {
     /// bursts on another transport (DTS-HD whose eight channels failed on a reactivation): the next
     /// reconcile rebuilds even though the track stays on passthrough.
     var bitstreamTransportChangedUnderHost = false
+    /// Remote IO failures under bursts for one source (`noteBitstreamOutputFailure`). Not cleared per load,
+    /// since the rebuild it asks for is a load of the same source.
+    var bitstreamOutputFailures: (source: String, count: Int)?
     /// When this engine last asked tvOS for an eight-channel transport or prepared one. A media services
     /// reset within 10 s of it counts as one under that transport, even before a burst went out.
     var bitstreamWideTransportTouchedAt: Date?

@@ -238,6 +238,7 @@ final class AudioPlaybackHost {
             takesAtmosActivator: made.takesAtmosActivator, duration: dem.duration,
             normalizationGainDB: normalizationGainDB, timeline: nil, ptsShift: .zero, token: nil))
         self.audioOutput = AudioOutput()
+        self.audioOutput?.onBurstOutputFailed = bitstreamOutputFailed
         if case .bitstream = made.route { self.audioOutput?.keepsBurstsAcrossPause = true }
         self.audioOutput?.volume = volume
 
@@ -502,6 +503,10 @@ final class AudioPlaybackHost {
     /// track is delivered. `.off` keeps the PCM decode every audio-only session had.
     var objectAudioRendering: ObjectAudioRendering = .off
     var bitstreamPassthrough: BitstreamPassthroughPolicy = .off
+    /// Told when the bursts fell back to the renderer (`AudioOutput.onBurstOutputFailed`).
+    var bitstreamOutputFailed: (@Sendable (String) -> Void)? {
+        didSet { audioOutput?.onBurstOutputFailed = bitstreamOutputFailed }
+    }
     /// From `LoadOptions.rendersDTSXObjectAudio`: false keeps DTS on the PCM decode (AE#1060).
     var rendersDTSXObjectAudio = true
     /// The route the session's track took, `.pcm` until a load picked one.
