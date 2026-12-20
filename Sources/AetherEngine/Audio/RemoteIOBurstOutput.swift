@@ -357,10 +357,14 @@ final class RemoteIOBurstOutput: @unchecked Sendable {
         var info = mach_timebase_info_data_t()
         mach_timebase_info(&info)
         hostTicksPerSecond = 1e9 * Double(info.denom) / Double(info.numer)
-        // A second of pause bursts for whenever nothing is due (zeros for eight channels, which have none).
+        // A second of zeros for whenever nothing is due (a pause, a seek, up to the next preamble). With
+        // pause bursts there, a Samsung HW-Q990F clicked on every DD+ seek and a Denon AVR-X1800H once
+        // stayed on "PCM ZERO" after a resume; both testers' own players idle on zeros (AE#1302).
+        // AETHER_BITSTREAM_IDLE=pause brings the pause bursts back for a receiver test.
         let idleCount = Int(sampleRate)
-        let pattern = SoftwareBitstreamPassthrough.pauseBursts(frames: idleCount, channels: channels,
-                                                              gapSourceSamples: idleCount)
+        let idlePauseBursts = ProcessInfo.processInfo.environment["AETHER_BITSTREAM_IDLE"]?.lowercased() == "pause"
+        let pattern = (idlePauseBursts ? SoftwareBitstreamPassthrough.pauseBursts(
+            frames: idleCount, channels: channels, gapSourceSamples: idleCount) : nil)
             ?? [UInt8](repeating: 0, count: idleCount * 2 * channels)
         ring = BurstRing(channels: channels, capacityFrames: Int64(Self.bufferSeconds * sampleRate),
                          idlePattern: pattern, toleranceFrames: Int64(Self.resyncTolerance * sampleRate))
