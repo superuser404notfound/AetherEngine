@@ -125,6 +125,12 @@ the public-API contract.
 
 ### Fixed
 
+- **No white noise at the start, after a pause or after a seek with stereo bitstream passthrough (tvOS, AE#1302).**
+  Stereo bursts (AC-3, E-AC-3, DTS, DTS-HD type IV) now go out through Remote IO like the eight-channel ones, the
+  renderer only keeps the clock, and a run starts behind zeros instead of pause bursts. Through the renderer a Sonos
+  Beam played seconds of noise at each of those points with DTS, and a Samsung HW-Q990F with DD+ (mickey2266).
+  `AETHER_BITSTREAM_RENDERER` brings the old path back for a comparison.
+
 - **Remote HLS subtitle and caption options keep their own name (AE#1311, found and patched by rideor11).**
   `subtitleTracks` named every option after AVFoundation's `displayName`, which comes from the language alone, so
   CC1, CC2 and "English SDH" all read the same in a host menu. The name is now the rendition's playlist `NAME`, and

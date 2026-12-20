@@ -111,8 +111,7 @@ final class SoftwareBitstreamPassthrough: SoftwareAudioProducing, @unchecked Sen
         let frames = bytes.count / muxer.bytesPerFrame
         if silentFramesLeft > 0 {
             silentFramesLeft -= frames
-            // Pause bursts, not zeros: after zeros a Sonos Beam fell back to "PCM 2.0" for seconds,
-            // behind pause bursts it stayed on Dolby Digital Plus through a seek.
+            // Zeros on Remote IO, pause bursts on the renderer (`AudioOutput.burstSilenceIsZeros`).
             if !AudioOutput.burstSilenceIsZeros,
                let pause = Self.pauseBursts(frames: frames, channels: codec.channels,
                                             gapSourceSamples: frames * sourceSampleRate / outputSampleRate) {
