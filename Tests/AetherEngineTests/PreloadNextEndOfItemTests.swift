@@ -45,23 +45,32 @@ struct PreloadNextEndOfItemTests {
         var cancellables = Set<AnyCancellable>()
         init(_ engine: AetherEngine) {
             engine.didAdvanceToPreloaded.sink { [unowned self, unowned engine] token in
+                if self.advanced.isEmpty { self.advancedAt = .now }
                 self.advanced.append(token)
                 self.urlAtAdvance = engine.loadedURL
                 self.stateAtAdvance = engine.state
             }.store(in: &cancellables)
-            engine.$state.sink { [unowned self] in
+            engine.$state.sink { [unowned self, unowned engine] in
                 self.states.append($0)
-                if $0 == .ended, self.advanced.isEmpty { self.endedBeforeAdvance = true }
+                guard $0 == .ended else { return }
+                guard let advancedAt = self.advancedAt else { self.endedInPlaceOfHandover = true; return }
+                // Played at 1x, the next item cannot run out sooner than its own length after the
+                // handover; a starved test only sees it later. An end well before that is a stale end
+                // of the item that was handed over.
+                let played = advancedAt.duration(to: .now) / .seconds(1)
+                if !(engine.duration > 0 && played >= engine.duration * 0.75) { self.endedInPlaceOfHandover = true }
             }.store(in: &cancellables)
             engine.didFailAdvanceToPreloaded.sink { [unowned self] in self.failedAdvances.append($0) }
                 .store(in: &cancellables)
         }
-        private var endedBeforeAdvance = false
-        /// The current item ended the session instead of handing over. An end after the advance is the
-        /// next item running out, which a short fixture does on its own when the full suite starves the
-        /// main actor for a second between the advance and the check (AE#1325: `rebuildPreparesSlotAgain`
-        /// read its 1 s item's end in about half the full runs).
-        var ended: Bool { endedBeforeAdvance }
+        private var advancedAt: ContinuousClock.Instant?
+        private var endedInPlaceOfHandover = false
+        /// An end that is not the next item running out after it played: the current item ended instead
+        /// of handing over, or a stale end of it arrived after the handover. The next item's own end does
+        /// not count, since a short fixture reaches it on its own when the full suite starves the main
+        /// actor for a second between the advance and the check (AE#1325: `rebuildPreparesSlotAgain` read
+        /// its 1 s item's end in about half the full runs).
+        var ended: Bool { endedInPlaceOfHandover }
         /// Any end, the next item's own included.
         var sessionEnded: Bool { states.contains(.ended) }
         var failed: Bool { states.contains { if case .error = $0 { true } else { false } } }

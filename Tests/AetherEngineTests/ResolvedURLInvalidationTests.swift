@@ -358,7 +358,7 @@ struct ResolvedURLInvalidationTests {
                 "expected the grace against the pin plus one healed attempt, got \(boundaryAttempts)")
         // The open's speculative tail fetch may mint its lease after the fault began; it is not a heal.
         let boundary = firstRange - Int64(AVIOReader.rangeCheckBytes)
-        let tailStart = 64 * 1024 * 1024 - 64 * 1024
+        let tailStart = Int64(64 * 1024 * 1024 - AVIOReader.tailPrefetchBytes)
         let lateMints = leases.offsetsMintedAfterFault
         #expect(lateMints.filter { $0 == boundary }.count == 1,
                 "healing must cost exactly one source resolve, spent \(lateMints): \(source.requestLog)")

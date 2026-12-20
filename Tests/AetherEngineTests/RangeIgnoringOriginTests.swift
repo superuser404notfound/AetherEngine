@@ -180,7 +180,7 @@ struct RangeIgnoringOriginTests {
         // frontier lies is the reader's business: a consumer the machine starves lets the window pass
         // high water, and the backpressure end moves the next range off the 32 MB boundary (AE#1325,
         // self-hosted runner 2026-12-20). The tail fetch of the open is not a refill.
-        let refills = server.requestLog.filter { $0.start > 0 && $0.start < total - 64 * 1024 }
+        let refills = server.requestLog.filter { $0.start > 0 && $0.start < total - Int64(AVIOReader.tailPrefetchBytes) }
         #expect(!refills.isEmpty, "no refill past the first range: \(server.requestLog)")
         #expect(reader.rangeProbesStartedForTesting == refills.count,
                 "\(reader.rangeProbesStartedForTesting) probes for \(refills.count) refills: \(server.requestLog)")
@@ -221,7 +221,7 @@ struct RangeIgnoringOriginTests {
         // frontier lies is the reader's business: a consumer the machine starves lets the window pass
         // high water, and the backpressure end moves the next range off the 32 MB boundary (AE#1325,
         // self-hosted runner 2026-12-20). The tail fetch of the open is not a refill.
-        let refills = server.requestLog.filter { $0.start > 0 && $0.start < total - 64 * 1024 }
+        let refills = server.requestLog.filter { $0.start > 0 && $0.start < total - Int64(AVIOReader.tailPrefetchBytes) }
         #expect(!refills.isEmpty, "no refill past the first range: \(server.requestLog)")
         #expect(reader.rangeProbesStartedForTesting == refills.count,
                 "\(reader.rangeProbesStartedForTesting) probes for \(refills.count) refills: \(server.requestLog)")
