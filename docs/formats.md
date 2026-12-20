@@ -1580,7 +1580,7 @@ On whole films the share was higher: 16 to 57 % of the frames of two DTS:X track
 
 **Why TrueHD is not in `BitstreamCodec.compressed`.** Its transport is a Dolby MAT frame of fixed size, 24.5 Mbit/s whatever the track's own rate, which needs eight PCM channels at 192 kHz reaching the receiver bit for bit. tvOS grants as many PCM channels as the HDMI sink reports. Behind a TV on eARC that was 6 (Sonos Arc), and on the Beam the 8 granted channels arrived as "Multichannel PCM 5.1, no audio", although the Beam itself decodes TrueHD from other sources. Plain eight-channel PCM (a tone on each channel) arrived at the Beam as "Multichannel PCM 5.1" too, and at 192 kHz as "5.1, no audio", so the mixdown happens behind the Apple TV, in the TV or the soundbar. A TV's audio passthrough setting does not change it: it applies to a stream the source marks as compressed, and an app can only send PCM.
 
-**TrueHD and DTS-HD whole (`.trueHD`, `.dtsHD`).** Built for an AV receiver connected to the Apple TV directly. Two testers measured it there (AE#1302), and TrueHD did not get through:
+**TrueHD and DTS-HD whole (`.trueHD`, `.dtsHD`).** Built for an AV receiver connected to the Apple TV directly. Two testers measured it there (AE#1302). Before the engine used Remote IO, TrueHD did not get through (what sinks do now is in the table under "What testers reported so far"):
 
 | Sink, connected directly | TrueHD over eight channels | Same file through Remote IO (Zappy, or a test app with its recipe) |
 | --- | --- | --- |
@@ -1591,16 +1591,16 @@ On the Samsung the HDMI side was the same for both players (eight channels, 192 
 
 **Where this route comes from.** Zappy was the reference. On mickey2266's Apple TV and Samsung soundbar it passed TrueHD and DTS-HD through while the engine did not. Most of this route was rebuilt by comparing the two in the tvOS system log. That gave the Remote IO output, its format (Int16, no channel layout) and the start, stop and media clock order. That log is written by Apple's own audio stack (`AURemoteIO`, audiomxd) for every app, and anyone can read it off their own Apple TV. Nothing from Zappy's app went into the engine. The comparisons were done by mickey2266, JordanDelorme and mikhoeg-stack in AE#1302.
 
-**What testers reported so far** (AE#1302). Whether a sink plays the bursts depends on the sink itself: an app on tvOS can only send PCM, so the sink has to find the IEC 61937 sync words in it by itself. Many soundbars do. The Denon AVR-X1700H tested so far only does it in stereo.
+**What testers reported so far** (AE#1302). Whether the bursts play depends on the sink and on anything between it and the Apple TV. An app on tvOS can only send PCM, so the sink has to find the IEC 61937 sync words in it by itself, and a TV in between can mix eight channels down first. In these reports, the two Samsung soundbars connected directly recognised eight channels, and the Denon AVR-X1700H only stereo.
 
 | Sink | Setup | Stereo transport (DD, DD+, DTS, DTS-HD in stereo) | Eight channels (TrueHD, DTS-HD over 8) |
 | --- | --- | --- | --- |
 | Samsung HW-Q990F | Connected directly | DD+ plays. DTS:X shows plain DTS, since nearly every frame goes as its core | Plays, even on the first play after a restart (mickey2266) |
-| Samsung HW-Q935GH | Connected directly, a build before AE#1337 | DD and DD+ Atmos play. DTS stays silent, most likely because the soundbar has no DTS decoder | TrueHD Atmos plays (antazidumhalte0j) |
+| Samsung HW-Q935GH | Connected directly, a fork before AE#1337 that already used Remote IO | DD and DD+ Atmos play. DTS stays silent, most likely because the soundbar has no DTS decoder | TrueHD Atmos plays (antazidumhalte0j) |
 | Sonos Beam | Behind a TV on eARC | DD, DD+ and DTS play. DTS-HD does not | Arrives as "Multichannel PCM 5.1, no audio" |
 | Denon AVR-X1700H | Connected directly | DTS-HD and DD+ play from the first second, once the host left the session alone | Noise (JordanDelorme) |
 | Denon AVR-X1800H | Connected directly | DD, DD+ Atmos and DTS-HD 7.1 play, DTS-HD drops to its core in loud parts | Open: TrueHD was noise in another player, and own tests crashed the tvOS audio service (mikhoeg-stack) |
-| Sony STR-DH790 | Through another app on an older engine release | DTS:X plays | TrueHD plays as noise (vZone71) |
+| Sony STR-DH790 | Through another app on an older engine release, not known to have used Remote IO | DTS:X plays | TrueHD plays as noise (vZone71) |
 
 A sink that has no decoder for a format stays silent for it, so a host should let users turn single formats off. A sink that does not recognise eight-channel bursts plays them as noise or silence, and the app cannot tell beforehand.
 
