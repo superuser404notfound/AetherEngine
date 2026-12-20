@@ -933,7 +933,9 @@ final class DocumentedConstantsTests: XCTestCase {
 
     func testLiveStallCatchUpLeadMatchesDocumentation() throws {
         XCTAssertEqual(LiveReloadPolicy.stallCatchUpLeadSeconds, 0.5)
+        XCTAssertEqual(LiveReloadPolicy.stallCatchUpHardLimitTargetDurations, 4)
         assertDocumented("lets playback advance for half a second while the producer processes a burst",
                          try documentation())
+        assertDocumented("or after up to four when the backlog is already in the segment cache", try documentation())
     }
 }
