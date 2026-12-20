@@ -30,9 +30,10 @@ final class SoftwareBitstreamPassthrough: SoftwareAudioProducing, @unchecked Sen
     /// The output frame the next burst starts on, nil until the first one and after a flush.
     private var nextFrame: Int64?
     private var loggedPackError = false
-    /// The start of a run goes out as pause bursts: the renderer fades in the first samples it plays,
-    /// over more than 100 ms (`AudioOutput.keepsBurstsAcrossPause`), and a faded burst sends the receiver
-    /// back to PCM. Counted in output frames.
+    /// The start of a run goes out as silence: the renderer fades in the first samples it plays, over more
+    /// than 100 ms (`AudioOutput.keepsBurstsAcrossPause`), and a faded burst sends the receiver back to PCM.
+    /// Pause bursts, marked so Remote IO plays zeros instead (`AudioOutput.burstLeadInKey`). Counted in
+    /// output frames.
     private var silentFramesLeft = 0
     private lazy var silentFramesAtStart = Int(AudioOutput.burstResumeSilence * Double(outputSampleRate))
 
@@ -148,7 +149,7 @@ final class SoftwareBitstreamPassthrough: SoftwareAudioProducing, @unchecked Sen
         if let buffer = makeBuffer(bytes, at: frame, frames: frames) {
             if leadIn {
                 CMSetAttachment(buffer, key: AudioOutput.burstLeadInKey, value: kCFBooleanTrue,
-                                attachmentMode: kCMAttachmentMode_ShouldNotPropagate)
+                                attachmentMode: kCMAttachmentMode_ShouldPropagate)
             }
             out.append(buffer)
         }

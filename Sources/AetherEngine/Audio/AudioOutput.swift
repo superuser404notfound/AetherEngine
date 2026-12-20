@@ -633,7 +633,8 @@ final class AudioOutput: @unchecked Sendable {
         default: return nil
         }
     }()
-    /// Sample buffer attachment on the start-of-run silence.
+    /// Sample buffer attachment on the start-of-run silence. Propagated, so the retimed copy an audio
+    /// delay or the timeline headroom makes (`retimed`) keeps it.
     static var burstLeadInKey: CFString { "AetherBitstreamLeadIn" as CFString }
 
     /// Called with `lock` held. Returns the renderer time the clock will stop at, about. A second pause

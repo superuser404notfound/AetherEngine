@@ -1628,7 +1628,7 @@ It is off by default because receivers differ. A Samsung HW-Q990F locked on True
 2. The MAT detour, stereo only (above).
 3. The sample rate, then a 2 s settle.
 
-**The start of a run.** The first 300 ms of every run (a start, a seek, a resume) go out as silence in place of the bursts. The renderer fades in the first samples it plays, and a faded burst reads as PCM, which is where the silence came from. The producer writes that silence as pause bursts and marks it. Remote IO plays the marked part as zeros, the renderer plays the pause bursts. So a session whose Remote IO does not start, or is lost, keeps pause bursts in front of its runs on the renderer. Two variables change it for receiver tests:
+**The start of a run.** The first 300 ms of a start and of a seek go out as silence in place of the bursts. On the renderer a resume after a pause does too. Remote IO plays its idle frames while paused and the bursts right after, which played clean on the Beam and the Arc. The renderer fades in the first samples it plays, and a faded burst reads as PCM, which is where the silence came from. The producer writes that silence as pause bursts and marks it. Remote IO plays the marked part as zeros, the renderer plays the pause bursts. So a session whose Remote IO does not start, or is lost, keeps pause bursts in front of its runs on the renderer. Two variables change it for receiver tests:
 
 | Variable | Default | What it does |
 | --- | --- | --- |

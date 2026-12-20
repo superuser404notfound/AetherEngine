@@ -82,8 +82,8 @@ the public-API contract.
 - **TrueHD under `audioBitstreamPassthroughLossless` goes out through Remote IO (tvOS, experimental, AE#1302).**
   The renderer's audio queue runs through a time-stretcher even at speed 1, and eight channels did not reach a
   directly connected Samsung HW-Q990F or Denon AVR-X1700H bit for bit. The renderer now stays muted as the clock
-  for picture, seek and pause, and the bursts play from Remote IO in step with it. Checked with AC-3 forced onto
-  this output (`AETHER_BITSTREAM_REMOTEIO`) on a Sonos Arc: playback, seek and pause held "Dolby 5.1". The
+  for picture, seek and pause, and the bursts play from Remote IO in step with it. Checked with AC-3 on this
+  output on a Sonos Arc: playback, seek and pause held "Dolby 5.1". The
   eight-channel path itself still needs a receiver on the Apple TV's own port to confirm.
 
 - **Remote IO logs what its cycles did, and a resync waits for the next burst (AE#1302).** A first test on the
@@ -119,9 +119,8 @@ the public-API contract.
   DTS-HD over eight channels decode until the app restarts, so a retry cannot crash the server again.
 
 - **Two test switches for the start of a run (AE#1302).** `AETHER_BITSTREAM_START_MS` sets how much of a run's
-  start (a start, a seek, a resume after pause) goes out as silence (default 300 ms), and `AETHER_BITSTREAM_START_FILL=zeros` makes it zeros instead of
-  pause bursts. A Denon AVR-X1800H locked behind zeros and 150 ms where it fell to PCM behind pause bursts
-  (in mikhoeg-stack's own player). A Sonos Beam did the opposite, so the default stays.
+  start (a start, a seek, a resume after pause) goes out as silence (default 300 ms), and `AETHER_BITSTREAM_START_FILL=zeros` or `=pause` forces
+  what it is made of on both outputs. By default Remote IO plays zeros there and the renderer pause bursts.
 
 ### Fixed
 
