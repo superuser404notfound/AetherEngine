@@ -484,8 +484,12 @@ struct LiveLoopbackRecoveryTests {
         origin.release(upTo: stage2)
         let realTime = Self.deliverInRealTime(after: 28, bytes: bytes) { origin.release(upTo: $0) }
         defer { realTime.cancel() }
+        // On the stall leg the landing waits until the catch-up is decided, as in catchUpDecided.
         try await waitFor {
             host.timeControlStatus == .playing && !host.seekInFlight && host.renderedTime > held + duration
+                && (viaOutage || engine.pendingLiveCatchUp == nil
+                    && (engine.currentSeekGeneration != seekGenBefore
+                        || host.renderedTime - held > duration * LiveReloadPolicy.stallCatchUpHardLimitTargetDurations))
         }
         let landed = host.avPlayer.currentTime().seconds
         let landedAt = ContinuousClock.now
