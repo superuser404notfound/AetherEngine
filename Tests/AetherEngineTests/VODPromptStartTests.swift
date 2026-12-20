@@ -206,11 +206,25 @@ struct VODPromptStartTests {
     @Test("a reading from before the landing does not block the one after it")
     func staleReadingDropped() {
         var start = VODPromptStart(isEnabled: true)
-        start.beganLanding(at: 0, now: 10)
-        start.bufferReached(4, now: 9.999)
+        start.beganLanding(at: 60, now: 10)
+        // The buffer of the place the seek left, which does not reach the landing.
+        start.bufferReached(60, now: 9.999)
         #expect(start.fillRate == nil)
-        start.bufferReached(4, now: 10.3)
+        start.bufferReached(64, now: 10.3)
         #expect(abs((start.fillRate ?? 0) - 4 / 0.3) < 1e-6)
+    }
+
+    /// Review of 35d49f8f0: a reading taken just before the seek, still in its hop to the main actor,
+    /// can show more buffer than the host held when it opened the landing.
+    @Test("a reading from before the landing raises what was already there")
+    func staleReadingRaisesTheBase() {
+        var start = VODPromptStart(isEnabled: true)
+        start.beganLanding(at: 60, now: 10, bufferedEnd: 61)
+        start.bufferReached(62.5, now: 9.99)
+        start.bufferReached(62.6, now: 10.3)
+        #expect(start.fillRate == nil, "0.1 s arrived after the landing, not 1.6 s")
+        start.bufferReached(63.55, now: 10.8)
+        #expect(abs((start.fillRate ?? 0) - 1.05 / 0.8) < 1e-6, "1.05 s past the raised base")
     }
 
     @Test("growth after the first media wins over the reading from the landing")

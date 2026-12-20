@@ -63,8 +63,12 @@ struct VODPromptStart: Sendable, Equatable {
     /// The contiguous buffer over the landing reaches `end`, at `now` seconds of a monotonic clock.
     mutating func bufferReached(_ end: Double, now: Double) {
         guard let landing, end.isFinite, now.isFinite else { return }
-        // Read before the landing opened: the buffer of the one before it, still on its way.
-        if let openedAt, now < openedAt { return }
+        // Read before the landing opened, and still on its way to the main actor when it did: no growth of
+        // this landing, but what it shows over the landing was already there.
+        if let openedAt, now < openedAt {
+            if end > landing, let base { self.base = max(base, end) }
+            return
+        }
         guard end > landing else {
             // Flushed: what arrived before says nothing about what comes now, and what comes now is all new.
             first = nil
