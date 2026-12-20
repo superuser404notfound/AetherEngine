@@ -246,14 +246,15 @@ struct SourceByteStoreSharesBytesTests {
     }
 
     @Test("one-request store-only check registers no claim and playback jump wakes waiting feeds")
-    func storeOnlyCheckAndPlaybackJumpWake() {
+    func storeOnlyCheckAndPlaybackJumpWake() async throws {
         let b = Int64(block)
         let s = Self.store(length: 10 * b)
+        s.playbackAbsenceGraceSeconds = 0.1
         s.forbidSideFetches()
         let pumpID = s.registerReader(priority: .playback)
         s.noteReadPosition(pumpID, offset: 0)
 
-        #expect(s.canFeedOrWaitForPlayback(at: 2 * b))
+        #expect(s.storeOnlyReach(at: 2 * b) == .coming)
         #expect(s.status.claims == 0, "checking store-only reach must not register a phantom claim")
 
         let ended = StoreFeedFlag()
@@ -263,11 +264,26 @@ struct SourceByteStoreSharesBytesTests {
         #expect(!ended.isSet)
 
         // Pump jumps past 2 * b without writing (e.g. reading resident bytes after a forward seek):
-        // the waiting side feed wakes and ends rather than hanging.
+        // the waiting side feed wakes and, after the absence grace, ends rather than hanging.
         s.noteReadPosition(pumpID, offset: 5 * b)
-        s.waitForFeedsForTesting()
-        #expect(ended.isSet)
-        #expect(!s.canFeedOrWaitForPlayback(at: 2 * b))
+        try await waitFor { ended.isSet }
+        #expect(s.storeOnlyReach(at: 2 * b) == .absent)
+    }
+
+    @Test("a reader still opening waits only a bounded distance ahead of the playback reader")
+    func openWaitIsBounded() {
+        let b = Int64(block)
+        let s = Self.store(length: 20 * b)
+        s.forbidSideFetches()
+        let pumpID = s.registerReader(priority: .playback)
+        s.noteReadPosition(pumpID, offset: b)
+        let limit = SourceByteStore.openWaitAheadBytes
+        #expect(s.storeOnlyReach(at: b + limit, maxAhead: limit) == .coming)
+        #expect(s.storeOnlyReach(at: b + limit + 1, maxAhead: limit) == .never)
+        #expect(s.storeOnlyReach(at: b + limit + 1) == .coming, "after the open, however far")
+        #expect(s.storeOnlyReach(at: 20 * b) == .never, "past the end")
+        s.unregisterReader(pumpID)
+        #expect(s.storeOnlyReach(at: 2 * b) == .absent)
     }
 
     @Test("a feed that reaches the end of the source releases its subscription")
@@ -282,8 +298,9 @@ struct SourceByteStoreSharesBytesTests {
     }
 
     @Test("a short move past a missing byte also wakes a store-only reader")
-    func shortMovePastHole() {
+    func shortMovePastHole() async throws {
         let store = Self.store(length: 100)
+        store.playbackAbsenceGraceSeconds = 0.05
         store.forbidSideFetches()
         let pump = store.registerReader(priority: .playback)
         let ended = StoreFeedFlag()
@@ -293,8 +310,8 @@ struct SourceByteStoreSharesBytesTests {
         store.waitForFeedsForTesting()
         #expect(!ended.isSet)
         store.noteReadPosition(pump, offset: 21)
-        store.waitForFeedsForTesting()
-        #expect(ended.isSet)
+        // It ends after the absence grace, which a restart of the playback reader may need.
+        try await waitFor { ended.isSet }
     }
 
     @Test("admitResponse trims whitespace and ignores empty validators")

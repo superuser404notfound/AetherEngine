@@ -58,6 +58,15 @@ final class SourceByteStore: @unchecked Sendable {
     static let sideFollowSeconds: Double = 10
     /// The longest piece a feed copies per delivery step.
     static let feedChunkBytes = 1024 * 1024
+    /// How far ahead of the playback reader a side reader still opening its demuxer waits on a
+    /// one-request origin. The open seeks to trailing elements (Matroska's Tags and Cues sit near the
+    /// end), and a sequential playback reader gets there only after the whole file. Such a read misses
+    /// at once, as on a truncated file, which the parse tolerates.
+    static let openWaitAheadBytes: Int64 = 32 * 1024 * 1024
+    /// How long a side reader waiting on the playback reader keeps waiting while no playback reader
+    /// is at or before its position. A restart unregisters the old pump before the new one registers,
+    /// and the pump's own open reads the tail, so for a moment the playback reader looks gone or past.
+    static let defaultPlaybackAbsenceGraceSeconds: Double = 2
 
     // MARK: - Types
 
@@ -115,6 +124,11 @@ final class SourceByteStore: @unchecked Sendable {
         fileprivate let label: String
         fileprivate let followsClaims: Bool
         fileprivate let waitsForPlayback: Bool
+        /// With `waitsForPlayback`: wait only this far ahead of the playback reader (`openWaitAheadBytes`).
+        fileprivate let maxAheadOfPlayback: Int64?
+        /// When the playback reader stopped coming for the cursor. Touched only by the feed's one
+        /// drainer (`draining`), so it needs no lock.
+        fileprivate var playbackAbsentSince: DispatchTime?
         fileprivate let deliver: @Sendable (Data, Int64) -> Bool
         fileprivate let ended: @Sendable () -> Void
         fileprivate let lock = NSLock()
@@ -126,10 +140,12 @@ final class SourceByteStore: @unchecked Sendable {
         fileprivate var finished = false
         fileprivate weak var store: SourceByteStore?
         fileprivate init(id: UInt64, label: String, cursor: Int64, followsClaims: Bool, waitsForPlayback: Bool,
-                         draining: Bool, deliver: @escaping @Sendable (Data, Int64) -> Bool,
+                         maxAheadOfPlayback: Int64?, draining: Bool,
+                         deliver: @escaping @Sendable (Data, Int64) -> Bool,
                          ended: @escaping @Sendable () -> Void) {
             self.id = id; self.label = label; self.cursor = cursor; self.followsClaims = followsClaims
-            self.waitsForPlayback = waitsForPlayback; self.draining = draining
+            self.waitsForPlayback = waitsForPlayback; self.maxAheadOfPlayback = maxAheadOfPlayback
+            self.draining = draining
             self.deliver = deliver; self.ended = ended
         }
 
@@ -223,6 +239,8 @@ final class SourceByteStore: @unchecked Sendable {
     /// Serial worker for disk spills so playback writes never block on filesystem I/O.
     private let spillQueue = DispatchQueue(label: "com.aetherengine.source-byte-store.spill", qos: .utility)
     /// Serial worker for writer-triggered feed deliveries so slow side readers never stall playback.
+    /// `defaultPlaybackAbsenceGraceSeconds`; tests shorten it before any reader uses the store.
+    var playbackAbsenceGraceSeconds = SourceByteStore.defaultPlaybackAbsenceGraceSeconds
     private let feedQueue = DispatchQueue(label: "com.aetherengine.source-byte-store.feed", qos: .userInitiated)
     private var blocks: [Int64: Block] = [:]
     private var resident = ResidentRanges()
@@ -430,9 +448,34 @@ final class SourceByteStore: @unchecked Sendable {
     }
 
     private func playbackWillReachLocked(_ offset: Int64) -> Bool {
-        guard usableLocked else { return false }
-        if let length = validators?.totalLength, offset >= length { return false }
-        return readers.values.contains { $0.priority == .playback && $0.offset <= offset }
+        playbackReachLocked(offset, maxAhead: nil) == .coming
+    }
+
+    /// Whether a side reader that may not fetch should wait for the playback reader at `offset`.
+    enum PlaybackReach: Equatable {
+        /// A playback reader is at or before it (and within `maxAhead` of it).
+        case coming
+        /// No playback reader is at or before it right now: gone between restarts, or past it.
+        /// Worth a short wait (`playbackAbsenceGraceSeconds`) before giving up.
+        case absent
+        /// Past the source's end, or further ahead than `maxAhead`: give up now.
+        case never
+    }
+
+    func playbackReach(_ offset: Int64, maxAhead: Int64?) -> PlaybackReach {
+        lock.withLock { playbackReachLocked(offset, maxAhead: maxAhead) }
+    }
+
+    private func playbackReachLocked(_ offset: Int64, maxAhead: Int64?) -> PlaybackReach {
+        guard usableLocked else { return .never }
+        if let length = validators?.totalLength, offset >= length { return .never }
+        var nearest: Int64?
+        for reader in readers.values where reader.priority == .playback && reader.offset <= offset {
+            nearest = max(nearest ?? reader.offset, reader.offset)
+        }
+        guard let nearest else { return .absent }
+        if let maxAhead, offset - nearest > maxAhead { return .never }
+        return .coming
     }
 
     func residentRun(from offset: Int64, limit: Int64 = .max) -> Int64 {
@@ -1033,12 +1076,15 @@ final class SourceByteStore: @unchecked Sendable {
     /// Whether a side reader that may not fetch (one-request origin) can read or wait at `offset`
     /// without registering a claim: the byte is resident, another connection is bringing it, or the
     /// playback reader is still on its way to it.
-    func canFeedOrWaitForPlayback(at offset: Int64) -> Bool {
+    /// `.coming` when the byte is resident or another connection is bringing it. `maxAhead` bounds
+    /// the wait for a reader still opening (`openWaitAheadBytes`). Registers no claim.
+    func storeOnlyReach(at offset: Int64, maxAhead: Int64? = nil) -> PlaybackReach {
         lock.withLock {
-            guard usableLocked else { return false }
-            return resident.run(from: offset) > 0
-                || claimCoveringLocked(offset, excluding: nil) != nil
-                || playbackWillReachLocked(offset)
+            guard usableLocked else { return .never }
+            if resident.run(from: offset) > 0 || claimCoveringLocked(offset, excluding: nil) != nil {
+                return .coming
+            }
+            return playbackReachLocked(offset, maxAhead: maxAhead)
         }
     }
 
@@ -1264,6 +1310,7 @@ final class SourceByteStore: @unchecked Sendable {
     /// `waitsForPlayback`) ahead of the playback reader (`playbackWillReach`), or when the store
     /// ends. Returns nil when the store is off.
     func subscribe(at offset: Int64, label: String, followsClaims: Bool, waitsForPlayback: Bool = false,
+                   maxAheadOfPlayback: Int64? = nil,
                    deliver: @escaping @Sendable (Data, Int64) -> Bool,
                    ended: @escaping @Sendable () -> Void) -> Feed? {
         // Start with `draining = true` before exposing the feed in `feeds`, so any concurrent writer
@@ -1271,7 +1318,8 @@ final class SourceByteStore: @unchecked Sendable {
         let feed: Feed? = lock.withLock {
             guard usableLocked else { return nil }
             let feed = Feed(id: nextID, label: label, cursor: offset, followsClaims: followsClaims,
-                            waitsForPlayback: waitsForPlayback, draining: true, deliver: deliver, ended: ended)
+                            waitsForPlayback: waitsForPlayback, maxAheadOfPlayback: maxAheadOfPlayback,
+                            draining: true, deliver: deliver, ended: ended)
             nextID &+= 1
             feed.store = self
             feeds[feed.id] = feed
@@ -1323,7 +1371,7 @@ final class SourceByteStore: @unchecked Sendable {
                 feed.lock.withLock { feed.draining = false; feed.scheduled = false }
                 return
             }
-            enum Step { case read(Int, UInt64), wait, end }
+            enum Step { case read(Int, UInt64), wait, graceStarted, end }
             let step: Step = lock.withLock {
                 guard usableLocked, feeds[feed.id] != nil else { return .end }
                 let run = Int(min(Int64(Self.feedChunkBytes), resident.run(from: cursor)))
@@ -1333,8 +1381,25 @@ final class SourceByteStore: @unchecked Sendable {
                     return .end
                 }
                 if feed.followsClaims, claimCoveringLocked(cursor, excluding: nil) != nil { return .wait }
-                // One request by contract: the playback reader's writes bring it, however far.
-                if feed.waitsForPlayback, playbackWillReachLocked(cursor) { return .wait }
+                // One request by contract: the playback reader's writes bring it, however far (and
+                // within `maxAheadOfPlayback` while the reader opens).
+                if feed.waitsForPlayback {
+                    switch playbackReachLocked(cursor, maxAhead: feed.maxAheadOfPlayback) {
+                    case .coming:
+                        feed.playbackAbsentSince = nil
+                        return .wait
+                    case .absent:
+                        let now = DispatchTime.now()
+                        guard let since = feed.playbackAbsentSince else {
+                            feed.playbackAbsentSince = now
+                            return .graceStarted
+                        }
+                        let deadline = since + playbackAbsenceGraceSeconds
+                        if now < deadline { return .wait }
+                    case .never:
+                        break
+                    }
+                }
                 feeds.removeValue(forKey: feed.id)
                 return .end
             }
@@ -1384,6 +1449,13 @@ final class SourceByteStore: @unchecked Sendable {
                 }
                 if shouldFinish { feed.ended() }
                 return
+            case .graceStarted:
+                // Look again once the grace is over, also when nothing else wakes the feed.
+                feedQueue.asyncAfter(deadline: .now() + playbackAbsenceGraceSeconds + 0.05) { [weak self, weak feed] in
+                    guard let self, let feed else { return }
+                    self.scheduleDrain(feed)
+                }
+                fallthrough
             case .wait:
                 feed.lock.lock()
                 if feed.again && !feed.cancelled {
