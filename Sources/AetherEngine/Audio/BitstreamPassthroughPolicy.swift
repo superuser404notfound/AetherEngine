@@ -31,10 +31,9 @@ struct BitstreamPassthroughPolicy: Sendable, Equatable {
     /// track without `.dtsHD` goes as its core if `.dts` is in, and decodes otherwise.
     var codecs: Set<BitstreamCodec> = []
     var enabled: Bool { !codecs.isEmpty }
-    /// DTS-HD over eight channels at 192 kHz (HDMI high bit rate) instead of stereo, through Remote IO.
-    /// Fits the DTS:X peaks the stereo transport sends as core. A Samsung HW-Q990F took it, two Denons
-    /// (AVR-X1700H, X1800H) took no burst in eight-channel PCM at all (AE#1302). Test-only for now:
-    /// AETHER_BITSTREAM_DTSHD_HBR.
+    /// DTS-HD over eight channels at 192 kHz (HDMI high bit rate) instead of stereo, through Remote IO
+    /// (`LoadOptions.audioBitstreamDTSHDHighBitRate`). Where the eight channels are refused, DTS-HD goes
+    /// in stereo.
     var dtsHDOverHighBitRate = false
     /// What tvOS answered on this load when asked for a transport (`BitstreamOutput.routeCarries`). A
     /// refused one decodes. A granted one is no proof the samples arrive unchanged: a Sonos Beam behind a
@@ -43,8 +42,10 @@ struct BitstreamPassthroughPolicy: Sendable, Equatable {
 
     static let off = BitstreamPassthroughPolicy()
 
-    static var dtsHDOverHighBitRateRequested: Bool {
-        ProcessInfo.processInfo.environment["AETHER_BITSTREAM_DTSHD_HBR"] != nil
+    /// The load option, or AETHER_BITSTREAM_DTSHD_HBR for receiver tests with a build that does not set it.
+    static func dtsHDOverHighBitRateRequested(by options: LoadOptions) -> Bool {
+        options.audioBitstreamDTSHDHighBitRate
+            || ProcessInfo.processInfo.environment["AETHER_BITSTREAM_DTSHD_HBR"] != nil
     }
 
     static let dtsHDProfiles: Set<Int32> = [AV_PROFILE_DTS_HD_MA, AV_PROFILE_DTS_HD_HRA, AV_PROFILE_DTS_HD_MA_X,
@@ -75,11 +76,17 @@ struct BitstreamPassthroughPolicy: Sendable, Equatable {
 
     /// The codec this load sends: the candidate, unless the route refused its transport. A transport not
     /// asked about counts as carried in stereo and as refused in eight channels, which a receiver behind a
-    /// TV mixes down.
+    /// TV mixes down. DTS-HD over eight channels falls back to the stereo transport.
     func codec(for codecID: AVCodecID, profile: Int32 = AV_PROFILE_UNKNOWN, sampleRate: Int) -> SpdifMuxer.Codec? {
         guard let codec = candidate(for: codecID, profile: profile, sampleRate: sampleRate) else { return nil }
+        if carries(codec, sampleRate: sampleRate) { return codec }
+        if codec == .dtsHDHighBitRate, carries(.dtsHD, sampleRate: sampleRate) { return .dtsHD }
+        return nil
+    }
+
+    private func carries(_ codec: SpdifMuxer.Codec, sampleRate: Int) -> Bool {
         let transport = codec.transport(sourceSampleRate: sampleRate)
-        return (checkedTransports[transport] ?? (transport.channels <= 2)) ? codec : nil
+        return checkedTransports[transport] ?? (transport.channels <= 2)
     }
 
     /// Whether a load could send this codec: `codec` would, or its transport is one tvOS was not asked
@@ -87,6 +94,7 @@ struct BitstreamPassthroughPolicy: Sendable, Equatable {
     func mightSend(_ codecID: AVCodecID, profile: Int32 = AV_PROFILE_UNKNOWN, sampleRate: Int) -> Bool {
         guard let codec = candidate(for: codecID, profile: profile, sampleRate: sampleRate) else { return false }
         return checkedTransports[codec.transport(sourceSampleRate: sampleRate)] != false
+            || self.codec(for: codecID, profile: profile, sampleRate: sampleRate) != nil
     }
 
     /// The same choices for a published track, read off its codec name and profile the way FFmpeg names

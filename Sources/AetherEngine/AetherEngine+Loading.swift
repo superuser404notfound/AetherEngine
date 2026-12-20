@@ -2376,20 +2376,28 @@ extension AetherEngine {
             await checkBitstreamTransport(for: bitstreamPolicy.candidate(for: track),
                                           sourceSampleRate: track.sampleRate > 0 ? track.sampleRate : 48_000)
         }
-        if let (codec, sourceRate) = bitstreamPassthroughCodec(audioSourceStreamIndex: audioSourceStreamIndex) {
+        if var (codec, sourceRate) = bitstreamPassthroughCodec(audioSourceStreamIndex: audioSourceStreamIndex) {
             // No channel count at all: any preference, even two for the bursts' two channels, puts a
             // stage in tvOS's output that changes the samples (`BitstreamOutput`).
             holdRendererChannelPreference()
             await performRendererAudioSessionActivation {
                 AetherEngine.applyRendererAudioSessionWithoutChannelPreference()
             }
-            let transport = codec.transport(sourceSampleRate: sourceRate)
+            var transport = codec.transport(sourceSampleRate: sourceRate)
             let generation = loadGeneration
-            bitstreamPrepareInFlight = true
-            if transport.channels > 2 { bitstreamWideTransportTouchedAt = Date() }
-            let ready = await BitstreamOutput.prepare(transport) { [weak self] in self?.loadGeneration == generation }
-            bitstreamPrepareInFlight = false
-            if transport.channels > 2 { bitstreamWideTransportTouchedAt = Date() }
+            var ready = await prepareBitstreamTransport(transport, generation: generation)
+            // Eight channels granted but not taken: DTS-HD still fits the stereo transport.
+            if !ready, loadGeneration == generation, codec == .dtsHDHighBitRate {
+                bitstreamCheckedTransports[transport] = false
+                if let fallback = bitstreamPassthroughCodec(audioSourceStreamIndex: audioSourceStreamIndex),
+                   fallback.codec == .dtsHD {
+                    EngineLog.emit("[Passthrough] DTS-HD goes in stereo: the session did not take \(transport)",
+                                   category: .engine)
+                    (codec, sourceRate) = fallback
+                    transport = codec.transport(sourceSampleRate: sourceRate)
+                    ready = await prepareBitstreamTransport(transport, generation: generation)
+                }
+            }
             // Mid-session (an interruption's end) a host may already send; the owed reconcile stops it
             // when the session no longer runs at its rate.
             defer { if bitstreamReconcileOwed || !ready { reconcileBitstreamRoute(reason: "session reactivated") } }
@@ -2410,6 +2418,15 @@ extension AetherEngine {
         #endif
     }
 
+    private func prepareBitstreamTransport(_ transport: BitstreamTransport, generation: UInt64) async -> Bool {
+        bitstreamPrepareInFlight = true
+        if transport.channels > 2 { bitstreamWideTransportTouchedAt = Date() }
+        let ready = await BitstreamOutput.prepare(transport) { [weak self] in self?.loadGeneration == generation }
+        bitstreamPrepareInFlight = false
+        if transport.channels > 2 { bitstreamWideTransportTouchedAt = Date() }
+        return ready
+    }
+
     /// This load's passthrough codecs, off on a route that cannot take bursts. Also off when the load asks
     /// for shaping (night mode, dialogue boost, a speaker downmix): a burst cannot be shaped, and the
     /// asked change would silently do nothing. Off at any speed but 1, which the renderer reaches by
@@ -2419,7 +2436,7 @@ extension AetherEngine {
               (desiredRate ?? 1) == 1, bitstreamPolicyRouteIsHDMI,
               !(bitstreamContinuousAudio ?? BitstreamOutput.reportsMoreThanEightChannels) else { return .off }
         return BitstreamPassthroughPolicy(codecs: loadedOptions.audioBitstreamPassthroughCodecs,
-                                          dtsHDOverHighBitRate: BitstreamPassthroughPolicy.dtsHDOverHighBitRateRequested,
+                                          dtsHDOverHighBitRate: BitstreamPassthroughPolicy.dtsHDOverHighBitRateRequested(by: loadedOptions),
                                           checkedTransports: bitstreamCheckedTransports)
     }
 
@@ -2457,8 +2474,8 @@ extension AetherEngine {
         guard transport.channels > 2, bitstreamCheckedTransports[transport] == nil else { return }
         if BitstreamOutput.wideTransportsBarred {
             bitstreamCheckedTransports[transport] = false
-            EngineLog.emit("[Passthrough] \(codec) decodes: eight channels are barred since the audio server "
-                           + "was reset under them", category: .engine)
+            EngineLog.emit("[Passthrough] \(codec) gets no eight channels: they are barred since the audio "
+                           + "server was reset under them", category: .engine)
             return
         }
         #if os(tvOS)
