@@ -49,11 +49,21 @@ struct PreloadNextEndOfItemTests {
                 self.urlAtAdvance = engine.loadedURL
                 self.stateAtAdvance = engine.state
             }.store(in: &cancellables)
-            engine.$state.sink { [unowned self] in self.states.append($0) }.store(in: &cancellables)
+            engine.$state.sink { [unowned self] in
+                self.states.append($0)
+                if $0 == .ended, self.advanced.isEmpty { self.endedBeforeAdvance = true }
+            }.store(in: &cancellables)
             engine.didFailAdvanceToPreloaded.sink { [unowned self] in self.failedAdvances.append($0) }
                 .store(in: &cancellables)
         }
-        var ended: Bool { states.contains(.ended) }
+        private var endedBeforeAdvance = false
+        /// The current item ended the session instead of handing over. An end after the advance is the
+        /// next item running out, which a short fixture does on its own when the full suite starves the
+        /// main actor for a second between the advance and the check (AE#1325: `rebuildPreparesSlotAgain`
+        /// read its 1 s item's end in about half the full runs).
+        var ended: Bool { endedBeforeAdvance }
+        /// Any end, the next item's own included.
+        var sessionEnded: Bool { states.contains(.ended) }
         var failed: Bool { states.contains { if case .error = $0 { true } else { false } } }
     }
 
@@ -351,7 +361,7 @@ struct PreloadNextEndOfItemTests {
         #expect(engine.preloadedNext == .none)
         #expect(!rec.ended)
         // The new item is the last one, so its end ends the session.
-        try await waitFor { rec.ended }
+        try await waitFor { rec.sessionEnded }
         #expect(rec.advanced == ["b"])
     }
 
@@ -374,7 +384,7 @@ struct PreloadNextEndOfItemTests {
         #expect(engine.sourceContainerFormat == "wav")
         #expect(engine.loadedOptions.declaredDurationSeconds == nil)
         // The promoted item's status observer reports readyToPlay again. Its duration must stand.
-        try await waitFor { engine.currentTime > 0.6 || rec.ended }
+        try await waitFor { engine.currentTime > 0.6 || rec.sessionEnded }
         #expect(abs(engine.duration - 3) < 0.05)
     }
 
