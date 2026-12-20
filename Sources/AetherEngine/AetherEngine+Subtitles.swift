@@ -1193,7 +1193,9 @@ extension AetherEngine {
         if demuxer.duration > 0,
            HLSVideoEngine.cuePrewarmCanLoadIndex(containerFormatName: demuxer.containerFormatName,
                                                  isDiscSource: demuxer.isDiscSource) {
-            demuxer.seekBounded(to: demuxer.indexPrewarmTargetSeconds, timeout: Self.sideReaderSeekBudgetSeconds)
+            demuxer.withBoundedSourceStoreWaits {
+                demuxer.seekBounded(to: demuxer.indexPrewarmTargetSeconds, timeout: Self.sideReaderSeekBudgetSeconds)
+            }
         }
         // #234: anchor the positioning on the subtitle axis explicitly. A -1 seek lets libavformat
         // pick the reference stream by score, and `discard != AVDISCARD_ALL` is worth +200 there:
@@ -2509,7 +2511,9 @@ extension AetherEngine {
         // timestamp seek is the same minutes-long wedge the embedded path had.
         let duration = demuxer.duration
         if duration > 0, !demuxer.isDiscSource {
-            demuxer.seekBounded(to: duration * 0.5, timeout: Self.sideReaderSeekBudgetSeconds)
+            demuxer.withBoundedSourceStoreWaits {
+                demuxer.seekBounded(to: duration * 0.5, timeout: Self.sideReaderSeekBudgetSeconds)
+            }
         }
         let freshPlayhead = await MainActor.run { [weak self] in self?.sourceTime }
         // Sodalite#32: a whole-program read must start at `startAt` (0) regardless of the playhead; the usual
