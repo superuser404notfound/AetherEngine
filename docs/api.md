@@ -213,6 +213,8 @@ A read failure on a software live source, including an interrupted verified repl
 
 ### `.ended` is terminal
 
+`.ended` is terminal for the engine's own calls. One exception is below.
+
 **What the host must do:** to replay, call `load(...)` again.
 
 `.ended` means the source played to completion, on any backend. It is not a pause at the last frame:
@@ -221,6 +223,10 @@ A read failure on a software live source, including an interrupted verified repl
 - `play()` and `togglePlayPause()` do not revive the session
 
 This is on purpose: a play press racing a host's end card must not quietly restart a finished session (#63/#164).
+
+**The one way out: a seek on the AVPlayer itself** (native route, AE#1353). AVKit's scrubber, the native PiP window, or a host calling `currentAVPlayer.seek(to:)` can move an ended item back. Once the item stands more than 2 s from where it ended, the state follows the transport again: `.paused`, `.playing` when the player rolls, or `.loading` while it waits for data. The next end publishes `.ended` again.
+
+**What the host must do:** treat leaving `.ended` as the viewer dismissing the end. Close the end card, cancel an autoplay countdown, and keep end handling (marking watched, advancing) safe to run a second time for the same item.
 
 A VOD **parked at its final frame** without having ended (scrubbed or paused there) is a different case. It does resume: `play()` rewinds to the start first.
 
@@ -1331,6 +1337,8 @@ The target is shown only for a hold the engine will actually end: after the sess
 - `.deferred`: a seek the session could not take yet. This is where the engine publishes an optimistic `currentTime` for a position nothing has reached.
 - `.remoteCommand`: a skip or a position change from the system (Control Center, the lock screen, the iPhone Remote, AirPods) that the engine carried out itself. That happens on a route where the engine owns Now Playing and `nowPlayingCommandInterceptor` did not take the command. A command the host handles, or one AVKit answers on a route the engine does not own, never shows up here.
 - `.pictureInPicture`: a skip button in the software route's PiP window (`softwarePiPSource`). On the native route AVKit seeks the player itself, and the engine sees no seek.
+
+A seek made directly on the AVPlayer publishes nothing when no producer restart follows: on `remoteBypass`, and on loopback when the target is already loaded. The engine does not infer such seeks from `AVPlayerItem.timeJumpedNotification`. On a paused item it fires with no seek when an output is attached or removed (entering PiP does that), and one seek can fire it twice (AE#1315).
 
 Use it where the moment `$isSeeking` turns false matters. A plain Boolean cannot say whether a seek landed, gave up, or was superseded, and a `.stalled` seek can still land later under the same id.
 

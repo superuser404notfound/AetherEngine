@@ -85,7 +85,22 @@ final class NativeAVPlayerHost {
     var softwarePathAvailability: (@MainActor () -> SoftwarePathEscalation.Availability?)?
     /// #50: latched on first .playing; discriminates startup failures (never played) from mid-playback transients. .failed and timeControlStatus KVOs are unsynchronized, so instantaneous status is unreliable. Reset with the item on a reused host.
     private(set) var hasEverPlayed = false
-    @Published private(set) var didReachEnd: Bool = false
+    @Published private(set) var didReachEnd: Bool = false {
+        didSet {
+            guard didReachEnd != oldValue else { return }
+            let seconds = avPlayer.currentTime().seconds
+            endedAtItemSeconds = didReachEnd && seconds.isFinite ? seconds : nil
+        }
+    }
+    /// Where the item stood when `didReachEnd` went up. A synthesized end (#169) parks short of the
+    /// duration, so "left the end" is measured from here, not from the duration.
+    private var endedAtItemSeconds: Double?
+    /// A seek made on the AVPlayer itself after the end: AVKit's scrubber, the native PiP window, or a
+    /// host holding `currentAVPlayer`. The engine never seeks an ended item, so this is how it learns
+    /// the item is playable again. Returns whether it took the session off its end; only then does
+    /// `didReachEnd` clear, so a state that is not `.ended` (an AE#1288 wait, a live outage hold)
+    /// keeps the flag it was built on.
+    var onLeftEnd: ((_ itemSeconds: Double) -> Bool)?
 
     /// #315: `AVPlayerLayer.isReadyForDisplay` for the item this host holds, which is the only
     /// signal on this path for "there is a picture". `isReady` is the item's `readyToPlay`, which
@@ -1161,6 +1176,7 @@ final class NativeAVPlayerHost {
             MainActor.assumeIsolated {
                 guard let self, self.sessionID == sid, !self.seekInFlight, let item else { return }
                 self.noteSeekLanding(item.currentTime().seconds)
+                self.releaseEndIfItemMoved(itemSeconds: item.currentTime().seconds)
             }
         }
         notificationObservers.append(jumpObs)
@@ -2633,6 +2649,35 @@ final class NativeAVPlayerHost {
         guard !didReachEnd else { return }
         EngineLog.emit("[NativeAVPlayerHost] #\(sessionID) synthesized end-of-media (tail park, #169)", category: .engine)
         didReachEnd = true
+    }
+
+    /// AE#1353: `.ended` stayed up after a seek on the AVPlayer itself, and so did the phase
+    /// through the play that followed (measured: clock at 5.0, state `.ended`, until the next end).
+    ///
+    /// Read on `timeJumpedNotification`, and only the position counts. The notification alone is no
+    /// seek: it also fires when an output is attached or removed (entering PiP does it), and twice for
+    /// one seek (AE#1315). Those read the item still at its end. A tick of the periodic observer is not
+    /// used, because AVPlayer's clock can step back at the end with no seek (AE#962) and an invalid
+    /// time reads as 0 there.
+    private func releaseEndIfItemMoved(itemSeconds: Double) {
+        guard didReachEnd, let endedAt = endedAtItemSeconds,
+              Self.itemLeftEnd(itemSeconds: itemSeconds, endedAt: endedAt),
+              onLeftEnd?(itemSeconds) == true else { return }
+        EngineLog.emit(
+            "[NativeAVPlayerHost] #\(sessionID) item left its end: "
+            + String(format: "%.2f", itemSeconds) + "s, ended at " + String(format: "%.2f", endedAt) + "s",
+            category: .engine)
+        didReachEnd = false
+    }
+
+    /// How far from where it ended the item has to stand before the end counts as left. Above the
+    /// end-frame capture's nudge, which goes 1 ms back from the last picture, and that can sit up to
+    /// 1 s before the end of an item whose audio runs on.
+    nonisolated static let leftEndMarginSeconds: Double = 2.0
+
+    nonisolated static func itemLeftEnd(itemSeconds: Double, endedAt: Double) -> Bool {
+        guard itemSeconds.isFinite, endedAt.isFinite else { return false }
+        return abs(itemSeconds - endedAt) > leftEndMarginSeconds
     }
 
     /// The mirror of `markEndOfMediaReached` (AetherEngine#287): suppress an end-of-item event that

@@ -73,7 +73,9 @@ draws them. The engine draws no UI.
 - **Codec routing is "software unless native really carries it".** Two lists that do not cover each
   other are a hole, not a fallback. `AV_CODEC_ID_NONE` (an audio-only source) stays native.
 - **`.ended` is terminal.** Seek and play are no-ops there by contract; replay is a reload. Do not
-  soften this in the engine.
+  soften this in the engine. The one exception: a seek made on the AVPlayer itself (AVKit, native PiP,
+  `currentAVPlayer`) that moves the item off its end puts the state back on the transport (AE#1353),
+  because AVPlayer really is playable again there.
 - **The engine is one instance per host session and gets reused.** Stale state between two loads
   almost always traces back to teardown (`stopInternal`).
 - **Text subtitles arrive as ASS** (libavcodec converts SRT, WebVTT and teletext). Never write a
