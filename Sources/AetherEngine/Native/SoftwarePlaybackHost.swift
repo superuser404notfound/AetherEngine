@@ -845,7 +845,7 @@ final class SoftwarePlaybackHost {
             return (gap, before, burstCadence.deliveryUnitSeconds, proven)
         }
         if provenContinuous {
-            LiveSourceCadenceMemory.shared.record(.continuous, for: liveCadenceOrigin)
+            LiveSourceCadenceMemory.shared.learn(.continuous, for: liveCadenceOrigin)
             if before != nil {
                 EngineLog.emit("[SWHost] live source delivered \(Int(LiveBurstCadenceMeter.continuousProofSeconds))s "
                                + "without a gap: continuous after all, the assumed burst unit is dropped",
@@ -853,7 +853,7 @@ final class SoftwarePlaybackHost {
             }
         }
         if gap != nil, let measured = after {
-            LiveSourceCadenceMemory.shared.record(.bursts(measured), for: liveCadenceOrigin)
+            LiveSourceCadenceMemory.shared.learn(.bursts(measured), for: liveCadenceOrigin)
         }
         guard let gap, let after, after != before else { return }
         let holdback = liveHoldback
@@ -3723,7 +3723,7 @@ final class SoftwarePlaybackHost {
                 guard self.sessionStartPts.isFinite, self.newestSourcePts.isFinite else { return nil }
                 let holdback = self.liveHoldback
                 // A source with no unit yet (nothing remembered, no gap measured, no ingest segments)
-                // is watched for silence after its connect burst before the join starts.
+                // starts deep when it is not flowing once its connect burst has landed.
                 let burstLead: Double? = self.cushionRingCoversBursts && self.liveDeliveryUnit == nil
                     && holdback.deliveryUnitSeconds == nil && self.liveCadenceVerdictAtLoad == nil
                     ? SoftwareLiveHoldback(deliveryUnitSeconds: SoftwareLiveHoldback.assumedBurstUnitSeconds,
@@ -3739,9 +3739,9 @@ final class SoftwarePlaybackHost {
                     self.burstCadenceLock.withLock {
                         self.burstCadence.assume(unitSeconds: SoftwareLiveHoldback.assumedBurstUnitSeconds)
                     }
-                    EngineLog.emit("[SWHost] live source silent \(String(format: "%.1f", SoftwareLiveJoinPolicy.burstSilenceSeconds))s "
-                                   + "after its connect burst: it delivers in bursts, the join starts "
-                                   + "\(String(format: "%.1f", burstLead ?? 0))s back", category: .swPlayback)
+                    EngineLog.emit("[SWHost] live source stopped flowing once its connect burst landed: "
+                                   + "taken as bursting, the join starts \(String(format: "%.1f", burstLead ?? 0))s back",
+                                   category: .swPlayback)
                 }
                 return decision
             }

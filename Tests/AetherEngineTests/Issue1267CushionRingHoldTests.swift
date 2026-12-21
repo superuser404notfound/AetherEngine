@@ -102,7 +102,7 @@ struct Issue1267CushionRingHoldTests {
         let engine = try AetherEngine()
         defer { engine.stop() }
         // The 32 s fixture has to overrun the ring, so the ring stays as shallow as before burst joins.
-        engine.cushionRingCoversBurstsForTesting = false
+        engine.liveBurstJoinsForTesting = false
         var options = LoadOptions(isLive: true, autoplay: false, preferredDecodePath: .software)
         options.liveEdgeCushionSeconds = 2
         try await engine.load(source: .custom(reader, formatHint: "mpegts"), options: options)

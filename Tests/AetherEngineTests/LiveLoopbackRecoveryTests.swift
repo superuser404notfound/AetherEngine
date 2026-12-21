@@ -260,6 +260,9 @@ struct LiveLoopbackRecoveryTests {
         let stage2 = LiveLoopbackFLVFixture.byteOffset(in: bytes, atSeconds: 28)
         let feed = StagedFeed(bytes: bytes, initialLimit: stage1)
         let engine = try AetherEngine()
+        // The fixture goes quiet after its backlog on purpose; these legs pin the catch-up against a
+        // 3 x TARGETDURATION holdback, not the deeper one a join serves a source it takes as bursting.
+        engine.liveBurstJoinsForTesting = false
         defer { feed.close(); engine.stop() }
         var options = LoadOptions(isLive: true, dvrWindowSeconds: mode == .dvr ? 120 : nil)
         if mode == .optOut { options.rejoinsLiveEdgeAfterStall = false }
@@ -424,6 +427,9 @@ struct LiveLoopbackRecoveryTests {
         let feed = StagedFeed(bytes: bytes,
                               initialLimit: LiveLoopbackFLVFixture.byteOffset(in: bytes, atSeconds: 11))
         let engine = try AetherEngine()
+        // The fixture goes quiet after its backlog on purpose; these legs pin the catch-up against a
+        // 3 x TARGETDURATION holdback, not the deeper one a join serves a source it takes as bursting.
+        engine.liveBurstJoinsForTesting = false
         defer { feed.close(); engine.stop() }
         var options = LoadOptions(isLive: true)
         options.suppressDisplayCriteria = true
@@ -464,6 +470,9 @@ struct LiveLoopbackRecoveryTests {
         let stage2 = LiveLoopbackFLVFixture.byteOffset(in: bytes, atSeconds: 28)
         let origin = try #require(StagedHTTPFLVOrigin(bytes: bytes, initialLimit: stage1))
         let engine = try AetherEngine()
+        // The fixture goes quiet after its backlog on purpose; these legs pin the catch-up against a
+        // 3 x TARGETDURATION holdback, not the deeper one a join serves a source it takes as bursting.
+        engine.liveBurstJoinsForTesting = false
         defer { origin.stop(); engine.stop() }
         var options = LoadOptions(isLive: true)
         options.suppressDisplayCriteria = true

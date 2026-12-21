@@ -48,6 +48,15 @@ struct LiveReadHead {
 }
 
 extension LiveEdgePolicy {
+    /// The HOLD-BACK a raw live source that delivers in bursts `unitSeconds` apart is served: the software
+    /// join lead for that unit (`1.5 x unit + 1 s`), and at least one unit plus a TARGETDURATION (AVPlayer
+    /// sees a burst only at its next playlist reload) plus 2 s. At most `maximumEdgeCushionSeconds`.
+    static func burstHoldBackSeconds(unitSeconds: Double, targetDuration: Int) -> Double {
+        let lead = SoftwareLiveHoldback(deliveryUnitSeconds: unitSeconds).joinLeadSeconds
+        let reload = unitSeconds + Double(targetDuration) + SoftwareLiveHoldback.resumeSlackSeconds
+        return min(max(lead, reload), maximumEdgeCushionSeconds)
+    }
+
     /// AE#936: the trailing window the grace reads the source's delivery rate over.
     static let graceRateWindowSeconds: TimeInterval = 0.5
     static let graceRateMinimumSpanSeconds: TimeInterval = 0.25

@@ -142,17 +142,18 @@ struct LiveBurstCadenceTests {
         return (policy, decision, now)
     }
 
-    @Test("a source silent for 2 s after its burst starts at the burst lead")
+    @Test("a source that stopped flowing once its burst landed starts at the burst lead, with no wait added")
     func silentSourceStartsDeep() throws {
         let (policy, decision, at) = settledPolicy { p, newest, now in
             p.observe(firstPts: 0, newestPts: newest, at: now, burstLeadSeconds: 16)
         }
         #expect(decision == .place(targetPts: 24))
         #expect(policy.detectedBursts)
-        #expect(at >= 0.2 + SoftwareLiveJoinPolicy.burstSilenceSeconds)
+        // The same moment the join decides without a burst lead (the test below).
+        #expect(at < 1)
     }
 
-    @Test("a source that keeps advancing after its burst starts at the continuous lead on the next poll")
+    @Test("a source that keeps flowing once its burst landed starts at the continuous lead")
     func flowingSourceStartsAtOnce() {
         var policy = SoftwareLiveJoinPolicy()
         var now = 0.0, newest = 0.0
@@ -189,6 +190,24 @@ struct LiveBurstCadenceTests {
         #expect(LiveSourceCadenceMemory.originKey(for: URL(fileURLWithPath: "/tmp/a.ts")) == nil)
     }
 
+    @Test("the memory survives a relaunch through its file")
+    func memoryPersists() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("burst-memory-\(ProcessInfo.processInfo.globallyUniqueString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent("live-source-cadence.json")
+        let first = LiveSourceCadenceMemory(fileURL: file)
+        first.record(.bursts(9.8), for: "http://panel:80")
+        first.record(.continuous, for: "http://tuner:5004")
+        first.flushForTesting()
+        let relaunched = LiveSourceCadenceMemory(fileURL: file)
+        #expect(relaunched.verdict(for: "http://panel:80") == .bursts(9.8))
+        #expect(relaunched.verdict(for: "http://tuner:5004") == .continuous)
+        // A file that does not decode is an empty memory, not a failure.
+        try Data("x".utf8).write(to: file)
+        #expect(LiveSourceCadenceMemory(fileURL: file).verdict(for: "http://panel:80") == nil)
+    }
+
     @Test("the memory keeps the newest verdict per origin and drops the least recently recorded")
     func memoryIsBounded() {
         let memory = LiveSourceCadenceMemory()
@@ -199,6 +218,96 @@ struct LiveBurstCadenceTests {
         #expect(memory.verdict(for: "http://a:80") == nil)
         #expect(memory.verdict(for: "http://b0:80") == .bursts(1))
         #expect(memory.verdict(for: nil) == nil)
+    }
+
+    // MARK: - The loopback
+
+    @Test("a bursting source on the loopback is served a HOLD-BACK that covers a burst and a reload")
+    func loopbackBurstHoldBack() {
+        #expect(LiveEdgePolicy.burstHoldBackSeconds(unitSeconds: 10, targetDuration: 3) == 16)
+        // A long TARGETDURATION makes the reload term the larger one.
+        #expect(LiveEdgePolicy.burstHoldBackSeconds(unitSeconds: 10, targetDuration: 6) == 18)
+        #expect(LiveEdgePolicy.burstHoldBackSeconds(unitSeconds: 60, targetDuration: 3)
+                == LiveEdgePolicy.maximumEdgeCushionSeconds)
+    }
+
+    private final class ManualClock: @unchecked Sendable {
+        private let lock = NSLock()
+        private var seconds: TimeInterval = 1_000
+        var now: TimeInterval { lock.withLock { seconds } }
+        func set(_ value: TimeInterval) { lock.withLock { seconds = value } }
+    }
+
+    private final class ServeResult: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stored: Bool?
+        var value: Bool? { lock.withLock { stored } }
+        func store(_ value: Bool) { lock.withLock { stored = value } }
+    }
+
+    /// A loopback join with a 2.5 s cushion (which leaves the connect-backlog hold unarmed) on 2 s
+    /// segments, TARGETDURATION 3, and the cutter's read head on a manual clock. An 18 s backlog lands
+    /// in 50 ms; `flowing` keeps reading at 1x after it, otherwise the source goes quiet. Returns the
+    /// provider once the first manifest has gone out.
+    @MainActor
+    private func loopbackFirstServe(origin: String?, flowing: Bool) async throws -> VideoSegmentProvider {
+        let cache = SegmentCache(forwardWindow: 10, backwardWindow: 10)
+        let provider = VideoSegmentProvider(
+            cache: cache, segments: [],
+            codecsString: "avc1.640028,mp4a.40.2", supplementalCodecs: nil,
+            resolution: (1920, 1080), videoRange: .sdr, frameRate: 25,
+            hdcpLevel: nil, sourceBitrate: 5_000_000, isLive: true,
+            liveWindowSizing: LiveWindowSizing(targetSegmentDurationSeconds: HLSVideoEngine.liveCutTargetSeconds(for: .fastZap),
+                                               dvrWindowSeconds: nil, edgeCushionSeconds: 2.5),
+            allowsBoundedDegradedStart: true,
+            firstServeLatchCoversEngineCut: true)
+        let clock = ManualClock()
+        provider.setReadHeadClockForTesting { clock.now }
+        #expect(!provider.armConnectBacklogHold(), "a cushion leaves the hold itself unarmed")
+        provider.armBurstJoin(origin: origin, probes: true)
+        let result = ServeResult()
+        Thread.detachNewThread { result.store(provider.waitForFirstLiveSegment(timeout: 86_400)) }
+        try await waitFor { provider.parkedWaiterCount > 0 }
+        func read(_ pts: Double, at: TimeInterval) { clock.set(at); provider.noteLiveReadHead(ptsSeconds: pts) }
+        read(0.1, at: 1_000.00)
+        read(18.1, at: 1_000.05)
+        for index in 0...8 { provider.appendLiveSegment(index: index, startSeconds: Double(index) * 2, durationSeconds: 2) }
+        // Past the 0.25 s calm window: quiet, or 1x.
+        if flowing {
+            read(18.2, at: 1_000.15); read(18.3, at: 1_000.25); read(18.4, at: 1_000.35)
+        } else {
+            clock.set(1_000.35)
+        }
+        try await waitFor { result.value != nil }
+        #expect(result.value == true)
+        provider.cancelWaiters()
+        cache.close()
+        return provider
+    }
+
+    @Test("a loopback source that stops flowing once its backlog landed is served the burst HOLD-BACK")
+    @MainActor
+    func loopbackQuietSourceGetsBurstHoldBack() async throws {
+        let provider = try await loopbackFirstServe(origin: nil, flowing: false)
+        #expect(provider.burstHoldbackSeconds == 16)
+        #expect(provider.liveEdgeCushionSeconds == 16)
+    }
+
+    @Test("a loopback source that keeps flowing keeps the holdback it had")
+    @MainActor
+    func loopbackFlowingSourceKeepsItsHoldBack() async throws {
+        let provider = try await loopbackFirstServe(origin: nil, flowing: true)
+        #expect(provider.burstHoldbackSeconds == nil)
+        #expect(provider.liveEdgeCushionSeconds == 2.5)
+    }
+
+    @Test("a loopback origin remembered as bursting is served its unit's HOLD-BACK even while it flows")
+    @MainActor
+    func loopbackRememberedOrigin() async throws {
+        let origin = "http://burst-\(UUID().uuidString.lowercased()):80"
+        LiveSourceCadenceMemory.shared.record(.bursts(12), for: origin)
+        let provider = try await loopbackFirstServe(origin: origin, flowing: true)
+        #expect(provider.burstHoldbackSeconds == LiveEdgePolicy.burstHoldBackSeconds(unitSeconds: 12, targetDuration: 3))
     }
 
     // MARK: - On a session
@@ -268,7 +377,9 @@ struct LiveBurstCadenceTests {
         #expect(host.observedBurstUnitSeconds == SoftwareLiveHoldback.assumedBurstUnitSeconds)
         #expect(host.liveHoldback.joinLeadSeconds == 16)
 
-        // Act - the rest lands at once: a gap is measured and replaces the assumption.
+        // Act - after a quiet stretch past the 2 s a gap needs, the rest lands at once: a gap is measured
+        // and replaces the assumption.
+        try await Task.sleep(for: .seconds(2.5))
         reader.release()
         try await waitFor { (host.observedBurstUnitSeconds ?? 10) != 10 }
         let unit = try #require(host.observedBurstUnitSeconds)

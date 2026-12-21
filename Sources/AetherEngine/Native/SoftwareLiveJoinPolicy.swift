@@ -37,8 +37,10 @@ struct SoftwareLiveJoinPolicy: Equatable {
     static let calmGrowthRatio: Double = 1.5
     /// A start is moved only when it skips at least this much; less is not worth a later keyframe.
     static let minimumSkipSeconds: Double = 2
-    /// A source still silent this long after its connect burst landed delivers in bursts.
-    static let burstSilenceSeconds: Double = LiveBurstCadenceMeter.minimumGapSeconds
+    /// A source whose newest media grew by less than this multiple of the wall clock over the window
+    /// that found its connect burst landed is not flowing: it delivers in bursts, or in chunks it
+    /// happened to sit between. A realtime source grows about 1x.
+    static let flowingGrowthRatio: Double = 0.5
 
     enum Decision: Equatable {
         /// Play from the ring's first packet.
@@ -51,11 +53,9 @@ struct SoftwareLiveJoinPolicy: Equatable {
     private var windowStartPts: Double?
     private var windowStartAt: TimeInterval?
     private var settled = false
-    private var newestAtSettle: Double?
-    private var lastNewestPts: Double?
-    private var lastAdvanceAt: TimeInterval?
-    /// Set when a join with `burstLeadSeconds` found the source silent after its connect burst and
-    /// started that far back.
+    private var flowingAtSettle = true
+    /// Set when a join with `burstLeadSeconds` found the source not flowing once its connect burst
+    /// landed and started that far back.
     private(set) var detectedBursts = false
 
     /// Notes the ring's first and newest PTS at `now` (seconds on any monotonic clock); nil while the
@@ -64,19 +64,17 @@ struct SoftwareLiveJoinPolicy: Equatable {
     /// `liveEdgeCushionSeconds`: a settled ring shallower than that keeps waiting, at 1x on a realtime
     /// source, for at most `maximumSettleSeconds` plus the cushion, and then starts on what it holds.
     ///
-    /// `burstLeadSeconds` asks the join to find out how the source delivers before it starts (a source
-    /// with no unit known yet). Once the burst has landed, a source that keeps advancing is continuous
-    /// and starts `leadSeconds` back, as before; on a steady stream that is the next poll. A source that
-    /// stays silent for `burstSilenceSeconds` delivers in bursts and starts `burstLeadSeconds` back,
-    /// out of the connect burst it already sent, so the first burst does not find the playhead dry.
+    /// `burstLeadSeconds` is for a source with no unit known yet. The window that finds the connect
+    /// burst landed also says whether the source is still flowing: one that grew at about real time
+    /// over it is continuous and starts `leadSeconds` back, as before. One that did not starts
+    /// `burstLeadSeconds` back, out of the connect burst it already sent, so a source that delivers in
+    /// bursts does not find the playhead dry at its first one. The decision costs no time: it is taken
+    /// at the moment the join started anyway. A continuous source that happened to sit between two
+    /// chunks only starts further back, and its origin is remembered as continuous for the next join.
     mutating func observe(firstPts: Double, newestPts: Double, at now: TimeInterval,
                           leadSeconds: Double = Self.leadSeconds,
                           minimumSpanSeconds: Double? = nil,
                           burstLeadSeconds: Double? = nil) -> Decision? {
-        if newestPts.isFinite, lastNewestPts.map({ newestPts > $0 }) ?? true {
-            lastNewestPts = newestPts
-            lastAdvanceAt = now
-        }
         guard let firstObservedAt, let windowStartPts, let windowStartAt else {
             self.firstObservedAt = now
             self.windowStartPts = newestPts
@@ -91,6 +89,7 @@ struct SoftwareLiveJoinPolicy: Equatable {
                 let wall = now - windowStartAt
                 if grew <= wall * Self.calmGrowthRatio {
                     calm = true
+                    flowingAtSettle = grew >= wall * Self.flowingGrowthRatio
                 } else {
                     self.windowStartPts = newestPts
                     self.windowStartAt = now
@@ -98,7 +97,6 @@ struct SoftwareLiveJoinPolicy: Equatable {
             }
             guard calm else { return nil }
             settled = true
-            newestAtSettle = newestPts
         }
         let span = newestPts - firstPts
         if let minimum = minimumSpanSeconds, !(span >= minimum),
@@ -106,8 +104,7 @@ struct SoftwareLiveJoinPolicy: Equatable {
             return nil
         }
         var lead = leadSeconds
-        if let burstLeadSeconds, let newestAtSettle, !(newestPts > newestAtSettle) {
-            guard let lastAdvanceAt, now - lastAdvanceAt >= Self.burstSilenceSeconds else { return nil }
+        if let burstLeadSeconds, !flowingAtSettle {
             lead = Swift.max(leadSeconds, burstLeadSeconds)
             detectedBursts = true
         }
@@ -199,9 +196,9 @@ struct SoftwareLiveHoldback: Equatable, Sendable {
 
     /// Upper bound on the join lead, whatever the unit.
     static let maximumLeadSeconds: Double = 45
-    /// The unit a join assumes for a source it found silent after the connect burst, until the first
-    /// gap is measured. Panels that burst tend to pass on HLS segments, and 10 s is the long end of
-    /// those: a 16 s lead covers it with the 2 s of silence the join already waited.
+    /// The unit a join assumes for a source it found not flowing once the connect burst landed, until
+    /// the first gap is measured. Panels that burst tend to pass on HLS segments, and 10 s is the long
+    /// end of those: the 16 s lead it asks covers a burst that long.
     static let assumedBurstUnitSeconds: Double = 10
     /// Margin over one unit before a rebuffer resumes.
     static let resumeSlackSeconds: Double = 2

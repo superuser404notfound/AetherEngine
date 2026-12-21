@@ -3,25 +3,61 @@ import Foundation
 /// What the software host learned about how each live origin delivers, kept for the process.
 ///
 /// A raw MPEG-TS join cannot see a source's burst rhythm before the first gap after the connect
-/// burst. It either waits up to `SoftwareLiveJoinPolicy.burstSilenceSeconds` to find out, or starts
-/// on what it saw last time. IPTV panels serve every channel from one origin in the same rhythm, so
-/// after the first channel the next zap on that panel starts at once, at the right depth.
+/// burst. Without a memory it guesses from whether the source still flows when the burst has landed,
+/// and a continuous source caught between two chunks starts deeper than it needs to. IPTV panels
+/// serve every channel from one origin in the same rhythm, so after the first channel the next join
+/// there starts at the depth that origin showed.
 ///
-/// Keyed by scheme, host and port. Bounded, least recently used out.
+/// Keyed by scheme, host and port. Bounded, least recently used out. Kept in the caches directory, so
+/// the first zap after a relaunch starts right too; a cache the system cleared only costs one join
+/// that has to guess again. A test process keeps it in memory only.
 final class LiveSourceCadenceMemory: @unchecked Sendable {
-    enum Verdict: Equatable, Sendable {
+    enum Verdict: Equatable, Sendable, Codable {
         /// Delivers without gaps of `LiveBurstCadenceMeter.minimumGapSeconds` or more.
         case continuous
         /// Delivers in bursts this many seconds apart.
         case bursts(Double)
     }
 
-    static let shared = LiveSourceCadenceMemory()
+    static let shared = LiveSourceCadenceMemory(fileURL: defaultFileURL(), learnsFromSessions: !isTestProcess)
+
+    private static var isTestProcess: Bool { NSClassFromString("XCTestCase") != nil }
     static let capacity = 32
+    /// A remembered unit this close to a new measurement is not written again.
+    static let rewriteToleranceSeconds: Double = 0.5
+
+    private struct Entry: Codable {
+        var origin: String
+        var verdict: Verdict
+    }
 
     private let lock = NSLock()
     private var verdicts: [String: Verdict] = [:]
     private var order: [String] = []
+    private let fileURL: URL?
+    private let writeQueue = DispatchQueue(label: "aether.live-source-cadence", qos: .utility)
+
+    /// Off in a test process: fixture origins on reused local ports must not steer later tests'
+    /// joins. A test records what it needs itself (`record`).
+    let learnsFromSessions: Bool
+
+    init(fileURL: URL? = nil, learnsFromSessions: Bool = true) {
+        self.fileURL = fileURL
+        self.learnsFromSessions = learnsFromSessions
+        guard let fileURL, let data = try? Data(contentsOf: fileURL),
+              let entries = try? JSONDecoder().decode([Entry].self, from: data) else { return }
+        for entry in entries.suffix(Self.capacity) {
+            verdicts[entry.origin] = entry.verdict
+            order.append(entry.origin)
+        }
+    }
+
+    private static func defaultFileURL() -> URL? {
+        guard !isTestProcess,
+              let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return nil }
+        return caches.appendingPathComponent("AetherEngine", isDirectory: true)
+            .appendingPathComponent("live-source-cadence.json")
+    }
 
     /// The origin a live URL is remembered under; nil for anything that is not HTTP(S).
     static func originKey(for url: URL) -> String? {
@@ -38,15 +74,41 @@ final class LiveSourceCadenceMemory: @unchecked Sendable {
 
     func record(_ verdict: Verdict, for key: String?) {
         guard let key else { return }
-        lock.withLock {
-            verdicts[key] = verdict
+        let snapshot: [Entry]? = lock.withLock {
+            let unchanged: Bool
+            switch (verdicts[key], verdict) {
+            case (.continuous?, .continuous): unchanged = true
+            case (.bursts(let old)?, .bursts(let new)): unchanged = abs(old - new) < Self.rewriteToleranceSeconds
+            default: unchanged = false
+            }
             order.removeAll { $0 == key }
             order.append(key)
+            guard !unchanged else { return nil }
+            verdicts[key] = verdict
             if order.count > Self.capacity {
                 let evicted = order.removeFirst()
                 verdicts[evicted] = nil
             }
+            return order.compactMap { origin in verdicts[origin].map { Entry(origin: origin, verdict: $0) } }
         }
+        guard let snapshot, let fileURL else { return }
+        writeQueue.async {
+            guard let data = try? JSONEncoder().encode(snapshot) else { return }
+            try? FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(),
+                                                     withIntermediateDirectories: true)
+            try? data.write(to: fileURL, options: .atomic)
+        }
+    }
+
+    /// Waits for the writes queued so far, for tests that read the file back.
+    func flushForTesting() {
+        writeQueue.sync {}
+    }
+
+    /// What a playing session measured. Ignored where `learnsFromSessions` is off.
+    func learn(_ verdict: Verdict, for key: String?) {
+        guard learnsFromSessions else { return }
+        record(verdict, for: key)
     }
 
     func removeAll() {

@@ -2274,10 +2274,13 @@ extension AetherEngine {
         // seek to its head (see `LiveReloadPolicy.skipInitialSeek`).
         var defersLiveMountSeek = false
         if isLive, let provider = nativeVideoSession?.provider {
-            if LiveReloadPolicy.holdsFirstServeForConnectBacklog(
-                isLive: isLive, isRejoin: liveRejoin, startPosition: startPosition) {
+            let initialJoin = LiveReloadPolicy.holdsFirstServeForConnectBacklog(
+                isLive: isLive, isRejoin: liveRejoin, startPosition: startPosition)
+            if initialJoin {
                 defersLiveMountSeek = provider.armConnectBacklogHold()
             }
+            provider.armBurstJoin(origin: LiveSourceCadenceMemory.originKey(for: url),
+                                  probes: initialJoin && liveBurstJoinsForTesting)
             await Self.awaitFirstLiveWindow(provider)
             try checkLoadCurrent(generation)
             if defersLiveMountSeek {
@@ -2705,7 +2708,7 @@ extension AetherEngine {
             host.liveEdgeCushionSeconds = loadedOptions.liveEdgeCushionSeconds
             host.recordingLookbackSeconds = loadedOptions.recordingLookbackSeconds
             host.liveCadenceOrigin = LiveSourceCadenceMemory.originKey(for: url)
-            host.cushionRingCoversBursts = cushionRingCoversBurstsForTesting
+            host.cushionRingCoversBursts = liveBurstJoinsForTesting
         }
         // AE#813: a live ingest delivers whole segments, and the host's holdback follows their length.
         if isLive, let ingest = customReader as? LiveIngestSourceInfo {

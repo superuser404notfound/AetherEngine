@@ -801,8 +801,93 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         guard isLive, nativeLiveDVRPolicy?.snapshot != nil else { return }
         cache.applyNativeLiveRetentionFloor(notePlaylistBuild().firstVisible)
     }
-    /// `LoadOptions.liveEdgeCushionSeconds`, carried by the window sizing that already holds room for it.
-    var liveEdgeCushionSeconds: Double? { baseLiveWindowSizing.edgeCushionSeconds }
+    /// `LoadOptions.liveEdgeCushionSeconds`, carried by the window sizing that already holds room for it,
+    /// raised to the burst holdback once the first serve found a raw source that delivers in bursts.
+    var liveEdgeCushionSeconds: Double? {
+        let burst = burstLock.withLock { _burstHoldbackSeconds }
+        guard let burst else { return baseLiveWindowSizing.edgeCushionSeconds }
+        return max(baseLiveWindowSizing.edgeCushionSeconds ?? 0, burst)
+    }
+
+    // MARK: - A raw live source that delivers in bursts
+
+    /// Guards the burst state below. Its own lock: `liveEdgeCushionSeconds` is read from inside and
+    /// outside `stateLock`.
+    private let burstLock = NSLock()
+    private var _burstHoldbackSeconds: Double?
+    private var _burstProbeArmed = false
+    private var _rememberedBurstUnit: Double?
+    private var _burstMeter = LiveBurstCadenceMeter()
+    private var _recordedContinuous = false
+    private var _liveCadenceOrigin: String?
+
+    /// A raw live source (no ingest) learns how its origin delivers: the cutter's read head feeds a
+    /// `LiveBurstCadenceMeter`, and what it measures goes to `LiveSourceCadenceMemory`. `probes` is set
+    /// for an initial join: an origin remembered as bursting then serves the holdback its unit asks, and
+    /// an unknown one is judged at the first serve, once its connect backlog has landed
+    /// (`connectBacklogHoldsServe`). One that is no longer flowing then serves the holdback of
+    /// `SoftwareLiveHoldback.assumedBurstUnitSeconds`, so its first burst does not find AVPlayer dry.
+    func armBurstJoin(origin: String?, probes: Bool) {
+        guard isLive, liveCadencePolicy == nil else { return }
+        let verdict = LiveSourceCadenceMemory.shared.verdict(for: origin)
+        burstLock.withLock {
+            _liveCadenceOrigin = origin
+            guard probes else { return }
+            switch verdict {
+            case .bursts(let unit)?: _rememberedBurstUnit = unit
+            case .continuous?: break
+            case nil: _burstProbeArmed = true
+            }
+        }
+    }
+
+    /// Whether the first serve waits for the connect backlog to land: to tell a bursting source, or, for
+    /// an origin remembered as bursting, so the raised HOLD-BACK is measured from the landed backlog.
+    /// Served while it still lands, the window is shorter than the holdback, AVPlayer starts at its head,
+    /// and the rest lands ahead of the playhead: measured 30 s behind instead of 16 s.
+    var burstProbeArmed: Bool { burstLock.withLock { _burstProbeArmed || _rememberedBurstUnit != nil } }
+
+    /// The holdback the first serve settled on for a bursting source, nil for a continuous one.
+    var burstHoldbackSeconds: Double? { burstLock.withLock { _burstHoldbackSeconds } }
+
+    /// Called once, when the first serve seals its TARGETDURATION.
+    private func decideBurstHoldback(targetDuration: Int) {
+        stateLock.lock()
+        let rate = _liveReadHead.rateSinceSample(olderThan: LiveEdgePolicy.connectBacklogCalmWindowSeconds,
+                                                 now: _readHeadClock())
+        stateLock.unlock()
+        let decided: (unit: Double, why: String)? = burstLock.withLock {
+            if let unit = _rememberedBurstUnit { return (unit, "origin remembered as bursting") }
+            guard _burstProbeArmed else { return nil }
+            _burstProbeArmed = false
+            guard let rate, rate.isFinite, rate < SoftwareLiveJoinPolicy.flowingGrowthRatio else { return nil }
+            return (SoftwareLiveHoldback.assumedBurstUnitSeconds,
+                    "source read \(String(format: "%.1f", rate))x once its connect backlog landed")
+        }
+        guard let decided else { return }
+        let holdback = LiveEdgePolicy.burstHoldBackSeconds(unitSeconds: decided.unit, targetDuration: targetDuration)
+        burstLock.withLock { _burstHoldbackSeconds = holdback }
+        EngineLog.emit("[HLSVideoEngine] live source delivers in bursts (\(decided.why)): "
+                       + "HOLD-BACK raised to \(LiveEdgePolicy.seconds(holdback))s for a "
+                       + "\(LiveEdgePolicy.seconds(decided.unit))s unit", category: .session)
+    }
+
+    /// The cutter's read head, for the burst meter. Records what the origin showed.
+    private func noteBurstReadHead(ptsSeconds: Double, at now: TimeInterval) {
+        let (origin, gapUnit, continuous) = burstLock.withLock { () -> (String?, Double?, Bool) in
+            guard _liveCadenceOrigin != nil else { return (nil, nil, false) }
+            let gap = _burstMeter.observe(pts: ptsSeconds, at: now)
+            var continuous = false
+            if !_recordedContinuous, !_burstMeter.hasMeasuredGap,
+               _burstMeter.steadySeconds(at: now) >= LiveBurstCadenceMeter.continuousProofSeconds {
+                _recordedContinuous = true
+                continuous = true
+            }
+            return (_liveCadenceOrigin, gap == nil ? nil : _burstMeter.deliveryUnitSeconds, continuous)
+        }
+        if let gapUnit { LiveSourceCadenceMemory.shared.learn(.bursts(gapUnit), for: origin) }
+        if continuous { LiveSourceCadenceMemory.shared.learn(.continuous, for: origin) }
+    }
     /// Only `.fastZap` sessions may serve a shallow first window after a bounded grace.
     private let allowsBoundedDegradedStart: Bool
     /// 0 unless the host asked for a grace. The automatic one-segment grace this replaced cost every
@@ -3597,6 +3682,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         stateLock.unlock()
         if resolved.didSeal {
             EngineLog.emit("[HLSVideoEngine] \(derivation.account)", category: .session)
+            decideBurstHoldback(targetDuration: resolved.value)
         }
         return resolved.value
     }
@@ -3836,8 +3922,10 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
     /// AE#936: the cutter read a video packet at `ptsSeconds` (the axis `appendLiveSegment` starts use).
     func noteLiveReadHead(ptsSeconds: Double) {
         stateLock.lock()
-        _liveReadHead.note(ptsSeconds: ptsSeconds, at: _readHeadClock())
+        let now = _readHeadClock()
+        _liveReadHead.note(ptsSeconds: ptsSeconds, at: now)
         stateLock.unlock()
+        noteBurstReadHead(ptsSeconds: ptsSeconds, at: now)
     }
 
     /// Replaces the read head's uptime clock, so a test can step the connect-backlog hold instead of
@@ -3910,12 +3998,15 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
                                               minimumSpan: LiveEdgePolicy.connectBacklogCalmWindowSeconds)
         let window = connectBacklogWindowLocked(facts)
         stateLock.unlock()
-        guard armed else { return false }
+        // A burst probe waits for the backlog to land too: only a landed one says whether the source
+        // still flows. It waits even where the move-the-start check below would not.
+        let probing = burstProbeArmed
+        guard armed || probing else { return false }
         let held = connectBacklogHold.map { max(0, now - $0.startedAt) } ?? 0
         let read = rate.map { String(format: "%.1fx", $0) } ?? "not yet measurable"
         if LiveEdgePolicy.connectBacklogStillLanding(readRate: rate, heldSeconds: held) {
             // Too slow to move the start before the bound: holding would start from the same head, later.
-            if let pace, pace.isFinite, let window,
+            if armed, !probing, let pace, pace.isFinite, let window,
                !LiveEdgePolicy.connectBacklogCanMoveTheStart(
                    readRate: pace, heldSeconds: held, window: window,
                    holdBackMilliseconds: LiveEdgePolicy.servedMilliseconds(LiveEdgePolicy.holdBackSeconds(
