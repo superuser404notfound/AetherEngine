@@ -41,13 +41,18 @@ extension AetherEngine {
         }
         bitstreamYieldedToSpeed = stop && (desiredRate ?? 1) != 1
         bitstreamTransportChangedUnderHost = false
+        let refused = bitstreamStepDownRefusals
+        bitstreamStepDownRefusals = []
+        let generation = loadGeneration
         bitstreamReanchorInFlight = true
         let goal = stop ? "decode" : retransport ? "send bursts on another transport" : "send bursts"
         EngineLog.emit("[Passthrough] \(reason): rebuilding at the playhead to \(goal)", category: .engine)
         Task { @MainActor in
+            if self.loadGeneration == generation { self.bitstreamRefusedForRebuild = refused }
             do { try await self.reloadAtCurrentPosition() } catch {
                 EngineLog.emit("[Passthrough] rebuild for \(reason) did not finish: \(error)", category: .engine)
             }
+            self.bitstreamRefusedForRebuild = []
             self.bitstreamReanchorInFlight = false
             if self.bitstreamReconcileOwed { self.reconcileBitstreamRoute(reason: "after the rebuild") }
         }

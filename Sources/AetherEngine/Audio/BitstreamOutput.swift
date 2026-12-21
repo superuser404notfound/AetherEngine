@@ -162,6 +162,24 @@ enum BitstreamOutput {
         }
         let settle = transport.channels > 2 ? eightChannelSettleSeconds : settleSeconds
         try? await Task.sleep(nanoseconds: UInt64(settle * 1_000_000_000))
+        // Some routes fall back to stereo once the preference is gone: the output of a Samsung HW-Q995GF read
+        // 8 while asked and 2 right after (AE#1302). There the preference stays, the only way to eight.
+        if transport.channels > 2, stillCurrent(), session.outputNumberOfChannels < transport.channels {
+            ChannelPreferenceLedger.shared.noteBeforeWrite(preferredNow: session.preferredOutputNumberOfChannels)
+            do { try session.setPreferredOutputNumberOfChannels(transport.channels) } catch {
+                EngineLog.emit("[Passthrough] \(transport.channels) channels refused: \(error)", category: .engine)
+            }
+            try? await Task.sleep(nanoseconds: UInt64(eightChannelSettleSeconds * 1_000_000_000))
+            // Superseded meanwhile: the preference belongs to the load or teardown that came after.
+            guard stillCurrent() else { return false }
+            // Without eight it must not stay: the decoded path would take it for its own and never try six.
+            let held = session.outputNumberOfChannels
+            if held < transport.channels { clearChannelPreference(session) }
+            EngineLog.emit("[Passthrough] the output fell back without a preference; "
+                           + (held >= transport.channels ? "keeping \(transport.channels) asked for: \(held) channels"
+                              : "\(transport.channels) did not come back (\(held) channels), preference cleared"),
+                           category: .engine)
+        }
         let rate = Int(session.sampleRate.rounded())
         let channels = session.outputNumberOfChannels
         let ready = rate == transport.sampleRate && channels >= transport.channels

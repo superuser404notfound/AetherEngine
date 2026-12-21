@@ -30,6 +30,14 @@ the public-API contract.
 - **`deactivatesAudioSessionOnStop` works when the host lets the engine go right after `stop()` (AE#1302, found by
   bobsupra).** The queued release needed the engine alive and was dropped without a log line.
 
+- **DTS-HD over eight channels falls back to stereo DTS-HD instead of decoding (tvOS, experimental, AE#1302, log
+  from FunnyBoy).** When the session refused eight channels during a load, the packer kept writing eight, Remote IO
+  could not start on the stereo output, and the source decoded. The session now rebuilds with the right packer.
+
+- **Eight channels hold on a route that falls back to stereo (tvOS, experimental, AE#1302).** A Samsung HW-Q995GF
+  gave eight channels while asked and two as soon as the preference was cleared. The preference now stays there. Not
+  confirmed on the soundbar yet.
+
 ## [7.85.0] - 2026-12-21
 
 ### Added
