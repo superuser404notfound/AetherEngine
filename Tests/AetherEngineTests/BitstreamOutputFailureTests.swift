@@ -39,6 +39,14 @@ struct BitstreamOutputFailureTests {
         #expect(!engine.bitstreamPolicy.enabled, "the second one decodes")
         engine.bitstreamOutputFailures = ("aether-custom://another", 2)
         #expect(engine.bitstreamPolicy.enabled, "another source starts over")
+
+        // A rebuild onto another transport must not ask for the refused one again, or it never ends.
+        let eight = SpdifMuxer.Codec.dtsHDHighBitRate.transport(sourceSampleRate: 48_000)
+        engine.bitstreamRefusedForRebuild = [eight]
+        _ = try await engine.load(url: file, options: options)
+        #expect(engine.bitstreamCheckedTransports[eight] == false, "the rebuild's load knows the refusal")
+        _ = try await engine.load(url: file, options: options)
+        #expect(engine.bitstreamCheckedTransports[eight] == nil, "the next one asks again")
     }
 }
 

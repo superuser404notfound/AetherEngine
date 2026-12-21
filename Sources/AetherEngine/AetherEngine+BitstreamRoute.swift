@@ -41,6 +41,7 @@ extension AetherEngine {
         }
         bitstreamYieldedToSpeed = stop && (desiredRate ?? 1) != 1
         bitstreamTransportChangedUnderHost = false
+        if retransport { bitstreamRefusedForRebuild = Set(bitstreamCheckedTransports.filter { !$0.value }.keys) }
         bitstreamReanchorInFlight = true
         let goal = stop ? "decode" : retransport ? "send bursts on another transport" : "send bursts"
         EngineLog.emit("[Passthrough] \(reason): rebuilding at the playhead to \(goal)", category: .engine)

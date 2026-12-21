@@ -162,6 +162,15 @@ enum BitstreamOutput {
         }
         let settle = transport.channels > 2 ? eightChannelSettleSeconds : settleSeconds
         try? await Task.sleep(nanoseconds: UInt64(settle * 1_000_000_000))
+        // Some routes fall back to stereo once the preference is gone: the output of a Samsung HW-Q995GF read
+        // 8 while asked and 2 right after (AE#1302). There the preference stays, the only way to eight.
+        if transport.channels > 2, stillCurrent(), session.outputNumberOfChannels < transport.channels {
+            ChannelPreferenceLedger.shared.noteBeforeWrite(preferredNow: session.preferredOutputNumberOfChannels)
+            try? session.setPreferredOutputNumberOfChannels(transport.channels)
+            try? await Task.sleep(nanoseconds: UInt64(settleSeconds * 1_000_000_000))
+            EngineLog.emit("[Passthrough] the output fell back without a preference; keeping \(transport.channels) "
+                           + "asked for: \(session.outputNumberOfChannels) channels", category: .engine)
+        }
         let rate = Int(session.sampleRate.rounded())
         let channels = session.outputNumberOfChannels
         let ready = rate == transport.sampleRate && channels >= transport.channels
