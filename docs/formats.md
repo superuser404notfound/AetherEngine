@@ -1660,7 +1660,7 @@ The conditions it names: the TV has to tell the Apple TV it takes 192 kHz, and p
 Leon, Zappy's developer, sorts a TV in between into three kinds (Discord, 2026-12-21):
 
 - **Transparent.** It passes the samples as they are and does not look inside. The sink has to find the sync words by itself.
-- **Sniffing, and breaking it.** It notices bursts marked as PCM and routes them through its own PCM path, so even a sink that would find the sync words gets a broken stream. The Samsung, Philips and Panasonic rows below behave like this.
+- **Sniffing, and breaking it.** It notices bursts marked as PCM and routes them through its own PCM path, so even a sink that would find the sync words gets a broken stream.
 - **Sniffing, and fixing it.** It notices the bursts and sets the missing compressed flag, so a sink that plays noise when connected directly locks on behind it. He names rooted LGs and some Sony and TCL TVs, and warns that not every model of these brands does it.
 
 Every row of the table comes from the list:
