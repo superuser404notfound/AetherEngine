@@ -370,7 +370,7 @@ extension AetherEngine {
     }
 
     /// visionOS has no external playback, and no `isExternalPlaybackActive` to ask.
-    private static func externalPlaybackActive(_ host: NativeAVPlayerHost?) -> Bool {
+    static func externalPlaybackActive(_ host: NativeAVPlayerHost?) -> Bool {
         #if os(visionOS)
         return false
         #else
