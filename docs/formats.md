@@ -1591,7 +1591,7 @@ On the Samsung the HDMI side was the same for both players (eight channels, 192 
 
 **Where this route comes from.** Zappy was the reference. On mickey2266's Apple TV and Samsung soundbar it passed TrueHD and DTS-HD through while the engine did not. Most of this route was rebuilt by comparing the two in the tvOS system log. That gave the Remote IO output, its format (Int16, no channel layout) and the start, stop and media clock order. That log is written by Apple's own audio stack (`AURemoteIO`, audiomxd) for every app, and anyone can read it off their own Apple TV. Nothing from Zappy's app went into the engine. The comparisons were done by mickey2266, JordanDelorme and mikhoeg-stack in AE#1302.
 
-**What testers reported so far** (AE#1302). Whether the bursts play depends on the sink and on anything between it and the Apple TV. An app on tvOS can only send PCM, so the sink has to find the IEC 61937 sync words in it by itself, and a TV in between can mix eight channels down first. In these reports, the Samsung soundbars connected directly recognised eight channels, and the Denon AVR-X1700H only stereo.
+**What testers reported so far** (AE#1302). Whether the bursts play depends on the sink and on anything between it and the Apple TV. An app on tvOS can only send PCM, so the sink has to find the IEC 61937 sync words in it by itself, and a TV in between can mix eight channels down first. In these reports, the Samsung soundbars connected directly recognised eight channels, and the Denon AVR-X1700H only stereo. Not every Samsung soundbar connected directly locks on, though. In Zappy's community list an HW-Q990F and an HW-Q990H played TrueHD, while two HW-Q990 setups and an HW-Q990D gave static or silence on lossless ([passthrough-chains](https://veranuvw.github.io/passthrough-chains/)).
 
 | Sink | Setup | Stereo transport (DD, DD+, DTS, DTS-HD in stereo) | Eight channels (TrueHD, DTS-HD over 8) |
 | --- | --- | --- | --- |
@@ -1670,8 +1670,6 @@ The conditions it names: the TV has to tell the Apple TV it takes 192 kHz, and p
 | Samsung S90D | Changes the stream. At a Sonos Arc, TrueHD 5.1 arrives as PCM 5.1 and TrueHD Atmos as stereo PCM. DD+ Atmos passes | [passthrough-chains](https://veranuvw.github.io/passthrough-chains/) |
 | Philips OLED951 | Does not pass TrueHD. The list says Philips Pentonic TVs block TrueHD and DTS-HD in firmware | [passthrough-chains](https://veranuvw.github.io/passthrough-chains/) |
 | Panasonic HZ1000 | Changes the stream. Even DD and DD+ fail, while a Kodi box passes through the same TV | [passthrough-chains](https://veranuvw.github.io/passthrough-chains/) |
-
-Not every Samsung soundbar connected directly locks on either. In the same list an HW-Q990F and an HW-Q990H played TrueHD, while two HW-Q990 setups and an HW-Q990D gave static or silence on lossless ([passthrough-chains](https://veranuvw.github.io/passthrough-chains/)).
 
 An HDMI audio extractor with an eARC output takes the TV out of the audio path. In the list the results are mixed. An ezcoo EZ-EX11HA21-EO got TrueHD Atmos onto a Sonos Beam (Gen 2), with lip sync off. Another ezcoo to a Sonos Arc Ultra fell back to PCM, still being debugged. A FeinTech AX310 gave static on a Sonos Beam (Gen 2). A FeinTech AX340 used as a TV bypass in front of Philips TVs did not help, because its automatic EDID kept the Sonos at 48 kHz. So the EDID adapter route the FAQ names is not confirmed by the list yet (all [passthrough-chains](https://veranuvw.github.io/passthrough-chains/)).
 
