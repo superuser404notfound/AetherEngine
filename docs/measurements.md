@@ -715,6 +715,39 @@ Current rule: [architecture-software.md › VideoToolbox output metadata](archit
 
 The check: the metadata on an unchanged picture switched every 3 s between a 1000 and a 4000 nit set. Filmed with the exposure locked, the ratio of the 4000 to the 1500 nit patch followed each switch about 2 s later, as it does when AVPlayer switches between a 1000 and a 4000 nit clip. Numbers and method: [`Probes/HDR10PassThrough`](../Probes/HDR10PassThrough/README.md), with the probe described in [architecture-software.md › HDR10 pass-through probe](architecture-software.md#hdr10-pass-through-probe). Also found: VideoToolbox attaches no HDR10 metadata to the frames it decodes, so the software path sent none.
 
+### Colour space on SDR software frames
+
+Measured on 2026-12-18 on a MacBook Air (M4, built-in P3 display, macOS 27.2.1): H.264 test clips of 24 grey steps and 16 colours, BT.709 video range unless noted, played on the software route with and without the colour space on the frame, and by AVPlayer. It decided that an SDR frame of the software decoder carries the space.
+
+Current rule: [architecture-software.md › VideoToolbox output metadata](architecture-software.md#videotoolbox-output-metadata).
+
+Values read off a window capture, sRGB, 0 to 255:
+
+| Source value | Tags only | Tags and space | AVPlayer |
+|---|---|---|---|
+| 11.6 | 1.6 | 8.8 | 8.8 |
+| 25.6 | 12.6 | 27.0 | 27.0 |
+| 48.9 | 37.9 | 56.0 | 56.0 |
+| 90.8 | 82.1 | 102.0 | 102.0 |
+| 167.7 | 163.0 | 177.0 | 177.0 |
+| 140/92/69 | 133/83/59 | 150/103/78 | 150/103/78 |
+
+- An untagged HD clip, a full-range clip, an SDR BT.2020 clip and an interlaced HD clip with no colour tags change the same way. The interlaced one does so from either deinterlacer. An interlaced HD clip that names only its matrix does too.
+- Interlaced clips tagged BT.709, and an interlaced SD clip with no tags, read the same before and after from the GPU deinterlacer. The space it writes on those draws like the decoder's.
+- Clips with BT.470 tags did not, because the GPU deinterlacer makes their space from a gamma level (2.8 for PAL, 2.2 for NTSC). The decoder now replaces it. A source grey of 48.9:
+
+  | Clip | Deinterlacer's space | Tags' space | AVPlayer |
+  |---|---|---|---|
+  | PAL, interlaced | 25.1 | 56.0 | 64.0 |
+  | NTSC, interlaced | 44.9 | 56.0 | 64.0 |
+  | PAL or NTSC, progressive | none written | 56.0 | 64.0 |
+
+- A clip with BT.470 tags that starts progressive and turns interlaced stopped on one picture while the gamma level was on the frames. It plays on without it.
+- A clip tagged SMPTE 170M in all three drew like AVPlayer without the space too, so there it changes nothing.
+- The luma codes that reach the layer are the file's own in every case. Only the drawing differs.
+- The space CoreVideo makes from BT.709 tags is close to a 1.96 power curve, so AVPlayer itself draws the middle greys lighter than their sRGB value. `CGColorSpace.itur_709` draws the same as no space.
+- macOS only. tvOS and iOS have not been measured.
+
 ### Per-frame cost of the software path (AE#957)
 
 Measured on an Apple TV 4K (A12, tvOS 27.2) on 2026-11-13 with `AetherEngine.runPerFrameBenchmarks`, 4K P010, 300 runs per case.
