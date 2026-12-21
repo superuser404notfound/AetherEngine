@@ -27,8 +27,9 @@ on:
     paths:
       - .github/workflows/ci-extended.yml
 
+# A release run on the Mac gets a group of its own, so the nightly run cannot cancel it.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.runner || 'xcode-27' }}
   cancel-in-progress: true
 
 jobs:
