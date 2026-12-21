@@ -1054,6 +1054,9 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         return streamFailureCause
     }
 
+    /// Connections that re-read held bytes to check the origin's range answer (AE#958).
+    var rangeProbesStartedForTesting: Int { winCond.lock(); defer { winCond.unlock() }; return rangeProbesStarted }
+
     /// Bytes of the file head kept for the open phase (#281). Zero once a post-open read released it.
     var headSpanBytesForTesting: Int {
         winCond.lock()
@@ -1187,6 +1190,8 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     /// AE#958: the overlap check riding on the current generation, when its request was moved into
     /// bytes already held (see `RangeHonestyProbe`). winCond-guarded.
     private var rangeProbe: RangeHonestyProbe?
+    /// Connections that carried a `RangeHonestyProbe`, for the tests. winCond-guarded.
+    private var rangeProbesStarted = 0
     /// AE#958: latched once a ranged answer carried bytes other than the ones it claimed. Every
     /// read fails from there: nothing this origin sends past byte 0 can be placed. winCond-guarded.
     private var rangeAnswersFabricated = false
@@ -4959,6 +4964,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             if let held = heldBytesLocked(from: target - Int64(n), count: n) {
                 offset = target - Int64(n)
                 rangeProbe = RangeHonestyProbe(generation: generation, start: offset, expected: held)
+                rangeProbesStarted += 1
             }
         }
         // #220: VOD asks for a fixed amount at a time, and anything an origin delivers past it is

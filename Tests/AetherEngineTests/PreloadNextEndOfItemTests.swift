@@ -45,15 +45,38 @@ struct PreloadNextEndOfItemTests {
         var cancellables = Set<AnyCancellable>()
         init(_ engine: AetherEngine) {
             engine.didAdvanceToPreloaded.sink { [unowned self, unowned engine] token in
+                if self.advanced.isEmpty { self.advancedAt = .now }
                 self.advanced.append(token)
                 self.urlAtAdvance = engine.loadedURL
                 self.stateAtAdvance = engine.state
             }.store(in: &cancellables)
-            engine.$state.sink { [unowned self] in self.states.append($0) }.store(in: &cancellables)
+            engine.$state.sink { [unowned self, unowned engine] in
+                self.states.append($0)
+                guard $0 == .ended else { return }
+                guard let advancedAt = self.advancedAt else { self.endedInPlaceOfHandover = true; return }
+                // The next item's own end stands at its end (the clock reads its length) and, played at
+                // 1x, comes no sooner than its length after the handover. Either is enough: the FFmpeg
+                // host publishes the advance off a 0.25 s main run loop timer, so a stalled main actor
+                // can deliver it late, even after the item ran out. A stale end of the item that was
+                // handed over has neither.
+                let length = engine.duration
+                let played = advancedAt.duration(to: .now) / .seconds(1)
+                let ranOut = length > 0 && (engine.currentTime >= length * 0.75 || played >= length * 0.75)
+                if !ranOut { self.endedInPlaceOfHandover = true }
+            }.store(in: &cancellables)
             engine.didFailAdvanceToPreloaded.sink { [unowned self] in self.failedAdvances.append($0) }
                 .store(in: &cancellables)
         }
-        var ended: Bool { states.contains(.ended) }
+        private var advancedAt: ContinuousClock.Instant?
+        private var endedInPlaceOfHandover = false
+        /// An end that is not the next item running out after it played: the current item ended instead
+        /// of handing over, or a stale end of it arrived after the handover. The next item's own end does
+        /// not count, since a short fixture reaches it on its own when the full suite starves the main
+        /// actor for a second between the advance and the check (AE#1325: `rebuildPreparesSlotAgain` read
+        /// its 1 s item's end in about half the full runs).
+        var ended: Bool { endedInPlaceOfHandover }
+        /// Any end, the next item's own included.
+        var sessionEnded: Bool { states.contains(.ended) }
         var failed: Bool { states.contains { if case .error = $0 { true } else { false } } }
     }
 
@@ -351,7 +374,7 @@ struct PreloadNextEndOfItemTests {
         #expect(engine.preloadedNext == .none)
         #expect(!rec.ended)
         // The new item is the last one, so its end ends the session.
-        try await waitFor { rec.ended }
+        try await waitFor { rec.sessionEnded }
         #expect(rec.advanced == ["b"])
     }
 
@@ -374,7 +397,7 @@ struct PreloadNextEndOfItemTests {
         #expect(engine.sourceContainerFormat == "wav")
         #expect(engine.loadedOptions.declaredDurationSeconds == nil)
         // The promoted item's status observer reports readyToPlay again. Its duration must stand.
-        try await waitFor { engine.currentTime > 0.6 || rec.ended }
+        try await waitFor { engine.currentTime > 0.6 || rec.sessionEnded }
         #expect(abs(engine.duration - 3) < 0.05)
     }
 

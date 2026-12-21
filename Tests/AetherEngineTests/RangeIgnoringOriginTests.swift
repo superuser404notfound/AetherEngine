@@ -176,9 +176,16 @@ struct RangeIgnoringOriginTests {
         }
         #expect(read >= 36 * Int64(mb))
         #expect(server.rangeHeaderPresence.allSatisfy { $0 }, "a ranged source asked for an unranged GET")
-        // AE#958: the refill re-reads the held bytes before the boundary to check the origin.
-        #expect(server.requestedRanges.contains { $0.start == 32 * Int64(mb) - Int64(AVIOReader.rangeCheckBytes) },
-                "the refill at the 32 MB boundary never asked for its range")
+        // AE#958: every refill re-reads held bytes before its frontier to check the origin. Where the
+        // frontier lies is the reader's business: a consumer the machine starves lets the window pass
+        // high water, and the backpressure end moves the next range off the 32 MB boundary (AE#1325,
+        // self-hosted runner 2026-12-20). The tail fetch of the open is not a refill.
+        let refills = server.requestLog.filter { $0.start > 0 && $0.start < total - Int64(AVIOReader.tailPrefetchBytes) }
+        #expect(!refills.isEmpty, "no refill past the first range: \(server.requestLog)")
+        // The count goes up before the request leaves, so one refill may still be on its way.
+        let probes = reader.rangeProbesStartedForTesting
+        #expect(probes == refills.count || probes == refills.count + 1,
+                "\(probes) probes for \(refills.count) refills: \(server.requestLog)")
         #expect(!server.requestLog.contains { $0.start == 1 && $0.end == 1 },
                 "an honoured range needs no confirmation")
     }
@@ -212,9 +219,16 @@ struct RangeIgnoringOriginTests {
             read += Int64(n)
         }
         #expect(read >= 36 * Int64(mb))
-        // AE#958: the refill re-reads the held bytes before the boundary to check the origin.
-        #expect(server.requestedRanges.contains { $0.start == 32 * Int64(mb) - Int64(AVIOReader.rangeCheckBytes) },
-                "the refill at the 32 MB boundary never asked for its range")
+        // AE#958: every refill re-reads held bytes before its frontier to check the origin. Where the
+        // frontier lies is the reader's business: a consumer the machine starves lets the window pass
+        // high water, and the backpressure end moves the next range off the 32 MB boundary (AE#1325,
+        // self-hosted runner 2026-12-20). The tail fetch of the open is not a refill.
+        let refills = server.requestLog.filter { $0.start > 0 && $0.start < total - Int64(AVIOReader.tailPrefetchBytes) }
+        #expect(!refills.isEmpty, "no refill past the first range: \(server.requestLog)")
+        // The count goes up before the request leaves, so one refill may still be on its way.
+        let probes = reader.rangeProbesStartedForTesting
+        #expect(probes == refills.count || probes == refills.count + 1,
+                "\(probes) probes for \(refills.count) refills: \(server.requestLog)")
         #expect(!server.requestLog.contains { $0.start == 1 && $0.end == 1 },
                 "an honoured range needs no confirmation")
     }
