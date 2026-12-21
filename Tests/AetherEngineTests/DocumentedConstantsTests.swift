@@ -368,6 +368,20 @@ final class DocumentedConstantsTests: XCTestCase {
                          try documentation())
     }
 
+    /// docs/formats.md quotes how a raw live source that arrives in bursts is held.
+    func testBurstingRawLiveSourceMatchesDocumentation() throws {
+        XCTAssertEqual(LiveBurstCadenceMeter.minimumGapSeconds, 2)
+        let h = SoftwareLiveHoldback(deliveryUnitSeconds: 10, edgeCushionSeconds: 2.5)
+        XCTAssertEqual(h.joinLeadSeconds, 16)
+        XCTAssertEqual(h.resumeCushionSeconds, 12)
+        XCTAssertEqual(h.resumeCatchUpSpanSeconds, 28)
+        XCTAssertEqual(h.cushionRingWindowSeconds(cushion: 2.5), 41)
+        let docs = try documentation()
+        assertDocumented("the longest recent gap of 2 s or more becomes the source's delivery unit", docs)
+        assertDocumented("a 16 s join lead, a rebuffer that resumes at 12 s ahead, and no catch-up unless the picture falls more than 28 s behind", docs)
+        assertDocumented("(41 s on 10 s bursts with a 2.5 s cushion)", docs)
+    }
+
     /// docs/formats.md quotes the two bounds of the dual-reader merge (a demuxed audio rendition
     /// across an SSAI seam).
     func testDualSourceSeamBoundsMatchDocumentation() throws {

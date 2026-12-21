@@ -92,7 +92,8 @@ final class PacketRingBuffer: @unchecked Sendable {
 
     private let lock = NSLock()
     private let writeLock = NSLock()
-    private let windowSeconds: Double
+    /// Guarded by `lock`. Only `deepen(toWindowSeconds:)` changes it, and only upward.
+    private var windowSeconds: Double
     private let byteBudget: Int
     /// An opt-in capacity lease applies a strict startup and playback cap to this chunk spool.
     /// Callers without retention leases retain their original byteBudget behavior.
@@ -306,7 +307,19 @@ final class PacketRingBuffer: @unchecked Sendable {
     var retainedWindowSeconds: Double? {
         guard oldestKeyframePts != nil else { return nil }
         if let limits = retentionPolicy.snapshot { return limits.windowSeconds }
+        lock.lock()
+        defer { lock.unlock() }
         return windowSeconds
+    }
+
+    /// Grows the window to `seconds`; a smaller or invalid value changes nothing. For a ring that only
+    /// holds the live cushion, once the source turns out to deliver in bursts deeper than it was sized
+    /// for. A lease-governed ring keeps the window its limits set.
+    func deepen(toWindowSeconds seconds: Double) {
+        guard seconds.isFinite, !strictRetention else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        if seconds > windowSeconds { windowSeconds = seconds }
     }
 
     // MARK: - Reader

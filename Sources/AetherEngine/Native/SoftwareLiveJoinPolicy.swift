@@ -241,6 +241,16 @@ struct SoftwareLiveHoldback: Equatable, Sendable {
         (edgeHoldbackSeconds ?? joinLeadSeconds) + SoftwareLiveJoinPolicy.minimumSkipSeconds
     }
 
+    /// How deep a ring that only holds the cushion (no `dvrWindowSeconds`) has to be: the cushion, or
+    /// the distance a session holding the join lead can fall behind before the next unit lands, plus
+    /// `LiveWindowSizing.edgeCushionWindowMarginSeconds`. A continuous source keeps the cushion plus
+    /// the margin it always had. On 10 s bursts that ring was 17.5 s deep for a 2.5 s cushion, and a
+    /// session 26 s behind would be evicted from under its own playhead.
+    func cushionRingWindowSeconds(cushion: Double) -> Double {
+        let held = deliveryUnitSeconds.map { joinLeadSeconds + $0 } ?? 0
+        return Swift.max(cushion, held) + LiveWindowSizing.edgeCushionWindowMarginSeconds
+    }
+
     /// The unit a live ingest delivers in: the longest segment it served or the longest gap it has
     /// closed between arrivals, whichever is larger. nil until either is known.
     static func deliveryUnit(segmentDuration: Double?, closedCadence: Double?) -> Double? {

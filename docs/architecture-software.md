@@ -308,7 +308,7 @@ These all follow that holdback:
 - the live-edge tolerance,
 - a rebuffer's resume cushion (`newest source PTS - clock`, on top of the audio lead, since the pump caps that lead at `targetLeadSeconds`).
 
-A continuous source keeps the values above.
+A continuous source keeps the values above. A raw source that turns out to send in bursts gets the same holdback, sized from the longest recent gap the ring reader saw without new media (`LiveBurstCadenceMeter`, gaps under 2 s do not count). The reader runs ahead of playback whatever the transport does, so its gaps are the source's. A wait the engine puts on it (a DVR recovery or a seek window) closes no gap.
 
 **Resume after a source pause.** A paused source comes back in one of two ways:
 

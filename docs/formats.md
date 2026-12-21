@@ -2550,6 +2550,10 @@ Raw live MPEG-TS over HTTP (a tuner, a tuner proxy, or an IPTV panel's continuou
 
 **Software join on raw MPEG-TS.** Such a stream opens with whatever the origin holds of the channel, sent at link speed (8 to 18 s on one IPTV panel). A software session that started on the first packet of that burst would run the whole burst behind the broadcast for as long as it played. So once the burst has landed, the live feeder places the start `SoftwareLiveJoinPolicy.leadSeconds` (4 s) behind the newest media, on a keyframe, and the burst stays in the rewind ring. (The native path's AVPlayer already sits a holdback behind the newest segment.)
 
+**Raw MPEG-TS that arrives in bursts.** Some panels keep sending in bursts after the connect, for example 10 s of media every 10 s. A 4 s lead runs dry before every burst. The ring reader measures how long the source goes without new media (`LiveBurstCadenceMeter`), and the longest recent gap of 2 s or more becomes the source's delivery unit. From then on the session holds the same holdback as a live HLS ingest with segments that long (next paragraph). On 10 s bursts that is a 16 s join lead, a rebuffer that resumes at 12 s ahead, and no catch-up unless the picture falls more than 28 s behind. A ring that only holds the cushion grows to match (see [`liveEdgeCushionSeconds`](api.md#liveedgecushionseconds)).
+
+The unit is only known once the first gap has closed, so the first burst after the join still stalls once. Measured with `aetherctl play --live --sw --live-cushion 2.5` against a local origin that sends 49 s at connect and 10 s every 10 s: before, a stall every 10 s for the whole 75 s run, each followed by a move back to 4 s behind. After, one stall of about 13 s, then the session played on about 18 s behind without another.
+
 **Software join on live HLS (AE#813).** A live HLS ingest on the software path delivers a whole segment at a time instead, so its holdback follows the segment length (`SoftwareLiveHoldback`):
 
 - The join starts `1.5 x segment + 1 s` behind the newest media (4 s on 2 s segments, 16 s on 10 s segments, at most 45 s).
