@@ -166,8 +166,14 @@ enum BitstreamOutput {
         // 8 while asked and 2 right after (AE#1302). There the preference stays, the only way to eight.
         if transport.channels > 2, stillCurrent(), session.outputNumberOfChannels < transport.channels {
             ChannelPreferenceLedger.shared.noteBeforeWrite(preferredNow: session.preferredOutputNumberOfChannels)
-            try? session.setPreferredOutputNumberOfChannels(transport.channels)
-            try? await Task.sleep(nanoseconds: UInt64(settleSeconds * 1_000_000_000))
+            do { try session.setPreferredOutputNumberOfChannels(transport.channels) } catch {
+                EngineLog.emit("[Passthrough] \(transport.channels) channels refused: \(error)", category: .engine)
+            }
+            try? await Task.sleep(nanoseconds: UInt64(eightChannelSettleSeconds * 1_000_000_000))
+            // Superseded meanwhile: the preference belongs to the load or teardown that came after.
+            guard stillCurrent() else { return false }
+            // Without eight it must not stay: the decoded path would take it for its own and never try six.
+            if session.outputNumberOfChannels < transport.channels { clearChannelPreference(session) }
             EngineLog.emit("[Passthrough] the output fell back without a preference; keeping \(transport.channels) "
                            + "asked for: \(session.outputNumberOfChannels) channels", category: .engine)
         }

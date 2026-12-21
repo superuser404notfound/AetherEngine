@@ -2409,7 +2409,10 @@ extension AetherEngine {
                 // A host that is already built holds the old producer; reconcile rebuilds it, at the end of
                 // the load when one is running (a software load builds its host first, AE#1099). A HW-Q995GF
                 // got eight-channel bursts on a stereo output that way, and the source decoded.
-                if sessionSendsBitstream { bitstreamTransportChangedUnderHost = true }
+                if sessionSendsBitstream {
+                    bitstreamTransportChangedUnderHost = true
+                    bitstreamStepDownRefusals = Set(bitstreamCheckedTransports.filter { !$0.value }.keys)
+                }
                 (codec, sourceRate) = fallback
                 transport = codec.transport(sourceSampleRate: sourceRate)
                 ready = await prepareBitstreamTransport(transport, generation: generation)

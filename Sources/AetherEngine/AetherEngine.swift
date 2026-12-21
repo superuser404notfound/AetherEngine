@@ -3298,8 +3298,12 @@ public final class AetherEngine: ObservableObject {
     /// steps down to its core): the next
     /// reconcile rebuilds even though the track stays on passthrough.
     var bitstreamTransportChangedUnderHost = false
-    /// The transports the session refused, for the one load a rebuild onto another transport starts. That
-    /// load would ask for them again, build the same producer and rebuild forever.
+    /// What was refused when the built producer's transport stepped down to the next one, until a rebuild
+    /// takes it along. Other rebuilds (Remote IO lost, an interruption's end) ask tvOS afresh.
+    var bitstreamStepDownRefusals: Set<BitstreamTransport> = []
+    /// The same, handed to the one load that rebuild starts. That load would ask for them again, build the
+    /// same producer and rebuild forever. Set right before the rebuild and cleared after it, so no other
+    /// title's load can take it.
     var bitstreamRefusedForRebuild: Set<BitstreamTransport> = []
     /// Remote IO failures under bursts for one source (`noteBitstreamOutputFailure`). Not cleared per load,
     /// since the rebuild it asks for is a load of the same source.
@@ -5983,6 +5987,7 @@ public final class AetherEngine: ObservableObject {
         if !loadKeepsDynamicRange { detectedPictureArea = nil }
         bitstreamCheckedTransports = Dictionary(uniqueKeysWithValues: bitstreamRefusedForRebuild.map { ($0, false) })
         bitstreamRefusedForRebuild = []
+        bitstreamStepDownRefusals = []
         bitstreamTransportChangedUnderHost = false
         bitstreamRemoteIORetryOwed = false
         // Kept across a rebuild of the same source, which is what the first failure asks for.
