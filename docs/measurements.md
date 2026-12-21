@@ -856,7 +856,7 @@ Measured on a MacBook Air (M1, 8-core GPU, 8 GB, macOS 27.2.1) on 2026-12-21 wit
 | `upscale: 720p to 2160p, line art L with restore` | restore, large, then bilinear | 18846 | 18117 |
 
 - The times follow the networks' multiply-adds per pixel (`LineArtNetwork.multiplyAdds`): the small upscale is 972, mode A large 8352, and the GPU time grows by 7.2x for 8.6x the work.
-- The base M1 is about 1.5 times an A15 Apple TV on the small rungs (5.0 against 8.6 ms, 10.1 against 15.6 ms).
+- The base M1 is 1.5 to 1.7 times as fast as an A15 Apple TV on the small rungs (5.0 against 8.6 ms, 10.1 against 15.6 ms).
 - The Lanczos case in the same run took 0.74 ms GPU, so line art costs 7 to 50 times as much.
 
 ### Hardware decode under the upscaler (Sodalite#276)

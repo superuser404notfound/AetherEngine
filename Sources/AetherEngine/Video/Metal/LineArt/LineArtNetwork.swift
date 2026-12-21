@@ -28,15 +28,6 @@ struct LineArtNetwork: Sendable {
 
     var isUpscale: Bool { depthToSpaceKernel != nil }
 
-    /// The textures the passes write, other than `MAIN`, in the order they are first written.
-    var featureNames: [String] {
-        var names: [String] = []
-        for pass in passes where pass.output != "MAIN" && !names.contains(pass.output) {
-            names.append(pass.output)
-        }
-        return names
-    }
-
     static let all: [LineArtNetwork] = [
         .upscaleS, .upscaleM, .upscaleL, .upscaleDenoiseS, .upscaleDenoiseM, .upscaleDenoiseL,
         .restoreS, .restoreM, .restoreL, .restoreSoftS, .restoreSoftM, .restoreSoftL,

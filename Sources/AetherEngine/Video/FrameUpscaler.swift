@@ -299,12 +299,20 @@ final class FrameUpscaler: @unchecked Sendable {
                 UncheckedSendable(try Stage(plan: plan, gpu: gpuBox.value))
             }
             self?.install(built, ms: elapsedMs(since: start), generation: generation)
-            // The rungs below compile here, after the first frames went out, so a step down on the decoder's
-            // thread finds its kernels built (the large networks take a few hundred ms to compile).
-            if plan.scaler == .lineArt, plan.lineArt.cheaper != nil {
-                LineArtKernels.warm(plan.lineArt, device: gpuBox.value.device)
-            }
+            Self.warmLineArtLadder(plan, gpu: gpuBox.value)
         }
+    }
+
+    /// The rungs below a line-art stage compile once it is installed, so a step down on the decoder's thread
+    /// finds its kernels built (the large networks take a few hundred ms to compile). On a queue of their
+    /// own, so the next session's first stage build does not wait behind them; a step down that comes
+    /// while they compile waits for the cache instead of compiling the same network a second time.
+    private static let lineArtWarmQueue = DispatchQueue(label: "AetherEngine.lineArtWarm", qos: .utility)
+
+    private static func warmLineArtLadder(_ plan: UpscalePlan, gpu: GPU) {
+        guard plan.scaler == .lineArt, plan.lineArt.cheaper != nil else { return }
+        let device = UncheckedSendable(gpu.device)
+        lineArtWarmQueue.async { LineArtKernels.warm(plan.lineArt, device: device.value) }
     }
 
     private func install(_ built: Result<UncheckedSendable<Stage>, Error>, ms: Double, generation: Int) {
@@ -609,8 +617,9 @@ final class FrameUpscaler: @unchecked Sendable {
         plan = costed.plan
         plan.lineArt = lineArtRung
         // A size the remembered overruns cover starts lower, like the first stage.
-        if plan.scaler == .lineArt, let rung = LineArtCostMemory.startingRung(for: plan, frameInterval: frameInterval).rung,
-           rung != lineArtRung {
+        // Every rung covered means the bottom one, as in `init`: the stage this size gets is line art anyway.
+        if plan.scaler == .lineArt, case let start = LineArtCostMemory.startingRung(for: plan, frameInterval: frameInterval),
+           let rung = start.rung ?? (start.overrun != nil ? lineArtRung.ladder.last : nil), rung != lineArtRung {
             EngineLog.emit("[Upscale] line art \(lineArtRung.logName) overran on this device earlier, \(width)x\(height) "
                            + "starts on \(rung.logName)", category: .swPlayback)
             lineArtRung = rung
@@ -648,6 +657,7 @@ final class FrameUpscaler: @unchecked Sendable {
             return false
         }
         stage = rebuilt
+        Self.warmLineArtLadder(rebuilt.plan, gpu: gpu)
         // The next upscaled frame republishes the plan.
         firstFrameSent = false
         stageFrames = 0
@@ -773,6 +783,10 @@ final class FrameUpscaler: @unchecked Sendable {
         LineArtCostMemory.record(plan: plan, rung: lineArtRung, frameInterval: frameInterval, meanMs: window.total)
         var lower = plan
         lower.lineArt = next
+        // The old stage goes first, so its textures are free before the lower one allocates (Metal keeps
+        // what a frame still in flight uses): restore L at 1080p holds about 130 MB.
+        stage?.release()
+        stage = nil
         let rebuilt: Stage
         do {
             rebuilt = try Stage(plan: lower, gpu: gpu)
@@ -783,7 +797,6 @@ final class FrameUpscaler: @unchecked Sendable {
         let from = lineArtRung
         lineArtRung = next
         sessionDegraded = true
-        stage?.release()
         stage = rebuilt
         EngineLog.emit("[Upscale] degraded: line art \(from.logName) over budget (\(over)), stepping down to "
                        + "\(next.logName) (\(window.breakdown))", category: .swPlayback)

@@ -212,7 +212,9 @@ enum UpscaleRouteDecision: Equatable {
               plan.scaler != .lanczos || plan.scalesUpOnly
         else { return .notTaken(.displayNotLarger) }
         plan.ewa = plan.ewaAboveSD(ewa)
-        plan.lineArt = lineArt
+        // Only a line-art plan carries the rung: `UpscaleFailureMemory` matches plans by equality, and a
+        // remembered Lanczos failure must not stop matching because the host changed an unrelated option.
+        if plan.scaler == .lineArt { plan.lineArt = lineArt }
         guard scaler != .automatic || buildsAutomaticStage else { return .notTaken(.stageNotBuilt) }
         // Any wireless AirPlay route, not only a receiver that shows video: the stage moves a session the
         // native path would play onto the software path, and there the sound goes to the speakers alone.
@@ -524,12 +526,21 @@ enum UpscaleFailureMemory {
     nonisolated(unsafe) private static var failed: Set<Entry> = []
 
     static func record(_ plan: UpscalePlan, frameRate: Double?) {
-        lock.lock(); failed.insert(Entry(plan: plan, frameRate: frameRate)); lock.unlock()
+        lock.lock(); failed.insert(Entry(plan: key(plan), frameRate: frameRate)); lock.unlock()
+    }
+
+    /// The line-art rung is left out (AE#1317): a stage that failed on one rung fails on the others, and
+    /// the rung a session runs moves with its overruns, which `LineArtCostMemory` keeps.
+    private static func key(_ plan: UpscalePlan) -> UpscalePlan {
+        var key = plan
+        key.lineArt = LineArtSettings()
+        return key
     }
 
     /// 1% slack, so 23.976 counts as at least as fast as 24.
     static func contains(_ plan: UpscalePlan, frameRate: Double?) -> Bool {
         lock.lock(); defer { lock.unlock() }
+        let plan = key(plan)
         return failed.contains { entry in
             guard entry.plan == plan else { return false }
             guard let failedAt = entry.frameRate, let frameRate else { return true }

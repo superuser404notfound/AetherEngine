@@ -411,6 +411,23 @@ struct LineArtUpscalerTests {
         #expect(smaller.runningLineArt == LineArtSettings() && !smaller.isDegraded)
     }
 
+    /// A size change into a size every rung is remembered to overrun at runs the bottom rung, as a new
+    /// stage would, instead of keeping the heavy one for another budget window (AE#1317 review).
+    @Test
+    @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
+    func aSizeChangeIntoACoveredSizeStartsOnTheBottomRung() throws {
+        FrameUpscaler.resetLineArtCostMemoryForTesting()
+        defer { FrameUpscaler.resetLineArtCostMemoryForTesting() }
+        let bottom = LineArtSettings(mode: .upscaleOnly)
+        let qhd = try plan(960, 540)
+        LineArtCostMemory.record(plan: qhd, rung: bottom, frameInterval: 1.0 / 24, meanMs: 40)
+        LineArtCostMemory.record(plan: qhd, rung: bottom, frameInterval: 1.0 / 24, meanMs: 40)
+        let up = try #require(FrameUpscaler(plan: try plan(640, 360), frameInterval: 1.0 / 24))
+        #expect(up.runningLineArt == LineArtSettings())
+        _ = up.upscale(try ChainFrames.gradient(1280, 720, tenBit: false), pts: .invalid)
+        #expect(up.runningLineArt == bottom && up.isDegraded)
+    }
+
     /// The automatic route takes 8-bit only, so a 10-bit source below 1080p falls back to Lanczos.
     @Test
     @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)

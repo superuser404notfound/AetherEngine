@@ -346,13 +346,17 @@ final class LineArtStage: FrameChainStage {
         let colour = upscale.network.residuals.count == 3
         depthToSpace = d2s
         directOutput = kernels.lineArtOutput(clamps: settings.clampsHighlights, colourResidual: colour)
+        // AE#1317: mode A large at 1080p held 17 feature textures of 16.6 MB each. A texture no later pass
+        // reads goes back to this pool, and the upscale network takes over what the restore one left, so
+        // the same rung now needs 5.
+        var pool: [MTLTexture] = []
         if let network = settings.restoreNetwork {
             let restore = try LineArtKernels.shared(network, device: device)
             let r = try FrameChain.texture(device, input.0, input.1)
             restored = r
-            restorePasses = try Self.bind(restore, main: r, size: input, device: device).passes
+            restorePasses = try Self.bind(restore, main: r, size: input, device: device, pool: &pool).passes
         }
-        let bound = try Self.bind(upscale, main: nil, size: input, device: device)
+        let bound = try Self.bind(upscale, main: nil, size: input, device: device, pool: &pool)
         upscalePasses = bound.passes
         residuals = try upscale.network.residuals.map { name in
             guard let t = bound.features[name] else { throw FrameChain.Failure("residual \(name) is never written") }
@@ -372,30 +376,42 @@ final class LineArtStage: FrameChainStage {
         return (input.0 * 2, input.1 * 2)
     }
 
-    /// Allocates a texture per feature the network writes and resolves every pass's bindings. A pass that
-    /// writes `MAIN` writes `main` (a restore network's output).
-    private static func bind(_ kernels: LineArtKernels, main: MTLTexture?, size: (Int, Int), device: MTLDevice) throws
-        -> (passes: [BoundPass], features: [String: MTLTexture]) {
-        var features: [String: MTLTexture] = [:]
-        for name in kernels.network.featureNames {
-            features[name] = try FrameChain.texture(device, size.0, size.1)
+    /// Resolves every pass's bindings. A pass that writes `MAIN` writes `main` (a restore network's
+    /// output). Each feature takes a texture from `pool` or a new one, and gives it back after the last pass
+    /// that reads it; residuals stay, the depth-to-space step reads them. The encoder runs its dispatches
+    /// in order, so a pass may write a texture an earlier pass only read.
+    private static func bind(_ kernels: LineArtKernels, main: MTLTexture?, size: (Int, Int), device: MTLDevice,
+                             pool: inout [MTLTexture]) throws -> (passes: [BoundPass], features: [String: MTLTexture]) {
+        let passes = kernels.network.passes
+        let kept = Set(kernels.network.residuals)
+        var lastRead: [String: Int] = [:]
+        for (index, pass) in passes.enumerated() {
+            for name in pass.inputs where name != "MAIN" { lastRead[name] = index }
         }
+        var features: [String: MTLTexture] = [:]
         func texture(_ name: String) throws -> MTLTexture {
             guard let t = features[name] else { throw FrameChain.Failure("texture \(name) is read before it is written") }
             return t
         }
-        let passes = try zip(kernels.network.passes, kernels.passes).map { pass, pipeline in
+        var bound: [BoundPass] = []
+        for (index, (pass, pipeline)) in zip(passes, kernels.passes).enumerated() {
+            let inputs = try pass.inputs.map { $0 == "MAIN" ? nil : try texture($0) }
             let output: MTLTexture
             if pass.output == "MAIN" {
                 guard let main else { throw FrameChain.Failure("\(pass.kernel) writes the input") }
                 output = main
             } else {
-                output = try texture(pass.output)
+                guard features[pass.output] == nil else { throw FrameChain.Failure("\(pass.output) is written twice") }
+                output = try pool.popLast() ?? FrameChain.texture(device, size.0, size.1)
+                features[pass.output] = output
             }
-            return BoundPass(pipeline: pipeline, inputs: try pass.inputs.map { $0 == "MAIN" ? nil : try texture($0) },
-                             output: output)
+            bound.append(BoundPass(pipeline: pipeline, inputs: inputs, output: output))
+            for name in Set(pass.inputs) where name != "MAIN" && !kept.contains(name) && lastRead[name] == index {
+                if let t = features[name] { pool.append(t) }
+            }
+            if pass.output != "MAIN", lastRead[pass.output] == nil, !kept.contains(pass.output) { pool.append(output) }
         }
-        return (passes, features)
+        return (bound, features)
     }
 
     private static func run(_ passes: [BoundPass], main: MTLTexture, _ encoder: MTLComputeCommandEncoder, io: MetalFrameIO) {
