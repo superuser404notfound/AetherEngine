@@ -14,6 +14,9 @@ public enum PlaybackState: Sendable, Equatable {
     /// host can run end-of-playback handling (mark-watched, autoplay-next, dismiss) without observing the
     /// AVPlayer directly, which is impossible on the software-decode path (#63). Cleared by the next
     /// `load(...)`. Transport calls (`seek`, `togglePlayPause`) are no-ops here; reload to replay.
+    /// The one exception is a seek made on the AVPlayer itself on the native route (AVKit's scrubber,
+    /// native PiP, `currentAVPlayer`): once the item stands more than 2 s from where it ended, the
+    /// state follows the transport again, and the next end publishes `.ended` again (AE#1353).
     case ended
     /// Terminal failure carrying a human-readable message. The text is a payload, not a classification key:
     /// part of it is the engine's own sentence naming the cause, the rest is forwarded from the failure

@@ -213,6 +213,8 @@ A read failure on a software live source, including an interrupted verified repl
 
 ### `.ended` is terminal
 
+`.ended` is terminal for the engine's own calls. One exception is below.
+
 **What the host must do:** to replay, call `load(...)` again.
 
 `.ended` means the source played to completion, on any backend. It is not a pause at the last frame:
@@ -222,7 +224,9 @@ A read failure on a software live source, including an interrupted verified repl
 
 This is on purpose: a play press racing a host's end card must not quietly restart a finished session (#63/#164).
 
-**A seek on the AVPlayer itself does leave `.ended`** (native route, AE#1353). AVKit's scrubber, the native PiP window, or a host calling `currentAVPlayer.seek(to:)` can move an ended item back. Once the item stands more than 2 s from where it ended, the state follows the transport again: `.paused`, or `.playing` when the player rolls. The next end publishes `.ended` as usual. Before, the session read `.ended` while the item played again.
+**The one way out: a seek on the AVPlayer itself** (native route, AE#1353). AVKit's scrubber, the native PiP window, or a host calling `currentAVPlayer.seek(to:)` can move an ended item back. Once the item stands more than 2 s from where it ended, the state follows the transport again: `.paused`, `.playing` when the player rolls, or `.loading` while it waits for data. The next end publishes `.ended` again.
+
+**What the host must do:** treat leaving `.ended` as the viewer dismissing the end. Close the end card, cancel an autoplay countdown, and keep end handling (marking watched, advancing) safe to run a second time for the same item.
 
 A VOD **parked at its final frame** without having ended (scrubbed or paused there) is a different case. It does resume: `play()` rewinds to the start first.
 

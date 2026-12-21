@@ -150,6 +150,12 @@ final class DocumentedConstantsTests: XCTestCase {
         assertDocumented("until one second after the recorded end", try documentation())
     }
 
+    /// docs/api.md › `.ended` is terminal: the margin a seek on the AVPlayer has to clear (AE#1353).
+    func testLeftEndMarginMatchesDocumentation() throws {
+        XCTAssertEqual(NativeAVPlayerHost.leftEndMarginSeconds, 2.0)
+        assertDocumented("more than 2 s from where it ended", try documentation())
+    }
+
     func testSoftwarePositioningBudgetMatchesDocumentation() throws {
         XCTAssertEqual(SoftwarePlaybackHost.seekBudgetSeconds, 30)
         assertDocumented("**30 s positioning\nbudget**", try documentation())
