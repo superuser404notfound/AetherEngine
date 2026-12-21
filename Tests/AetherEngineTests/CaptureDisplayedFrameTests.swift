@@ -159,14 +159,19 @@ struct CaptureDisplayedFrameTests {
                 != kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ as String)
     }
 
-    @Test("a decode that overruns its budget gives up")
+    nonisolated static func blockedRead() { Thread.sleep(forTimeInterval: 3) }
+
+    @Test("a decode that overruns its budget gives up, even one that ignores cancellation")
     func decodeBudget() async throws {
         let extractor = FrameExtractor(url: URL(fileURLWithPath: "/nonexistent-ae1318.mp4"))
+        let started = ContinuousClock.now
         let image = await AetherEngine.boundedDecode(on: extractor, budgetSeconds: 0.05) { _ in
-            do { try await Task.sleep(for: .seconds(30)) } catch { return nil }
+            // A blocked read: it neither checks nor answers cancellation.
+            Self.blockedRead()
             return nil
         }
         #expect(image == nil)
+        #expect(ContinuousClock.now - started < .seconds(2))
     }
 
     nonisolated static let profile81URL = URL(fileURLWithPath: #filePath)

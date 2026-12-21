@@ -146,19 +146,22 @@ extension AetherEngine {
     nonisolated static let frameCaptureDecodeBudgetSeconds: Double = 10
 
     /// Runs `decode` on `extractor` for at most `frameCaptureDecodeBudgetSeconds`, then shuts the
-    /// extractor down. One that overran is shut down without waiting for it.
+    /// extractor down. A task group would wait for a decode that ignores cancellation (a blocked read,
+    /// a CPU reshape), so the two race through one continuation and the loser is left to finish alone.
     nonisolated static func boundedDecode(on extractor: FrameExtractor,
                                           budgetSeconds: Double = frameCaptureDecodeBudgetSeconds,
                                           _ decode: @escaping @Sendable (FrameExtractor) async -> CGImage?) async -> CGImage? {
-        let result = await withTaskGroup(of: (image: CGImage?, finished: Bool).self) { group in
-            group.addTask { (await decode(extractor), true) }
-            group.addTask {
-                try? await Task.sleep(for: .seconds(budgetSeconds))
-                return (nil, false)
+        let race = FrameCaptureRace()
+        let result: (image: CGImage?, finished: Bool) = await withCheckedContinuation { continuation in
+            race.arm(continuation)
+            let work = Task {
+                let image = await decode(extractor)
+                race.finish((image, true))
             }
-            let first = await group.next() ?? (nil, false)
-            group.cancelAll()
-            return first
+            Task {
+                try? await Task.sleep(for: .seconds(budgetSeconds))
+                if race.finish((nil, false)) { work.cancel() }
+            }
         }
         if result.finished {
             await extractor.shutdown()
@@ -199,4 +202,25 @@ extension AetherEngine {
         kCVImageBufferPixelAspectRatioKey, kCVImageBufferChromaLocationTopFieldKey,
         kCVImageBufferMasteringDisplayColorVolumeKey, kCVImageBufferContentLightLevelInfoKey,
     ] }
+}
+
+/// Resumes the capture's continuation once, with whichever of decode and budget comes first.
+private final class FrameCaptureRace: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<(image: CGImage?, finished: Bool), Never>?
+
+    func arm(_ continuation: CheckedContinuation<(image: CGImage?, finished: Bool), Never>) {
+        lock.lock(); self.continuation = continuation; lock.unlock()
+    }
+
+    /// True for the call that resumed the continuation.
+    @discardableResult
+    func finish(_ result: (image: CGImage?, finished: Bool)) -> Bool {
+        lock.lock()
+        let pending = continuation
+        continuation = nil
+        lock.unlock()
+        pending?.resume(returning: result)
+        return pending != nil
+    }
 }
