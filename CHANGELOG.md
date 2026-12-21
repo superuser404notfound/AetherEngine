@@ -12,6 +12,11 @@ the public-API contract.
 
 ### Added
 
+- **A screenshot of the frame on screen (AE#1318, asked for by LinkPass888).** `captureDisplayedFrame()` returns it
+  at source resolution as an sRGB `CGImage`, plus the decoded `CVPixelBuffer` where it was read back. Paused, both
+  paths read the exact frame. Playing, the software path decodes the frame at the playhead again. Dolby Vision on the
+  native path is always decoded from the held segment, since an attached video output switches its processing off.
+
 - **A test switch for how long DTS-HD falls back to its core (tvOS, AE#1302).** `AETHER_BITSTREAM_DTSHD_FALLBACK_S`
   holds the core alone for that many seconds after a frame too large for the stereo transport, instead of only that
   frame. DTS:X tracks overflowed on 16 to 57 % of their frames and a Denon dropped out on the switches. The default

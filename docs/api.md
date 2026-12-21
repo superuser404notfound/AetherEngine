@@ -2536,7 +2536,7 @@ The centers are process-wide. The engine writes `MPNowPlayingInfoCenter.default(
 
 ## Stills and thumbnails
 
-Two families: cache-backed stills from the active session (no second connection), and `FrameExtractor` for stills off playback.
+Two families: cache-backed stills from the active session (no second connection), and `FrameExtractor` for stills off playback. A screenshot of the frame on screen has its own call, see [The frame on screen](#the-frame-on-screen).
 
 ### Stills from the active session
 
@@ -2607,6 +2607,45 @@ This is the scrub preview for Dolby Vision without a displayable base layer (Pro
 - The read is withheld wherever the I-frame rendition would be: a plan whose boundaries are not keyframes; a sequential, serial or held-connection origin; a disc; a source that cannot be reopened by URL.
 - It waits out a seek or producer restart, and skips a request a newer one has superseded.
 - Those cases answer nil.
+
+### The frame on screen
+
+`captureDisplayedFrame()` returns the frame the screen shows, at source resolution, for a screenshot button (mpv's `screenshot-raw`). It returns a `CapturedFrame`, or nil.
+
+```swift
+engine.pause()
+if let frame = await engine.captureDisplayedFrame() {
+    save(frame.image)                 // sRGB, 8 bits per channel, source size
+}
+```
+
+**Pause first.** Paused, both paths read back the exact frame on screen. The copy and the draw into the image run off the main actor. Playing, the native path still reads the frame current at the read, and the software path decodes the frame at the playhead again, because its renderer reads back only at rate 0.
+
+`CapturedFrame` carries three things:
+
+- `image`: a `CGImage` in sRGB, 8 bits per channel. An HDR frame is tone-mapped by CoreGraphics. A source with non-square pixels is drawn at its display aspect: the width stays the coded width, the height follows the pixel aspect.
+- `pixelBuffer`: the decoded frame itself, in its own pixel format and colour space, with its colour attachments. Use it to keep HDR or to encode the frame yourself. It is read-only, and nil on the `.decoded` route.
+- `route`, a `FrameCaptureRoute`: `.displayed` when the frame was read back from the screen, `.decoded` when it was decoded again at the playhead.
+
+**How each path reads the frame:**
+
+| Session | Route |
+| --- | --- |
+| Native, not Dolby Vision | An `AVPlayerItemVideoOutput` attached for the read. About 20 ms paused, about 300 ms playing, at most 500 ms. |
+| Native, Dolby Vision | Decoded from the segment the session holds. Attaching an output switches the layer's Dolby Vision processing off, so it is never attached. Profile 5 and AV1 Profile 10.0 need the `DolbyVisionStillReshaping` trait. |
+| Native, external playback (AirPlay) | Decoded from the held segment. The item renders on the receiver. |
+| Software, paused | The renderer's frame, copied out of its pool with the colour of the frames it was fed. While the upscaler runs, its frames are display-sized, so the frame is decoded instead. |
+| Software, playing | Decoded at the playhead by a second reader of the source (`makeFrameExtractor()`). |
+
+A decode route gives up after 10 s. A 4K Dolby Vision Profile 5 frame is reshaped on the CPU and can take several seconds.
+
+**When it returns nil:**
+
+- Nothing is loaded, or a `load()` or `stop()` ran during the read.
+- A live session that needs the decode. Only a read of the screen works live.
+- A software session that needs the decode, on a source that allows no second reader.
+- A native Dolby Vision title in its first second, before its first segment is written whole. Ask again.
+- The decode ran past its 10 s budget.
 
 ### `FrameExtractor`
 

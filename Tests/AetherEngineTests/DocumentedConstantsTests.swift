@@ -938,6 +938,15 @@ final class DocumentedConstantsTests: XCTestCase {
         assertDocumented("waits up to 0.5 s for that frame", try documentation())
     }
 
+    /// docs/api.md › The frame on screen: the native readback's wait (AE#1318).
+    func testFrameCaptureNativeWaitMatchesDocumentation() throws {
+        XCTAssertEqual(AetherEngine.frameCaptureNativeWait, .milliseconds(500))
+        XCTAssertEqual(AetherEngine.frameCaptureDecodeBudgetSeconds, 10)
+        let docs = try documentation()
+        assertDocumented("About 20 ms paused, about 300 ms playing, at most 500 ms.", docs)
+        assertDocumented("A decode route gives up after 10 s.", docs)
+    }
+
     func testLayerJoinRepairRunMatchesDocumentation() throws {
         XCTAssertEqual(DolbyVisionLayerJoin<Int>.agreeingRunForRepair, 16)
         assertDocumented("once sixteen units agreed", try felDocument())

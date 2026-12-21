@@ -452,7 +452,10 @@ final class SampleBufferRenderer: @unchecked Sendable {
     /// the shown frame drops buffer attachments, so the tag cannot be read off it; the surface is the same
     /// one. Pools reuse surfaces, and a reused one is recorded again at its next enqueue. Guarded by
     /// `reorderLock`.
-    private var _windowBySurface: [(surface: IOSurfaceID, tag: UpscaleWindowTag?, ptsSeconds: Double)] = []
+    /// `format` is the sample buffer's description, which carries the colour and aspect the readback
+    /// drops (AE#1318); it is the cached one `createSampleBuffer` reuses, so keeping it costs nothing.
+    private var _windowBySurface: [(surface: IOSurfaceID, tag: UpscaleWindowTag?, ptsSeconds: Double,
+                                    format: CMFormatDescription?)] = []
     private static let windowBySurfaceCapacity = 32
 
     /// The window of `shown`, a frame the layer read back, nil inside for a whole frame. `.none` when the
@@ -468,6 +471,16 @@ final class SampleBufferRenderer: @unchecked Sendable {
         guard let entry else { return .none }
         entry.tag?.attach(to: shown)
         return .some(entry.tag?.window)
+    }
+
+    /// The format description `shown` was enqueued with, found by its IOSurface like `window(ofShown:)`.
+    /// nil when the frame is not one this renderer enqueued recently.
+    func formatDescription(ofShown shown: CVPixelBuffer) -> CMFormatDescription? {
+        guard let surface = CVPixelBufferGetIOSurface(shown)?.takeUnretainedValue() else { return nil }
+        let id = IOSurfaceGetID(surface)
+        reorderLock.lock()
+        defer { reorderLock.unlock() }
+        return _windowBySurface.last { $0.surface == id }?.format
     }
 
     /// Told, off-main and with no lock held, when a frame with another window than the one before it went
@@ -1283,7 +1296,8 @@ final class SampleBufferRenderer: @unchecked Sendable {
         if let surface = CVPixelBufferGetIOSurface(pixelBuffer)?.takeUnretainedValue() {
             let id = IOSurfaceGetID(surface)
             _windowBySurface.removeAll { $0.surface == id }
-            _windowBySurface.append((id, windowTag, pts.isNumeric ? CMTimeGetSeconds(pts) : -.infinity))
+            _windowBySurface.append((id, windowTag, pts.isNumeric ? CMTimeGetSeconds(pts) : -.infinity,
+                                     CMSampleBufferGetFormatDescription(sampleBuffer)))
             if _windowBySurface.count > Self.windowBySurfaceCapacity { _windowBySurface.removeFirst() }
         }
         _lastEnqueuedFrame = pixelBuffer
