@@ -165,4 +165,15 @@ struct TrueHDMATGridTests {
         let first = try #require(try Self.run(units).first)
         #expect(first.start == 24 * 160)
     }
+
+    @Test("a major sync without a stamp still starts the run, on the clock of the units before it")
+    func startsAtUnstampedMajorSync() throws {
+        var units = Self.stamped(Self.steady(240))
+        for i in units.indices {
+            units[i].major = i == 30
+            if i % 12 != 0 { units[i].stamp = nil }
+        }
+        let first = try #require(try Self.run(units).first)
+        #expect(first.start == 30 * 160)
+    }
 }

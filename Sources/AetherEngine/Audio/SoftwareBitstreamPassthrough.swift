@@ -119,10 +119,6 @@ final class SoftwareBitstreamPassthrough: SoftwareAudioProducing, @unchecked Sen
         let ticks = packet.pointee.pts != Int64.min ? packet.pointee.pts : packet.pointee.dts
         lock.lock()
         defer { lock.unlock() }
-        if awaitsMajorSync {
-            guard Self.isMajorSync(packet) else { return [] }
-            awaitsMajorSync = false
-        }
         let seconds: Double
         if ticks != Int64.min, tb.den > 0 {
             seconds = Double(ticks) * Double(tb.num) / Double(tb.den)
@@ -135,6 +131,11 @@ final class SoftwareBitstreamPassthrough: SoftwareAudioProducing, @unchecked Sen
             if let expected = nextUnitSeconds, abs(seconds - expected) > 0.005 { cutPending = true }
             // 40 samples at 44.1 or 48 kHz, 80 at 96 kHz.
             nextUnitSeconds = seconds + 40 / Double(sourceSampleRate == 44_100 ? 44_100 : 48_000)
+        }
+        // Behind the clock above: a skipped unit may carry the only stamp the major sync has to go by.
+        if awaitsMajorSync {
+            guard Self.isMajorSync(packet) else { return [] }
+            awaitsMajorSync = false
         }
         if burstStart == nil {
             burstStart = seconds
@@ -152,7 +153,6 @@ final class SoftwareBitstreamPassthrough: SoftwareAudioProducing, @unchecked Sen
             try? muxer.reset()
             burstStart = nil
             nextSeconds = nil
-            nextUnitSeconds = nil
             // What the muxer held is gone, which is a cut like any other.
             cutPending = true
             awaitsMajorSync = codec == .trueHD
