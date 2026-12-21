@@ -45,6 +45,8 @@ What CI runs:
 | `xcode26-compat.yml` | Weekly (best effort), and before each release | Builds the package for tvOS and iOS with Xcode 26.3 (Swift 6.2). A break there is known before a release ships, but it does not block one. |
 | `floor-smoke.yml` | Weekly (best effort), and before each release | Plays a VP9 and an H.264 clip on the iOS 17.5 and tvOS 17.5 Simulators ([Probes/FloorSmoke](../Probes/FloorSmoke/README.md)), so the code paths below 18 run somewhere. |
 
+The run before a release tag goes to the maintainer's Mac (`gh workflow run ci-extended.yml -f runner=aether-local`), because GitHub's macOS runners sometimes queued it for half an hour or cancelled it. It runs the same jobs there one after another, without the flake census, which stays with the nightly run on GitHub.
+
 **Below iOS / tvOS 18 and macOS 15.** Playback works the same. Two things differ:
 
 - Engine tasks that block their thread (a demuxer open, a packet read) run on Swift's cooperative pool, because task executors arrived in 18. A blocked task holds one of its threads, so a busy session can slow other async work in the app. See [Blocking work and the cooperative pool](architecture.md#blocking-work-and-the-cooperative-pool).

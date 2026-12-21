@@ -6,10 +6,22 @@ name: CI (extended)
 # cooperative pool pass over the test suite, and the flake census. Nightly against main, and by
 # hand before every release tag (`gh workflow run ci-extended.yml`), so a break is found the next
 # morning at the latest and never ships. A PR that touches this file runs it too.
+#
+# Before a release tag it runs on the maintainer's Mac (`gh workflow run ci-extended.yml -f runner=aether-local`):
+# GitHub's macOS runners queued this run for over half an hour, and cancelled others outright, while the
+# tag waited on it. The nightly run and a PR stay on `xcode-27`, and so does a dispatch without the input.
+# On the Mac the jobs run one after another and keep their builds in the runner's `builds/` folder like
+# ci.yml's; the flake census is left out there (three full passes, it is the nightly's job).
 on:
   schedule:
     - cron: "23 3 * * *"
   workflow_dispatch:
+    inputs:
+      runner:
+        description: Where the jobs run
+        type: choice
+        options: [xcode-27, aether-local]
+        default: xcode-27
   pull_request:
     branches: [main]
     paths:
@@ -29,7 +41,7 @@ jobs:
   # for an unrelated flake.
   test-one-thread-pool:
     name: swift test (one-thread cooperative pool${{ matrix.traits && ', all traits' || '' }})
-    runs-on: xcode-27
+    runs-on: ${{ inputs.runner || 'xcode-27' }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -38,7 +50,16 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Keep the build between runs (self-hosted)
+        if: runner.environment == 'self-hosted'
+        run: |
+          dir="$RUNNER_WORKSPACE/../builds/${{ matrix.traits && 'all-traits' || 'default' }}"
+          mkdir -p "$dir"
+          rm -rf .build
+          ln -s "$dir" .build
+
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: runner.environment != 'self-hosted'
         with:
           path: ~/Library/Caches/org.swift.swiftpm/repositories
           key: swiftpm-repos-${{ hashFiles('Package.resolved') }}
@@ -61,7 +82,8 @@ jobs:
   # job itself stays green when tests go red: its output is the report, not a verdict.
   flake-census:
     name: flake census (3 passes, both tiers)
-    runs-on: xcode-27
+    if: inputs.runner != 'aether-local'
+    runs-on: ${{ inputs.runner || 'xcode-27' }}
     timeout-minutes: 90
     permissions:
       contents: read
@@ -69,7 +91,16 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Keep the build between runs (self-hosted)
+        if: runner.environment == 'self-hosted'
+        run: |
+          dir="$RUNNER_WORKSPACE/../builds/default"
+          mkdir -p "$dir"
+          rm -rf .build
+          ln -s "$dir" .build
+
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: runner.environment != 'self-hosted'
         with:
           path: ~/Library/Caches/org.swift.swiftpm/repositories
           key: swiftpm-repos-${{ hashFiles('Package.resolved') }}
@@ -111,12 +142,21 @@ jobs:
   # 7.14.0 without anything noticing (AE#610).
   release-macos:
     name: swift build -c release (aetherctl) + probes
-    runs-on: xcode-27
+    runs-on: ${{ inputs.runner || 'xcode-27' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Keep the build between runs (self-hosted)
+        if: runner.environment == 'self-hosted'
+        run: |
+          dir="$RUNNER_WORKSPACE/../builds/default"
+          mkdir -p "$dir"
+          rm -rf .build
+          ln -s "$dir" .build
+
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: runner.environment != 'self-hosted'
         with:
           path: ~/Library/Caches/org.swift.swiftpm/repositories
           key: swiftpm-repos-${{ hashFiles('Package.resolved') }}
@@ -126,7 +166,7 @@ jobs:
         run: swift build -c release --product aetherctl
 
       - name: swift build -c release (aetherctl, all traits)
-        run: swift build -c release --enable-all-traits --product aetherctl --scratch-path .build-release-alltraits
+        run: swift build -c release --enable-all-traits --product aetherctl --scratch-path .build/release-alltraits
 
       # The transport probe is a device harness and runs nowhere in CI, so nothing else would keep
       # it compiling. A harness that stopped building is discovered by the person who needed it.
@@ -144,12 +184,21 @@ jobs:
 
   devices-tvos:
     name: xcodebuild (tvOS devices, visionOS, harnesses)
-    runs-on: xcode-27
+    runs-on: ${{ inputs.runner || 'xcode-27' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Keep the build between runs (self-hosted)
+        if: runner.environment == 'self-hosted'
+        run: |
+          dir="$RUNNER_WORKSPACE/../builds/default"
+          mkdir -p "$dir"
+          rm -rf .build
+          ln -s "$dir" .build
+
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: runner.environment != 'self-hosted'
         with:
           path: ~/Library/Caches/org.swift.swiftpm/repositories
           key: swiftpm-repos-${{ hashFiles('Package.resolved') }}
@@ -210,12 +259,21 @@ jobs:
 
   devices-ios:
     name: xcodebuild (iOS device, every optional component)
-    runs-on: xcode-27
+    runs-on: ${{ inputs.runner || 'xcode-27' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Keep the build between runs (self-hosted)
+        if: runner.environment == 'self-hosted'
+        run: |
+          dir="$RUNNER_WORKSPACE/../builds/default"
+          mkdir -p "$dir"
+          rm -rf .build
+          ln -s "$dir" .build
+
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: runner.environment != 'self-hosted'
         with:
           path: ~/Library/Caches/org.swift.swiftpm/repositories
           key: swiftpm-repos-${{ hashFiles('Package.resolved') }}
