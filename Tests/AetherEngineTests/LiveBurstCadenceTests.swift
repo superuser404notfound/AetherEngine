@@ -56,19 +56,51 @@ struct LiveBurstCadenceTests {
         #expect(meter.observe(pts: 2, at: 11) == 3)
     }
 
-    @Test("the unit follows the recent gaps, so one outage ages out")
-    func outageAgesOut() {
+    @Test("a silence longer than any burst rhythm is an outage and closes no gap")
+    func outageIsNoUnit() {
+        var meter = LiveBurstCadenceMeter()
+        meter.observe(pts: 0, at: 0)
+        #expect(meter.observe(pts: 1, at: 1 + LiveBurstCadenceMeter.maximumGapSeconds) == nil)
+        #expect(meter.deliveryUnitSeconds == nil)
+        #expect(meter.steadySeconds(at: 1 + LiveBurstCadenceMeter.maximumGapSeconds) == 0,
+                "the outage is no steady delivery either")
+    }
+
+    @Test("the unit follows the recent gaps, so one long hiccup ages out")
+    func hiccupAgesOut() {
         var meter = LiveBurstCadenceMeter()
         var now = 0.0, pts = 0.0
         meter.observe(pts: pts, at: now)
-        now += 30; pts += 1
+        now += 25; pts += 1
         meter.observe(pts: pts, at: now)
-        #expect(meter.deliveryUnitSeconds == 30)
+        #expect(meter.deliveryUnitSeconds == 25)
+        #expect(!meter.hasRepeatedGap, "one gap is not a rhythm to remember")
         for _ in 0..<LiveBurstCadenceMeter.windowSize {
             now += 3; pts += 3
             meter.observe(pts: pts, at: now)
         }
         #expect(meter.deliveryUnitSeconds == 3)
+        #expect(meter.hasRepeatedGap)
+    }
+
+    @Test("a step back in source time starts the meter over instead of stopping it")
+    func discontinuityRestarts() {
+        var meter = LiveBurstCadenceMeter()
+        meter.observe(pts: 5_000, at: 0)
+        // The encoder restarts: source time drops by hours, then bursts every 10 s.
+        #expect(meter.observe(pts: 0, at: 1) == nil)
+        #expect(meter.observe(pts: 10, at: 11) == 10)
+    }
+
+    @Test("a connect backlog landing faster than real time is no steady delivery")
+    func landingBacklogProvesNothing() {
+        var meter = LiveBurstCadenceMeter()
+        // 49 s of backlog over 14 s of a slow link, a packet every half second: no 2 s gap, but 3.5x.
+        for i in 0...28 { meter.observe(pts: Double(i) * 1.75, at: Double(i) * 0.5) }
+        #expect(meter.steadySeconds(at: 14) < LiveBurstCadenceMeter.continuousProofSeconds)
+        // Then real time: the proof counts from where the backlog ended.
+        for i in 1...26 { meter.observe(pts: 49 + Double(i) * 0.5, at: 14 + Double(i) * 0.5) }
+        #expect(meter.steadySeconds(at: 27) >= LiveBurstCadenceMeter.continuousProofSeconds)
     }
 
     // MARK: - What the unit changes
@@ -181,12 +213,18 @@ struct LiveBurstCadenceTests {
 
     // MARK: - The memory
 
-    @Test("an origin is scheme, host and port, and only HTTP(S) has one")
+    @Test("a key is the origin and folder, hashed, and only HTTP(S) has one")
     func originKeys() throws {
-        #expect(LiveSourceCadenceMemory.originKey(for: try #require(URL(string: "http://Panel.example:8080/live/a/b/1.ts")))
-                == "http://panel.example:8080")
-        #expect(LiveSourceCadenceMemory.originKey(for: try #require(URL(string: "https://panel.example/x")))
-                == "https://panel.example:443")
+        func key(_ string: String) throws -> String? { LiveSourceCadenceMemory.originKey(for: try #require(URL(string: string))) }
+        // One Xtream account: every channel shares a verdict, whatever the case of the host.
+        #expect(try key("http://Panel.example:8080/live/a/b/1.ts") == key("http://panel.example:8080/live/a/b/2.ts"))
+        #expect(try key("https://panel.example/x/1") == key("https://panel.example:443/x/2"))
+        // Another account, another port, another Live TV stream: each on its own.
+        #expect(try key("http://panel.example:8080/live/a/b/1.ts") != key("http://panel.example:8080/live/c/d/1.ts"))
+        #expect(try key("http://panel.example:8080/live/a/b/1.ts") != key("http://panel.example:8081/live/a/b/1.ts"))
+        #expect(try key("http://jf:8096/LiveTv/LiveStreamFiles/s1/stream.ts") != key("http://jf:8096/LiveTv/LiveStreamFiles/s2/stream.ts"))
+        // No credentials in the key.
+        #expect(try key("http://panel.example:8080/live/user/secret/1.ts")?.contains("secret") == false)
         #expect(LiveSourceCadenceMemory.originKey(for: URL(fileURLWithPath: "/tmp/a.ts")) == nil)
     }
 

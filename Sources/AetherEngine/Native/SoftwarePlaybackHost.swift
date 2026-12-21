@@ -804,9 +804,9 @@ final class SoftwarePlaybackHost {
     /// The origin this live session's rhythm is remembered under (`LiveSourceCadenceMemory`), nil when
     /// it is not an HTTP(S) URL. Set by the engine before `load()`.
     nonisolated(unsafe) var liveCadenceOrigin: String?
-    /// Off only in tests that need a cushion-only ring as shallow as the cushion plus its margin and a
-    /// join that does not wait to find out whether a silent source bursts.
-    nonisolated(unsafe) var cushionRingCoversBursts = true
+    /// Off only in tests whose fixture goes quiet on purpose: no burst join, no deep cushion-only ring,
+    /// and no measuring, so a slow test run cannot deepen the ring or the holdback under them.
+    nonisolated(unsafe) var handlesBursts = true
     nonisolated(unsafe) private var liveCadenceVerdictAtLoad: LiveSourceCadenceMemory.Verdict?
     nonisolated(unsafe) private var recordedContinuous = false
 
@@ -829,6 +829,8 @@ final class SoftwarePlaybackHost {
     /// A packet the ring reader stored. Once a gap closes that raises the unit, a ring that only holds
     /// the cushion grows to what the new holdback keeps behind the newest media.
     nonisolated private func noteRingArrival(pts: Double) {
+        // An HLS ingest knows its unit from its segments; its arrivals say nothing about raw TS there.
+        guard handlesBursts, liveDeliveryUnit == nil else { return }
         let now = ProcessInfo.processInfo.systemUptime
         let (gap, before, after, provenContinuous) = burstCadenceLock.withLock {
             () -> (Double?, Double?, Double?, Bool) in
@@ -844,6 +846,7 @@ final class SoftwarePlaybackHost {
             }
             return (gap, before, burstCadence.deliveryUnitSeconds, proven)
         }
+        let repeated = burstCadenceLock.withLock { burstCadence.hasRepeatedGap }
         if provenContinuous {
             LiveSourceCadenceMemory.shared.learn(.continuous, for: liveCadenceOrigin)
             if before != nil {
@@ -852,7 +855,7 @@ final class SoftwarePlaybackHost {
                                category: .swPlayback)
             }
         }
-        if gap != nil, let measured = after {
+        if gap != nil, repeated, let measured = after {
             LiveSourceCadenceMemory.shared.learn(.bursts(measured), for: liveCadenceOrigin)
         }
         guard let gap, let after, after != before else { return }
@@ -1698,7 +1701,7 @@ final class SoftwarePlaybackHost {
             // The plain live feeder plays packets as the demuxer reads them, so there is nothing to
             // play behind. A ring as deep as the loopback's cushion window gives the join one, deep
             // enough from the start for a join that finds the source bursting.
-            let window = cushionRingCoversBursts
+            let window = handlesBursts
                 ? SoftwareLiveHoldback.initialCushionRingWindowSeconds(cushion: cushion)
                 : cushion + LiveWindowSizing.edgeCushionWindowMarginSeconds
             dvrRingHoldsCushionOnly = prepareLiveDVR(windowSeconds: window, retention: nil) != nil
@@ -3724,7 +3727,7 @@ final class SoftwarePlaybackHost {
                 let holdback = self.liveHoldback
                 // A source with no unit yet (nothing remembered, no gap measured, no ingest segments)
                 // starts deep when it is not flowing once its connect burst has landed.
-                let burstLead: Double? = self.cushionRingCoversBursts && self.liveDeliveryUnit == nil
+                let burstLead: Double? = self.handlesBursts && self.liveDeliveryUnit == nil
                     && holdback.deliveryUnitSeconds == nil && self.liveCadenceVerdictAtLoad == nil
                     ? SoftwareLiveHoldback(deliveryUnitSeconds: SoftwareLiveHoldback.assumedBurstUnitSeconds,
                                            edgeCushionSeconds: self.liveEdgeCushionSeconds).joinLeadSeconds

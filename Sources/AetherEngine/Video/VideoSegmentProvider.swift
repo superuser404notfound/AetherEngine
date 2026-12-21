@@ -822,9 +822,9 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
     private var _liveCadenceOrigin: String?
 
     /// A raw live source (no ingest) learns how its origin delivers: the cutter's read head feeds a
-    /// `LiveBurstCadenceMeter`, and what it measures goes to `LiveSourceCadenceMemory`. `probes` is set
-    /// for an initial join: an origin remembered as bursting then serves the holdback its unit asks, and
-    /// an unknown one is judged at the first serve, once its connect backlog has landed
+    /// `LiveBurstCadenceMeter`, and what it measures goes to `LiveSourceCadenceMemory`. An origin
+    /// remembered as bursting serves the holdback its unit asks on every join, a rejoin after a stall
+    /// included. `probes` is set for an initial join: an unknown origin is then judged at the first serve, once its connect backlog has landed
     /// (`connectBacklogHoldsServe`). One that is no longer flowing then serves the holdback of
     /// `SoftwareLiveHoldback.assumedBurstUnitSeconds`, so its first burst does not find AVPlayer dry.
     func armBurstJoin(origin: String?, probes: Bool) {
@@ -832,11 +832,10 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         let verdict = LiveSourceCadenceMemory.shared.verdict(for: origin)
         burstLock.withLock {
             _liveCadenceOrigin = origin
-            guard probes else { return }
             switch verdict {
             case .bursts(let unit)?: _rememberedBurstUnit = unit
             case .continuous?: break
-            case nil: _burstProbeArmed = true
+            case nil: _burstProbeArmed = probes
             }
         }
     }
@@ -883,7 +882,8 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
                 _recordedContinuous = true
                 continuous = true
             }
-            return (_liveCadenceOrigin, gap == nil ? nil : _burstMeter.deliveryUnitSeconds, continuous)
+            let repeated = gap != nil && _burstMeter.hasRepeatedGap
+            return (_liveCadenceOrigin, repeated ? _burstMeter.deliveryUnitSeconds : nil, continuous)
         }
         if let gapUnit { LiveSourceCadenceMemory.shared.learn(.bursts(gapUnit), for: origin) }
         if continuous { LiveSourceCadenceMemory.shared.learn(.continuous, for: origin) }
@@ -3999,14 +3999,15 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         let window = connectBacklogWindowLocked(facts)
         stateLock.unlock()
         // A burst probe waits for the backlog to land too: only a landed one says whether the source
-        // still flows. It waits even where the move-the-start check below would not.
+        // still flows. A backlog too slow to land within the bound is served at once all the same: the
+        // probe would end at the bound with the source still read fast, and so judge it flowing anyway.
         let probing = burstProbeArmed
         guard armed || probing else { return false }
         let held = connectBacklogHold.map { max(0, now - $0.startedAt) } ?? 0
         let read = rate.map { String(format: "%.1fx", $0) } ?? "not yet measurable"
         if LiveEdgePolicy.connectBacklogStillLanding(readRate: rate, heldSeconds: held) {
             // Too slow to move the start before the bound: holding would start from the same head, later.
-            if armed, !probing, let pace, pace.isFinite, let window,
+            if let pace, pace.isFinite, let window,
                !LiveEdgePolicy.connectBacklogCanMoveTheStart(
                    readRate: pace, heldSeconds: held, window: window,
                    holdBackMilliseconds: LiveEdgePolicy.servedMilliseconds(LiveEdgePolicy.holdBackSeconds(

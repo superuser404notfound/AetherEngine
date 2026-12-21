@@ -387,7 +387,9 @@ final class DocumentedConstantsTests: XCTestCase {
         assertDocumented("(`SoftwareLiveJoinPolicy.flowingGrowthRatio`, 0.5)", docs)
         assertDocumented("taken as bursting with a 10 s unit (`SoftwareLiveHoldback.assumedBurstUnitSeconds`)", docs)
         assertDocumented("the loopback serves a 16 s HOLD-BACK (`LiveEdgePolicy.burstHoldBackSeconds`: `1.5 x unit + 1 s`, at least one unit plus one TARGETDURATION plus 2 s", docs)
-        assertDocumented("A source that delivers 12 s without a gap is remembered as continuous.", docs)
+        assertDocumented("A source that delivers 12 s without a gap, at about real time, is remembered as continuous.", docs)
+        XCTAssertEqual(LiveBurstCadenceMeter.maximumGapSeconds, 30)
+        assertDocumented("A silence over 30 s (`LiveBurstCadenceMeter.maximumGapSeconds`) is an outage", docs)
         assertDocumented("(41 s for a 2.5 s cushion)", docs)
     }
 

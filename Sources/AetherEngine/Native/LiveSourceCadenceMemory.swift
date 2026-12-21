@@ -1,6 +1,7 @@
+import CryptoKit
 import Foundation
 
-/// What the software host learned about how each live origin delivers, kept for the process.
+/// What both live routes learned about how each live origin delivers.
 ///
 /// A raw MPEG-TS join cannot see a source's burst rhythm before the first gap after the connect
 /// burst. Without a memory it guesses from whether the source still flows when the burst has landed,
@@ -8,7 +9,11 @@ import Foundation
 /// serve every channel from one origin in the same rhythm, so after the first channel the next join
 /// there starts at the depth that origin showed.
 ///
-/// Keyed by scheme, host and port. Bounded, least recently used out. Kept in the caches directory, so
+/// Keyed by scheme, host, port and the URL's folder (its path without the last component). An Xtream
+/// panel's folder is the account (`/live/<user>/<pass>/`), so its channels share one verdict. A media
+/// server's Live TV puts a stream id in the folder, so each of its streams is judged on its own
+/// instead of one tuner deciding for another. The key is a hash: those folders carry credentials.
+/// Bounded, least recently used out. Kept in the caches directory, so
 /// the first zap after a relaunch starts right too; a cache the system cleared only costs one join
 /// that has to guess again. A test process keeps it in memory only.
 final class LiveSourceCadenceMemory: @unchecked Sendable {
@@ -59,12 +64,14 @@ final class LiveSourceCadenceMemory: @unchecked Sendable {
             .appendingPathComponent("live-source-cadence.json")
     }
 
-    /// The origin a live URL is remembered under; nil for anything that is not HTTP(S).
+    /// The key a live URL is remembered under; nil for anything that is not HTTP(S).
     static func originKey(for url: URL) -> String? {
         guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
               let host = url.host?.lowercased(), !host.isEmpty else { return nil }
         let port = url.port ?? (scheme == "https" ? 443 : 80)
-        return "\(scheme)://\(host):\(port)"
+        let folder = url.deletingLastPathComponent().path
+        let digest = SHA256.hash(data: Data("\(scheme)://\(host):\(port)\(folder)".utf8))
+        return digest.prefix(16).map { String(format: "%02x", $0) }.joined()
     }
 
     func verdict(for key: String?) -> Verdict? {

@@ -28,10 +28,20 @@ struct LiveBurstCadenceMeter: Equatable, Sendable {
     /// so (`LiveSourceCadenceMemory`): the next join there starts at once. Past
     /// `SoftwareLiveHoldback.assumedBurstUnitSeconds`, so a source bursting at that rhythm shows a gap first.
     static let continuousProofSeconds: Double = 12
+    /// A longer silence is an outage or a reconnect, not a burst rhythm: no panel holds its media back
+    /// that long, and a 30 s unit would already ask for the 45 s cushion ceiling. It closes no gap.
+    static let maximumGapSeconds: Double = 30
+    /// A step back in source time larger than this is a discontinuity (encoder restart, 33-bit wrap),
+    /// and the meter starts over from it instead of waiting for the old newest PTS.
+    static let discontinuitySeconds: Double = 10
+    /// Steady delivery counts only near real time. Media arriving faster than this (a connect backlog
+    /// still landing over a slow link) restarts the steady interval, so it proves nothing.
+    static let steadyRateCeiling: Double = 1.5
 
     private var newestPts = -Double.infinity
     private var lastAdvanceAt: TimeInterval?
     private var steadySince: TimeInterval?
+    private var steadySincePts: Double?
     private var gaps: [Double] = []
     /// A unit taken on trust until the first gap is measured: the remembered unit of the origin, or
     /// `SoftwareLiveHoldback.assumedBurstUnitSeconds` for a join that found the source silent.
@@ -41,18 +51,30 @@ struct LiveBurstCadenceMeter: Equatable, Sendable {
     /// gap it closed, nil when it closed none.
     @discardableResult
     mutating func observe(pts: Double, at now: TimeInterval) -> Double? {
-        guard pts.isFinite, now.isFinite, pts > newestPts else { return nil }
+        guard pts.isFinite, now.isFinite else { return nil }
+        if pts < newestPts - Self.discontinuitySeconds {
+            interrupt()
+        } else if pts <= newestPts {
+            return nil
+        }
         newestPts = pts
         defer { lastAdvanceAt = now }
         guard let last = lastAdvanceAt else {
-            steadySince = now
+            restartSteady(at: now, pts: pts)
             return nil
         }
         let gap = now - last
-        guard gap >= Self.minimumGapSeconds else { return nil }
+        guard gap >= Self.minimumGapSeconds else {
+            if let since = steadySince, let sincePts = steadySincePts,
+               pts - sincePts > Self.steadyRateCeiling * (now - since) + Self.minimumGapSeconds {
+                restartSteady(at: now, pts: pts)
+            }
+            return nil
+        }
+        restartSteady(at: now, pts: pts)
+        guard gap <= Self.maximumGapSeconds else { return nil }
         gaps.append(gap)
         if gaps.count > Self.windowSize { gaps.removeFirst(gaps.count - Self.windowSize) }
-        steadySince = now
         return gap
     }
 
@@ -61,6 +83,12 @@ struct LiveBurstCadenceMeter: Equatable, Sendable {
     mutating func interrupt() {
         lastAdvanceAt = nil
         steadySince = nil
+        steadySincePts = nil
+    }
+
+    private mutating func restartSteady(at now: TimeInterval, pts: Double) {
+        steadySince = now
+        steadySincePts = pts
     }
 
     /// Takes `unit` on trust until a gap is measured. A measured gap always wins.
@@ -76,6 +104,10 @@ struct LiveBurstCadenceMeter: Equatable, Sendable {
 
     /// Whether any gap of `minimumGapSeconds` or more has been measured.
     var hasMeasuredGap: Bool { !gaps.isEmpty }
+
+    /// Whether the rhythm showed more than once. Only then is it remembered for the origin: one gap
+    /// can be a hiccup, and a remembered unit steers every later join there.
+    var hasRepeatedGap: Bool { gaps.count >= 2 }
 
     /// The longest recent gap, else the unit taken on trust, else nil (a continuous source).
     var deliveryUnitSeconds: Double? { gaps.max() ?? provisionalUnitSeconds }
