@@ -81,7 +81,7 @@ jobs:
       - name: Keep the build between runs (self-hosted)
         if: runner.environment == 'self-hosted'
         run: |
-          dir="$RUNNER_WORKSPACE/../builds/default"
+          dir="$RUNNER_WORKSPACE/../builds/all-traits"
           mkdir -p "$dir"
           rm -rf .build
           ln -s "$dir" .build
@@ -93,11 +93,11 @@ jobs:
           key: swiftpm-repos-${{ hashFiles('Package.resolved') }}
           restore-keys: swiftpm-repos-
 
-      - name: swift build --build-tests
-        run: swift build --build-tests
+      - name: swift build --build-tests --enable-all-traits
+        run: swift build --build-tests --enable-all-traits
 
       - name: swift test (doc-reading suites)
-        run: Scripts/ci-hang-watchdog.sh 15 swift test --skip-build --filter 'DocumentedConstantsTests|PublicAPIDocumentationTests|CLIDocCoverageTests'
+        run: Scripts/ci-hang-watchdog.sh 15 swift test --enable-all-traits --skip-build --filter 'DocumentedConstantsTests|PublicAPIDocumentationTests|CLIDocCoverageTests'
 
   test-macos:
     name: swift test (macOS)
