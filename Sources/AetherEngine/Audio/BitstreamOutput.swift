@@ -173,9 +173,12 @@ enum BitstreamOutput {
             // Superseded meanwhile: the preference belongs to the load or teardown that came after.
             guard stillCurrent() else { return false }
             // Without eight it must not stay: the decoded path would take it for its own and never try six.
-            if session.outputNumberOfChannels < transport.channels { clearChannelPreference(session) }
-            EngineLog.emit("[Passthrough] the output fell back without a preference; keeping \(transport.channels) "
-                           + "asked for: \(session.outputNumberOfChannels) channels", category: .engine)
+            let held = session.outputNumberOfChannels
+            if held < transport.channels { clearChannelPreference(session) }
+            EngineLog.emit("[Passthrough] the output fell back without a preference; "
+                           + (held >= transport.channels ? "keeping \(transport.channels) asked for: \(held) channels"
+                              : "\(transport.channels) did not come back (\(held) channels), preference cleared"),
+                           category: .engine)
         }
         let rate = Int(session.sampleRate.rounded())
         let channels = session.outputNumberOfChannels

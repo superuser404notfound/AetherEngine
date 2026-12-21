@@ -41,7 +41,7 @@ extension AetherEngine {
         }
         bitstreamYieldedToSpeed = stop && (desiredRate ?? 1) != 1
         bitstreamTransportChangedUnderHost = false
-        let refused = retransport ? bitstreamStepDownRefusals : []
+        let refused = bitstreamStepDownRefusals
         bitstreamStepDownRefusals = []
         let generation = loadGeneration
         bitstreamReanchorInFlight = true

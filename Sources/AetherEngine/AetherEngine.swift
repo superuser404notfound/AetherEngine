@@ -3298,7 +3298,7 @@ public final class AetherEngine: ObservableObject {
     /// steps down to its core): the next
     /// reconcile rebuilds even though the track stays on passthrough.
     var bitstreamTransportChangedUnderHost = false
-    /// What was refused when the built producer's transport stepped down to the next one, until a rebuild
+    /// What was refused when the built producer's transport stepped down to the next one or to decoding, until a rebuild
     /// takes it along. Other rebuilds (Remote IO lost, an interruption's end) ask tvOS afresh.
     var bitstreamStepDownRefusals: Set<BitstreamTransport> = []
     /// The same, handed to the one load that rebuild starts. That load would ask for them again, build the

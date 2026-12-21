@@ -2428,6 +2428,11 @@ extension AetherEngine {
             // The session runs at another rate or channel count than the bursts need, and the renderer
             // would resample them into noise. The track decodes; the activation below is the decoded one.
             bitstreamCheckedTransports[transport] = false
+            // A host that is already built still sends: the rebuild that stops it has to know the refusal, or
+            // its load is granted eight channels again, builds the same producer and never settles.
+            if sessionSendsBitstream {
+                bitstreamStepDownRefusals = Set(bitstreamCheckedTransports.filter { !$0.value }.keys)
+            }
             EngineLog.emit("[Passthrough] \(codec) decodes: the session did not take \(transport)", category: .engine)
             await performRendererAudioSessionActivation { BitstreamOutput.restoreSampleRate() }
         }
