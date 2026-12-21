@@ -51,7 +51,7 @@ final class FrameUpscaler: @unchecked Sendable {
 
     enum Event: Sendable {
         case firstFrame(UpscalePlan, degraded: Bool)
-        /// The stage dropped a rung (the ML pass, the line-art restore pass, line art, EWA): `plan` is what
+        /// The stage dropped a rung (the ML pass, a line-art rung, line art, EWA): `plan` is what
         /// runs now.
         case degraded(UpscalePlan, reason: String, stats: Stats)
         case disabled(reason: String, stats: Stats)
@@ -157,11 +157,15 @@ final class FrameUpscaler: @unchecked Sendable {
     private var ewa: EWALanczosSettings?
     /// The last frame's sample depth; the automatic route takes 8-bit only.
     private var lastInputEightBit = true
-    /// Whether the line-art stage runs its restore pass: the top rung, dropped first on an overrun.
-    private var lineArtRestores = true
+    /// The rung a line-art stage runs (`LineArtSettings`): the requested one, or one an overrun or the cost
+    /// memory stepped down to. Every later size of the session keeps it.
+    private var lineArtRung = LineArtSettings()
 
-    /// True while a `.lineArt` stage runs its restore pass and highlight clamp.
-    var runsLineArtRestore: Bool { processLock.lock(); defer { processLock.unlock() }; return lineArtRestores }
+    /// The rung a `.lineArt` stage runs, nil for every other scaler.
+    var runningLineArt: LineArtSettings? {
+        processLock.lock(); defer { processLock.unlock() }
+        return (stage?.plan ?? initialPlan).scaler == .lineArt ? lineArtRung : nil
+    }
     /// nil while `buildQueue` builds it.
     private var stage: Stage?
     /// The zoom the view applies, while there is one; `begin` windows the stage to it
@@ -184,7 +188,7 @@ final class FrameUpscaler: @unchecked Sendable {
     /// Test seam.
     var warmupFramesLeftForTesting: Int { processLock.lock(); defer { processLock.unlock() }; return warmupFramesLeft }
     private var degraded = false
-    /// Set once a rung dropped for the rest of the session (the line-art restore pass, line art, EWA, a
+    /// Set once a rung dropped for the rest of the session (a line-art rung, line art, EWA, a
     /// failing ML pass). An ML pass dropped for cost is per size: a later size whose pass the cost memory
     /// does not cover runs it again and is not degraded.
     private var sessionDegraded = false
@@ -249,26 +253,37 @@ final class FrameUpscaler: @unchecked Sendable {
             _isDegraded = true
             EngineLog.emit("[Upscale] starting with Lanczos alone: " + Self.describe(overrun), category: .swPlayback)
         }
-        let plan = costed.plan
-        self.initialPlan = plan
-        if plan.scaler == .lineArt,
-           let overrun = LineArtCostMemory.overrun(covering: plan, frameInterval: frameInterval, rung: .restore) {
-            lineArtRestores = false
-            EngineLog.emit(String(format: "[Upscale] line art without restore: it overran on this device earlier "
-                                  + "(%.1f ms at %.1f ms)", overrun.meanMs, overrun.frameInterval * 1000),
-                           category: .swPlayback)
+        var plan = costed.plan
+        if plan.scaler == .lineArt {
+            // AE#1317: the first rung of the ladder no remembered overrun covers. The load fell back already
+            // when every rung is covered; a stage built after that changed runs the bottom rung.
+            let start = LineArtCostMemory.startingRung(for: plan, frameInterval: frameInterval)
+            let rung = start.rung ?? plan.lineArt.ladder.last ?? plan.lineArt
+            if rung != plan.lineArt, let overrun = start.overrun {
+                degraded = true
+                _isDegraded = true
+                sessionDegraded = true
+                EngineLog.emit(String(format: "[Upscale] line art %@ overran on this device earlier (%.1f ms at %.1f ms), "
+                                      + "starting on %@", plan.lineArt.logName, overrun.meanMs,
+                                      overrun.frameInterval * 1000, rung.logName), category: .swPlayback)
+            }
+            plan.lineArt = rung
+            lineArtRung = rung
+        } else {
+            // A later size can run line art (a live channel moving from 1080p to 720p under both options).
+            lineArtRung = sizePolicy?.lineArt ?? plan.lineArt
         }
-        let restores = lineArtRestores
+        self.initialPlan = plan
         guard let buildQueue else {
             do {
-                stage = try Stage(plan: plan, gpu: gpu, restores: restores)
+                stage = try Stage(plan: plan, gpu: gpu)
             } catch {
                 EngineLog.emit("[Upscale] stage unavailable: \(error)", category: .swPlayback)
                 return nil
             }
             return
         }
-        buildAsync(plan, restores: restores, on: buildQueue, generation: 0)
+        buildAsync(plan, on: buildQueue, generation: 0)
     }
 
     /// Bumped by every switch of stage, so a build that finishes after a newer one was started is dropped.
@@ -276,14 +291,19 @@ final class FrameUpscaler: @unchecked Sendable {
     /// The plan and reason an async `switchStage` published, until its stage is installed.
     private var pendingSwitch: (plan: UpscalePlan, reason: String)?
 
-    private func buildAsync(_ plan: UpscalePlan, restores: Bool = true, on queue: DispatchQueue, generation: Int) {
+    private func buildAsync(_ plan: UpscalePlan, on queue: DispatchQueue, generation: Int) {
         let gpuBox = UncheckedSendable(gpu)
         queue.async { [weak self] in
             let start = DispatchTime.now().uptimeNanoseconds
             let built = Result {
-                UncheckedSendable(try Stage(plan: plan, gpu: gpuBox.value, restores: restores))
+                UncheckedSendable(try Stage(plan: plan, gpu: gpuBox.value))
             }
             self?.install(built, ms: elapsedMs(since: start), generation: generation)
+            // The rungs below compile here, after the first frames went out, so a step down on the decoder's
+            // thread finds its kernels built (the large networks take a few hundred ms to compile).
+            if plan.scaler == .lineArt, plan.lineArt.cheaper != nil {
+                LineArtKernels.warm(plan.lineArt, device: gpuBox.value.device)
+            }
         }
     }
 
@@ -587,6 +607,16 @@ final class FrameUpscaler: @unchecked Sendable {
         let costed = Self.planAfterMLCost(plan, mlDropped: mlDropped, frameInterval: frameInterval)
         let withoutML = costed.plan.scaler != plan.scaler
         plan = costed.plan
+        plan.lineArt = lineArtRung
+        // A size the remembered overruns cover starts lower, like the first stage.
+        if plan.scaler == .lineArt, let rung = LineArtCostMemory.startingRung(for: plan, frameInterval: frameInterval).rung,
+           rung != lineArtRung {
+            EngineLog.emit("[Upscale] line art \(lineArtRung.logName) overran on this device earlier, \(width)x\(height) "
+                           + "starts on \(rung.logName)", category: .swPlayback)
+            lineArtRung = rung
+            plan.lineArt = rung
+            sessionDegraded = true
+        }
         // Degraded follows the plan built for this size: a cost drop holds only where the memory covers it.
         degraded = sessionDegraded || withoutML
         stateLock.lock(); _isDegraded = degraded; stateLock.unlock()
@@ -607,12 +637,12 @@ final class FrameUpscaler: @unchecked Sendable {
             timingLines = 0
             EngineLog.emit("[Upscale] input size changed: \(width)x\(height) -> \(plan.targetWidth)x\(plan.targetHeight), "
                            + "building EWA Lanczos", category: .swPlayback)
-            buildAsync(plan, restores: lineArtRestores, on: buildQueue, generation: buildGeneration)
+            buildAsync(plan, on: buildQueue, generation: buildGeneration)
             return false
         }
         let rebuilt: Stage
         do {
-            rebuilt = try Stage(plan: plan, gpu: gpu, restores: lineArtRestores)
+            rebuilt = try Stage(plan: plan, gpu: gpu)
         } catch {
             disable(reason: "rebuild for \(width)x\(height) failed: \(error)")
             return false
@@ -722,8 +752,8 @@ final class FrameUpscaler: @unchecked Sendable {
                               windowMean.total, Self.budgetWindow, budgetMs)
             if stage.plan.window != nil {
                 refuseWindow(reason: "over budget, " + over)
-            } else if stage.plan.scaler == .lineArt, lineArtRestores {
-                dropLineArtRestore(over: over, window: windowMean, plan: stage.plan)
+            } else if stage.plan.scaler == .lineArt, let next = lineArtRung.cheaper {
+                stepDownLineArt(to: next, over: over, window: windowMean, plan: stage.plan)
             } else if stage.plan.scaler == .lineArt {
                 fallBackFromLineArt(over: over, window: windowMean, plan: stage.plan)
             } else if stage.plan.ewa != nil {
@@ -736,44 +766,44 @@ final class FrameUpscaler: @unchecked Sendable {
         }
     }
 
-    /// The line-art stage's top rung overran: remember it, rebuild without the restore pass (the kernels are
-    /// compiled already, so this is quick and stays on this thread) and start a fresh budget window.
-    private func dropLineArtRestore(over: String, window: StageTimes, plan: UpscalePlan) {
-        LineArtCostMemory.record(LineArtCostMemory.Overrun(
-            width: plan.sourceWidth, height: plan.sourceHeight, frameInterval: frameInterval, meanMs: window.total),
-            rung: .restore)
+    /// A line-art rung overran and has one below it (`LineArtSettings.cheaper`): remember it, rebuild on
+    /// the next rung (its kernels were compiled after the stage was built, so this is quick and stays on
+    /// this thread) and start a fresh budget window.
+    private func stepDownLineArt(to next: LineArtSettings, over: String, window: StageTimes, plan: UpscalePlan) {
+        LineArtCostMemory.record(plan: plan, rung: lineArtRung, frameInterval: frameInterval, meanMs: window.total)
+        var lower = plan
+        lower.lineArt = next
         let rebuilt: Stage
         do {
-            rebuilt = try Stage(plan: plan, gpu: gpu, restores: false)
+            rebuilt = try Stage(plan: lower, gpu: gpu)
         } catch {
             fallBackFromLineArt(over: over, window: window, plan: plan)
             return
         }
-        lineArtRestores = false
+        let from = lineArtRung
+        lineArtRung = next
         sessionDegraded = true
         stage?.release()
         stage = rebuilt
-        EngineLog.emit("[Upscale] degraded: line art over budget (\(over)), dropping the restore pass "
-                       + "(\(window.breakdown))", category: .swPlayback)
+        EngineLog.emit("[Upscale] degraded: line art \(from.logName) over budget (\(over)), stepping down to "
+                       + "\(next.logName) (\(window.breakdown))", category: .swPlayback)
         recentTimes.removeAll()
         stageFrames = 0
         timingLines = 0
         stateLock.lock()
         _isDegraded = true
-        _deliveredPlan = plan
+        _deliveredPlan = lower
         let stats = _stats
         let handler = _onEvent
         stateLock.unlock()
-        handler?(.degraded(plan, reason: "line art over budget, " + over, stats: stats))
+        handler?(.degraded(lower, reason: "line art \(from.logName) over budget, " + over, stats: stats))
     }
 
     /// The line-art rung overran: remember it for the process, then hand a source below 1080p to the
     /// automatic route (VT super resolution, then Lanczos), and anything else to Lanczos
     /// (`UpscaleRouteDecision.lineArtFallback`), built off this thread while frames pass through.
     private func fallBackFromLineArt(over: String, window: StageTimes, plan: UpscalePlan) {
-        LineArtCostMemory.record(LineArtCostMemory.Overrun(
-            width: plan.sourceWidth, height: plan.sourceHeight, frameInterval: frameInterval, meanMs: window.total),
-            rung: .upscale)
+        LineArtCostMemory.record(plan: plan, rung: lineArtRung, frameInterval: frameInterval, meanMs: window.total)
         // Not a plan that already switched itself off here.
         guard let fallback = UpscaleRouteDecision.lineArtFallback(for: plan, eightBit: lastInputEightBit,
                                                                   mlScaleFactors: Self.mlScaleFactors),
@@ -1162,10 +1192,9 @@ private final class Stage {
     /// What a windowed stage attaches to its frames; nil for a whole-frame stage.
     private let windowTag: UpscaleWindowTag?
 
-    /// `restores` picks the line-art stage's top rung (restore pass and highlight clamp) for a `.lineArt`
-    /// plan. An `.automatic` plan without an ML pass runs as its `withoutMLPass` Lanczos plan. A windowed
+    /// A `.lineArt` plan runs the rung `plan.lineArt` names. An `.automatic` plan without an ML pass runs as its `withoutMLPass` Lanczos plan. A windowed
     /// plan names the whole-frame plan it stands in for, whose target is the picture's size on screen.
-    init(plan: UpscalePlan, gpu: GPU, restores: Bool = true, wholeFrame: UpscalePlan? = nil) throws {
+    init(plan: UpscalePlan, gpu: GPU, wholeFrame: UpscalePlan? = nil) throws {
         self.gpu = gpu
         windowTag = plan.window.map { window in
             let whole = wholeFrame ?? plan
@@ -1215,7 +1244,7 @@ private final class Stage {
             chain = try FrameChain(device: gpu.device, queue: gpu.queue,
                                    sourceWidth: plan.sourceWidth, sourceHeight: plan.sourceHeight,
                                    targetWidth: plan.targetWidth, targetHeight: plan.targetHeight,
-                                   stages: [LineArtStage(restores: restores)])
+                                   stages: [LineArtStage(settings: plan.lineArt)])
             afterMLScaler = nil
             return
         }
@@ -1924,9 +1953,9 @@ final class UpscaleBenchmarkStage {
     private let stage: Stage
     private var frameIndex: Int64 = 0
 
-    init(plan: UpscalePlan, restores: Bool = true) throws {
+    init(plan: UpscalePlan) throws {
         guard let gpu = GPU() else { throw UpscaleError("no Metal device") }
-        stage = try Stage(plan: plan, gpu: gpu, restores: restores)
+        stage = try Stage(plan: plan, gpu: gpu)
         self.plan = stage.plan
     }
 

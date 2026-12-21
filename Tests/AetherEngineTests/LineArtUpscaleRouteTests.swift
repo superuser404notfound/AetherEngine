@@ -131,16 +131,73 @@ struct LineArtUpscaleRouteTests {
         let hd = try #require(decide(source: geo(1280, 720)).plan)
         let fullHD = try #require(decide().plan)
         let sd = try #require(decide(source: geo(720, 480, 8, 9)).plan)
-        LineArtCostMemory.record(.init(width: 1280, height: 720, frameInterval: 1.0 / 24, meanMs: 40), rung: .upscale)
-        #expect(LineArtCostMemory.overrun(covering: hd, frameInterval: 1.0 / 24, rung: .upscale) == nil,
+        let bare = LineArtSettings(mode: .upscaleOnly, size: .small)
+        let modeA = LineArtSettings()
+        LineArtCostMemory.record(plan: hd, rung: bare, frameInterval: 1.0 / 24, meanMs: 40)
+        #expect(LineArtCostMemory.overrun(covering: hd, rung: bare, frameInterval: 1.0 / 24) == nil,
                 "one overrun is not remembered yet")
-        LineArtCostMemory.record(.init(width: 1280, height: 720, frameInterval: 1.0 / 24, meanMs: 41), rung: .upscale)
-        #expect(LineArtCostMemory.overrun(covering: hd, frameInterval: 1.0 / 24, rung: .restore) == nil, "rungs are separate")
-        #expect(LineArtCostMemory.overrun(covering: hd, frameInterval: 1001.0 / 24000, rung: .upscale) != nil)
-        #expect(LineArtCostMemory.overrun(covering: fullHD, frameInterval: 1.0 / 60, rung: .upscale) != nil)
-        #expect(LineArtCostMemory.overrun(covering: sd, frameInterval: 1.0 / 24, rung: .upscale) == nil)
-        #expect(LineArtCostMemory.overrun(covering: hd, frameInterval: 1.0 / 12, rung: .upscale) == nil)
-        #expect(LineArtCostMemory.overrun(covering: hd, frameInterval: nil, rung: .upscale) != nil)
+        LineArtCostMemory.record(plan: hd, rung: bare, frameInterval: 1.0 / 24, meanMs: 41)
+        #expect(LineArtCostMemory.overrun(covering: hd, rung: modeA, frameInterval: 1.0 / 24) != nil,
+                "the bare upscale overran, so the heavier mode A would too")
+        #expect(LineArtCostMemory.overrun(covering: hd, rung: bare, frameInterval: 1001.0 / 24000) != nil)
+        #expect(LineArtCostMemory.overrun(covering: fullHD, rung: bare, frameInterval: 1.0 / 60) != nil)
+        #expect(LineArtCostMemory.overrun(covering: sd, rung: bare, frameInterval: 1.0 / 24) == nil)
+        #expect(LineArtCostMemory.overrun(covering: hd, rung: bare, frameInterval: 1.0 / 12) == nil)
+        #expect(LineArtCostMemory.overrun(covering: hd, rung: bare, frameInterval: nil) != nil)
+        #expect(LineArtCostMemory.startingRung(for: hd, frameInterval: 1.0 / 24).rung == nil,
+                "every rung of mode A small is covered: the load falls back")
+    }
+
+    /// AE#1317: an overrun covers every rung at least as heavy and none lighter, so a stage starts on the
+    /// first rung of its ladder that did not overrun here.
+    @Test func lineArtOverrunCoversHeavierRungsOnly() throws {
+        LineArtCostMemory.reset()
+        defer { LineArtCostMemory.reset() }
+        var hd = try #require(decide(source: geo(1280, 720)).plan)
+        hd.lineArt = LineArtSettings(mode: .restore, size: .large)
+        let restoreM = LineArtSettings(mode: .restore, size: .medium)
+        for _ in 0..<2 { LineArtCostMemory.record(plan: hd, rung: restoreM, frameInterval: 1.0 / 24, meanMs: 50) }
+        #expect(LineArtCostMemory.overrun(covering: hd, rung: hd.lineArt, frameInterval: 1.0 / 24) != nil)
+        #expect(LineArtCostMemory.overrun(covering: hd, rung: LineArtSettings(mode: .upscaleOnly, size: .large),
+                                          frameInterval: 1.0 / 24) != nil, "upscale L costs more than restore M")
+        #expect(LineArtCostMemory.overrun(covering: hd, rung: LineArtSettings(), frameInterval: 1.0 / 24) == nil)
+        let start = LineArtCostMemory.startingRung(for: hd, frameInterval: 1.0 / 24)
+        #expect(start.rung == LineArtSettings(mode: .restore, size: .small))
+        #expect(start.overrun?.meanMs == 50)
+        var untouched = hd
+        untouched.lineArt = LineArtSettings(mode: .denoise, size: .small)
+        #expect(LineArtCostMemory.startingRung(for: untouched, frameInterval: 1.0 / 24).rung == untouched.lineArt)
+        #expect(LineArtCostMemory.startingRung(for: untouched, frameInterval: 1.0 / 24).overrun == nil)
+    }
+
+    /// AE#1317: each rung steps one size down in its own mode, then to the bare upscale.
+    @Test func lineArtLadderKeepsTheModeThenDropsTheRestore() {
+        #expect(LineArtSettings(mode: .restoreSoft, size: .large).ladder == [
+            LineArtSettings(mode: .restoreSoft, size: .large), LineArtSettings(mode: .restoreSoft, size: .medium),
+            LineArtSettings(mode: .restoreSoft, size: .small), LineArtSettings(mode: .upscaleOnly, size: .small),
+        ])
+        #expect(LineArtSettings(mode: .denoise, size: .medium).ladder == [
+            LineArtSettings(mode: .denoise, size: .medium), LineArtSettings(mode: .denoise, size: .small),
+        ])
+        #expect(LineArtSettings(mode: .upscaleOnly, size: .small).ladder == [LineArtSettings(mode: .upscaleOnly)])
+        // Every step is cheaper than the one before it.
+        for mode in LineArtSettings.Mode.allCases {
+            for size in LineArtSettings.Size.allCases {
+                let ladder = LineArtSettings(mode: mode, size: size).ladder
+                for (a, b) in zip(ladder, ladder.dropFirst()) {
+                    #expect(b.multiplyAdds < a.multiplyAdds, "\(a.logName) -> \(b.logName)")
+                }
+            }
+        }
+    }
+
+    /// The default is what `.lineArt` ran before AE#1317: mode A, small.
+    @Test func lineArtDefaultIsModeASmall() throws {
+        #expect(LoadOptions().lineArt == LineArtSettings(mode: .restore, size: .small))
+        let plan = try #require(decide().plan)
+        #expect(plan.lineArt.restoreNetwork?.name == "restoreS" && plan.lineArt.upscaleNetwork.name == "upscaleS")
+        #expect(plan.lineArt.clampsHighlights)
+        #expect(UpscaleStatus(plan: plan).lineArt == LineArtSettings())
     }
 
     /// Turning upscaling on again by hand is what makes the engine forget remembered overruns.
@@ -171,5 +228,24 @@ struct LineArtUpscaleRouteTests {
         #expect(SessionOptionCorrection.upscaleRouteRefusal(isCustomSource: false, current: on, proposed: lineArt) == nil)
         #expect(SessionOptionCorrection.upscaleRouteRefusal(isCustomSource: true, current: lineArt, proposed: off) == nil)
         #expect(SessionOptionCorrection.upscaleRouteRefusal(isCustomSource: true, current: off, proposed: off) == nil)
+    }
+
+    /// AE#1317: the plan carries the line-art rung too, so changing it while line art runs needs a fresh load
+    /// on a custom source, and is free while line art does not run.
+    @Test func changingTheLineArtRungOnACustomSourceNeedsAFreshLoad() {
+        var lineArt = LoadOptions()
+        lineArt.upscalesLowResolutionVideo = true
+        lineArt.upscaleScaler = .lineArt
+        var larger = lineArt
+        larger.lineArt = LineArtSettings(mode: .restore, size: .large)
+        #expect(SessionOptionCorrection.upscaleRouteRefusal(isCustomSource: true, current: lineArt, proposed: larger)
+                == .upscaleRouteNeedsFreshLoad)
+        #expect(SessionOptionCorrection.upscaleRouteRefusal(isCustomSource: false, current: lineArt, proposed: larger) == nil)
+        var automatic = LoadOptions()
+        automatic.upscalesLowResolutionVideo = true
+        var automaticLarger = automatic
+        automaticLarger.lineArt = larger.lineArt
+        #expect(SessionOptionCorrection.upscaleRouteRefusal(isCustomSource: true, current: automatic,
+                                                            proposed: automaticLarger) == nil)
     }
 }

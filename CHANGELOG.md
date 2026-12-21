@@ -12,6 +12,12 @@ the public-API contract.
 
 ### Added
 
+- **Line art in every Anime4K mode and three sizes (AE#1317, asked for by LinkPass888).** `LoadOptions.lineArt` picks mode A
+  (restore, the default), mode B (soft restore), mode C (denoise) or the bare upscale, each with the S, M or L networks.
+  Custom GLSL is not loaded. A rung that overruns the frame budget steps one size down in its mode, then to the bare
+  upscale, before the stage leaves line art, and `UpscaleStatus.lineArt` says which rung runs. `aetherctl play
+  --line-art-preset` and five new `bench` cases cover it.
+
 - **A screenshot of the frame on screen (AE#1318, asked for by LinkPass888).** `captureDisplayedFrame()` returns it
   at source resolution as an sRGB `CGImage`, plus the decoded `CVPixelBuffer` where it was read back. Paused, both
   paths read the exact frame. Playing, the software path decodes the frame at the playhead again. Dolby Vision on the

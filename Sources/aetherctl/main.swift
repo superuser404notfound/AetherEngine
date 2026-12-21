@@ -1028,7 +1028,19 @@ if first == "play" {
     let playFelOutput = takeFlag("--fel-output", from: &rest)
     // #846: `LoadOptions.upscalesLowResolutionVideo`, off by default as in the engine.
     // AE#1039: `LoadOptions.upscaleScaler = .lineArt`; implies --upscale.
-    let playLineArt = takeFlag("--line-art", from: &rest)
+    // AE#1317: `LoadOptions.lineArt` as `MODE[,SIZE]` (restore, restoreSoft, denoise, upscaleOnly; small,
+    // medium, large); implies --line-art.
+    var playLineArtSettings = LineArtSettings()
+    let lineArtSpec = takeStringFlag("--line-art-preset", from: &rest)
+    if let spec = lineArtSpec {
+        guard let settings = LineArtSettings(aetherctlSpec: spec) else {
+            print("ERROR: --line-art-preset takes restore, restoreSoft, denoise or upscaleOnly, then optionally "
+                  + ",small, ,medium or ,large; got '\(spec)'")
+            exit(64)
+        }
+        playLineArtSettings = settings
+    }
+    let playLineArt = takeFlag("--line-art", from: &rest) || lineArtSpec != nil
     let playUpscale = takeFlag("--upscale", from: &rest) || playLineArt
     // `LoadOptions.upscalesFullHDVideo`: Lanczos for 1080p sources, off by default as in the engine.
     let playUpscaleFullHD = takeFlag("--upscale-fullhd", from: &rest)
@@ -1507,6 +1519,7 @@ if first == "play" {
                  upscaleScaler: playLineArt ? .lineArt : .automatic,
                  upscalesFullHDVideo: playUpscaleFullHD,
                  ewaLanczos: playEWALanczos,
+                 lineArt: playLineArtSettings,
                  videoProcessing: playVideoProcessing,
                  attachSurface: playAttachSurface,
                  record: playRecord,

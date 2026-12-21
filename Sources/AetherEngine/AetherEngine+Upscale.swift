@@ -60,7 +60,7 @@ extension AetherEngine {
                 display: display,
                 wirelessAirPlayRoute: wirelessAirPlayRoute, demuxedAudioLive: demuxedAudioLive,
                 mlScaleFactors: mlScaleFactors, scaler: scaler, isTenBit420: isTenBit420, fullHD: fullHD,
-                ewa: ewa, stageFailedEarlier: { UpscaleFailureMemory.contains($0, frameRate: frameRate) })
+                ewa: ewa, lineArt: options.lineArt, stageFailedEarlier: { UpscaleFailureMemory.contains($0, frameRate: frameRate) })
         }
         var decision = decide(options.upscaleScaler)
         // EWA that overran here before starts on the separable Lanczos-3, as its overrun falls back to.
@@ -71,9 +71,10 @@ extension AetherEngine {
                                   + "using Lanczos", overrun.meanMs, overrun.frameInterval * 1000), category: .engine)
             decision = decide(options.upscaleScaler, ewa: nil)
         }
-        // AE#1039: line art that overran here before starts on the rung it fell back to.
+        // AE#1039, AE#1317: line art that overran here before starts on the first rung no overrun covers
+        // (the stage logs that), or, with every rung covered, on the scaler it fell back to.
         if let plan = decision.plan, plan.scaler == .lineArt,
-           let overrun = LineArtCostMemory.overrun(covering: plan, frameInterval: frameRate.map { 1 / $0 }, rung: .upscale) {
+           case (nil, let overrun?) = LineArtCostMemory.startingRung(for: plan, frameInterval: frameRate.map { 1 / $0 }) {
             // The fallback's own scaler, decided as if asked for: a 1080p source falls to Lanczos.
             let next = UpscaleRouteDecision.lineArtFallback(for: plan, eightBit: isEightBit420,
                                                             mlScaleFactors: mlScaleFactors)?.scaler
@@ -108,6 +109,10 @@ extension AetherEngine {
                     // rebind) builds from `sourceUpscalePlan` and would start EWA, and overrun, again.
                     if framePlan.scaler == .lanczos, framePlan.ewa == nil, self.sourceUpscalePlan?.ewa != nil {
                         self.sourceUpscalePlan?.ewa = nil
+                    }
+                    // The same for a line-art rung that stepped down (AE#1317).
+                    if framePlan.scaler == .lineArt, self.sourceUpscalePlan?.scaler == .lineArt {
+                        self.sourceUpscalePlan?.lineArt = framePlan.lineArt
                     }
                     self.activeUpscale = UpscaleStatus.afterFirstFrame(
                         framePlan, degraded: true, current: self.activeUpscale)

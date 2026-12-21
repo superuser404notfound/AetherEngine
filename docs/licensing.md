@@ -63,7 +63,7 @@ Earlier releases linked LibDTSX instead. The engine no longer does, because its 
 
 ## Anime4K
 
-The line-art scaler (`LoadOptions.upscaleScaler = .lineArt`) runs [Anime4K](https://github.com/bloc97/Anime4K)'s Upscale CNN x2 (S), Copyright (c) 2019-2021 bloc97, MIT. Its weights are compiled into the engine as Metal source, whether or not a host uses the option. That file (`Sources/AetherEngine/Video/Metal/LineArtShaderSource.swift`) carries the full notice. MIT requires the copyright notice to travel with the binary, so **bloc97's notice** belongs on your acknowledgements screen.
+The line-art scaler (`LoadOptions.upscaleScaler = .lineArt`) runs [Anime4K](https://github.com/bloc97/Anime4K)'s Upscale, Upscale Denoise, Restore and Restore Soft CNNs in the S, M and L sizes, Copyright (c) 2019-2021 bloc97, MIT. Their weights are compiled into the engine as Metal source, whether or not a host uses the option. Each of those files (`Sources/AetherEngine/Video/Metal/LineArt/LineArtNetwork+*.swift`) carries the full notice. MIT requires the copyright notice to travel with the binary, so **bloc97's notice** belongs on your acknowledgements screen.
 
 ## libplacebo (method only)
 
