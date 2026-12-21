@@ -24,7 +24,16 @@ struct SharedOutputEngineWiringTests {
         let outcome = c.leave(a, releasesSession: true)
         #expect(outcome == .lastOut(releaseSession: true))
         c.join(b, role: .secondary, tag: "tile2")
-        #expect(!AetherEngine.releaseStillWanted(coordinatorIsEmpty: c.isEmpty))
+        #expect(!AetherEngine.releaseStillWanted(coordinatorIsEmpty: c.isEmpty, scheduledAt: 3, generation: 3))
+    }
+
+    @Test("a release survives its engine, and drops only for a newer load (AE#1302)")
+    func pendingReleaseOutlivesTheEngine() {
+        #expect(AetherEngine.releaseStillWanted(coordinatorIsEmpty: true, scheduledAt: 3, generation: 3))
+        #expect(!AetherEngine.releaseStillWanted(coordinatorIsEmpty: true, scheduledAt: 3, generation: 4))
+        #expect(AetherEngine.releaseStillWanted(coordinatorIsEmpty: true, scheduledAt: 3, generation: nil),
+                "the host let the engine go right after stop()")
+        #expect(!AetherEngine.releaseStillWanted(coordinatorIsEmpty: false, scheduledAt: 3, generation: nil))
     }
 
     @Test("an engine's log tag is the host's")

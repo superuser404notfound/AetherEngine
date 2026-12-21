@@ -30,6 +30,13 @@ final class SoftwareBitstreamPassthrough: SoftwareAudioProducing, @unchecked Sen
     /// The output frame the next burst starts on, nil until the first one and after a flush.
     private var nextFrame: Int64?
     private var loggedPackError = false
+    /// TrueHD only: the stamp the next access unit should carry, to tell a cut from the swing inside MAT.
+    private var nextUnitSeconds: Double?
+    /// TrueHD only: a cut was seen, and the first burst that starts behind it has not gone out yet.
+    private var cutPending = false
+    private var burstFollowsCut = false
+    /// TrueHD only: the muxer refuses every unit until a major sync names the sample rate.
+    private var awaitsMajorSync: Bool
     /// The start of a run goes out as silence: the renderer fades in the first samples it plays, over more
     /// than 100 ms (`AudioOutput.keepsBurstsAcrossPause`), and a faded burst sends the receiver back to PCM.
     /// Pause bursts, marked so Remote IO plays zeros instead (`AudioOutput.burstLeadInKey`). Counted in
@@ -45,6 +52,7 @@ final class SoftwareBitstreamPassthrough: SoftwareAudioProducing, @unchecked Sen
         self.muxer = try SpdifMuxer(codec: codec, codecpar: par)
         self.outputSampleRate = muxer.outputSampleRate
         self.sourceSampleRate = rate
+        self.awaitsMajorSync = codec == .trueHD
         self.timeBase = stream.pointee.time_base
         self.tap = LazyTapDecoder(stream: stream)
         self.silentFramesLeft = Int(AudioOutput.burstResumeSilence * Double(muxer.outputSampleRate))
@@ -77,6 +85,21 @@ final class SoftwareBitstreamPassthrough: SoftwareAudioProducing, @unchecked Sen
         return status == noErr ? description : nil
     }
 
+    /// How far a burst's stamp may sit from the end of the last one before the stream moves to it, in output
+    /// frames. 5 ms, except inside a running TrueHD stream: the muxer places access units in the MAT frame by
+    /// their input timing, which swings against the container's stamps with the bitrate. Measured up to 12 ms
+    /// in a film's loud passages and 75 ms on a Dolby test clip. Moving the burst for that tore a hole into
+    /// the MAT stream or overwrote the last frame, and the receiver dropped out at the same spot every time
+    /// (AE#1302, found by bobsupra).
+    static func reanchorTolerance(codec: SpdifMuxer.Codec, followsCut: Bool, outputSampleRate: Int) -> Int64 {
+        Int64(outputSampleRate) / (codec == .trueHD && !followsCut ? 10 : 200)
+    }
+
+    private static func isMajorSync(_ packet: UnsafeMutablePointer<AVPacket>) -> Bool {
+        guard let data = packet.pointee.data, packet.pointee.size >= 8 else { return false }
+        return data[4] == 0xF8 && data[5] == 0x72 && data[6] == 0x6F
+    }
+
     // MARK: - SoftwareAudioProducing
 
     func decode(packet: UnsafeMutablePointer<AVPacket>) -> [CMSampleBuffer] {
@@ -85,15 +108,28 @@ final class SoftwareBitstreamPassthrough: SoftwareAudioProducing, @unchecked Sen
         let ticks = packet.pointee.pts != Int64.min ? packet.pointee.pts : packet.pointee.dts
         lock.lock()
         defer { lock.unlock() }
+        if awaitsMajorSync {
+            guard Self.isMajorSync(packet) else { return [] }
+            awaitsMajorSync = false
+        }
         let seconds: Double
         if ticks != Int64.min, tb.den > 0 {
             seconds = Double(ticks) * Double(tb.num) / Double(tb.den)
-        } else if let next = nextSeconds {
+        } else if let next = nextUnitSeconds ?? nextSeconds {
             seconds = next
         } else {
             return []
         }
-        if burstStart == nil { burstStart = seconds }
+        if codec == .trueHD {
+            if let expected = nextUnitSeconds, abs(seconds - expected) > 0.005 { cutPending = true }
+            // 40 samples at 44.1 or 48 kHz, 80 at 96 kHz.
+            nextUnitSeconds = seconds + 40 / Double(sourceSampleRate == 44_100 ? 44_100 : 48_000)
+        }
+        if burstStart == nil {
+            burstStart = seconds
+            burstFollowsCut = cutPending
+            cutPending = false
+        }
         var bytes: [UInt8]
         do {
             bytes = try muxer.write(packet)
@@ -105,6 +141,10 @@ final class SoftwareBitstreamPassthrough: SoftwareAudioProducing, @unchecked Sen
             try? muxer.reset()
             burstStart = nil
             nextSeconds = nil
+            nextUnitSeconds = nil
+            // What the muxer held is gone, so the next burst belongs where its own stamp says.
+            cutPending = true
+            awaitsMajorSync = codec == .trueHD
             return []
         }
         guard !bytes.isEmpty, let start = burstStart else { return [] }
@@ -126,12 +166,13 @@ final class SoftwareBitstreamPassthrough: SoftwareAudioProducing, @unchecked Sen
         // Stamped in output frames, each burst exactly where the last one ended. Stamps rounded from the
         // container's clock land a frame early or late now and then, and the renderer closes such a gap
         // by stretching the audio, which no receiver can parse as a burst any more. Only a real jump
-        // (a cut in the stream, over 5 ms) re-anchors.
+        // re-anchors (a cut in the stream, see `reanchorTolerance`).
         let rate = Int64(outputSampleRate)
         let measured = Int64((start * Double(rate)).rounded())
         var out: [CMSampleBuffer] = []
         let frame: Int64
-        if let expected = nextFrame, abs(measured - expected) <= rate / 200 {
+        if let expected = nextFrame, abs(measured - expected) <= Self.reanchorTolerance(
+            codec: codec, followsCut: burstFollowsCut, outputSampleRate: outputSampleRate) {
             frame = expected
         } else if let expected = nextFrame, measured > expected, measured - expected <= rate,
                   let pause = Self.pauseBursts(frames: Int(measured - expected), channels: codec.channels,
@@ -187,6 +228,9 @@ final class SoftwareBitstreamPassthrough: SoftwareAudioProducing, @unchecked Sen
         burstStart = nil
         nextSeconds = nil
         nextFrame = nil
+        nextUnitSeconds = nil
+        cutPending = false
+        awaitsMajorSync = codec == .trueHD
         silentFramesLeft = silentFramesAtStart
         lock.unlock()
         tap.flush()

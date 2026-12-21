@@ -10811,9 +10811,11 @@ public final class AetherEngine: ObservableObject {
         outcome == .lastOut(releaseSession: true)
     }
 
-    /// Sodalite#175: a scheduled release is stale once another engine has joined in the meantime.
-    nonisolated static func releaseStillWanted(coordinatorIsEmpty: Bool) -> Bool {
-        coordinatorIsEmpty
+    /// A scheduled release is stale once another engine has joined in the meantime (Sodalite#175) or this one
+    /// started a newer load. `generation` is nil when the host let the engine go right after `stop()`: that
+    /// engine loads nothing any more, so its release still runs (AE#1302).
+    nonisolated static func releaseStillWanted(coordinatorIsEmpty: Bool, scheduledAt: UInt64, generation: UInt64?) -> Bool {
+        coordinatorIsEmpty && (generation == nil || generation == scheduledAt)
     }
 
     #if os(iOS) || os(tvOS)
@@ -10873,10 +10875,11 @@ public final class AetherEngine: ObservableObject {
     private func scheduleAudioSessionDeactivation() {
         let generation = loadGeneration
         audioSessionDeactivationTask = enqueueAudioSessionTransition { [weak self] in
-            guard let self else { return }
-            guard !Task.isCancelled, await self.loadGeneration == generation else { return }
-            guard await Self.releaseStillWanted(coordinatorIsEmpty: SharedOutputCoordinator.shared.isEmpty) else {
-                EngineLog.emit("[SharedOutput] release dropped: another engine joined before it ran", category: .engine)
+            guard !Task.isCancelled else { return }
+            let current = await self?.loadGeneration
+            guard await AetherEngine.releaseStillWanted(coordinatorIsEmpty: SharedOutputCoordinator.shared.isEmpty,
+                                                        scheduledAt: generation, generation: current) else {
+                EngineLog.emit("[SharedOutput] release dropped: a newer load or another engine came first", category: .engine)
                 return
             }
             AetherEngine.deactivateSharedAudioSession()
