@@ -2704,6 +2704,8 @@ extension AetherEngine {
         if isLive {
             host.liveEdgeCushionSeconds = loadedOptions.liveEdgeCushionSeconds
             host.recordingLookbackSeconds = loadedOptions.recordingLookbackSeconds
+            host.liveCadenceOrigin = LiveSourceCadenceMemory.originKey(for: url)
+            host.cushionRingCoversBursts = cushionRingCoversBurstsForTesting
         }
         // AE#813: a live ingest delivers whole segments, and the host's holdback follows their length.
         if isLive, let ingest = customReader as? LiveIngestSourceInfo {

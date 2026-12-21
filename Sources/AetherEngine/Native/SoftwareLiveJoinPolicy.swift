@@ -37,6 +37,8 @@ struct SoftwareLiveJoinPolicy: Equatable {
     static let calmGrowthRatio: Double = 1.5
     /// A start is moved only when it skips at least this much; less is not worth a later keyframe.
     static let minimumSkipSeconds: Double = 2
+    /// A source still silent this long after its connect burst landed delivers in bursts.
+    static let burstSilenceSeconds: Double = LiveBurstCadenceMeter.minimumGapSeconds
 
     enum Decision: Equatable {
         /// Play from the ring's first packet.
@@ -48,15 +50,33 @@ struct SoftwareLiveJoinPolicy: Equatable {
     private var firstObservedAt: TimeInterval?
     private var windowStartPts: Double?
     private var windowStartAt: TimeInterval?
+    private var settled = false
+    private var newestAtSettle: Double?
+    private var lastNewestPts: Double?
+    private var lastAdvanceAt: TimeInterval?
+    /// Set when a join with `burstLeadSeconds` found the source silent after its connect burst and
+    /// started that far back.
+    private(set) var detectedBursts = false
 
     /// Notes the ring's first and newest PTS at `now` (seconds on any monotonic clock); nil while the
     /// burst is still landing, then the decision, once. `leadSeconds` is the source's join lead,
     /// `SoftwareLiveHoldback.joinLeadSeconds` (AE#813). `minimumSpanSeconds` is a host's
     /// `liveEdgeCushionSeconds`: a settled ring shallower than that keeps waiting, at 1x on a realtime
     /// source, for at most `maximumSettleSeconds` plus the cushion, and then starts on what it holds.
+    ///
+    /// `burstLeadSeconds` asks the join to find out how the source delivers before it starts (a source
+    /// with no unit known yet). Once the burst has landed, a source that keeps advancing is continuous
+    /// and starts `leadSeconds` back, as before; on a steady stream that is the next poll. A source that
+    /// stays silent for `burstSilenceSeconds` delivers in bursts and starts `burstLeadSeconds` back,
+    /// out of the connect burst it already sent, so the first burst does not find the playhead dry.
     mutating func observe(firstPts: Double, newestPts: Double, at now: TimeInterval,
                           leadSeconds: Double = Self.leadSeconds,
-                          minimumSpanSeconds: Double? = nil) -> Decision? {
+                          minimumSpanSeconds: Double? = nil,
+                          burstLeadSeconds: Double? = nil) -> Decision? {
+        if newestPts.isFinite, lastNewestPts.map({ newestPts > $0 }) ?? true {
+            lastNewestPts = newestPts
+            lastAdvanceAt = now
+        }
         guard let firstObservedAt, let windowStartPts, let windowStartAt else {
             self.firstObservedAt = now
             self.windowStartPts = newestPts
@@ -64,25 +84,35 @@ struct SoftwareLiveJoinPolicy: Equatable {
             return nil
         }
         let elapsed = now - firstObservedAt
-        var settled = elapsed >= Self.maximumSettleSeconds
-        if !settled, elapsed >= Self.minimumSettleSeconds, now - windowStartAt >= Self.calmWindowSeconds {
-            let grew = newestPts - windowStartPts
-            let wall = now - windowStartAt
-            if grew <= wall * Self.calmGrowthRatio {
-                settled = true
-            } else {
-                self.windowStartPts = newestPts
-                self.windowStartAt = now
+        if !settled {
+            var calm = elapsed >= Self.maximumSettleSeconds
+            if !calm, elapsed >= Self.minimumSettleSeconds, now - windowStartAt >= Self.calmWindowSeconds {
+                let grew = newestPts - windowStartPts
+                let wall = now - windowStartAt
+                if grew <= wall * Self.calmGrowthRatio {
+                    calm = true
+                } else {
+                    self.windowStartPts = newestPts
+                    self.windowStartAt = now
+                }
             }
+            guard calm else { return nil }
+            settled = true
+            newestAtSettle = newestPts
         }
-        guard settled else { return nil }
         let span = newestPts - firstPts
         if let minimum = minimumSpanSeconds, !(span >= minimum),
            elapsed < Self.maximumSettleSeconds + minimum {
             return nil
         }
-        guard span.isFinite, span >= leadSeconds + Self.minimumSkipSeconds else { return .fromStart }
-        return .place(targetPts: newestPts - leadSeconds)
+        var lead = leadSeconds
+        if let burstLeadSeconds, let newestAtSettle, !(newestPts > newestAtSettle) {
+            guard let lastAdvanceAt, now - lastAdvanceAt >= Self.burstSilenceSeconds else { return nil }
+            lead = Swift.max(leadSeconds, burstLeadSeconds)
+            detectedBursts = true
+        }
+        guard span.isFinite, span >= lead + Self.minimumSkipSeconds else { return .fromStart }
+        return .place(targetPts: newestPts - lead)
     }
 
     // MARK: - Keyframe alignment (AE#844)
@@ -169,6 +199,10 @@ struct SoftwareLiveHoldback: Equatable, Sendable {
 
     /// Upper bound on the join lead, whatever the unit.
     static let maximumLeadSeconds: Double = 45
+    /// The unit a join assumes for a source it found silent after the connect burst, until the first
+    /// gap is measured. Panels that burst tend to pass on HLS segments, and 10 s is the long end of
+    /// those: a 16 s lead covers it with the 2 s of silence the join already waited.
+    static let assumedBurstUnitSeconds: Double = 10
     /// Margin over one unit before a rebuffer resumes.
     static let resumeSlackSeconds: Double = 2
 
@@ -249,6 +283,14 @@ struct SoftwareLiveHoldback: Equatable, Sendable {
     func cushionRingWindowSeconds(cushion: Double) -> Double {
         let held = deliveryUnitSeconds.map { joinLeadSeconds + $0 } ?? 0
         return Swift.max(cushion, held) + LiveWindowSizing.edgeCushionWindowMarginSeconds
+    }
+
+    /// The depth a cushion-only ring starts at: deep enough for a join that finds the source bursting
+    /// to start `assumedBurstUnitSeconds`' lead back. The ring fills while the connect burst lands,
+    /// before the join knows, and a shallower one has already dropped the keyframe that start needs.
+    static func initialCushionRingWindowSeconds(cushion: Double) -> Double {
+        SoftwareLiveHoldback(deliveryUnitSeconds: assumedBurstUnitSeconds, edgeCushionSeconds: cushion)
+            .cushionRingWindowSeconds(cushion: cushion)
     }
 
     /// The unit a live ingest delivers in: the longest segment it served or the longest gap it has

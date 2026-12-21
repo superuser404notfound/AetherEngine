@@ -12,11 +12,13 @@ the public-API contract.
 
 ### Fixed
 
-- **Raw live MPEG-TS that arrives in bursts no longer stalls every burst on the software path.** A panel that sent
-  10 s of media every 10 s was treated as continuous: the session joined 4 s behind the newest media, ran dry before
-  each burst, and the catch-up after every rebuffer moved it back to 4 s. The ring reader now measures the gaps
-  between bursts and sizes the holdback from them, like a live HLS ingest with segments that long. The first burst
-  after a join still stalls once, because the gap is not known before it. Reported on Discord.
+- **Raw live MPEG-TS that arrives in bursts no longer stalls on the software path.** A panel that sent 10 s of media
+  every 10 s was treated as continuous: the session joined 4 s behind the newest media, ran dry before each burst,
+  and the catch-up after every rebuffer moved it back to 4 s. The join now waits up to 2 s after the connect burst to
+  see whether the source keeps flowing. A silent one starts 16 s back, out of the burst it already sent. The ring
+  reader measures the real gap between bursts and sizes the holdback from it, and the rhythm is remembered per origin,
+  so the next zap on the same panel starts at once. A source that delivers continuously starts 4 s back as before.
+  Reported on Discord.
 
 ## [7.85.0] - 2026-12-21
 

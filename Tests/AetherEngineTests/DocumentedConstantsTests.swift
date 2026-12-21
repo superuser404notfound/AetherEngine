@@ -375,11 +375,18 @@ final class DocumentedConstantsTests: XCTestCase {
         XCTAssertEqual(h.joinLeadSeconds, 16)
         XCTAssertEqual(h.resumeCushionSeconds, 12)
         XCTAssertEqual(h.resumeCatchUpSpanSeconds, 28)
-        XCTAssertEqual(h.cushionRingWindowSeconds(cushion: 2.5), 41)
+        XCTAssertEqual(SoftwareLiveHoldback.initialCushionRingWindowSeconds(cushion: 2.5), 41)
+        XCTAssertEqual(SoftwareLiveJoinPolicy.burstSilenceSeconds, 2)
+        XCTAssertEqual(SoftwareLiveHoldback.assumedBurstUnitSeconds, 10)
+        XCTAssertEqual(SoftwareLiveHoldback(deliveryUnitSeconds: SoftwareLiveHoldback.assumedBurstUnitSeconds).joinLeadSeconds, 16)
+        XCTAssertEqual(LiveBurstCadenceMeter.continuousProofSeconds, 12)
         let docs = try documentation()
         assertDocumented("the longest recent gap of 2 s or more becomes the source's delivery unit", docs)
         assertDocumented("a 16 s join lead, a rebuffer that resumes at 12 s ahead, and no catch-up unless the picture falls more than 28 s behind", docs)
-        assertDocumented("(41 s on 10 s bursts with a 2.5 s cushion)", docs)
+        assertDocumented("silent for `SoftwareLiveJoinPolicy.burstSilenceSeconds` (2 s)", docs)
+        assertDocumented("as a 10 s unit asks (`SoftwareLiveHoldback.assumedBurstUnitSeconds`, 16 s)", docs)
+        assertDocumented("A source that delivers 12 s without a gap is remembered as continuous.", docs)
+        assertDocumented("(41 s for a 2.5 s cushion)", docs)
     }
 
     /// docs/formats.md quotes the two bounds of the dual-reader merge (a demuxed audio rendition

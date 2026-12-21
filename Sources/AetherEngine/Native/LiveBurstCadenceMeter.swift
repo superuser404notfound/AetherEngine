@@ -24,9 +24,18 @@ struct LiveBurstCadenceMeter: Equatable, Sendable {
     /// stops bursting for this many gaps.
     static let windowSize = 8
 
+    /// A source that has advanced this long without a gap is continuous, and its origin is remembered
+    /// so (`LiveSourceCadenceMemory`): the next join there starts at once. Past
+    /// `SoftwareLiveHoldback.assumedBurstUnitSeconds`, so a source bursting at that rhythm shows a gap first.
+    static let continuousProofSeconds: Double = 12
+
     private var newestPts = -Double.infinity
     private var lastAdvanceAt: TimeInterval?
+    private var steadySince: TimeInterval?
     private var gaps: [Double] = []
+    /// A unit taken on trust until the first gap is measured: the remembered unit of the origin, or
+    /// `SoftwareLiveHoldback.assumedBurstUnitSeconds` for a join that found the source silent.
+    private var provisionalUnitSeconds: Double?
 
     /// Notes a packet at source PTS `pts` read at `now` (seconds on a monotonic clock). Returns the
     /// gap it closed, nil when it closed none.
@@ -35,11 +44,15 @@ struct LiveBurstCadenceMeter: Equatable, Sendable {
         guard pts.isFinite, now.isFinite, pts > newestPts else { return nil }
         newestPts = pts
         defer { lastAdvanceAt = now }
-        guard let last = lastAdvanceAt else { return nil }
+        guard let last = lastAdvanceAt else {
+            steadySince = now
+            return nil
+        }
         let gap = now - last
         guard gap >= Self.minimumGapSeconds else { return nil }
         gaps.append(gap)
         if gaps.count > Self.windowSize { gaps.removeFirst(gaps.count - Self.windowSize) }
+        steadySince = now
         return gap
     }
 
@@ -47,8 +60,23 @@ struct LiveBurstCadenceMeter: Equatable, Sendable {
     /// advance starts a fresh interval instead of closing one.
     mutating func interrupt() {
         lastAdvanceAt = nil
+        steadySince = nil
     }
 
-    /// The longest recent gap, nil for a source that has shown none of `minimumGapSeconds` or more.
-    var deliveryUnitSeconds: Double? { gaps.max() }
+    /// Takes `unit` on trust until a gap is measured. A measured gap always wins.
+    mutating func assume(unitSeconds unit: Double?) {
+        provisionalUnitSeconds = unit.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+    }
+
+    /// How long the source has advanced without a gap, measured from its first advance or its last gap.
+    func steadySeconds(at now: TimeInterval) -> Double {
+        guard let steadySince, lastAdvanceAt != nil else { return 0 }
+        return max(0, now - steadySince)
+    }
+
+    /// Whether any gap of `minimumGapSeconds` or more has been measured.
+    var hasMeasuredGap: Bool { !gaps.isEmpty }
+
+    /// The longest recent gap, else the unit taken on trust, else nil (a continuous source).
+    var deliveryUnitSeconds: Double? { gaps.max() ?? provisionalUnitSeconds }
 }

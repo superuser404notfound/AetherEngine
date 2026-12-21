@@ -801,6 +801,14 @@ final class SoftwarePlaybackHost {
     var onLiveSourceSeam: (() -> Void)?
     /// `LoadOptions.liveEdgeCushionSeconds`. Set by the engine before `load()`.
     nonisolated(unsafe) var liveEdgeCushionSeconds: Double?
+    /// The origin this live session's rhythm is remembered under (`LiveSourceCadenceMemory`), nil when
+    /// it is not an HTTP(S) URL. Set by the engine before `load()`.
+    nonisolated(unsafe) var liveCadenceOrigin: String?
+    /// Off only in tests that need a cushion-only ring as shallow as the cushion plus its margin and a
+    /// join that does not wait to find out whether a silent source bursts.
+    nonisolated(unsafe) var cushionRingCoversBursts = true
+    nonisolated(unsafe) private var liveCadenceVerdictAtLoad: LiveSourceCadenceMemory.Verdict?
+    nonisolated(unsafe) private var recordedContinuous = false
 
     /// AE#813: how far behind the newest media this live session holds. A source with no unit of its
     /// own (raw MPEG-TS) takes the one its arrivals show (`LiveBurstCadenceMeter`).
@@ -822,10 +830,30 @@ final class SoftwarePlaybackHost {
     /// the cushion grows to what the new holdback keeps behind the newest media.
     nonisolated private func noteRingArrival(pts: Double) {
         let now = ProcessInfo.processInfo.systemUptime
-        let (gap, before, after) = burstCadenceLock.withLock { () -> (Double?, Double?, Double?) in
+        let (gap, before, after, provenContinuous) = burstCadenceLock.withLock {
+            () -> (Double?, Double?, Double?, Bool) in
             let before = burstCadence.deliveryUnitSeconds
             let gap = burstCadence.observe(pts: pts, at: now)
-            return (gap, before, burstCadence.deliveryUnitSeconds)
+            var proven = false
+            if !recordedContinuous, !burstCadence.hasMeasuredGap,
+               burstCadence.steadySeconds(at: now) >= LiveBurstCadenceMeter.continuousProofSeconds {
+                // Steady long enough to be continuous; a unit taken on trust is dropped.
+                recordedContinuous = true
+                burstCadence.assume(unitSeconds: nil)
+                proven = true
+            }
+            return (gap, before, burstCadence.deliveryUnitSeconds, proven)
+        }
+        if provenContinuous {
+            LiveSourceCadenceMemory.shared.record(.continuous, for: liveCadenceOrigin)
+            if before != nil {
+                EngineLog.emit("[SWHost] live source delivered \(Int(LiveBurstCadenceMeter.continuousProofSeconds))s "
+                               + "without a gap: continuous after all, the assumed burst unit is dropped",
+                               category: .swPlayback)
+            }
+        }
+        if gap != nil, let measured = after {
+            LiveSourceCadenceMemory.shared.record(.bursts(measured), for: liveCadenceOrigin)
         }
         guard let gap, let after, after != before else { return }
         let holdback = liveHoldback
@@ -1668,9 +1696,22 @@ final class SoftwarePlaybackHost {
                                requestedBytes: liveDVRByteBudget)
         } else if isLive, let cushion = LiveEdgePolicy.edgeCushion(liveEdgeCushionSeconds) {
             // The plain live feeder plays packets as the demuxer reads them, so there is nothing to
-            // play behind. A ring as deep as the loopback's cushion window gives the join one.
-            dvrRingHoldsCushionOnly = prepareLiveDVR(
-                windowSeconds: cushion + LiveWindowSizing.edgeCushionWindowMarginSeconds, retention: nil) != nil
+            // play behind. A ring as deep as the loopback's cushion window gives the join one, deep
+            // enough from the start for a join that finds the source bursting.
+            let window = cushionRingCoversBursts
+                ? SoftwareLiveHoldback.initialCushionRingWindowSeconds(cushion: cushion)
+                : cushion + LiveWindowSizing.edgeCushionWindowMarginSeconds
+            dvrRingHoldsCushionOnly = prepareLiveDVR(windowSeconds: window, retention: nil) != nil
+        }
+        if isLive {
+            // What this origin showed last time decides the join without waiting to find out.
+            let verdict = LiveSourceCadenceMemory.shared.verdict(for: liveCadenceOrigin)
+            liveCadenceVerdictAtLoad = verdict
+            if case .bursts(let unit)? = verdict {
+                burstCadenceLock.withLock { burstCadence.assume(unitSeconds: unit) }
+                EngineLog.emit("[SWHost] live origin remembered as bursting every \(String(format: "%.1f", unit))s; "
+                               + "the join starts at that holdback", category: .swPlayback)
+            }
         }
 
         // Resolve the audio stream up front so the session-start log and the decoder agree. #133:
@@ -3435,6 +3476,7 @@ final class SoftwarePlaybackHost {
         newestSourcePts = .nan
         liveEdgeLock.unlock()
         burstCadenceLock.withLock { burstCadence = LiveBurstCadenceMeter() }
+        recordedContinuous = false
 
         if let aOut = audioOutput {
             aOut.stop()
@@ -3679,11 +3721,29 @@ final class SoftwarePlaybackHost {
                 self.liveEdgeLock.lock()
                 defer { self.liveEdgeLock.unlock() }
                 guard self.sessionStartPts.isFinite, self.newestSourcePts.isFinite else { return nil }
-                return self.liveJoinPolicy.observe(firstPts: self.sessionStartPts,
-                                                   newestPts: self.newestSourcePts,
-                                                   at: ProcessInfo.processInfo.systemUptime,
-                                                   leadSeconds: self.liveHoldback.joinLeadSeconds,
-                                                   minimumSpanSeconds: self.liveHoldback.edgeCushionSeconds)
+                let holdback = self.liveHoldback
+                // A source with no unit yet (nothing remembered, no gap measured, no ingest segments)
+                // is watched for silence after its connect burst before the join starts.
+                let burstLead: Double? = self.cushionRingCoversBursts && self.liveDeliveryUnit == nil
+                    && holdback.deliveryUnitSeconds == nil && self.liveCadenceVerdictAtLoad == nil
+                    ? SoftwareLiveHoldback(deliveryUnitSeconds: SoftwareLiveHoldback.assumedBurstUnitSeconds,
+                                           edgeCushionSeconds: self.liveEdgeCushionSeconds).joinLeadSeconds
+                    : nil
+                let decision = self.liveJoinPolicy.observe(firstPts: self.sessionStartPts,
+                                                           newestPts: self.newestSourcePts,
+                                                           at: ProcessInfo.processInfo.systemUptime,
+                                                           leadSeconds: holdback.joinLeadSeconds,
+                                                           minimumSpanSeconds: holdback.edgeCushionSeconds,
+                                                           burstLeadSeconds: burstLead)
+                if decision != nil, self.liveJoinPolicy.detectedBursts {
+                    self.burstCadenceLock.withLock {
+                        self.burstCadence.assume(unitSeconds: SoftwareLiveHoldback.assumedBurstUnitSeconds)
+                    }
+                    EngineLog.emit("[SWHost] live source silent \(String(format: "%.1f", SoftwareLiveJoinPolicy.burstSilenceSeconds))s "
+                                   + "after its connect burst: it delivers in bursts, the join starts "
+                                   + "\(String(format: "%.1f", burstLead ?? 0))s back", category: .swPlayback)
+                }
+                return decision
             }
             let liveHoldback: @Sendable () -> SoftwareLiveHoldback = { [weak self] in
                 self?.liveHoldback ?? .continuous

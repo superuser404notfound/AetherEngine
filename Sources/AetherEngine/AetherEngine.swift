@@ -3536,6 +3536,10 @@ public final class AetherEngine: ObservableObject {
     /// Test seam: suspends at the start of `loadSoftware` before host creation so tests can exercise
     /// pre-host supersession while `loadSoftware` owns `preopenedDemuxer`.
     var beforeSoftwareHostBuildForTesting: (@MainActor () async -> Void)?
+    /// Test seam: off sizes a software cushion-only live ring as the cushion plus its margin, without
+    /// the depth a join on a bursting source needs, and joins without watching for a silent source, so
+    /// a short fixture that goes quiet on purpose can still overrun the ring (AE#1267).
+    var cushionRingCoversBurstsForTesting = true
     /// Test seam: suspends at the start of `loadAudio` before host creation so tests can exercise
     /// pre-host supersession while `loadAudio` owns `preopenedDemuxer`.
     var beforeAudioHostBuildForTesting: (@MainActor () async -> Void)?
