@@ -10,6 +10,10 @@ the public-API contract.
 
 ## [Unreleased]
 
+_Nothing yet._
+
+## [7.85.0] - 2026-12-21
+
 ### Added
 
 - **Line art in every Anime4K mode and three sizes (AE#1317, asked for by LinkPass888).** `LoadOptions.lineArt` picks mode A
