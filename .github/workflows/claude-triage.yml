@@ -48,7 +48,7 @@ jobs:
         run: .github/claude/fetch-issue.sh "$REPO" "$ISSUE" "$HOME/issue-data"
 
       - name: Install Claude Code
-        run: npm install --global --no-fund --no-audit @anthropic-ai/claude-code@2.1.310
+        run: npm install --global --no-fund --no-audit @anthropic-ai/claude-code@2.1.354
 
       - name: Triage
         env:

@@ -57,7 +57,7 @@ jobs:
         run: .github/claude/fetch-pr.sh "$REPO" "$PR" "$HEAD_SHA" "$HOME/pr-data"
 
       - name: Install Claude Code
-        run: npm install --global --no-fund --no-audit @anthropic-ai/claude-code@2.1.310
+        run: npm install --global --no-fund --no-audit @anthropic-ai/claude-code@2.1.354
 
       - name: Review
         env:

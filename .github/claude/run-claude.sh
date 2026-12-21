@@ -44,7 +44,7 @@ settings=$(jq -n --arg home "$home" --arg temp "$temp" '{
 }')
 
 claude -p \
-  --model "${CLAUDE_MODEL:-claude-opus-5-5}" \
+  --model "${CLAUDE_MODEL:-claude-opus-5-6}" \
   --max-turns "$max_turns" \
   --output-format json \
   --tools "Read,Glob,Grep" \
