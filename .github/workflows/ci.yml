@@ -32,8 +32,8 @@ jobs:
   # beta 6; the image moved to macOS 27 on 2026-09-16. If it turns unstable again, that shows as
   # a lane red for its image, which is the signal to wait for the GA label, not to lower the bar.
   # The five macOS jobs of a main run stay within the account's five concurrent macOS runners.
-  # A PR from a branch of this repo runs its three `swift test` jobs on the maintainer's Mac
-  # (self-hosted runner, label `aether-local`, a newer Xcode 27), one job at a time, with the build kept
+  # A PR from a branch of this repo runs its three `swift test` jobs (or `docs-tests`) on the
+  # maintainer's Mac (self-hosted runner, label `aether-local`, a newer Xcode 27), one job at a time, with the build kept
   # between runs. On GitHub's image these jobs took half an hour to an hour. The two simulator
   # builds stay on GitHub and run beside them. That PR run is a pre-check; the toolchain gate
   # is main's run on the image above, which every merge gets. Pushes to main, manual runs, PRs from
@@ -41,11 +41,68 @@ jobs:
   # image entirely: a fork must never run code on that Mac, and the repo asks for approval before
   # any outside contributor's workflow runs at all. While the Mac is off, a same-repo PR's test jobs
   # wait in the queue for it.
-  # The two all-traits jobs share one kept build folder, and ci-extended.yml's release run on the Mac
-  # uses the same `default` and `all-traits` folders. That is safe because the Mac has one runner,
+  # The three all-traits jobs (two test jobs and `docs-tests`) share one kept build folder, and
+  # ci-extended.yml's release run on the Mac uses the same `default` and `all-traits` folders. That is safe because the Mac has one runner,
   # which takes one job at a time; a second `aether-local` runner needs a folder per job.
+  # A change that touches only docs (`docs/`, any `.md`, LICENSE) skips the full suite and the
+  # simulator builds and runs `docs-tests` instead: 29 of the last 400 commits were like that, and
+  # each paid for five macOS jobs. Manual runs and anything the script cannot diff count as code.
+  changes:
+    name: change scope
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      scope: ${{ steps.scope.outputs.scope }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - id: scope
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'push' && github.event.before || '' }}
+          HEAD: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+        run: |
+          scope=$(Scripts/ci-change-scope.sh "$BASE" "$HEAD")
+          echo "scope=$scope" >> "$GITHUB_OUTPUT"
+          echo "Change scope: $scope"
+
+  # The suites that read the docs (version pins, documented constants, the API tour, aetherctl's
+  # flags). A docs-only change runs these and nothing else on macOS.
+  docs-tests:
+    name: swift test (doc-reading suites)
+    needs: changes
+    if: needs.changes.outputs.scope == 'docs'
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]') && 'aether-local' || 'xcode-27' }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Keep the build between runs (self-hosted)
+        if: runner.environment == 'self-hosted'
+        run: |
+          dir="$RUNNER_WORKSPACE/../builds/all-traits"
+          mkdir -p "$dir"
+          rm -rf .build
+          ln -s "$dir" .build
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: runner.environment != 'self-hosted'
+        with:
+          path: ~/Library/Caches/org.swift.swiftpm/repositories
+          key: swiftpm-repos-${{ hashFiles('Package.resolved') }}
+          restore-keys: swiftpm-repos-
+
+      - name: swift build --build-tests --enable-all-traits
+        run: swift build --build-tests --enable-all-traits
+
+      - name: swift test (doc-reading suites)
+        run: Scripts/ci-hang-watchdog.sh 15 swift test --enable-all-traits --skip-build --filter 'DocumentedConstantsTests|PublicAPIDocumentationTests|CLIDocCoverageTests'
+
   test-macos:
     name: swift test (macOS)
+    needs: changes
+    if: needs.changes.outputs.scope != 'docs'
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]') && 'aether-local' || 'xcode-27' }}
     timeout-minutes: 30
     steps:
@@ -132,6 +189,8 @@ jobs:
   # and its tests running, in parallel instead of after the default run.
   test-macos-all-traits:
     name: swift test (macOS, all traits)
+    needs: changes
+    if: needs.changes.outputs.scope != 'docs'
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]') && 'aether-local' || 'xcode-27' }}
     timeout-minutes: 30
     steps:
@@ -172,6 +231,8 @@ jobs:
   # concurrent macOS runners; the default-trait integration pass runs nightly in ci-extended.yml.
   test-macos-integration:
     name: swift test (macOS, all traits, integration tier)
+    needs: changes
+    if: needs.changes.outputs.scope != 'docs'
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]') && 'aether-local' || 'xcode-27' }}
     timeout-minutes: 40
     steps:
@@ -208,6 +269,8 @@ jobs:
 
   build-tvos:
     name: xcodebuild (tvOS Simulator)
+    needs: changes
+    if: needs.changes.outputs.scope != 'docs'
     runs-on: xcode-27
     timeout-minutes: 30
     steps:
@@ -242,6 +305,8 @@ jobs:
 
   build-ios:
     name: xcodebuild (iOS Simulator)
+    needs: changes
+    if: needs.changes.outputs.scope != 'docs'
     runs-on: xcode-27
     timeout-minutes: 30
     steps:
