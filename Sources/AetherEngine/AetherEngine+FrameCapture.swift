@@ -148,13 +148,15 @@ extension AetherEngine {
     /// Runs `decode` on `extractor` for at most `frameCaptureDecodeBudgetSeconds`, then shuts the
     /// extractor down. A task group would wait for a decode that ignores cancellation (a blocked read,
     /// a CPU reshape), so the two race through one continuation and the loser is left to finish alone.
+    /// The decode runs off the cooperative pool (`BlockingWork`): one that blocks its thread there kept
+    /// the budget's own timer from running, and on a one-thread pool it gave up after 3.1 s, not 0.05.
     nonisolated static func boundedDecode(on extractor: FrameExtractor,
                                           budgetSeconds: Double = frameCaptureDecodeBudgetSeconds,
                                           _ decode: @escaping @Sendable (FrameExtractor) async -> CGImage?) async -> CGImage? {
         let race = FrameCaptureRace()
         let result: (image: CGImage?, finished: Bool) = await withCheckedContinuation { continuation in
             race.arm(continuation)
-            let work = Task {
+            let work = BlockingWork.detached(priority: .userInitiated) {
                 let image = await decode(extractor)
                 race.finish((image, true))
             }
