@@ -25,13 +25,10 @@ the public-API contract.
   TrueHD burst was moved to its container stamp whenever the two were more than 5 ms apart. Inside a MAT frame that
   is normal: the bitrate moves the access units by up to 75 ms. The move left a hole in the MAT stream or overwrote
   the end of the last frame, and soundbars lost their Atmos lock at the same spot on every play. TrueHD bursts now
-  stay back to back, and only a cut in the container or a drift over 100 ms moves them.
+  stay back to back, and only a cut in the container (by its own length) or a drift over 100 ms moves them.
 
 - **`deactivatesAudioSessionOnStop` works when the host lets the engine go right after `stop()` (AE#1302, found by
   bobsupra).** The queued release needed the engine alive and was dropped without a log line.
-
-- **Turning Continuous Audio Connection on just before a TrueHD load decodes right away (tvOS, AE#1302).** The
-  eight-channel check took 32 channels as eight granted, and the load rebuilt a few seconds later.
 
 ## [7.85.0] - 2026-12-21
 

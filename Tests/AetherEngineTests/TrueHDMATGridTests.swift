@@ -112,6 +112,42 @@ struct TrueHDMATGridTests {
         #expect(abs(Double(breaks.first ?? 0) / 192_000 - gap) < 0.002)
     }
 
+    @Test("a cut in a loud passage moves the bursts by the cut, not by the swing on top")
+    func cutInsideASwing() throws {
+        var units = Self.stamped(Self.steady(240) + Self.steady(200, size: 1900, spacing: 44) + Self.steady(400))
+        for i in 600..<units.count { units[i].stamp! += 0.05 }
+        #expect(Self.breaks(try Self.run(units)).map { Double($0) / 192_000 }.map { abs($0 - 0.05) < 0.002 } == [true])
+    }
+
+    @Test("one bad stamp in a loud passage is not a cut")
+    func badStamp() throws {
+        var units = Self.stamped(Self.steady(240) + Self.steady(200, size: 1900, spacing: 44) + Self.steady(400))
+        units[600].stamp! += 0.006
+        #expect(Self.breaks(try Self.run(units)) == [])
+    }
+
+    @Test("missing units the muxer fills with padding leave no hole", arguments: [250, 256, 262])
+    func missingUnits(at index: Int) throws {
+        // 25 ms gone: the stamps and the input timing both jump over it.
+        var units = Self.stamped(Self.steady(720))
+        units.removeSubrange(index..<(index + 30))
+        units[index].spacing = 40 * 31
+        let bursts = try Self.run(units)
+        #expect(Self.breaks(bursts) == [])
+        let end = try #require(bursts.last).end
+        #expect(abs(Double(end) / 192_000 - 0.6) < 0.03, "the padding kept the time")
+    }
+
+    @Test("a unit the muxer refuses never sends the next burst back over the last one")
+    func refusedUnit() throws {
+        // The buffer drains first, so the bursts run ahead of the container's stamps.
+        var units = Self.stamped(Self.steady(240) + Self.steady(200, size: 500, spacing: 36) + Self.steady(400))
+        units[600].size = 8
+        let bursts = try Self.run(units)
+        #expect(bursts.count > 30)
+        #expect(Self.breaks(bursts).allSatisfy { $0 >= 0 })
+    }
+
     @Test("units without a stamp are not a cut")
     func missingStamps() throws {
         // An MPEG-TS packet stamps only its first unit.

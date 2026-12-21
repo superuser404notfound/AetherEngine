@@ -35,6 +35,8 @@ final class SoftwareBitstreamPassthrough: SoftwareAudioProducing, @unchecked Sen
     /// TrueHD only: a cut was seen, and the first burst that starts behind it has not gone out yet.
     private var cutPending = false
     private var burstFollowsCut = false
+    /// TrueHD only: how far the last burst's stamp sat from where it went, in output frames.
+    private var lastOffset: Int64 = 0
     /// TrueHD only: the muxer refuses every unit until a major sync names the sample rate.
     private var awaitsMajorSync: Bool
     /// The start of a run goes out as silence: the renderer fades in the first samples it plays, over more
@@ -85,14 +87,23 @@ final class SoftwareBitstreamPassthrough: SoftwareAudioProducing, @unchecked Sen
         return status == noErr ? description : nil
     }
 
-    /// How far a burst's stamp may sit from the end of the last one before the stream moves to it, in output
-    /// frames. 5 ms, except inside a running TrueHD stream: the muxer places access units in the MAT frame by
-    /// their input timing, which swings against the container's stamps with the bitrate. Measured up to 12 ms
-    /// in a film's loud passages and 75 ms on a Dolby test clip. Moving the burst for that tore a hole into
-    /// the MAT stream or overwrote the last frame, and the receiver dropped out at the same spot every time
-    /// (AE#1302, found by bobsupra).
-    static func reanchorTolerance(codec: SpdifMuxer.Codec, followsCut: Bool, outputSampleRate: Int) -> Int64 {
-        Int64(outputSampleRate) / (codec == .trueHD && !followsCut ? 10 : 200)
+    /// Where a TrueHD burst goes, given the end of the last one (`expected`) and its own container stamp.
+    ///
+    /// Back to back, whatever the stamp says: the muxer places access units in the MAT frame by their input
+    /// timing, which swings against the container's stamps with the bitrate. Measured up to 12 ms in a film's
+    /// loud passages and 75 ms on a Dolby test clip. Moving the burst for that tore a hole into the MAT stream
+    /// or overwrote the last frame, and the receiver dropped out at the same spot every time (AE#1302, found
+    /// by bobsupra).
+    ///
+    /// Behind a cut it moves by what the cut changed (`lastOffset` is the swing before it). Under 25 ms it
+    /// stays: the muxer fills missing units with padding itself, and that padding opens the burst, so its
+    /// first unit reads up to one MAT frame (20 ms) late. More than 100 ms off is no swing any more.
+    static func trueHDFrame(expected: Int64, measured: Int64, lastOffset: Int64, followsCut: Bool,
+                            outputSampleRate: Int) -> Int64 {
+        let rate = Int64(outputSampleRate)
+        let offset = measured - expected
+        if followsCut, abs(offset - lastOffset) > rate / 40 { return expected + offset - lastOffset }
+        return abs(offset) > rate / 10 ? measured : expected
     }
 
     private static func isMajorSync(_ packet: UnsafeMutablePointer<AVPacket>) -> Bool {
@@ -142,7 +153,7 @@ final class SoftwareBitstreamPassthrough: SoftwareAudioProducing, @unchecked Sen
             burstStart = nil
             nextSeconds = nil
             nextUnitSeconds = nil
-            // What the muxer held is gone, so the next burst belongs where its own stamp says.
+            // What the muxer held is gone, which is a cut like any other.
             cutPending = true
             awaitsMajorSync = codec == .trueHD
             return []
@@ -166,13 +177,15 @@ final class SoftwareBitstreamPassthrough: SoftwareAudioProducing, @unchecked Sen
         // Stamped in output frames, each burst exactly where the last one ended. Stamps rounded from the
         // container's clock land a frame early or late now and then, and the renderer closes such a gap
         // by stretching the audio, which no receiver can parse as a burst any more. Only a real jump
-        // re-anchors (a cut in the stream, see `reanchorTolerance`).
+        // (a cut in the stream, over 5 ms) re-anchors. TrueHD has its own rule (`trueHDFrame`).
         let rate = Int64(outputSampleRate)
         let measured = Int64((start * Double(rate)).rounded())
         var out: [CMSampleBuffer] = []
         let frame: Int64
-        if let expected = nextFrame, abs(measured - expected) <= Self.reanchorTolerance(
-            codec: codec, followsCut: burstFollowsCut, outputSampleRate: outputSampleRate) {
+        if codec == .trueHD, let expected = nextFrame {
+            frame = Self.trueHDFrame(expected: expected, measured: measured, lastOffset: lastOffset,
+                                     followsCut: burstFollowsCut, outputSampleRate: outputSampleRate)
+        } else if let expected = nextFrame, abs(measured - expected) <= rate / 200 {
             frame = expected
         } else if let expected = nextFrame, measured > expected, measured - expected <= rate,
                   let pause = Self.pauseBursts(frames: Int(measured - expected), channels: codec.channels,
@@ -185,6 +198,7 @@ final class SoftwareBitstreamPassthrough: SoftwareAudioProducing, @unchecked Sen
         } else {
             frame = measured
         }
+        lastOffset = measured - frame
         nextFrame = frame + Int64(frames)
         nextSeconds = Double(frame + Int64(frames)) / Double(rate)
         if let buffer = makeBuffer(bytes, at: frame, frames: frames) {

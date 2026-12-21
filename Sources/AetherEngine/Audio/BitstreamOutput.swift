@@ -184,8 +184,6 @@ enum BitstreamOutput {
         try? session.setPreferredOutputNumberOfChannels(channels)
         let granted = session.outputNumberOfChannels
         clearChannelPreference(session)
-        // Continuous Audio Connection can take hold between the load's own check and this one (AE#1302).
-        if granted > 8, continuousAudioIsOn() { return false }
         EngineLog.emit("[Passthrough] \(channels)-channel check: tvOS grants \(granted) "
                        + (granted >= channels ? "(the transport goes)" : "(the track decodes)"), category: .engine)
         return granted >= channels
