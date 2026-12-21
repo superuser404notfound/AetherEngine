@@ -1,5 +1,6 @@
 import Foundation
 import CoreGraphics
+import CoreMedia
 import CoreVideo
 import VideoToolbox
 
@@ -37,7 +38,8 @@ extension AetherEngine {
     /// Pause first for the exact frame. Paused, both paths read the frame the screen shows: the
     /// native path through an `AVPlayerItemVideoOutput` attached for the read, the software path
     /// from its renderer. Playing, the native read still returns the frame current at the read,
-    /// and the software path falls back to decoding the frame at the playhead again.
+    /// and the software path falls back to decoding the frame at the playhead again, as it does
+    /// while its upscaler runs, whose frames are display-sized.
     ///
     /// Dolby Vision on the native path is always decoded from the resident segment. Attaching an
     /// output switches the layer's Dolby Vision processing off, and a Profile 5 base layer is no
@@ -53,8 +55,9 @@ extension AetherEngine {
             if Self.frameCaptureReadsNativeOutput(videoFormat: sourceVideoFormat,
                                                   externalPlaybackActive: Self.externalPlaybackActive(host)),
                let buffer = await host.captureDisplayedFrame(timeout: Self.frameCaptureNativeWait) {
+                let captured = await Self.capturedFrameOffMain(UncheckedSendable(buffer), format: nil, copies: false)
                 guard generation == loadGeneration, nativeHost === host else { return nil }
-                return Self.capturedFrame(displayed: buffer)
+                if let captured { return captured }
             }
             guard generation == loadGeneration, nativeHost === host else { return nil }
             return await nativeSegmentCapture(itemSeconds: host.avPlayer.currentTime().seconds,
@@ -62,8 +65,11 @@ extension AetherEngine {
         }
         if let host = softwareHost {
             if !Self.heldPictureNeedsReshaping(videoFormat: sourceVideoFormat, dolbyVisionProfile: sourceDVProfile),
-               let buffer = host.capturableShownFrame() {
-                return Self.capturedFrame(displayed: buffer)
+               let shown = host.capturableShownFrame() {
+                let captured = await Self.capturedFrameOffMain(UncheckedSendable(shown.frame),
+                                                               format: shown.format, copies: true)
+                guard generation == loadGeneration, softwareHost === host else { return nil }
+                if let captured { return captured }
             }
             return await softwareDecodedCapture(host: host, generation: generation)
         }
@@ -75,6 +81,18 @@ extension AetherEngine {
     nonisolated static func frameCaptureReadsNativeOutput(videoFormat: VideoFormat,
                                                           externalPlaybackActive: Bool) -> Bool {
         videoFormat != .dolbyVision && !externalPlaybackActive
+    }
+
+    /// A 4K frame's copy, tone map and draw take tens of milliseconds, too long for the main actor
+    /// while video plays. The buffers cross in a box: nothing writes to them meanwhile. `copies`
+    /// first takes the frame out of the renderer's pool (`detachedCopy`).
+    nonisolated static func capturedFrameOffMain(_ shown: UncheckedSendable<CVPixelBuffer>,
+                                                 format: CMFormatDescription?,
+                                                 copies: Bool) async -> CapturedFrame? {
+        await BlockingWork.detached(priority: .userInitiated) {
+            let frame = copies ? detachedCopy(of: shown.value, format: format) : shown.value
+            return UncheckedSendable(frame.flatMap(capturedFrame(displayed:)))
+        }.value.value
     }
 
     nonisolated static func capturedFrame(displayed buffer: CVPixelBuffer) -> CapturedFrame? {
@@ -100,8 +118,8 @@ extension AetherEngine {
             return nil
         }
         let extractor = FrameExtractor(reader: reader, formatHint: "mp4")
-        let image = await extractor.snapshot(afterFirstFrameBy: max(0, itemSeconds - source.startSeconds))
-        await extractor.shutdown()
+        let offset = max(0, itemSeconds - source.startSeconds)
+        let image = await Self.boundedDecode(on: extractor) { await $0.snapshot(afterFirstFrameBy: offset) }
         guard let image, generation == loadGeneration else {
             EngineLog.emit("[FrameCapture] native: segment \(source.segmentIndex) decoded no frame", category: .engine)
             return nil
@@ -113,37 +131,65 @@ extension AetherEngine {
     /// axis `seek(to:)` lands on. Not for live, whose source has no stable position to reopen at.
     private func softwareDecodedCapture(host: SoftwarePlaybackHost, generation: UInt64) async -> CapturedFrame? {
         guard !isLive, let extractor = makeFrameExtractor() else { return nil }
-        let image = await extractor.snapshot(at: host.sourceSeconds(forSession: currentTime))
-        await extractor.shutdown()
-        guard let image, generation == loadGeneration else { return nil }
+        let source = host.sourceSeconds(forSession: currentTime)
+        let image = await Self.boundedDecode(on: extractor) { await $0.snapshot(at: source) }
+        guard let image, generation == loadGeneration else {
+            EngineLog.emit("[FrameCapture] software: no frame decoded at \(String(format: "%.3f", source))s", category: .engine)
+            return nil
+        }
         return CapturedFrame(image: image, pixelBuffer: nil, route: .decoded)
     }
 
-    /// An owned copy of a frame the renderer read back, with the colour and aspect attachments of
-    /// `reference` where the readback has none. The readback drops the buffer's attachments, and
-    /// without them a PQ frame would be read as BT.709. Its surface also goes back to the decoder's
-    /// pool, so a buffer handed to the host has to be one the pool does not own.
-    nonisolated static func detachedCopy(of shown: CVPixelBuffer, attachmentsFrom reference: CVPixelBuffer?) -> CVPixelBuffer? {
-        let width = CVPixelBufferGetWidth(shown)
-        let height = CVPixelBufferGetHeight(shown)
-        let format = CVPixelBufferGetPixelFormatType(shown)
+    /// The longest a decode route runs before the capture gives up. A 4K Profile 5 frame reshapes on
+    /// the CPU (1.53 s at 1920 wide on an M1 Pro, AE#711), so four times the pixels need room, and a
+    /// second reader of a slow origin needs its open; a hung one must not leave the host waiting.
+    nonisolated static let frameCaptureDecodeBudgetSeconds: Double = 10
+
+    /// Runs `decode` on `extractor` for at most `frameCaptureDecodeBudgetSeconds`, then shuts the
+    /// extractor down. One that overran is shut down without waiting for it.
+    nonisolated static func boundedDecode(on extractor: FrameExtractor,
+                                          budgetSeconds: Double = frameCaptureDecodeBudgetSeconds,
+                                          _ decode: @escaping @Sendable (FrameExtractor) async -> CGImage?) async -> CGImage? {
+        let result = await withTaskGroup(of: (image: CGImage?, finished: Bool).self) { group in
+            group.addTask { (await decode(extractor), true) }
+            group.addTask {
+                try? await Task.sleep(for: .seconds(budgetSeconds))
+                return (nil, false)
+            }
+            let first = await group.next() ?? (nil, false)
+            group.cancelAll()
+            return first
+        }
+        if result.finished {
+            await extractor.shutdown()
+        } else {
+            EngineLog.emit("[FrameCapture] decode gave up after \(budgetSeconds)s", category: .engine)
+            Task { await extractor.shutdown() }
+        }
+        return result.image
+    }
+
+    /// An owned copy of a frame the renderer read back, with the colour and aspect of `format`
+    /// wherever the readback has none. The readback drops the buffer's attachments, and without
+    /// them a PQ frame would be read as BT.709. `format` is the description the frame itself was
+    /// enqueued with, so a paused SDR frame next to an HDR10 one already queued keeps its own colour.
+    /// The surface also goes back to the decoder's pool, so the host gets one the pool does not own.
+    nonisolated static func detachedCopy(of shown: CVPixelBuffer, format: CMFormatDescription?) -> CVPixelBuffer? {
         var copy: CVPixelBuffer?
         let attributes: [String: Any] = [kCVPixelBufferIOSurfacePropertiesKey as String: [String: String]()]
-        guard CVPixelBufferCreate(kCFAllocatorDefault, width, height, format, attributes as CFDictionary,
+        guard CVPixelBufferCreate(kCFAllocatorDefault, CVPixelBufferGetWidth(shown), CVPixelBufferGetHeight(shown),
+                                  CVPixelBufferGetPixelFormatType(shown), attributes as CFDictionary,
                                   &copy) == kCVReturnSuccess, let copy else { return nil }
         var session: VTPixelTransferSession?
         guard VTPixelTransferSessionCreate(allocator: nil, pixelTransferSessionOut: &session) == noErr,
               let session else { return nil }
         defer { VTPixelTransferSessionInvalidate(session) }
         guard VTPixelTransferSessionTransferImage(session, from: shown, to: copy) == noErr else { return nil }
-        if let reference, CVPixelBufferGetWidth(reference) == width, CVPixelBufferGetHeight(reference) == height,
-           CVPixelBufferGetPixelFormatType(reference) == format {
-            for key in Self.frameCaptureAttachmentKeys
-            where CVBufferCopyAttachment(shown, key, nil) == nil {
-                if let value = CVBufferCopyAttachment(reference, key, nil) {
-                    CVBufferSetAttachment(copy, key, value, .shouldPropagate)
-                }
-            }
+        // The CoreMedia extension keys for colour and aspect are the CoreVideo attachment keys.
+        for key in frameCaptureAttachmentKeys {
+            let value = CVBufferCopyAttachment(shown, key, nil)
+                ?? format.flatMap { CMFormatDescriptionGetExtension($0, extensionKey: key) }
+            if let value { CVBufferSetAttachment(copy, key, value, .shouldPropagate) }
         }
         return copy
     }

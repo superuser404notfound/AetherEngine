@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import CoreMedia
 import CoreVideo
 #if os(macOS)
 import AppKit
@@ -8,18 +9,7 @@ import AppKit
 
 @Suite("AE#1318: a full-resolution capture of the frame on screen", .serialized, .timeLimit(.minutes(3)))
 @MainActor
-struct Issue1318FrameCaptureTests {
-
-    private func waitFor(_ condition: () -> Bool) async throws {
-        let deadline = Date().addingTimeInterval(20)
-        while !condition() {
-            guard Date() < deadline else {
-                Issue.record("condition not met within 20 s")
-                return
-            }
-            try await Task.sleep(nanoseconds: 10_000_000)
-        }
-    }
+struct CaptureDisplayedFrameTests {
 
     @Test("nothing loaded captures nothing")
     func idleEngine() async throws {
@@ -81,6 +71,15 @@ struct Issue1318FrameCaptureTests {
         let shown = try #require(host.displayedFrame())
         #expect(CVPixelBufferGetIOSurface(buffer)?.takeUnretainedValue()
                 != CVPixelBufferGetIOSurface(shown)?.takeUnretainedValue())
+
+        // An upscale stage's frames are display-sized, so the capture decodes the source frame instead.
+        host.upscalePlan = UpscalePlan(sourceWidth: 128, sourceHeight: 72, mlScale: nil,
+                                       mlOutputWidth: 1920, mlOutputHeight: 1080, targetWidth: 1920,
+                                       targetHeight: 1080, displayWidth: 1920, displayHeight: 1080, scaler: .lanczos)
+        #expect(host.capturableShownFrame() == nil)
+        let decoded = try #require(await engine.captureDisplayedFrame())
+        #expect(decoded.route == .decoded)
+        #expect(decoded.image.width == 128)
     }
 
     @Test("a playing software session decodes the frame at the playhead again")
@@ -127,10 +126,16 @@ struct Issue1318FrameCaptureTests {
         return buffer
     }
 
-    @Test("the renderer's copy gets the colour of the frames enqueued, where the readback dropped it")
+    static func format(of buffer: CVPixelBuffer) throws -> CMFormatDescription {
+        var format: CMFormatDescription?
+        CMVideoFormatDescriptionCreateForImageBuffer(allocator: nil, imageBuffer: buffer, formatDescriptionOut: &format)
+        return try #require(format)
+    }
+
+    @Test("the renderer's copy gets the colour the frame was enqueued with, which the readback dropped")
     func copyCarriesColour() throws {
         let shown = try Self.p010(tagged: false)
-        let copy = try #require(AetherEngine.detachedCopy(of: shown, attachmentsFrom: try Self.p010(tagged: true)))
+        let copy = try #require(AetherEngine.detachedCopy(of: shown, format: try Self.format(of: try Self.p010(tagged: true))))
         #expect(CVPixelBufferGetIOSurface(copy)?.takeUnretainedValue() != CVPixelBufferGetIOSurface(shown)?.takeUnretainedValue())
         #expect(CVBufferCopyAttachment(copy, kCVImageBufferTransferFunctionKey, nil) as? String
                 == kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ as String)
@@ -141,13 +146,27 @@ struct Issue1318FrameCaptureTests {
         #expect(frame.image.bitsPerComponent == 8)
     }
 
-    @Test("a reference of another shape lends no colour")
-    func mismatchedReference() throws {
-        let shown = try Self.p010(tagged: false)
-        let other = try Self.p010(tagged: true, width: 128, height: 64)
-        let copy = try #require(AetherEngine.detachedCopy(of: shown, attachmentsFrom: other))
-        #expect(CVBufferCopyAttachment(copy, kCVImageBufferTransferFunctionKey, nil) as? String
+    @Test("a tag the readback kept wins over the format, and no format lends nothing")
+    func shownTagsWin() throws {
+        let shown = try Self.p010(tagged: true)
+        let sdr = try Self.p010(tagged: false)
+        CVBufferSetAttachment(sdr, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_ITU_R_709_2, .shouldPropagate)
+        let kept = try #require(AetherEngine.detachedCopy(of: shown, format: try Self.format(of: sdr)))
+        #expect(CVBufferCopyAttachment(kept, kCVImageBufferTransferFunctionKey, nil) as? String
+                == kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ as String)
+        let bare = try #require(AetherEngine.detachedCopy(of: try Self.p010(tagged: false), format: nil))
+        #expect(CVBufferCopyAttachment(bare, kCVImageBufferTransferFunctionKey, nil) as? String
                 != kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ as String)
+    }
+
+    @Test("a decode that overruns its budget gives up")
+    func decodeBudget() async throws {
+        let extractor = FrameExtractor(url: URL(fileURLWithPath: "/nonexistent-ae1318.mp4"))
+        let image = await AetherEngine.boundedDecode(on: extractor, budgetSeconds: 0.05) { _ in
+            do { try await Task.sleep(for: .seconds(30)) } catch { return nil }
+            return nil
+        }
+        #expect(image == nil)
     }
 
     nonisolated static let profile81URL = URL(fileURLWithPath: #filePath)
@@ -159,7 +178,7 @@ struct Issue1318FrameCaptureTests {
     /// so the read waits for a second of playback.
     @Test("a Profile 8.1 title is decoded from the resident segment, never read from the output",
           .enabled(if: ItemSwapStillTests.vendsPausedFrames
-                   && FileManager.default.fileExists(atPath: Issue1318FrameCaptureTests.profile81URL.path)))
+                   && FileManager.default.fileExists(atPath: CaptureDisplayedFrameTests.profile81URL.path)))
     func profile81() async throws {
         let engine = try AetherEngine()
         defer { engine.stop() }

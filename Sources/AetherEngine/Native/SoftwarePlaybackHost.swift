@@ -341,15 +341,16 @@ final class SoftwarePlaybackHost {
         return renderer.lastEnqueuedFrame
     }
 
-    /// AE#1318: the frame on screen for a screenshot, as an owned copy with the colour of the frames
-    /// this host enqueues. nil while the renderer plays (its readback answers only at rate 0), and for
+    /// AE#1318: the frame on screen for a screenshot, with the format description it was enqueued
+    /// with, which holds the colour attachments the readback dropped. nil while the renderer plays (its readback answers only at
+    /// rate 0), while an upscale stage runs (its frames are display-sized, not the source), and for
     /// a windowed upscale frame, which shows only part of the picture. Unlike `displayedFrame()` it
-    /// never falls back to the newest enqueued frame: that one may be ahead of the screen.
-    func capturableShownFrame() -> CVPixelBuffer? {
-        guard #available(visionOS 1.1, *),
+    /// never answers with the newest enqueued frame itself: that one may be ahead of the screen.
+    func capturableShownFrame() -> (frame: CVPixelBuffer, format: CMFormatDescription?)? {
+        guard upscalePlan == nil, #available(visionOS 1.1, *),
               let shown = renderer.displayLayer.sampleBufferRenderer.displayedPixelBuffer() else { return nil }
         if case .some(.some) = renderer.window(ofShown: shown) { return nil }
-        return AetherEngine.detachedCopy(of: shown, attachmentsFrom: renderer.lastEnqueuedFrame)
+        return (shown, renderer.formatDescription(ofShown: shown))
     }
 
     /// SW-PiP Phase C: engine-fed cue mirror + PiP gate for the renderer's frame compositor.

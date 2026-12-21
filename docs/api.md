@@ -2619,7 +2619,7 @@ if let frame = await engine.captureDisplayedFrame() {
 }
 ```
 
-**Pause first.** Paused, both paths read back the exact frame on screen. Playing, the native path still reads the frame current at the read, and the software path decodes the frame at the playhead again, because its renderer reads back only at rate 0.
+**Pause first.** Paused, both paths read back the exact frame on screen. The copy and the draw into the image run off the main actor. Playing, the native path still reads the frame current at the read, and the software path decodes the frame at the playhead again, because its renderer reads back only at rate 0.
 
 `CapturedFrame` carries three things:
 
@@ -2634,8 +2634,10 @@ if let frame = await engine.captureDisplayedFrame() {
 | Native, not Dolby Vision | An `AVPlayerItemVideoOutput` attached for the read. About 20 ms paused, about 300 ms playing, at most 500 ms. |
 | Native, Dolby Vision | Decoded from the segment the session holds. Attaching an output switches the layer's Dolby Vision processing off, so it is never attached. Profile 5 and AV1 Profile 10.0 need the `DolbyVisionStillReshaping` trait. |
 | Native, external playback (AirPlay) | Decoded from the held segment. The item renders on the receiver. |
-| Software, paused | The renderer's frame, copied out of its pool with the colour of the frames it was fed. A windowed upscale frame shows only part of the picture and is decoded instead. |
+| Software, paused | The renderer's frame, copied out of its pool with the colour of the frames it was fed. While the upscaler runs, its frames are display-sized, so the frame is decoded instead. |
 | Software, playing | Decoded at the playhead by a second reader of the source (`makeFrameExtractor()`). |
+
+A decode route gives up after 10 s. A 4K Dolby Vision Profile 5 frame is reshaped on the CPU and can take several seconds.
 
 **When it returns nil:**
 
@@ -2643,6 +2645,7 @@ if let frame = await engine.captureDisplayedFrame() {
 - A live session that needs the decode. Only a read of the screen works live.
 - A software session that needs the decode, on a source that allows no second reader.
 - A native Dolby Vision title in its first second, before its first segment is written whole. Ask again.
+- The decode ran past its 10 s budget.
 
 ### `FrameExtractor`
 
