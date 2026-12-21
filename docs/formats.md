@@ -1596,7 +1596,7 @@ On the Samsung the HDMI side was the same for both players (eight channels, 192 
 | Sink | Setup | Stereo transport (DD, DD+, DTS, DTS-HD in stereo) | Eight channels (TrueHD, DTS-HD over 8) |
 | --- | --- | --- | --- |
 | Samsung HW-Q990F | Connected directly | DD+ plays. DTS:X shows plain DTS, since nearly every frame goes as its core | Plays, even on the first play after a restart (mickey2266) |
-| Samsung HW-Q995GF | Connected directly, Sodalite 1.2.0 build 18 (7.85.0) | DD, DD+ and DTS play. DTS-HD in stereo stays silent | TrueHD plays. DTS-HD over eight channels not tested yet (FunnyBoy, Discord) |
+| Samsung HW-Q995GF | Connected directly, Sodalite 1.2.0 build 18 (7.85.0) | DD, DD+ and DTS play. DTS-HD in stereo stays silent | TrueHD plays. DTS-HD over eight channels made the picture flicker, then played as LPCM, cause open (FunnyBoy, Discord) |
 | Samsung HW-Q935GH | Connected directly, a fork before AE#1337 that already used Remote IO | DD and DD+ Atmos play. DTS stays silent, most likely because the soundbar has no DTS decoder | TrueHD Atmos plays (antazidumhalte0j) |
 | Sonos Beam | Behind a TV on eARC | DD, DD+ and DTS play. DTS-HD does not | Arrives as "Multichannel PCM 5.1, no audio" |
 | Denon AVR-X1700H | Connected directly | DTS-HD and DD+ play from the first second, once the host left the session alone | Noise, TrueHD and DTS:X alike, measured with a standalone probe that never touched the session between plays (JordanDelorme) |
