@@ -12,14 +12,16 @@ struct Issue1353EndedExternalSeekTests {
         #expect(!NativeAVPlayerHost.itemLeftEnd(itemSeconds: 19.999, endedAt: 20.0))
         #expect(!NativeAVPlayerHost.itemLeftEnd(itemSeconds: 20.0, endedAt: 20.0))
         #expect(!NativeAVPlayerHost.itemLeftEnd(itemSeconds: 19.2, endedAt: 20.0))
+        // The nudge goes 1 ms back from the last picture, up to 1 s before the end with an audio tail.
+        #expect(!NativeAVPlayerHost.itemLeftEnd(itemSeconds: 18.999, endedAt: 20.0))
     }
 
     @Test("a seek back leaves the end, measured from where the item ended")
     func seekBackLeavesTheEnd() {
         #expect(NativeAVPlayerHost.itemLeftEnd(itemSeconds: 5, endedAt: 20))
         // A synthesized end (#169) parks short of the duration; the margin counts from the park.
-        #expect(!NativeAVPlayerHost.itemLeftEnd(itemSeconds: 17.6, endedAt: 17.5))
-        #expect(NativeAVPlayerHost.itemLeftEnd(itemSeconds: 16.0, endedAt: 17.5))
+        #expect(!NativeAVPlayerHost.itemLeftEnd(itemSeconds: 16.6, endedAt: 17.5))
+        #expect(NativeAVPlayerHost.itemLeftEnd(itemSeconds: 15.0, endedAt: 17.5))
     }
 
     @Test("a reading that is not a number never leaves the end")

@@ -97,8 +97,10 @@ final class NativeAVPlayerHost {
     private var endedAtItemSeconds: Double?
     /// A seek made on the AVPlayer itself after the end: AVKit's scrubber, the native PiP window, or a
     /// host holding `currentAVPlayer`. The engine never seeks an ended item, so this is how it learns
-    /// the item is playable again.
-    var onLeftEnd: ((_ itemSeconds: Double) -> Void)?
+    /// the item is playable again. Returns whether it took the session off its end; only then does
+    /// `didReachEnd` clear, so a state that is not `.ended` (an AE#1288 wait, a live outage hold)
+    /// keeps the flag it was built on.
+    var onLeftEnd: ((_ itemSeconds: Double) -> Bool)?
 
     /// #315: `AVPlayerLayer.isReadyForDisplay` for the item this host holds, which is the only
     /// signal on this path for "there is a picture". `isReady` is the item's `readyToPlay`, which
@@ -1174,6 +1176,7 @@ final class NativeAVPlayerHost {
             MainActor.assumeIsolated {
                 guard let self, self.sessionID == sid, !self.seekInFlight, let item else { return }
                 self.noteSeekLanding(item.currentTime().seconds)
+                self.releaseEndIfItemMoved(itemSeconds: item.currentTime().seconds)
             }
         }
         notificationObservers.append(jumpObs)
@@ -1243,7 +1246,6 @@ final class NativeAVPlayerHost {
                 self.renderedTime = value
                 // seekInFlight suppresses currentTime: AVPlayer still reports pre-seek clock until physical landing (issue #37).
                 guard !self.seekInFlight else { return }
-                self.releaseEndIfItemMoved(itemSeconds: value)
                 self.currentTime = value
                 if value >= (self.publishedClockPeak?.seconds ?? -.infinity) {
                     self.publishedClockPeak = (value, DispatchTime.now().uptimeNanoseconds)
@@ -2651,24 +2653,27 @@ final class NativeAVPlayerHost {
 
     /// AE#1353: `.ended` stayed up after a seek on the AVPlayer itself, and so did the phase
     /// through the play that followed (measured: clock at 5.0, state `.ended`, until the next end).
-    /// The periodic observer fires on every time jump, paused or not, so it sees the seek.
     ///
-    /// Position, not `timeJumpedNotification`: that one also fires with no seek when an output is
-    /// attached or removed (entering PiP does it), and twice for one seek. A position away from the end
-    /// is true whatever moved it. The end-frame capture nudges the item 1 ms back, far inside the margin.
+    /// Read on `timeJumpedNotification`, and only the position counts. The notification alone is no
+    /// seek: it also fires when an output is attached or removed (entering PiP does it), and twice for
+    /// one seek (AE#1315). Those read the item still at its end. A tick of the periodic observer is not
+    /// used, because AVPlayer's clock can step back at the end with no seek (AE#962) and an invalid
+    /// time reads as 0 there.
     private func releaseEndIfItemMoved(itemSeconds: Double) {
         guard didReachEnd, let endedAt = endedAtItemSeconds,
-              Self.itemLeftEnd(itemSeconds: itemSeconds, endedAt: endedAt) else { return }
+              Self.itemLeftEnd(itemSeconds: itemSeconds, endedAt: endedAt),
+              onLeftEnd?(itemSeconds) == true else { return }
         EngineLog.emit(
             "[NativeAVPlayerHost] #\(sessionID) item left its end: "
             + String(format: "%.2f", itemSeconds) + "s, ended at " + String(format: "%.2f", endedAt) + "s",
             category: .engine)
         didReachEnd = false
-        onLeftEnd?(itemSeconds)
     }
 
-    /// How far from where it ended the item has to stand before the end counts as left.
-    nonisolated static let leftEndMarginSeconds: Double = 1.0
+    /// How far from where it ended the item has to stand before the end counts as left. Above the
+    /// end-frame capture's nudge, which goes 1 ms back from the last picture, and that can sit up to
+    /// 1 s before the end of an item whose audio runs on.
+    nonisolated static let leftEndMarginSeconds: Double = 2.0
 
     nonisolated static func itemLeftEnd(itemSeconds: Double, endedAt: Double) -> Bool {
         guard itemSeconds.isFinite, endedAt.isFinite else { return false }

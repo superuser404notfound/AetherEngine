@@ -222,7 +222,7 @@ A read failure on a software live source, including an interrupted verified repl
 
 This is on purpose: a play press racing a host's end card must not quietly restart a finished session (#63/#164).
 
-**A seek on the AVPlayer itself does leave `.ended`** (native route, AE#1353). AVKit's scrubber, the native PiP window, or a host calling `currentAVPlayer.seek(to:)` can move an ended item back. Once the item stands more than 1 s from where it ended, the state follows the transport again: `.paused`, or `.playing` when the player rolls. The next end publishes `.ended` as usual. Before, the session read `.ended` while the item played again.
+**A seek on the AVPlayer itself does leave `.ended`** (native route, AE#1353). AVKit's scrubber, the native PiP window, or a host calling `currentAVPlayer.seek(to:)` can move an ended item back. Once the item stands more than 2 s from where it ended, the state follows the transport again: `.paused`, or `.playing` when the player rolls. The next end publishes `.ended` as usual. Before, the session read `.ended` while the item played again.
 
 A VOD **parked at its final frame** without having ended (scrubbed or paused there) is a different case. It does resume: `play()` rewinds to the start first.
 

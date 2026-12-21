@@ -699,14 +699,15 @@ extension AetherEngine {
     /// The item left its end through a seek the engine did not make (see `NativeAVPlayerHost.onLeftEnd`).
     /// `.ended` is terminal for the engine's own calls, but here AVPlayer holds a playable position, so the
     /// state follows the transport again. The next end publishes `.ended` the usual way.
-    func resumeAfterExternalSeekPastEnd(host: NativeAVPlayerHost, itemSeconds: Double) {
-        guard state == .ended else { return }
+    func resumeAfterExternalSeekPastEnd(host: NativeAVPlayerHost, itemSeconds: Double) -> Bool {
+        guard state == .ended else { return false }
         let resumed = Self.stateAfterLeavingEnd(transport: host.timeControlStatus)
         EngineLog.emit(
             "[AetherEngine] external seek off the end to item " + String(format: "%.2f", itemSeconds)
             + "s; .ended -> .\(resumed)",
             category: .engine)
         state = resumed
+        return true
     }
 
     nonisolated static func stateAfterLeavingEnd(transport: AVPlayer.TimeControlStatus) -> PlaybackState {
