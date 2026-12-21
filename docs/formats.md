@@ -1655,7 +1655,17 @@ Zappy's developer reports chains behind a TV that do work, in [an FAQ on r/Zappy
 
 The conditions it names: the TV has to tell the Apple TV it takes 192 kHz, and pass the samples through without volume scaling, DSP or resampling. A stock LG advertises only 48 kHz when a Sonos is on its eARC port (it copies the soundbar's limit), so tvOS never opens the 192 kHz output. The LG chain above lifted that cap with a homebrew webOS tool or an EDID adapter. On the LG: Pass Through and Bitstream. On a Sony: digital audio out volume at maximum. The same kind of limit may be why tvOS granted only six channels on the Arc setup here (not checked).
 
-**TVs between the Apple TV and the sink.** Beyond the FAQ, a Zappy tester keeps the community list [passthrough-chains](https://veranuvw.github.io/passthrough-chains/) (39 setups on 2026-12-21). Zappy sends the eight channels the same way as the engine (Remote IO, unlabelled Int16 at 192 kHz, see above), so the TV in the chain sees the same signal. None of these were tested with the engine yet. Every row comes from that list:
+**TVs between the Apple TV and the sink.** Beyond the FAQ, a Zappy tester keeps the community list [passthrough-chains](https://veranuvw.github.io/passthrough-chains/) (39 setups on 2026-12-21). Zappy sends the eight channels the same way as the engine (Remote IO, unlabelled Int16 at 192 kHz, see above), so the TV in the chain sees the same signal. None of these were tested with the engine yet.
+
+Leon, Zappy's developer, sorts a TV in between into three kinds (Discord, 2026-12-21):
+
+- **Transparent.** It passes the samples as they are and does not look inside.
+- **Sniffing, and breaking it.** It notices bursts marked as PCM and routes them through its own PCM path, so even a sink that would find the sync words gets a broken stream.
+- **Sniffing, and fixing it.** It notices the bursts and sets the missing flag itself, the bit in the audio's channel status (IEC 60958) that marks the samples as not linear PCM, which an app on tvOS cannot set. He names rooted LGs and some Sony and TCL TVs, and warns that not every model of these brands does it.
+
+A sink that plays noise when connected directly stays a dead end, he adds, unless a TV of the third kind sits in the chain. For a rooted LG the list below has only soundbar results so far, so whether one helps a receiver is not confirmed.
+
+Every row of the table comes from the list:
 
 | TV | Eight channels to the sink behind it | Source |
 | --- | --- | --- |
@@ -1672,8 +1682,6 @@ The conditions it names: the TV has to tell the Apple TV it takes 192 kHz, and p
 | Panasonic HZ1000 | Changes the stream. Even DD and DD+ fail, while a Kodi box passes through the same TV | [passthrough-chains](https://veranuvw.github.io/passthrough-chains/) |
 
 An HDMI audio extractor with an eARC output takes the TV out of the audio path. In the list the results are mixed. An ezcoo EZ-EX11HA21-EO got TrueHD Atmos onto a Sonos Beam (Gen 2), with lip sync off. Another ezcoo to a Sonos Arc Ultra fell back to PCM, still being debugged. A FeinTech AX310 gave static on a Sonos Beam (Gen 2). A FeinTech AX340 used as a TV bypass in front of Philips TVs did not help, because its automatic EDID kept the Sonos at 48 kHz. So the EDID adapter route the FAQ names is not confirmed by the list yet (all [passthrough-chains](https://veranuvw.github.io/passthrough-chains/)).
-
-A sink that plays noise when connected directly stays a dead end unless a TV in the chain makes it lock on, like the Sonys above (Leon, Zappy's developer, on Discord).
 
 Before the producer is built, the engine asks tvOS for eight output channels (`BitstreamOutput.grants(channels:)`) and clears the preference again. It asks on every load that could send TrueHD (or DTS-HD over eight channels), on the software host too, and again when an audio switch lands on a TrueHD track. Fewer than eight (6 behind the Arc's TV) proves the transport cannot get through, and TrueHD decodes as without the option. Eight does not prove it can: on the Beam they were granted and mixed down after. So the option stays a user's choice, and the log names the grant (`8-channel check: tvOS grants N`). DTS-HD needs no extra channels. Neither Sonos decodes its bursts: a Sonos Arc behind a TV on eARC showed `Unknown audio input format: 38` for a whole DTS-HD MA + DTS:X clip sent this way through the engine, where the same clip as its core showed `DTS 5.1` (AE#1327). That is why a Sonos setup leaves `.dtsHD` out. TrueHD's eight-channel transport gets no pause bursts in holes.
 
