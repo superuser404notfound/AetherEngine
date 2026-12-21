@@ -249,6 +249,8 @@ struct SideReadersReadOnlyTheStoreOnOneRequestOriginsTests {
         #expect(origin.servedRanges.isEmpty, "a side reader asked the origin: \(origin.servedRanges)")
     }
 
+    nonisolated static func holdRestartGap() { Thread.sleep(forTimeInterval: 0.2) }
+
     @Test("a waiting side reader keeps waiting through a playback reader restart and reads the new reader's bytes")
     func waitsThroughAPlaybackRestart() async throws {
         let data = ReadersShareSourceBytesTests.blob(16 * Self.mb)
@@ -266,9 +268,11 @@ struct SideReadersReadOnlyTheStoreOnOneRequestOriginsTests {
         // The next byte after the head: the open's feed waits there for the playback reader.
         let ahead = OwnThreadResult<(Data, Int32)> { Self.read(side, at: Int64(Self.mb), count: Self.mb) }
         try await waitFor { store.status.feeds == 1 }
-        // The old pump leaves before the new one registers, as a restart does.
+        // The old pump leaves before the new one registers, as a restart does. The gap is held with a
+        // thread sleep, not `Task.sleep`: on the one-thread pool the test task resumed so late that the
+        // 200 ms gap outlasted the 30 s absence grace and the feed ended (extended CI, 2026-12-21).
         store.unregisterReader(oldPump)
-        try await Task.sleep(for: .milliseconds(200))
+        Self.holdRestartGap()
         let newPump = store.registerReader(priority: .playback)
         store.noteReadPosition(newPump, offset: Int64(Self.mb / 2))
         Self.write(store, data, Self.mb..<(4 * Self.mb))
