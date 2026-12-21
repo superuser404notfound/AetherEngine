@@ -25,6 +25,12 @@ mkdir -p "$out/head"
 gh pr view "$pr" --repo "$repo" \
   --json number,title,body,author,baseRefName,headRefOid,headRepositoryOwner,isDraft,files \
   > "$out/pr.json"
+# `gh pr view` stops at 100 files, the files endpoint pages through all of them.
+gh api --paginate "repos/$repo/pulls/$pr/files?per_page=100" \
+  --jq '.[] | {path: .filename, additions, deletions}' | jq -s . > "$out/files.json"
+jq --slurpfile files "$out/files.json" '.files = $files[0]' "$out/pr.json" > "$out/pr.json.new"
+mv "$out/pr.json.new" "$out/pr.json"
+rm "$out/files.json"
 gh pr view "$pr" --repo "$repo" --comments > "$out/discussion.md"
 gh api --paginate "repos/$repo/pulls/$pr/comments" \
   --jq '.[] | "\(.user.login) on \(.path):\(.line // .original_line // "?"):\n\(.body)\n---"' \

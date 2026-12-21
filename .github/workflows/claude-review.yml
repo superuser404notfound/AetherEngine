@@ -22,9 +22,10 @@ on:
 
 # A push during a review cancels it in favour of a review of the new head. Any other label starts a
 # run that skips the job; it gets a group of its own so it can neither cancel a running review nor
-# take the pending slot of a queued one.
+# take the pending slot of a queued one. The same goes for a push to a draft or a bot PR, which would
+# otherwise cancel the run the label asked for.
 concurrency:
-  group: claude-review-${{ github.event.pull_request.number }}${{ github.event.action == 'labeled' && github.event.label.name != 'claude-review' && format('-{0}', github.run_id) || '' }}
+  group: claude-review-${{ github.event.pull_request.number }}${{ ((github.event.action == 'labeled' && github.event.label.name != 'claude-review') || (github.event.action != 'labeled' && (github.event.pull_request.draft || github.event.pull_request.user.type == 'Bot'))) && format('-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 permissions:
