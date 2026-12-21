@@ -1655,7 +1655,15 @@ Zappy's developer reports chains behind a TV that do work, in [an FAQ on r/Zappy
 
 The conditions it names: the TV has to tell the Apple TV it takes 192 kHz, and pass the samples through without volume scaling, DSP or resampling. A stock LG advertises only 48 kHz when a Sonos is on its eARC port (it copies the soundbar's limit), so tvOS never opens the 192 kHz output. The LG chain above lifted that cap with a homebrew webOS tool or an EDID adapter. On the LG: Pass Through and Bitstream. On a Sony: digital audio out volume at maximum. The same kind of limit may be why tvOS granted only six channels on the Arc setup here (not checked).
 
-**TVs between the Apple TV and the sink.** Beyond the FAQ, a Zappy tester keeps the community list [passthrough-chains](https://veranuvw.github.io/passthrough-chains/) (39 setups on 2026-12-21). Zappy sends the eight channels the same way as the engine (Remote IO, unlabelled Int16 at 192 kHz, see above), so the TV in the chain sees the same signal. None of these were tested with the engine yet. Every row comes from that list:
+**TVs between the Apple TV and the sink.** Beyond the FAQ, a Zappy tester keeps the community list [passthrough-chains](https://veranuvw.github.io/passthrough-chains/) (39 setups on 2026-12-21). Zappy sends the eight channels the same way as the engine (Remote IO, unlabelled Int16 at 192 kHz, see above), so the TV in the chain sees the same signal. None of these were tested with the engine yet.
+
+Leon, Zappy's developer, sorts a TV in between into three kinds (Discord, 2026-12-21):
+
+- **Transparent.** It passes the samples as they are and does not look inside. The sink has to find the sync words by itself.
+- **Sniffing, and breaking it.** It notices bursts marked as PCM and routes them through its own PCM path, so even a sink that would find the sync words gets a broken stream. The Samsung, Philips and Panasonic rows below behave like this.
+- **Sniffing, and fixing it.** It notices the bursts and sets the missing compressed flag, so a sink that plays noise when connected directly locks on behind it. He names rooted LGs and some Sony and TCL TVs, and warns that not every model of these brands does it.
+
+Every row of the table comes from the list:
 
 | TV | Eight channels to the sink behind it | Source |
 | --- | --- | --- |
