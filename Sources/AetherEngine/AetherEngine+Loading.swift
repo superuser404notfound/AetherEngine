@@ -462,6 +462,10 @@ extension AetherEngine {
         #endif
         host.pictureInPictureActive = pictureInPictureActive
         host.backgroundAudioAllowed = backgroundPlaybackEnabled
+        host.onLeftEnd = { [weak self, weak host] itemSeconds in
+            guard let self, let host, self.nativeHost === host else { return }
+            self.resumeAfterExternalSeekPastEnd(host: host, itemSeconds: itemSeconds)
+        }
         host.onVideoPresentationRecovery = { [weak self, weak host] action, position in
             guard let self, let host, self.nativeHost === host,
                   self.state == .playing, !self.pictureInPictureActive,

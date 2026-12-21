@@ -163,6 +163,11 @@ the public-API contract.
 
 ### Fixed
 
+- **A seek on the AVPlayer after the end brings the session back (AE#1353, reported by bulai0408).** AVKit's
+  scrubber, the native PiP window or a host holding `currentAVPlayer` could move an ended item back, and the state
+  stayed `.ended`, also while the item played again. Once the item stands more than 1 s from where it ended, the
+  state follows the transport again.
+
 - **An item that dies right after an audio switch revives where the switch was (AE#1338, found by
   JordanDelorme).** The new item failed before its first frame, read position 0, and every revive reloaded it
   from the start, so the title came back far from where the viewer was. It now revives at the position the

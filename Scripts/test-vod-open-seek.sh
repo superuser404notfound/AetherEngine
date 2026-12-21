@@ -25,4 +25,4 @@ SRT
     -t 20 -c:v libx264 -preset ultrafast -pix_fmt yuv420p \
     -g 50 -keyint_min 50 -sc_threshold 0 -bf 3 -b:v 350k \
     -c:a aac -b:a 64k -c:s srt -metadata:s:s:0 language=eng -f matroska "$AETHER_FIXTURE"
-AETHER_VOD_FIXTURE="$AETHER_FIXTURE" swift test --filter VODOpenSeekIntegrationTests
+AETHER_VOD_FIXTURE="$AETHER_FIXTURE" swift test --filter "VODOpenSeekIntegrationTests${AETHER_VOD_TEST:+/$AETHER_VOD_TEST}"

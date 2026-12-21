@@ -63,6 +63,33 @@ struct VODOpenSeekIntegrationTests {
         #expect(OriginRequestBudget.shared.snapshot(for: source)?.peakInflight == 1)
     }
 
+    @Test("AE#1353: a seek made on the AVPlayer after the end brings the session back from .ended",
+          .enabled(if: ProcessInfo.processInfo.environment["AETHER_VOD_FIXTURE"] != nil))
+    func externalSeekAfterEndLeavesEnded() async throws {
+        let origin = try ProbeHTTPTestOrigin(data: fixture())
+        let engine = try AetherEngine()
+        defer { engine.stop(); origin.stop() }
+        var options = LoadOptions()
+        options.suppressDisplayCriteria = true
+        try await engine.load(url: URL(string: "http://127.0.0.1:\(origin.port)/media.mkv")!,
+                              startPosition: 17, options: options)
+        try await waitFor { engine.state == .ended }
+        let player = try #require(engine.currentAVPlayer)
+        var events: [SeekEvent] = []
+        let observer = engine.seekEvents.sink { events.append($0) }
+        defer { observer.cancel() }
+        _ = await player.seek(to: CMTime(seconds: 5, preferredTimescale: 600),
+                              toleranceBefore: .zero, toleranceAfter: .zero)
+        print("ENDED_SEEK state=\(engine.state) phase=\(engine.playbackPhase) clock=\(engine.currentTime) "
+              + "item=\(player.currentTime().seconds) events=\(events)")
+        try await waitFor { engine.state == .paused }
+        #expect(abs(engine.currentTime - 5) < 1)
+        player.play()
+        try await waitFor { engine.state == .playing && engine.currentTime > 6 }
+        print("ENDED_SEEK_PLAY state=\(engine.state) phase=\(engine.playbackPhase) clock=\(engine.currentTime)")
+        try await waitFor { engine.state == .ended }
+    }
+
     @Test("A forward-only VOD ignores saved position, rejects a seek past its resident tail, lands one inside it",
           .enabled(if: ProcessInfo.processInfo.environment["AETHER_VOD_FIXTURE"] != nil))
     func sequentialSourceHasHonestClock() async throws {

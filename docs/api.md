@@ -222,6 +222,8 @@ A read failure on a software live source, including an interrupted verified repl
 
 This is on purpose: a play press racing a host's end card must not quietly restart a finished session (#63/#164).
 
+**A seek on the AVPlayer itself does leave `.ended`** (native route, AE#1353). AVKit's scrubber, the native PiP window, or a host calling `currentAVPlayer.seek(to:)` can move an ended item back. Once the item stands more than 1 s from where it ended, the state follows the transport again: `.paused`, or `.playing` when the player rolls. The next end publishes `.ended` as usual. Before, the session read `.ended` while the item played again.
+
 A VOD **parked at its final frame** without having ended (scrubbed or paused there) is a different case. It does resume: `play()` rewinds to the start first.
 
 The clock stops too, on both backends. `clock.currentTime` and `clock.sourceTime` settle on the last sample and stay there. A progress bar bound to them holds at the end instead of running past `duration`.
@@ -1331,6 +1333,8 @@ The target is shown only for a hold the engine will actually end: after the sess
 - `.deferred`: a seek the session could not take yet. This is where the engine publishes an optimistic `currentTime` for a position nothing has reached.
 - `.remoteCommand`: a skip or a position change from the system (Control Center, the lock screen, the iPhone Remote, AirPods) that the engine carried out itself. That happens on a route where the engine owns Now Playing and `nowPlayingCommandInterceptor` did not take the command. A command the host handles, or one AVKit answers on a route the engine does not own, never shows up here.
 - `.pictureInPicture`: a skip button in the software route's PiP window (`softwarePiPSource`). On the native route AVKit seeks the player itself, and the engine sees no seek.
+
+A seek made directly on the AVPlayer publishes nothing when no producer restart follows: on `remoteBypass`, and on loopback when the target is already loaded. The engine does not infer such seeks from `AVPlayerItem.timeJumpedNotification`. On a paused item it fires with no seek when an output is attached or removed (entering PiP does that), and one seek can fire it twice (AE#1315).
 
 Use it where the moment `$isSeeking` turns false matters. A plain Boolean cannot say whether a seek landed, gave up, or was superseded, and a `.stalled` seek can still land later under the same id.
 
