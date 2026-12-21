@@ -118,3 +118,19 @@ extension EWALanczosSettings {
         }
     }
 }
+
+extension LineArtSettings {
+    /// `aetherctl play --line-art-preset MODE[,SIZE]`, the cases' own names.
+    init?(aetherctlSpec spec: String) {
+        let parts = spec.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+        guard (1...2).contains(parts.count), let mode = Mode(rawValue: parts[0]) else { return nil }
+        let size: Size
+        switch parts.count == 2 ? parts[1] : "small" {
+        case "small": size = .small
+        case "medium": size = .medium
+        case "large": size = .large
+        default: return nil
+        }
+        self.init(mode: mode, size: size)
+    }
+}

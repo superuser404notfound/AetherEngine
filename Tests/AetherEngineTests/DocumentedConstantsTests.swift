@@ -29,6 +29,21 @@ final class DocumentedConstantsTests: XCTestCase {
         assertDocumented("(`4000,2000` is the renderer's pair)", docs)
     }
 
+    /// docs/api.md › `lineArt`: the size table is each rung's multiply-adds against the small upscale alone
+    /// (AE#1317). A regenerated network that changes its cost has to change the table too.
+    func testLineArtCostTableMatchesDocumentation() throws {
+        let docs = try documentation()
+        let unit = Double(LineArtSettings(mode: .upscaleOnly, size: .small).multiplyAdds)
+        func ratio(_ mode: LineArtSettings.Mode, _ size: LineArtSettings.Size) -> String {
+            String(format: "%gx", (Double(LineArtSettings(mode: mode, size: size).multiplyAdds) / unit * 10).rounded() / 10)
+        }
+        for (size, name) in [(LineArtSettings.Size.small, "small"), (.medium, "medium"), (.large, "large")] {
+            XCTAssertEqual(ratio(.restore, size), ratio(.restoreSoft, size))
+            XCTAssertEqual(ratio(.denoise, size), ratio(.upscaleOnly, size))
+            assertDocumented("| `.\(name)` | \(ratio(.restore, size)) | \(ratio(.upscaleOnly, size)) |", docs)
+        }
+    }
+
     /// docs/api.md › `ewaLanczos` states the kernels' limits and libplacebo's values.
     func testEWALanczosLimitsMatchDocumentation() throws {
         let docs = try documentation()

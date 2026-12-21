@@ -36,6 +36,9 @@ struct UpscalePlan: Hashable, Sendable {
     var scaler: UpscaleScaler = .automatic
     /// A `.lanczos` plan's EWA settings (`LoadOptions.ewaLanczos`); nil runs the separable Lanczos-3.
     var ewa: EWALanczosSettings?
+    /// The rung a `.lineArt` plan runs (`LoadOptions.lineArt`, AE#1317); ignored for every other scaler.
+    /// An overrun steps it down (`LineArtSettings.cheaper`).
+    var lineArt = LineArtSettings()
     /// The part of the source this plan scales to the target, nil for all of it. Only a separable
     /// `.lanczos` plan has one (`UpscaleRouteDecision.windowPlan`).
     var window: UpscaleWindow?
@@ -113,17 +116,21 @@ struct UpscaleSizePolicy: Equatable, Sendable {
     var fullHD: Bool
     /// What a Lanczos plan runs: EWA with these settings, or the separable Lanczos-3 when nil.
     var ewa: EWALanczosSettings?
+    /// What a line-art plan runs (`LoadOptions.lineArt`).
+    var lineArt: LineArtSettings
 
-    init(lowResolution: Bool, requested: UpscaleScaler, fullHD: Bool, ewa: EWALanczosSettings? = nil) {
+    init(lowResolution: Bool, requested: UpscaleScaler, fullHD: Bool, ewa: EWALanczosSettings? = nil,
+         lineArt: LineArtSettings = LineArtSettings()) {
         self.lowResolution = lowResolution
         self.requested = requested
         self.fullHD = fullHD
         self.ewa = ewa
+        self.lineArt = lineArt
     }
 
     init(_ options: LoadOptions) {
         self.init(lowResolution: options.upscalesLowResolutionVideo, requested: options.upscaleScaler,
-                  fullHD: options.upscalesFullHDVideo, ewa: options.ewaLanczos)
+                  fullHD: options.upscalesFullHDVideo, ewa: options.ewaLanczos, lineArt: options.lineArt)
     }
 
     /// Line art where it is asked for and the size allows; else Lanczos for a 1080p source under
@@ -184,7 +191,7 @@ enum UpscaleRouteDecision: Equatable {
         display: CGSize, wirelessAirPlayRoute: Bool, demuxedAudioLive: Bool,
         mlScaleFactors: (Int, Int) -> [Float],
         scaler requested: UpscaleScaler = .automatic, isTenBit420: Bool = false, fullHD: Bool = false,
-        ewa: EWALanczosSettings? = nil,
+        ewa: EWALanczosSettings? = nil, lineArt: LineArtSettings = LineArtSettings(),
         stageFailedEarlier: (UpscalePlan) -> Bool = { _ in false }
     ) -> UpscaleRouteDecision {
         guard preference || fullHD else { return .notTaken(.preferenceOff) }
@@ -205,6 +212,9 @@ enum UpscaleRouteDecision: Equatable {
               plan.scaler != .lanczos || plan.scalesUpOnly
         else { return .notTaken(.displayNotLarger) }
         plan.ewa = plan.ewaAboveSD(ewa)
+        // Only a line-art plan carries the rung: `UpscaleFailureMemory` matches plans by equality, and a
+        // remembered Lanczos failure must not stop matching because the host changed an unrelated option.
+        if plan.scaler == .lineArt { plan.lineArt = lineArt }
         guard scaler != .automatic || buildsAutomaticStage else { return .notTaken(.stageNotBuilt) }
         // Any wireless AirPlay route, not only a receiver that shows video: the stage moves a session the
         // native path would play onto the software path, and there the sound goes to the speakers alone.
@@ -516,12 +526,21 @@ enum UpscaleFailureMemory {
     nonisolated(unsafe) private static var failed: Set<Entry> = []
 
     static func record(_ plan: UpscalePlan, frameRate: Double?) {
-        lock.lock(); failed.insert(Entry(plan: plan, frameRate: frameRate)); lock.unlock()
+        lock.lock(); failed.insert(Entry(plan: key(plan), frameRate: frameRate)); lock.unlock()
+    }
+
+    /// The line-art rung is left out (AE#1317): a stage that failed on one rung fails on the others, and
+    /// the rung a session runs moves with its overruns, which `LineArtCostMemory` keeps.
+    private static func key(_ plan: UpscalePlan) -> UpscalePlan {
+        var key = plan
+        key.lineArt = LineArtSettings()
+        return key
     }
 
     /// 1% slack, so 23.976 counts as at least as fast as 24.
     static func contains(_ plan: UpscalePlan, frameRate: Double?) -> Bool {
         lock.lock(); defer { lock.unlock() }
+        let plan = key(plan)
         return failed.contains { entry in
             guard entry.plan == plan else { return false }
             guard let failedAt = entry.frameRate, let frameRate else { return true }
@@ -538,17 +557,16 @@ enum UpscaleFailureMemory {
 
 /// Here and not beside `FrameUpscaler` because the load reads it on every platform, the simulator included,
 /// where the stage itself is not built.
-/// Line-art overruns seen in this process, per rung: a later source at least as large, at a frame interval
-/// no longer, would overrun again. A restore overrun starts later stages without the restore pass, an
-/// upscale overrun makes the load decide for the automatic scaler instead (AE#1039).
+/// Line-art overruns seen in this process (AE#1039, AE#1317). Each one names the rung that overran by its
+/// cost (`LineArtSettings.multiplyAdds`), so it covers every rung at least as heavy, for a later source at
+/// least as large at a frame interval no longer. A stage starts on the first rung of its ladder no overrun
+/// covers (`startingRung`); when every rung is covered, the load decides for the fallback scaler instead.
 ///
 /// An overrun counts for later stages only once it happened twice (`strikesToRemember`). One window over
 /// budget can be the device rather than the stage: a GPU still clocked down after a pause, a burst of other
 /// GPU work, a thermal dip. That costs the stage it happened in, and the next stage tries again; a stage
 /// that cannot keep up overruns there too and is then remembered.
 enum LineArtCostMemory {
-    enum Rung: Sendable { case restore, upscale }
-
     /// Overruns of a stage this one covers before a later stage starts on the fallback.
     static let strikesToRemember = 2
 
@@ -556,58 +574,88 @@ enum LineArtCostMemory {
         var width: Int, height: Int
         var frameInterval: Double
         var meanMs: Double
+        /// The cost per pixel of what overran: a line-art rung's multiply-adds. 0 for a ledger whose
+        /// entries all cost the same per pixel (`EWACostMemory` folds its cost into the pixels).
+        var work = 0
         /// How often an overrun this entry stands for was recorded.
         var strikes = 1
         var pixels: Int { width * height }
 
+        init(width: Int, height: Int, frameInterval: Double, meanMs: Double, work: Int = 0, strikes: Int = 1) {
+            self.width = width
+            self.height = height
+            self.frameInterval = frameInterval
+            self.meanMs = meanMs
+            self.work = work
+            self.strikes = strikes
+        }
+
         /// 1% slack, so 24 fps counts as at least as fast as 23.976.
-        func covers(pixels other: Int, frameInterval interval: Double) -> Bool {
-            other >= pixels && interval <= frameInterval * 1.01
+        func covers(pixels other: Int, frameInterval interval: Double, work otherWork: Int = 0) -> Bool {
+            other >= pixels && interval <= frameInterval * 1.01 && otherWork >= work
+        }
+
+        /// This entry takes `other`'s strike: the same work, on at most as many pixels at an interval at
+        /// least as long. Strikes stay per work level, as they were per rung: a stage that walks down its
+        /// whole ladder in one session is one strike on each rung, not several on the lowest.
+        func standsFor(_ other: Overrun) -> Bool {
+            pixels <= other.pixels && frameInterval >= other.frameInterval && work == other.work
         }
     }
 
     private static let lock = NSLock()
-    nonisolated(unsafe) private static var overruns: [Rung: [Overrun]] = [:]
+    nonisolated(unsafe) private static var overruns: [Overrun] = []
 
-    static func record(_ overrun: Overrun, rung: Rung) {
+    /// `rung` overran on `plan`'s source at `frameInterval`.
+    static func record(plan: UpscalePlan, rung: LineArtSettings, frameInterval: Double, meanMs: Double) {
         lock.lock(); defer { lock.unlock() }
-        var list = overruns[rung] ?? []
-        record(overrun, into: &list)
-        overruns[rung] = list
+        record(Overrun(width: plan.sourceWidth, height: plan.sourceHeight, frameInterval: frameInterval,
+                       meanMs: meanMs, work: rung.multiplyAdds), into: &overruns)
     }
 
     /// The strike rule every overrun ledger shares (this one and `EWACostMemory`).
     static func record(_ overrun: Overrun, into list: inout [Overrun]) {
         // One already standing for this one (as light and as slow, or lighter and slower) takes the strike.
-        if let i = list.firstIndex(where: { $0.pixels <= overrun.pixels && $0.frameInterval >= overrun.frameInterval }) {
+        if let i = list.firstIndex(where: { $0.standsFor(overrun) }) {
             list[i].strikes += 1
             return
         }
         // Entries this one stands for give it their strikes.
-        let carried = list.filter { $0.pixels >= overrun.pixels && $0.frameInterval <= overrun.frameInterval }
-            .reduce(0) { $0 + $1.strikes }
-        list.removeAll { $0.pixels >= overrun.pixels && $0.frameInterval <= overrun.frameInterval }
+        let carried = list.filter { overrun.standsFor($0) }.reduce(0) { $0 + $1.strikes }
+        list.removeAll { overrun.standsFor($0) }
         var entry = overrun
         entry.strikes = max(overrun.strikes, 1) + carried
         list.append(entry)
     }
 
-    /// The remembered entry of `list` covering `pixels` at `frameInterval` (unknown counts as covered by any
-    /// rate, like `UpscaleFailureMemory`).
-    static func remembered(in list: [Overrun], pixels: Int, frameInterval: Double?) -> Overrun? {
+    /// The remembered entry of `list` covering `pixels` of `work` at `frameInterval` (unknown counts as
+    /// covered by any rate, like `UpscaleFailureMemory`).
+    static func remembered(in list: [Overrun], pixels: Int, frameInterval: Double?, work: Int = 0) -> Overrun? {
         list.first { o in
             guard o.strikes >= strikesToRemember else { return false }
-            guard let frameInterval else { return pixels >= o.pixels }
-            return o.covers(pixels: pixels, frameInterval: frameInterval)
+            guard let frameInterval else { return pixels >= o.pixels && work >= o.work }
+            return o.covers(pixels: pixels, frameInterval: frameInterval, work: work)
         }
     }
 
-    /// The overrun of `rung` covering a line-art plan for this source at `frameInterval` (unknown counts as
-    /// covered by any rate, like `UpscaleFailureMemory`).
-    static func overrun(covering plan: UpscalePlan, frameInterval: Double?, rung: Rung) -> Overrun? {
+    /// The overrun covering `rung` on `plan`'s source at `frameInterval`, nil when it may run.
+    static func overrun(covering plan: UpscalePlan, rung: LineArtSettings, frameInterval: Double?) -> Overrun? {
         lock.lock(); defer { lock.unlock() }
-        return remembered(in: overruns[rung] ?? [], pixels: plan.sourceWidth * plan.sourceHeight,
-                          frameInterval: frameInterval)
+        return remembered(in: overruns, pixels: plan.sourceWidth * plan.sourceHeight, frameInterval: frameInterval,
+                          work: rung.multiplyAdds)
+    }
+
+    /// The first rung of `plan.lineArt`'s ladder no overrun covers, nil when every rung is (the load then
+    /// falls back), and the overrun that moved it below the requested rung, if one did.
+    static func startingRung(for plan: UpscalePlan, frameInterval: Double?) -> (rung: LineArtSettings?, overrun: Overrun?) {
+        var moved: Overrun?
+        for rung in plan.lineArt.ladder {
+            guard let overrun = overrun(covering: plan, rung: rung, frameInterval: frameInterval) else {
+                return (rung, moved)
+            }
+            moved = moved ?? overrun
+        }
+        return (nil, moved)
     }
 
     static func reset() {

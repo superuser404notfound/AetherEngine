@@ -224,6 +224,11 @@ struct PerFrameBenchmark {
         case ewaLanczos720 = "upscale: 720p to 2160p, EWA Lanczos, wall time"
         case lineArt1080 = "upscale: 1080p to 2160p, line art, wall time"
         case lineArtRestore1080 = "upscale: 1080p to 2160p, line art with restore, wall time"
+        case lineArtUpscaleM1080 = "upscale: 1080p to 2160p, line art M, wall time"
+        case lineArtRestoreM1080 = "upscale: 1080p to 2160p, line art M with restore, wall time"
+        case lineArtUpscaleL1080 = "upscale: 1080p to 2160p, line art L, wall time"
+        case lineArtRestoreL1080 = "upscale: 1080p to 2160p, line art L with restore, wall time"
+        case lineArtRestoreL720 = "upscale: 720p to 2160p, line art L with restore, wall time"
         case lanczos1080 = "upscale: 1080p to 2160p, Lanczos, wall time"
         case ewaLanczos1080 = "upscale: 1080p to 2160p, EWA Lanczos, wall time"
         case ewaLanczosCropped = "upscale: 1916x1036 to 2160p, EWA Lanczos, wall time"
@@ -234,8 +239,10 @@ struct PerFrameBenchmark {
             switch self {
             case .automatic480, .lanczos480, .ewaLanczos480:
                 return SourceGeometry(width: 720, height: 480, sarNum: 32, sarDen: 27)
-            case .automatic720, .lanczos720, .ewaLanczos720: return SourceGeometry(width: 1280, height: 720, sarNum: 1, sarDen: 1)
-            case .lineArt1080, .lineArtRestore1080, .lanczos1080, .ewaLanczos1080:
+            case .automatic720, .lanczos720, .ewaLanczos720, .lineArtRestoreL720:
+                return SourceGeometry(width: 1280, height: 720, sarNum: 1, sarDen: 1)
+            case .lineArt1080, .lineArtRestore1080, .lineArtUpscaleM1080, .lineArtRestoreM1080, .lineArtUpscaleL1080,
+                 .lineArtRestoreL1080, .lanczos1080, .ewaLanczos1080:
                 return SourceGeometry(width: 1920, height: 1080, sarNum: 1, sarDen: 1)
             case .ewaLanczosCropped: return SourceGeometry(width: 1916, height: 1036, sarNum: 1, sarDen: 1)
             case .ewaLanczosAnyRatio: return SourceGeometry(width: 1904, height: 800, sarNum: 1, sarDen: 1)
@@ -243,7 +250,8 @@ struct PerFrameBenchmark {
         }
         var scaler: UpscaleScaler {
             switch self {
-            case .lineArt1080, .lineArtRestore1080: return .lineArt
+            case .lineArt1080, .lineArtRestore1080, .lineArtUpscaleM1080, .lineArtRestoreM1080, .lineArtUpscaleL1080,
+                 .lineArtRestoreL1080, .lineArtRestoreL720: return .lineArt
             case .lanczos480, .ewaLanczos480, .lanczos720, .ewaLanczos720,
                  .lanczos1080, .ewaLanczos1080, .ewaLanczosCropped, .ewaLanczosAnyRatio: return .lanczos
             case .automatic480, .automatic720: return .automatic
@@ -258,6 +266,17 @@ struct PerFrameBenchmark {
             case .ewaLanczos480, .ewaLanczos720, .ewaLanczos1080, .ewaLanczosCropped, .ewaLanczosAnyRatio:
                 return EWALanczosSettings()
             default: return nil
+            }
+        }
+        /// The line-art rung (AE#1317): mode A ("with restore") or the bare upscale, by size.
+        var lineArt: LineArtSettings {
+            switch self {
+            case .lineArtRestore1080: return LineArtSettings(mode: .restore, size: .small)
+            case .lineArtUpscaleM1080: return LineArtSettings(mode: .upscaleOnly, size: .medium)
+            case .lineArtRestoreM1080: return LineArtSettings(mode: .restore, size: .medium)
+            case .lineArtUpscaleL1080: return LineArtSettings(mode: .upscaleOnly, size: .large)
+            case .lineArtRestoreL1080, .lineArtRestoreL720: return LineArtSettings(mode: .restore, size: .large)
+            default: return LineArtSettings(mode: .upscaleOnly, size: .small)
             }
         }
     }
@@ -281,9 +300,10 @@ struct PerFrameBenchmark {
                                          format: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
         else { return Self.skipped(name, "no plan or no \(source.width)x\(source.height) NV12 buffer") }
         plan.ewa = upscaleCase.ewa
+        plan.lineArt = upscaleCase.lineArt
         let stage: UpscaleBenchmarkStage
         do {
-            stage = try UpscaleBenchmarkStage(plan: plan, restores: upscaleCase == .lineArtRestore1080)
+            stage = try UpscaleBenchmarkStage(plan: plan)
             // The first frame: VT super resolution can report support and still refuse every pass
             // (GitHub's macOS VMs, the A12 Apple TV on tvOS 27.2).
             _ = try stage.process(frame)
@@ -317,7 +337,7 @@ struct PerFrameBenchmark {
         var steps = ["\(plan.sourceWidth)x\(plan.sourceHeight)"]
         switch plan.scaler {
         case .lineArt:
-            steps.append("line art \(plan.mlOutputWidth)x\(plan.mlOutputHeight)")
+            steps.append("line art \(plan.lineArt.logName) \(plan.mlOutputWidth)x\(plan.mlOutputHeight)")
             if plan.mlOutputWidth != plan.targetWidth || plan.mlOutputHeight != plan.targetHeight {
                 steps.append("bilinear \(plan.targetWidth)x\(plan.targetHeight)")
             }

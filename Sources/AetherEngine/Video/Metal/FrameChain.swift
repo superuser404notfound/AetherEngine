@@ -296,24 +296,32 @@ final class ToneMapStage: FrameChainStage {
     }
 }
 
-/// The line-art scaler (`LineArtShaderSource`, Anime4K): with `restores`, its "mode A" in the small size:
-/// Clamp_Highlights statistics of the input, Restore CNN (S) on the input, then Upscale CNN x2 (S) on the
-/// restored picture, whose depth-to-space step adds the bilinear restored picture and is clamped to the
-/// input's local luma maximum. Without `restores`, Upscale CNN x2 (S) alone. As the last stage of a chain whose
-/// target is exactly twice its input, the depth-to-space step writes the output planes directly
-/// (`frameChainLineArtOutput`): no 2x RGB texture. On an A15, 1080p to 2160p back to back: 8.6 ms upscale
-/// alone (13.5 ms through a 2x texture), 15.6 ms with restore and clamp.
+/// The line-art scaler (AE#1039, AE#1317): one rung of Anime4K (`LineArtSettings`), its networks from
+/// `LineArtNetwork`. With a restore network (modes A and B) it runs the Clamp_Highlights statistics of the
+/// input, the restore network on the input, then the upscale network on the restored picture; `.denoise`
+/// runs the statistics and the denoising upscale network; `.upscaleOnly` the upscale network alone. The
+/// depth-to-space step adds the bilinear picture it built on, clamped to the input's local luma maximum
+/// where the mode clamps. As the last stage of a chain whose target is exactly twice its input, that step
+/// writes the output planes directly (`frameChainLineArtOutput`): no 2x RGB texture. On an A15, 1080p to
+/// 2160p back to back: 8.6 ms for the small upscale alone (13.5 ms through a 2x texture), 15.6 ms with
+/// the small restore and the clamp.
 @available(tvOS 26, iOS 26, macOS 26, visionOS 26, *)
 final class LineArtStage: FrameChainStage {
-    let restores: Bool
-    private var convolutions: [MTLComputePipelineState] = []
-    private var restoreConvolutions: [MTLComputePipelineState] = []
+    /// One pass with its textures resolved: nil in `inputs` is the network's input, bound per frame.
+    private struct BoundPass {
+        let pipeline: MTLComputePipelineState
+        let inputs: [MTLTexture?]
+        let output: MTLTexture
+    }
+
+    let settings: LineArtSettings
+    private var restorePasses: [BoundPass] = []
+    private var upscalePasses: [BoundPass] = []
+    private var residuals: [MTLTexture] = []
     private var depthToSpace: MTLComputePipelineState?
     private var directOutput: MTLComputePipelineState?
     private var clampStats: (MTLComputePipelineState, MTLComputePipelineState)?
     private var clampApply: MTLComputePipelineState?
-    private var features: [MTLTexture] = []
-    private var restoreFeatures: [MTLTexture] = []
     private var restored: MTLTexture?
     private var statsRows: MTLTexture?
     private var stats: MTLTexture?
@@ -324,71 +332,130 @@ final class LineArtStage: FrameChainStage {
     /// True when the stage writes the chain's output itself.
     private(set) var writesOutputDirectly = false
 
-    init(restores: Bool = true) {
-        self.restores = restores
+    init(settings: LineArtSettings = LineArtSettings()) {
+        self.settings = settings
     }
 
     func prepare(io: MetalFrameIO, kernels: FrameChainKernels, input: (Int, Int), finalTarget: (Int, Int)?) throws -> (Int, Int) {
         self.io = io
         let device = io.device
-        convolutions = kernels.lineArtConvolutions
-        depthToSpace = kernels.lineArtDepthToSpace
-        directOutput = restores ? kernels.lineArtOutputClamped : kernels.lineArtOutput
-        features = try convolutions.map { _ in try FrameChain.texture(device, input.0, input.1) }
-        if restores {
-            restoreConvolutions = kernels.restoreConvolutions
+        let upscale = try LineArtKernels.shared(settings.upscaleNetwork, device: device)
+        guard let d2s = upscale.depthToSpace, [1, 3].contains(upscale.network.residuals.count) else {
+            throw FrameChain.Failure("line-art network \(upscale.network.name) has no depth-to-space step")
+        }
+        let colour = upscale.network.residuals.count == 3
+        depthToSpace = d2s
+        directOutput = kernels.lineArtOutput(clamps: settings.clampsHighlights, colourResidual: colour)
+        // AE#1317: mode A large at 1080p held 17 feature textures of 16.6 MB each. A texture no later pass
+        // reads goes back to this pool, and the upscale network takes over what the restore one left, so
+        // the same rung now needs 5.
+        var pool: [MTLTexture] = []
+        if let network = settings.restoreNetwork {
+            let restore = try LineArtKernels.shared(network, device: device)
+            let r = try FrameChain.texture(device, input.0, input.1)
+            restored = r
+            restorePasses = try Self.bind(restore, main: r, size: input, device: device, pool: &pool).passes
+        }
+        let bound = try Self.bind(upscale, main: nil, size: input, device: device, pool: &pool)
+        upscalePasses = bound.passes
+        residuals = try upscale.network.residuals.map { name in
+            guard let t = bound.features[name] else { throw FrameChain.Failure("residual \(name) is never written") }
+            return t
+        }
+        if settings.clampsHighlights {
             clampStats = (kernels.clampStatsRows, kernels.clampStatsColumns)
             clampApply = kernels.clampHighlights
-            restoreFeatures = try (0..<3).map { _ in try FrameChain.texture(device, input.0, input.1) }
-            restored = try FrameChain.texture(device, input.0, input.1)
             statsRows = try FrameChain.texture(device, input.0, input.1)
             stats = try FrameChain.texture(device, input.0, input.1)
         }
         writesOutputDirectly = finalTarget.map { $0 == (input.0 * 2, input.1 * 2) } ?? false
         if !writesOutputDirectly {
             output = try FrameChain.texture(device, input.0 * 2, input.1 * 2)
-            if restores { clamped = try FrameChain.texture(device, input.0 * 2, input.1 * 2) }
+            if settings.clampsHighlights { clamped = try FrameChain.texture(device, input.0 * 2, input.1 * 2) }
         }
         return (input.0 * 2, input.1 * 2)
     }
 
-    /// The statistics and the restore pass when `restores`, then the upscale convolutions; returns the
-    /// picture the depth-to-space step builds on and the last feature texture.
-    private func encodeNetworks(_ encoder: MTLComputeCommandEncoder, input: MTLTexture, io: MetalFrameIO) -> (MTLTexture, MTLTexture) {
-        var base = input
-        if restores, let clampStats, let statsRows, let stats, let restored, restoreConvolutions.count == 4 {
-            let grid = (input.width, input.height)
+    /// Resolves every pass's bindings. A pass that writes `MAIN` writes `main` (a restore network's
+    /// output). Each feature takes a texture from `pool` or a new one, and gives it back after the last pass
+    /// that reads it; residuals stay, the depth-to-space step reads them. The encoder runs its dispatches
+    /// in order, so a pass may write a texture an earlier pass only read.
+    private static func bind(_ kernels: LineArtKernels, main: MTLTexture?, size: (Int, Int), device: MTLDevice,
+                             pool: inout [MTLTexture]) throws -> (passes: [BoundPass], features: [String: MTLTexture]) {
+        let passes = kernels.network.passes
+        let kept = Set(kernels.network.residuals)
+        var lastRead: [String: Int] = [:]
+        for (index, pass) in passes.enumerated() {
+            for name in pass.inputs where name != "MAIN" { lastRead[name] = index }
+        }
+        var features: [String: MTLTexture] = [:]
+        func texture(_ name: String) throws -> MTLTexture {
+            guard let t = features[name] else { throw FrameChain.Failure("texture \(name) is read before it is written") }
+            return t
+        }
+        var bound: [BoundPass] = []
+        for (index, (pass, pipeline)) in zip(passes, kernels.passes).enumerated() {
+            let inputs = try pass.inputs.map { $0 == "MAIN" ? nil : try texture($0) }
+            let output: MTLTexture
+            if pass.output == "MAIN" {
+                guard let main else { throw FrameChain.Failure("\(pass.kernel) writes the input") }
+                output = main
+            } else {
+                guard features[pass.output] == nil else { throw FrameChain.Failure("\(pass.output) is written twice") }
+                output = try pool.popLast() ?? FrameChain.texture(device, size.0, size.1)
+                features[pass.output] = output
+            }
+            bound.append(BoundPass(pipeline: pipeline, inputs: inputs, output: output))
+            for name in Set(pass.inputs) where name != "MAIN" && !kept.contains(name) && lastRead[name] == index {
+                if let t = features[name] { pool.append(t) }
+            }
+            if pass.output != "MAIN", lastRead[pass.output] == nil, !kept.contains(pass.output) { pool.append(output) }
+        }
+        return (bound, features)
+    }
+
+    private static func run(_ passes: [BoundPass], main: MTLTexture, _ encoder: MTLComputeCommandEncoder, io: MetalFrameIO) {
+        for pass in passes {
+            FrameChain.dispatch(encoder, pass.pipeline, textures: pass.inputs.map { $0 ?? main } + [pass.output],
+                                grid: (pass.output.width, pass.output.height), io: io)
+        }
+    }
+
+    /// The statistics where the mode clamps, the restore network where it has one, then the upscale
+    /// convolutions; returns the picture the depth-to-space step builds on.
+    private func encodeNetworks(_ encoder: MTLComputeCommandEncoder, input: MTLTexture, io: MetalFrameIO) -> MTLTexture {
+        let grid = (input.width, input.height)
+        if let clampStats, let statsRows, let stats {
             FrameChain.dispatch(encoder, clampStats.0, textures: [input, statsRows], grid: grid, io: io)
             FrameChain.dispatch(encoder, clampStats.1, textures: [statsRows, stats], grid: grid, io: io)
-            let r = restoreFeatures
-            FrameChain.dispatch(encoder, restoreConvolutions[0], textures: [input, r[0]], grid: grid, io: io)
-            FrameChain.dispatch(encoder, restoreConvolutions[1], textures: [r[0], r[1]], grid: grid, io: io)
-            FrameChain.dispatch(encoder, restoreConvolutions[2], textures: [r[1], r[2]], grid: grid, io: io)
-            FrameChain.dispatch(encoder, restoreConvolutions[3], textures: [input, r[2], restored], grid: grid, io: io)
+        }
+        var base = input
+        if let restored {
+            Self.run(restorePasses, main: input, encoder, io: io)
             base = restored
         }
-        var previous = base
-        for (pipeline, feature) in zip(convolutions, features) {
-            FrameChain.dispatch(encoder, pipeline, textures: [previous, feature], grid: (feature.width, feature.height), io: io)
-            previous = feature
-        }
-        return (base, previous)
+        Self.run(upscalePasses, main: base, encoder, io: io)
+        return base
     }
 
     func encode(_ encoder: MTLComputeCommandEncoder, input: MTLTexture) -> MTLTexture {
         guard let depthToSpace, let output, let io else { return input }
-        let (base, last) = encodeNetworks(encoder, input: input, io: io)
-        FrameChain.dispatch(encoder, depthToSpace, textures: [base, last, output], grid: (output.width, output.height), io: io)
-        guard restores, let clampApply, let stats, let clamped else { return output }
+        let base = encodeNetworks(encoder, input: input, io: io)
+        FrameChain.dispatch(encoder, depthToSpace, textures: [base] + residuals + [output],
+                            grid: (output.width, output.height), io: io)
+        guard let clampApply, let stats, let clamped else { return output }
         FrameChain.dispatch(encoder, clampApply, textures: [output, stats, clamped], grid: (clamped.width, clamped.height), io: io)
         return clamped
     }
 
     func encodeFinal(_ encoder: MTLComputeCommandEncoder, input: MTLTexture, luma: MTLTexture, chroma: MTLTexture) -> Bool {
-        guard writesOutputDirectly, let directOutput, let io else { return false }
-        let (base, last) = encodeNetworks(encoder, input: input, io: io)
-        var textures = [base, last, luma, chroma]
-        if restores, let stats { textures.append(stats) }
+        guard writesOutputDirectly, let directOutput, let io, let first = residuals.first else { return false }
+        let base = encodeNetworks(encoder, input: input, io: io)
+        // Slots as `frameChainLineArtOutput` declares them; 4 holds the statistics only where the mode
+        // clamps, and any texture fills it for a colour residual without them (the kernel leaves it unread).
+        var textures = [base, first, luma, chroma]
+        if stats != nil || residuals.count == 3 { textures.append(stats ?? base) }
+        if residuals.count == 3 { textures += residuals[1...] }
         FrameChain.dispatch(encoder, directOutput, textures: textures, grid: (input.width, input.height), io: io)
         return true
     }
@@ -438,11 +505,8 @@ final class FrameChainKernels: @unchecked Sendable {
     let roundTripToneMapped: MTLComputePipelineState
     let roundTripWideToneMapped: MTLComputePipelineState
     let toneMap: MTLComputePipelineState
-    let lineArtConvolutions: [MTLComputePipelineState]
-    let lineArtDepthToSpace: MTLComputePipelineState
-    let lineArtOutput: MTLComputePipelineState
-    let lineArtOutputClamped: MTLComputePipelineState
-    let restoreConvolutions: [MTLComputePipelineState]
+    /// `frameChainLineArtOutput` by its function constants, indexed `clamps * 2 + colourResidual`.
+    private let lineArtOutputs: [MTLComputePipelineState]
     let clampStatsRows: MTLComputePipelineState
     let clampStatsColumns: MTLComputePipelineState
     let clampHighlights: MTLComputePipelineState
@@ -452,13 +516,9 @@ final class FrameChainKernels: @unchecked Sendable {
     private init(toRGB: MTLComputePipelineState, toYCbCr: MTLComputePipelineState, roundTrip: MTLComputePipelineState,
                  roundTripWide: MTLComputePipelineState, roundTripToneMapped: MTLComputePipelineState,
                  roundTripWideToneMapped: MTLComputePipelineState, toneMap: MTLComputePipelineState,
-                 lineArtConvolutions: [MTLComputePipelineState], lineArtDepthToSpace: MTLComputePipelineState,
-                 lineArtOutput: MTLComputePipelineState, lineArtOutputClamped: MTLComputePipelineState,
-                 restoreConvolutions: [MTLComputePipelineState], clampStatsRows: MTLComputePipelineState,
+                 lineArtOutputs: [MTLComputePipelineState], clampStatsRows: MTLComputePipelineState,
                  clampStatsColumns: MTLComputePipelineState, clampHighlights: MTLComputePipelineState) {
-        self.lineArtOutput = lineArtOutput
-        self.lineArtOutputClamped = lineArtOutputClamped
-        self.restoreConvolutions = restoreConvolutions
+        self.lineArtOutputs = lineArtOutputs
         self.clampStatsRows = clampStatsRows
         self.clampStatsColumns = clampStatsColumns
         self.clampHighlights = clampHighlights
@@ -469,8 +529,12 @@ final class FrameChainKernels: @unchecked Sendable {
         self.roundTripToneMapped = roundTripToneMapped
         self.roundTripWideToneMapped = roundTripWideToneMapped
         self.toneMap = toneMap
-        self.lineArtConvolutions = lineArtConvolutions
-        self.lineArtDepthToSpace = lineArtDepthToSpace
+    }
+
+    /// The line-art stage's direct output kernel: with the highlight clamp, and with one residual per
+    /// colour channel (the L networks) instead of one for all three.
+    func lineArtOutput(clamps: Bool, colourResidual: Bool) -> MTLComputePipelineState {
+        lineArtOutputs[(clamps ? 2 : 0) + (colourResidual ? 1 : 0)]
     }
 
     /// The device's kernels, compiled on first use; a failed build is kept for a minute and rethrown.
@@ -479,7 +543,8 @@ final class FrameChainKernels: @unchecked Sendable {
     }
 
     private static func compile(_ device: MTLDevice) throws -> FrameChainKernels {
-        /// `constants` are bool function constants by index: 0 `clampsHighlights`, 1 `toneMapsInRoundTrip`.
+        /// `constants` are bool function constants by index: 0 `clampsHighlights`, 1 `toneMapsInRoundTrip`,
+        /// 2 `colourResidual`.
         func pipeline(_ library: MTLLibrary, _ name: String, constants: [Int: Bool] = [:]) throws -> MTLComputePipelineState {
             let function: MTLFunction?
             if !constants.isEmpty {
@@ -496,7 +561,6 @@ final class FrameChainKernels: @unchecked Sendable {
             return try device.makeComputePipelineState(function: function)
         }
         let chain = try device.makeLibrary(source: FrameChainShaderSource.source, options: nil)
-        let lineArt = try device.makeLibrary(source: LineArtShaderSource.source, options: nil)
         return FrameChainKernels(
             toRGB: try pipeline(chain, "frameChainToRGB"), toYCbCr: try pipeline(chain, "frameChainToYCbCr"),
             roundTrip: try pipeline(chain, "frameChainRoundTrip", constants: [1: false]),
@@ -504,11 +568,9 @@ final class FrameChainKernels: @unchecked Sendable {
             roundTripToneMapped: try pipeline(chain, "frameChainRoundTrip", constants: [1: true]),
             roundTripWideToneMapped: try pipeline(chain, "frameChainRoundTripWide", constants: [1: true]),
             toneMap: try pipeline(chain, "frameChainToneMap"),
-            lineArtConvolutions: try LineArtShaderSource.convolutionKernels.map { try pipeline(lineArt, $0) },
-            lineArtDepthToSpace: try pipeline(lineArt, LineArtShaderSource.depthToSpaceKernel),
-            lineArtOutput: try pipeline(chain, "frameChainLineArtOutput", constants: [0: false]),
-            lineArtOutputClamped: try pipeline(chain, "frameChainLineArtOutput", constants: [0: true]),
-            restoreConvolutions: try LineArtShaderSource.restoreKernels.map { try pipeline(lineArt, $0) },
+            lineArtOutputs: try [(false, false), (false, true), (true, false), (true, true)].map { clamps, colour in
+                try pipeline(chain, "frameChainLineArtOutput", constants: [0: clamps, 2: colour])
+            },
             clampStatsRows: try pipeline(chain, "frameChainClampStatsRows"),
             clampStatsColumns: try pipeline(chain, "frameChainClampStatsColumns"),
             clampHighlights: try pipeline(chain, "frameChainClampHighlights"))
@@ -752,17 +814,21 @@ enum FrameChainShaderSource {
     }
 
     constant bool clampsHighlights [[function_constant(0)]];
+    constant bool colourResidual [[function_constant(2)]];
 
     // The line-art stage's depth-to-space step written straight to the output planes, for a target exactly
     // twice the source: one thread per source sample X writes its 2x2 output block. Each output sample is
     // the bilinear source at its centre (a quarter sample from X) plus its residual channel, as
-    // lineArtDepthToSpace computes it, clamped to the highlight statistics when that variant is built.
+    // the network's depth-to-space kernel computes it, clamped to the highlight statistics when that variant
+    // is built. The L networks end in one residual texture per colour channel (colourResidual).
     kernel void frameChainLineArtOutput(constant FrameChainColorParams &p [[buffer(0)]],
                                         texture2d<half, access::read> rgbTex [[texture(0)]],
                                         texture2d<half, access::read> residual [[texture(1)]],
                                         texture2d<float, access::write> yTex [[texture(2)]],
                                         texture2d<float, access::write> cTex [[texture(3)]],
                                         texture2d<half, access::sample> stats [[texture(4), function_constant(clampsHighlights)]],
+                                        texture2d<half, access::read> residualG [[texture(5), function_constant(colourResidual)]],
+                                        texture2d<half, access::read> residualB [[texture(6), function_constant(colourResidual)]],
                                         uint2 gid [[thread_position_in_grid]]) {
         constexpr sampler bilinear(coord::normalized, address::clamp_to_edge, filter::linear);
         float2 outSize = float2(rgbTex.get_width() * 2, rgbTex.get_height() * 2);
@@ -775,6 +841,8 @@ enum FrameChainShaderSource {
             }
         }
         half4 r = residual.read(gid);
+        half4 rg = r, rb = r;
+        if (colourResidual) { rg = residualG.read(gid); rb = residualB.read(gid); }
         float3 w = float3(p.kr, 1.0 - p.kr - p.kb, p.kb);
         float3 sum = float3(0.0);
         for (uint k = 0; k < 4; k++) {
@@ -782,7 +850,7 @@ enum FrameChainShaderSource {
             uint sx = i == 0 ? 0 : 2, sy = j == 0 ? 0 : 2;
             float3 a = n[4] * 0.75 + n[3 + sx] * 0.25;
             float3 b = n[sy * 3 + 1] * 0.75 + n[sy * 3 + sx] * 0.25;
-            float3 rgb = a * 0.75 + b * 0.25 + float(r[k]);
+            float3 rgb = a * 0.75 + b * 0.25 + float3(float(r[k]), float(rg[k]), float(rb[k]));
             if (clampsHighlights) {
                 float2 uv = (float2(gid * 2 + uint2(i, j)) + 0.5) / outSize;
                 rgb = clampHighlight(rgb, float(stats.sample(bilinear, uv).r));

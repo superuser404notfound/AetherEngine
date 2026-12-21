@@ -31,6 +31,11 @@ struct PerFrameBenchmarkReportsEveryCaseTests {
             "upscale: 720p to 2160p, EWA Lanczos, wall time",
             "upscale: 1080p to 2160p, line art, wall time",
             "upscale: 1080p to 2160p, line art with restore, wall time",
+            "upscale: 1080p to 2160p, line art M, wall time",
+            "upscale: 1080p to 2160p, line art M with restore, wall time",
+            "upscale: 1080p to 2160p, line art L, wall time",
+            "upscale: 1080p to 2160p, line art L with restore, wall time",
+            "upscale: 720p to 2160p, line art L with restore, wall time",
             "upscale: 1080p to 2160p, Lanczos, wall time",
             "upscale: 1080p to 2160p, EWA Lanczos, wall time",
             "upscale: 1916x1036 to 2160p, EWA Lanczos, wall time",
@@ -60,8 +65,10 @@ struct PerFrameBenchmarkReportsEveryCaseTests {
     @Test func issue957UpscaleCasesUsePlaybackPlans() throws {
         typealias Case = PerFrameBenchmark.UpscaleCase
         func plan(_ c: Case, factors: [Float]) throws -> UpscalePlan {
-            try #require(UpscaleRouteDecision.makePlan(source: c.source, display: PerFrameBenchmark.upscaleDisplay,
-                                                       mlScaleFactors: { _, _ in factors }, scaler: c.scaler))
+            var p = try #require(UpscaleRouteDecision.makePlan(source: c.source, display: PerFrameBenchmark.upscaleDisplay,
+                                                               mlScaleFactors: { _, _ in factors }, scaler: c.scaler))
+            p.lineArt = c.lineArt
+            return p
         }
         #expect(PerFrameBenchmark.describe(try plan(.automatic720, factors: [2]))
                 == "1280x720 -> ML 2x 2560x1440 -> Lanczos 3840x2160")
@@ -71,7 +78,7 @@ struct PerFrameBenchmarkReportsEveryCaseTests {
         #expect(PerFrameBenchmark.describe(try plan(.automatic480, factors: [3, 2]))
                 == "720x480 -> ML 3x 2160x1440 -> Lanczos 3840x2160")
         #expect(PerFrameBenchmark.describe(try plan(.lineArt1080, factors: []))
-                == "1920x1080 -> line art 3840x2160")
+                == "1920x1080 -> line art upscale only S 3840x2160")
         #expect(PerFrameBenchmark.describe(try plan(.lanczos1080, factors: []))
                 == "1920x1080 -> Lanczos 3840x2160")
         var ewa = try plan(.ewaLanczosCropped, factors: [])

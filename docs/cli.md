@@ -671,6 +671,7 @@ Other lines `play` prints:
 | `--dv-pin <spec>` | DEBUG: pulses a pinned frame's DV metadata. | off |
 | `--upscale` | `LoadOptions.upscalesLowResolutionVideo` (#846). | off |
 | `--line-art` | `LoadOptions.upscaleScaler = .lineArt` (AE#1039); implies `--upscale`. | off |
+| `--line-art-preset MODE[,SIZE]` | `LoadOptions.lineArt` (AE#1317): `restore`, `restoreSoft`, `denoise` or `upscaleOnly`, then `small`, `medium` or `large`; implies `--line-art`. | `restore,small` |
 | `--upscale-fullhd` | `LoadOptions.upscalesFullHDVideo`: Lanczos-3 for SDR 1080p sources. | off |
 | `--ewa-lanczos SPEC` | Sets `LoadOptions.ewaLanczos`, EWA Lanczos for every Lanczos plan whose ratio repeats: 1080p under `--upscale-fullhd`, and 720p under `--upscale` (AE#1229). `SPEC` is libplacebo's filter name (`ewa_lanczos`, `ewa_lanczossharp`, `ewa_lanczos4sharpest`), then optionally `,antiring=X` (0 to 1) and `,sigmoid`. | off |
 | `--tone-map <nits>` | `LoadOptions.videoProcessing` with this `targetPeakNits` (#957). | off |
@@ -1107,7 +1108,9 @@ See [dolby-vision-fel.md](dolby-vision-fel.md).
 
 `--upscale` opts in to upscaling sub-1080p SDR video to the display (`LoadOptions.upscalesLowResolutionVideo`, #846). It logs one `[Upscale]` line, and an `UPSCALE` line once the first frame is upscaled.
 
-`--line-art` runs the line-art scaler instead (`LoadOptions.upscaleScaler = .lineArt`, AE#1039) and implies `--upscale`. It also takes 1080p and 10-bit SDR. The `UPSCALE` line then ends in `scaler=lineArt`, and the `[Upscale] timing` lines show the chain's GPU time under `metal`.
+`--line-art` runs the line-art scaler instead (`LoadOptions.upscaleScaler = .lineArt`, AE#1039) and implies `--upscale`. It also takes 1080p and 10-bit SDR. The `UPSCALE` line then ends in `scaler=lineArt lineArt=<mode>,<size>`, and the `[Upscale] timing` lines show the chain's GPU time under `metal`.
+
+`--line-art-preset MODE[,SIZE]` picks the Anime4K mode and network size (`LoadOptions.lineArt`, AE#1317) and implies `--line-art`. A rung that overruns steps down, which the `UPSCALE` line shows with the new rung and `degraded`.
 
 `--upscale-fullhd` opts in to Lanczos-3 for SDR 1080p sources (`LoadOptions.upscalesFullHDVideo`). It combines with `--upscale`; the source's size picks the scaler. The `UPSCALE` line then ends in `scaler=lanczos`.
 
@@ -2494,7 +2497,12 @@ swift run -c release aetherctl bench --baseline /tmp/base.json
 | `upscale: 720p to 2160p, Lanczos, wall time` | The separable Lanczos-3 on the 720p frame. |
 | `upscale: 720p to 2160p, EWA Lanczos, wall time` | The same with `ewaLanczos`, on the kernel generated for 3x. |
 | `upscale: 1080p to 2160p, line art, wall time` | `upscaleScaler = .lineArt` on a 1920x1080 frame, upscale network only (its lower rung). |
-| `upscale: 1080p to 2160p, line art with restore, wall time` | The same with the restore pass and the highlight clamp, the stage's top rung. |
+| `upscale: 1080p to 2160p, line art with restore, wall time` | The same with the restore pass and the highlight clamp, the default rung (mode A, small). |
+| `upscale: 1080p to 2160p, line art M, wall time` | The bare upscale network in the medium size (`LoadOptions.lineArt`, AE#1317). |
+| `upscale: 1080p to 2160p, line art M with restore, wall time` | Mode A in the medium size. |
+| `upscale: 1080p to 2160p, line art L, wall time` | The bare upscale network in the large size. |
+| `upscale: 1080p to 2160p, line art L with restore, wall time` | Mode A in the large size, the heaviest rung. |
+| `upscale: 720p to 2160p, line art L with restore, wall time` | Mode A large on a 1280x720 frame: 2x to 2560x1440, then bilinear. |
 | `upscale: 1080p to 2160p, Lanczos, wall time` | `upscalesFullHDVideo` (`.lanczos`) on a 1920x1080 frame. |
 | `upscale: 1080p to 2160p, EWA Lanczos, wall time` | The same with `ewaLanczos` (libplacebo's `ewa_lanczos`), on the kernel generated for 2x. |
 | `upscale: 1916x1036 to 2160p, EWA Lanczos, wall time` | A cropped rip a few samples off 2x, on the 2x kernel, centered in 3840x2076 with a border. |

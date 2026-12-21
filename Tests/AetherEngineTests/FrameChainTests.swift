@@ -91,16 +91,21 @@ struct FrameChainTests {
     }
 
     /// The last line-art stage at exactly 2x writes the output planes itself; that must match the general
-    /// path (the 2x RGB texture, then the chain's conversion) to within rounding.
-    @Test(arguments: [false, true], [false, true])
+    /// path (the 2x RGB texture, then the chain's conversion) to within rounding. The rungs cover the clamp
+    /// on and off, and one residual for all channels (S, M) against one per channel (L).
+    @Test(arguments: [false, true], [
+        LineArtSettings(mode: .restore, size: .small), LineArtSettings(mode: .upscaleOnly, size: .small),
+        LineArtSettings(mode: .restoreSoft, size: .medium), LineArtSettings(mode: .denoise, size: .large),
+        LineArtSettings(mode: .upscaleOnly, size: .large),
+    ])
     @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
-    func directLineArtOutputMatchesTheGeneralPath(tenBit: Bool, restores: Bool) throws {
+    func directLineArtOutputMatchesTheGeneralPath(tenBit: Bool, settings: LineArtSettings) throws {
         let input = try ChainFrames.gradient(480, 270, tenBit: tenBit)
         ChainFrames.paintLuma(input) { x, y in ((x / 7 + y / 5) % 9 == 0) ? 30 : 60 + x / 4 }
-        let direct = LineArtStage(restores: restores)
+        let direct = LineArtStage(settings: settings)
         let (a, _) = try chain(480, 270, target: (960, 540), stages: [direct]).process(input, picture: whole(480, 270))
         #expect(direct.writesOutputDirectly)
-        let general = LineArtStage(restores: restores)
+        let general = LineArtStage(settings: settings)
         let (b, _) = try chain(480, 270, target: (960, 540), stages: [general, PassThroughStage()])
             .process(input, picture: whole(480, 270))
         #expect(!general.writesOutputDirectly)
@@ -339,13 +344,13 @@ struct LineArtUpscalerTests {
         defer { FrameUpscaler.resetLineArtCostMemoryForTesting() }
         let p = try plan(1920, 1080)
         let up = try #require(FrameUpscaler(plan: p, frameInterval: 0.0001))
-        #expect(up.runsLineArtRestore)
+        #expect(up.runningLineArt == LineArtSettings())
         let degraded = LockedPlan()
         up.onEvent = { if case let .degraded(plan, _, _) = $0 { degraded.set(plan) } }
         let input = try ChainFrames.gradient(1920, 1080, tenBit: false)
         for _ in 0..<48 { _ = up.upscale(input, pts: .invalid) }
-        #expect(!up.isDisabled && !up.runsLineArtRestore && up.isDegraded)
-        #expect(degraded.value?.scaler == .lineArt)
+        #expect(!up.isDisabled && up.runningLineArt == LineArtSettings(mode: .upscaleOnly) && up.isDegraded)
+        #expect(degraded.value?.scaler == .lineArt && degraded.value?.lineArt == LineArtSettings(mode: .upscaleOnly))
         #expect(up.upscale(input, pts: .invalid) != nil, "the stage without restore delivers frames")
         for _ in 0..<47 { _ = up.upscale(input, pts: .invalid) }
         #expect(!up.isDisabled && up.plan.scaler == .lanczos && degraded.value?.scaler == .lanczos)
@@ -353,13 +358,42 @@ struct LineArtUpscalerTests {
         for _ in 0..<47 { _ = up.upscale(input, pts: .invalid) }
         #expect(up.isDisabled)
         // One stage's overruns are one strike each: the next stage tries again.
-        #expect(LineArtCostMemory.overrun(covering: p, frameInterval: 0.0001, rung: .restore) == nil)
-        #expect(LineArtCostMemory.overrun(covering: p, frameInterval: 0.0001, rung: .upscale) == nil)
+        let bare = LineArtSettings(mode: .upscaleOnly)
+        #expect(LineArtCostMemory.overrun(covering: p, rung: LineArtSettings(), frameInterval: 0.0001) == nil)
+        #expect(LineArtCostMemory.overrun(covering: p, rung: bare, frameInterval: 0.0001) == nil)
         let again = try #require(FrameUpscaler(plan: p, frameInterval: 0.0001))
-        #expect(again.runsLineArtRestore, "one strike leaves the restore pass in")
+        #expect(again.runningLineArt == LineArtSettings(), "one strike leaves the restore pass in")
         for _ in 0..<(48 + 48) { _ = again.upscale(input, pts: .invalid) }
-        #expect(LineArtCostMemory.overrun(covering: p, frameInterval: 0.0001, rung: .restore) != nil)
-        #expect(LineArtCostMemory.overrun(covering: p, frameInterval: 0.0001, rung: .upscale) != nil)
+        #expect(LineArtCostMemory.overrun(covering: p, rung: LineArtSettings(), frameInterval: 0.0001) != nil)
+        #expect(LineArtCostMemory.overrun(covering: p, rung: bare, frameInterval: 0.0001) != nil)
+    }
+
+    /// AE#1317: a large rung that overruns steps one size down in its own mode at a time, then to the bare
+    /// upscale, then leaves line art. Each step publishes the rung it runs.
+    @Test
+    @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
+    func largeRungStepsDownOneSizeAtATime() throws {
+        FrameUpscaler.resetLineArtCostMemoryForTesting()
+        defer { FrameUpscaler.resetLineArtCostMemoryForTesting() }
+        var p = try plan(640, 360)
+        p.lineArt = LineArtSettings(mode: .restoreSoft, size: .large)
+        let up = try #require(FrameUpscaler(plan: p, frameInterval: 0.0001))
+        let degraded = LockedPlan()
+        up.onEvent = { if case let .degraded(plan, _, _) = $0 { degraded.set(plan) } }
+        let input = try ChainFrames.gradient(640, 360, tenBit: true)
+        var seen: [LineArtSettings?] = [up.runningLineArt]
+        // One budget window per rung; the frame each step's check delivers is the next window's first.
+        for step in 0..<3 {
+            for _ in 0..<(step == 0 ? 48 : 47) { _ = up.upscale(input, pts: .invalid) }
+            seen.append(up.runningLineArt)
+            #expect(degraded.value?.lineArt == up.runningLineArt)
+            #expect(up.upscale(input, pts: .invalid) != nil, "each rung delivers frames")
+        }
+        #expect(seen == [LineArtSettings(mode: .restoreSoft, size: .large), LineArtSettings(mode: .restoreSoft, size: .medium),
+                         LineArtSettings(mode: .restoreSoft, size: .small), LineArtSettings(mode: .upscaleOnly)])
+        for _ in 0..<47 { _ = up.upscale(input, pts: .invalid) }
+        // The bare upscale overran too: a 10-bit source leaves line art for Lanczos.
+        #expect(!up.isDisabled && up.plan.scaler == .lanczos && up.runningLineArt == nil)
     }
 
     /// A restore overrun earlier in the process starts the next stage that it covers without the restore pass.
@@ -368,12 +402,30 @@ struct LineArtUpscalerTests {
     func aRememberedRestoreOverrunStartsWithoutIt() throws {
         FrameUpscaler.resetLineArtCostMemoryForTesting()
         defer { FrameUpscaler.resetLineArtCostMemoryForTesting() }
-        LineArtCostMemory.record(.init(width: 1280, height: 720, frameInterval: 1.0 / 24, meanMs: 40), rung: .restore)
-        LineArtCostMemory.record(.init(width: 1280, height: 720, frameInterval: 1.0 / 24, meanMs: 40), rung: .restore)
+        let hd = try plan(1280, 720)
+        LineArtCostMemory.record(plan: hd, rung: LineArtSettings(), frameInterval: 1.0 / 24, meanMs: 40)
+        LineArtCostMemory.record(plan: hd, rung: LineArtSettings(), frameInterval: 1.0 / 24, meanMs: 40)
         let covered = try #require(FrameUpscaler(plan: try plan(1920, 1080), frameInterval: 1.0 / 24))
-        #expect(!covered.runsLineArtRestore)
+        #expect(covered.runningLineArt == LineArtSettings(mode: .upscaleOnly) && covered.isDegraded)
         let smaller = try #require(FrameUpscaler(plan: try plan(960, 540), frameInterval: 1.0 / 24))
-        #expect(smaller.runsLineArtRestore)
+        #expect(smaller.runningLineArt == LineArtSettings() && !smaller.isDegraded)
+    }
+
+    /// A size change into a size every rung is remembered to overrun at runs the bottom rung, as a new
+    /// stage would, instead of keeping the heavy one for another budget window (AE#1317 review).
+    @Test
+    @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
+    func aSizeChangeIntoACoveredSizeStartsOnTheBottomRung() throws {
+        FrameUpscaler.resetLineArtCostMemoryForTesting()
+        defer { FrameUpscaler.resetLineArtCostMemoryForTesting() }
+        let bottom = LineArtSettings(mode: .upscaleOnly)
+        let qhd = try plan(960, 540)
+        LineArtCostMemory.record(plan: qhd, rung: bottom, frameInterval: 1.0 / 24, meanMs: 40)
+        LineArtCostMemory.record(plan: qhd, rung: bottom, frameInterval: 1.0 / 24, meanMs: 40)
+        let up = try #require(FrameUpscaler(plan: try plan(640, 360), frameInterval: 1.0 / 24))
+        #expect(up.runningLineArt == LineArtSettings())
+        _ = up.upscale(try ChainFrames.gradient(1280, 720, tenBit: false), pts: .invalid)
+        #expect(up.runningLineArt == bottom && up.isDegraded)
     }
 
     /// The automatic route takes 8-bit only, so a 10-bit source below 1080p falls back to Lanczos.

@@ -841,6 +841,24 @@ Measured on an Apple TV 4K (A12, tvOS 27.2.1) on 2026-11-15 with `AetherEngine.r
 - Playback costs half again what the bench measures (29.5 against 19.6 ms): the GPU lowers its clock under a regular load that leaves it idle part of each frame, as `FrameUpscaler.budgetFraction` describes.
 - The frame chain cases in the same run matched the earlier A12 numbers within 3%.
 
+### Line-art rungs on an M1 (AE#1317)
+
+Measured on a MacBook Air (M1, 8-core GPU, 8 GB, macOS 27.2.1) on 2026-12-21 with `aetherctl bench --iterations 60`, release build, each to a 3840x2160 display. **The medium rungs fit film rates there, mode A large does not reliably: 36.1 ms against a 37.5 ms budget at 23.976.**
+
+| Case | Rung | Wall median (us) | GPU median (us) |
+|---|---|---|---|
+| `upscale: 1080p to 2160p, line art` | upscale only, small | 5599 | 5034 |
+| `upscale: 1080p to 2160p, line art with restore` | restore, small (the default) | 10792 | 10083 |
+| `upscale: 1080p to 2160p, line art M` | upscale only, medium | 11437 | 10731 |
+| `upscale: 1080p to 2160p, line art M with restore` | restore, medium | 22746 | 21876 |
+| `upscale: 1080p to 2160p, line art L` | upscale only, large | 19135 | 18473 |
+| `upscale: 1080p to 2160p, line art L with restore` | restore, large | 36900 | 36105 |
+| `upscale: 720p to 2160p, line art L with restore` | restore, large, then bilinear | 18846 | 18117 |
+
+- The times follow the networks' multiply-adds per pixel (`LineArtNetwork.multiplyAdds`): the small upscale is 972, mode A large 8352, and the GPU time grows by 7.2x for 8.6x the work.
+- The base M1 is 1.5 to 1.7 times as fast as an A15 Apple TV on the small rungs (5.0 against 8.6 ms, 10.1 against 15.6 ms).
+- The Lanczos case in the same run took 0.74 ms GPU, so line art costs 7 to 50 times as much.
+
 ### Hardware decode under the upscaler (Sodalite#276)
 
 Measured on an Apple TV 4K (A15, tvOS 27.2.1) on 2026-12-12 with Sodalite's Release build: a 1080p25 H.264 High film (12 Mbit/s, Matroska over the LAN) upscaled to 3840x2160 with Lanczos, 3.5 minutes per run, the engine's `cpuprobe` every 30 s. **Through VideoToolbox the app used 16 to 17% of one core, on libavcodec 69 to 73%.**
