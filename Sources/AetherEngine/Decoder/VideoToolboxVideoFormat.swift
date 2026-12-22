@@ -64,16 +64,16 @@ enum VideoToolboxVideoFormat {
             }
             let data = Data(bytes: extradata, count: Int(codecpar.pointee.extradata_size))
             var atoms = ["hvcC": data]
-            if let dolbyVision { atoms[HEVCDolbyVision.atomName] = dolbyVision.record }
+            if let dolbyVision { atoms[dolbyVision.atomName] = dolbyVision.record }
             let extensions = NSMutableDictionary(dictionary: [
                 kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms: atoms as NSDictionary
             ])
             addColor(codecpar: codecpar, to: extensions)
-            let bitDepth = codecpar.pointee.bits_per_raw_sample > 8
+            let bitDepth = dolbyVision != nil || codecpar.pointee.bits_per_raw_sample > 8
                 || ColorAttachments.isHDRTransfer(codecpar.pointee.color_trc) ? 10 : 8
             return Configuration(
                 codecName: "HEVC",
-                codecType: kCMVideoCodecType_HEVC,
+                codecType: dolbyVision?.codecType ?? kCMVideoCodecType_HEVC,
                 extensions: extensions,
                 bitDepth: bitDepth
             )

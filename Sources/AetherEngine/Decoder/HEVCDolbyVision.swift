@@ -1,3 +1,4 @@
+import CoreMedia
 import Foundation
 import AetherLibavcodec
 import AetherLibavformat
@@ -5,39 +6,78 @@ import AetherLibavformat
 /// HEVC Dolby Vision on a decoder that hands out its own frames (the software host).
 ///
 /// VideoToolbox puts the RPU on every frame it decodes, on the buffer and its IOSurface, but only when the
-/// format description carries the stream's Dolby Vision record next to the `hvcC`. Measured on macOS 27 with
-/// the 8.1 pulse clip: 0 of 400 frames without the record, 400 of 400 with it.
+/// format description carries the stream's Dolby Vision record next to the `hvcC`. Measured on macOS 27: no
+/// frame without the record, every frame with it (8.1, 8.4, 5). Put into an `AVSampleBufferDisplayLayer`,
+/// those frames came out pixel for pixel like AVPlayer's, on three scenes of Dolby's "Patterns of Nature".
 struct HEVCDolbyVision: Equatable {
-    /// `dvvC` payload for the format description's sample-description atoms.
-    let record: Data
-    /// A Profile 7 stream: each packet goes to VideoToolbox as single-layer 8.1.
-    let convertsProfile7: Bool
-
-    static let atomName = "dvvC"
-
-    /// Nil for anything but Profile 7 and 8.1. Profile 5 has no base layer to fall back on (#176), and the
-    /// HLG base of 8.4 is unmeasured.
-    init?(profile: Int, compatibilityID: Int, level: Int) {
-        guard profile == 7 || (profile == 8 && compatibilityID == 1) else { return nil }
-        convertsProfile7 = profile == 7
-        record = Self.profile81Record(level: level)
+    enum Kind: Equatable {
+        /// HDR10 base (8.1).
+        case hdr10Base
+        /// HLG base (8.4).
+        case hlgBase
+        /// Two layers, HDR10 base. Each packet goes to VideoToolbox as single-layer 8.1.
+        case profile7
+        /// Profile 5: IPT, no base layer. VideoToolbox attaches the RPU only under the `dvh1` codec type, and
+        /// leaves primaries and matrix off the frame, which is how the compositor knows it is IPT.
+        case ipt
     }
 
+    let kind: Kind
+    let level: Int
+
+    var convertsProfile7: Bool { kind == .profile7 }
+    var codecType: CMVideoCodecType {
+        kind == .ipt ? kCMVideoCodecType_DolbyVisionHEVC : kCMVideoCodecType_HEVC
+    }
+    var atomName: String { kind == .ipt ? "dvcC" : "dvvC" }
+    var label: String {
+        switch kind {
+        case .hdr10Base: return "8.1"
+        case .hlgBase: return "8.4"
+        case .profile7: return "7 as 8.1"
+        case .ipt: return "5"
+        }
+    }
+
+    init?(profile: Int, compatibilityID: Int, level: Int) {
+        switch (profile, compatibilityID) {
+        case (8, 1): kind = .hdr10Base
+        case (8, 4): kind = .hlgBase
+        case (7, _): kind = .profile7
+        case (5, _): kind = .ipt
+        default: return nil
+        }
+        self.level = min(max(level, 1), 13)
+    }
+
+    /// Nil as well when the picture contradicts the record: a base layer needs its transfer in the VUI, and a
+    /// Profile 5 record over a declared YCbCr base is a mislabelled 7 or 8 (`dolbyVisionBaseLayerIsPresentable`).
     init?(stream: UnsafeMutablePointer<AVStream>) {
         guard let codecpar = stream.pointee.codecpar, codecpar.pointee.codec_id == AV_CODEC_ID_HEVC,
-              codecpar.pointee.color_trc == AVCOL_TRC_SMPTE2084,
               let dv = AetherEngine.dvConfig(stream: stream) else { return nil }
         self.init(profile: dv.profile, compatibilityID: dv.blCompatID, level: AetherEngine.dvLevel(stream: stream) ?? 6)
+        let transfer = codecpar.pointee.color_trc
+        switch kind {
+        case .hdr10Base, .profile7: guard transfer == AVCOL_TRC_SMPTE2084 else { return nil }
+        case .hlgBase: guard transfer == AVCOL_TRC_ARIB_STD_B67 else { return nil }
+        case .ipt: guard codecpar.pointee.color_space == AVCOL_SPC_UNSPECIFIED
+                || codecpar.pointee.color_space == AVCOL_SPC_IPT_C2 else { return nil }
+        }
     }
 
-    /// DOVIDecoderConfigurationRecord: version 1.0, profile 8, RPU and base layer present, compatibility 1.
-    static func profile81Record(level: Int) -> Data {
-        let level = UInt8(clamping: min(max(level, 1), 13))
+    /// DOVIDecoderConfigurationRecord, version 1.0, RPU and base layer present.
+    var record: Data {
+        let profile: UInt8 = kind == .ipt ? 5 : 8
+        let compatibility: UInt8 = switch kind {
+        case .hdr10Base, .profile7: 1
+        case .hlgBase: 4
+        case .ipt: 0
+        }
         var bytes = [UInt8](repeating: 0, count: 24)
         bytes[0] = 1
-        bytes[2] = 8 << 1 | level >> 5
-        bytes[3] = level << 3 | 0b101
-        bytes[4] = 1 << 4
+        bytes[2] = profile << 1 | UInt8(level) >> 5
+        bytes[3] = UInt8(level) << 3 | 0b101
+        bytes[4] = compatibility << 4
         return Data(bytes)
     }
 }

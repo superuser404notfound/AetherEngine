@@ -160,8 +160,8 @@ extension AetherEngine {
     }
 
     /// The format the software host presents: the decoded transfer (the same test that turns the display
-    /// layer's HDR output on), and Dolby Vision when the host attaches an RPU to a PQ frame (AV1 10.1 on
-    /// either decoder, the dual-layer Profile 7 route). The HDR10+ upgrade is the engine's to
+    /// layer's HDR output on), and Dolby Vision when the frame carries an RPU (AV1 10.1 on
+    /// either decoder, HEVC 7, 8.1 and 8.4 on VideoToolbox, the dual-layer Profile 7 route). The HDR10+ upgrade is the engine's to
     /// apply, since the T.35 evidence arrives after the host has opened.
     nonisolated static func softwareRouteVideoFormat(
         transfer: AVColorTransferCharacteristic,
@@ -169,7 +169,7 @@ extension AetherEngine {
     ) -> VideoFormat {
         switch transfer {
         case AVCOL_TRC_SMPTE2084: return attachesDolbyVisionRPU ? .dolbyVision : .hdr10
-        case AVCOL_TRC_ARIB_STD_B67: return .hlg
+        case AVCOL_TRC_ARIB_STD_B67: return attachesDolbyVisionRPU ? .dolbyVision : .hlg
         default: return .sdr
         }
     }

@@ -460,7 +460,7 @@ final class SoftwarePlaybackHost {
         }
     }
 
-    /// Whether `decoder` puts the RPU of an HEVC Profile 7 or 8.1 stream on its frames. Asked before the
+    /// Whether `decoder` puts the RPU of an HEVC stream on its frames. Asked before the
     /// decoder opens, under the test it opens with.
     nonisolated static func decoderCarriesHEVCDolbyVision(
         _ decoder: any VideoDecodingPipeline,
@@ -1801,7 +1801,9 @@ final class SoftwarePlaybackHost {
                 dvProfile: dvProfile
             )
             videoDecoder = chosen
-            (chosen as? HardwareVideoDecoder)?.wantsHEVCDolbyVision = presentsHEVCDolbyVision
+            // Profile 5 has no base layer to fall back on, so it keeps its RPU on every display.
+            (chosen as? HardwareVideoDecoder)?.wantsHEVCDolbyVision =
+                (presentsHEVCDolbyVision || HEVCDolbyVision(stream: vStream)?.kind == .ipt)
                 && dolbyVisionHandling.resolved(forDolbyVisionProfile: dvProfile) == .automatic
             #if DualLayerDolbyVision
             if let dual = chosen as? DualLayerVideoDecoder {

@@ -57,7 +57,7 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
     private let rpuFrameCopier = FrameCopier()
     private let rpuTable = AV1DolbyVisionRPUTable(logPrefix: "[HardwareVideoDecoder]")
 
-    /// Asks for Dolby Vision on the frames of an HEVC Profile 7 or 8.1 stream (`HEVCDolbyVision`). Off by
+    /// Asks for Dolby Vision on the frames of an HEVC stream (`HEVCDolbyVision`). Off by
     /// default: the FEL decoders and the lookahead read plain pixels. Set before `open`.
     var wantsHEVCDolbyVision = false
     /// What `open` made of it.
@@ -419,8 +419,12 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         self.colorPrimaries = ColorAttachments.primaries(codecpar.pointee.color_primaries)
         self.colorTransfer = ColorAttachments.transfer(codecpar.pointee.color_trc)
         self.colorMatrix = ColorAttachments.matrix(codecpar.pointee.color_space)
+        // Profile 5 is full range. Asked for video range, VideoToolbox hands the same values over under the
+        // wrong label and black comes out grey.
+        let fullRangeIPT = hevcDolbyVision?.kind == .ipt && codecpar.pointee.color_range == AVCOL_RANGE_JPEG
         let pixelFormat: OSType = use10Bit
-            ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+            ? (fullRangeIPT ? kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
+                : kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange)
             : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
 
         let pixelBufferAttrs: NSDictionary = [
@@ -451,7 +455,7 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         EngineLog.emit(
             "[HardwareVideoDecoder] opened \(codecName) \(width)x\(height) "
             + (attachesAV1DolbyVisionRPU ? "Dolby Vision 10.1 (RPU attached per frame) " : "")
-            + (hevcDolbyVision.map { "Dolby Vision \($0.convertsProfile7 ? "7 as 8.1" : "8.1") " } ?? "")
+            + (hevcDolbyVision.map { "Dolby Vision \($0.label) " } ?? "")
             + "\(use10Bit ? "10-bit" : "8-bit") "
             + "transfer=\(codecpar.pointee.color_trc.rawValue)",
             category: .swPlayback
