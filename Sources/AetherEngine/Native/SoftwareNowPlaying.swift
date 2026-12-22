@@ -149,8 +149,8 @@ enum SoftwareNowPlayingPolicy {
     static func seekingEnabled(isLive: Bool) -> Bool { !isLive }
 
     /// Whether a `pause` command is the Play/Pause button of a paused session whose output still runs.
-    static func pauseMeansPlay(state: PlaybackState, atmosStreamHeld: Bool, sendsBitstream: Bool) -> Bool {
-        state == .paused && (atmosStreamHeld || sendsBitstream)
+    static func pauseMeansPlay(state: PlaybackState, atmosStreamHeld: Bool, burstOutputRuns: Bool) -> Bool {
+        state == .paused && (atmosStreamHeld || burstOutputRuns)
     }
 
     @MainActor
