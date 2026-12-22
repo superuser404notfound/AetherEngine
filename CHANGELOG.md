@@ -20,7 +20,7 @@ the public-API contract.
   for example because its audio goes to the receiver as a bitstream, showed only its HDR10 or HLG base layer, and
   Profile 5 and AV1 10.0 were refused. Now every frame carries its Dolby Vision metadata, and the picture matches the
   native route. That includes televisions without Dolby Vision, where the base layer alone came out brighter.
-  Profile 5 needs HEVC hardware decode. A television with Dolby Vision has not been tested yet.
+  Profile 5 needs HEVC hardware decode and a stream that declares full range. A television with Dolby Vision has not been tested yet.
 
 ### Changed
 
