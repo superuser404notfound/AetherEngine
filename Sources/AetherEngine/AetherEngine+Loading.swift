@@ -2436,8 +2436,11 @@ extension AetherEngine {
             EngineLog.emit("[Passthrough] \(codec) decodes: the session did not take \(transport)", category: .engine)
         }
         // Also for a title that never sent bursts: one loaded over a bitstream title gets no teardown, and
-        // would decode into the rate that title or its Atmos clip left.
-        await performRendererAudioSessionActivation { BitstreamOutput.restoreSampleRate() }
+        // would decode into the rate that title or its Atmos clip left. Not under another engine that may
+        // still send bursts at it; the last one to leave hands it back.
+        if !SharedOutputCoordinator.shared.othersHoldChannelPreference(besides: ObjectIdentifier(self)) {
+            await performRendererAudioSessionActivation { BitstreamOutput.restoreSampleRate() }
+        }
         let sourceChannels = ownSourceChannels(audioSourceStreamIndex: audioSourceStreamIndex)
         SharedOutputCoordinator.shared.noteSourceChannels(sourceChannels, for: ObjectIdentifier(self))
         let preferred = SharedOutputCoordinator.shared.preferredSourceChannels ?? sourceChannels

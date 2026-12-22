@@ -100,6 +100,12 @@ final class SharedOutputCoordinator {
         channelPreferenceHandBackOwed = false
     }
 
+    /// Whether another engine on a renderer path still uses the output, so its rate must stay.
+    func othersHoldChannelPreference(besides id: ObjectIdentifier) -> Bool {
+        pruneReleasedOwners()
+        return channelPreferenceHolders.contains { $0 != id }
+    }
+
     /// True when the preference is to be handed back now: `id` was the last holder, or the last holder
     /// was released without `stop()` and nobody has handed it back since.
     func releaseChannelPreference(_ id: ObjectIdentifier) -> Bool {
