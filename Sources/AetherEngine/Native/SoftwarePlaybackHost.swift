@@ -2053,6 +2053,9 @@ final class SoftwarePlaybackHost {
         // AudioOutput owns the AVSampleBufferRenderSynchronizer (master clock). Created unconditionally: video-only previously got no clock (frozen frame, currentTime=0). Layer attached in play() after the engine hangs it in the view hierarchy (attaching free-floating fails FigVideoQueueRemote -12080 on tvOS 26+).
         let audioOutput = AudioOutput()
         audioOutput.onBurstOutputFailed = bitstreamOutputFailed
+        #if os(iOS) || os(tvOS)
+        audioOutput.setNamesBurstMediaClock(bitstreamPassthrough.namesMediaClock)
+        #endif
         self.audioOutput = audioOutput
         if case .bitstream = audioRoute { audioOutput.keepsBurstsAcrossPause = true }
         renderer.setTimeline(audioOutput.timeline)   // AE#395

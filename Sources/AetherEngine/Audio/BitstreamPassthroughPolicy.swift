@@ -35,6 +35,10 @@ struct BitstreamPassthroughPolicy: Sendable, Equatable {
     /// (`LoadOptions.audioBitstreamDTSHDHighBitRate`). Where the eight channels are refused, DTS-HD goes
     /// in stereo.
     var dtsHDOverHighBitRate = false
+    /// DTS:X decodes unless it goes over eight channels (`LoadOptions.audioBitstreamDecodesDTSX`).
+    var decodesDTSX = false
+    /// Remote IO gets its undocumented media clock property (`LoadOptions.audioBitstreamMediaClock`).
+    var namesMediaClock = false
     /// What tvOS answered on this load when asked for a transport (`BitstreamOutput.routeCarries`). A
     /// refused one decodes. A granted one is no proof the samples arrive unchanged: a Sonos Beam behind a
     /// TV got eight channels granted and showed "Multichannel PCM 5.1" for them.
@@ -48,6 +52,14 @@ struct BitstreamPassthroughPolicy: Sendable, Equatable {
             || ProcessInfo.processInfo.environment["AETHER_BITSTREAM_DTSHD_HBR"] != nil
     }
 
+    /// The load option, or AETHER_BITSTREAM_REMOTEIO_MEDIA_CLOCK for receiver tests with a build that does
+    /// not set it.
+    static func mediaClockRequested(by options: LoadOptions) -> Bool {
+        options.audioBitstreamMediaClock
+            || ProcessInfo.processInfo.environment["AETHER_BITSTREAM_REMOTEIO_MEDIA_CLOCK"] != nil
+    }
+
+    static let dtsXProfiles: Set<Int32> = [AV_PROFILE_DTS_HD_MA_X, AV_PROFILE_DTS_HD_MA_X_IMAX]
     static let dtsHDProfiles: Set<Int32> = [AV_PROFILE_DTS_HD_MA, AV_PROFILE_DTS_HD_HRA, AV_PROFILE_DTS_HD_MA_X,
                                             AV_PROFILE_DTS_HD_MA_X_IMAX]
 
@@ -63,6 +75,9 @@ struct BitstreamPassthroughPolicy: Sendable, Equatable {
             guard profile != AV_PROFILE_DTS_EXPRESS else { return nil }
             if codecs.contains(.dtsHD), Self.dtsHDProfiles.contains(profile) {
                 codec = dtsHDOverHighBitRate ? .dtsHDHighBitRate : .dtsHD
+                if codec == .dtsHD, keepsOffStereo(profile) { return nil }
+            } else if keepsOffStereo(profile) {
+                return nil
             } else if codecs.contains(.dts) {
                 codec = .dts
             } else {
@@ -78,11 +93,11 @@ struct BitstreamPassthroughPolicy: Sendable, Equatable {
     /// asked about counts as carried in stereo and as refused in eight channels, which a receiver behind a
     /// TV mixes down. A refused DTS-HD transport steps down before the track decodes: eight channels to
     /// stereo at 192 kHz, then, with `.dts` in the set, the DTS core at the source rate, which a sink that
-    /// only takes 48 kHz still decodes.
+    /// only takes 48 kHz still decodes. DTS:X skips the stereo steps under `decodesDTSX`.
     func codec(for codecID: AVCodecID, profile: Int32 = AV_PROFILE_UNKNOWN, sampleRate: Int) -> SpdifMuxer.Codec? {
         guard let codec = candidate(for: codecID, profile: profile, sampleRate: sampleRate) else { return nil }
         let rungs: [SpdifMuxer.Codec] = switch codec {
-        case .dtsHDHighBitRate: [.dtsHDHighBitRate, .dtsHD, .dts]
+        case .dtsHDHighBitRate: keepsOffStereo(profile) ? [codec] : [codec, .dtsHD, .dts]
         case .dtsHD: [.dtsHD, .dts]
         default: [codec]
         }
@@ -91,6 +106,10 @@ struct BitstreamPassthroughPolicy: Sendable, Equatable {
                 && SoftwareBitstreamPassthrough.carries(rung, sourceSampleRate: sampleRate)
                 && carries(rung, sampleRate: sampleRate)
         }
+    }
+
+    private func keepsOffStereo(_ profile: Int32) -> Bool {
+        decodesDTSX && Self.dtsXProfiles.contains(profile)
     }
 
     private func carries(_ codec: SpdifMuxer.Codec, sampleRate: Int) -> Bool {
@@ -126,6 +145,7 @@ struct BitstreamPassthroughPolicy: Sendable, Equatable {
         case "dts", "dca":
             let name = (track.profile ?? "").uppercased()
             let profile: Int32 = name.contains("EXPRESS") ? AV_PROFILE_DTS_EXPRESS
+                : name.contains("DTS:X") ? (name.contains("IMAX") ? AV_PROFILE_DTS_HD_MA_X_IMAX : AV_PROFILE_DTS_HD_MA_X)
                 : name.contains("HD") ? AV_PROFILE_DTS_HD_MA : AV_PROFILE_DTS
             return (AV_CODEC_ID_DTS, profile, rate)
         default: return nil

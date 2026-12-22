@@ -222,6 +222,59 @@ struct SpdifMuxerTests {
         #expect(capped.codec(for: AV_CODEC_ID_TRUEHD, sampleRate: 48_000) == nil, "TrueHD has no core to send")
     }
 
+    @Test("with the option on, DTS:X decodes instead of going in stereo, and other DTS still goes")
+    func dtsXDecodesInsteadOfStereo() {
+        let all = BitstreamCodec.compressed.union(BitstreamCodec.lossless)
+        let x = AV_PROFILE_DTS_HD_MA_X, imax = AV_PROFILE_DTS_HD_MA_X_IMAX
+        func codec(_ policy: BitstreamPassthroughPolicy, _ profile: Int32) -> SpdifMuxer.Codec? {
+            policy.codec(for: AV_CODEC_ID_DTS, profile: profile, sampleRate: 48_000)
+        }
+        #expect(codec(BitstreamPassthroughPolicy(codecs: all), x) == .dtsHD, "off by default")
+
+        let stereo = BitstreamPassthroughPolicy(codecs: all, decodesDTSX: true)
+        #expect(codec(stereo, x) == nil)
+        #expect(codec(stereo, imax) == nil)
+        #expect(!stereo.mightSend(AV_CODEC_ID_DTS, profile: x, sampleRate: 48_000))
+        #expect(codec(stereo, AV_PROFILE_DTS_HD_MA) == .dtsHD)
+        #expect(codec(stereo, AV_PROFILE_DTS) == .dts)
+
+        let coreOnly = BitstreamPassthroughPolicy(codecs: BitstreamCodec.compressed, decodesDTSX: true)
+        #expect(codec(coreOnly, x) == nil, "not as its core either")
+        #expect(codec(coreOnly, AV_PROFILE_DTS_HD_MA) == .dts)
+
+        var wide = BitstreamPassthroughPolicy(codecs: all, dtsHDOverHighBitRate: true, decodesDTSX: true)
+        let eight = SpdifMuxer.Codec.dtsHDHighBitRate.transport(sourceSampleRate: 48_000)
+        #expect(wide.mightSend(AV_CODEC_ID_DTS, profile: x, sampleRate: 48_000), "eight channels not asked yet")
+        wide.checkedTransports[eight] = true
+        #expect(codec(wide, x) == .dtsHDHighBitRate, "eight channels carry every frame")
+        wide.checkedTransports[eight] = false
+        #expect(codec(wide, x) == nil, "refused, so it decodes instead of stepping down")
+        #expect(!wide.mightSend(AV_CODEC_ID_DTS, profile: x, sampleRate: 48_000))
+        #expect(codec(wide, AV_PROFILE_DTS_HD_MA) == .dtsHD)
+    }
+
+    @Test("a published DTS:X track gets the answer its codec parameters get", arguments: [
+        AV_PROFILE_DTS_HD_MA_X, AV_PROFILE_DTS_HD_MA_X_IMAX, AV_PROFILE_DTS_HD_MA, AV_PROFILE_DTS])
+    func dtsXTrackMatchesCodecParameters(profile: Int32) throws {
+        let name = try #require(VideoStreamFormat.profileName(codecID: AV_CODEC_ID_DTS, profile: profile))
+        let track = TrackInfo(id: 1, name: "", codec: "dca", language: nil, isDefault: true,
+                              sampleRate: 48_000, profile: name)
+        #expect(BitstreamPassthroughPolicy.source(of: track)?.profile == profile)
+        let policy = BitstreamPassthroughPolicy(codecs: BitstreamCodec.compressed.union(BitstreamCodec.lossless),
+                                                decodesDTSX: true)
+        #expect(policy.codec(for: track) == policy.codec(for: AV_CODEC_ID_DTS, profile: profile, sampleRate: 48_000))
+    }
+
+    @Test("the undocumented media clock property is only set when asked for")
+    func mediaClockIsOptIn() {
+        var options = LoadOptions()
+        let env = ProcessInfo.processInfo.environment["AETHER_BITSTREAM_REMOTEIO_MEDIA_CLOCK"] != nil
+        #expect(BitstreamPassthroughPolicy.mediaClockRequested(by: options) == env)
+        #expect(!BitstreamPassthroughPolicy().namesMediaClock)
+        options.audioBitstreamMediaClock = true
+        #expect(BitstreamPassthroughPolicy.mediaClockRequested(by: options))
+    }
+
     @Test("the load option asks for DTS-HD over eight channels")
     func dtsHDHighBitRateOption() {
         var options = LoadOptions()
