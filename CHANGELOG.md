@@ -20,7 +20,7 @@ the public-API contract.
 
 - **Bitstream output in stereo works without undocumented API (tvOS, experimental, AE#1302).** Bursts need the
   output on the HDMI device's clock. The engine now checks that before a stereo bitstream starts and, when it is
-  wrong, plays one second of silent Atmos, which brings the clock back. That start takes about four seconds longer.
+  wrong, plays a moment of silent Atmos, which brings the clock back. That start takes about two seconds longer.
   If the clock stays wrong, the track decodes instead of going out as noise.
 
 - **TrueHD bitstream output needs the new `BitstreamMediaClock` package trait and

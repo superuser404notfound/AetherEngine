@@ -23,7 +23,7 @@ swift test > /tmp/t.log 2>&1; echo "EXIT=$?"
 swift test --enable-all-traits --scratch-path .build-alltraits
 ```
 
-`swift test` runs two test runners, XCTest and swift-testing. The green swift-testing summary says nothing about the XCTest half, so judge a run by its exit code, never through a pipe (`| tail` returns tail's exit code). The second command builds and tests the five optional components (package traits), as CI does.
+`swift test` runs two test runners, XCTest and swift-testing. The green swift-testing summary says nothing about the XCTest half, so judge a run by its exit code, never through a pipe (`| tail` returns tail's exit code). The second command builds and tests the six optional components (package traits), as CI does.
 
 To check a playback change against real media, not only unit tests, run `swift run aetherctl` ([docs/cli.md](docs/cli.md)). `Scripts/fetch-fixtures.sh` generates a small set of synthetic test clips for it.
 

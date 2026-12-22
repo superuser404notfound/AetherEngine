@@ -41,9 +41,10 @@ enum HDMIClockCheck {
         }
     }
 
+    /// `patience`: how long the time-sync clock has to be seen before it counts.
     /// Blocks on the audio server and on up to a second of cycles, so it runs off the caller's actor.
     @concurrent
-    static func run(channels: Int, sampleRate: Double,
+    static func run(channels: Int, sampleRate: Double, patience: Double = 0,
                     stillCurrent: @MainActor @Sendable () -> Bool) async -> HDMIClockVerdict {
         var description = AudioComponentDescription(
             componentType: kAudioUnitType_Output, componentSubType: kAudioUnitSubType_RemoteIO,
@@ -84,11 +85,20 @@ enum HDMIClockCheck {
               AudioUnitSetProperty(unit, kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input, 0, &callback,
                                    UInt32(MemoryLayout<AURenderCallbackStruct>.size)) == noErr,
               AudioUnitInitialize(unit) == noErr, AudioOutputUnitStart(unit) == noErr else { return .unknown }
-        let deadline = Date().addingTimeInterval(timeoutSeconds)
-        while counter.verdict == .unknown, Date() < deadline, await stillCurrent() {
+        let started = Date()
+        func waited() -> Double { Date().timeIntervalSince(started) }
+        while await stillCurrent() {
+            let verdict = counter.verdict
+            if verdict == .hdmi { break }
+            if verdict == .timeSync, waited() >= patience { break }
+            if waited() >= max(timeoutSeconds, patience) { break }
             try? await Task.sleep(nanoseconds: 20_000_000)
         }
-        return counter.verdict
+        let verdict = counter.verdict
+        let seen = counter.state.withLock { $0 }
+        EngineLog.emit("[Passthrough] output clock: \(verdict) after \(Int(waited() * 1000))ms, "
+                       + "\(seen.moved) of \(seen.cycles) cycles beside 1", category: .engine)
+        return verdict
     }
 }
 #endif
