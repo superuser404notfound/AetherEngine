@@ -267,10 +267,6 @@ final class SoftwarePlaybackHost {
         framePipeline?.settle()
     }
 
-    /// Whether HEVC Dolby Vision goes onto the frames. The engine turns it off for a display it knows to have
-    /// no Dolby Vision, which then gets the plain HDR10 base layer.
-    var presentsHEVCDolbyVision = true
-
     /// Forwarded Dolby Vision profile number (e.g. 7, 8) if detected from bitstream or container
     var configuredDVProfile: Int?
 
@@ -1801,10 +1797,13 @@ final class SoftwarePlaybackHost {
                 dvProfile: dvProfile
             )
             videoDecoder = chosen
-            // Profile 5 has no base layer to fall back on, so it keeps its RPU on every display.
-            (chosen as? HardwareVideoDecoder)?.wantsHEVCDolbyVision =
-                (presentsHEVCDolbyVision || HEVCDolbyVision(stream: vStream)?.kind == .ipt)
-                && dolbyVisionHandling.resolved(forDolbyVisionProfile: dvProfile) == .automatic
+            // On every display. A television without Dolby Vision needs it as well: on an Apple TV into an HDR10
+            // set the frames with the RPU matched AVPlayer's picture, and the bare base layer came out brighter.
+            // Profile 5 has no base layer, so the option cannot take it away there. The picture processing
+            // does its own tone mapping, and the RPU would grade its result a second time.
+            (chosen as? HardwareVideoDecoder)?.wantsHEVCDolbyVision = HEVCDolbyVision(stream: vStream)?.kind == .ipt
+                || (videoProcessingPlan == nil
+                    && dolbyVisionHandling.resolved(forDolbyVisionProfile: dvProfile) == .automatic)
             #if DualLayerDolbyVision
             if let dual = chosen as? DualLayerVideoDecoder {
                 // An in-band primary open failure (no hvcC to open from) leaves nothing to show. Surface it
@@ -1844,6 +1843,10 @@ final class SoftwarePlaybackHost {
                 + "\(vStream.pointee.codecpar?.pointee.codec_id.rawValue ?? 0)",
                 category: .swPlayback
             )
+        } else if HEVCDolbyVision(stream: vStream)?.kind == .ipt {
+            // libavcodec would drop the RPU and show the IPT as YCbCr. The routing keeps such a stream away
+            // (`softwarePathCannotRepresent`); this is for one whose session VideoToolbox refused since.
+            throw AetherEngineError.dolbyVisionUnplayableOnSoftwarePath(profile: "5")
         } else if !(videoDecoder is SoftwareVideoDecoder) {
             videoDecoder.close()
             videoDecoder = SoftwareVideoDecoder()
@@ -1891,7 +1894,6 @@ final class SoftwarePlaybackHost {
         // Flip display layer into HDR mode before frames arrive; without this preferredDynamicRange stays .standard and PQ/HLG renders desaturated.
         if let codecpar = vStream.pointee.codecpar {
             let trc = codecpar.pointee.color_trc
-            let sourceIsHDR = trc == AVCOL_TRC_SMPTE2084 || trc == AVCOL_TRC_ARIB_STD_B67
             // An RPU on the frame is what makes the system present Dolby Vision rather than the PQ base:
             // the dual-layer route attaches the composed frame's, and either AV1 decoder a 10.1's.
             presentedVideoFormat = AetherEngine.softwareRouteVideoFormat(
@@ -1899,7 +1901,7 @@ final class SoftwarePlaybackHost {
                 attachesDolbyVisionRPU: decodesDualLayer
                     || Self.decoderAttachesAV1DolbyVisionRPU(videoDecoder, stream: vStream)
                     || Self.decoderCarriesHEVCDolbyVision(videoDecoder, stream: vStream))
-            if sourceIsHDR {
+            if presentedVideoFormat != .sdr {
                 renderer.setHDROutput(true)
                 EngineLog.emit(
                     "[SWHost] HDR mode ON on display layer (transfer=\(trc.rawValue))",

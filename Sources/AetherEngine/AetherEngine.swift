@@ -794,6 +794,9 @@ public final class AetherEngine: ObservableObject {
     /// Assigned before `sourceVideoFormat` / `sourceDVProfile`, so their publisher callbacks read it current.
     public internal(set) var sourceDVBLCompatID: Int? = nil
 
+    /// `HEVCDolbyVision.opensHardware` for the loaded source: whether a Profile 5 may move to the software host.
+    var sourceOpensHEVCHardware = false
+
     /// AE#532: the profile the loaded source's own RPU reports, when the record was contradicted enough
     /// to be worth checking (`DolbyVisionRecordAudit`). nil for every other source, including one whose
     /// RPU could not be read. Held for the same reason as `sourceDVBLCompatID`: a reload has to judge the
@@ -6581,6 +6584,8 @@ public final class AetherEngine: ObservableObject {
         // the criteria handshake; see panelHDRAfterHandshake below).
         // The capability pair is assigned before its publishing peers so their sinks read it current.
         sourceDVBLCompatID = detectedDVBLCompatIDNum
+        sourceOpensHEVCHardware = probe.stream(at: probe.videoStreamIndex)?.pointee.codecpar
+            .map { HEVCDolbyVision.opensHardware(codecpar: $0) } ?? false
         sourceDolbyVisionBaseLayerPresentable = detectedDVBaseLayerPresentable
         // Before `sourceDVProfile`: its sinks may read `sessionDolbyVisionHandling`, which needs both.
         sourceDolbyVisionRPUProfile = detectedDVRPUProfile
@@ -7450,7 +7455,8 @@ public final class AetherEngine: ObservableObject {
             let cannotRepresent = Self.dvConfig(stream: vStream).map {
                 VideoRoutingPolicy.softwarePathCannotRepresent(
                     codecID: detectedCodecID, dvProfile: correctedDVProfile ?? $0.profile,
-                    dvBlCompatID: $0.blCompatID, presentsDolbyVisionBaseLayer: presentsDolbyVisionBaseLayer)
+                    dvBlCompatID: $0.blCompatID, presentsDolbyVisionBaseLayer: presentsDolbyVisionBaseLayer,
+                    opensHEVCHardware: sourceOpensHEVCHardware)
             } ?? false
             let source = AirPlayTranscodeDecision.Source(
                 codecpar: cp,
@@ -7524,7 +7530,8 @@ public final class AetherEngine: ObservableObject {
             let cannotRepresent = vStream.flatMap { Self.dvConfig(stream: $0) }.map {
                 VideoRoutingPolicy.softwarePathCannotRepresent(
                     codecID: detectedCodecID, dvProfile: correctedDVProfile ?? $0.profile,
-                    dvBlCompatID: $0.blCompatID, presentsDolbyVisionBaseLayer: presentsDolbyVisionBaseLayer)
+                    dvBlCompatID: $0.blCompatID, presentsDolbyVisionBaseLayer: presentsDolbyVisionBaseLayer,
+                    opensHEVCHardware: sourceOpensHEVCHardware)
             } ?? false
             if cannotRepresent {
                 EngineLog.emit("[AetherEngine] bitstream passthrough: \(passthroughCodec) stays decoded, the "
@@ -7546,10 +7553,8 @@ public final class AetherEngine: ObservableObject {
         // and the refute probe decodes a real sample, which is work worth showing.
         recordStartupCheckpoint(.routed, generation: startupGen)
 
-        // #176 follow-up: IPT-only DV (HEVC P5, AV1 P10.0) must never start on the software path; the
-        // decoded IPT-PQ-c2 signal renders as YCbCr (green/purple cast). AV1 P10.0 without HW AV1 decode
-        // has no native fallback (AVPlayer HLS requires HW AV1), and HEVC P5 reaches here only off
-        // forward-only sources the native path cannot serve. Fail fast instead of playing wrong color.
+        // #176 follow-up: Profile 5 without a VideoToolbox session on the software host, and Profile 20, would
+        // render as YCbCr (green/purple cast) there. Fail fast instead of playing wrong color.
         if useSoftwarePath, probeOpened,
            let vStream = probe.stream(at: probe.videoStreamIndex),
            let dvConfig = Self.dvConfig(stream: vStream),
@@ -7559,11 +7564,12 @@ public final class AetherEngine: ObservableObject {
                // carry. Its base layer is plain HEVC and decodes correctly.
                dvProfile: correctedDVProfile ?? dvConfig.profile,
                dvBlCompatID: dvConfig.blCompatID,
-               presentsDolbyVisionBaseLayer: presentsDolbyVisionBaseLayer) {
+               presentsDolbyVisionBaseLayer: presentsDolbyVisionBaseLayer,
+               opensHEVCHardware: sourceOpensHEVCHardware) {
             closeFailedLoadLiveIngest()
             probe.markClosed()
             BlockingWork.detached { [probe] in probe.close() }
-            let profileLabel = detectedCodecID == AV_CODEC_ID_AV1 ? "10.0" : "5"
+            let profileLabel = "\(correctedDVProfile ?? dvConfig.profile)"
             EngineLog.emit(
                 "[AetherEngine] DV Profile \(profileLabel) routed to the software path; IPT-PQ-c2 has "
                 + "no compatible base layer and would render green/purple, failing fast (#176)",
@@ -9150,6 +9156,7 @@ public final class AetherEngine: ObservableObject {
         resetDynamicRangeState(publishing: !keepsPublishedDynamicRange)
         videoFormat = .sdr
         sourceDVBLCompatID = nil
+        sourceOpensHEVCHardware = false
         sourceDolbyVisionBaseLayerPresentable = false
         sourceVideoFormat = .sdr
         sourceDVProfile = nil

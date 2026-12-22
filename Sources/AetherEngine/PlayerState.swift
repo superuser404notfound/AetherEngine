@@ -1702,7 +1702,7 @@ public struct LoadOptions: Sendable, Equatable {
     /// forward-only source, MVC carriage), so forcing native past those buys a black screen.
     ///
     /// `.software` does not suspend the guards downstream of the routing decision, and must not: a
-    /// source whose only signal is IPT-PQ-c2 (Dolby Vision HEVC P5, AV1 P10.0) still fails the load
+    /// Dolby Vision Profile 5 without a VideoToolbox session (or Profile 20, 3D) still fails the load
     /// with `dolbyVisionUnplayableOnSoftwarePath` rather than decoding as YCbCr and rendering
     /// green/purple, and a demuxed-audio live source still fails rather than playing silent.
     /// `nativeRemoteHLS` is a different route entirely (AVPlayer plays the remote playlist, nothing

@@ -1,4 +1,5 @@
 import CoreMedia
+import VideoToolbox
 import Foundation
 import AetherLibavcodec
 import AetherLibavformat
@@ -63,6 +64,14 @@ struct HEVCDolbyVision: Equatable {
         case .ipt: guard codecpar.pointee.color_space == AVCOL_SPC_UNSPECIFIED
                 || codecpar.pointee.color_space == AVCOL_SPC_IPT_C2 else { return nil }
         }
+    }
+
+    /// Whether the software host gets a VideoToolbox session for this HEVC stream: the device decodes HEVC in
+    /// hardware (a simulator does not) and the extradata is an `hvcC`, not the Annex-B of a transport stream.
+    static func opensHardware(codecpar: UnsafePointer<AVCodecParameters>) -> Bool {
+        guard codecpar.pointee.codec_id == AV_CODEC_ID_HEVC, let extradata = codecpar.pointee.extradata,
+              codecpar.pointee.extradata_size > 22, extradata[0] == 1 else { return false }
+        return VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC)
     }
 
     /// DOVIDecoderConfigurationRecord, version 1.0, RPU and base layer present.

@@ -77,7 +77,7 @@ extension AetherEngine {
               bitstreamPolicy.candidate(for: track) != nil else { return false }
         guard !VideoRoutingPolicy.softwarePathCannotRepresent(
             codecID: lastDetectedVideoCodec, dvProfile: routedDVProfile, dvBlCompatID: sourceDVBLCompatID,
-            presentsDolbyVisionBaseLayer: false) else {
+            presentsDolbyVisionBaseLayer: false, opensHEVCHardware: sourceOpensHEVCHardware) else {
             EngineLog.emit("[AetherEngine] bitstream passthrough: track \(streamIndex) stays decoded, the picture "
                            + "needs the native route", category: .engine)
             return false
