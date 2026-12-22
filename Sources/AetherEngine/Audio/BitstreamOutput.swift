@@ -15,7 +15,8 @@ struct BitstreamLoadID: Equatable, Sendable {
 ///
 /// - PCM reached the receiver bit for bit only until the HDMI link renegotiated over PCM. A wake from
 ///   sleep or a change of the session's channel count left tvOS in a state where the same bursts
-///   arrived as plain "PCM 2.0". Nothing the app can read differs between the two states.
+///   arrived as plain "PCM 2.0". The session reads the same in both, only the
+///   render callback's clock differs (`HDMIClockCheck`).
 /// - A few seconds of Dolby MAT cleared it: the silent E-AC-3 JOC stream the Atmos activator loops,
 ///   played through an `AVPlayer`. Bursts after it reached the receiver as Dolby 5.1, DTS 5.1 and
 ///   Dolby Digital Plus 5.1.
