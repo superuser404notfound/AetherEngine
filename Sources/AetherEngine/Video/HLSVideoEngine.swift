@@ -5391,18 +5391,20 @@ public final class HLSVideoEngine: @unchecked Sendable {
         let lead = epochs.opening(at: opening)?.gateBackoffSeconds ?? 0 == 0
             ? Self.keyframeLead(openingSyncSeconds: openingSync, advertisedStart: advertisedStart) : 0
         let standing = playlistShiftSeconds
+        let landing = rebuiltLanding ?? landingItemSeconds
         guard let reading = Self.landingAxisReading(
-            landingItemSeconds: rebuiltLanding ?? landingItemSeconds, ranges: ranges,
+            landingItemSeconds: landing, ranges: ranges,
             openingSegmentStart: advertisedStart, worth: openingSourceShift + lead,
             assumedBase: Self.placementBase(offset: standingOffset, displacement: displacement),
             standingAxis: standing,
             openingHeldStartOffset: heldStartOffset(atSegment: opening),
             rebuiltWithLead: rebuiltLanding != nil && lead != 0)
         else { return false }
+        let reportedStart = ranges.first { $0.0 <= landing && landing <= $0.1 }?.0 ?? reading.runStart
         EngineLog.emit(
             "[HLSVideoEngine] #481 the run holding the landing at item "
-            + "\(String(format: "%.3f", landingItemSeconds))s opens at "
-            + "\(String(format: "%.3f", reading.runStart))s, which is seg\(opening)'s own playlist "
+            + "\(String(format: "%.3f", landingItemSeconds))s (AVPlayer holds it from "
+            + "\(String(format: "%.3f", reportedStart))s) opens with seg\(opening) at its own playlist "
             + "position \(String(format: "%.3f", advertisedStart))s, so it carries "
             + "\(String(format: "%.3f", reading.axis))s and not the "
             + "\(String(format: "%.3f", standing))s this session was mapping with",

@@ -140,7 +140,7 @@ Each `placed` line names what it composed with (`sitting 0.083s below its axis`)
 
 **AE#481: the axis belongs to the RUN.** A seek burst heals this case inside a second, so those ten rounds could not see it. The axis belongs to the RUN a re-aimed segment opened, not to the timeline from its advertised start on. Run the same chain with the re-anchoring seek LAST (`--seek-count 5 --seek-pattern 65,60,70,58,75`, served through `Scripts/slowrange.py` at 600 kbps / 300 ms): the picture reads `pic - picItem` of -9.000 at item 53.000 and 0.000 everywhere the landing goes, while the session keeps mapping with -9.000 and `capErr` sits at +9.017 to the end of the run.
 
-A seek landing now reads what its run carries, and says so: `#481 the run holding the landing at item Xs opens at Ys, which is segN's own playlist position, so it carries Zs and not the Ws this session was mapping with`.
+A seek landing now reads what its run carries, and says so: `#481 the run holding the landing at item Xs (AVPlayer holds it from Ys) opens with segN at its own playlist position, so it carries Zs and not the Ws this session was mapping with`.
 
 - The discriminator is that opening, asked of ONE segment: the first one the local server answered after the seek, whose content opens that run. It goes into a timeline carrying an axis at the seam that axis predicts, and into a timeline carrying nothing at its own position. Those are round 7's two admissible answers.
 - Asked of the whole plan, the same rule publishes on a coincidence (31 boundaries over 120 s against a half-second tolerance: measured, a 0.000 axis written into a timeline carrying -27.875 s).

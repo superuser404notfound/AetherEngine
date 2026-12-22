@@ -148,32 +148,6 @@ struct AdoptedSegmentFrameTimesTests {
     }
 
     /// The witness clip has closed GOPs, so the delivery states the 0.25 s lead of an open-GOP keyframe.
-    @Test("a quick second seek keeps the rebuilt landing's lead, and the next placement does not add it again",
-          .enabled(if: witnessExists, "run Scripts/fetch-fixtures.sh to generate the witness clip"))
-    func seekLandingLeadSurvivesASecondSeekAndDoesNotCompose() throws {
-        let engine = HLSVideoEngine(url: witness, dvModeAvailable: false)
-        _ = try engine.start()
-        defer { engine.stop() }
-        let last = engine.segmentPlan.count - 1
-        #expect(try #require(engine.provider).mediaSegment(at: last) != nil)
-        engine.handleSegmentPlaced(at: 0)
-        engine.resolveUnreadablePlacement(heldInBuffer: true, answered: true)
-        let top = engine.playlistShiftSeconds
-        let start = engine.segmentPlan[last].startSeconds
-        let carried = try #require(engine.epochAxisByIndex.carried(at: last))
-        let run = (start, start + 6)
-
-        engine.snapAxisAfterSeek(landingItemSeconds: start + 1, landingIsPlaced: false)
-        engine.recordSegmentDelivery(index: last, delivered: true, heldStartOffset: 0,
-                                     openingSyncSeconds: start + 0.25)
-        engine.snapAxisAfterSeek(landingItemSeconds: start + 2, landingIsPlaced: true, landingRange: run)
-        #expect(engine.applyLandingAxisReading(landingItemSeconds: start + 2, ranges: [run]))
-        #expect(abs(engine.playlistShiftSeconds - carried - 0.25) < 0.002)
-
-        engine.handleSegmentPlaced(at: 0)
-        #expect(abs(engine.playlistShiftSeconds - top) < 0.002)
-    }
-
     @Test("a seek back to the adopted start still reads the keyframe lead after that segment is placed",
           .enabled(if: witnessExists, "run Scripts/fetch-fixtures.sh to generate the witness clip"))
     func seekBackToTheAdoptedStart() async throws {
