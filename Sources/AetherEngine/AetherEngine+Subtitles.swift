@@ -114,8 +114,11 @@ extension AetherEngine {
         // demuxer. Selecting it just makes it the active track and mirrors the tap's cue snapshot. Tear down
         // any running embedded reader first (no reuse: CC won't touch the side demuxer, so don't pin a remote
         // connection open while it plays).
-        if let codec = subtitleTracks.first(where: { $0.id == index })?.codec,
-           Self.isEmbeddedClosedCaptionCodec(codec) {
+        // A synthetic caption id is tap-fed whether or not its track is listed yet: after a reload
+        // that probes again, the selection is restored before the tap has seen caption data and
+        // listed the track. Taking the drainer path there would poll a stream that does not exist.
+        if Self.isSyntheticClosedCaptionTrackID(index)
+            || subtitleTracks.first(where: { $0.id == index }).map({ Self.isEmbeddedClosedCaptionCodec($0.codec) }) == true {
             cancelSidecarTask()
             clearSubtitleDrainTarget(channel: .primary, reason: .closedCaptionsSelected)   // #112 rework: CC is tap-fed, not drained
             isSubtitleActive = true
@@ -3367,13 +3370,7 @@ extension AetherEngine {
         case .reselect(let index):
             // A reload may run under a changed `embeddedClosedCaptionPreference`, which can take a
             // CEA-708 service's own track away.
-            if let target = Self.closedCaptionSelectionAfterReload(
-                index, preference: loadedOptions.embeddedClosedCaptionPreference,
-                mainTrack: demuxableClosedCaptionTrack?.id ?? Self.a53ClosedCaptionTrackID) {
-                if target != activeSubtitleTrackIndex { selectSubtitleTrack(index: target, startAt: startAt) }
-            } else {
-                clearSubtitle()
-            }
+            reselectEmbeddedSubtitleAfterReload(index: index, startAt: startAt)
         case .sidecar(let url):
             startSidecarDecode(url: url, httpHeaders: carryover.primarySidecarHeaders, externalTrackID: nil)
         case .clear:

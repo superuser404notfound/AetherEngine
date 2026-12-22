@@ -1960,7 +1960,7 @@ CEA-708 (DTVCC) captions carried inside the video produce `.text(String)` cues, 
 - **`.prefer708` keeps one entry.** The main track keeps its id and its codec string whichever format feeds it, so a host that remembers the caption track by id sees no change. A log line (`closed captions: main track fed by ...`) says which format feeds it.
 - **Fallback to 608.** The main track takes a 608 caption only when 708 service 1 has written no text for 5 s. That covers a stream whose 708 packets are only padding, and a stretch without 708 (an advert break) in a stream that has it otherwise. When 708 writes text again it takes the track back. While a 608 caption is still on screen, a 608 erase takes it down even after 708 has started to load its next caption.
 - **Which services become tracks.** A service appears at its first non-space character. A service that only sends commands, or nothing, never becomes a menu entry. Under `.prefer708` and `.both`, a second or third service with text gets its own track.
-- **Changing the option with a reload.** `reloadAtCurrentPosition(applying:)` can change the preference, and a 708 service can lose its own track that way. If that track was the selected one, the selection moves instead of pointing at a track that no longer exists. Service 1 moves to the main caption track: under `.prefer708` the same service feeds it, under `.prefer608` the 608 copy does. Another service has no 608 copy, so under `.prefer608` subtitles go off.
+- **Changing the option with a reload.** `reloadAtCurrentPosition(applying:)` can change the preference, and a 708 service can lose its own track that way. If that track was the selected one, the selection moves instead of pointing at a track that no longer exists, whether the session plays a URL or a custom source. Service 1 moves to the main caption track: under `.prefer708` the same service feeds it, under `.prefer608` the 608 copy does. Another service has no 608 copy, so under `.prefer608` subtitles go off.
 - **Not affected.** A caption track of its own in the container (QuickTime `c608`) carries 608 only.
 
 **How it decodes.**
@@ -1971,7 +1971,7 @@ CEA-708 (DTVCC) captions carried inside the video produce `.text(String)` cues, 
 - The visible windows become one text: windows from top to bottom by their place on screen, each window's rows from top to bottom, joined with a newline.
 - Cue timing is the 608 tap's: a caption starts at the frame that showed it and ends when the next one replaces or clears it.
 
-**When text is shown.** A receiver paints each character as it arrives. A cue per character would be noise, so text is shown at two kinds of moment:
+**When text is shown.** A receiver paints each character as it arrives. A cue per character would be noise, so text is shown at three kinds of moment:
 
 - A window command or a carriage return changed what is visible: at once. This covers pop-on captions (a hidden window is filled, then shown) and roll-up lines that end with a carriage return.
 - Characters went into a visible window and nothing followed for 0.5 s: then, with the time of the last character. Some broadcasts send the carriage return first and the line after it. Without this rule their captions would run one line behind.

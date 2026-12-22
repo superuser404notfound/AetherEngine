@@ -307,6 +307,52 @@ struct EmbeddedClosedCaptionPreferenceTests {
         #expect(moved(3, .prefer708) == 3)
     }
 
+    @Test("A reload under prefer708 leaves service 1's selection on the main track, where its cues arrive")
+    func reselectingAfterReloadLandsOnTheFedTrack() async throws {
+        let base = AetherEngine.cea708ClosedCaptionTrackIDBase
+        let (engine, tap) = try makeTap(.prefer708)
+        engine.loadedURL = URL(fileURLWithPath: "/synthetic.ts")
+        // Played under `.both` with service 1 selected; the session rebuild keeps the track list.
+        engine.subtitleTracks = [base + 1, base + 2].map {
+            TrackInfo(id: $0, name: "CC", codec: "eia_708", language: nil, isDefault: false)
+        }
+        engine.resetClosedCaptionStateForSessionStart(preference: .prefer708)
+        engine.closedCaptionTap = tap
+        engine.reselectEmbeddedSubtitleAfterReload(index: base + 1, startAt: 0, preference: .prefer708)
+        #expect(engine.activeSubtitleTrackIndex == Int(Self.mainID))
+        Feeder(tap).caption708("AFTER THE RELOAD", at: 1.0)
+        try await waitFor { engine.subtitleCues.contains { $0.text == "AFTER THE RELOAD" } }
+    }
+
+    @Test("A caption track selected before the tap has listed it is fed by the tap, not by a stream reader")
+    func selectingAnUnlistedCaptionTrackWaitsForTheTap() async throws {
+        // After a reload that probes again, the track list is rebuilt and the selection is restored first.
+        let (engine, tap) = try makeTap(.prefer708)
+        engine.loadedURL = URL(fileURLWithPath: "/synthetic.ts")
+        #expect(engine.subtitleTracks.isEmpty)
+        engine.reselectEmbeddedSubtitleAfterReload(
+            index: AetherEngine.cea708ClosedCaptionTrackIDBase + 1, startAt: 0, preference: .prefer708)
+        #expect(engine.activeSubtitleTrackIndex == Int(Self.mainID))
+        #expect(engine.subtitleDrainTargets[.primary] == nil)
+        Feeder(tap).caption708("LISTED LATER", at: 1.0)
+        try await waitFor { engine.subtitleCues.contains { $0.text == "LISTED LATER" } }
+        #expect(engine.subtitleTracks.map(\.id) == [Int(Self.mainID)])
+    }
+
+    @Test("A reload under prefer608 turns subtitles off when the selected service has no 608 copy")
+    func reselectingAfterReloadClearsAnUnfedService() throws {
+        let base = AetherEngine.cea708ClosedCaptionTrackIDBase
+        let engine = try AetherEngine()
+        engine.loadedURL = URL(fileURLWithPath: "/synthetic.ts")
+        engine.subtitleTracks = [TrackInfo(id: base + 2, name: "CC", codec: "eia_708", language: nil, isDefault: false)]
+        engine.selectSubtitleTrack(index: base + 2, startAt: 0)
+        #expect(engine.activeSubtitleTrackIndex == base + 2)
+        engine.resetClosedCaptionStateForSessionStart(preference: .prefer608)
+        engine.reselectEmbeddedSubtitleAfterReload(index: base + 2, startAt: 0, preference: .prefer608)
+        #expect(engine.activeSubtitleTrackIndex == nil)
+        #expect(engine.isSubtitleActive == false)
+    }
+
     @Test("Synthetic caption tracks are never taken for a demuxable caption stream")
     func syntheticTracksAreNotDemuxable() throws {
         let engine = try AetherEngine()

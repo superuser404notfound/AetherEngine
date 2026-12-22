@@ -15,7 +15,7 @@ import Foundation
 /// cue's `SubtitleTextPlacement`. `flush()` is for the end of a stream; nothing calls it yet.
 ///
 /// When text is shown. A real receiver paints every character as it arrives. Doing that here would
-/// publish a cue per keystroke, so text is shown at two kinds of moment:
+/// publish a cue per keystroke, so text is shown at three kinds of moment:
 ///
 /// - A window command or a carriage return changed what is visible: at once.
 /// - Characters went into a visible window and nothing followed for `quietFlushSeconds`: then, stamped

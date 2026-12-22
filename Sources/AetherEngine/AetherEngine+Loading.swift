@@ -3892,7 +3892,9 @@ extension AetherEngine {
             // #112 (audio-switch reanchor): pass the pre-stopInternal source PTS explicitly; the parameterless form
             // reads the live sourceTime, which has collapsed to the playlist axis here (shift reset, not yet
             // republished) and would re-arm the reader ~shift seconds behind the line.
-            selectSubtitleTrack(index: Int(embeddedStreamToResume), startAt: preSwitchSourceTime)
+            // The rebuild may run under a changed `embeddedClosedCaptionPreference`, which can take a
+            // CEA-708 service's own track away: the selection moves with it, or goes off.
+            reselectEmbeddedSubtitleAfterReload(index: Int(embeddedStreamToResume), startAt: preSwitchSourceTime)
             // #112 full umbau: re-seed the on-screen bitmap line the switch would otherwise drop. selectSubtitleTrack
             // cleared subtitleCues and spawned a fresh reader; restore the pre-switch visible cues so the line stays
             // up until the reader's reconstruction pass republishes it (its first composition trims these cleanly).

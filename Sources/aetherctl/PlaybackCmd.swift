@@ -104,6 +104,7 @@ enum LoadOptionChange {
     case preferDualLayerDolbyVision(Bool)
     case isLive(Bool)
     case autoplay(Bool)
+    case closedCaptions(EmbeddedClosedCaptionPreference)
 
     var label: String {
         switch self {
@@ -116,6 +117,7 @@ enum LoadOptionChange {
         case .preferDualLayerDolbyVision(let flag): return "preferDualLayerDolbyVision=\(flag)"
         case .isLive(let value): return "isLive=\(value)"
         case .autoplay(let value): return "autoplay=\(value)"
+        case .closedCaptions(let preference): return "embeddedClosedCaptionPreference=\(preference.rawValue)"
         }
     }
 
@@ -130,6 +132,7 @@ enum LoadOptionChange {
         case .preferDualLayerDolbyVision(let flag): options.preferDualLayerDolbyVision = flag
         case .isLive(let value): options.isLive = value
         case .autoplay(let value): options.autoplay = value
+        case .closedCaptions(let preference): options.embeddedClosedCaptionPreference = preference
         }
     }
 }

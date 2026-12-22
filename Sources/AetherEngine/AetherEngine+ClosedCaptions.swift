@@ -458,6 +458,22 @@ extension AetherEngine {
         return preference == .prefer608 ? nil : index
     }
 
+    /// Select the embedded subtitle track a reload found active, at the id it has under the reload's
+    /// preference (`closedCaptionSelectionAfterReload`), or turn subtitles off when it has none.
+    /// Every reload path that restores an embedded selection goes through here: the session
+    /// rebuild (custom sources, audio switches) and the load-based reload (URLs). `preference` is
+    /// the loaded options' value; tests pass their own.
+    func reselectEmbeddedSubtitleAfterReload(index: Int, startAt: Double,
+                                             preference: EmbeddedClosedCaptionPreference? = nil) {
+        guard let target = Self.closedCaptionSelectionAfterReload(
+            index, preference: preference ?? loadedOptions.embeddedClosedCaptionPreference,
+            mainTrack: demuxableClosedCaptionTrack?.id ?? Self.a53ClosedCaptionTrackID) else {
+            clearSubtitle()
+            return
+        }
+        selectSubtitleTrack(index: target, startAt: startAt)
+    }
+
     /// Create the CC tap and wire it onto the video session before `start()` so the first producer keeps
     /// the CC stream. The tap runs for the whole session (CC packets are sparse, negligible cost) and
     /// maintains the cue buffer; cues are mirrored into `subtitleCues` only while CC is the active subtitle.

@@ -118,7 +118,7 @@ func printUsage() {
                       --reload-applying corrects a LoadOption on the playing
                       session through #460's session-preserving reload, repeatable;
                       keys header.<Name>, audio-bridge, preferred-audio,
-                      decode-path, dolby-vision, untagged-color, prefer-dual-layer-dv, is-live
+                      decode-path, dolby-vision, untagged-color, prefer-dual-layer-dv, cc, is-live
                       (is-live is there to show the refusal: a field that names the
                       session is refused, not silently ignored), default +20 s;
                       --sequential-origin declares a fake-range origin (one unranged
@@ -1240,15 +1240,13 @@ if first == "play" {
     }
     let teletextPage = takeIntFlag("--teletext-page", from: &rest)
     // LoadOptions.embeddedClosedCaptionPreference: which caption format is read from A/53 data in the video.
+    let closedCaptionValues: [String: EmbeddedClosedCaptionPreference] = ["608": .prefer608, "708": .prefer708, "both": .both]
     let closedCaptions: EmbeddedClosedCaptionPreference? = takeStringFlag("--cc", from: &rest).map { value in
-        switch value.lowercased() {
-        case "608": return .prefer608
-        case "708": return .prefer708
-        case "both": return .both
-        default:
+        guard let preference = closedCaptionValues[value.lowercased()] else {
             FileHandle.standardError.write(Data("--cc takes 608, 708 or both\n".utf8))
             exit(64)
         }
+        return preference
     }
     // AE#1031: the two directions can be set apart; a direction left out keeps the offset reach.
     let subtitleReach = SubtitleReachRequest(
@@ -1390,8 +1388,14 @@ if first == "play" {
                 exit(64)
             }
             optionChanges.append(.autoplay(flag))
+        } else if key == "cc" {
+            guard let preference = closedCaptionValues[value.lowercased()] else {
+                print("ERROR: --reload-applying cc takes 608|708|both, got '\(value)'")
+                exit(64)
+            }
+            optionChanges.append(.closedCaptions(preference))
         } else {
-            print("ERROR: --reload-applying key '\(key)' is not one of header.<Name>, audio-bridge, preferred-audio, decode-path, dolby-vision, prefer-dual-layer-dv, fel-mode, is-live, autoplay")
+            print("ERROR: --reload-applying key '\(key)' is not one of header.<Name>, audio-bridge, preferred-audio, decode-path, dolby-vision, prefer-dual-layer-dv, fel-mode, is-live, autoplay, cc")
             exit(64)
         }
     }
