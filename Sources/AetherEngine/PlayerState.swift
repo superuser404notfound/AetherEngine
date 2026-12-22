@@ -893,6 +893,20 @@ public struct LoadOptions: Sendable, Equatable {
     /// than eight channels, DTS-HD goes in stereo as without this.
     public var audioBitstreamDTSHDHighBitRate: Bool = false
 
+    /// tvOS, experimental: a DTS:X track decodes instead of going out over the stereo transport, whole or as
+    /// its core. Many DTS:X frames do not fit there and go as the core alone, so a receiver can keep switching
+    /// between DTS-HD and DTS and drop out each time (Denon AVR-X1700H, Sony STR-DH790, AE#1302). Decoded, the
+    /// track stays lossless, with heights under `objectAudioRendering`. Other DTS tracks are not affected, and
+    /// with `audioBitstreamDTSHDHighBitRate` DTS:X still goes whole where tvOS grants eight channels. Goes by
+    /// the profile the probe found, which misses some DTS:X tracks.
+    public var audioBitstreamDecodesDTSX: Bool = false
+
+    /// tvOS, experimental: names the HDMI output as the clock Remote IO runs on, through a Remote IO property
+    /// Apple does not document (2024). App Store Review Guideline 2.5.1 allows public APIs only, so it is off
+    /// by default and the engine then never sets it. A Samsung HW-Q990F locked on TrueHD and DTS-HD on the
+    /// first play after a restart with it (AE#1302).
+    public var audioBitstreamMediaClock: Bool = false
+
     /// Shorthand for `audioBitstreamPassthroughCodecs`: true adds `BitstreamCodec.compressed` (and
     /// `BitstreamCodec.lossless` if `audioBitstreamPassthroughLossless` is set), false empties the set.
     @available(*, deprecated, message: "Use audioBitstreamPassthroughCodecs")

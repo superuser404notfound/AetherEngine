@@ -10,6 +10,19 @@ the public-API contract.
 
 ## [Unreleased]
 
+### Added
+
+- **DTS:X can decode while other DTS goes to the receiver (tvOS, experimental, AE#1302).** With
+  `LoadOptions.audioBitstreamDecodesDTSX`, a DTS:X track no longer goes over the stereo transport, where many frames
+  only fit as their core and a Denon AVR-X1700H and a Sony STR-DH790 dropped out at every switch. Off by default.
+
+### Changed
+
+- **The engine no longer sets Remote IO's undocumented media clock property unless asked (tvOS, experimental,
+  AE#1302).** App Store Review Guideline 2.5.1 allows public APIs only. `LoadOptions.audioBitstreamMediaClock` brings
+  it back. A Samsung HW-Q990F needed it for its first lock after a restart.
+  `AETHER_BITSTREAM_REMOTEIO_MEDIA_CLOCK` replaces `AETHER_BITSTREAM_REMOTEIO_NO_MEDIA_CLOCK`.
+
 ### Fixed
 
 - **Raw live MPEG-TS that arrives in bursts no longer stalls, on either route.** A panel that sent 10 s of media
