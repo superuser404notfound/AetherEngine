@@ -1,0 +1,280 @@
+import Foundation
+import Testing
+@testable import AetherEngine
+
+// `LoadOptions.embeddedClosedCaptionPreference`: which of CEA-608 and CEA-708 the tap decodes from
+// captions embedded in the video, and which caption track each lands on. Every byte here is synthetic.
+@Suite("Embedded closed caption preference: which format feeds which track", .timeLimit(.minutes(3)))
+@MainActor
+struct EmbeddedClosedCaptionPreferenceTests {
+
+    private typealias Bytes = CEA708TestBytes
+
+    private static let mainID = Int32(AetherEngine.a53ClosedCaptionTrackID)
+    private static func serviceID(_ service: Int) -> Int32 {
+        Int32(AetherEngine.cea708ClosedCaptionTrackIDBase + service)
+    }
+
+    private func makeTap(_ preference: EmbeddedClosedCaptionPreference) throws -> (AetherEngine, ClosedCaptionTap) {
+        let engine = try AetherEngine()
+        let tap = ClosedCaptionTap(engine: engine, ccStreamIndex: Self.mainID, preference: preference)
+        engine.closedCaptionTap = tap
+        return (engine, tap)
+    }
+
+    /// Feeds a tap frame by frame, the way decoded pictures deliver caption data, and keeps the
+    /// DTVCC sequence number going across frames.
+    private final class Feeder {
+        let tap: ClosedCaptionTap
+        var sequence = 0
+        init(_ tap: ClosedCaptionTap) { self.tap = tap }
+
+        /// One 608 pop-on caption, complete in the frame at `pts`.
+        func caption608(_ text: String, at pts: Double) {
+            tap.ingestA53Ordered(Bytes.popOn608(text), ptsSeconds: pts)
+        }
+
+        /// One 708 pop-on caption as a real stream sends it: the text goes into a hidden window at
+        /// `pts`, and the window is shown 0.2 s later.
+        func caption708(_ text: String, service: Int = 1, at pts: Double) {
+            send708(Bytes.deleteWindows(0xFF) + Bytes.defineWindow(0, visible: false, rows: 1)
+                    + Bytes.text(text), service: service, at: pts)
+            send708(Bytes.displayWindows(0x01), service: service, at: pts + 0.2)
+        }
+
+        func send708(_ bytes: [UInt8], service: Int = 1, at pts: Double) {
+            tap.ingestA53Ordered(Bytes.triplets(service: service, sequence: &sequence, bytes) + [Bytes.nullPair608],
+                                 ptsSeconds: pts)
+        }
+
+        /// A 708 packet that holds nothing but null service blocks, as some encoders send all the time.
+        func padding708(at pts: Double) {
+            tap.ingestA53Ordered(Bytes.triplets(forPacket: Bytes.packet(sequence: sequence, [0x00, 0x00, 0x00]))
+                                 + [Bytes.nullPair608], ptsSeconds: pts)
+            sequence += 1
+        }
+    }
+
+    private func texts(_ tap: ClosedCaptionTap, _ track: Int32) -> [String] {
+        tap.cues(forTrack: track).compactMap(\.text)
+    }
+
+    // MARK: The three values
+
+    @Test("prefer608 ignores CEA-708: one track, 608 text, as before 708 existed")
+    func prefer608IgnoresCEA708() throws {
+        let (_, tap) = try makeTap(.prefer608)
+        let feed = Feeder(tap)
+        feed.caption708("FROM SEVEN OH EIGHT", at: 1.0)
+        feed.caption608("FROM SIX OH EIGHT", at: 1.1)
+        #expect(texts(tap, Self.mainID) == ["FROM SIX OH EIGHT"])
+        #expect(texts(tap, Self.serviceID(1)).isEmpty)
+        #expect(tap.surfacedTrackIDs == [Self.mainID])
+    }
+
+    @Test("both gives 608 and CEA-708 a track each, with their own text")
+    func bothKeepsFormatsApart() async throws {
+        let (engine, tap) = try makeTap(.both)
+        let feed = Feeder(tap)
+        feed.caption708("FROM SEVEN OH EIGHT", at: 1.0)
+        feed.caption608("FROM SIX OH EIGHT", at: 1.1)
+        #expect(texts(tap, Self.mainID) == ["FROM SIX OH EIGHT"])
+        #expect(texts(tap, Self.serviceID(1)) == ["FROM SEVEN OH EIGHT"])
+
+        try await waitFor { engine.subtitleTracks.count == 2 }
+        let main = try #require(engine.subtitleTracks.first { $0.id == Int(Self.mainID) })
+        let service1 = try #require(engine.subtitleTracks.first { $0.id == Int(Self.serviceID(1)) })
+        #expect(main.codec == "eia_608")
+        #expect(service1.codec == "eia_708")
+        #expect(AetherEngine.isEmbeddedClosedCaptionCodec(service1.codec))
+        try await waitFor { engine.ccCueSnapshots[Self.serviceID(1)]?.isEmpty == false }
+        #expect(engine.ccCueSnapshots[Self.serviceID(1)]?.compactMap(\.text) == ["FROM SEVEN OH EIGHT"])
+        try await waitFor { engine.ccCueSnapshots[Self.mainID]?.isEmpty == false }
+        #expect(engine.ccCueSnapshots[Self.mainID]?.compactMap(\.text) == ["FROM SIX OH EIGHT"])
+    }
+
+    @Test("prefer708 shows CEA-708 service 1 on the one main track and keeps 608 out")
+    func prefer708UsesCEA708() async throws {
+        let (engine, tap) = try makeTap(.prefer708)
+        let feed = Feeder(tap)
+        feed.caption708("FROM SEVEN OH EIGHT", at: 1.0)
+        feed.caption608("FROM SIX OH EIGHT", at: 1.1)
+        feed.caption708("SECOND", at: 3.0)
+        feed.caption608("SECOND ON SIX OH EIGHT", at: 3.1)
+        #expect(texts(tap, Self.mainID) == ["FROM SEVEN OH EIGHT", "SECOND"])
+        #expect(texts(tap, Self.serviceID(1)).isEmpty)
+        #expect(tap.surfacedTrackIDs == [Self.mainID])
+
+        try await waitFor { !engine.subtitleTracks.isEmpty }
+        #expect(engine.subtitleTracks.map(\.id) == [Int(Self.mainID)])
+    }
+
+    // MARK: Fallback
+
+    @Test("prefer708 falls back to 608 when the CEA-708 packets are only padding")
+    func prefer708FallsBackOnPaddingOnlyStream() throws {
+        let (_, tap) = try makeTap(.prefer708)
+        let feed = Feeder(tap)
+        for frame in 0..<10 { feed.padding708(at: Double(frame) * 0.1) }
+        feed.caption608("ONLY SIX OH EIGHT", at: 1.0)
+        for frame in 11..<20 { feed.padding708(at: Double(frame) * 0.1) }
+        #expect(texts(tap, Self.mainID) == ["ONLY SIX OH EIGHT"])
+        #expect(tap.surfacedTrackIDs == [Self.mainID])
+    }
+
+    @Test("prefer708 hands the main track to 608 when CEA-708 goes quiet and takes it back when it returns")
+    func prefer708FallsBackMidStream() throws {
+        let (_, tap) = try makeTap(.prefer708)
+        let feed = Feeder(tap)
+        feed.caption708("SEVEN OH EIGHT", at: 1.0)
+        // Inside the fallback window after the last 708 text: 608 stays out.
+        feed.caption608("TOO SOON", at: 1.0 + ClosedCaptionTap.cea708FallbackSeconds)
+        // 708 has written nothing for longer than the window: 608 takes over.
+        feed.caption608("SIX OH EIGHT TAKES OVER", at: 20.0)
+        feed.caption608("AND GOES ON", at: 22.0)
+        // 708 comes back and owns the track again.
+        feed.caption708("SEVEN OH EIGHT IS BACK", at: 30.0)
+        feed.caption608("KEPT OUT AGAIN", at: 30.5)
+        #expect(texts(tap, Self.mainID)
+                == ["SEVEN OH EIGHT", "SIX OH EIGHT TAKES OVER", "AND GOES ON", "SEVEN OH EIGHT IS BACK"])
+    }
+
+    @Test("A CEA-708 clear does not blank the 608 caption while 608 holds the main track")
+    func clearFrom708LeavesThe608CaptionUp() throws {
+        let (_, tap) = try makeTap(.prefer708)
+        let feed = Feeder(tap)
+        feed.caption708("SEVEN OH EIGHT", at: 1.0)
+        feed.caption608("SIX OH EIGHT TAKES OVER", at: 20.0)
+        // 708 comes back with commands only: its windows are deleted, and no text follows yet.
+        feed.send708(Bytes.deleteWindows(0xFF), at: 21.0)
+        feed.send708(Bytes.defineWindow(0, visible: true, rows: 1) + Bytes.clearWindows(0x01), at: 21.5)
+        let last = try #require(tap.cues(forTrack: Self.mainID).last)
+        #expect(last.text == "SIX OH EIGHT TAKES OVER")
+        #expect(last.endTime > 21.5)
+    }
+
+    // MARK: Which services become tracks
+
+    @Test("A CEA-708 service that only sends commands never becomes a track")
+    func commandOnlyServiceIsNotATrack() throws {
+        let (_, tap) = try makeTap(.both)
+        let feed = Feeder(tap)
+        feed.caption708("REAL TEXT", service: 1, at: 1.0)
+        for service in 2...6 { feed.send708(Bytes.deleteWindows(0x0F), service: service, at: 2.0) }
+        feed.send708(Bytes.defineWindow(0, visible: true, rows: 2) + Bytes.carriageReturn, service: 7, at: 2.0)
+        #expect(tap.surfacedTrackIDs == [Self.serviceID(1)])
+    }
+
+    @Test("A second CEA-708 service with text gets a track of its own under prefer708 too")
+    func secondServiceGetsATrack() async throws {
+        let (engine, tap) = try makeTap(.prefer708)
+        let feed = Feeder(tap)
+        feed.caption708("ENGLISH", service: 1, at: 1.0)
+        feed.caption708("ESPANOL", service: 2, at: 1.0)
+        #expect(texts(tap, Self.mainID) == ["ENGLISH"])
+        #expect(texts(tap, Self.serviceID(2)) == ["ESPANOL"])
+        #expect(tap.surfacedTrackIDs == [Self.mainID, Self.serviceID(2)])
+
+        try await waitFor { engine.subtitleTracks.count == 2 }
+        let second = try #require(engine.subtitleTracks.first { $0.id == Int(Self.serviceID(2)) })
+        #expect(second.codec == "eia_708")
+        #expect(second.name.contains("2"))
+    }
+
+    // MARK: The shared path in front of the decoder
+
+    @Test("CEA-708 in H.264 SEI is put back in presentation order before packets are assembled")
+    func seiInDecodeOrderIsReordered() throws {
+        let (_, tap) = try makeTap(.both)
+        // One caption, two triplets per picture, so its packets span several pictures.
+        var sequence = 0
+        let caption = Bytes.triplets(service: 1, sequence: &sequence,
+                                     Bytes.defineWindow(0, visible: false, rows: 1)
+                                     + Bytes.text("PRESENTATION ORDER") + Bytes.displayWindows(0x01))
+        var pictures: [[CCDataParser.CCTriplet]] = stride(from: 0, to: caption.count, by: 2).map {
+            Array(caption[$0..<min($0 + 2, caption.count)]) + [Bytes.nullPair608]
+        }
+        while pictures.count % 3 != 1 { pictures.append([Bytes.nullPair608]) }
+        pictures += [[Bytes.nullPair608], [Bytes.nullPair608], [Bytes.nullPair608]]   // lets the last group drain
+
+        // Decode order of an I/P picture followed by its two B pictures: 0, 3, 1, 2, 6, 4, 5, ...
+        var decodeOrder = [0]
+        for anchor in stride(from: 3, to: pictures.count, by: 3) { decodeOrder += [anchor, anchor - 2, anchor - 1] }
+        #expect(decodeOrder.sorted() == Array(0..<pictures.count))
+        for (dts, picture) in decodeOrder.enumerated() {
+            let unit = Bytes.h264AccessUnit(pictures[picture])
+            let triplets = unit.withUnsafeBufferPointer {
+                A53SEIParser.triplets(in: $0.baseAddress!, size: $0.count, codec: .h264, framing: .annexB)
+            }
+            #expect(triplets == pictures[picture])
+            // PTS runs one frame ahead of DTS, as with one frame of reorder delay.
+            tap.ingestA53(triplets, ptsSeconds: Double(picture + 1) / 30, dtsSeconds: Double(dts) / 30)
+        }
+        #expect(texts(tap, Self.serviceID(1)) == ["PRESENTATION ORDER"])
+    }
+
+    @Test("A seek reset empties every caption track's cues")
+    func seekResetClearsEveryTrack() throws {
+        let (_, tap) = try makeTap(.both)
+        let feed = Feeder(tap)
+        feed.caption708("SEVEN OH EIGHT", at: 1.0)
+        feed.caption608("SIX OH EIGHT", at: 1.1)
+        tap.requestReset()
+        feed.caption608("AFTER THE SEEK", at: 50.0)
+        #expect(texts(tap, Self.mainID) == ["AFTER THE SEEK"])
+        #expect(texts(tap, Self.serviceID(1)).isEmpty)
+    }
+
+    // MARK: Engine side
+
+    @Test("Snapshots are ordered per track: one track's newer sequence does not block another's")
+    func snapshotOrderIsPerTrack() throws {
+        let (engine, tap) = try makeTap(.both)
+        let cue = { (text: String) in [SubtitleCue(id: 1, startTime: 1, endTime: 2, body: .text(text))] }
+        engine.updateClosedCaptionCues(cue("service"), seq: 6, ccStreamIndex: Self.serviceID(1), from: tap)
+        engine.updateClosedCaptionCues(cue("main"), seq: 5, ccStreamIndex: Self.mainID, from: tap)
+        #expect(engine.ccCueSnapshots[Self.mainID]?.compactMap(\.text) == ["main"])
+        engine.updateClosedCaptionCues(cue("stale"), seq: 4, ccStreamIndex: Self.mainID, from: tap)
+        #expect(engine.ccCueSnapshots[Self.mainID]?.compactMap(\.text) == ["main"])
+    }
+
+    @Test("A session start drops the synthetic CEA-708 tracks its preference cannot feed")
+    func sessionStartDropsUnfedTracks() throws {
+        let track = { (id: Int, codec: String) in
+            TrackInfo(id: id, name: "CC", codec: codec, language: nil, isDefault: false)
+        }
+        let base = AetherEngine.cea708ClosedCaptionTrackIDBase
+        let carried = [track(Int(Self.mainID), "eia_608"), track(base + 1, "eia_708"), track(base + 2, "eia_708")]
+        for (preference, kept) in [(EmbeddedClosedCaptionPreference.both, [Int(Self.mainID), base + 1, base + 2]),
+                                   (.prefer708, [Int(Self.mainID), base + 2]),
+                                   (.prefer608, [Int(Self.mainID)])] {
+            let engine = try AetherEngine()
+            engine.subtitleTracks = carried
+            engine.resetClosedCaptionStateForSessionStart(preference: preference)
+            #expect(engine.subtitleTracks.map(\.id) == kept)
+        }
+    }
+
+    @Test("Synthetic caption tracks are never taken for a demuxable caption stream")
+    func syntheticTracksAreNotDemuxable() throws {
+        let engine = try AetherEngine()
+        let base = AetherEngine.cea708ClosedCaptionTrackIDBase
+        engine.subtitleTracks = [
+            TrackInfo(id: base + 1, name: "CC", codec: "eia_708", language: nil, isDefault: false),
+            TrackInfo(id: Int(Self.mainID), name: "CC", codec: "eia_608", language: nil, isDefault: false),
+        ]
+        #expect(engine.demuxableClosedCaptionTrack == nil)
+        engine.subtitleTracks.append(TrackInfo(id: 2, name: "CC", codec: "eia_608", language: nil, isDefault: false))
+        #expect(engine.demuxableClosedCaptionTrack?.id == 2)
+        #expect(base + 63 < AetherEngine.externalSubtitleTrackIDBase)
+        #expect(!AetherEngine.isSyntheticClosedCaptionTrackID(base))
+    }
+
+    @Test("LoadOptions starts with the engine default, set in one place")
+    func defaultComesFromOnePlace() {
+        #expect(LoadOptions().embeddedClosedCaptionPreference == EmbeddedClosedCaptionPreference.engineDefault)
+        var options = LoadOptions()
+        options.embeddedClosedCaptionPreference = .prefer608
+        #expect(options != LoadOptions(embeddedClosedCaptionPreference: .prefer708))
+    }
+}

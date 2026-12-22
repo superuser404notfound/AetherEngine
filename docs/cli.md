@@ -631,6 +631,7 @@ Other lines `play` prints:
 | `--subs <codec-or-lang-or-id>` | From t=5 (at load with `subsatload`), activates the first track whose libavcodec name or language contains the value (case-insensitive), or the track with that id when the value is a number. Logs every overlay cue and cue trim. | off |
 | `--sidecar [<lang>=]<path-or-url>[,...]` | Fills `LoadOptions.externalSubtitles`. An entry without `<lang>=` is named after its file and has no language. | none |
 | `--teletext-page N` | `LoadOptions.teletextPage`. | none |
+| `--cc 608\|708\|both` | `LoadOptions.embeddedClosedCaptionPreference`: `608` is `.prefer608`, `708` is `.prefer708`, `both` is `.both`. Any other value exits 64. | engine default (`708`) |
 | `--switch-teletext-page <page\|auto>[@ms]` | Changes the teletext page on a playing channel. | +20 s |
 | `--subtitle-offset-reach SECONDS` | Sets `maximumSubtitleOffsetSeconds` before the load (0 to 600). | engine default |
 | `--subtitle-delay-reach SECONDS`, `--subtitle-advance-reach SECONDS` | Set `maximumSubtitleDelaySeconds` / `maximumSubtitleAdvanceSeconds` before the load (0 to 600), after `--subtitle-offset-reach` (AE#1031). | engine default |
@@ -943,6 +944,19 @@ Build a fixture with a late track by offsetting one input:
 ```bash
 ffmpeg -f lavfi -i testsrc2=size=1280x720:rate=30:duration=40 -f lavfi -i sine=frequency=440:duration=40 -itsoffset 12 -f lavfi -i sine=frequency=660:duration=28 -map 0:v -map 1:a -map 2:a -c:v libx264 -c:a libopus late-audio.mkv
 ```
+
+### Closed captions in the video
+
+`--cc` picks the format read from captions embedded in the video, and `--subs` picks the track to show:
+
+| Run | What it shows |
+| --- | --- |
+| `--cc 708 --subs eia_608` | The main caption track (id 99608): CEA-708 service 1, or CEA-608 where 708 carries no text. |
+| `--cc 608 --subs eia_608` | The same track, fed by CEA-608 only. |
+| `--cc both --subs eia_708` | The first CEA-708 service as its own track (id 99701). `--subs 99702` picks the second service by id. |
+| `--cc both --subs eia_608` | The CEA-608 track, with the 708 tracks listed next to it. |
+
+The main track keeps the codec name `eia_608` whichever format feeds it, so `--subs eia_608` selects it in every mode. The line `closed captions: main track fed by ...` says which format feeds it, and is logged again each time that changes. A caption track appears at its first caption text, so on a clip whose captions start late, `--subs` at t=5 can come too early: play from a point where captions are running.
 
 ### Teletext pages
 

@@ -75,7 +75,7 @@ func printUsage() {
       aetherctl play [--fel [--fel-output]] [--upscale [--line-art]] [--upscale-fullhd] [--ewa-lanczos SPEC] [--tone-map NITS] [--surface | --window] [--cycle-el SECONDS] [--dv-pin SPEC] [--seconds N] [--live] [--no-sw-escalation] [--standard-join] [--live-start-immediately] [--live-rebuffer-resume SECONDS] [--live-cushion SECONDS] [--live-join-at-start] [--dvr-window N] [--subs <codec-or-lang>]
                  [--assert-dv] [--dv-base-layer | --dv-base-layer-p7]
                  [--start-position S] [--switch-audio <index>[@ms]] [--live-reopen-param NAME]
-                 [--teletext-page N] [--switch-teletext-page <page|auto>[@ms]]
+                 [--teletext-page N] [--switch-teletext-page <page|auto>[@ms]] [--cc 608|708|both]
                  [--subtitle-offset-reach SECONDS] [--subtitle-delay-reach SECONDS] [--subtitle-advance-reach SECONDS]
                  [--audio-delay <ms>] [--switch-audio-delay <ms>[@ms]]... [--paused] [--timeline-origin S]
                  [--decryption-key [KID:]KEY]...
@@ -108,7 +108,9 @@ func printUsage() {
                       needs a producer restart; --switch-audio replays a host
                       applying a language preference just after play, default +20 ms;
                       --teletext-page fixes the caption page at load, while
-                      --switch-teletext-page changes it on the playing channel
+                      --switch-teletext-page changes it on the playing channel;
+                      --cc picks the closed-caption format read from the video
+                      (708 with 608 as fallback, 608 only, or both as two tracks)
                       --drop-audio forces the audio pipeline to fail (AE#462), so
                       the video-only drop and its published audioDelivery can be
                       observed without a source this build cannot decode
@@ -1237,6 +1239,17 @@ if first == "play" {
                                   delayMilliseconds: parts.count == 2 ? (Int(parts[1]) ?? 20) : 20)
     }
     let teletextPage = takeIntFlag("--teletext-page", from: &rest)
+    // LoadOptions.embeddedClosedCaptionPreference: which caption format is read from A/53 data in the video.
+    let closedCaptions: EmbeddedClosedCaptionPreference? = takeStringFlag("--cc", from: &rest).map { value in
+        switch value.lowercased() {
+        case "608": return .prefer608
+        case "708": return .prefer708
+        case "both": return .both
+        default:
+            FileHandle.standardError.write(Data("--cc takes 608, 708 or both\n".utf8))
+            exit(64)
+        }
+    }
     // AE#1031: the two directions can be set apart; a direction left out keeps the offset reach.
     let subtitleReach = SubtitleReachRequest(
         offset: takeDoubleFlag("--subtitle-offset-reach", in: 0...600, from: &rest),
@@ -1488,7 +1501,7 @@ if first == "play" {
     exit(runPlay(url: parseSourceURL(urlArg), seconds: seconds, live: live, nativeHLS: nativeHLS, liveIngest: liveIngest, fastZap: playFastZap, liveStartImmediately: liveStartImmediately, liveRebufferResume: liveRebufferResume, liveCushion: liveCushion, liveJoinAtStart: liveJoinAtStart, dvrWindow: dvrWindow, subsPick: subsPick, hostCalls: hostCalls, audioStats: audioStats, liveReopenParameter: liveReopenParameter, seekEvery: seekEvery, seekPattern: seekPattern, seekCount: seekCount, seekAfter: seekAfter, startPosition: playStartPosition, mallocCensus: mallocCensus, forceSoftware: playForceSW, softwareEscalation: playSoftwareEscalation,
                  censusThresholdMB: censusThresholdMB, censusHz: censusHz, frameTimes: frameTimes, presentTimes: presentTimes, servedURL: servedURL, pictureProbe: pictureProbe, pictureOrigin: pictureOrigin, nativeVideoFrameDiagnostics: nativeVideoFrameDiagnostics, nativeVideoFrameRecovery: nativeVideoFrameRecovery, sidecars: sidecars,
                  audioSwitch: audioSwitch,
-                 teletextPage: teletextPage, teletextSwitch: teletextSwitch,
+                 teletextPage: teletextPage, closedCaptions: closedCaptions, teletextSwitch: teletextSwitch,
                  subtitleReach: subtitleReach,
                  audioDelayMs: audioDelayMs, audioDelaySwitches: audioDelaySwitches,
                  audioShaping: audioShaping, audioShapingSwitches: audioShapingSwitches,

@@ -29,6 +29,23 @@ final class DocumentedConstantsTests: XCTestCase {
         assertDocumented("(`4000,2000` is the renderer's pair)", docs)
     }
 
+    /// docs/formats.md › In-band CEA-708 closed captions: the track ids, the fallback and the quiet time.
+    func testCEA708CaptionNumbersMatchDocumentation() throws {
+        let docs = try documentation()
+        XCTAssertEqual(AetherEngine.a53ClosedCaptionTrackID, 99_608)
+        XCTAssertEqual(AetherEngine.cea708ClosedCaptionTrackIDBase, 99_700)
+        XCTAssertEqual(ClosedCaptionTap.cea708FallbackSeconds, 5)
+        XCTAssertEqual(CEA708Decoder.quietFlushSeconds, 0.5)
+        XCTAssertEqual(CEA708Decoder.maximumColumns, 42)
+        XCTAssertEqual(EmbeddedClosedCaptionPreference.engineDefault, .prefer708)
+        assertDocumented("`cea708ClosedCaptionTrackIDBase` (99700) plus its service number (1 to 63)", docs)
+        assertDocumented("only when 708 service 1 has written no text for 5 s", docs)
+        assertDocumented("nothing followed for 0.5 s", docs)
+        assertDocumented("A row holds up to 42 characters whatever the window declares", docs)
+        assertDocumented("| `.prefer708` (default) |", docs)
+        assertDocumented("| `embeddedClosedCaptionPreference` | `.prefer708` |", docs)
+    }
+
     /// docs/api.md › `lineArt`: the size table is each rung's multiply-adds against the small upscale alone
     /// (AE#1317). A regenerated network that changes its cost has to change the table too.
     func testLineArtCostTableMatchesDocumentation() throws {

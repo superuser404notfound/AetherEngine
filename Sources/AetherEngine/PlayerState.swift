@@ -347,6 +347,26 @@ public struct DisplayCapabilities: Sendable, Equatable {
     }
 }
 
+/// Which closed-caption format the engine reads from captions embedded in the video (ATSC A/53
+/// `cc_data` in H.264 / HEVC SEI or MPEG-2 user data). US broadcasts carry CEA-608 and CEA-708 side
+/// by side, usually with the same words. Set with `LoadOptions.embeddedClosedCaptionPreference`.
+public enum EmbeddedClosedCaptionPreference: String, Sendable, Equatable, CaseIterable {
+    /// CEA-608 only. CEA-708 is not decoded. One caption track, id `AetherEngine.a53ClosedCaptionTrackID`.
+    case prefer608
+    /// CEA-708 where it carries text, CEA-608 where it does not. The main caption track keeps the id
+    /// `AetherEngine.a53ClosedCaptionTrackID`: it shows 708 service 1 while that service writes text
+    /// and falls back to 608 CC1 when it stops (a stream whose 708 packets are only padding, or a
+    /// stretch without 708). Further 708 services that carry text get a track each.
+    case prefer708
+    /// Both, as separate tracks: 608 CC1 on `AetherEngine.a53ClosedCaptionTrackID`, and every 708
+    /// service that carries text on `AetherEngine.cea708ClosedCaptionTrackIDBase` plus its number.
+    /// For a host that lets the viewer choose, and for checking one format against the other.
+    case both
+
+    /// The value `LoadOptions` starts with: 708 first, 608 as the fallback.
+    public static let engineDefault: EmbeddedClosedCaptionPreference = .prefer708
+}
+
 /// Deinterlacer selection for the software-decode path (interlaced MPEG-2 / VC-1 / MPEG-4, and
 /// interlaced H.264, which routes software because AVPlayer does not deinterlace, #107 /
 /// `VideoRoutingPolicy`).
@@ -1627,6 +1647,12 @@ public struct LoadOptions: Sendable, Equatable {
     /// libzvbi does not flag as a subtitle page. Only affects teletext streams (#107).
     public var teletextPage: Int? = nil
 
+    /// Which closed-caption format to read from captions embedded in the video: CEA-608, CEA-708 with
+    /// 608 as fallback, or both as separate tracks. See `EmbeddedClosedCaptionPreference`. Default
+    /// `.prefer708` (`EmbeddedClosedCaptionPreference.engineDefault`). A caption track of its own in
+    /// the container (QuickTime `c608`) carries 608 only and is not affected.
+    public var embeddedClosedCaptionPreference: EmbeddedClosedCaptionPreference = .engineDefault
+
     /// Deinterlacer for the software-decode path: `.auto` (default) tries the Metal/VideoToolbox
     /// hardware graph and falls back to software bwdif; `.software` forces the CPU path. See
     /// `DeinterlaceMode`.
@@ -1849,6 +1875,7 @@ public struct LoadOptions: Sendable, Equatable {
         progressiveSegmentDelivery: Bool = true,
         autoplay: Bool = true,
         teletextPage: Int? = nil,
+        embeddedClosedCaptionPreference: EmbeddedClosedCaptionPreference = .engineDefault,
         audioDelaySeconds: Double = 0,
         audioShaping: AudioShaping = AudioShaping(),
         normalizationGainDB: Double? = nil,
@@ -1950,6 +1977,7 @@ public struct LoadOptions: Sendable, Equatable {
         self.progressiveSegmentDelivery = progressiveSegmentDelivery
         self.autoplay = autoplay
         self.teletextPage = teletextPage
+        self.embeddedClosedCaptionPreference = embeddedClosedCaptionPreference
         self.audioDelaySeconds = audioDelaySeconds
         self.audioShaping = audioShaping.clamped
         self.normalizationGainDB = normalizationGainDB.flatMap {

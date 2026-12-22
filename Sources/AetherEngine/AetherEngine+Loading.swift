@@ -2823,13 +2823,11 @@ extension AetherEngine {
         // Resets run unconditionally, hoisted above the arming guard: a SW-routed source WITH a real
         // demuxable c608 track otherwise inherits the previous session's tap/cue snapshot, and selecting
         // that track mirrors stale cross-session cues (`selectSubtitleTrack`'s CC branch does
-        // `subtitleCues = ccCueSnapshot`).
-        closedCaptionTap = nil
-        ccCueSnapshot = []
-        ccLastSnapshotSeq = 0
-        ccNativeStore = nil
+        // `subtitleCues = ccCueSnapshots[streamIndex]`).
+        resetClosedCaptionStateForSessionStart(preference: loadedOptions.embeddedClosedCaptionPreference)
         if demuxableClosedCaptionTrack == nil {
-            let ccTap = ClosedCaptionTap(engine: self, ccStreamIndex: Int32(Self.a53ClosedCaptionTrackID))
+            let ccTap = ClosedCaptionTap(engine: self, ccStreamIndex: Int32(Self.a53ClosedCaptionTrackID),
+                                         preference: loadedOptions.embeddedClosedCaptionPreference)
             closedCaptionTap = ccTap
             host.onA53Captions = { [weak ccTap] triplets, pts in
                 ccTap?.ingestA53Ordered(triplets, ptsSeconds: pts)

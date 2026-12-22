@@ -2,7 +2,8 @@ import Foundation
 
 /// Reorders A53 caption pair groups from decode order (video-packet/SEI order) into presentation
 /// order (#131). The CEA-608 decoder is stateful and order-sensitive; on B-frame content, feeding
-/// SEI in packet order garbles roll-up text.
+/// SEI in packet order garbles roll-up text. CEA-708 needs the same order: a DTVCC packet is split
+/// over several pictures, so its pairs ride the same groups, told apart by `Pair.type`.
 ///
 /// Drain rule: for any packet j after i in decode order, `dts_j > dts_i` and `pts_j >= dts_j`, so
 /// once a packet with DTS d has been seen, no packet with PTS <= d can still arrive; every pending
@@ -15,6 +16,9 @@ struct A53ReorderBuffer {
     struct Pair: Equatable {
         let d0: UInt8
         let d1: UInt8
+        /// cc_type of the triplet the pair came from: 0 is 608 field 1, 2 and 3 are 708 packet data
+        /// and packet start. Defaults to 0, the only type the buffer carried before 708.
+        var type: UInt8 = 0
     }
 
     struct Group: Equatable {

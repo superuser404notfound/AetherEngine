@@ -10,6 +10,24 @@ the public-API contract.
 
 ## [Unreleased]
 
+### Added
+
+- **CEA-708 closed captions.** Captions in the newer of the two US broadcast formats are decoded, on both playback
+  routes (H.264 / HEVC SEI and MPEG-2 user data). Until now only CEA-608 was read, so a stream that carries only
+  708, a Korean broadcast for one, had no captions at all. `LoadOptions.embeddedClosedCaptionPreference` picks the
+  format: `.prefer708` (the default) shows 708 on the existing caption track (id 99608) and falls back to 608 where
+  708 carries no text; `.prefer608` reads 608 only, as before; `.both` lists the two formats as separate tracks,
+  with a 708 service at `cea708ClosedCaptionTrackIDBase` plus its service number. Text only: colours, fonts and
+  positions are not applied. Korean text (EUC-KR) and Unicode are both read. `aetherctl play --cc 608|708|both`
+  sets the option. See [formats.md › In-band CEA-708 closed captions](docs/formats.md#in-band-cea-708-closed-captions).
+
+### Changed
+
+- **A stream with both caption formats now shows its CEA-708 text by default.** The track, its id and its codec
+  string are the same, so a host needs no change. The text can differ where a broadcaster's two copies differ, and
+  a caption can change up to 5 s late at a point where the 708 copy stops and the 608 copy goes on. Set
+  `embeddedClosedCaptionPreference = .prefer608` for the old behaviour.
+
 ### Fixed
 
 - **Raw live MPEG-TS that arrives in bursts no longer stalls, on either route.** A panel that sent 10 s of media

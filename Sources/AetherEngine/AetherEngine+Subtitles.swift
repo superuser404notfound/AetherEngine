@@ -122,7 +122,7 @@ extension AetherEngine {
             activeEmbeddedSubtitleStreamIndex = streamIndex
             activeSubtitleTrackIndex = index
             isLoadingSubtitles = false
-            subtitleCues = ccCueSnapshot
+            subtitleCues = ccCueSnapshots[streamIndex] ?? []
             return
         }
 
