@@ -12,8 +12,9 @@ struct DTVCCPacketAssembler {
     struct Packet: Equatable {
         /// The packet's bytes after the header byte: a run of service blocks.
         let data: [UInt8]
-        /// True when the sequence number does not follow the previous packet's. Packets were lost in
-        /// between, so the window state the decoder holds can no longer be trusted.
+        /// True when packets were lost before this one: its sequence number does not follow the
+        /// previous packet's, or the previous packet never completed. The window state the decoder
+        /// holds can then no longer be trusted.
         let afterSequenceBreak: Bool
     }
 
@@ -35,9 +36,11 @@ struct DTVCCPacketAssembler {
         switch type {
         case 3:
             // A start while a packet is still open means its tail was lost. The open packet is dropped
-            // rather than decoded short: half a command would move the pen or a window wrongly.
+            // rather than decoded short: half a command would move the pen or a window wrongly. Its
+            // commands are lost all the same, so the packet that starts here follows a break even
+            // when its sequence number follows on.
             let sequence = d0 >> 6
-            breakPending = lastSequence.map { (($0 + 1) & 0x03) != sequence } ?? false
+            breakPending = expected > 0 || (lastSequence.map { (($0 + 1) & 0x03) != sequence } ?? false)
             lastSequence = sequence
             expected = Self.dataSize(sizeCode: d0 & 0x3F)
             data.removeAll(keepingCapacity: true)

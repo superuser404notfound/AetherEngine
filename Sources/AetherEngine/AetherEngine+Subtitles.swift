@@ -3365,7 +3365,15 @@ extension AetherEngine {
             postLoadSubtitleActive: isSubtitleActive
         ) {
         case .reselect(let index):
-            selectSubtitleTrack(index: index, startAt: startAt)
+            // A reload may run under a changed `embeddedClosedCaptionPreference`, which can take a
+            // CEA-708 service's own track away.
+            if let target = Self.closedCaptionSelectionAfterReload(
+                index, preference: loadedOptions.embeddedClosedCaptionPreference,
+                mainTrack: demuxableClosedCaptionTrack?.id ?? Self.a53ClosedCaptionTrackID) {
+                if target != activeSubtitleTrackIndex { selectSubtitleTrack(index: target, startAt: startAt) }
+            } else {
+                clearSubtitle()
+            }
         case .sidecar(let url):
             startSidecarDecode(url: url, httpHeaders: carryover.primarySidecarHeaders, externalTrackID: nil)
         case .clear:

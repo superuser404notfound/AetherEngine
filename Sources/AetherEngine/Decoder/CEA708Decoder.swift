@@ -21,6 +21,8 @@ import Foundation
 /// - Characters went into a visible window and nothing followed for `quietFlushSeconds`: then, stamped
 ///   at the last character's time. Broadcasts that send the carriage return first and the line after it
 ///   would otherwise run one line behind.
+/// - A command is about to remove text that still waits for that quiet period: first the text, stamped
+///   at its last character's time, then the command's result. Otherwise that text would never be shown.
 ///
 /// Not thread-safe; the owning `ClosedCaptionTap` calls it under its lock.
 final class CEA708Decoder {
@@ -46,6 +48,11 @@ final class CEA708Decoder {
     static let windowCount = 8
     static let maximumRows = 15
     static let maximumColumns = 42
+    /// How many of a service's latest 16-bit codes decide its character set, and how many of them
+    /// must fall outside EUC-KR for the service to count as Unicode. One damaged code in a Korean
+    /// stream is then one wrong character, not a service read as Unicode from there on.
+    static let p16HistoryLength = 16
+    static let p16UnicodeEvidence = 2
 
     private var services: [Int: Service] = [:]
     /// EUC-KR conversions already made, by 16-bit code.
@@ -71,7 +78,7 @@ final class CEA708Decoder {
     /// the packets of a frame to collect what changed.
     func feed(_ packet: DTVCCPacketAssembler.Packet, pts: Double) {
         if packet.afterSequenceBreak {
-            for service in services.values { service.deleteAllWindows() }
+            for service in services.values { service.deleteAllWindows(at: pts, decoder: self) }
         }
         let data = packet.data
         var i = 0
@@ -106,14 +113,15 @@ final class CEA708Decoder {
         var events: [Event] = []
         for number in services.keys.sorted() {
             guard let service = services[number] else { continue }
+            emitKeptText(service, number, into: &events)
             if service.structuralChange {
                 service.structuralChange = false
                 service.pendingTextPTS = nil
-                emit(service, number, at: pts, into: &events)
+                emit(render(service), service, number, at: pts, into: &events)
             } else if let painted = service.pendingTextPTS,
                       pts - painted >= Self.quietFlushSeconds || pts < painted {
                 service.pendingTextPTS = nil
-                emit(service, number, at: painted, into: &events)
+                emit(render(service), service, number, at: painted, into: &events)
             }
         }
         return events
@@ -123,15 +131,23 @@ final class CEA708Decoder {
     func flush() -> [Event] {
         var events: [Event] = []
         for number in services.keys.sorted() {
-            guard let service = services[number], let painted = service.pendingTextPTS else { continue }
+            guard let service = services[number] else { continue }
+            emitKeptText(service, number, into: &events)
+            guard let painted = service.pendingTextPTS else { continue }
             service.pendingTextPTS = nil
-            emit(service, number, at: painted, into: &events)
+            emit(render(service), service, number, at: painted, into: &events)
         }
         return events
     }
 
-    private func emit(_ service: Service, _ number: Int, at pts: Double, into events: inout [Event]) {
-        let rendered = render(service)
+    /// The text a service kept ahead of a command that removed it (`Service.keepPaintedText`).
+    private func emitKeptText(_ service: Service, _ number: Int, into events: inout [Event]) {
+        for kept in service.keptTexts { emit(kept.text, service, number, at: kept.pts, into: &events) }
+        service.keptTexts.removeAll()
+    }
+
+    private func emit(_ rendered: String, _ service: Service, _ number: Int, at pts: Double,
+                      into events: inout [Event]) {
         guard rendered != service.lastRendered else { return }
         service.lastRendered = rendered
         events.append(Event(service: number, pts: pts, action: rendered.isEmpty ? .clear : .display(rendered)))
@@ -141,7 +157,7 @@ final class CEA708Decoder {
 
     /// The visible windows as text: windows top to bottom by their place on screen, each window's rows
     /// top to bottom, rows trimmed, empty rows dropped.
-    private func render(_ service: Service) -> String {
+    fileprivate func render(_ service: Service) -> String {
         let visible = service.windows.indices
             .filter { service.windows[$0].defined && service.windows[$0].visible }
             .sorted { a, b in
@@ -173,13 +189,15 @@ final class CEA708Decoder {
 
     /// A 16-bit (P16) code as a character. The standard does not say which character set P16 uses,
     /// and the descriptor that does is not visible here, so the bytes decide: a zero high byte is
-    /// Unicode, a service that has sent a pair EUC-KR cannot hold is Unicode throughout, and anything
-    /// else is read as EUC-KR (the Korean broadcast case).
+    /// Unicode, a service whose recent codes include pairs EUC-KR cannot hold is Unicode (see
+    /// `p16UnicodeEvidence`), and anything else is read as EUC-KR (the Korean broadcast case).
     private func wideCharacter(_ code: UInt16, unicode: Bool) -> Character {
         if code < 0x0100 {
             return code < 0x20 ? " " : Character(Unicode.Scalar(UInt8(code)))
         }
-        if !unicode {
+        // Only a pair EUC-KR can hold goes to the converter: it would read any other pair as two
+        // single-byte characters and hand back the first, a control code for a damaged pair.
+        if !unicode, Self.fitsEUCKR(code) {
             if let cached = eucKRCache[code] { return cached }
             let bytes = Data([UInt8(code >> 8), UInt8(code & 0xFF)])
             if let converted = String(data: bytes, encoding: Self.eucKR)?.first {
@@ -354,14 +372,42 @@ private final class Service {
     var pendingTextPTS: Double?
     var lastRendered = ""
     var lastTextPTS: Double?
-    /// Latched once the service sends a 16-bit code EUC-KR cannot hold.
-    var p16IsUnicode = false
+    /// Painted text a command was about to remove before its quiet period ran out: what was visible,
+    /// and the time of its last character. `CEA708Decoder.advance` shows it ahead of the command's result.
+    var keptTexts: [(pts: Double, text: String)] = []
+    /// For each of the latest `p16HistoryLength` 16-bit codes above 0x00FF: was it outside EUC-KR?
+    var p16History: [Bool] = []
+    var p16IsUnicode: Bool {
+        p16History.lazy.filter { $0 }.count >= CEA708Decoder.p16UnicodeEvidence
+    }
 
-    func deleteAllWindows() {
-        if windows.contains(where: { $0.defined && $0.visible }) { structuralChange = true }
+    /// RST, and a break in the packet sequence. The character set evidence goes too: a break is
+    /// where damaged codes come from.
+    func deleteAllWindows(at pts: Double, decoder: CEA708Decoder) {
+        if windows.contains(where: { $0.defined && $0.visible }) {
+            keepPaintedText(before: pts, decoder: decoder)
+            structuralChange = true
+        }
         windows = [Window](repeating: Window(), count: CEA708Decoder.windowCount)
         currentWindow = nil
         carry.removeAll()
+        p16History.removeAll()
+    }
+
+    /// Call before a command removes visible text. Text painted earlier that still waits for its
+    /// quiet period is kept as it stands now, to be shown at the time it was painted. Text painted
+    /// in this same frame was never on screen and is not kept.
+    private func keepPaintedText(before pts: Double, decoder: CEA708Decoder) {
+        guard let painted = pendingTextPTS, painted < pts else { return }
+        pendingTextPTS = nil
+        keptTexts.append((painted, decoder.render(self)))
+    }
+
+    /// True when a window named in `bitmap` is visible and holds text.
+    private func showsText(in bitmap: UInt8) -> Bool {
+        windows.indices.contains {
+            bitmap & (1 << $0) != 0 && windows[$0].defined && windows[$0].visible && windows[$0].hasText
+        }
     }
 
     func consume(_ block: ArraySlice<UInt8>, pts: Double, decoder: CEA708Decoder) {
@@ -380,9 +426,9 @@ private final class Service {
         let b = bytes[i]
         switch b {
         case 0x08: backspace(pts: pts)
-        case 0x0C: formFeed()
-        case 0x0D: carriageReturn()
-        case 0x0E: horizontalCarriageReturn()
+        case 0x0C: formFeed(pts: pts, decoder: decoder)
+        case 0x0D: carriageReturn(pts: pts, decoder: decoder)
+        case 0x0E: horizontalCarriageReturn(pts: pts, decoder: decoder)
         case 0x10:
             let e = bytes[i + 1]
             if (0x20...0x7F).contains(e) {
@@ -392,7 +438,10 @@ private final class Service {
             }
         case 0x18:
             let code = UInt16(bytes[i + 1]) << 8 | UInt16(bytes[i + 2])
-            if code >= 0x0100, !CEA708Decoder.fitsEUCKR(code) { p16IsUnicode = true }
+            if code >= 0x0100 {
+                p16History.append(!CEA708Decoder.fitsEUCKR(code))
+                if p16History.count > CEA708Decoder.p16HistoryLength { p16History.removeFirst() }
+            }
             write(.wide(code), pts: pts, decoder: decoder)
         case 0x00...0x1F: break   // NUL, ETX and the reserved C0 codes
         case 0x20...0x7E: write(.character(Character(Unicode.Scalar(b))), pts: pts, decoder: decoder)
@@ -400,20 +449,29 @@ private final class Service {
         case 0x80...0x87:
             let index = Int(b - 0x80)
             if windows[index].defined { currentWindow = index }
-        case 0x88: forEachDefinedWindow(in: bytes[i + 1]) { window in   // CLW
-            if window.visible, window.hasText { structuralChange = true }
-            window.clearText()
-        }
+        case 0x88:                                                      // CLW
+            if showsText(in: bytes[i + 1]) { keepPaintedText(before: pts, decoder: decoder) }
+            forEachDefinedWindow(in: bytes[i + 1]) { window in
+                if window.visible, window.hasText { structuralChange = true }
+                window.clearText()
+            }
         case 0x89: setVisibility(bytes[i + 1]) { _ in true }            // DSW
-        case 0x8A: setVisibility(bytes[i + 1]) { _ in false }           // HDW
-        case 0x8B: setVisibility(bytes[i + 1]) { !$0 }                  // TGW
-        case 0x8C: deleteWindows(bytes[i + 1])                          // DLW
-        case 0x8F: deleteAllWindows()                                   // RST
+        case 0x8A, 0x8B:                                                // HDW, TGW
+            if showsText(in: bytes[i + 1]) { keepPaintedText(before: pts, decoder: decoder) }
+            setVisibility(bytes[i + 1]) { b == 0x8B ? !$0 : false }
+        case 0x8C:                                                      // DLW
+            if showsText(in: bytes[i + 1]) { keepPaintedText(before: pts, decoder: decoder) }
+            deleteWindows(bytes[i + 1])
+        case 0x8F: deleteAllWindows(at: pts, decoder: decoder)          // RST
         case 0x92:                                                      // SPL
             guard let index = currentWindow else { break }
             windows[index].penRow = min(Int(bytes[i + 1] & 0x0F), windows[index].rows - 1)
             windows[index].penColumn = min(Int(bytes[i + 2] & 0x3F), Window.columns - 1)
-        case 0x98...0x9F: defineWindow(Int(b - 0x98), Array(bytes[(i + 1)...(i + 6)]))
+        case 0x98...0x9F:
+            let index = Int(b - 0x98)
+            // A definition that hides a shown window removes its text like HDW does.
+            if bytes[i + 1] & 0x20 == 0, showsText(in: 1 << index) { keepPaintedText(before: pts, decoder: decoder) }
+            defineWindow(index, Array(bytes[(i + 1)...(i + 6)]))
         case 0x8D, 0x8E, 0x90, 0x91, 0x93...0x97: break   // DLY, DLC, SPA, SPC, reserved, SWA
         default: write(.character(Character(Unicode.Scalar(b))), pts: pts, decoder: decoder)   // G1 is Latin-1
         }
@@ -486,12 +544,14 @@ private final class Service {
         if windows[index].visible { pendingTextPTS = pts }
     }
 
-    /// CR: down one row, or scroll the window up a row when the pen is on the last one.
-    private func carriageReturn() {
+    /// CR: down one row, or scroll the window up a row when the pen is on the last one. In a window
+    /// of one row the scroll removes the row the pen just wrote.
+    private func carriageReturn(pts: Double, decoder: CEA708Decoder) {
         guard let index = currentWindow else { return }
         if windows[index].penRow + 1 < windows[index].rows {
             windows[index].penRow += 1
         } else {
+            if windows[index].penRow == 0, showsText(in: 1 << index) { keepPaintedText(before: pts, decoder: decoder) }
             windows[index].cells.removeFirst()
             windows[index].cells.append(Window.blankRow)
         }
@@ -500,16 +560,18 @@ private final class Service {
     }
 
     /// HCR: empty the pen's row and go back to its start.
-    private func horizontalCarriageReturn() {
+    private func horizontalCarriageReturn(pts: Double, decoder: CEA708Decoder) {
         guard let index = currentWindow else { return }
+        if showsText(in: 1 << index) { keepPaintedText(before: pts, decoder: decoder) }
         windows[index].cells[windows[index].penRow] = Window.blankRow
         windows[index].penColumn = 0
         if windows[index].visible { structuralChange = true }
     }
 
     /// FF: empty the window and put the pen at its top left.
-    private func formFeed() {
+    private func formFeed(pts: Double, decoder: CEA708Decoder) {
         guard let index = currentWindow else { return }
+        if showsText(in: 1 << index) { keepPaintedText(before: pts, decoder: decoder) }
         if windows[index].visible, windows[index].hasText { structuralChange = true }
         windows[index].clearText()
         windows[index].penRow = 0

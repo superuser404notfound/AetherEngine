@@ -153,6 +153,25 @@ struct EmbeddedClosedCaptionPreferenceTests {
         #expect(last.endTime > 21.5)
     }
 
+    @Test("A 608 erase takes the 608 caption down while CEA-708 is still loading its next one")
+    func eraseFrom608ClearsThe608CaptionDuringHandBack() throws {
+        let (_, tap) = try makeTap(.prefer708)
+        let feed = Feeder(tap)
+        feed.caption708("SEVEN OH EIGHT", at: 1.0)
+        feed.caption608("SIX OH EIGHT TAKES OVER", at: 20.0)
+        // 708 comes back and loads a caption into a hidden window. It counts as alive from here.
+        feed.send708(Bytes.deleteWindows(0xFF) + Bytes.defineWindow(0, visible: false, rows: 1)
+                     + Bytes.text("NOT SHOWN YET"), at: 24.0)
+        tap.ingestA53Ordered(Bytes.erase608, ptsSeconds: 25.0)
+        let last = try #require(tap.cues(forTrack: Self.mainID).last)
+        #expect(last.text == "SIX OH EIGHT TAKES OVER")
+        #expect(last.endTime == 25.0)
+        // A new 608 caption is still kept out: 708 owns the next one.
+        feed.caption608("KEPT OUT", at: 25.5)
+        feed.send708(Bytes.displayWindows(0x01), at: 26.0)
+        #expect(texts(tap, Self.mainID) == ["SEVEN OH EIGHT", "SIX OH EIGHT TAKES OVER", "NOT SHOWN YET"])
+    }
+
     // MARK: Which services become tracks
 
     @Test("A CEA-708 service that only sends commands never becomes a track")
@@ -253,6 +272,39 @@ struct EmbeddedClosedCaptionPreferenceTests {
             engine.resetClosedCaptionStateForSessionStart(preference: preference)
             #expect(engine.subtitleTracks.map(\.id) == kept)
         }
+    }
+
+    @Test("A session start under prefer708 lists the main track where service 1 had its own")
+    func sessionStartMovesServiceOneToTheMainTrack() throws {
+        let base = AetherEngine.cea708ClosedCaptionTrackIDBase
+        let engine = try AetherEngine()
+        // A stream without 608, played under `.both`: the main track was never listed.
+        engine.subtitleTracks = [base + 1, base + 2].map {
+            TrackInfo(id: $0, name: "CC", codec: "eia_708", language: nil, isDefault: false)
+        }
+        engine.resetClosedCaptionStateForSessionStart(preference: .prefer708)
+        #expect(engine.subtitleTracks.map(\.id) == [Int(Self.mainID), base + 2])
+        #expect(engine.subtitleTracks.first?.codec == "eia_608")
+    }
+
+    @Test("After a reload a selected CEA-708 service follows its text to the track that carries it now")
+    func reloadMovesTheSelectionWithThePreference() {
+        let base = AetherEngine.cea708ClosedCaptionTrackIDBase
+        let main = Int(Self.mainID)
+        let moved = { (index: Int, preference: EmbeddedClosedCaptionPreference) in
+            AetherEngine.closedCaptionSelectionAfterReload(index, preference: preference, mainTrack: main)
+        }
+        // Still a track of its own.
+        #expect(moved(base + 1, .both) == base + 1)
+        #expect(moved(base + 2, .prefer708) == base + 2)
+        // Service 1 feeds the main track under prefer708, and its 608 copy does under prefer608.
+        #expect(moved(base + 1, .prefer708) == main)
+        #expect(moved(base + 1, .prefer608) == main)
+        // Another service has no 608 copy: subtitles go off.
+        #expect(moved(base + 2, .prefer608) == nil)
+        // Anything that is not a 708 service track is left alone.
+        #expect(moved(main, .prefer608) == main)
+        #expect(moved(3, .prefer708) == 3)
     }
 
     @Test("Synthetic caption tracks are never taken for a demuxable caption stream")

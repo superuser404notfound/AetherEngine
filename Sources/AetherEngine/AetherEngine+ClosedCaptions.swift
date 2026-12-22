@@ -164,7 +164,7 @@ final class ClosedCaptionTap: @unchecked Sendable {
         for p in pairs {
             if p.type == 0 {
                 for action in decoder.feed(p.d0, p.d1) {
-                    guard admits608Locked(at: pts) else { continue }
+                    guard admits608Locked(action, at: pts) else { continue }
                     switch action {
                     case .display(let text): applyLocked(text: text, pts: pts, track: ccStreamIndex)
                     case .clear: applyLocked(text: nil, pts: pts, track: ccStreamIndex)
@@ -199,11 +199,15 @@ final class ClosedCaptionTap: @unchecked Sendable {
     }
 
     /// Whether a 608 action reaches the main track. Always, except under `.prefer708` while 708
-    /// service 1 is alive: it has written text within `cea708FallbackSeconds`. Caller holds `lock`.
-    private func admits608Locked(at pts: Double) -> Bool {
+    /// service 1 is alive: it has written text within `cea708FallbackSeconds`. A 608 clear still
+    /// gets through while the caption on screen is a 608 one: 708 counts as alive from its first
+    /// character, which can sit in a hidden window for a while, and its own clears are not applied
+    /// to a 608 caption (see `feedLocked`), so nothing else would take that caption down.
+    /// Caller holds `lock`.
+    private func admits608Locked(_ action: CEA608Decoder.Action, at pts: Double) -> Bool {
         guard preference == .prefer708 else { return true }
         if let last708 = decoder708.lastTextPTS(service: 1), pts - last708 <= Self.cea708FallbackSeconds {
-            return false
+            return action == .clear && mainTrackFedBy708 == false
         }
         noteMainTrackSourceLocked(is708: false)
         return true
@@ -421,9 +425,37 @@ extension AetherEngine {
         let base = Self.cea708ClosedCaptionTrackIDBase
         switch preference {
         case .both: break
-        case .prefer708: subtitleTracks.removeAll { $0.id == base + 1 }
+        case .prefer708:
+            // Service 1 feeds the main track from here on. The service has shown text, so the main
+            // track is listed now: a selection that moves to it (`closedCaptionSelectionAfterReload`)
+            // must find it. With a demuxable caption track the main track is that one, already listed.
+            if let index = subtitleTracks.firstIndex(where: { $0.id == base + 1 }) {
+                let hasMainTrack = demuxableClosedCaptionTrack != nil
+                    || subtitleTracks.contains { $0.id == Self.a53ClosedCaptionTrackID }
+                subtitleTracks.remove(at: index)
+                if !hasMainTrack {
+                    subtitleTracks.insert(TrackInfo(
+                        id: Self.a53ClosedCaptionTrackID, name: "Closed Captions", codec: "eia_608",
+                        language: nil, isDefault: false), at: index)
+                }
+            }
         case .prefer608: subtitleTracks.removeAll { $0.id > base && $0.id <= base + 63 }
         }
+    }
+
+    /// Where a subtitle selection goes after a reload, given the preference the reload runs under.
+    /// Only a selected CEA-708 service that lost its own track moves. Service 1 goes to the main
+    /// caption track: the same service feeds it under `.prefer708`, and the 608 copy of the same
+    /// programme does under `.prefer608`. Another service has no 608 counterpart, so under
+    /// `.prefer608` it returns nil and subtitles go off. Selecting the removed id instead would
+    /// read as active and never deliver a cue.
+    nonisolated static func closedCaptionSelectionAfterReload(
+        _ index: Int, preference: EmbeddedClosedCaptionPreference, mainTrack: Int
+    ) -> Int? {
+        let base = cea708ClosedCaptionTrackIDBase
+        guard index > base, index <= base + 63, preference != .both else { return index }
+        if index == base + 1 { return mainTrack }
+        return preference == .prefer608 ? nil : index
     }
 
     /// Create the CC tap and wire it onto the video session before `start()` so the first producer keeps

@@ -101,6 +101,9 @@ enum CEA708TestBytes {
         return pairs.map { CCDataParser.CCTriplet(type: 0, data0: parity($0.0), data1: parity($0.1)) }
     }
 
+    /// Erase Displayed Memory on CC1: takes the 608 caption on screen down.
+    static let erase608 = [CCDataParser.CCTriplet(type: 0, data0: parity(0x14), data1: parity(0x2C))]
+
     /// The null pair real encoders send on field 1 in every frame without caption data.
     static let nullPair608 = CCDataParser.CCTriplet(type: 0, data0: 0x80, data1: 0x80)
 

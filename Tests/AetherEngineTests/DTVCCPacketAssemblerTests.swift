@@ -47,14 +47,19 @@ struct DTVCCPacketAssemblerTests {
         #expect(packets.map(\.data) == [[0x21, 0x41, 0x00]])
     }
 
-    @Test("A new start drops a packet whose tail never arrived")
+    @Test("A new start drops a packet whose tail never arrived, and the next packet follows a break")
     func startDropsOpenPacket() {
         var assembler = DTVCCPacketAssembler()
         let long = Bytes.triplets(forPacket: Bytes.packet(sequence: 0, Bytes.serviceBlock(1, Bytes.text("LOST TAIL"))))
         #expect(assemble(&assembler, Array(long.dropLast(2))).isEmpty)
+        // The sequence number follows on, but the dropped packet's commands are lost all the same.
         let next = Bytes.triplets(forPacket: Bytes.packet(sequence: 1, Bytes.serviceBlock(1, Bytes.text("OK"))))
         let packets = assemble(&assembler, next)
         #expect(packets.map(\.data) == [Bytes.serviceBlock(1, Bytes.text("OK"))])
+        #expect(packets.map(\.afterSequenceBreak) == [true])
+        // The break is over with that packet.
+        let third = Bytes.triplets(forPacket: Bytes.packet(sequence: 2, Bytes.serviceBlock(1, Bytes.text("FINE"))))
+        #expect(assemble(&assembler, third).map(\.afterSequenceBreak) == [false])
     }
 
     @Test("Sequence numbers that follow on, including 3 to 0, are not a break")

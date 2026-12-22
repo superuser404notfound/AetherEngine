@@ -1786,7 +1786,7 @@ No noise at any step. The engine sends bursts about 6 s after the load, and the 
 
 ## Subtitles
 
-Subtitle cues come from one read of the source. Every cue, whatever its codec, ends up in a single published `[SubtitleCue]` list (`subtitleCues`) that the host renders as an overlay. Each packet decodes through `avcodec_decode_subtitle2`, except in-band CEA-608, which has an in-house line-21 decoder ([below](#in-band-cea-608-closed-captions)).
+Subtitle cues come from one read of the source. Every cue, whatever its codec, ends up in a single published `[SubtitleCue]` list (`subtitleCues`) that the host renders as an overlay. Each packet decodes through `avcodec_decode_subtitle2`, except in-band closed captions, which have in-house decoders: [CEA-608](#in-band-cea-608-closed-captions) and [CEA-708](#in-band-cea-708-closed-captions).
 
 Some SubRip tracks store each line of a two- or three-line subtitle as its own entry with the same timing, top line first. So the list is sorted by start time, and cues that start together keep the order they were decoded in, which is the source's. A host can stack them top to bottom as they come.
 
@@ -1958,14 +1958,15 @@ CEA-708 (DTVCC) captions carried inside the video produce `.text(String)` cues, 
 
 - **Track ids.** The main caption track is `a53ClosedCaptionTrackID` (99608), codec `eia_608`. A 708 service with a track of its own has the id `cea708ClosedCaptionTrackIDBase` (99700) plus its service number (1 to 63) and the codec `eia_708`.
 - **`.prefer708` keeps one entry.** The main track keeps its id and its codec string whichever format feeds it, so a host that remembers the caption track by id sees no change. A log line (`closed captions: main track fed by ...`) says which format feeds it.
-- **Fallback to 608.** The main track takes a 608 caption only when 708 service 1 has written no text for 5 s. That covers a stream whose 708 packets are only padding, and a stretch without 708 (an advert break) in a stream that has it otherwise. When 708 writes text again it takes the track back.
+- **Fallback to 608.** The main track takes a 608 caption only when 708 service 1 has written no text for 5 s. That covers a stream whose 708 packets are only padding, and a stretch without 708 (an advert break) in a stream that has it otherwise. When 708 writes text again it takes the track back. While a 608 caption is still on screen, a 608 erase takes it down even after 708 has started to load its next caption.
 - **Which services become tracks.** A service appears at its first non-space character. A service that only sends commands, or nothing, never becomes a menu entry. Under `.prefer708` and `.both`, a second or third service with text gets its own track.
+- **Changing the option with a reload.** `reloadAtCurrentPosition(applying:)` can change the preference, and a 708 service can lose its own track that way. If that track was the selected one, the selection moves instead of pointing at a track that no longer exists. Service 1 moves to the main caption track: under `.prefer708` the same service feeds it, under `.prefer608` the 608 copy does. Another service has no 608 copy, so under `.prefer608` subtitles go off.
 - **Not affected.** A caption track of its own in the container (QuickTime `c608`) carries 608 only.
 
 **How it decodes.**
 
 - `A53ReorderBuffer` puts the caption data in presentation order, for 608 and 708 together. A 708 packet is split over several pictures, so decode order would scramble it.
-- `DTVCCPacketAssembler` builds packets from the `cc_data` triplets of type 3 (packet start) and 2 (packet data). A packet is complete when its announced size has arrived. A gap in the packet sequence numbers clears every window, because commands were lost.
+- `DTVCCPacketAssembler` builds packets from the `cc_data` triplets of type 3 (packet start) and 2 (packet data). A packet is complete when its announced size has arrived. A gap in the packet sequence numbers clears every window, because commands were lost. So does a packet whose end never arrived: it is dropped, and the next packet counts as following a gap.
 - `CEA708Decoder` reads the service blocks (extended service numbers included), the C0, C1, G0, G1, G2 and G3 code sets, 16-bit characters (P16), and the eight windows of each service: define, show, hide, toggle, clear, delete, pen location, carriage return, form feed, backspace, reset.
 - The visible windows become one text: windows from top to bottom by their place on screen, each window's rows from top to bottom, joined with a newline.
 - Cue timing is the 608 tap's: a caption starts at the frame that showed it and ends when the next one replaces or clears it.
@@ -1974,12 +1975,13 @@ CEA-708 (DTVCC) captions carried inside the video produce `.text(String)` cues, 
 
 - A window command or a carriage return changed what is visible: at once. This covers pop-on captions (a hidden window is filled, then shown) and roll-up lines that end with a carriage return.
 - Characters went into a visible window and nothing followed for 0.5 s: then, with the time of the last character. Some broadcasts send the carriage return first and the line after it. Without this rule their captions would run one line behind.
+- A command is about to remove text that still waits for those 0.5 s (a clear, a hide, a delete, or the carriage return of a one-row window): the text first, with the time of its last character, then the command's result. Live captions typed without a pause would otherwise lose that text.
 
 **16-bit characters.** The standard does not say which character set a P16 code uses, and the descriptor that does is not visible to the decoder, so the bytes decide, per service:
 
 - A code with a zero high byte is Unicode (Korean broadcasts send ASCII this way).
 - A code whose two bytes are both in 0xA1 to 0xFE is read as EUC-KR.
-- Any other code proves the service is Unicode. From then on every 16-bit code of that service is read as Unicode, text already in its windows included.
+- Any other code counts as evidence for Unicode. When 2 of the service's last 16 codes are such codes, every 16-bit code of that service is read as Unicode, text already in its windows included. One damaged code in a Korean stream is then one wrong character and nothing more. A gap in the packet sequence drops the evidence.
 
 **What is not decoded.**
 

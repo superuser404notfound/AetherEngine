@@ -116,6 +116,60 @@ struct CEA708DecoderTests {
         #expect(frame(d, Bytes.carriageReturn, at: 1.1) == [display("A LINE TYPED LIVE", at: 1.1)])
     }
 
+    @Test("Text still waiting for its quiet period is shown before a command removes it",
+          arguments: [Bytes.clearWindows(0x01), Bytes.deleteWindows(0x01), Bytes.hideWindows(0x01),
+                      Bytes.toggleWindows(0x01), Bytes.reset, [0x0C], [0x0E],
+                      Bytes.defineWindow(0, visible: false, rows: 2)])
+    func pendingTextIsShownBeforeItIsRemoved(removal: [UInt8]) {
+        let d = CEA708Decoder()
+        frame(d, Bytes.defineWindow(0, visible: true, rows: 2), at: 0.9)
+        var events: [Event] = []
+        for (i, word) in ["TYPED ", "WITHOUT ", "A ", "PAUSE"].enumerated() {
+            events += frame(d, Bytes.text(word), at: 1.0 + Double(i) * 0.3)
+        }
+        #expect(events.isEmpty)
+        // 0.3 s after the last character: the quiet period has not run out.
+        #expect(frame(d, removal, at: 2.2)
+                == [display("TYPED WITHOUT A PAUSE", at: 1.9), Event(service: 1, pts: 2.2, action: .clear)])
+    }
+
+    @Test("A break in the packet sequence shows the text that was still waiting, then clears")
+    func pendingTextIsShownBeforeASequenceBreak() {
+        let d = CEA708Decoder()
+        frame(d, Bytes.defineWindow(0, visible: true, rows: 1) + Bytes.text("ON SCREEN"), at: 1.0)
+        #expect(frame(d, Bytes.text("ORPHAN"), at: 1.3, afterSequenceBreak: true)
+                == [display("ON SCREEN", at: 1.0), Event(service: 1, pts: 1.3, action: .clear)])
+    }
+
+    @Test("A one-row roll-up window shows each line before its carriage return scrolls it away")
+    func oneRowRollUpKeepsEveryLine() {
+        let d = CEA708Decoder()
+        frame(d, Bytes.defineWindow(0, visible: true, rows: 1), at: 0.9)
+        var events: [Event] = []
+        // Live typing: a word every 0.35 s, and the next line's carriage return 0.3 s after the last word.
+        for (i, last) in ["ONE", "TWO", "THREE"].enumerated() {
+            let start = 1.0 + Double(i)
+            events += frame(d, Bytes.carriageReturn + Bytes.text("LINE"), at: start)
+            events += frame(d, Bytes.text(" NUMBER"), at: start + 0.35)
+            events += frame(d, Bytes.text(" " + last), at: start + 0.7)
+        }
+        events += d.advance(to: 4.5)
+        #expect(events.map(\.action) == [
+            .display("LINE"), .display("LINE NUMBER ONE"),
+            .display("LINE"), .display("LINE NUMBER TWO"),
+            .display("LINE"), .display("LINE NUMBER THREE"),
+        ])
+        #expect(events.contains(display("LINE NUMBER ONE", at: 1.7)))
+    }
+
+    @Test("Text painted and removed in the same frame was never on screen and is not shown")
+    func textRemovedInItsOwnFrameIsNotShown() {
+        let d = CEA708Decoder()
+        frame(d, Bytes.defineWindow(0, visible: true, rows: 1), at: 0.9)
+        #expect(frame(d, Bytes.text("GONE AT ONCE") + Bytes.clearWindows(0x01), at: 1.0).isEmpty)
+        #expect(d.advance(to: 5.0).isEmpty)
+    }
+
     @Test("Defining a visible window again with the same shape is not a display change")
     func identicalRedefinitionIsQuiet() {
         let d = CEA708Decoder()
@@ -175,15 +229,43 @@ struct CEA708DecoderTests {
         #expect(frame(d, bytes, at: 1.0) == [display("[\u{AE30}\u{C790}]", at: 1.0)])
     }
 
-    @Test("A 16-bit code EUC-KR cannot hold makes the whole service Unicode, earlier cells included")
+    @Test("Two 16-bit codes EUC-KR cannot hold make the whole service Unicode, earlier cells included")
     func wideCharactersUnicode() {
         let d = CEA708Decoder()
-        // U+B1E2 fits the EUC-KR byte ranges, U+4E2D does not: both are meant as Unicode.
+        // U+B1E2 fits the EUC-KR byte ranges, U+4E2D and U+6587 do not: all three are meant as Unicode.
         frame(d, Bytes.defineWindow(0, visible: false, rows: 1) + Bytes.wide(0xB1E2), at: 1.0)
-        frame(d, Bytes.wide(0x4E2D), at: 1.1)
-        #expect(frame(d, Bytes.displayWindows(0x01), at: 1.2) == [display("\u{B1E2}\u{4E2D}", at: 1.2)])
+        frame(d, Bytes.wide(0x4E2D) + Bytes.wide(0x6587), at: 1.1)
+        #expect(frame(d, Bytes.displayWindows(0x01), at: 1.2) == [display("\u{B1E2}\u{4E2D}\u{6587}", at: 1.2)])
         #expect(CEA708Decoder.fitsEUCKR(0xB1E2))
         #expect(!CEA708Decoder.fitsEUCKR(0x4E2D))
+    }
+
+    @Test("One damaged 16-bit code does not turn a Korean service into Unicode")
+    func oneDamagedCodeKeepsEUCKR() {
+        let d = CEA708Decoder()
+        // 0x1234 stands for a code hit by a transmission error, between two EUC-KR syllables.
+        let bytes = Bytes.defineWindow(0, visible: false, rows: 1)
+            + Bytes.wide(0xB1E2) + Bytes.wide(0x1234) + Bytes.wide(0xC0DA) + Bytes.displayWindows(0x01)
+        #expect(frame(d, bytes, at: 1.0) == [display("\u{AE30}\u{1234}\u{C790}", at: 1.0)])
+    }
+
+    @Test("Codes outside EUC-KR stop counting once they are older than the history")
+    func characterSetEvidenceAgesOut() {
+        let d = CEA708Decoder()
+        frame(d, Bytes.defineWindow(0, visible: false, rows: 1) + Bytes.wide(0x1234) + Bytes.wide(0x1235), at: 1.0)
+        // Enough Korean text to push both damaged codes out of the history.
+        let korean = (0..<CEA708Decoder.p16HistoryLength).flatMap { _ in Bytes.wide(0xB1E2) }
+        frame(d, Bytes.clearWindows(0x01) + Bytes.setPenLocation(row: 0, column: 0) + korean, at: 2.0)
+        #expect(frame(d, Bytes.displayWindows(0x01), at: 2.1)
+                == [display(String(repeating: "\u{AE30}", count: CEA708Decoder.p16HistoryLength), at: 2.1)])
+    }
+
+    @Test("A break in the packet sequence forgets which character set the service used")
+    func sequenceBreakForgetsCharacterSet() {
+        let d = CEA708Decoder()
+        frame(d, Bytes.defineWindow(0, visible: false, rows: 1) + Bytes.wide(0x1234) + Bytes.wide(0x1235), at: 1.0)
+        let after = Bytes.defineWindow(0, visible: false, rows: 1) + Bytes.wide(0xB1E2) + Bytes.displayWindows(0x01)
+        #expect(frame(d, after, at: 2.0, afterSequenceBreak: true) == [display("\u{AE30}", at: 2.0)])
     }
 
     // MARK: Services and framing
