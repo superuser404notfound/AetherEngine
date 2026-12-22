@@ -9,7 +9,10 @@ import Foundation
 ///
 /// What it parses and skips: pen and window colours, fonts, pen attributes, window positions (used only
 /// to order windows top to bottom), print and scroll directions other than left to right and bottom to
-/// top, and the delay command. The output is plain text, like the 608 decoder's.
+/// top, and the delay command. The output is plain text, like the 608 decoder's. To keep styling,
+/// store the pen on each `Cell` where `Service.execute` now skips the pen commands, and have `render`
+/// return runs (`SubtitleTextRun`) instead of a string. Window anchors are kept and could become a
+/// cue's `SubtitleTextPlacement`. `flush()` is for the end of a stream; nothing calls it yet.
 ///
 /// When text is shown. A real receiver paints every character as it arrives. Doing that here would
 /// publish a cue per keystroke, so text is shown at two kinds of moment:
