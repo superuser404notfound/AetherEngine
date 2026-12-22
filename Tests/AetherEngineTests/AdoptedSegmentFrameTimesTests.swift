@@ -119,28 +119,32 @@ struct AdoptedSegmentFrameTimesTests {
         try await playThroughAndPark(makeSession(store, observer: nil), store)
 
         // The clip is an MP4 with two frames of reorder: a keyframe presents 0.083 s past its advertised start.
-        let second = makeSession(store, start: 4.5, observer: nil)
-        _ = try second.start()
-        let start = try #require(second.segmentPlan.lastIndex { $0.startSeconds <= 4.5 })
-        try #require(start > 0 && second.epochAxisByIndex.opening(at: start)?.gateBackoffSeconds == 0)
-        let carried = try #require(second.epochAxisByIndex.carried(at: start))
-        second.handleSegmentPlaced(at: start)
-        #expect(abs(second.playlistShiftSeconds - carried - 2.0 / 24) < 0.002)
-        let axis = second.playlistShiftSeconds
-        second.handleSegmentPlaced(at: start)
-        #expect(second.playlistShiftSeconds == axis)
-        second.parksSegmentsAtStop = true
-        second.stop()
-        try await waitFor { store.parkedBytes > 0 }
+        // Resumed twice at the same segment: the second load finds the mark the first one left there.
+        var start = 0
+        for load in 2...3 {
+            let resumed = makeSession(store, start: 4.5, observer: nil)
+            _ = try resumed.start()
+            start = try #require(resumed.segmentPlan.lastIndex { $0.startSeconds <= 4.5 })
+            try #require(start > 0 && resumed.epochAxisByIndex.opening(at: start)?.gateBackoffSeconds == 0)
+            let carried = try #require(resumed.epochAxisByIndex.carried(at: start))
+            resumed.handleSegmentPlaced(at: start)
+            #expect(abs(resumed.playlistShiftSeconds - carried - 2.0 / 24) < 0.002, "load \(load)")
+            let axis = resumed.playlistShiftSeconds
+            resumed.handleSegmentPlaced(at: start)
+            #expect(resumed.playlistShiftSeconds == axis)
+            resumed.parksSegmentsAtStop = true
+            resumed.stop()
+            try await waitFor { store.parkedBytes > 0 }
+        }
 
         // A later load from the top plays into that segment, where it adds nothing.
-        let third = makeSession(store, observer: nil)
-        _ = try third.start()
-        defer { third.stop() }
-        third.handleSegmentPlaced(at: 0)
-        let top = third.playlistShiftSeconds
-        third.handleSegmentPlaced(at: start)
-        #expect(abs(third.playlistShiftSeconds - top) < 0.002)
+        let fromTop = makeSession(store, observer: nil)
+        _ = try fromTop.start()
+        defer { fromTop.stop() }
+        fromTop.handleSegmentPlaced(at: 0)
+        let top = fromTop.playlistShiftSeconds
+        fromTop.handleSegmentPlaced(at: start)
+        #expect(abs(fromTop.playlistShiftSeconds - top) < 0.002)
     }
 
     @Test("AE#1319: a session that cannot park keeps no frame times",

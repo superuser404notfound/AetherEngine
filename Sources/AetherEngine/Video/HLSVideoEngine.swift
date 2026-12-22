@@ -6681,8 +6681,9 @@ extension HLSVideoEngine {
         var axis = parked.epochAxis.keeping(below: frontier)
         var startLead = 0.0
         if frontier > start {
-            // An opening the parked session recorded itself has the lead in its worth already.
-            if axis.opening(at: start) == nil {
+            // An opening a producer recorded has the lead in its worth already. The mark an earlier
+            // adoption left here has not, and shows as one with no backoff.
+            if axis.opening(at: start)?.gateBackoffSeconds ?? 0 == 0 {
                 startLead = Self.keyframeLead(openingSyncSeconds: segmentCache.openingSyncSeconds(start),
                                               advertisedStart: plan[start].startSeconds)
             }
