@@ -275,6 +275,27 @@ struct HEVCDolbyVisionSoftwareHostTests {
         #expect(IOSurfaceCopyValue(surface, DoviDisplayMetadata.rpuDataKey as CFString) as? Data == Data([4, 5, 6]))
     }
 
+    @Test("only PQ with an RPU, no matrix and no compatibility ID is IPT", .timeLimit(.minutes(3)))
+    func iptDetection() throws {
+        #expect(AV1DolbyVisionRPU.isIPT(try frame(rpu: Data([1]), matrix: nil)))
+        #expect(!AV1DolbyVisionRPU.isIPT(try frame(rpu: nil, matrix: nil)))
+        // 8.1 or composed Profile 7 whose VUI names no matrix.
+        let base = try frame(rpu: Data([1]), matrix: nil)
+        CVBufferSetAttachment(base, DoviDisplayMetadata.compatibilityIDKey as CFString, "1" as CFString, .shouldPropagate)
+        #expect(!AV1DolbyVisionRPU.isIPT(base))
+    }
+
+    @Test("the normalizer's copy has the RPU on its IOSurface", .timeLimit(.minutes(3)))
+    func normalizerCopyKeepsTheRPU() throws {
+        let source = try frame(rpu: Data([9, 9]), matrix: nil)
+        let output = VideoToolboxOutputMetadataNormalizer().applyingOutputMetadata(
+            to: source, isModifiable: false, colorPrimaries: nil, transferFunction: nil, yCbCrMatrix: nil,
+            pixelAspectRatio: AVRational(num: 64, den: 45))
+        #expect(output !== source)
+        let surface = try #require(CVPixelBufferGetIOSurface(output)?.takeUnretainedValue())
+        #expect(IOSurfaceCopyValue(surface, DoviDisplayMetadata.rpuDataKey as CFString) as? Data == Data([9, 9]))
+    }
+
     @MainActor
     @Test("a still of a Dolby Vision frame gets back what the readback drops", .timeLimit(.minutes(3)))
     func heldStillKeepsDolbyVision() throws {

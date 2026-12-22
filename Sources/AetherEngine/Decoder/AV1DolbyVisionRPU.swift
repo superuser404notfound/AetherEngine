@@ -71,10 +71,15 @@ enum AV1DolbyVisionRPU {
                               kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ, .shouldPropagate)
     }
 
-    /// Whether `buffer` is an IPT frame of the software host, from either codec: an RPU and no YCbCr matrix.
+    /// Whether `buffer` is an IPT frame of the software host, from either codec: PQ and an RPU, no YCbCr matrix
+    /// and no compatibility ID. A 8.1 or composed Profile 7 frame can come without a matrix too, but has the ID.
     static func isIPT(_ buffer: CVImageBuffer) -> Bool {
-        CVBufferCopyAttachment(buffer, DoviDisplayMetadata.rpuDataKey as CFString, nil) != nil
-            && CVBufferCopyAttachment(buffer, kCVImageBufferYCbCrMatrixKey, nil) == nil
+        func value(_ key: CFString) -> CFTypeRef? { CVBufferCopyAttachment(buffer, key, nil) }
+        return value(DoviDisplayMetadata.rpuDataKey as CFString) != nil
+            && value(DoviDisplayMetadata.compatibilityIDKey as CFString) == nil
+            && value(kCVImageBufferYCbCrMatrixKey) == nil
+            && value(kCVImageBufferTransferFunctionKey) as? String
+                == kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ as String
     }
 
     /// The attachment payload for the temporal unit in `data`, or nil when it carries no Dolby

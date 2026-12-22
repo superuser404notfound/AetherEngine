@@ -11336,9 +11336,10 @@ public enum AetherEngineError: Error, LocalizedError {
     /// custom `IOReader`, which has no playlist URL for the engine to ingest from: re-point the reader,
     /// or hand the playlist URL to `load(url:)` (with `isLive: true`) and let the engine route it.
     case hlsPlaylistOnRawLivePath
-    /// #176 follow-up: HEVC P5 / AV1 P10.0 carry only an IPT-PQ-c2 signal (no compatible base layer);
-    /// the software path would decode it as YCbCr (green/purple cast), so the load fails instead.
-    /// AV1 P10.0 requires hardware AV1 decode; HEVC P5 requires a seekable source for the native path.
+    /// #176 follow-up: Dolby Vision without a base layer that the software path cannot show, so the load
+    /// fails instead of rendering green and purple. That is Profile 20, and a Profile 5 VideoToolbox does not
+    /// open there: no HEVC hardware decode, parameter sets only in-band or in Annex-B, or a VUI that names a
+    /// YCbCr matrix or no full range. Such a Profile 5 needs a seekable source, for the native path.
     case dolbyVisionUnplayableOnSoftwarePath(profile: String)
     /// AE#460: `reloadAtCurrentPosition(applying:)` was handed a change to a `LoadOptions` field
     /// that names the session rather than tunes it. The session is untouched and still playing;

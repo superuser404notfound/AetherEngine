@@ -80,6 +80,7 @@ final class VideoToolboxOutputMetadataNormalizer: @unchecked Sendable {
             destination = copiedBuffer
             CVBufferRemoveAllAttachments(destination)
             CVBufferPropagateAttachments(imageBuffer, destination)
+            DoviDisplayMetadata.mirrorToSurface(of: destination)
         }
 
         Self.applyOutputMetadata(
