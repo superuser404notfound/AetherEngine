@@ -410,6 +410,48 @@ final class FrameTimeProbe: @unchecked Sendable {
     }
 }
 
+/// AE#1319: the table a host builds from the native reports. It keeps the newest epoch only, which is
+/// the rule `NativeVideoFrameTime.epoch` documents, so a stretch nobody reported reads as a miss.
+final class NativeFrameTimeProbe: @unchecked Sendable {
+    private let lock = NSLock()
+    private var epoch: UInt64 = 0
+    private var items: [Double] = []
+    private var sinceTick = 0
+    private var hits = 0
+    private var reads = 0
+
+    func record(_ frame: NativeVideoFrameTime) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard frame.epoch >= epoch else { return }
+        if frame.epoch > epoch {
+            epoch = frame.epoch
+            items.removeAll(keepingCapacity: true)
+        }
+        items.append(frame.item.seconds)
+        sinceTick += 1
+    }
+
+    /// Reports since the last call, and whether the table holds the frame on screen at `item`.
+    func drainTick(item: Double) -> (frames: Int, hit: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        let n = sinceTick
+        sinceTick = 0
+        let hit = items.contains { $0 <= item + 0.001 && item - $0 < 0.1 }
+        reads += 1
+        if hit { hits += 1 }
+        return (n, hit)
+    }
+
+    func summary() -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard epoch > 0 else { return nil }
+        return "held=\(items.count) clockReadsWithAFrame=\(hits)/\(reads)"
+    }
+}
+
 /// Decoded-PCM continuity monitor fed by the engine audio tap (#95 infrastructure).
 /// Tracks per-buffer source-PTS abutment (gap = next.start - prev.end) and the running
 /// end-of-enqueued-audio position, so the telemetry loop can print the audio lead
@@ -849,6 +891,12 @@ private func playSmokeTest(url: URL, seconds: Double, live: Bool, forceSoftware:
     if let frameProbe {
         engine.setSoftwareVideoFrameTimeObserver { [weak frameProbe] frame in
             frameProbe?.record(frame)
+        }
+    }
+    let nativeFrameProbe = frameTimes ? NativeFrameTimeProbe() : nil
+    if let nativeFrameProbe {
+        engine.setNativeVideoFrameTimeObserver { [weak nativeFrameProbe] frame in
+            nativeFrameProbe?.record(frame)
         }
     }
 
@@ -1394,6 +1442,10 @@ private func playSmokeTest(url: URL, seconds: Double, live: Bool, forceSoftware:
                 line += " pic=none"
             }
         }
+        if let nativeFrameProbe, let item = engine.currentAVPlayerItem?.currentTime().seconds, item.isFinite {
+            let tick = nativeFrameProbe.drainTick(item: item)
+            line += " nft=\(tick.frames) nftHit=\(tick.hit ? "y" : "n")"
+        }
         if let frameProbe {
             let tick = frameProbe.drainTick()
             line += " ft=\(tick.frames)"
@@ -1780,6 +1832,9 @@ private func playSmokeTest(url: URL, seconds: Double, live: Bool, forceSoftware:
         let p = presentProbe.summary()
         print(String(format: "presented frames: total=%d perSecond min/median/max=%d/%d/%d largestGap=%.3fs at %.3fs",
                      p.total, p.min, p.median, p.max, p.largestGap, p.gapAt))
+    }
+    if let native = nativeFrameProbe?.summary() {
+        print("native frame times: \(native)")
     }
     if let frameProbe {
         print("frame times: \(frameProbe.summary())")

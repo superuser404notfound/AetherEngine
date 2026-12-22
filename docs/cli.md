@@ -550,6 +550,7 @@ When `activeAudioDecoder` changes after load, a line `  audio pipeline now: <lab
 | `obj`, `up`, `bed`, `hch` | Object audio: active/declared objects, how many are overhead, the bed layout, height channels. Only with `--atmos-bed`. |
 | `drop` / `delay` | Dropped and delayed frames. |
 | `pic`, `picItem`, `axisErr`, `capErr`, `capFr` | Picture probe readings. Only with `--picture-probe`, see [Picture probe](#picture-probe---picture-probe). |
+| `nft`, `nftHit` | Native frame times. Only with `--frame-times`, see [Frame times](#frame-times---frame-times---present-times). |
 | `ft`, `ftLast`, `ftGen`, `ooo`, `tb`, `disp` | Software frame times, the presentation timebase and the display rectangle. Only with `--frame-times`, see [Frame times](#frame-times---frame-times---present-times). |
 
 Things to know when reading them:
@@ -711,7 +712,7 @@ Other lines `play` prints:
 | Flag | Meaning | Default |
 |---|---|---|
 | `--served-url` | Prints `SERVED <url>` with the loopback token in clear. | off |
-| `--frame-times` | Installs the #311 software frame-time observer. | off |
+| `--frame-times` | Installs the software (#311) and native (#260) frame-time observers. | off |
 | `--present-times` | Counts distinct frames presented on the native path. | off |
 | `--picture-probe` | Decodes the source time out of the picture itself. | off |
 | `--picture-origin S` | Where the source's timeline starts, for `--picture-probe` (AE#534). | 0 |
@@ -1162,6 +1163,8 @@ With `--frame-times` the output reads `ft=24` a second and the `[SWDiag]` lines 
 | `ooo` | Reports that arrived out of presentation order. These are reported after the reorder buffer, so it must stay 0. This is the API's own claim under test. |
 | `tb` | The timebase read at the same instant. Its closeness to `ftLast` is the point: both are on the source axis with nothing to convert between them. |
 
+On the native path the same flag installs `setNativeVideoFrameTimeObserver` and appends `nft`, the frames reported since the last tick, and `nftHit`, whether a table that keeps only the newest epoch holds the frame at the item clock. The run ends with `native frame times: held=<n> clockReadsWithAFrame=<hits>/<reads>`. With `--host-calls stopreopen@N` that shows whether reused segments report their frames (AE#1319).
+
 **`--present-times`** counts what actually reached the screen on the NATIVE path. `--frame-times` reads the software renderer's own reports; the native path has no frame observable of its own. Without this flag, a judder report on the AVPlayer route can only be argued from `AVPlayerItemTrack.currentVideoFrameRate`. AVFoundation documents that as an estimate, not a frame count, and it reads 0 in a CLI run, where nothing binds a render surface.
 
 - It attaches an `AVPlayerItemVideoOutput` to the engine's own item and counts DISTINCT presentation times.
@@ -1259,7 +1262,7 @@ Build the twin with `Scripts/timecode-fixture.sh <dir> 600`, which writes an off
 
 | Line | Meaning |
 |---|---|
-| `#418 segN placement confirmed` | The measured base matches the axis (residual under a millisecond). `(audio from Xs after the picture)` after the held start means the run's audio starts that much late, and the reading took it off (AE#1211). |
+| `#418 segN placement confirmed` | The measured base matches the axis (residual under a millisecond). `(Xs after its keyframe)` after the held start means the run's audio starts that much late (AE#1211), `(Xs before its keyframe)` that it opens on an open GOP's leading pictures (AE#1319). The reading took either off. |
 | `#418 segN placed on base Xs, not Ys (... residual Zs)` | AVPlayer placed the segment elsewhere; the session now maps with the measured base. |
 | `#418 segN opened no run of its own to measure` | No reading was possible for this segment. `but AVPlayer holds those bytes` means the only run it found opens at the seek target, which says nothing about the placement (AE#1247), so the composed axis stays. |
 | `#418 segN superseded before it was measured` | A later placement replaced it first. |

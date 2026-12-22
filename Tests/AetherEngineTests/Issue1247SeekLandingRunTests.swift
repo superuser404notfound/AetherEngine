@@ -55,7 +55,7 @@ struct Issue1247SeekLandingRunTests {
             worth: 0,
             assumedBase: -9.0,
             standingAxis: -9.0,
-            openingAudioLeadIn: 0.021)
+            openingHeldStartOffset: 0.021)
         #expect(backfilled.map { abs($0.axis) < 0.000_001 } == true)
     }
 

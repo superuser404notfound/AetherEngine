@@ -1,0 +1,103 @@
+// AE#1319: a session that adopts a parked session's segments starts its producer past them, and only the
+// producer reports `NativeVideoFrameTime`, so the whole adopted stretch played without a frame time.
+import CoreMedia
+import Foundation
+import Testing
+@testable import AetherEngine
+
+private let witness = URL(fileURLWithPath: #filePath)
+    .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    .appendingPathComponent("Fixtures/restart-witness-av.mp4")
+private let witnessExists = FileManager.default.fileExists(atPath: witness.path)
+
+private final class Collector: @unchecked Sendable {
+    private let lock = NSLock()
+    private var frames: [NativeVideoFrameTime] = []
+    func record(_ frame: NativeVideoFrameTime) { lock.lock(); frames.append(frame); lock.unlock() }
+    var all: [NativeVideoFrameTime] { lock.lock(); defer { lock.unlock() }; return frames }
+}
+
+@Suite("AE#1319: adopted segments report their frame times", .serialized, .timeLimit(.minutes(3)))
+struct Issue1319AdoptedFrameTimesTests {
+
+    private struct Frame: Equatable {
+        let source: CMTime, item: CMTime, segment: Int, isKeyframe: Bool
+        init(_ frame: NativeVideoFrameTime) {
+            source = frame.source; item = frame.item
+            segment = frame.segmentIndex; isKeyframe = frame.isKeyframe
+        }
+    }
+
+    private func makeSession(_ store: ParkedSegmentSessionStore, start: Double? = nil,
+                             observer: Collector?) -> HLSVideoEngine {
+        let engine = HLSVideoEngine(url: witness, dvModeAvailable: false)
+        engine.parkingStore = store
+        engine.parkingOptions = LoadOptions().normalizedForSessionParking
+        engine.initialStartSeconds = start
+        if let observer { engine.setNativeVideoFrameTimeObserver { observer.record($0) } }
+        return engine
+    }
+
+    /// Cuts every segment, then parks the session.
+    private func playThroughAndPark(_ engine: HLSVideoEngine, _ store: ParkedSegmentSessionStore) async throws {
+        _ = try engine.start()
+        let provider = try #require(engine.provider)
+        for index in 0..<engine.segmentPlan.count {
+            #expect(provider.mediaSegment(at: index) != nil)
+        }
+        engine.parksSegmentsAtStop = true
+        engine.stop()
+        while store.parkedBytes == 0 { try await Task.sleep(for: .milliseconds(20)) }
+    }
+
+    @Test("the second and the third load report what the first one muxed, under one newer epoch",
+          .enabled(if: witnessExists, "run Scripts/fetch-fixtures.sh to generate the witness clip"))
+    func adoptedSegmentsReport() async throws {
+        let store = ParkedSegmentSessionStore()
+        defer { store.discard(reason: "test finished") }
+        let muxed = Collector()
+        let first = makeSession(store, observer: muxed)
+        try await playThroughAndPark(first, store)
+        let expected = muxed.all.map(Frame.init)
+        try #require(expected.count > 24)
+        var newestEpoch = try #require(muxed.all.map(\.epoch).max())
+
+        for load in 2...3 {
+            let adopted = Collector()
+            let session = makeSession(store, start: 4.5, observer: adopted)
+            try await playThroughAndPark(session, store)
+            #expect(session.initialProducerBaseIndex > 0, "load \(load) adopted nothing")
+            let frames = adopted.all
+            #expect(Set(frames.map(\.epoch)).count == 1, "the first muxed frame retired the replayed ones")
+            #expect(frames.allSatisfy { $0.epoch > newestEpoch })
+            // The producer opens on the last segment itself and may drop its leading pictures, so
+            // only the adopted ones have to match frame for frame.
+            let frontier = session.initialProducerBaseIndex
+            #expect(frames.map(Frame.init).filter { $0.segment < frontier }
+                    == expected.filter { $0.segment < frontier })
+            #expect(frames.contains { $0.segmentIndex == frontier })
+            newestEpoch = try #require(frames.map(\.epoch).max())
+        }
+    }
+
+    @Test("an observer the first session did not have gets the adopted frames too",
+          .enabled(if: witnessExists, "run Scripts/fetch-fixtures.sh to generate the witness clip"))
+    func observerInstalledForTheSecondLoadOnly() async throws {
+        let store = ParkedSegmentSessionStore()
+        defer { store.discard(reason: "test finished") }
+        try await playThroughAndPark(makeSession(store, observer: nil), store)
+        let adopted = Collector()
+        try await playThroughAndPark(makeSession(store, observer: adopted), store)
+        #expect(adopted.all.contains { $0.segmentIndex == 0 && $0.isKeyframe })
+    }
+
+    @Test("a session that cannot park keeps no frame times",
+          .enabled(if: witnessExists, "run Scripts/fetch-fixtures.sh to generate the witness clip"))
+    func ordinarySessionKeepsNothing() throws {
+        let engine = HLSVideoEngine(url: witness, dvModeAvailable: false)
+        _ = try engine.start()
+        defer { engine.stop() }
+        #expect(try #require(engine.provider).mediaSegment(at: 0) != nil)
+        #expect(try #require(engine.cache).residentFrameTimes().isEmpty)
+    }
+}
