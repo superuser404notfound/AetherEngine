@@ -21,7 +21,7 @@ the public-API contract.
 - **The engine no longer sets Remote IO's undocumented media clock property unless asked (tvOS, experimental,
   AE#1302).** App Store Review Guideline 2.5.1 allows public APIs only. `LoadOptions.audioBitstreamMediaClock` brings
   it back. A host that sends bitstreams needs it: without it, a Samsung HW-Q990F and a Denon AVR-X1700H played every
-  format as noise, DD+ in stereo included.
+  format they were given as noise, DD+ in stereo included.
   `AETHER_BITSTREAM_REMOTEIO_MEDIA_CLOCK` replaces `AETHER_BITSTREAM_REMOTEIO_NO_MEDIA_CLOCK`.
 
 ### Fixed

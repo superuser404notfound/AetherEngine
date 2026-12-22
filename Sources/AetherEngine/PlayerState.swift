@@ -904,7 +904,7 @@ public struct LoadOptions: Sendable, Equatable {
     /// tvOS, experimental: names the HDMI output as the clock Remote IO runs on, through a Remote IO property
     /// Apple does not document (2024). App Store Review Guideline 2.5.1 allows public APIs only, so it is off
     /// by default and the engine then never sets it. Without it, a Samsung HW-Q990F and a Denon AVR-X1700H
-    /// played every bitstream as noise, DD+ in stereo included. With it both locked (AE#1302).
+    /// played every format they were given as noise, DD+ in stereo included. With it both locked (AE#1302).
     public var audioBitstreamMediaClock: Bool = false
 
     /// Shorthand for `audioBitstreamPassthroughCodecs`: true adds `BitstreamCodec.compressed` (and

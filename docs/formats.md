@@ -1557,7 +1557,7 @@ Those runs predate the decoder in FFmpeg. The activator still runs for a rendere
 
 Each codec is its own choice, because sinks differ per format. A Sonos decodes TrueHD but not DTS-HD, so it takes `[.ac3, .eac3, .dts, .trueHD]`: TrueHD goes whole, and a DTS-HD track goes as its core (AE#1327). A DTS-HD track goes whole only with `.dtsHD`, as its core with `.dts`, and decodes with neither. With both, it also goes as its core where the session refuses 192 kHz. With `.dtsHD` alone it decodes there. A plain DTS track needs `.dts`.
 
-The codecs alone are not enough on the receivers tested so far. Without `LoadOptions.audioBitstreamMediaClock` a Samsung HW-Q990F and a Denon AVR-X1700H played every format as noise. The option is off by default because it uses a property Apple does not document, see "Without the media clock, expect noise" below.
+The codecs alone are not enough on the receivers tested so far. Without `LoadOptions.audioBitstreamMediaClock` a Samsung HW-Q990F and a Denon AVR-X1700H played every format they were given as noise. The option is off by default because it uses a property Apple does not document, see "Without the media clock, expect noise" below.
 
 The older switches still work and map onto the set. `audioBitstreamPassthrough = true` adds `BitstreamCodec.compressed`, `false` empties it. `audioBitstreamPassthroughLossless = true` adds `BitstreamCodec.lossless`, `false` takes it out. As before, the lossless switch only counts while passthrough is on, in whichever order the two are set. Both are deprecated.
 
@@ -1648,6 +1648,8 @@ With both, TrueHD and DTS-HD locked on the first play on the HW-Q990F, and DTS-H
 **Why the media clock is off by default.** [App Store Review Guideline 2.5.1](https://developer.apple.com/app-store/review/guidelines/#software-requirements) lets apps use public APIs only, and property 2024 is not one. Up to 7.85.0 the engine set it on every bitstream title. Now it sets it only with `LoadOptions.audioBitstreamMediaClock`, or with `AETHER_BITSTREAM_REMOTEIO_MEDIA_CLOCK` in a receiver test, and otherwise starts Remote IO once without the stop.
 
 **Without the media clock, expect noise.** Both receivers tested without it, on `24cfdc9f1`, locked onto nothing (AE#1302, 2026-12-22). A Samsung HW-Q990F played TrueHD, DTS-HD and DD+ as static (mickey2266). A Denon AVR-X1700H played DTS-HD MA 5.1 and DD+ 5.1 as white noise. With the option on, the same two tracks were clean on the Denon at the start, after a 10 s pause and after seeks both ways (JordanDelorme). The other results in the table from 7.85.0 had the clock set too, so they say nothing about running without it. A host that offers bitstream output needs the option, and has to weigh that against the guideline.
+
+Stereo may have a way around it. In JordanDelorme's own probe on the X1700H (AE#1302, 2026-12-20), DD+ and DTS-HD locked without the clock on the renderer, with the MAT detour and pause bursts, though with noise at the start. In the engine that is `AETHER_BITSTREAM_RENDERER`. It has not been compared on a current build yet.
 
 The log shows what Remote IO got: `[RemoteIOBurst] AE#1302 started: 8 ch 192000 Hz Int16 in, hardware 8 ch 192000 Hz`. A hardware side with another count or rate is marked `MISMATCH`. CoreAudio would convert there, which the receiver cannot lock onto, so the bursts stay on the renderer. A second line shows what the cycles did, every second for the first 15 s, every 30 s after, on every resync and once more at the stop:
 
