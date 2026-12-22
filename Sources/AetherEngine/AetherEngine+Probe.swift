@@ -1386,6 +1386,16 @@ extension AetherEngine {
     /// Profile + base-layer signal compatibility ID from the dvcC/dvvC record (compat 0 = IPT-only, no
     /// compatible base layer). nil when the stream carries no DV side-data.
     nonisolated static func dvConfig(stream: UnsafeMutablePointer<AVStream>) -> (profile: Int, blCompatID: Int)? {
+        dvRecord(stream: stream).map { (Int($0.dv_profile), Int($0.dv_bl_signal_compatibility_id)) }
+    }
+
+    nonisolated static func dvLevel(stream: UnsafeMutablePointer<AVStream>) -> Int? {
+        dvRecord(stream: stream).map { Int($0.dv_level) }
+    }
+
+    private nonisolated static func dvRecord(
+        stream: UnsafeMutablePointer<AVStream>
+    ) -> AVDOVIDecoderConfigurationRecord? {
         let nb = Int(stream.pointee.codecpar.pointee.nb_coded_side_data)
         guard nb > 0, let sideData = stream.pointee.codecpar.pointee.coded_side_data else {
             return nil
@@ -1393,8 +1403,7 @@ extension AetherEngine {
         for i in 0..<nb {
             let item = sideData[i]
             guard item.type == AV_PKT_DATA_DOVI_CONF, let raw = item.data, item.size >= 8 else { continue }
-            let record = raw.withMemoryRebound(to: AVDOVIDecoderConfigurationRecord.self, capacity: 1) { $0.pointee }
-            return (Int(record.dv_profile), Int(record.dv_bl_signal_compatibility_id))
+            return raw.withMemoryRebound(to: AVDOVIDecoderConfigurationRecord.self, capacity: 1) { $0.pointee }
         }
         return nil
     }

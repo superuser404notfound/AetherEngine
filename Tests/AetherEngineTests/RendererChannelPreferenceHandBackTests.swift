@@ -43,6 +43,18 @@ struct Sodalite256ChannelPreferenceHandBackTests {
         #expect(c.releaseChannelPreference(b))
     }
 
+    @Test("only another holder counts as using the output", .timeLimit(.minutes(3)))
+    func otherHolders() {
+        let c = SharedOutputCoordinator()
+        c.join(a, role: .primary, tag: nil)
+        c.join(b, role: .secondary, tag: "tile2")
+        c.holdChannelPreference(a)
+        #expect(!c.othersHoldChannelPreference(besides: a))
+        #expect(c.othersHoldChannelPreference(besides: b))
+        c.holdChannelPreference(b)
+        #expect(c.othersHoldChannelPreference(besides: a))
+    }
+
     @Test("a native tile leaving does not take the preference from a software tile", .timeLimit(.minutes(3)))
     func nativeTileLeaving() {
         let c = SharedOutputCoordinator()

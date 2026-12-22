@@ -48,6 +48,8 @@ public struct NativeVideoFrameTime: Sendable, Equatable {
     }
 }
 
-/// Called on the producer's pump thread, once per muxed video frame. Must not block: the pump also
+/// Called on the producer's pump thread, once per muxed video frame. In a session that reuses segments kept
+/// by `LoadOptions.retainsSessionCacheAfterStop`, each producer first reports the frames of the segments
+/// already stored, in one burst (AE#1319). Where it muxes one of them again, the later report counts. Must not block: the pump also
 /// fetches and muxes, so time spent here is time the segment is not being produced.
 public typealias NativeVideoFrameTimeObserver = @Sendable (NativeVideoFrameTime) -> Void

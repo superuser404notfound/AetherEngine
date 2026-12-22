@@ -112,13 +112,14 @@ iOS 17.4, tvOS 17.4, macOS 14.4 and visionOS 1, built with Xcode 27 (Swift 6.4).
 
 ## Optional components
 
-Five components are only built when you turn on their package trait (a build switch you set on the package dependency):
+Six components are only built when you turn on their package trait (a build switch you set on the package dependency):
 
 - height channels from TrueHD (`TrueHDObjectAudio`) and DTS:X (`DTSXObjectAudio`)
 - the Dolby Vision FEL curve fold (`DolbyVisionFelCurves`) and the FEL dual-layer composer (`DualLayerDolbyVision`), two ways to play Profile 7 Blu-ray sources
 - Dolby Vision stills (`DolbyVisionStillReshaping`)
+- the undocumented tvOS clock property that TrueHD bitstream output needs (`BitstreamMediaClock`), not for App Store builds
 
-They may need third-party patent licences. How to turn them on and which FEL option to choose: [Installation › Optional components](docs/installation.md#optional-components).
+The Dolby and DTS ones may need third-party patent licences. How to turn them on and which FEL option to choose: [Installation › Optional components](docs/installation.md#optional-components).
 
 ## How it compares
 

@@ -27,6 +27,11 @@ final class DocumentedConstantsTests: XCTestCase {
         XCTAssertEqual(BitstreamOutput.rendererDetourSeconds, 4)
         assertDocumented("0.5 s for stereo through Remote IO, 2 s after a detour and for eight channels", docs)
         assertDocumented("(`4000,2000` is the renderer's pair)", docs)
+        XCTAssertEqual(BitstreamOutput.clockClip.play, 0.3)
+        XCTAssertEqual(BitstreamOutput.clockClip.settle, 0.1)
+        XCTAssertEqual(BitstreamOutput.clockClipRetry.play, 1)
+        XCTAssertEqual(BitstreamOutput.clockClipRetry.settle, 2)
+        assertDocumented("(0.3 s and a 0.1 s pause, then 1 s and 2 s if that did not help)", docs)
     }
 
     /// docs/formats.md › In-band CEA-708 closed captions: the track ids, the fallback and the quiet time.

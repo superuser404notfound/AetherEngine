@@ -265,14 +265,43 @@ struct SpdifMuxerTests {
         #expect(policy.codec(for: track) == policy.codec(for: AV_CODEC_ID_DTS, profile: profile, sampleRate: 48_000))
     }
 
-    @Test("the undocumented media clock property is only set when asked for")
+    @Test("the undocumented media clock property is only set when built in and asked for")
     func mediaClockIsOptIn() {
         var options = LoadOptions()
-        let env = ProcessInfo.processInfo.environment["AETHER_BITSTREAM_REMOTEIO_MEDIA_CLOCK"] != nil
+        let builtIn = AetherEngine.OptionalComponent.bitstreamMediaClock.isBuiltIn
+        let env = builtIn && ProcessInfo.processInfo.environment["AETHER_BITSTREAM_REMOTEIO_MEDIA_CLOCK"] != nil
         #expect(BitstreamPassthroughPolicy.mediaClockRequested(by: options) == env)
         #expect(!BitstreamPassthroughPolicy().namesMediaClock)
         options.audioBitstreamMediaClock = true
-        #expect(BitstreamPassthroughPolicy.mediaClockRequested(by: options))
+        #expect(BitstreamPassthroughPolicy.mediaClockRequested(by: options) == builtIn)
+    }
+
+    @Test("without the media clock nothing goes over eight channels, even where tvOS grants them")
+    func noEightChannelsWithoutTheMediaClock() {
+        let eight = SpdifMuxer.Codec.trueHD.transport(sourceSampleRate: 48_000)
+        var policy = BitstreamPassthroughPolicy(codecs: BitstreamCodec.compressed.union(BitstreamCodec.lossless),
+                                                dtsHDOverHighBitRate: true, allowsEightChannels: false)
+        for checked in [nil, true] as [Bool?] {
+            policy.checkedTransports[eight] = checked
+            #expect(policy.codec(for: AV_CODEC_ID_TRUEHD, sampleRate: 48_000) == nil)
+            #expect(!policy.mightSend(AV_CODEC_ID_TRUEHD, sampleRate: 48_000))
+            #expect(policy.codec(for: AV_CODEC_ID_DTS, profile: AV_PROFILE_DTS_HD_MA, sampleRate: 48_000) == .dtsHD)
+            #expect(policy.codec(for: AV_CODEC_ID_EAC3, sampleRate: 48_000) == .eac3)
+        }
+    }
+
+    @Test("the output clock is read off the render cycles' rate")
+    func outputClockVerdict() {
+        #expect(HDMIClockVerdict.judge(cycles: 0, movedCycles: 0) == .unknown)
+        #expect(HDMIClockVerdict.judge(cycles: HDMIClockVerdict.cyclesNeeded - 1, movedCycles: 0) == .unknown)
+        #expect(HDMIClockVerdict.judge(cycles: HDMIClockVerdict.cyclesNeeded, movedCycles: 0) == .timeSync)
+        #expect(HDMIClockVerdict.judge(cycles: HDMIClockVerdict.movedCyclesNeeded,
+                                       movedCycles: HDMIClockVerdict.movedCyclesNeeded) == .hdmi)
+        #expect(HDMIClockVerdict.judge(cycles: 1, movedCycles: 1) == .unknown)
+        #expect(HDMIClockVerdict.judge(cycles: 20, movedCycles: 1) == .timeSync, "one odd cycle proves nothing")
+        #expect(HDMIClockVerdict.moved(rateScalar: 1.0000023))
+        #expect(!HDMIClockVerdict.moved(rateScalar: 1))
+        #expect(!HDMIClockVerdict.moved(rateScalar: 0), "an unset scalar")
     }
 
     @Test("the load option asks for DTS-HD over eight channels")

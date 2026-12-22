@@ -39,6 +39,9 @@ struct BitstreamPassthroughPolicy: Sendable, Equatable {
     var decodesDTSX = false
     /// Remote IO gets its undocumented media clock property (`LoadOptions.audioBitstreamMediaClock`).
     var namesMediaClock = false
+    /// Whether eight-channel transports may go at all. Without the media clock property they reach the
+    /// receiver as noise, so a load leaves them out: TrueHD decodes, DTS-HD goes in stereo.
+    var allowsEightChannels = true
     /// What tvOS answered on this load when asked for a transport (`BitstreamOutput.routeCarries`). A
     /// refused one decodes. A granted one is no proof the samples arrive unchanged: a Sonos Beam behind a
     /// TV got eight channels granted and showed "Multichannel PCM 5.1" for them.
@@ -53,10 +56,14 @@ struct BitstreamPassthroughPolicy: Sendable, Equatable {
     }
 
     /// The load option, or AETHER_BITSTREAM_REMOTEIO_MEDIA_CLOCK for receiver tests with a build that does
-    /// not set it.
+    /// not set it. Always false without the `BitstreamMediaClock` trait, whose code is then not compiled.
     static func mediaClockRequested(by options: LoadOptions) -> Bool {
+        #if BitstreamMediaClock
         options.audioBitstreamMediaClock
             || ProcessInfo.processInfo.environment["AETHER_BITSTREAM_REMOTEIO_MEDIA_CLOCK"] != nil
+        #else
+        false
+        #endif
     }
 
     static let dtsXProfiles: Set<Int32> = [AV_PROFILE_DTS_HD_MA_X, AV_PROFILE_DTS_HD_MA_X_IMAX]
@@ -114,6 +121,7 @@ struct BitstreamPassthroughPolicy: Sendable, Equatable {
 
     private func carries(_ codec: SpdifMuxer.Codec, sampleRate: Int) -> Bool {
         let transport = codec.transport(sourceSampleRate: sampleRate)
+        if transport.channels > 2, !allowsEightChannels { return false }
         return checkedTransports[transport] ?? (transport.channels <= 2)
     }
 
@@ -121,7 +129,9 @@ struct BitstreamPassthroughPolicy: Sendable, Equatable {
     /// about yet, which a load asks before it decides. A preload cannot ask while another track plays.
     func mightSend(_ codecID: AVCodecID, profile: Int32 = AV_PROFILE_UNKNOWN, sampleRate: Int) -> Bool {
         guard let codec = candidate(for: codecID, profile: profile, sampleRate: sampleRate) else { return false }
-        return checkedTransports[codec.transport(sourceSampleRate: sampleRate)] != false
+        let transport = codec.transport(sourceSampleRate: sampleRate)
+        let open = checkedTransports[transport] != false && (transport.channels <= 2 || allowsEightChannels)
+        return open
             || self.codec(for: codecID, profile: profile, sampleRate: sampleRate) != nil
     }
 

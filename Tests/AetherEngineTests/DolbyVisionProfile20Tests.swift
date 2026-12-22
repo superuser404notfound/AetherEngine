@@ -113,7 +113,7 @@ struct DolbyVisionProfile20Tests {
             codecID: AV_CODEC_ID_HEVC, dvProfile: 20, canHardwareDecode: { false }))
         // And never the software path, which would show IPT as YCbCr.
         #expect(VideoRoutingPolicy.softwarePathCannotRepresent(
-            codecID: AV_CODEC_ID_HEVC, dvProfile: 20, dvBlCompatID: 0))
+            codecID: AV_CODEC_ID_HEVC, dvProfile: 20, dvBlCompatID: 0, opensProfile5: true))
         #expect(AetherEngine.heldPictureNeedsReshaping(videoFormat: .dolbyVision, dolbyVisionProfile: 20))
     }
 

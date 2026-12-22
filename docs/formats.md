@@ -66,12 +66,12 @@ The audio columns describe the native path. The software host decodes every trac
 | Broadcast HLG named only in the SEI | Yes, as HLG | Native or software | AE#839 |
 | HDR10+ | Yes | Native or software | Dynamic metadata kept on both routes ([HDR10+](#hdr10-dynamic-metadata)) |
 | HDR Vivid | Base layer | Native or software | The dynamic metadata is not applied by any Apple platform |
-| Dolby Vision 5 | Yes | Native | `dvh1` on every display. Refused on the software path (#176) |
-| Dolby Vision 8.1 / 8.4 | Yes | Native | Base layer plus Dolby Vision signalling |
-| Dolby Vision 7 (UHD Blu-ray) | Yes | Native, converted to 8.1 | Curve fold and dual-layer composition are opt-in ([Profile 7](#profile-7)) |
+| Dolby Vision 5 | Yes | Native or software | `dvh1` on every display. The software path needs HEVC hardware decode ([HEVC Dolby Vision on the software host](#hevc-dolby-vision-on-the-software-host)) |
+| Dolby Vision 8.1 / 8.4 | Yes | Native or software | Base layer plus Dolby Vision signalling; the software host keeps the Dolby Vision |
+| Dolby Vision 7 (UHD Blu-ray) | Yes | Native or software, converted to 8.1 | Curve fold and dual-layer composition are opt-in ([Profile 7](#profile-7)) |
 | Dolby Vision 8.2, AV1 10.2, H.264 9 | Base layer only | Native | No Apple decoder for these |
-| AV1 Dolby Vision 10.0 | Hardware AV1 only, not on Apple TV | Native | The software path refuses it ([Known limitations](#known-limitations)) |
-| AV1 Dolby Vision 10.1 / 10.4 | Yes | Native or software | 10.1 keeps its Dolby Vision on the software host too ([AV1 Dolby Vision](#av1-dolby-vision)) |
+| AV1 Dolby Vision 10.0 | Yes | Native or software | On an Apple TV on the software host ([AV1 Dolby Vision](#av1-dolby-vision)) |
+| AV1 Dolby Vision 10.1 / 10.4 | Yes | Native or software | Both keep their Dolby Vision on the software host too ([AV1 Dolby Vision](#av1-dolby-vision)) |
 
 ### Audio codecs
 
@@ -274,7 +274,7 @@ AV1 runs through libavcodec / dav1d on devices without hardware AV1, and on ever
 What that costs on that box, compared with a native route that worked:
 
 - E-AC-3 Atmos plays as its 5.1 or 7.1 core, as on every software session.
-- AV1 Dolby Vision 10.0 is refused, as it is on every other Apple TV (see [Known limitations](#known-limitations)).
+- AV1 Dolby Vision 10.0 plays on the software host, as on every other Apple TV.
 
 `AetherEngine.usesHardwareAV1OnTVOS` (`@_spi(Diagnostics)`, default off) lifts the hold for the next load, to check whether a later tvOS shows the picture.
 
@@ -654,7 +654,7 @@ The value is a `VideoDynamicRangeState` with two cases:
 | Profile 7, 8.1, 8.4 under `.baseLayerOnly`, or on a display without Dolby Vision | the base layer, `.hdr10` or `.hlg` |
 | Profile 8.1, 8.4, a converted 7, AV1 10.1 / 10.4 after a fallback off the primary master | the base layer. Only the primary master carries the `SUPPLEMENTAL-CODECS` brand that engages Dolby Vision, and the reduced master, the media playlist and an AirPlay receiver handed `media.m3u8` drop it |
 | Genuine Profile 5 | `.dolbyVision` on a display that presents Dolby Vision, `.hdr10` on an HDR10 display without it (AVPlayer tone-maps it) |
-| Software route | the decoded transfer (PQ `.hdr10`, HLG `.hlg`), `.dolbyVision` when the host attaches an RPU (dual-layer Profile 7, AV1 10.1 on either decoder) and the display table has Dolby Vision |
+| Software route | the decoded transfer (PQ `.hdr10`, HLG `.hlg`), `.dolbyVision` when the host attaches an RPU (HEVC 5, 7, 8.1, 8.4, AV1 10.0, 10.1, 10.4) and the display table has Dolby Vision |
 | `.remoteBypass` | the item's own range. On tvOS it stays `.unconfirmedSent` unless the host asserts `panelIsInHDRMode`, since nothing on this route proves the panel took it |
 
 The late HDR10+ upgrade and the macOS label upgrade above move it the same way they move `videoFormat`, except that the label upgrade leaves a route that fell back off the primary master at its base layer. A rebuild that applies a `dolbyVisionHandling` correction, or switches a custom disc to another title, reads the route it rebuilt.
@@ -804,13 +804,28 @@ On hardware-AV1 hosts the cross-compatible profiles (10.1, 10.4) are signaled th
 
 **Only on a Dolby Vision display.** Unlike HEVC Profiles 5 and 8, the AV1 packaging above is used only where the display takes Dolby Vision (the per-mode table, `panelPresentsDolbyVision` on a Mac, or `keepDvh1TagWithoutDV`). Everywhere else the record is dropped and the stream is served as plain `av01` with the range its VUI declares, so a 10.1 or 10.4 plays as its HDR10 or HLG base. A genuine Profile 10.0 declares no VUI range, so on such a display its IPT picture goes out as an SDR `av01` stream. That case has not been measured on a device.
 
-**AV1 Profile 10.1 on the software host** gets its Dolby Vision from the engine rather than from AVFoundation. AVFoundation ignores the RPU an AV1 stream carries in its ITU-T T.35 metadata OBU and shows the HDR10 base layer.
+#### HEVC Dolby Vision on the software host
+
+A title can land on the software host for reasons that have nothing to do with its picture, bitstream audio for example. Its Dolby Vision stays.
+
+- VideoToolbox decodes the picture there too. When the engine hands it the stream's Dolby Vision record, it puts the RPU (the per-frame Dolby Vision metadata) on every decoded frame, and the system applies it. No undocumented key is set by the engine on this route.
+- Profile 7 packets are converted to single-layer 8.1 first. The enhancement layer is not used, for that see [Profile 7](#profile-7).
+- Profile 5 is decoded as `dvh1` in full range. It has no base layer, so `dolbyVisionHandling = .baseLayerOnly` leaves it alone.
+- The RPU is attached on every display. A television without Dolby Vision needs it as well: without it, 8.1 came out brighter there than on the native route.
+- A device that refuses the Dolby Vision session gets the plain base layer for 7, 8.1 and 8.4. For Profile 5 the engine tries the session before the title leaves the native route.
+- Picture in Picture shows Profile 5 and AV1 10.0 without the engine's subtitles on this host. Their planes are IPT, and the subtitle compositor works in YCbCr.
+
+Measured against the native route on the same paused frame, with Dolby's "Patterns of Nature": on an Apple TV 4K (3rd generation) into an HDR10 television, screenshots of 5, 8.1 and 8.4 differ by 0.2 to 0.4 of 255 on average. The bare 8.1 base layer differed by 23. In a test window on a Mac (macOS 27) there was no difference at all. The Apple TV never confirmed an HDR output during these runs, so they compare the composed picture and not what the panel shows in HDR. A television with Dolby Vision has not been measured on this route yet.
+
+**AV1 Dolby Vision 10.0, 10.1 and 10.4 on the software host** gets its Dolby Vision from the engine rather than from AVFoundation. AVFoundation ignores the RPU an AV1 stream carries in its ITU-T T.35 metadata OBU and shows the HDR10 base layer.
 
 - The RPU of a 10.1 stream is the RPU of an HEVC 8.1 stream in another wrapper. The decoder reads it out of each temporal unit (one frame's data). libdovi rewraps it into the `unspec62` form that VideoToolbox attaches to an HEVC 8.1 frame. The decoded frame then carries it under the same two keys, on the buffer and on its IOSurface (`DoviDisplayMetadata`), and the system's Dolby Vision display management applies it.
 - dav1d attaches it where AV1 has no hardware decode (M1 / M2 Macs, pre-A17-Pro iPhones) and on every Apple TV, which is where AV1 plays on the software host anyway.
 - Where VideoToolbox decodes AV1 and the host loads with `LoadOptions.preferredDecodePath = .software`, `HardwareVideoDecoder` decodes it and hands out each frame as a copy in a pool of its own, because on VideoToolbox's own output buffer the attachment never reached the panel.
 - Measured with a pulse clip (constant pixels under an RPU that alternates): it pulses on an Apple TV 4K (3rd generation, tvOS 27) into an LG CX, and on macOS 27 (M5 Pro), where it composites to within 0.0001 PQ of the same RPU played as HEVC 8.1 through AVPlayer. A null-RPU clip stays steady.
-- Profile 10.0 (no base layer) and 10.4 (its HLG base is unmeasured) keep the plain path.
+- Profile 10.0 has no base layer. Its frames go out the way VideoToolbox tags Profile 5: PQ, full range, no primaries and no matrix. It is always decoded by dav1d.
+- 10.0, 10.1 and 10.4 encoded from Dolby's "Patterns of Nature" matched the HEVC picture on an Apple TV 4K (3rd generation) into an HDR10 television, apart from the second encode (1.3 of 255 on average).
+- 10.2 (SDR base) keeps the plain path.
 
 #### Profile 7
 
@@ -1418,7 +1433,7 @@ tvOS sends APAC over HDMI as Dolby MAT, and some sinks show Dolby Atmos for it o
 - It plays only while the engine's player plays or waits to play a rendered item on a route whose every output is HDMI, and is released otherwise.
 - **Its player goes with the stream.** The second player is built when the stream starts and thrown away when it is released, at `stop()` too. Kept around paused and empty, it held an Apple TV 4K's HDMI route (tvOS 27.3) in its 32-channel layout, and on an engine reused across titles the next title's 5.1 PCM reached the receiver as Dolby Atmos (#1081).
 - **Pause grace.** A pause does not stop it at once. It keeps playing for 60 s and pauses only if the engine's player is still paused then, because stopping it let the output leave Atmos, and a Samsung HW-Q990H re-locked on every resume and scrub (#848). The grace is bounded so a long pause does not keep the receiver busy, and it ends before tvOS's shortest screen saver delay.
-- **Play/Pause during the grace.** tvOS picks what the Siri Remote's Play/Pause button sends from whether the app plays audio, and the stream counts. So during the grace a press meant to resume arrives as a `pause` command. Where the engine answers the remote commands, it treats a `pause` that arrives while it is paused and the stream still plays as `play` and resumes (AE#1284). Before that, the button could not resume for up to 60 s.
+- **Play/Pause during the grace.** tvOS picks what the Siri Remote's Play/Pause button sends from whether the app plays audio, and the stream counts. So during the grace a press meant to resume arrives as a `pause` command. Where the engine answers the remote commands, it treats a `pause` that arrives while it is paused and the stream still plays as `play` and resumes (AE#1284). Before that, the button could not resume for up to 60 s. A title that goes out as [bitstream](#bitstream-passthrough-to-the-receiver-tvos-experimental) gets the same treatment for the whole pause, because Remote IO plays idle frames through it.
 - **DTS:X.** A rendered DTS:X programme runs it too. tvOS carries a bed with heights over HDMI only as Dolby MAT, so the receiver shows Dolby Atmos for an intact DTS:X bed either way. Without the stream, the Sonos above, with Continuous Audio off, kept a DTS:X bed rendered to PCM on stereo.
 - **AirPlay.** Not run. There is no sink indicator to light, and the second player restarting beside the programme on resume left a HomePod pair silent after a pause (#834).
 - iOS and macOS do not run it.
@@ -1558,6 +1573,8 @@ Those runs predate the decoder in FFmpeg. The activator still runs for a rendere
 
 Each codec is its own choice, because sinks differ per format. A Sonos decodes TrueHD but not DTS-HD, so it takes `[.ac3, .eac3, .dts, .trueHD]`: TrueHD goes whole, and a DTS-HD track goes as its core (AE#1327). A DTS-HD track goes whole only with `.dtsHD`, as its core with `.dts`, and decodes with neither. With both, it also goes as its core where the session refuses 192 kHz. With `.dtsHD` alone it decodes there. A plain DTS track needs `.dts`.
 
+**What needs an extra switch.** Dolby Digital, Dolby Digital Plus, DTS and DTS-HD go out in stereo and work with public APIs alone. TrueHD goes over eight channels, and tvOS runs those on a clock that turns the bursts into noise. The only known way around it is a property Apple does not document. It is compiled only with the `BitstreamMediaClock` package trait and set only with `LoadOptions.audioBitstreamMediaClock`. Without both, TrueHD decodes. See "The output clock" below.
+
 The older switches still work and map onto the set. `audioBitstreamPassthrough = true` adds `BitstreamCodec.compressed`, `false` empties it. `audioBitstreamPassthroughLossless = true` adds `BitstreamCodec.lossless`, `false` takes it out. As before, the lossless switch only counts while passthrough is on, in whichever order the two are set. Both are deprecated.
 
 **How it works.** tvOS has no API for a compressed HDMI stream, but it passes PCM to HDMI unchanged. FFmpeg's `spdif` muxer (FFmpegBuild 4.2.0) wraps each frame into an IEC 61937 burst, which is the compressed stream disguised as PCM. The receiver finds the burst's sync words and decodes what is inside. The bursts go to the sample-buffer renderer as 16-bit PCM:
@@ -1586,7 +1603,7 @@ On whole films the share was higher: 16 to 57 % of the frames of two DTS:X track
 
 A track that overflows often never leaves the core at 10 s, most likely because each frame that does not fit starts the hold again. The X1700H shows "DTS-HD MSTR" and never "DTS:X" over the stereo transport, also with FFmpeg's own `-f spdif` output.
 
-**Decoding DTS:X instead (`LoadOptions.audioBitstreamDecodesDTSX`).** For a receiver that drops out at these switches. A DTS:X track then decodes, so it stays lossless and keeps its heights with `objectAudioRendering`. It does not go as its DTS core either. DTS-HD without X and plain DTS still go to the receiver. With `audioBitstreamDTSHDHighBitRate` on, DTS:X goes whole over eight channels, where every frame fits, and decodes where tvOS refuses them. Off by default.
+**Decoding DTS:X instead (`LoadOptions.audioBitstreamDecodesDTSX`).** For a receiver that drops out at these switches. A DTS:X track then decodes, so it stays lossless and keeps its heights with `objectAudioRendering`. It does not go as its DTS core either. DTS-HD without X and plain DTS still go to the receiver. On a Denon AVR-X1700H this ended the dropouts of a DTS:X demo, and with `objectAudioRendering` the receiver showed Dolby Atmos (JordanDelorme, AE#1302). With `audioBitstreamDTSHDHighBitRate` on, DTS:X goes whole over eight channels, where every frame fits, and decodes where tvOS refuses them. Off by default.
 
 The choice goes by the profile FFmpeg reads while probing. FFmpeg knows only two of DTS:X's markers, so a DTS:X track it calls plain DTS-HD MA still goes to the receiver. A DTS-HD MA track without X that overflows in loud scenes does too.
 
@@ -1607,15 +1624,15 @@ On the Samsung the HDMI side was the same for both players (eight channels, 192 
 
 | Sink | Setup | Stereo transport (DD, DD+, DTS, DTS-HD in stereo) | Eight channels (TrueHD, DTS-HD over 8) |
 | --- | --- | --- | --- |
-| Samsung HW-Q990F | Connected directly | DD+ plays. DTS:X shows plain DTS, since nearly every frame goes as its core | Plays. With the media clock set (`audioBitstreamMediaClock`, below), even on the first play after a restart (mickey2266) |
+| Samsung HW-Q990F | Connected directly | DD+ plays on the HDMI clock and is static on the time-sync clock ("The output clock" below). Tested with the property, not yet with the Atmos clip. DTS:X shows plain DTS, since nearly every frame goes as its core | Needs `audioBitstreamMediaClock`. With it TrueHD and DTS-HD play, even on the first play after a restart. Without it both are static and show as multichannel PCM (mickey2266) |
 | Samsung HW-Q995GF | Connected directly, Sodalite 1.2.0 build 18 (7.85.0) | DD, DD+ and DTS play. DTS-HD in stereo stays silent | TrueHD plays. DTS-HD over eight channels made the picture flicker, then played decoded: the output fell back to two channels once the preference was cleared, see below (FunnyBoy, Discord). A fix is not tested on it yet |
 | Samsung HW-Q990C | Connected directly, two setups in NuvioTVOS (tvOS 27.3 and 27.4 beta) | AC-3 and DD+ Atmos play. DTS-HD failed for one tester, without a log | "Multichannel PCM" and static, TrueHD and DTS-HD alike (bobsupra) |
 | Samsung HW-Q990D | Connected directly, two setups in NuvioTVOS before AE#1343 | Not reported | TrueHD Atmos plays. DTS-HD does too, the report does not say over which transport. TrueHD had short dropouts in loud passages, see "TrueHD bursts stay back to back" below (bobsupra) |
 | Samsung HW-Q990D, another one | Connected directly, and behind a Samsung S90F on eARC (Pass-through), in Sodalite | Static with every format when connected directly. Behind the TV, DD+ gave static too. Decoded sound was clean. No log yet (Mozart, Discord) | Static when connected directly |
 | LG S80TR | Behind a stock LG G6 on eARC (Pass Through), in NuvioTVOS | DD+ 5.1 plays | TrueHD Atmos plays, with the same dropouts as the HW-Q990D (bobsupra) |
 | Samsung HW-Q935GH | Connected directly, a fork before AE#1337 that already used Remote IO | DD and DD+ Atmos play. DTS stays silent, most likely because the soundbar has no DTS decoder | TrueHD Atmos plays (antazidumhalte0j) |
-| Sonos Beam | Behind a TV on eARC | DD, DD+ and DTS play. DTS-HD does not | Arrives as "Multichannel PCM 5.1, no audio" |
-| Denon AVR-X1700H | Connected directly | DTS-HD and DD+ play from the first second, once the host left the session alone | Noise, TrueHD and DTS:X alike, measured with a standalone probe that never touched the session between plays (JordanDelorme) |
+| Sonos Beam | Behind a TV on eARC | DD, DD+ and DTS play on the HDMI clock ("The output clock" below). On the time-sync clock the Beam shows "PCM 2.0". DTS-HD does not play | Arrives as "Multichannel PCM 5.1, no audio" |
+| Denon AVR-X1700H | Connected directly | DTS-HD and DD+ play on the HDMI clock ("The output clock" below) from the first second, and after a pause or a seek, once the host left the session alone. On the time-sync clock both are white noise | Noise, TrueHD and DTS:X alike, measured with a standalone probe that never touched the session between plays (JordanDelorme) |
 | Denon AVR-X1800H | Connected directly | DD, DD+ Atmos and DTS-HD 7.1 play, DTS-HD drops to its core in loud parts | Open: TrueHD was noise in another player, and own tests crashed the tvOS audio service (mikhoeg-stack) |
 | Sony STR-DH790 | Through another app on an older engine release, not known to have used Remote IO | DTS:X plays | TrueHD plays as noise (vZone71) |
 
@@ -1640,11 +1657,53 @@ Remote IO is built off the output's lock, on the first burst. The bursts that ar
 **The first lock after a restart.** On that soundbar the first lock after an Apple TV restart or a soundbar power cycle used to need one play in Zappy. mickey2266 found two causes. The engine always handles the first while Remote IO plays, and the second when the host asks for it:
 
 - **The session mode.** In movie playback mode, tvOS adds its Enhance Dialogue processor to the mix as soon as Remote IO connects. The processed bursts arrive as static, then silence. So the session runs in the default mode from before Remote IO starts until it stops, and then gets its old mode back (unless something else changed it meanwhile). The switch is counted per process, so a title that follows keeps the default mode while the previous one is still shutting down. The log says `[RemoteIOBurst] session mode AVAudioSessionModeMoviePlayback -> default while Remote IO plays`.
-- **The media clock, only with `LoadOptions.audioBitstreamMediaClock`.** Without it, the mix runs on Apple's time-sync clock instead of the HDMI device's clock. Remote IO property 2024 names the device that times the mix. It is undocumented (the public `kAudioOutputUnitProperty_*` values stop at 2016) and takes the UID of an output as a `CFString`. With the option on, the engine starts Remote IO, stops it about 60 ms later, passes the UID of the route's first output, and starts it again. mickey2266 saw the property set in the system log of Zappy's cold start and found the value by trying what Remote IO accepts (six kinds of object, only an output's UID worked). The order (start, stop, name the clock, start) is Zappy's. A white noise on a Denon AVR-X1700H that first looked like it came from the order turned out to be the host app resetting the session (JordanDelorme, AE#1302). The log says `[RemoteIOBurst] media clock device set to the route's output`. If a later tvOS refuses the property, the line says `refused` with the status, and the bursts play on the time-sync clock as before.
+- **The output clock.** The mix has to run on the HDMI device's clock. The engine checks that before the first burst, see "The output clock" below.
 
-With both, TrueHD and DTS-HD locked on the first play on the HW-Q990F. Not yet confirmed on another receiver. `AETHER_BITSTREAM_REMOTEIO_KEEP_MODE` leaves the session mode alone, to compare on a receiver.
+`AETHER_BITSTREAM_REMOTEIO_KEEP_MODE` leaves the session mode alone, to compare on a receiver.
 
-**Why the media clock is off by default.** [App Store Review Guideline 2.5.1](https://developer.apple.com/app-store/review/guidelines/#software-requirements) lets apps use public APIs only, and property 2024 is not one. Up to 7.85.0 the engine set it on every bitstream title. Now it sets it only with `LoadOptions.audioBitstreamMediaClock`, or with `AETHER_BITSTREAM_REMOTEIO_MEDIA_CLOCK` in a receiver test, and otherwise starts Remote IO once without the stop. What the default costs is open. An HW-Q990F may again need a second try for its first lock after a restart. JordanDelorme's DTS-HD in stereo was only confirmed with the property set, on a Denon AVR-X1700H.
+**The output clock.** tvOS can run the output on two clocks. On the HDMI device's own clock the bursts reach the receiver unchanged. On Apple's time-sync clock they do not: a Samsung HW-Q990F and a Denon AVR-X1700H played them as noise, a Sonos Beam behind a TV showed "PCM 2.0" (AE#1302, 2026-12-22).
+
+- **How tvOS picks.** At every change of the output's channel count it picks again, and takes the time-sync clock. The one exception is the step out of Dolby MAT, the format Atmos goes out in: there it keeps the HDMI clock. Later changes of the sample rate alone keep it as well. Read in the system log of an Apple TV 4K (3rd generation, tvOS 27.3): 41 of 41 changes from one PCM format to another took the time-sync clock, and 34 of 34 exits from MAT kept the HDMI clock.
+- **How to tell the clocks apart.** The render callback's `AudioTimeStamp.mRateScalar` is exactly 1.0 in every callback on the time-sync clock. On the HDMI clock it moves a few millionths around 1, from the first callbacks on.
+- **How long it holds.** The HDMI clock survives further starts, a relaunch and a change between 48 and 192 kHz. Sleep and wake lose it, and so does a change to more channels and back.
+
+**Stereo: the engine gets the clock itself.** Before the first burst it runs a silent Remote IO for a moment and reads `mRateScalar` (`HDMIClockCheck`). On the HDMI clock it goes on. On the time-sync clock it plays 0.3 s of the silent Atmos clip through `AVPlayer`, waits until the output is back in stereo and checks again. If the clock is still wrong, it tries once more with 1 s of the clip and a 2 s pause. After that the track decodes instead of going out as noise. The log says `[Passthrough] output clock after 0.3 s of silent Atmos: hdmi`.
+
+Three details matter around the clip:
+
+- The clip plays at 48 kHz. At a 192 kHz preference E-AC-3 ended in "No audio".
+- tvOS stays in MAT for as long as the player that played the clip exists, so the engine lets go of it at once.
+- At 48 kHz the session does not show when tvOS has left MAT. The engine asks for 192 kHz first, sees that rate arrive, and then goes to 48 kHz. Right after that the clock check reads "time-sync" for a few hundred milliseconds, so it waits up to 1.5 s before it believes it.
+
+A title stopped or switched during its clip leaves the output on its way out of Atmos. The next title goes to 192 kHz first and only then reads the clock, because MAT itself runs on the HDMI clock and would pass the check.
+
+**What it costs.** Measured on an Apple TV 4K (3rd generation, tvOS 27.3) with a Sonos Beam behind a TV on eARC (2026-12-22), in a small test app. With the right clock a title is ready in about 0.7 s, with the clip in 2.5 to 2.9 s. The first version (1 s of the clip, a fixed 2 s pause) took 4.0 to 4.3 s. The Beam then needs a few seconds more to switch formats, however long the clip was: it showed DTS or DD+ 5 to 10 s after the load. Its display only updates about every five seconds, so these times are rough. With 0.1 s of the clip it often showed the old format first.
+
+**Checked there:** DD+, DTS and AC-3 at the start, DD+ after a pause and a seek, a title after a TrueHD track that decoded to 5.1 PCM (which loses the clock), and switching or stopping a title during the clip. JordanDelorme's AVR-X1700H, connected directly, played DD+ and DTS-HD MA with the longer clip in front, and noise without it. The shorter one is not tested on a directly connected receiver yet.
+
+Other ways to get the clock in stereo changed nothing: silent stereo or 5.1 through `AVPlayer`, `AVAudioPlayer`, `AVAudioEngine`, an audio queue, `CMAudioClockCreate` and a quick restart of Remote IO.
+
+**Eight channels: only with the undocumented property.** The clip cannot help here. tvOS always leaves MAT into stereo at 44.1 kHz first, also when the session asks for eight channels, and the second step to eight picks the time-sync clock again. So a load without the property never sends eight channels: TrueHD decodes, and DTS-HD goes in stereo.
+
+Remote IO property 2024 names the device that times the mix. It takes the UID of an output as a `CFString` (the public `kAudioOutputUnitProperty_*` values stop at 2016). mickey2266 saw it set in the system log of Zappy's cold start and found the value by trying what Remote IO accepts. The engine follows Zappy's order: start Remote IO, stop it about 60 ms later, pass the UID of the route's first output, start again. The log says `[RemoteIOBurst] media clock device set to the route's output`, or `refused` with the status. With it, TrueHD and DTS-HD locked on the first play on the HW-Q990F.
+
+[App Store Review Guideline 2.5.1](https://developer.apple.com/app-store/review/guidelines/#software-requirements) lets apps use public APIs only. So the code sits behind the `BitstreamMediaClock` trait, off by default, and is not in the binary without it. With the trait it still needs `LoadOptions.audioBitstreamMediaClock`, or `AETHER_BITSTREAM_REMOTEIO_MEDIA_CLOCK` in a receiver test. Up to 7.85.0 the engine set the property on every bitstream title.
+
+**What did not help at eight channels.** Tried in a test app on the same Apple TV, judged by `mRateScalar`, because the Beam cannot show an eight-channel lock:
+
+| Tried | Result |
+| --- | --- |
+| Audio queue with `kAudioQueueProperty_CurrentDevice` set to the HDMI output | The queue takes the UID, then refuses to start (-66680). Set while it runs, the property is refused (-66678). |
+| `AVPlayer.sourceClock` with an audio clock, two players on one `AVPlaybackCoordinationMedium` | time-sync clock |
+| `AVPlayer` with silent 7.1 at 48 and 192 kHz, alone or queued behind the Atmos clip | time-sync clock |
+| Session modes measurement, movie, spoken audio and voice prompt, long-form audio, mixing, ambient and solo ambient, multichannel content off, IO buffers of 1 and 5 ms, the voice processing unit | time-sync clock |
+| Recording and multi-route categories | tvOS refuses to activate them (561145203, "resource not available") |
+| An HDMI mode change through `AVDisplayManager` (24 and 50 Hz) | time-sync clock |
+| Audio mode set to 16 bit, AirPlay off in the tvOS settings | time-sync clock |
+| A 7.1 item at 48 or 192 kHz queued right behind the Atmos clip, or eight channels asked for without a pause while MAT ends | tvOS still goes through stereo at 44.1 kHz, then time-sync clock |
+| Remote IO at eight channels kept running while the clip plays | HDMI clock, but the output stays in MAT, which re-encodes the samples |
+
+In the tvOS 26.5 simulator's frameworks the clock device has internal setters for Remote IO, the audio queue, the player and the session. None of them is in the SDK headers, and no public call that reaches them was found.
 
 The log shows what Remote IO got: `[RemoteIOBurst] AE#1302 started: 8 ch 192000 Hz Int16 in, hardware 8 ch 192000 Hz`. A hardware side with another count or rate is marked `MISMATCH`. CoreAudio would convert there, which the receiver cannot lock onto, so the bursts stay on the renderer. A second line shows what the cycles did, every second for the first 15 s, every 30 s after, on every resync and once more at the stop:
 
@@ -1715,10 +1774,11 @@ It is off by default because receivers differ. A Samsung HW-Q990F locked on True
 
 **Preparing the session.** `BitstreamOutput.prepare` runs before the first burst, in this order:
 
-1. The channel count. A stereo transport asks for two and clears the preference again, but only when the output runs another count. A preference of 0 keeps what the link carries, and after a 5.1 PCM movie that was six. On a Denon AVR-X1800H the six stayed through the MAT detour and the receiver stayed on Atmos. Asked for two first, ten starts in a row locked on DTS-HD, two of them right after PCM (mikhoeg-stack, AE#1302). The eight-channel transport always asks for eight and clears the preference again (step 4 may set it once more).
+1. The channel count. A stereo transport asks for two and clears the preference again, but only when the output runs another count. A preference of 0 keeps what the link carries, and after a 5.1 PCM movie that was six. On a Denon AVR-X1800H the six stayed through the MAT detour and the receiver stayed on Atmos. Asked for two first, ten starts in a row locked on DTS-HD, two of them right after PCM (mikhoeg-stack, AE#1302). The eight-channel transport always asks for eight and clears the preference again (step 5 may set it once more).
 2. The MAT detour, only for stereo on the renderer (`AETHER_BITSTREAM_RENDERER`). Through Remote IO there is none (below).
-3. The sample rate, then a settle: 0.5 s for stereo through Remote IO, 2 s after a detour and for eight channels.
-4. Eight channels only: if the output fell below eight once the preference was gone, the engine asks for eight again and waits another 2 s. If eight hold, the preference stays. If not, it is cleared and the transport counts as refused.
+3. The output clock, only for stereo through Remote IO without the media clock property. When it is wrong, the silent Atmos clip plays here (0.3 s and a 0.1 s pause, then 1 s and 2 s if that did not help).
+4. The sample rate, then a settle: 0.5 s for stereo through Remote IO, 2 s after a detour and for eight channels. After the silent Atmos clip stereo skips it, because the engine already saw the output arrive.
+5. Eight channels only: if the output fell below eight once the preference was gone, the engine asks for eight again and waits another 2 s. If eight hold, the preference stays. If not, it is cleared and the transport counts as refused.
 
 **The start of a run.** The first 300 ms of a start and of a seek go out as silence in place of the bursts. On the renderer a resume after a pause does too. Remote IO plays its idle frames while paused and the bursts right after, which played clean on the Beam and the Arc. The renderer fades in the first samples it plays, and a faded burst reads as PCM, which is where the silence came from. The producer writes that silence as pause bursts and marks it. Remote IO plays the marked part as zeros, the renderer plays the pause bursts. So a session whose Remote IO does not start, or is lost, keeps pause bursts in front of its runs on the renderer. Two variables change it for receiver tests:
 
@@ -1731,7 +1791,7 @@ Through the renderer a Sonos Beam fell to "PCM 2.0" after zeros and held Dolby D
 
 The eight channels are labelled as discrete, in order (`kAudioChannelLayoutTag_DiscreteInOrder`), not as 7.1. A 7.1 label would let CoreAudio move channels into the HDMI slot order (centre and LFE trade places), and that scrambles the MAT words spread across them. Whether tvOS keeps a discrete layout in order at HDMI is not measured, and the time-stretcher above refuses any eight-channel label anyway. The Remote IO output sets no layout at all.
 
-**Route.** A load with the option and one of these codecs on an HDMI-only route takes the FFmpeg host: the audio-only host without a picture, the software host under one. A picture that only the native route can show (a Dolby Vision layer the software path drops) keeps the native route and decodes its audio. Any other route (AirPlay, Bluetooth, the TV's speakers) decodes as before, because there the bursts would play as noise.
+**Route.** A load with the option and one of these codecs on an HDMI-only route takes the FFmpeg host: the audio-only host without a picture, the software host under one. A picture that only the native route can show (Dolby Vision Profile 20, or a Profile 5 that VideoToolbox cannot open on the software host, see [Known limitations](#known-limitations)) keeps the native route and decodes its audio. Any other route (AirPlay, Bluetooth, the TV's speakers) decodes as before, because there the bursts would play as noise.
 
 **An audio switch decides again.** A title that started on a decoded track plays native, for example TrueHD that the host left out. A switch to a track the host lets through (DTS-HD, E-AC-3) then moves the session to the software host at the playhead, the same way a load would decide (AE#1338). Before, the switch stayed native and decoded the new track. The native item pauses while tvOS is asked about the route, so the check does not touch a session that is still playing. An audio-only session keeps its own host. A switch from bursts to a decoded track stays on the software host, which decodes too.
 
@@ -1751,14 +1811,14 @@ One exception made the count alone wrong. For a few seconds after Atmos played (
 
 **What the session has to do.** Measured on an Apple TV 4K (tvOS 27.3) into a Sonos Beam and a Sonos Arc, both behind a TV on eARC:
 
-- No channel preference, except where eight channels only hold with one (step 4 above). `setPreferredOutputNumberOfChannels(2)`, the bursts' own count, turned them into plain "PCM 2.0" at the receiver; with the preference cleared to 0 the same bursts arrived as Dolby 5.1. TrueHD's transport asks for eight, after the sample rate.
-- A few seconds of Dolby MAT first. After the HDMI link renegotiated over PCM (a wake from sleep, a channel change) the bursts arrived as PCM, and nothing the app can read tells the two states apart. The engine plays the silent Atmos stream for 4 s, then waits 2 s: bursts that started right after it left the receiver on "No audio" for the whole stream.
+- No channel preference, except where eight channels only hold with one (step 5 above). `setPreferredOutputNumberOfChannels(2)`, the bursts' own count, turned them into plain "PCM 2.0" at the receiver; with the preference cleared to 0 the same bursts arrived as Dolby 5.1. TrueHD's transport asks for eight, after the sample rate.
+- A few seconds of Dolby MAT first. After the HDMI link renegotiated over PCM (a wake from sleep, a channel change) the bursts arrived as PCM. The audio session looks the same in both states, only the render callback's clock tells them apart ("The output clock" above). The engine plays the silent Atmos stream for 4 s, then waits 2 s: bursts that started right after it left the receiver on "No audio" for the whole stream.
 - The sample rate last, after the MAT detour. 192 kHz set before it gave "No audio" for E-AC-3.
 - A check at the end. If the session does not run at the transport's rate and channel count (a TV that only lists 48 kHz PCM refuses 192 kHz), the renderer would resample the bursts into noise. The track decodes instead, and the log says `output NOT ready`.
 - One exception before decoding. DTS-HD steps down to its next transport first: from eight channels to stereo at 192 kHz, then to its DTS core at the source rate (48 kHz for almost every film), if `.dts` is in the codec set. A sink capped at 48 kHz (the LG above) still gets a DTS bitstream that way. The log names each step (`DTS-HD goes as DTS: the session did not take 2ch at 192000 Hz`).
 - A stop or a new load during the detour ends it there, and nothing after the detour is written, so the teardown's restored sample rate stands.
 
-**Through Remote IO there is no MAT detour.** All of the above was measured on the renderer. With the bursts on Remote IO, zeros at the start of a run and zeros while idle, the Beam locked without it (2026-12-20): DTS, AC-3 and E-AC-3 at the start, after a pause and after a seek, also on the first play after the Apple TV slept, the case the detour was added for. Heard clean in the room at every step. The first burst now goes out 0.6 to 0.8 s after the session is active instead of 6.2 s. Eight channels keep their 2 s settle, since 0.5 s was only measured on stereo. The choice is made before Remote IO is built. A session whose Remote IO then does not start plays its stereo bursts on the renderer without the detour, which the renderer was measured to need after a wake. That fallback is rare (a hardware format other than the transport's), and the log says `MISMATCH` or `FAILED` when it happens. `AETHER_BITSTREAM_MAT_DETOUR=<detour ms>,<settle ms>` sets both for stereo in a receiver test (`4000,2000` is the renderer's pair).
+**Through Remote IO there is no MAT detour.** All of the above was measured on the renderer. With the bursts on Remote IO, zeros at the start of a run and zeros while idle, the Beam locked without it (2026-12-20): DTS, AC-3 and E-AC-3 at the start, after a pause and after a seek, also on the first play after the Apple TV slept, the case the detour was added for. Heard clean in the room at every step. Those runs had the media clock property set, because the engine set it on every title at that time. Now the engine plays a short Atmos clip when the output clock is wrong ("The output clock" above). The first burst went out 0.6 to 0.8 s after the session was active instead of 6.2 s. The clock check adds a moment, and the clip about two seconds when it is needed. Eight channels keep their 2 s settle, since 0.5 s was only measured on stereo. The choice is made before Remote IO is built. A session whose Remote IO then does not start plays its stereo bursts on the renderer without the detour, which the renderer was measured to need after a wake. That fallback is rare (a hardware format other than the transport's), and the log says `MISMATCH` or `FAILED` when it happens. `AETHER_BITSTREAM_MAT_DETOUR=<detour ms>,<settle ms>` sets both for stereo in a receiver test (`4000,2000` is the renderer's pair).
 
 **Idle frames are zeros.** With pause bursts during a pause and up to the next preamble after a seek, a Samsung HW-Q990F clicked on every DD+ seek (mickey2266), and a Denon AVR-X1800H once stayed on "PCM ZERO" after a resume (mikhoeg-stack). A Denon AVR-X1700H went to white noise after every E-AC-3 pause (JordanDelorme). The testers' own players idle on zeros, and so does the engine now. `AETHER_BITSTREAM_IDLE=pause` brings the pause bursts back for a comparison. Holes the producer sees between two frames still go out as pause bursts (below). A gap Remote IO itself fills between two writes is zeros.
 
@@ -1774,7 +1834,9 @@ One exception made the count alone wrong. For a few seconds after Atmos played (
 
 A pause costs about 350 ms of sound. On the Beam, Dolby Digital Plus came back about 4 s after a resume, without "PCM 2.0" in between. Pause bursts played through the whole pause on a second renderer did not shorten that: the Beam showed "No audio" for them as well. On the Beam, AC-3 at 48 kHz still showed "PCM 2.0" for a few seconds after a start or a seek before "Dolby 5.1". The Arc stayed on Dolby 5.1 through a skip (see Measured).
 
-On the renderer the first sound comes about 6 s after the load, through Remote IO about 1 s. The session's sample rate preference is handed back when the engine leaves the renderer paths.
+On the renderer the first sound comes about 6 s after the load, through Remote IO about 1 s, or about 2 to 3 s when the clock has to be brought back first.
+
+The session's sample rate preference is handed back when the last engine leaves the renderer paths, and when a title that decodes takes over from a bitstream title. While another engine still uses the output, the rate stays.
 
 **Measured.** AC-3 showed as Dolby 5.1 on both Sonos, E-AC-3 (7.1 and JOC) as Dolby Digital Plus 5.1, the DTS core as DTS 5.1 on the Arc (that one from a test app, not yet through the engine). A Sonos does not show Atmos for E-AC-3 JOC sent this way.
 
@@ -2746,7 +2808,7 @@ Things that work today but have a documented edge case, or are deferred behind a
 - **`.surroundCompat` audio bridge caps 7.1 sources to 5.1.** FFmpeg's EAC3 encoder currently caps at 6 channels. Once [FFmpeg PR 21668](https://code.ffmpeg.org/FFmpeg/FFmpeg/pulls/21668) lands, the cap and the dynamic bitrate auto-scale to 1024 kbps engage without a code change here. Use `.lossless` (FLAC) today if 7.1 matters.
 - **Now Playing and the audio session.** On the HLS-loopback path of tvOS 26, manual `MPNowPlayingInfoCenter` writes race the player; a host with a custom transport lets the engine own the card instead (`ownsVideoNowPlayingSession`). The engine activates the audio session per playback, not at launch, so tvOS can negotiate the HDMI channel count (AetherEngine#24). Both are host contracts: [api › Now Playing and the audio session](api.md#now-playing-and-the-audio-session).
 - **AV1 on Apple TV is software-decoded.** Apple TVs up to the 3rd generation have no hardware AV1. The 4th generation has it, but tvOS does not use it, because the native route shows a black picture there ([AV1](#av1), AE#1144). The `SoftwarePlaybackHost` + dav1d path handles it, but CPU use is clearly higher than with hardware HEVC. For 10-bit AV1, film grain and the P010 conversion run on the GPU, so what stays on the CPU is dav1d's decode. A Profile 10.1 source keeps its Dolby Vision there ([Dolby Vision signaling](#dolby-vision-signaling)). Where an iPhone, iPad, Mac or Vision Pro chip decodes AV1 (A17 Pro, M3 and later), Main profile AV1 takes the native route; High and Professional stay on software.
-- **AV1 Dolby Vision Profile 10.0 does not play on the software path.** dav1d / libavcodec cannot decode the proprietary DV colour space, so a Profile 10.0 source (DV-only, no fallback base layer) would show a green / purple picture there. The load fails instead, with `AetherEngineError.dolbyVisionUnplayableOnSoftwarePath` and the error kind `.dolbyVisionRequiresHardware`. HEVC Profile 5 is refused the same way when it reaches the software path (#176). Profiles 10.1 and 10.4 are unaffected, because they carry an HDR10 / HLG base layer. Profile 10.0 only plays through the native AVPlayer path on hosts with hardware AV1 decode, which on Apple TV is none for now (AE#1144).
+- **Dolby Vision Profile 5 needs HEVC hardware decode on the software path.** Profile 5 has no base layer, and libavcodec drops the metadata that turns its IPT colours into a picture, which would come out green and purple. The load fails with `AetherEngineError.dolbyVisionUnplayableOnSoftwarePath` and the error kind `.dolbyVisionRequiresHardware` (#176) on a simulator, for a transport stream, for parameter sets that are only in-band, for a stream that names a YCbCr matrix without being an HDR10 or HLG base, and for one whose VUI does not declare full range. With bitstream audio on, such a title stays on the native route and its audio is decoded. Profile 20 (3D) is refused there too.
 - **Software decode stops at 8192x8192 pixels.** The software host and frame extraction refuse a picture larger than that, which still covers 8K UHD (7680x4320) and DCI 8K (8192x4320). The cap keeps a hostile stream from making the decoder allocate gigabytes.
 - **Dolby Vision Profile 5 / AV1 Profile 10.0 thumbnails need the `DolbyVisionStillReshaping` trait.** Without it such a source yields no still ([Frame extraction](#frame-extraction)). A frame that carries no DV metadata falls back to the standard path.
 

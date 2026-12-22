@@ -25,12 +25,26 @@ the public-API contract.
   moves a selection that 708 feeds to the track that carries that text. `aetherctl play --cc 608|708|both`
   sets the option. See [formats.md › In-band CEA-708 closed captions](docs/formats.md#in-band-cea-708-closed-captions).
 
+- **Dolby Vision on the software host, for HEVC 5, 7, 8.1 and 8.4 and AV1 10.0 and 10.4.** A title that plays there,
+  for example because its audio goes to the receiver as a bitstream, showed only its HDR10 or HLG base layer, and
+  Profile 5 and AV1 10.0 were refused. Now every frame carries its Dolby Vision metadata, and the picture matches the
+  native route. That includes televisions without Dolby Vision, where the base layer alone came out brighter.
+  Profile 5 needs HEVC hardware decode and a stream that declares full range. A television with Dolby Vision has not been tested yet.
+
 ### Changed
 
-- **The engine no longer sets Remote IO's undocumented media clock property unless asked (tvOS, experimental,
-  AE#1302).** App Store Review Guideline 2.5.1 allows public APIs only. `LoadOptions.audioBitstreamMediaClock` brings
-  it back. A Samsung HW-Q990F needed it for its first lock after a restart.
-  `AETHER_BITSTREAM_REMOTEIO_MEDIA_CLOCK` replaces `AETHER_BITSTREAM_REMOTEIO_NO_MEDIA_CLOCK`.
+- **Bitstream output in stereo works without undocumented API (tvOS, experimental, AE#1302).** Bursts need the
+  output on the HDMI device's clock. The engine now checks that before a stereo bitstream starts and, when it is
+  wrong, plays a moment of silent Atmos, which brings the clock back. That start takes about two seconds longer.
+  If the clock stays wrong, the track decodes instead of going out as noise.
+
+- **TrueHD bitstream output needs the new `BitstreamMediaClock` package trait and
+  `LoadOptions.audioBitstreamMediaClock` (tvOS, experimental, AE#1302).** Eight channels only work with a Remote IO
+  property Apple does not document, and App Store Review Guideline 2.5.1 allows public APIs only. The trait is off
+  by default, and the code is then not in the binary: TrueHD decodes and DTS-HD goes in stereo. Up to 7.85.0 the
+  engine set the property on every bitstream title. `AETHER_BITSTREAM_REMOTEIO_MEDIA_CLOCK` replaces
+  `AETHER_BITSTREAM_REMOTEIO_NO_MEDIA_CLOCK`.
+
 - **A stream with both caption formats now shows its CEA-708 text by default.** The track, its id and its codec
   string are the same, so a host needs no change. The text can differ where a broadcaster's two copies differ, and
   a caption can change up to 5 s late at a point where the 708 copy stops and the 608 copy goes on. Set
@@ -38,12 +52,38 @@ the public-API contract.
 
 ### Fixed
 
+- **A decoded title loaded right over a bitstream title gets the old sample rate back (tvOS, experimental).** Without
+  a `stop()` in between, the output stayed at the bitstream's rate, up to 192 kHz, and tvOS resampled the sound.
+
+- **Play/Pause on the Siri Remote resumes a paused bitstream title (tvOS, experimental).** The first press paused and
+  every press after it did nothing, only Select resumed. The bitstream output keeps running through a pause, so tvOS
+  sends the button as a pause command, the same as in AE#1284. The engine now treats it as play there too.
+
+- **Segments reused after a stop report their frame times (AE#1319, reported by @samimt55).** With
+  `LoadOptions.retainsSessionCacheAfterStop`, the next load of the same source plays the kept segments, and its
+  producer starts after them. Only the producer calls `NativeVideoFrameTimeObserver`, so the whole reused stretch
+  had no frame times. They are now kept with each segment and reported whenever the new session starts a
+  producer, on the new item's axis and under its epoch.
+
+- **A Resume into reused segments no longer shifts the clock on open-GOP video (AE#1319).** Such a segment holds a
+  few B-frames that are shown before its keyframe, and AVPlayer reports it as held from there. The placement check
+  read that as a shift, so `presentationAxisMap` and `sourceTime` ran a few frames ahead of the picture until the
+  next seek (0.125 s in the report, 0.167 s on our test clip). In MP4 and other containers besides Matroska, the
+  same Resume also missed the distance between a keyframe's decode and presentation time, open GOP or not, and
+  ran about two frames or more behind the picture.
+
+- **A seek out of the buffer no longer leaves the clock behind the picture on open-GOP MP4.** Outside Matroska the
+  playlist starts a segment at its keyframe's decode time, and AVPlayer puts the keyframe there when a seek makes it
+  rebuild its timeline. In an open GOP that keyframe is shown later than the one the session started on, so
+  `sourceTime` and `presentationAxisMap` ran 0.167 s behind on our 24 fps test clip until the next seek.
+
 - **A caption track selected again after a reload no longer starts a reader for a stream that does not exist.**
   Captions inside the video have no stream of their own, and their track is listed only when caption data
   arrives. A reload that probes the source again restored the selection before that, so the engine took the
   track for an ordinary subtitle stream, logged `#1281 subtitle decoder refused ... noStreamAtIndex` and polled
   it twice a second for the rest of the session. The captions still arrived. The selection is now tap-fed from
   the start.
+
 - **Raw live MPEG-TS that arrives in bursts no longer stalls, on either route.** A panel that sent 10 s of media
   every 10 s was treated as continuous. The software path joined 4 s behind the newest media and moved back there
   after every rebuffer, so it stalled at every burst; the loopback served a 9 s HOLD-BACK and stalled now and then.

@@ -26,12 +26,60 @@ enum AV1DolbyVisionRPU {
     /// Backs `AetherEngine.decodesAV1DolbyVisionInSoftware`. Read when a session opens its decoder.
     nonisolated(unsafe) static var softwareDecodeForced = false
 
-    /// AV1 Dolby Vision Profile 10.1, the profile whose RPU this route attaches. 10.0 has no base layer
-    /// to present and the HLG base of 10.4 is unmeasured, so both keep the plain libavcodec path.
-    static func carriesProfile10_1(stream: UnsafeMutablePointer<AVStream>) -> Bool {
+    /// The Profile 10 streams whose RPU this route attaches. 10.2 (SDR base) keeps the plain path.
+    enum Kind: Equatable {
+        /// 10.1, HDR10 base.
+        case hdr10Base
+        /// 10.4, HLG base.
+        case hlgBase
+        /// 10.0, IPT without a base layer: the AV1 twin of HEVC Profile 5.
+        case ipt
+
+        var label: String {
+            switch self {
+            case .hdr10Base: return "10.1"
+            case .hlgBase: return "10.4"
+            case .ipt: return "10.0"
+            }
+        }
+
+        /// VideoToolbox sets the compatibility ID on an HEVC 8.1 frame and leaves it off 8.4 and 5.
+        var compatibilityID: String? { self == .hdr10Base ? DoviDisplayMetadata.profile81CompatibilityID : nil }
+    }
+
+    /// Nil for a base layer the session presents on its own (`baseLayerOnly`), and for a 10.0 record over a VUI
+    /// that names a YCbCr HDR base: that picture is no IPT, and tagging it as one would break its colours.
+    static func kind(stream: UnsafeMutablePointer<AVStream>, baseLayerOnly: Bool = false) -> Kind? {
         guard let codecpar = stream.pointee.codecpar, codecpar.pointee.codec_id == AV_CODEC_ID_AV1,
-              let dv = AetherEngine.dvConfig(stream: stream) else { return false }
-        return dv.profile == 10 && dv.blCompatID == 1
+              let dv = AetherEngine.dvConfig(stream: stream), dv.profile == 10 else { return nil }
+        switch dv.blCompatID {
+        case 0: return VideoRoutingPolicy.vuiDeclaresYCbCrHDRBase(
+            colorTransfer: codecpar.pointee.color_trc, colorMatrix: codecpar.pointee.color_space) ? nil : .ipt
+        case 1: return baseLayerOnly ? nil : .hdr10Base
+        case 4: return baseLayerOnly ? nil : .hlgBase
+        default: return nil
+        }
+    }
+
+    /// An IPT frame goes out as VideoToolbox tags Profile 5: PQ, without primaries, matrix or colour space.
+    /// With a YCbCr tag on it the compositor reads the IPT as YCbCr, which is the green and purple picture.
+    static func tagAsIPT(_ buffer: CVImageBuffer) {
+        CVBufferRemoveAttachment(buffer, kCVImageBufferColorPrimariesKey)
+        CVBufferRemoveAttachment(buffer, kCVImageBufferYCbCrMatrixKey)
+        CVBufferRemoveAttachment(buffer, kCVImageBufferCGColorSpaceKey)
+        CVBufferSetAttachment(buffer, kCVImageBufferTransferFunctionKey,
+                              kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ, .shouldPropagate)
+    }
+
+    /// Whether `buffer` is an IPT frame of the software host, from either codec: PQ and an RPU, no YCbCr matrix
+    /// and no compatibility ID. A 8.1 or composed Profile 7 frame can come without a matrix too, but has the ID.
+    static func isIPT(_ buffer: CVImageBuffer) -> Bool {
+        func value(_ key: CFString) -> CFTypeRef? { CVBufferCopyAttachment(buffer, key, nil) }
+        return value(DoviDisplayMetadata.rpuDataKey as CFString) != nil
+            && value(DoviDisplayMetadata.compatibilityIDKey as CFString) == nil
+            && value(kCVImageBufferYCbCrMatrixKey) == nil
+            && value(kCVImageBufferTransferFunctionKey) as? String
+                == kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ as String
     }
 
     /// The attachment payload for the temporal unit in `data`, or nil when it carries no Dolby
@@ -88,15 +136,16 @@ enum AV1DolbyVisionRPU {
 }
 
 extension AetherEngine {
-    /// Default on: whether the AV1 Dolby Vision 10.1 route attaches the RPU to the frames it decodes.
-    /// Off shows that route's HDR10 base layer for A/B viewing, from the next frame on.
+    /// Default on: whether the AV1 Dolby Vision route (10.0, 10.1, 10.4) attaches the RPU to the frames it
+    /// decodes. Off shows the HDR10 or HLG base layer for A/B viewing, from the next frame on. 10.0 has no
+    /// base layer and comes out in wrong colours.
     @_spi(Diagnostics)
     public nonisolated static var attachesAV1DolbyVisionRPU: Bool {
         get { AV1DolbyVisionRPU.attachEnabled }
         set { AV1DolbyVisionRPU.attachEnabled = newValue }
     }
 
-    /// Default off: decode AV1 Dolby Vision 10.1 with dav1d even where VideoToolbox decodes AV1 in
+    /// Default off: decode AV1 Dolby Vision 10.1 and 10.4 with dav1d even where VideoToolbox decodes AV1 in
     /// hardware, the route a device without hardware AV1 (every Apple TV up to the 3rd generation)
     /// takes, so a Mac can reproduce it. The RPU is attached either way. Applies to the next load.
     @_spi(Diagnostics)
@@ -171,6 +220,7 @@ final class AV1DolbyVisionRPUTable: @unchecked Sendable {
         _ rpu: Data?,
         normalized: CVPixelBuffer,
         original: CVPixelBuffer,
+        kind: AV1DolbyVisionRPU.Kind = .hdr10Base,
         copyOriginal: (CVPixelBuffer) -> CVPixelBuffer?
     ) -> CVPixelBuffer {
         let output: CVPixelBuffer
@@ -180,25 +230,28 @@ final class AV1DolbyVisionRPUTable: @unchecked Sendable {
             guard let copy = copyOriginal(original), copy !== original else { return original }
             output = copy
         }
-        attach(rpu, to: output)
+        attach(rpu, to: output, kind: kind)
         return output
     }
 
     /// The two keys VideoToolbox sets on a frame it decodes as HEVC Dolby Vision, on the buffer and
     /// its IOSurface, as it sets them. Cleared on a frame without an RPU: output buffers are recycled
     /// from a pool, and a stale RPU would grade the frame with another frame's metadata.
-    static func attach(_ rpu: Data?, to buffer: CVImageBuffer) {
+    static func attach(_ rpu: Data?, to buffer: CVImageBuffer, kind: AV1DolbyVisionRPU.Kind = .hdr10Base) {
+        if kind == .ipt { AV1DolbyVisionRPU.tagAsIPT(buffer) }
         let rpuKey = DoviDisplayMetadata.rpuDataKey as CFString
         let compatibilityKey = DoviDisplayMetadata.compatibilityIDKey as CFString
-        let compatibilityID = DoviDisplayMetadata.profile81CompatibilityID as CFString
+        let compatibilityID = kind.compatibilityID as CFString?
         let surface = CVPixelBufferGetIOSurface(buffer)?.takeUnretainedValue()
         if let rpu {
             // A CFString, never a number: tvOS parses it with CFStringGetIntValue (DoviDisplayMetadata).
             CVBufferSetAttachment(buffer, rpuKey, rpu as CFData, .shouldPropagate)
-            CVBufferSetAttachment(buffer, compatibilityKey, compatibilityID, .shouldPropagate)
+            if let compatibilityID {
+                CVBufferSetAttachment(buffer, compatibilityKey, compatibilityID, .shouldPropagate)
+            }
             if let surface {
                 IOSurfaceSetValue(surface, rpuKey, rpu as CFData)
-                IOSurfaceSetValue(surface, compatibilityKey, compatibilityID)
+                if let compatibilityID { IOSurfaceSetValue(surface, compatibilityKey, compatibilityID) }
             }
         } else {
             CVBufferRemoveAttachment(buffer, rpuKey)

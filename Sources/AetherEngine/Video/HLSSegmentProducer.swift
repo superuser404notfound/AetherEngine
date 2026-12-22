@@ -2724,6 +2724,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
             // outgoing muxer's totals have to be folded before the reference goes.
             self.installMuxer(muxer)
             self.currentMuxerSegmentIndex = initialSegmentIndex
+            self.segmentFrameTimes = nil
             self.noteSegmentInProgress(initialSegmentIndex, muxer: muxer)
             // Every allocation is primed with the last accepted frame, so its sample entry already
             // carries the newest layout.
@@ -2774,7 +2775,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                         stagingPath: path,
                         byteCount: bytesWritten,
                         videoReach: takeVideoReach(forSegmentIndex: currentMuxerSegmentIndex),
-                        lineage: takeLineage(audioLeadIn: muxer.lastCutAudioLeadInSeconds))
+                        lineage: takeLineage(from: muxer))
             // AE#286: per-epoch head. cache.highestStoredIndex is monotonic across restarts and would
             // credit this pump with the previous epoch's production.
             pumpEpochHighestStored = max(pumpEpochHighestStored, currentMuxerSegmentIndex)
@@ -2915,12 +2916,16 @@ final class HLSSegmentProducer: @unchecked Sendable {
 
     /// AE#1109: the lineage of the segment being adopted. The first one this producer adopts opened
     /// its epoch.
-    private func takeLineage(audioLeadIn: Double) -> SegmentLineage? {
+    private func takeLineage(from muxer: MP4SegmentMuxer) -> SegmentLineage? {
         let opensEpoch = !adoptedFirstSegment
         adoptedFirstSegment = true
         let contested = frameGrid?.bandWasContested(segment: currentMuxerSegmentIndex) ?? false
+        let frameTimes = segmentFrameTimes
+        segmentFrameTimes = nil
         return writtenAxis.map {
-            SegmentLineage(axis: $0, opensEpoch: opensEpoch, gridContested: contested, audioLeadInSeconds: audioLeadIn)
+            SegmentLineage(axis: $0, opensEpoch: opensEpoch, gridContested: contested,
+                           heldStartOffsetSeconds: muxer.lastCutHeldStartOffsetSeconds,
+                           openingSyncSeconds: muxer.lastCutOpeningSyncSeconds, frameTimes: frameTimes)
         }
     }
 
@@ -3132,7 +3137,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
             cache.adopt(index: idx, stagingPath: result.path,
                         byteCount: result.bytesWritten,
                         videoReach: takeVideoReach(forSegmentIndex: idx),
-                        lineage: takeLineage(audioLeadIn: muxer.lastCutAudioLeadInSeconds))
+                        lineage: takeLineage(from: muxer))
             if isLive {
                 reportLiveSegmentFinalized(index: idx, nextIndex: nil)
             } else if onSequentialSegmentFinalized != nil {
@@ -3186,6 +3191,28 @@ final class HLSSegmentProducer: @unchecked Sendable {
     /// seek is a linear scan (6.5 s on a 2 MB/s origin), and the load does not need to wait for it
     /// while its first segments are already on disk.
     var positionBeforeFirstRead: (@Sendable () -> Void)?
+
+    /// AE#1319: keep each segment's frame times with its bytes. Set before `start()`, on a session that
+    /// can park, whether or not an observer is installed: the one that reads them may only be installed
+    /// for the session that adopts.
+    var keepsSegmentFrameTimes = false
+    /// The frame times of the segment being written, while `keepsSegmentFrameTimes`. Pump thread only.
+    private var segmentFrameTimes: SegmentFrameTimes?
+
+    /// AE#1319: set before `start()` on every producer of a session that adopted parked segments. No
+    /// producer of it muxes their frames, so each reports the times kept with the resident segments
+    /// before its first read. Every one and not only the first, because a restart's higher epoch retires
+    /// what the one before it reported.
+    var reportsResidentFrameTimes = false
+
+    private func reportResidentFrameTimes() {
+        for (index, times) in cache.residentFrameTimes() {
+            if checkShouldStop() { return }
+            // Resolved per segment, so a teardown that detaches the observer ends the replay.
+            guard let observer = nativeVideoFrameTimeObserverProvider?() else { return }
+            times.report(segmentIndex: index, epoch: epoch, to: observer)
+        }
+    }
 
     func start() {
         assert(!isLive || onLiveSegmentFinalized != nil,
@@ -3937,6 +3964,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
             bumpRestartCount()
         }
         rpuGapFiller?.reset()
+        if reportsResidentFrameTimes { reportResidentFrameTimes() }
         if let position = positionBeforeFirstRead {
             positionBeforeFirstRead = nil
             if !checkShouldStop() { position() }
@@ -5897,7 +5925,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
         // keyframe flag while the packet is still ours. The item axis comes back out of writePacket: the write
         // blanks the packet, so it cannot be read off it afterwards, and the sanitizer can move it.
         let frameObserver = nativeVideoFrameTimeObserverProvider?()
-        let frameSourcePts = frameObserver == nil
+        let frameSourcePts = frameObserver == nil && !keepsSegmentFrameTimes
             ? Int64.min
             : Self.foldingShiftBack(packet.pointee.pts, shift: videoShiftPts)
         let frameIsKeyframe = (packet.pointee.flags & AV_PKT_FLAG_KEY) != 0
@@ -5972,10 +6000,10 @@ final class HLSSegmentProducer: @unchecked Sendable {
             tapForWrite.commit(sourceKey: tapSourceKey, item: item, decode: decode, epoch: epoch, isKeyframe: frameIsKeyframe)
         }
 
-        if let frameObserver,
+        if frameObserver != nil || keepsSegmentFrameTimes,
            let source = Self.cmTime(ticks: frameSourcePts, timeBase: sourceVideoTimeBase),
            let item = Self.cmTime(ticks: written.pts, timeBase: muxer.muxerVideoTimeBase) {
-            frameObserver(
+            frameObserver?(
                 NativeVideoFrameTime(
                     source: source,
                     item: item,
@@ -5984,6 +6012,13 @@ final class HLSSegmentProducer: @unchecked Sendable {
                     epoch: epoch
                 )
             )
+            if keepsSegmentFrameTimes {
+                if segmentFrameTimes == nil {
+                    segmentFrameTimes = SegmentFrameTimes(
+                        sourceScale: source.timescale, itemScale: item.timescale)
+                }
+                segmentFrameTimes?.append(source: source, item: item, isKeyframe: frameIsKeyframe)
+            }
         }
 
         var pkt: UnsafeMutablePointer<AVPacket>? = packet

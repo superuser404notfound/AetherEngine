@@ -78,6 +78,19 @@ enum DoviDisplayMetadata {
     /// `kCVImageBufferDolbyCompatibilityIDKey`. Undocumented.
     static let compatibilityIDKey = "DolbyCompatibilityID"
 
+    /// Brings the RPU of `buffer` onto its IOSurface, where the compositor reads it, or takes a previous
+    /// frame's off a recycled one.
+    static func mirrorToSurface(of buffer: CVPixelBuffer) {
+        guard let surface = CVPixelBufferGetIOSurface(buffer)?.takeUnretainedValue() else { return }
+        for key in [rpuDataKey as CFString, compatibilityIDKey as CFString] {
+            if let value = CVBufferCopyAttachment(buffer, key, nil) {
+                IOSurfaceSetValue(surface, key, value)
+            } else {
+                IOSurfaceRemoveValue(surface, key)
+            }
+        }
+    }
+
     /// Profile 8 compatibility ID 1 — HDR10-compatible base layer, which is what
     /// `dovi_convert_rpu_with_mode(rpu, 2)` targets and what the composed frame is.
     ///

@@ -550,6 +550,7 @@ When `activeAudioDecoder` changes after load, a line `  audio pipeline now: <lab
 | `obj`, `up`, `bed`, `hch` | Object audio: active/declared objects, how many are overhead, the bed layout, height channels. Only with `--atmos-bed`. |
 | `drop` / `delay` | Dropped and delayed frames. |
 | `pic`, `picItem`, `axisErr`, `capErr`, `capFr` | Picture probe readings. Only with `--picture-probe`, see [Picture probe](#picture-probe---picture-probe). |
+| `nft`, `nftHit` | Native frame times. Only with `--frame-times`, see [Frame times](#frame-times---frame-times---present-times). |
 | `ft`, `ftLast`, `ftGen`, `ooo`, `tb`, `disp` | Software frame times, the presentation timebase and the display rectangle. Only with `--frame-times`, see [Frame times](#frame-times---frame-times---present-times). |
 
 Things to know when reading them:
@@ -712,7 +713,7 @@ Other lines `play` prints:
 | Flag | Meaning | Default |
 |---|---|---|
 | `--served-url` | Prints `SERVED <url>` with the loopback token in clear. | off |
-| `--frame-times` | Installs the #311 software frame-time observer. | off |
+| `--frame-times` | Installs the software (#311) and native (#260) frame-time observers. | off |
 | `--present-times` | Counts distinct frames presented on the native path. | off |
 | `--picture-probe` | Decodes the source time out of the picture itself. | off |
 | `--picture-origin S` | Where the source's timeline starts, for `--picture-probe` (AE#534). | 0 |
@@ -1177,6 +1178,8 @@ With `--frame-times` the output reads `ft=24` a second and the `[SWDiag]` lines 
 | `ooo` | Reports that arrived out of presentation order. These are reported after the reorder buffer, so it must stay 0. This is the API's own claim under test. |
 | `tb` | The timebase read at the same instant. Its closeness to `ftLast` is the point: both are on the source axis with nothing to convert between them. |
 
+On the native path the same flag installs `setNativeVideoFrameTimeObserver` and appends `nft`, the frames reported since the last tick, and `nftHit`, whether a table that keeps only the newest epoch holds the frame at the item clock. The run ends with `native frame times: held=<n> clockReadsWithAFrame=<hits>/<reads>`. With `--host-calls stopreopen@N` that shows whether reused segments report their frames (AE#1319).
+
 **`--present-times`** counts what actually reached the screen on the NATIVE path. `--frame-times` reads the software renderer's own reports; the native path has no frame observable of its own. Without this flag, a judder report on the AVPlayer route can only be argued from `AVPlayerItemTrack.currentVideoFrameRate`. AVFoundation documents that as an estimate, not a frame count, and it reads 0 in a CLI run, where nothing binds a render surface.
 
 - It attaches an `AVPlayerItemVideoOutput` to the engine's own item and counts DISTINCT presentation times.
@@ -1274,12 +1277,12 @@ Build the twin with `Scripts/timecode-fixture.sh <dir> 600`, which writes an off
 
 | Line | Meaning |
 |---|---|
-| `#418 segN placement confirmed` | The measured base matches the axis (residual under a millisecond). `(audio from Xs after the picture)` after the held start means the run's audio starts that much late, and the reading took it off (AE#1211). |
+| `#418 segN placement confirmed` | The measured base matches the axis (residual under a millisecond). `(Xs after its keyframe)` after the held start means the run's audio starts that much late (AE#1211), `(Xs before its keyframe)` that it opens on an open GOP's leading pictures (AE#1319). The reading took either off. |
 | `#418 segN placed on base Xs, not Ys (... residual Zs)` | AVPlayer placed the segment elsewhere; the session now maps with the measured base. |
 | `#418 segN opened no run of its own to measure` | No reading was possible for this segment. `but AVPlayer holds those bytes` means the only run it found opens at the seek target, which says nothing about the placement (AE#1247), so the composed axis stays. |
 | `#418 segN superseded before it was measured` | A later placement replaced it first. |
 | `#418 segN sat Xs below the axis it composed on, not Ys; the next composition starts there` | The measured distance below the axis moved. |
-| `#481 the run holding the landing at item Xs opens at Ys, ...` | A seek landing reads the axis its run carries. |
+| `#481 the run holding the landing at item Xs (AVPlayer holds it from Ys) opens with segN ...` | A seek landing reads the axis its run carries. |
 
 Every `#418` verdict line ends in one of three clauses: `taught the distance Xs` (the reading moved it), `taught the standing distance Xs again` (it agreed), or `taught nothing, read off a rebuilt timeline; the distance stays Xs` (an axis correction that leaves the distance alone).
 
@@ -1818,15 +1821,18 @@ The header probe those arms apply by default is inert on a custom source on purp
 
 `backend native -> native` after `#460: reload applying preferredDecodePath` would be a correction accepted, named in the log and ignored.
 
-On a source the software path cannot represent, the arm measures the OTHER half: that a refusal costs nothing. It reports the state the refusal left behind instead of exiting on the throw. The Dolby browser test kit is the fixture, because it carries its own control:
+On a source the software path cannot represent, the arm measures the OTHER half: that a refusal costs nothing. It reports the state the refusal left behind instead of exiting on the throw. A Profile 5 whose full-range flag is cleared is such a source. An untouched Profile 5 or 8.1 is the control. All three on a Mac:
 
 ```
-# Profile 5 (IPT-only): refused, and the session is untouched
+# Profile 5 without the full-range flag: refused, and the session is untouched
   REFUSED state=playing backend=native playhead=0.00s (was 0.00s) decoder=VideoToolbox HEVC (HW)
 VERDICT: correction refused, session untouched and still playing
-# Profile 8.1, same material and grading: honoured
-  RELOAD done: playhead 0.00s -> 0.26s, backend native -> software, decoder=libavcodec HEVC (SW)
+# Profile 5 and Profile 8.1: honoured, with their Dolby Vision
+[HardwareVideoDecoder] opened HEVC 3840x2160 Dolby Vision 8.1 10-bit transfer=16
+  RELOAD done: playhead 0.00s -> 0.17s, backend native -> software, decoder=VideoToolbox HEVC (HW)
 ```
+
+The flag comes off with `ffmpeg -i p5.mp4 -map 0:v:0 -c copy -bsf:v hevc_mp4toannexb,hevc_metadata=video_full_range_flag=0 -strict unofficial -tag:v dvh1 out.mp4`.
 
 #### `--host-carry` (a host-side cause)
 

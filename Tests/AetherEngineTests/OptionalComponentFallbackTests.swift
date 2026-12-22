@@ -17,7 +17,7 @@ struct OptionalComponentFallbackTests {
     func runtimeQueryMatchesTheBuild() {
         #expect(AetherEngine.OptionalComponent.allCases.map(\.traitName)
                 == ["TrueHDObjectAudio", "DTSXObjectAudio", "DualLayerDolbyVision", "DolbyVisionStillReshaping",
-                    "DolbyVisionFelCurves"])
+                    "DolbyVisionFelCurves", "BitstreamMediaClock"])
         #if TrueHDObjectAudio
         #expect(AetherEngine.OptionalComponent.trueHDObjectAudio.isBuiltIn)
         #else
@@ -42,6 +42,11 @@ struct OptionalComponentFallbackTests {
         #expect(AetherEngine.OptionalComponent.dolbyVisionFelCurves.isBuiltIn)
         #else
         #expect(!AetherEngine.OptionalComponent.dolbyVisionFelCurves.isBuiltIn)
+        #endif
+        #if BitstreamMediaClock
+        #expect(AetherEngine.OptionalComponent.bitstreamMediaClock.isBuiltIn)
+        #else
+        #expect(!AetherEngine.OptionalComponent.bitstreamMediaClock.isBuiltIn)
         #endif
         #expect(AetherEngine.linksTrueHDObjectDecoder == AetherEngine.OptionalComponent.trueHDObjectAudio.isBuiltIn)
         #expect(DualLayerRouteDecision.isBuiltIn == AetherEngine.OptionalComponent.dualLayerDolbyVision.isBuiltIn)

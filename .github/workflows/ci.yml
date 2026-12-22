@@ -47,10 +47,15 @@ jobs:
   # A change that touches only docs (`docs/`, any `.md`, LICENSE) skips the full suite and the
   # simulator builds and runs `docs-tests` instead: 29 of the last 400 commits were like that, and
   # each paid for five macOS jobs. Manual runs and anything the script cannot diff count as code.
+  # A PR is measured from its newest commit whose CI run passed, so a docs touch-up after a green run
+  # does not test the same code again. If that list cannot be read, the whole PR counts.
   changes:
     name: change scope
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
     outputs:
       scope: ${{ steps.scope.outputs.scope }}
     steps:
@@ -58,12 +63,23 @@ jobs:
         with:
           fetch-depth: 0
 
+      - run: Scripts/test-ci-change-scope.sh
+
       - id: scope
         env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.event_name == 'pull_request' && github.head_ref || '' }}
           BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'push' && github.event.before || '' }}
           HEAD: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
         run: |
-          scope=$(Scripts/ci-change-scope.sh "$BASE" "$HEAD")
+          green=()
+          if [[ -n "$BRANCH" ]]; then
+            runs=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
+              -f branch="$BRANCH" -f event=pull_request -f status=success -f per_page=50 \
+              --jq '.workflow_runs[].head_sha') || runs=""
+            read -r -d '' -a green <<< "$runs" || true
+          fi
+          scope=$(Scripts/ci-change-scope.sh "$BASE" "$HEAD" "${green[@]}")
           echo "scope=$scope" >> "$GITHUB_OUTPUT"
           echo "Change scope: $scope"
 
@@ -184,7 +200,7 @@ jobs:
           bash Scripts/test-h264-partial-composition-controls.sh
 
   # The optional components (TrueHDObjectAudio, DTSXObjectAudio, DualLayerDolbyVision,
-  # DolbyVisionStillReshaping, DolbyVisionFelCurves) are off by
+  # DolbyVisionStillReshaping, DolbyVisionFelCurves, BitstreamMediaClock) are off by
   # default, so the job above builds and tests without them. This one keeps the opt-in code compiling
   # and its tests running, in parallel instead of after the default run.
   test-macos-all-traits:
