@@ -132,10 +132,11 @@ Notes:
 | `AudioSampleBuffers.swift` | The CMSampleBuffer builder (compressed packet or PCM) the software producers share. |
 | `SoftwareEAC3Passthrough.swift` | Software path: E-AC-3 JOC packets sent compressed to the audio renderer, with the `dec3` format description built from the stream, so the system's Atmos decoder gets the objects. |
 | `SoftwareBitstreamPassthrough.swift` | Software path on tvOS: the producer that sends AC-3, E-AC-3, DTS (and, when the host allows them, TrueHD and DTS-HD whole) to the receiver undecoded, as IEC 61937 bursts inside PCM. |
+| `HDMIClockCheck.swift` | tvOS: a short silent Remote IO run that tells whether the output mix runs on the HDMI device's clock, which bursts need. |
 | `RemoteIOBurstOutput.swift` | tvOS: every bitstream transport (stereo bursts and TrueHD in MAT frames) written straight to Remote IO beside the muted renderer, which stays the clock. `BurstRing` keeps the frames by their place on the renderer axis. |
 | `SpdifMuxer.swift` | Wraps FFmpeg's spdif muxer: packets in, IEC 61937 bursts out, with the transport (rate and channels) each codec needs. |
 | `BitstreamPassthroughPolicy.swift` | Which tracks go to the receiver as bitstream: `BitstreamCodec`, the codec set, the codec and profile, and which transports this load proved the session grants. |
-| `BitstreamOutput.swift` | The tvOS audio session side of passthrough: HDMI-only route, Continuous Audio Connection, the MAT detour (stereo on the renderer only) and the sample rate and channel count the bursts need. |
+| `BitstreamOutput.swift` | The tvOS audio session side of passthrough: HDMI-only route, Continuous Audio Connection, the MAT detour (stereo on the renderer only), the Atmos clip that brings the HDMI clock back, and the sample rate and channel count the bursts need. |
 | `AACAudioSpecificConfig.swift` | Reads the `channelConfiguration` of an AAC AudioSpecificConfig and decides when CoreMedia refuses the record because its layout sits in a PCE (AE#1047). |
 | `EAC3JOCObjectsProbe.swift` | Native path: decodes a stream-copied E-AC-3 JOC track's first frames through the system's object decoder and its core decoder. When the core is audible and the objects are exact zeros, the init goes out without the `dec3` JOC extension (`EAC3SampleEntry`), so AVPlayer plays the 5.1 core instead of silence. |
 | `AtmosDecoderPrimer.swift` | Registers the system's Atmos decoders in the process once (by creating an AVPlayer). The renderer needs this before it decodes compressed E-AC-3 as Atmos. |

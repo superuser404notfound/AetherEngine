@@ -2434,6 +2434,11 @@ extension AetherEngine {
                 bitstreamStepDownRefusals = Set(bitstreamCheckedTransports.filter { !$0.value }.keys)
             }
             EngineLog.emit("[Passthrough] \(codec) decodes: the session did not take \(transport)", category: .engine)
+        }
+        // Also for a title that never sent bursts: one loaded over a bitstream title gets no teardown, and
+        // would decode into the rate that title or its Atmos clip left. Not under another engine that may
+        // still send bursts at it; the last one to leave hands it back.
+        if !SharedOutputCoordinator.shared.othersHoldChannelPreference(besides: ObjectIdentifier(self)) {
             await performRendererAudioSessionActivation { BitstreamOutput.restoreSampleRate() }
         }
         let sourceChannels = ownSourceChannels(audioSourceStreamIndex: audioSourceStreamIndex)
@@ -2448,8 +2453,12 @@ extension AetherEngine {
 
     private func prepareBitstreamTransport(_ transport: BitstreamTransport, generation: UInt64) async -> Bool {
         bitstreamPrepareInFlight = true
+        bitstreamPrepareGeneration = generation
         if transport.channels > 2 { bitstreamWideTransportTouchedAt = Date() }
-        let ready = await BitstreamOutput.prepare(transport) { [weak self] in self?.loadGeneration == generation }
+        let ready = await BitstreamOutput.prepare(
+            transport, namesMediaClock: BitstreamPassthroughPolicy.mediaClockRequested(by: loadedOptions),
+            load: BitstreamLoadID(engine: bitstreamEngineID, generation: generation)
+        ) { [weak self] in self?.loadGeneration == generation }
         bitstreamPrepareInFlight = false
         if transport.channels > 2 { bitstreamWideTransportTouchedAt = Date() }
         return ready
@@ -2463,10 +2472,12 @@ extension AetherEngine {
         guard loadedOptions.sendsAnyBitstream, !loadedOptions.isLive, !loadedOptions.audioShaping.isActive,
               (desiredRate ?? 1) == 1, bitstreamPolicyRouteIsHDMI, !bitstreamOutputGaveUp,
               !(bitstreamContinuousAudio ?? BitstreamOutput.reportsMoreThanEightChannels) else { return .off }
+        let namesMediaClock = BitstreamPassthroughPolicy.mediaClockRequested(by: loadedOptions)
         return BitstreamPassthroughPolicy(codecs: loadedOptions.audioBitstreamPassthroughCodecs,
                                           dtsHDOverHighBitRate: BitstreamPassthroughPolicy.dtsHDOverHighBitRateRequested(by: loadedOptions),
                                           decodesDTSX: loadedOptions.audioBitstreamDecodesDTSX,
-                                          namesMediaClock: BitstreamPassthroughPolicy.mediaClockRequested(by: loadedOptions),
+                                          namesMediaClock: namesMediaClock,
+                                          allowsEightChannels: namesMediaClock,
                                           checkedTransports: bitstreamCheckedTransports)
     }
 
@@ -2480,6 +2491,13 @@ extension AetherEngine {
     /// Rules on Continuous Audio Connection for this load (`BitstreamOutput.continuousAudioIsOn`), before
     /// anything reads the policy. Not during the MAT detour, whose own link reads like the setting.
     func resolveBitstreamContinuousAudio() async {
+        // A title stopped during its Atmos clip leaves the output in MAT and its prepare unwinding. Without
+        // the wait this load would skip the question below, read the 32 channels as the setting and decode.
+        let deadline = Date().addingTimeInterval(3)
+        while loadedOptions.sendsAnyBitstream, bitstreamPrepareInFlight,
+              bitstreamPrepareGeneration != loadGeneration, Date() < deadline {
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
         guard loadedOptions.sendsAnyBitstream, !loadedOptions.isLive, !bitstreamPrepareInFlight,
               !bitstreamContinuousAudioCheckRunning, BitstreamOutput.routeIsHDMI else { return }
         bitstreamContinuousAudioCheckRunning = true
@@ -2502,6 +2520,12 @@ extension AetherEngine {
         guard let codec else { return }
         let transport = codec.transport(sourceSampleRate: sourceSampleRate)
         guard transport.channels > 2, bitstreamCheckedTransports[transport] == nil else { return }
+        guard BitstreamPassthroughPolicy.mediaClockRequested(by: loadedOptions) else {
+            bitstreamCheckedTransports[transport] = false
+            EngineLog.emit("[Passthrough] \(codec) gets no eight channels: they need the media clock "
+                           + "(BitstreamMediaClock trait and audioBitstreamMediaClock)", category: .engine)
+            return
+        }
         if BitstreamOutput.wideTransportsBarred {
             bitstreamCheckedTransports[transport] = false
             EngineLog.emit("[Passthrough] \(codec) gets no eight channels: they are barred since the audio "

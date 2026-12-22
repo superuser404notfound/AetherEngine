@@ -883,30 +883,32 @@ public struct LoadOptions: Sendable, Equatable {
     /// settings: with it on, tvOS wraps every output in Dolby MAT, so the engine detects it and decodes as
     /// before. The bursts go out through Remote IO with the renderer as the clock (AE#1302, see
     /// `docs/formats.md`). TrueHD needs eight PCM channels at 192 kHz arriving bit for bit, and decodes where
-    /// tvOS grants fewer than eight channels. In practice it also needs `audioBitstreamMediaClock`: both
-    /// receivers tested without it played noise.
+    /// tvOS grants fewer than eight channels. It also needs `audioBitstreamMediaClock` and
+    /// the `BitstreamMediaClock` trait, and decodes without them.
     public var audioBitstreamPassthroughCodecs: Set<BitstreamCodec> = []
 
     /// tvOS, experimental: DTS-HD under `.dtsHD` goes over eight channels at 192 kHz (HDMI high bit rate)
     /// instead of stereo, through Remote IO like TrueHD. The wider transport carries the DTS:X peaks that
     /// stereo has to send as their core. Off by default: a Samsung HW-Q990F locked on it, two Denons
     /// (AVR-X1700H, AVR-X1800H) played eight-channel bursts as noise (AE#1302). Where tvOS grants fewer
-    /// than eight channels, DTS-HD goes in stereo as without this.
+    /// than eight channels, DTS-HD goes in stereo as without this. Also needs `audioBitstreamMediaClock` and
+    /// the `BitstreamMediaClock` trait; without them DTS-HD always goes in stereo.
     public var audioBitstreamDTSHDHighBitRate: Bool = false
 
     /// tvOS, experimental: a DTS:X track decodes instead of going out over the stereo transport, whole or as
     /// its core. Many DTS:X frames do not fit there and go as the core alone, so a receiver can keep switching
     /// between DTS-HD and DTS and drop out each time (Denon AVR-X1700H, Sony STR-DH790, AE#1302). Decoded, the
     /// track stays lossless, with heights under `objectAudioRendering`. Other DTS tracks are not affected, and
-    /// with `audioBitstreamDTSHDHighBitRate` DTS:X still goes whole where tvOS grants eight channels. Goes by
+    /// with `audioBitstreamDTSHDHighBitRate` DTS:X still goes whole where that option takes effect. Goes by
     /// the profile the probe found, which misses some DTS:X tracks.
     public var audioBitstreamDecodesDTSX: Bool = false
 
     /// tvOS, experimental: names the HDMI output as the clock Remote IO runs on, through a Remote IO property
-    /// Apple does not document (2024). App Store Review Guideline 2.5.1 allows public APIs only, so it is off
-    /// by default and the engine then never sets it. Without it, a Samsung HW-Q990F and a Denon AVR-X1700H
-    /// played every format tested as noise, DD+ in stereo included. With it the Samsung locked on TrueHD,
-    /// DTS-HD and DD+, the Denon on DTS-HD and DD+ in stereo (AE#1302).
+    /// Apple does not document (2024). Needs the `BitstreamMediaClock` package trait; without it the code is
+    /// not compiled and this does nothing. App Store Review Guideline 2.5.1 allows public APIs only, so leave
+    /// the trait off in an App Store build. Eight-channel transports (TrueHD, DTS-HD at high bit rate) only
+    /// go out with this on, because every receiver tested without it played them as noise. Stereo transports
+    /// do not need it: the engine gets the right clock with a short silent Atmos clip (AE#1302).
     public var audioBitstreamMediaClock: Bool = false
 
     /// Shorthand for `audioBitstreamPassthroughCodecs`: true adds `BitstreamCodec.compressed` (and
