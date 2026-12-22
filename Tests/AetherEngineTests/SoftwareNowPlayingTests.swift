@@ -195,6 +195,14 @@ struct SoftwareNowPlayingTests {
         #expect(t.intercepted == [.play, .pause])
     }
 
+    @Test("only a paused session whose output still runs reads pause as play, bitstream included (AE#1302)")
+    func pauseMeansPlayWhileOutputRuns() {
+        #expect(SoftwareNowPlayingPolicy.pauseMeansPlay(state: .paused, atmosStreamHeld: false, burstOutputRuns: true))
+        #expect(SoftwareNowPlayingPolicy.pauseMeansPlay(state: .paused, atmosStreamHeld: true, burstOutputRuns: false))
+        #expect(!SoftwareNowPlayingPolicy.pauseMeansPlay(state: .paused, atmosStreamHeld: false, burstOutputRuns: false))
+        #expect(!SoftwareNowPlayingPolicy.pauseMeansPlay(state: .playing, atmosStreamHeld: true, burstOutputRuns: true))
+    }
+
     @Test("skip and position targets clamp to the item")
     func clamps() {
         #expect(SoftwareNowPlayingPolicy.skipTarget(current: 3, delta: -10, duration: 100) == 0)

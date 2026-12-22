@@ -2460,7 +2460,7 @@ On the shared centers the card is republished on state, rate, duration and buffe
 
 - A remote play reactivates the audio session first (iOS and tvOS, unless `rendererAudioSessionActivationEnabled` is off). The system may have deactivated it during the pause, and a player resumed on an inactive session stays silent.
 - Every command the engine receives logs a `[NowPlaying] remote command` line.
-- On tvOS a `pause` that arrives while the engine is paused and the Atmos activator's silent stream still plays (its 60 s pause grace) is performed as `play`, and `nowPlayingCommandInterceptor` sees it as `.play`. tvOS sends the remote's Play/Pause button as `pause` while the app plays audio, and that stream counts, so this is the press that should resume (AE#1284).
+- On tvOS a `pause` that arrives while the engine is paused and the Atmos activator's silent stream still plays (its 60 s pause grace) is performed as `play`, and `nowPlayingCommandInterceptor` sees it as `.play`. tvOS sends the remote's Play/Pause button as `pause` while the app plays audio, and that stream counts, so this is the press that should resume (AE#1284). The same goes for a bitstream title for the whole pause, because its audio output keeps running.
 - Between two items (the next track, a reload) the card stays on the shared center until the next item publishes over it, so it does not blink out. `stop()` clears it, and so does a load on a route the engine does not own.
 
 **`audioNowPlayingSession` on the two audio-only hosts.**

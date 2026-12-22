@@ -35,6 +35,10 @@ the public-API contract.
 - **A decoded title loaded right over a bitstream title gets the old sample rate back (tvOS, experimental).** Without
   a `stop()` in between, the output stayed at the bitstream's rate, up to 192 kHz, and tvOS resampled the sound.
 
+- **Play/Pause on the Siri Remote resumes a paused bitstream title (tvOS, experimental).** The first press paused and
+  every press after it did nothing, only Select resumed. The bitstream output keeps running through a pause, so tvOS
+  sends the button as a pause command, the same as in AE#1284. The engine now treats it as play there too.
+
 - **Segments reused after a stop report their frame times (AE#1319, reported by @samimt55).** With
   `LoadOptions.retainsSessionCacheAfterStop`, the next load of the same source plays the kept segments, and its
   producer starts after them. Only the producer calls `NativeVideoFrameTimeObserver`, so the whole reused stretch

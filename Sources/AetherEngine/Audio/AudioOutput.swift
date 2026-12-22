@@ -268,6 +268,16 @@ final class AudioOutput: @unchecked Sendable {
     }
     private var _onBurstOutputFailed: (@Sendable (BurstOutputFailure) -> Void)?  // guarded by lock
 
+    /// Remote IO runs, also through a pause. False once it is lost or did not start.
+    var burstOutputRuns: Bool {
+        #if os(iOS) || os(tvOS)
+        lock.lock(); defer { lock.unlock() }
+        return burstOutput != nil
+        #else
+        return false
+        #endif
+    }
+
     #if os(iOS) || os(tvOS)
     /// AE#1302: the bursts' second way out, decided on the first burst buffer and built off `lock`
     /// (an IPC round trip and a ring of megabytes). Until it is attached the renderer plays the bursts as
