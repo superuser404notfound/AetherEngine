@@ -19,8 +19,8 @@ the public-API contract.
 - **Dolby Vision on the software host, for HEVC 5, 7, 8.1 and 8.4 and AV1 10.0 and 10.4.** A title that plays there,
   for example because its audio goes to the receiver as a bitstream, showed only its HDR10 or HLG base layer, and
   Profile 5 and AV1 10.0 were refused. Now every frame carries its Dolby Vision metadata, and the picture matches the
-  native route. That includes televisions without Dolby Vision, where the base layer alone was too bright. Profile 5
-  needs HEVC hardware decode. A television with Dolby Vision has not been tested yet.
+  native route. That includes televisions without Dolby Vision, where the base layer alone came out brighter.
+  Profile 5 needs HEVC hardware decode. A television with Dolby Vision has not been tested yet.
 
 ### Changed
 

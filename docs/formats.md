@@ -810,10 +810,10 @@ A title can land on the software host for reasons that have nothing to do with i
 - VideoToolbox decodes the picture there too. When the engine hands it the stream's Dolby Vision record, it puts the RPU (the per-frame Dolby Vision metadata) on every decoded frame, and the system applies it. No undocumented key is set by the engine on this route.
 - Profile 7 packets are converted to single-layer 8.1 first. The enhancement layer is not used, for that see [Profile 7](#profile-7).
 - Profile 5 is decoded as `dvh1` in full range. It has no base layer, so `dolbyVisionHandling = .baseLayerOnly` leaves it alone.
-- The RPU is attached on every display. A television without Dolby Vision needs it as well: without it, 8.1 came out visibly brighter there than on the native route.
+- The RPU is attached on every display. A television without Dolby Vision needs it as well: without it, 8.1 came out brighter there than on the native route.
 - With `LoadOptions.videoProcessing` in use the base layer goes out without the RPU, because the processing does its own tone mapping.
 
-Measured against the native route on the same paused frame, with Dolby's "Patterns of Nature": on an Apple TV 4K (3rd generation) into an HDR10 television, screenshots of 5, 8.1 and 8.4 differ by 0.2 to 0.4 of 255 on average. The bare 8.1 base layer differed by 23. In a test window on a Mac (macOS 27) there was no difference at all. A television with Dolby Vision has not been measured on this route yet.
+Measured against the native route on the same paused frame, with Dolby's "Patterns of Nature": on an Apple TV 4K (3rd generation) into an HDR10 television, screenshots of 5, 8.1 and 8.4 differ by 0.2 to 0.4 of 255 on average. The bare 8.1 base layer differed by 23. In a test window on a Mac (macOS 27) there was no difference at all. The Apple TV never confirmed an HDR output during these runs, so they compare the composed picture and not what the panel shows in HDR. A television with Dolby Vision has not been measured on this route yet.
 
 **AV1 Dolby Vision 10.0, 10.1 and 10.4 on the software host** gets its Dolby Vision from the engine rather than from AVFoundation. AVFoundation ignores the RPU an AV1 stream carries in its ITU-T T.35 metadata OBU and shows the HDR10 base layer.
 
