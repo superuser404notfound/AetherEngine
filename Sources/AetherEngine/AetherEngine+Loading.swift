@@ -2998,6 +2998,7 @@ extension AetherEngine {
         // A rebuild keeps the session's HDR10+ evidence; a fresh load has none yet and takes it later.
         let hostFormat = Self.softwareRouteDisplayFormat(
             host.presentedVideoFormat,
+            baseTransfer: sessionVideoBaseTransfer,
             displayCapabilities: (sessionObservedDisplayCaps ?? Self.displayCapabilities)
                 .assertingDolbyVision(loadedOptions.panelPresentsDolbyVision),
             perModeCapabilitiesObservable: Self.perModeDisplayCapabilitiesObservable)

@@ -99,6 +99,7 @@ extension AetherEngine {
             // corrected is representable in software, so a flip to it is not refused.
             dvProfile: routedDVProfile,
             dvBLCompatID: sourceDVBLCompatID,
+            opensProfile5: sourceOpensProfile5InSoftware,
             // The proposal's handling against the loaded source's base layer: a correction that turns
             // the base layer on and moves to software in one step is honoured, one that keeps the
             // Dolby Vision on a Profile 5 record is refused as before.
@@ -339,9 +340,9 @@ public enum SessionReloadRefusal: String, Sendable, Equatable, CustomStringConve
     /// A custom `IOReader` source that reported itself non-seekable. The rebuild reopens the
     /// retained reader at the current position, which a forward-only origin cannot serve.
     case customSourceNotSeekable
-    /// AE#461: the correction would move the session onto the software path, and this source's only
-    /// signal is IPT-PQ-c2 (HEVC Profile 5, AV1 Profile 10.0), which has no compatible base layer.
-    /// The software decoders hand that signal on as YCbCr, so the picture would render green/purple.
+    /// AE#461: the correction would move the session onto the software path, and this source is
+    /// Dolby Vision without a base layer that it cannot show there: Profile 20, or a Profile 5 VideoToolbox
+    /// does not open on the software host. The picture would render green and purple.
     /// Reached only from `reloadAtCurrentPosition(applying:)`, and only when the proposal moves a
     /// native session across; a session already on the software path is not moved by it.
     case softwarePathCannotRepresentSource
@@ -504,6 +505,7 @@ enum SessionOptionCorrection {
         codecID: AVCodecID,
         dvProfile: Int?,
         dvBLCompatID: Int?,
+        opensProfile5: Bool,
         presentsDolbyVisionBaseLayer: Bool = false,
         isLive: Bool,
         hasCompanionAudioReader: Bool
@@ -514,7 +516,8 @@ enum SessionOptionCorrection {
 
         if VideoRoutingPolicy.softwarePathCannotRepresent(
             codecID: codecID, dvProfile: dvProfile, dvBlCompatID: dvBLCompatID,
-            presentsDolbyVisionBaseLayer: presentsDolbyVisionBaseLayer) {
+            presentsDolbyVisionBaseLayer: presentsDolbyVisionBaseLayer,
+            opensProfile5: opensProfile5) {
             return .softwarePathCannotRepresentSource
         }
         // The companion reader exists only for a video-only live variant (the resolver spins one up

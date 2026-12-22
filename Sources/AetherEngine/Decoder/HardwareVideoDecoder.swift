@@ -49,25 +49,37 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
     private var streamProfile = AV_PROFILE_UNKNOWN
     private var reportedPixelBufferType: OSType = 0
 
-    /// AV1 Dolby Vision Profile 10.1 (`decodesAV1DolbyVision`): every frame gets the RPU of its temporal
+    /// AV1 Dolby Vision (`decodesAV1DolbyVision`): every frame gets the RPU of its temporal
     /// unit attached (`AV1DolbyVisionRPU`), passed from `decode` to the output callback by presentation
     /// time rather than as the frame refcon, so a frame VideoToolbox drops costs a missing attachment,
     /// never an over-release.
-    private var attachesAV1DolbyVisionRPU = false
+    private var av1DolbyVision: AV1DolbyVisionRPU.Kind?
+    /// `dolbyVisionHandling` resolved to the base layer: 10.1 and 10.4 keep their RPU to themselves. Set before
+    /// `open`.
+    var presentsAV1BaseLayer = false
+    private var attachesAV1DolbyVisionRPU: Bool { av1DolbyVision != nil }
     private let rpuFrameCopier = FrameCopier()
     private let rpuTable = AV1DolbyVisionRPUTable(logPrefix: "[HardwareVideoDecoder]")
+
+    /// Asks for Dolby Vision on the frames of an HEVC stream (`HEVCDolbyVision`). Off by
+    /// default: the FEL decoders and the lookahead read plain pixels. Set before `open`.
+    var wantsHEVCDolbyVision = false
+    /// What `open` made of it.
+    private(set) var hevcDolbyVision: HEVCDolbyVision?
+    private var loggedRPUConversionFailure = false
 
     /// Whether this decoder may open AV1: the device decodes it in hardware (Apple silicon from M3 and
     /// A17 Pro on) and the platform is not holding it back (tvOS, AE#1144).
     static var canDecodeAV1InHardware: Bool { VTCapabilityProbe.av1HardwareUsable }
 
-    /// AV1 Dolby Vision Profile 10.1 on hardware that decodes AV1: the one AV1 stream this decoder
-    /// opens, since Dolby Vision display management needs its RPU on the decoded frame, which only a
-    /// host that decodes the frame itself can put there. Elsewhere, and with
+    /// AV1 Dolby Vision 10.1 and 10.4 on hardware that decodes AV1: the only AV1 streams this decoder
+    /// opens (10.0 stays with dav1d, VideoToolbox's range and tags for it are unmeasured), since Dolby
+    /// Vision display management needs its RPU on the decoded frame, which only a host that decodes the
+    /// frame itself can put there. Elsewhere, and with
     /// `AetherEngine.decodesAV1DolbyVisionInSoftware`, `SoftwareVideoDecoder` attaches it.
     static func decodesAV1DolbyVision(stream: UnsafeMutablePointer<AVStream>) -> Bool {
         canDecodeAV1InHardware && !AV1DolbyVisionRPU.softwareDecodeForced
-            && AV1DolbyVisionRPU.carriesProfile10_1(stream: stream)
+            && [.hdr10Base, .hlgBase].contains(AV1DolbyVisionRPU.kind(stream: stream))
     }
 
     /// Skip pre-seek RASL frames to avoid the "fast forward" effect; decoded for reference but not delivered.
@@ -323,6 +335,20 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
     // MARK: - Lifecycle
 
     func open(stream: UnsafeMutablePointer<AVStream>, onFrame: @escaping DecodedFrameHandler) throws {
+        do {
+            try openSession(stream: stream, onFrame: onFrame)
+        } catch {
+            // The host's probe asked for plain HEVC. A device that refuses only the Dolby Vision description
+            // still shows the base layer; Profile 5 has none.
+            guard let refused = hevcDolbyVision, refused.kind != .ipt else { throw error }
+            EngineLog.emit("[HardwareVideoDecoder] Dolby Vision \(refused.label) session refused (\(error)), "
+                           + "opening its base layer", category: .swPlayback)
+            wantsHEVCDolbyVision = false
+            try openSession(stream: stream, onFrame: onFrame)
+        }
+    }
+
+    private func openSession(stream: UnsafeMutablePointer<AVStream>, onFrame: @escaping DecodedFrameHandler) throws {
         self.onFrame = onFrame
 
         guard let codecpar = stream.pointee.codecpar else {
@@ -356,7 +382,8 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         if codecpar.pointee.codec_id == AV_CODEC_ID_AV1, !Self.canDecodeAV1InHardware {
             throw VideoDecoderError.unsupportedCodec(id: codecpar.pointee.codec_id.rawValue)
         }
-        let configuration = try VideoToolboxVideoFormat.make(stream: stream)
+        hevcDolbyVision = wantsHEVCDolbyVision ? HEVCDolbyVision(stream: stream) : nil
+        let configuration = try VideoToolboxVideoFormat.make(stream: stream, dolbyVision: hevcDolbyVision)
         codecName = configuration.codecName
         formatCodecType = configuration.codecType
         resolveStaticHDR10(codecpar: codecpar)
@@ -408,11 +435,18 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         hdr10PlusFraming = .lengthPrefixed(size: NALUnitChain.lengthPrefixSize(
             codecID: streamCodecID, extradata: codecpar.pointee.extradata,
             extradataSize: Int(codecpar.pointee.extradata_size)) ?? 4)
-        self.colorPrimaries = ColorAttachments.primaries(codecpar.pointee.color_primaries)
-        self.colorTransfer = ColorAttachments.transfer(codecpar.pointee.color_trc)
-        self.colorMatrix = ColorAttachments.matrix(codecpar.pointee.color_space)
+        // Colours a container declares for Profile 5 stay off its frames: without primaries and matrix the
+        // compositor knows the picture is IPT.
+        let isIPT = hevcDolbyVision?.kind == .ipt
+        self.colorPrimaries = isIPT ? nil : ColorAttachments.primaries(codecpar.pointee.color_primaries)
+        self.colorTransfer = isIPT ? nil : ColorAttachments.transfer(codecpar.pointee.color_trc)
+        self.colorMatrix = isIPT ? nil : ColorAttachments.matrix(codecpar.pointee.color_space)
+        // Profile 5 is full range. Asked for video range, VideoToolbox hands the same values over under the
+        // wrong label and black comes out grey.
+        let fullRangeIPT = isIPT
         let pixelFormat: OSType = use10Bit
-            ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+            ? (fullRangeIPT ? kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
+                : kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange)
             : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
 
         let pixelBufferAttrs: NSDictionary = [
@@ -438,11 +472,13 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         session = createdSession
         beginSessionLocked()
 
-        attachesAV1DolbyVisionRPU = Self.decodesAV1DolbyVision(stream: stream)
+        av1DolbyVision = Self.decodesAV1DolbyVision(stream: stream) 
+            ? AV1DolbyVisionRPU.kind(stream: stream, baseLayerOnly: presentsAV1BaseLayer) : nil
         guard logsOpen else { return }
         EngineLog.emit(
             "[HardwareVideoDecoder] opened \(codecName) \(width)x\(height) "
-            + (attachesAV1DolbyVisionRPU ? "Dolby Vision 10.1 (RPU attached per frame) " : "")
+            + (av1DolbyVision.map { "Dolby Vision \($0.label) (RPU attached per frame) " } ?? "")
+            + (hevcDolbyVision.map { "Dolby Vision \($0.label) " } ?? "")
             + "\(use10Bit ? "10-bit" : "8-bit") "
             + "transfer=\(codecpar.pointee.color_trc.rawValue)",
             category: .swPlayback
@@ -717,6 +753,22 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
     // MARK: - Decode
 
     func decode(packet: UnsafeMutablePointer<AVPacket>, epoch: UInt64? = nil) {
+        guard hevcDolbyVision?.convertsProfile7 == true else { return decodePrepared(packet: packet, epoch: epoch) }
+        // On a clone: the caller's packet can sit in the packet cache and be decoded again. The conversion
+        // swaps the clone's buffer and leaves the shared one alone. Without a clone the packet goes in as it
+        // is and shows its base layer.
+        var clone = av_packet_clone(packet)
+        guard let converted = clone else { return decodePrepared(packet: packet, epoch: epoch) }
+        defer { av_packet_free(&clone) }
+        if !DoviRpuConverter.convertPacketToProfile81(converted, framing: hdr10PlusFraming), !loggedRPUConversionFailure {
+            loggedRPUConversionFailure = true
+            EngineLog.emit("[HardwareVideoDecoder] a Profile 7 RPU did not convert to 8.1; such frames show their "
+                           + "base layer", category: .swPlayback)
+        }
+        decodePrepared(packet: converted, epoch: epoch)
+    }
+
+    private func decodePrepared(packet: UnsafeMutablePointer<AVPacket>, epoch: UInt64?) {
         if streamCodecID == AV_CODEC_ID_VP9, (packet.pointee.flags & AV_PKT_FLAG_KEY) != 0,
            let data = packet.pointee.data, packet.pointee.size > 0,
            let size = VideoToolboxVideoFormat.vp9KeyFrameSize(
@@ -1128,7 +1180,7 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
             yCbCrMatrix: colorMatrix,
             pixelAspectRatio: pixelAspectRatio,
             hdr10: currentStaticHDR10())
-        if attachesAV1DolbyVisionRPU {
+        if let av1DolbyVision {
             // On VideoToolbox's own output buffer the attachment is set but never reaches the panel: viewed
             // on the built-in XDR display, switching the RPU off and on changed nothing, and neither did the
             // layer's dynamic range, while the same RPU on a copy in a pool of our own was visibly applied
@@ -1136,7 +1188,7 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
             // unless the normalizer already handed back one of its own.
             outputBuffer = AV1DolbyVisionRPUTable.attachingToOwnedOutput(
                 AV1DolbyVisionRPU.attachEnabled ? rpu : nil,
-                normalized: outputBuffer, original: imageBuffer, copyOriginal: rpuFrameCopier.copy)
+                normalized: outputBuffer, original: imageBuffer, kind: av1DolbyVision, copyOriginal: rpuFrameCopier.copy)
         }
 
         reportDecodedFormat(outputBuffer)

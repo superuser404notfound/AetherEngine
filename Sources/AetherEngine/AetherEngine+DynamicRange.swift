@@ -160,15 +160,17 @@ extension AetherEngine {
     }
 
     /// The format the software host presents: the decoded transfer (the same test that turns the display
-    /// layer's HDR output on), and Dolby Vision when the host attaches an RPU to a PQ frame (AV1 10.1 on
-    /// either decoder, the dual-layer Profile 7 route). The HDR10+ upgrade is the engine's to
+    /// layer's HDR output on), and Dolby Vision when the frame carries an RPU (AV1 10.1 on
+    /// either decoder, HEVC 5, 7, 8.1 and 8.4 on VideoToolbox, the dual-layer Profile 7 route). The HDR10+ upgrade is the engine's to
     /// apply, since the T.35 evidence arrives after the host has opened.
     nonisolated static func softwareRouteVideoFormat(
         transfer: AVColorTransferCharacteristic,
         attachesDolbyVisionRPU: Bool
     ) -> VideoFormat {
+        // Before the transfer: Profile 5 and AV1 10.0 declare none.
+        if attachesDolbyVisionRPU { return .dolbyVision }
         switch transfer {
-        case AVCOL_TRC_SMPTE2084: return attachesDolbyVisionRPU ? .dolbyVision : .hdr10
+        case AVCOL_TRC_SMPTE2084: return .hdr10
         case AVCOL_TRC_ARIB_STD_B67: return .hlg
         default: return .sdr
         }
@@ -176,17 +178,18 @@ extension AetherEngine {
 
     /// The software host's format against the display table, the way `effectiveVideoFormat` clamps the
     /// loopback route: a frame carrying a Dolby Vision RPU on a display without Dolby Vision presents its
-    /// HDR10 base. Only where a per-mode table can be read (`perModeDisplayCapabilitiesObservable`); a Mac's
+    /// HDR10 base, or its HLG one (8.4, AV1 10.4). Only where a per-mode table can be read (`perModeDisplayCapabilitiesObservable`); a Mac's
     /// table never claims Dolby Vision, and the RPU still reaches its pixels (AE#515). `nil` capabilities
     /// (none observed for this session) leave the format alone.
     nonisolated static func softwareRouteDisplayFormat(
         _ hostFormat: VideoFormat,
+        baseTransfer: AVColorTransferCharacteristic = AVCOL_TRC_SMPTE2084,
         displayCapabilities: DisplayCapabilities?,
         perModeCapabilitiesObservable: Bool
     ) -> VideoFormat {
         guard hostFormat == .dolbyVision, perModeCapabilitiesObservable,
               let displayCapabilities, !displayCapabilities.supportsDolbyVision else { return hostFormat }
-        return .hdr10
+        return baseTransfer == AVCOL_TRC_ARIB_STD_B67 ? .hlg : .hdr10
     }
 
     /// The state to publish for a session on `route`, or nil to leave it alone (`.none` is a rebuild in

@@ -43,7 +43,7 @@ struct Issue461CustomSourceDecodePathTests {
             preferred: .software,
             codecID: AV_CODEC_ID_H264,
             dvProfile: nil,
-            dvBLCompatID: nil,
+            dvBLCompatID: nil, opensProfile5: false,
             isLive: false,
             hasCompanionAudioReader: false) == nil)
     }
@@ -51,14 +51,14 @@ struct Issue461CustomSourceDecodePathTests {
     /// #176's colour guard runs after the routing decision inside `load`, so on the custom rebuild it
     /// would either be skipped (green/purple picture) or reached after `stopInternal` had already
     /// taken the session down. Neither is a refusal that costs nothing, so it is decided here.
-    @Test("an IPT-only Dolby Vision source is refused instead of rendered as YCbCr")
+    @Test("Profile 5 without hardware decode is refused instead of rendered as YCbCr")
     func iptOnlyDolbyVisionIsRefused() {
         #expect(SessionOptionCorrection.decodePathRefusal(
             routedSoftware: false,
             preferred: .software,
             codecID: AV_CODEC_ID_HEVC,
             dvProfile: 5,
-            dvBLCompatID: 0,
+            dvBLCompatID: 0, opensProfile5: false,
             isLive: false,
             hasCompanionAudioReader: false) == .softwarePathCannotRepresentSource)
 
@@ -67,9 +67,9 @@ struct Issue461CustomSourceDecodePathTests {
             preferred: .software,
             codecID: AV_CODEC_ID_AV1,
             dvProfile: 10,
-            dvBLCompatID: 0,
+            dvBLCompatID: 0, opensProfile5: false,
             isLive: false,
-            hasCompanionAudioReader: false) == .softwarePathCannotRepresentSource)
+            hasCompanionAudioReader: false) == nil)
     }
 
     /// P8.1 and P10.1 carry a decodable base layer, so they are software-eligible and the correction
@@ -82,7 +82,7 @@ struct Issue461CustomSourceDecodePathTests {
             preferred: .software,
             codecID: AV_CODEC_ID_HEVC,
             dvProfile: 8,
-            dvBLCompatID: 1,
+            dvBLCompatID: 1, opensProfile5: false,
             isLive: false,
             hasCompanionAudioReader: false) == nil)
 
@@ -91,7 +91,7 @@ struct Issue461CustomSourceDecodePathTests {
             preferred: .software,
             codecID: AV_CODEC_ID_AV1,
             dvProfile: 10,
-            dvBLCompatID: 1,
+            dvBLCompatID: 1, opensProfile5: false,
             isLive: false,
             hasCompanionAudioReader: false) == nil)
     }
@@ -106,7 +106,7 @@ struct Issue461CustomSourceDecodePathTests {
             preferred: .software,
             codecID: AV_CODEC_ID_H264,
             dvProfile: nil,
-            dvBLCompatID: nil,
+            dvBLCompatID: nil, opensProfile5: false,
             isLive: true,
             hasCompanionAudioReader: true) == .demuxedAudioLiveIsNativeOnly)
     }
@@ -117,12 +117,12 @@ struct Issue461CustomSourceDecodePathTests {
     func neitherHalfOfTheLiveGuardRefusesAlone() {
         #expect(SessionOptionCorrection.decodePathRefusal(
             routedSoftware: false, preferred: .software, codecID: AV_CODEC_ID_H264,
-            dvProfile: nil, dvBLCompatID: nil,
+            dvProfile: nil, dvBLCompatID: nil, opensProfile5: false,
             isLive: true, hasCompanionAudioReader: false) == nil)
 
         #expect(SessionOptionCorrection.decodePathRefusal(
             routedSoftware: false, preferred: .software, codecID: AV_CODEC_ID_H264,
-            dvProfile: nil, dvBLCompatID: nil,
+            dvProfile: nil, dvBLCompatID: nil, opensProfile5: false,
             isLive: false, hasCompanionAudioReader: true) == nil)
     }
 
@@ -134,7 +134,7 @@ struct Issue461CustomSourceDecodePathTests {
         for isLive in [false, true] {
             #expect(SessionOptionCorrection.decodePathRefusal(
                 routedSoftware: true, preferred: .software, codecID: AV_CODEC_ID_HEVC,
-                dvProfile: 5, dvBLCompatID: 0,
+                dvProfile: 5, dvBLCompatID: 0, opensProfile5: false,
                 isLive: isLive, hasCompanionAudioReader: true) == nil)
         }
     }
@@ -145,7 +145,7 @@ struct Issue461CustomSourceDecodePathTests {
     func automaticIsNeverRefused() {
         #expect(SessionOptionCorrection.decodePathRefusal(
             routedSoftware: false, preferred: .automatic, codecID: AV_CODEC_ID_HEVC,
-            dvProfile: 5, dvBLCompatID: 0,
+            dvProfile: 5, dvBLCompatID: 0, opensProfile5: false,
             isLive: true, hasCompanionAudioReader: true) == nil)
     }
 

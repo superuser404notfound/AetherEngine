@@ -1806,15 +1806,18 @@ The header probe those arms apply by default is inert on a custom source on purp
 
 `backend native -> native` after `#460: reload applying preferredDecodePath` would be a correction accepted, named in the log and ignored.
 
-On a source the software path cannot represent, the arm measures the OTHER half: that a refusal costs nothing. It reports the state the refusal left behind instead of exiting on the throw. The Dolby browser test kit is the fixture, because it carries its own control:
+On a source the software path cannot represent, the arm measures the OTHER half: that a refusal costs nothing. It reports the state the refusal left behind instead of exiting on the throw. A Profile 5 whose full-range flag is cleared is such a source. An untouched Profile 5 or 8.1 is the control. All three on a Mac:
 
 ```
-# Profile 5 (IPT-only): refused, and the session is untouched
+# Profile 5 without the full-range flag: refused, and the session is untouched
   REFUSED state=playing backend=native playhead=0.00s (was 0.00s) decoder=VideoToolbox HEVC (HW)
 VERDICT: correction refused, session untouched and still playing
-# Profile 8.1, same material and grading: honoured
-  RELOAD done: playhead 0.00s -> 0.26s, backend native -> software, decoder=libavcodec HEVC (SW)
+# Profile 5 and Profile 8.1: honoured, with their Dolby Vision
+[HardwareVideoDecoder] opened HEVC 3840x2160 Dolby Vision 8.1 10-bit transfer=16
+  RELOAD done: playhead 0.00s -> 0.17s, backend native -> software, decoder=VideoToolbox HEVC (HW)
 ```
+
+The flag comes off with `ffmpeg -i p5.mp4 -map 0:v:0 -c copy -bsf:v hevc_mp4toannexb,hevc_metadata=video_full_range_flag=0 -strict unofficial -tag:v dvh1 out.mp4`.
 
 #### `--host-carry` (a host-side cause)
 

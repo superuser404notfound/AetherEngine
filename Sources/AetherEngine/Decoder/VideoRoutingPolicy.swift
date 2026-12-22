@@ -201,8 +201,8 @@ enum VideoRoutingPolicy {
     /// #176: HEVC DV Profile 5 bypasses the gate entirely. The probe builds a plain-HEVC format description
     /// from the raw hvcC, which is not what the native path plays (dvh1 + dvcC, decoded by Apple's DV
     /// decoder), so a probe rejection there is not evidence the dvh1 route fails. And P5 has no compatible
-    /// base layer: libavcodec decodes its IPT-PQ-c2 signal as YCbCr (green/purple cast), so the software
-    /// path is never a correct fallback for it. P7 / P8.x keep the gate; their base layer is standard
+    /// base layer: libavcodec decodes its IPT-PQ-c2 signal as YCbCr (green/purple cast), so it
+    /// is never a correct fallback for it. P7 / P8.x keep the gate; their base layer is standard
     /// Main10 that the software path decodes with correct color.
     ///
     /// H.264 whose chroma is not 4:2:0 goes to software ahead of the probe where the native path does not
@@ -303,8 +303,8 @@ enum VideoRoutingPolicy {
     /// screen and does not exist. The host's evidence is only ever "this native session is not
     /// decoding", never "this software session should be native".
     ///
-    /// This does NOT suspend the guards that run after the routing decision. A source whose only
-    /// signal is IPT-PQ-c2 still fails the load through `softwarePathCannotRepresent`, and a
+    /// This does NOT suspend the guards that run after the routing decision. A Dolby Vision
+    /// source the software host cannot show still fails the load through `softwarePathCannotRepresent`, and a
     /// demuxed-audio live source still fails rather than playing silent: an override says which host
     /// serves the session, not what that host is able to represent.
     static func usesSoftwarePath(routedSoftware: Bool, preferred: DecodePath) -> Bool {
@@ -340,18 +340,20 @@ enum VideoRoutingPolicy {
             && containerDurationSeconds.isFinite && containerDurationSeconds > 0
     }
 
-    /// #176 follow-up: DV variants whose only signal is IPT-PQ-c2 (no compatible base layer) cannot be
-    /// color-correctly decoded by the software path: libavcodec / dav1d hand the IPT signal on as YCbCr,
-    /// which renders with a green/purple cast. That is HEVC P5 and AV1 P10.0 (compat 0). P7 / P8.x /
-    /// P10.1 / P10.2 / P10.4 base layers are self-contained HDR10 / SDR / HLG and stay software-eligible.
-    /// Consulted after the final routing decision; a true here fails the load instead of playing wrong color
-    /// (AV1 P10.0 without HW AV1 has no native fallback, HEVC P5 reaches software only off forward-only
-    /// sources the native path cannot serve).
+    /// #176 follow-up: a Dolby Vision source whose only signal is IPT-PQ-c2 needs its RPU on the frame, or the
+    /// compositor reads the IPT as YCbCr and the picture is green and purple. HEVC Profile 5 gets it from
+    /// VideoToolbox (`HEVCDolbyVision`), so it needs a hardware session on the software host: without one,
+    /// libavcodec would decode it and drop the RPU. AV1 10.0 gets it from the engine on any decoder
+    /// (`AV1DolbyVisionRPU`). Profile 20 (3D) has no such route. Every other profile has a base layer.
+    /// Consulted after the final routing decision; a true here fails the load instead of playing wrong color.
+    ///
+    /// - `opensProfile5`: `HEVCDolbyVision.opensProfile5` for this stream.
     static func softwarePathCannotRepresent(
         codecID: AVCodecID,
         dvProfile: Int?,
         dvBlCompatID: Int?,
-        presentsDolbyVisionBaseLayer: Bool = false
+        presentsDolbyVisionBaseLayer: Bool = false,
+        opensProfile5: Bool
     ) -> Bool {
         // The base-layer route exists for a record the VUI contradicts, and it is only taken when the
         // VUI names a YCbCr base (`dolbyVisionBaseLayerIsPresentable`), so the IPT class this guard
@@ -359,11 +361,25 @@ enum VideoRoutingPolicy {
         if presentsDolbyVisionBaseLayer { return false }
         switch codecID {
         case AV_CODEC_ID_HEVC:
-            return hevcDolbyVisionHasIPTBase(dvProfile)
-        case AV_CODEC_ID_AV1:
-            return dvProfile == 10 && dvBlCompatID == 0
+            return dvProfile == 20 || (dvProfile == 5 && !opensProfile5)
         default:
             return false
+        }
+    }
+
+    /// Whether the decoded picture is IPT, which only the system's Dolby Vision display management turns into
+    /// colours. For a consumer that has none, like the AirPlay transcoder.
+    static func decodesToIPT(
+        codecID: AVCodecID,
+        dvProfile: Int?,
+        dvBlCompatID: Int?,
+        presentsDolbyVisionBaseLayer: Bool = false
+    ) -> Bool {
+        if presentsDolbyVisionBaseLayer { return false }
+        switch codecID {
+        case AV_CODEC_ID_HEVC: return hevcDolbyVisionHasIPTBase(dvProfile)
+        case AV_CODEC_ID_AV1: return dvProfile == 10 && dvBlCompatID == 0
+        default: return false
         }
     }
 
@@ -376,7 +392,7 @@ enum VideoRoutingPolicy {
     /// display criteria, the engine already serving that base layer as plain `hvc1` / `av01` (the
     /// predicate table in `DolbyVisionBaseLayerTests` pins that). Profile 5 and AV1 Profile 10.0 say the
     /// opposite: compatibility 0 is IPT-PQ-c2, a signal no YCbCr pipeline can show, which is why the
-    /// software path refuses them (#176). The VUI is the tie-breaker for that class. A genuine Profile 5
+    /// option does nothing for them. The VUI is the tie-breaker for that class. A genuine Profile 5
     /// leaves `matrix_coeffs` and `transfer_characteristics` unspecified because IPT has no VUI code
     /// point, so a Profile 5 record over a VUI that declares BT.2020 YCbCr with a PQ or HLG transfer is
     /// a container contradicting its own bitstream, and the bitstream is the half a decoder consumes.

@@ -50,15 +50,15 @@ struct Issue461DecodePathOverrideTests {
     /// Dolby Vision source still fails the load rather than decoding it as YCbCr and rendering
     /// green/purple. Pinned here because the override is exactly the change that could have been
     /// written to bypass them.
-    @Test("forcing software does not make an IPT-only source representable")
+    @Test("forcing software does not make a Profile 5 without hardware decode representable")
     func overrideDoesNotSuspendTheColourGuard() {
         #expect(VideoRoutingPolicy.softwarePathCannotRepresent(
-            codecID: AV_CODEC_ID_HEVC, dvProfile: 5, dvBlCompatID: nil))
-        #expect(VideoRoutingPolicy.softwarePathCannotRepresent(
-            codecID: AV_CODEC_ID_AV1, dvProfile: 10, dvBlCompatID: 0))
+            codecID: AV_CODEC_ID_HEVC, dvProfile: 5, dvBlCompatID: nil, opensProfile5: false))
+        #expect(!VideoRoutingPolicy.softwarePathCannotRepresent(
+            codecID: AV_CODEC_ID_AV1, dvProfile: 10, dvBlCompatID: 0, opensProfile5: false))
         // P7 / P8.x carry a decodable base layer and stay software-eligible, with or without an override.
         #expect(!VideoRoutingPolicy.softwarePathCannotRepresent(
-            codecID: AV_CODEC_ID_HEVC, dvProfile: 8, dvBlCompatID: 1))
+            codecID: AV_CODEC_ID_HEVC, dvProfile: 8, dvBlCompatID: 1, opensProfile5: false))
     }
 }
 

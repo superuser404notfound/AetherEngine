@@ -263,16 +263,16 @@ struct DolbyVisionBaseLayerTests {
     @Test("the software-path refusal for Profile 5 stands down when the base layer is presented")
     func softwarePathRefusalLifted() {
         #expect(VideoRoutingPolicy.softwarePathCannotRepresent(
-            codecID: AV_CODEC_ID_HEVC, dvProfile: 5, dvBlCompatID: 0))
+            codecID: AV_CODEC_ID_HEVC, dvProfile: 5, dvBlCompatID: 0, opensProfile5: false))
         #expect(!VideoRoutingPolicy.softwarePathCannotRepresent(
-            codecID: AV_CODEC_ID_HEVC, dvProfile: 5, dvBlCompatID: 0, presentsDolbyVisionBaseLayer: true))
+            codecID: AV_CODEC_ID_HEVC, dvProfile: 5, dvBlCompatID: 0, presentsDolbyVisionBaseLayer: true, opensProfile5: false))
         #expect(SessionOptionCorrection.decodePathRefusal(
             routedSoftware: false, preferred: .software, codecID: AV_CODEC_ID_HEVC,
-            dvProfile: 5, dvBLCompatID: 0, isLive: false, hasCompanionAudioReader: false)
+            dvProfile: 5, dvBLCompatID: 0, opensProfile5: false, isLive: false, hasCompanionAudioReader: false)
             == .softwarePathCannotRepresentSource)
         #expect(SessionOptionCorrection.decodePathRefusal(
             routedSoftware: false, preferred: .software, codecID: AV_CODEC_ID_HEVC,
-            dvProfile: 5, dvBLCompatID: 0, presentsDolbyVisionBaseLayer: true,
+            dvProfile: 5, dvBLCompatID: 0, opensProfile5: false, presentsDolbyVisionBaseLayer: true,
             isLive: false, hasCompanionAudioReader: false) == nil)
     }
 

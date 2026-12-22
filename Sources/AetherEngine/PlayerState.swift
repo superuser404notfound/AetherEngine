@@ -606,9 +606,9 @@ public struct LoadOptions: Sendable, Equatable {
     /// 10.4) and to a Profile 5 record whose VUI declares one; a Profile 5 or AV1 10.0 whose VUI says
     /// nothing has no base layer to present and keeps its route. A tuning field: correctable on the
     /// playing session through `reloadAtCurrentPosition(applying:)`. Takes precedence over
-    /// `forceDolbyVisionOnNonDVDisplay`, which asks for the opposite. The software path decodes the base
-    /// layer alone in any case, so there it only lifts the Profile 5 refusal (#176) for a record the VUI
-    /// contradicts.
+    /// `forceDolbyVisionOnNonDVDisplay`, which asks for the opposite. On the software path
+    /// it leaves the RPU off the frames of the same profiles, and lifts the Profile 5 refusal (#176) for a
+    /// record the VUI contradicts.
     ///
     /// `.baseLayerOnlyForProfile7` (AE#1157) is `.baseLayerOnly` for a Profile 7 source and `.automatic`
     /// for every other one, decided once the source is open. It is the per-library form of the same
@@ -1702,7 +1702,7 @@ public struct LoadOptions: Sendable, Equatable {
     /// forward-only source, MVC carriage), so forcing native past those buys a black screen.
     ///
     /// `.software` does not suspend the guards downstream of the routing decision, and must not: a
-    /// source whose only signal is IPT-PQ-c2 (Dolby Vision HEVC P5, AV1 P10.0) still fails the load
+    /// Dolby Vision Profile 5 VideoToolbox cannot open there (or Profile 20, 3D) still fails the load
     /// with `dolbyVisionUnplayableOnSoftwarePath` rather than decoding as YCbCr and rendering
     /// green/purple, and a demuxed-audio live source still fails rather than playing silent.
     /// `nativeRemoteHLS` is a different route entirely (AVPlayer plays the remote playlist, nothing
