@@ -34,7 +34,7 @@ enum BitstreamOutput {
 
     /// How long the MAT detour plays. On the renderer 1 s worked once, 2 s and 6 s every time. Through
     /// Remote IO with zeros in front there is none: the detour was measured against the renderer's
-    /// path, and it cost 4 s of every start. It is decided before Remote IO is built, so a session whose
+    /// path, and it cost 4 s of every start. What Remote IO needs is the HDMI clock (`reachHDMIClock`). It is decided before Remote IO is built, so a session whose
     /// Remote IO then fails to start plays its stereo bursts on the renderer without the detour. AETHER_BITSTREAM_MAT_DETOUR=<detour ms>,<settle ms> sets
     /// both for a receiver test (4000,2000 is the renderer's pair).
     @MainActor static var resetSeconds: Double = detourOverride?.detour ?? (stereoOnRemoteIO ? 0 : rendererDetourSeconds)
@@ -143,7 +143,8 @@ enum BitstreamOutput {
     /// rate get resampled into noise. False also when `stillCurrent` says the load was superseded during
     /// the detour; then nothing after it is written, so a teardown that already ran keeps what it restored.
     @MainActor
-    static func prepare(_ transport: BitstreamTransport, stillCurrent: () -> Bool) async -> Bool {
+    static func prepare(_ transport: BitstreamTransport, namesMediaClock: Bool,
+                        stillCurrent: () -> Bool) async -> Bool {
         let session = AVAudioSession.sharedInstance()
         let started = Date()
         settleOnTransportChannels(transport.channels, session: session)
@@ -182,13 +183,59 @@ enum BitstreamOutput {
         }
         let rate = Int(session.sampleRate.rounded())
         let channels = session.outputNumberOfChannels
-        let ready = rate == transport.sampleRate && channels >= transport.channels
+        var ready = rate == transport.sampleRate && channels >= transport.channels
+        if ready, transport.channels <= 2, stereoOnRemoteIO, !namesMediaClock {
+            ready = await reachHDMIClock(transport, session: session, stillCurrent: stillCurrent)
+        }
         EngineLog.emit(
             "[Passthrough] output \(ready ? "ready" : "NOT ready") in \(Int(Date().timeIntervalSince(started) * 1000))ms: "
             + "rate \(rate) channels \(channels) (asked \(transport)) ports \(session.currentRoute.outputs.map(\.portName))",
             category: .engine)
         return ready
     }
+
+    /// Without the clock property, stereo bursts need the mix on the HDMI device's clock already. tvOS picks
+    /// the time-sync clock at every change of the output's channel count, except when it leaves Dolby MAT:
+    /// there it keeps the HDMI clock, and later rate changes keep it too. So a second of silent Atmos brings
+    /// the clock back, and it is only played when the check says it is gone (after a wake, after
+    /// multichannel PCM). At eight channels this cannot work: tvOS always leaves MAT into stereo first
+    /// (read in the tvOS 27.3 system log, AE#1302).
+    @MainActor
+    private static func reachHDMIClock(_ transport: BitstreamTransport, session: AVAudioSession,
+                                       stillCurrent: () -> Bool) async -> Bool {
+        let rate = Double(transport.sampleRate)
+        let first = await HDMIClockCheck.run(channels: transport.channels, sampleRate: rate)
+        guard first == .timeSync else {
+            EngineLog.emit("[Passthrough] output clock: \(first)", category: .engine)
+            return true
+        }
+        guard stillCurrent() else { return false }
+        if let failed = clockClipFailedAt, Date().timeIntervalSince(failed) < clockClipRetrySeconds {
+            EngineLog.emit("[Passthrough] output clock: timeSync, and the Atmos clip did not change that a moment ago",
+                           category: .engine)
+            return false
+        }
+        // The bursts' rate only goes on after the clip: 192 kHz set before it gave "No audio" for E-AC-3.
+        try? session.setPreferredSampleRate(48_000)
+        await playMATDetour(seconds: clockClipSeconds)
+        guard stillCurrent() else { return false }
+        try? session.setPreferredSampleRate(rate)
+        try? await Task.sleep(nanoseconds: UInt64(clockClipSettleSeconds * 1_000_000_000))
+        guard stillCurrent() else { return false }
+        let took = session.sampleRate == rate && session.outputNumberOfChannels >= transport.channels
+        let second = took ? await HDMIClockCheck.run(channels: transport.channels, sampleRate: rate) : .unknown
+        clockClipFailedAt = second == .hdmi ? nil : Date()
+        EngineLog.emit("[Passthrough] output clock: timeSync, after the Atmos clip: \(second)", category: .engine)
+        return second == .hdmi
+    }
+
+    /// 300 ms of the clip were enough in a probe. With a 500 ms wait the rate was still at 44.1 kHz; this
+    /// pair locked a Sonos Beam and a Denon AVR-X1700H.
+    private static let clockClipSeconds: Double = 1
+    private static let clockClipSettleSeconds: Double = 2
+    /// A DTS-HD track steps down to its core after a refusal, and that would play the clip again at once.
+    private static let clockClipRetrySeconds: Double = 60
+    @MainActor private static var clockClipFailedAt: Date?
 
     /// Asks for a channel count and reads what tvOS grants, then clears the preference again. Runs on the
     /// session transition queue, before the passthrough producer is built. Fewer than asked (6 of 8 behind
@@ -266,7 +313,8 @@ enum BitstreamOutput {
     }
     #else
     @MainActor
-    static func prepare(_ transport: BitstreamTransport, stillCurrent: () -> Bool) async -> Bool { false }
+    static func prepare(_ transport: BitstreamTransport, namesMediaClock: Bool,
+                        stillCurrent: () -> Bool) async -> Bool { false }
     nonisolated static func restoreSampleRate() {}
     #if os(iOS)
     nonisolated static func clearChannelPreference(_ session: AVAudioSession) {}

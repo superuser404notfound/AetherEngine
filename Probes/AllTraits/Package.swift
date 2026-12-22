@@ -21,7 +21,7 @@ let package = Package(
             name: "AetherEngine",
             path: "../..",
             traits: ["TrueHDObjectAudio", "DTSXObjectAudio", "DualLayerDolbyVision", "DolbyVisionStillReshaping",
-                     "DolbyVisionFelCurves"]
+                     "DolbyVisionFelCurves", "BitstreamMediaClock"]
         ),
     ],
     targets: [

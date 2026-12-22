@@ -20,6 +20,10 @@ extension AetherEngine {
         /// A Profile 7 FEL source's enhancement layer folded into the Profile 8.1 RPU on the native route: the
         /// stream's mapping kept, its luma curve lifted by the scene's residual (trait `DolbyVisionFelCurves`).
         case dolbyVisionFelCurves = "DolbyVisionFelCurves"
+        /// Remote IO's undocumented clock property for `LoadOptions.audioBitstreamMediaClock`, which
+        /// eight-channel bitstreams (TrueHD) need on tvOS. Not a public API, so not for an App Store build
+        /// (trait `BitstreamMediaClock`).
+        case bitstreamMediaClock = "BitstreamMediaClock"
 
         /// The package trait that compiles the component.
         public var traitName: String { rawValue }
@@ -53,6 +57,12 @@ extension AetherEngine {
                 #endif
             case .dolbyVisionFelCurves:
                 #if DolbyVisionFelCurves
+                return true
+                #else
+                return false
+                #endif
+            case .bitstreamMediaClock:
+                #if BitstreamMediaClock
                 return true
                 #else
                 return false

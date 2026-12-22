@@ -2449,7 +2449,9 @@ extension AetherEngine {
     private func prepareBitstreamTransport(_ transport: BitstreamTransport, generation: UInt64) async -> Bool {
         bitstreamPrepareInFlight = true
         if transport.channels > 2 { bitstreamWideTransportTouchedAt = Date() }
-        let ready = await BitstreamOutput.prepare(transport) { [weak self] in self?.loadGeneration == generation }
+        let ready = await BitstreamOutput.prepare(
+            transport, namesMediaClock: BitstreamPassthroughPolicy.mediaClockRequested(by: loadedOptions)
+        ) { [weak self] in self?.loadGeneration == generation }
         bitstreamPrepareInFlight = false
         if transport.channels > 2 { bitstreamWideTransportTouchedAt = Date() }
         return ready
@@ -2463,10 +2465,12 @@ extension AetherEngine {
         guard loadedOptions.sendsAnyBitstream, !loadedOptions.isLive, !loadedOptions.audioShaping.isActive,
               (desiredRate ?? 1) == 1, bitstreamPolicyRouteIsHDMI, !bitstreamOutputGaveUp,
               !(bitstreamContinuousAudio ?? BitstreamOutput.reportsMoreThanEightChannels) else { return .off }
+        let namesMediaClock = BitstreamPassthroughPolicy.mediaClockRequested(by: loadedOptions)
         return BitstreamPassthroughPolicy(codecs: loadedOptions.audioBitstreamPassthroughCodecs,
                                           dtsHDOverHighBitRate: BitstreamPassthroughPolicy.dtsHDOverHighBitRateRequested(by: loadedOptions),
                                           decodesDTSX: loadedOptions.audioBitstreamDecodesDTSX,
-                                          namesMediaClock: BitstreamPassthroughPolicy.mediaClockRequested(by: loadedOptions),
+                                          namesMediaClock: namesMediaClock,
+                                          allowsEightChannels: namesMediaClock,
                                           checkedTransports: bitstreamCheckedTransports)
     }
 
@@ -2502,6 +2506,12 @@ extension AetherEngine {
         guard let codec else { return }
         let transport = codec.transport(sourceSampleRate: sourceSampleRate)
         guard transport.channels > 2, bitstreamCheckedTransports[transport] == nil else { return }
+        guard BitstreamPassthroughPolicy.mediaClockRequested(by: loadedOptions) else {
+            bitstreamCheckedTransports[transport] = false
+            EngineLog.emit("[Passthrough] \(codec) gets no eight channels: they need the media clock "
+                           + "(BitstreamMediaClock trait and audioBitstreamMediaClock)", category: .engine)
+            return
+        }
         if BitstreamOutput.wideTransportsBarred {
             bitstreamCheckedTransports[transport] = false
             EngineLog.emit("[Passthrough] \(codec) gets no eight channels: they are barred since the audio "

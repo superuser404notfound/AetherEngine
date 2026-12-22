@@ -25,7 +25,7 @@ let package = Package(
         // platforms. The target is preserved below so `swift build` on
         // macOS still produces the CLI for upstream development.
     ],
-    // Five optional components, all off by default. A host that wants one enables its trait
+    // Six optional components, all off by default. A host that wants one enables its trait
     // (`.package(url:..., traits: [...])`, or the package's traits in Xcode); without it the code is not
     // compiled and the library behind it is not linked. These components may be subject to third-party
     // patent licensing; an integrator that enables one is responsible for its own licensing. Off, the
@@ -52,6 +52,10 @@ let package = Package(
         .trait(
             name: "DolbyVisionStillReshaping",
             description: "Compile the CPU reshaping that turns a Dolby Vision Profile 5 / 10.0 frame into a still (scrub thumbnails, I-frame stills, held pictures)."
+        ),
+        .trait(
+            name: "BitstreamMediaClock",
+            description: "Compile Remote IO's undocumented clock property for audioBitstreamMediaClock (tvOS), which TrueHD bitstream output needs. Not a public API, so not for an App Store build."
         ),
         .default(enabledTraits: []),
     ],

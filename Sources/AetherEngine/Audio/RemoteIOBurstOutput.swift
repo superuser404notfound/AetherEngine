@@ -281,8 +281,10 @@ final class RemoteIOBurstOutput: @unchecked Sendable {
     /// Set once before the clock timer starts and never after, so the timer reads it without a lock
     /// (`holdsDefaultMode` is written by `stop()` on another thread).
     private var expectsDefaultMode = false
+    #if BitstreamMediaClock
     /// The UID handed to property 2024. Kept for the output's life, since Remote IO gets only the reference.
     private var mediaClockUID: CFString?
+    #endif
 
     // Guarded by `lock`. The render callback holds it for one cycle; a writer for one copy.
     private var ring: BurstRing
@@ -363,13 +365,15 @@ final class RemoteIOBurstOutput: @unchecked Sendable {
         ProcessInfo.processInfo.environment["AETHER_BITSTREAM_REMOTEIO_SILENT_RENDERER"] != nil
     }
 
+    #if BitstreamMediaClock
     /// Remote IO's undocumented media clock device property (not in the public headers through the 27.3
     /// SDK). Takes the UID of an output as a CFString; audiomxd then times the mix by that device's clock
     /// instead of Apple's time-sync clock. mickey2266 saw it set in the tvOS system log of a cold start of
     /// Zappy, then found the value by trying what Remote IO accepts. With it, TrueHD and DTS-HD locked on
     /// the first play on a Samsung HW-Q990F. Only set when the host asked (`LoadOptions.audioBitstreamMediaClock`):
-    /// the App Store allows public APIs only.
+    /// the App Store allows public APIs only, so it is only compiled with the `BitstreamMediaClock` trait.
     static let mediaClockDeviceProperty: AudioUnitPropertyID = 2024
+    #endif
 
     /// AE#1302 comparison switch: AETHER_BITSTREAM_REMOTEIO_KEEP_MODE leaves the session in its movie
     /// playback mode.
@@ -645,6 +649,7 @@ final class RemoteIOBurstOutput: @unchecked Sendable {
         var hardwareSize = size
         AudioUnitGetProperty(unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Output, 0, &hardware, &hardwareSize)
         if status == noErr { status = AudioOutputUnitStart(unit) }
+        #if BitstreamMediaClock
         if status == noErr, namesMediaClock {
             // Start, stop about 60 ms in, name the clock, start again. Zappy's cold start shows this order in the
             // tvOS system log. A Denon AVR-X1700H took DTS-HD at 192 kHz that way and played white noise with the clock
@@ -654,6 +659,7 @@ final class RemoteIOBurstOutput: @unchecked Sendable {
             setMediaClock(unit)
             status = AudioOutputUnitStart(unit)
         }
+        #endif
         // The hardware side is the proof: any other channel count or rate means CoreAudio converts, and a
         // converted burst is noise at the receiver.
         let matches = Int(hardware.mChannelsPerFrame) == channels && hardware.mSampleRate == sampleRate
@@ -699,6 +705,7 @@ final class RemoteIOBurstOutput: @unchecked Sendable {
         DefaultModeHold.release()
     }
 
+    #if BitstreamMediaClock
     /// Names the HDMI output as Remote IO's media clock device (property 2024). Undocumented, so a refusal
     /// is only logged: the bursts then play on the time-sync clock as before.
     private func setMediaClock(_ unit: AudioUnit) {
@@ -716,6 +723,7 @@ final class RemoteIOBurstOutput: @unchecked Sendable {
                        + (status == noErr ? "set to the route's output" : "refused (\(status)), staying on the time-sync clock"),
                        category: .swPlayback)
     }
+    #endif
 }
 
 #endif
