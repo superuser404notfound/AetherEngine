@@ -343,42 +343,42 @@ struct VideoRoutingPolicyTests {
     @Test("AV1 DV P10.0 plays in software, its RPU goes on the frame")
     func av1Profile100Eligible() {
         #expect(!VideoRoutingPolicy.softwarePathCannotRepresent(
-            codecID: AV_CODEC_ID_AV1, dvProfile: 10, dvBlCompatID: 0, opensHEVCHardware: false))
+            codecID: AV_CODEC_ID_AV1, dvProfile: 10, dvBlCompatID: 0, opensProfile5: false))
     }
 
     @Test("AV1 DV P10.1 / P10.2 / P10.4 stay software-eligible (compatible base layer)")
     func av1Profile10CompatBaseEligible() {
         for compat in [1, 2, 4] {
             #expect(!VideoRoutingPolicy.softwarePathCannotRepresent(
-                codecID: AV_CODEC_ID_AV1, dvProfile: 10, dvBlCompatID: compat, opensHEVCHardware: false))
+                codecID: AV_CODEC_ID_AV1, dvProfile: 10, dvBlCompatID: compat, opensProfile5: false))
         }
     }
 
     @Test("HEVC DV P5 needs a VideoToolbox session on the software host")
     func hevcProfile5NeedsHardware() {
         #expect(!VideoRoutingPolicy.softwarePathCannotRepresent(
-            codecID: AV_CODEC_ID_HEVC, dvProfile: 5, dvBlCompatID: 0, opensHEVCHardware: true))
+            codecID: AV_CODEC_ID_HEVC, dvProfile: 5, dvBlCompatID: 0, opensProfile5: true))
         #expect(VideoRoutingPolicy.softwarePathCannotRepresent(
-            codecID: AV_CODEC_ID_HEVC, dvProfile: 5, dvBlCompatID: 0, opensHEVCHardware: false))
+            codecID: AV_CODEC_ID_HEVC, dvProfile: 5, dvBlCompatID: 0, opensProfile5: false))
     }
 
     @Test("HEVC DV P7 / P8 and non-DV streams stay software-eligible")
     func hevcOtherProfilesEligible() {
         for profile in [7, 8] {
             #expect(!VideoRoutingPolicy.softwarePathCannotRepresent(
-                codecID: AV_CODEC_ID_HEVC, dvProfile: profile, dvBlCompatID: 1, opensHEVCHardware: false))
+                codecID: AV_CODEC_ID_HEVC, dvProfile: profile, dvBlCompatID: 1, opensProfile5: false))
         }
         #expect(!VideoRoutingPolicy.softwarePathCannotRepresent(
-            codecID: AV_CODEC_ID_HEVC, dvProfile: nil, dvBlCompatID: nil, opensHEVCHardware: false))
+            codecID: AV_CODEC_ID_HEVC, dvProfile: nil, dvBlCompatID: nil, opensProfile5: false))
         #expect(!VideoRoutingPolicy.softwarePathCannotRepresent(
-            codecID: AV_CODEC_ID_AV1, dvProfile: nil, dvBlCompatID: nil, opensHEVCHardware: false))
+            codecID: AV_CODEC_ID_AV1, dvProfile: nil, dvBlCompatID: nil, opensProfile5: false))
     }
 
     @Test("non-DV-capable codecs never trip the unrepresentable check")
     func otherCodecsNeverUnrepresentable() {
         for codec in [AV_CODEC_ID_H264, AV_CODEC_ID_VP9, AV_CODEC_ID_MPEG2VIDEO] {
             #expect(!VideoRoutingPolicy.softwarePathCannotRepresent(
-                codecID: codec, dvProfile: 10, dvBlCompatID: 0, opensHEVCHardware: false))
+                codecID: codec, dvProfile: 10, dvBlCompatID: 0, opensProfile5: false))
         }
     }
 

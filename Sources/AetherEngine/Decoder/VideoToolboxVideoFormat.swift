@@ -68,7 +68,7 @@ enum VideoToolboxVideoFormat {
             let extensions = NSMutableDictionary(dictionary: [
                 kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms: atoms as NSDictionary
             ])
-            addColor(codecpar: codecpar, to: extensions)
+            if dolbyVision?.kind != .ipt { addColor(codecpar: codecpar, to: extensions) }
             let bitDepth = dolbyVision != nil || codecpar.pointee.bits_per_raw_sample > 8
                 || ColorAttachments.isHDRTransfer(codecpar.pointee.color_trc) ? 10 : 8
             return Configuration(

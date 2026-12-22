@@ -794,8 +794,8 @@ public final class AetherEngine: ObservableObject {
     /// Assigned before `sourceVideoFormat` / `sourceDVProfile`, so their publisher callbacks read it current.
     public internal(set) var sourceDVBLCompatID: Int? = nil
 
-    /// `HEVCDolbyVision.opensHardware` for the loaded source: whether a Profile 5 may move to the software host.
-    var sourceOpensHEVCHardware = false
+    /// `HEVCDolbyVision.opensProfile5` for the loaded source: whether its Profile 5 may move to the software host.
+    var sourceOpensProfile5InSoftware = false
 
     /// AE#532: the profile the loaded source's own RPU reports, when the record was contradicted enough
     /// to be worth checking (`DolbyVisionRecordAudit`). nil for every other source, including one whose
@@ -6584,8 +6584,8 @@ public final class AetherEngine: ObservableObject {
         // the criteria handshake; see panelHDRAfterHandshake below).
         // The capability pair is assigned before its publishing peers so their sinks read it current.
         sourceDVBLCompatID = detectedDVBLCompatIDNum
-        sourceOpensHEVCHardware = probe.stream(at: probe.videoStreamIndex)?.pointee.codecpar
-            .map { HEVCDolbyVision.opensHardware(codecpar: $0) } ?? false
+        sourceOpensProfile5InSoftware = probe.stream(at: probe.videoStreamIndex)
+            .map { HEVCDolbyVision.opensProfile5(stream: $0) } ?? false
         sourceDolbyVisionBaseLayerPresentable = detectedDVBaseLayerPresentable
         // Before `sourceDVProfile`: its sinks may read `sessionDolbyVisionHandling`, which needs both.
         sourceDolbyVisionRPUProfile = detectedDVRPUProfile
@@ -7452,11 +7452,11 @@ public final class AetherEngine: ObservableObject {
            let vStream = probe.stream(at: probe.videoStreamIndex), let cp = vStream.pointee.codecpar {
             let receiverHoldsRoute = airPlayVideoReceiver || Self.forceAirPlayTranscodeRouteForTesting
             let receiverUID = Self.currentAirPlayReceiverUID()
-            let cannotRepresent = Self.dvConfig(stream: vStream).map {
-                VideoRoutingPolicy.softwarePathCannotRepresent(
+            // The encoder has no display management, so an RPU on the frame does not help it.
+            let decodesToIPT = Self.dvConfig(stream: vStream).map {
+                VideoRoutingPolicy.decodesToIPT(
                     codecID: detectedCodecID, dvProfile: correctedDVProfile ?? $0.profile,
-                    dvBlCompatID: $0.blCompatID, presentsDolbyVisionBaseLayer: presentsDolbyVisionBaseLayer,
-                    opensHEVCHardware: sourceOpensHEVCHardware)
+                    dvBlCompatID: $0.blCompatID, presentsDolbyVisionBaseLayer: presentsDolbyVisionBaseLayer)
             } ?? false
             let source = AirPlayTranscodeDecision.Source(
                 codecpar: cp,
@@ -7466,7 +7466,7 @@ public final class AetherEngine: ObservableObject {
                 hostAskedForSoftware: options.preferredDecodePath == .software,
                 softwareOnlyStage: dualLayerDecision.isTaken || multiviewCarriage || containerStereoType != nil
                     || sourceUpscalePlan != nil || sourceVideoProcessingPlan != nil,
-                softwareCannotRepresent: cannotRepresent)
+                softwareCannotRepresent: decodesToIPT)
             let decision = AirPlayTranscodeDecision.decide(
                 enabled: true, source: source,
                 refusals: receiverUID.flatMap { airPlayReceiversRefusingTranscode[$0] }?
@@ -7531,7 +7531,7 @@ public final class AetherEngine: ObservableObject {
                 VideoRoutingPolicy.softwarePathCannotRepresent(
                     codecID: detectedCodecID, dvProfile: correctedDVProfile ?? $0.profile,
                     dvBlCompatID: $0.blCompatID, presentsDolbyVisionBaseLayer: presentsDolbyVisionBaseLayer,
-                    opensHEVCHardware: sourceOpensHEVCHardware)
+                    opensProfile5: sourceOpensProfile5InSoftware)
             } ?? false
             if cannotRepresent {
                 EngineLog.emit("[AetherEngine] bitstream passthrough: \(passthroughCodec) stays decoded, the "
@@ -7553,7 +7553,7 @@ public final class AetherEngine: ObservableObject {
         // and the refute probe decodes a real sample, which is work worth showing.
         recordStartupCheckpoint(.routed, generation: startupGen)
 
-        // #176 follow-up: Profile 5 without a VideoToolbox session on the software host, and Profile 20, would
+        // #176 follow-up: Profile 5 the software host cannot open (`HEVCDolbyVision.opensProfile5`), and Profile 20, would
         // render as YCbCr (green/purple cast) there. Fail fast instead of playing wrong color.
         if useSoftwarePath, probeOpened,
            let vStream = probe.stream(at: probe.videoStreamIndex),
@@ -7565,7 +7565,7 @@ public final class AetherEngine: ObservableObject {
                dvProfile: correctedDVProfile ?? dvConfig.profile,
                dvBlCompatID: dvConfig.blCompatID,
                presentsDolbyVisionBaseLayer: presentsDolbyVisionBaseLayer,
-               opensHEVCHardware: sourceOpensHEVCHardware) {
+               opensProfile5: sourceOpensProfile5InSoftware) {
             closeFailedLoadLiveIngest()
             probe.markClosed()
             BlockingWork.detached { [probe] in probe.close() }
@@ -9156,7 +9156,7 @@ public final class AetherEngine: ObservableObject {
         resetDynamicRangeState(publishing: !keepsPublishedDynamicRange)
         videoFormat = .sdr
         sourceDVBLCompatID = nil
-        sourceOpensHEVCHardware = false
+        sourceOpensProfile5InSoftware = false
         sourceDolbyVisionBaseLayerPresentable = false
         sourceVideoFormat = .sdr
         sourceDVProfile = nil

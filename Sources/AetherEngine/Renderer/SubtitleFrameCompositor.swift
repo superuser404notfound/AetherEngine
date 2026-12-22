@@ -191,10 +191,16 @@ final class SubtitleFrameCompositor: @unchecked Sendable {
         let style = self.style
         lock.unlock()
         guard enabled else { return buffer }
-
         let active = Self.activeCues(in: cues, at: ptsSeconds, delaySeconds: delay)
         guard !active.isEmpty else {
             lock.lock(); cachedKey = nil; cachedOverlay = nil; lock.unlock()
+            return buffer
+        }
+
+        // Dolby Vision 5 and AV1 10.0: the planes are IPT, which CoreImage would read and write as YCbCr. The
+        // picture stays right and goes without its subtitles here.
+        if AV1DolbyVisionRPU.isIPT(buffer) {
+            logFailureOnce("IPT picture (Dolby Vision without a base layer)")
             return buffer
         }
 
@@ -252,6 +258,7 @@ final class SubtitleFrameCompositor: @unchecked Sendable {
     nonisolated static func carryAttachments(from source: CVPixelBuffer, to output: CVPixelBuffer) {
         CVBufferRemoveAllAttachments(output)
         CVBufferPropagateAttachments(source, output)
+        DoviDisplayMetadata.mirrorToSurface(of: output)
     }
 
     /// One CGImage per cue-set change: text cues bottom-up in the default look, image cues at their

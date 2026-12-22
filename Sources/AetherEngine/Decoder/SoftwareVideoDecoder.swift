@@ -58,6 +58,9 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
     /// hardware. The frames already come from a pool of our own, which is what the system's Dolby Vision
     /// display management needs to apply an attached RPU (see `HardwareVideoDecoder.handleDecodedFrame`).
     private var av1DolbyVision: AV1DolbyVisionRPU.Kind?
+    /// `dolbyVisionHandling` resolved to the base layer: 10.1 and 10.4 keep their RPU to themselves. Set before
+    /// `open`.
+    var presentsAV1BaseLayer = false
     private var attachesAV1DolbyVisionRPU: Bool { av1DolbyVision != nil }
     private let rpuTable = AV1DolbyVisionRPUTable(logPrefix: "[SWDecoder]")
     /// The stream has a Dolby Vision record, whatever its tags say. Set in `open`, before the first frame.
@@ -466,8 +469,8 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
             ? HDR10StaticMetadataSEI.fromCodedSideData(codecpar) : .none
         let bitsPerSample = codecpar.pointee.bits_per_raw_sample
         let isHDRTransfer = ColorAttachments.isHDRTransfer(codecpar.pointee.color_trc)
-        use10Bit = bitsPerSample > 8 || isHDRTransfer || AV1DolbyVisionRPU.kind(stream: stream) == .ipt
-        av1DolbyVision = AV1DolbyVisionRPU.kind(stream: stream)
+        av1DolbyVision = AV1DolbyVisionRPU.kind(stream: stream, baseLayerOnly: presentsAV1BaseLayer)
+        use10Bit = bitsPerSample > 8 || isHDRTransfer || av1DolbyVision == .ipt
         isDolbyVision = AetherEngine.dvConfig(stream: stream) != nil
 
         // Release-visible log (no #if DEBUG): needed for TestFlight users and DrHurt #4 black-screen reports.

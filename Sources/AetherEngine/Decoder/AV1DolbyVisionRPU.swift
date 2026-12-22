@@ -47,13 +47,16 @@ enum AV1DolbyVisionRPU {
         var compatibilityID: String? { self == .hdr10Base ? DoviDisplayMetadata.profile81CompatibilityID : nil }
     }
 
-    static func kind(stream: UnsafeMutablePointer<AVStream>) -> Kind? {
+    /// Nil for a base layer the session presents on its own (`baseLayerOnly`), and for a 10.0 record over a VUI
+    /// that names a YCbCr HDR base: that picture is no IPT, and tagging it as one would break its colours.
+    static func kind(stream: UnsafeMutablePointer<AVStream>, baseLayerOnly: Bool = false) -> Kind? {
         guard let codecpar = stream.pointee.codecpar, codecpar.pointee.codec_id == AV_CODEC_ID_AV1,
               let dv = AetherEngine.dvConfig(stream: stream), dv.profile == 10 else { return nil }
         switch dv.blCompatID {
-        case 0: return .ipt
-        case 1: return .hdr10Base
-        case 4: return .hlgBase
+        case 0: return VideoRoutingPolicy.vuiDeclaresYCbCrHDRBase(
+            colorTransfer: codecpar.pointee.color_trc, colorMatrix: codecpar.pointee.color_space) ? nil : .ipt
+        case 1: return baseLayerOnly ? nil : .hdr10Base
+        case 4: return baseLayerOnly ? nil : .hlgBase
         default: return nil
         }
     }
@@ -66,6 +69,12 @@ enum AV1DolbyVisionRPU {
         CVBufferRemoveAttachment(buffer, kCVImageBufferCGColorSpaceKey)
         CVBufferSetAttachment(buffer, kCVImageBufferTransferFunctionKey,
                               kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ, .shouldPropagate)
+    }
+
+    /// Whether `buffer` is an IPT frame of the software host, from either codec: an RPU and no YCbCr matrix.
+    static func isIPT(_ buffer: CVImageBuffer) -> Bool {
+        CVBufferCopyAttachment(buffer, DoviDisplayMetadata.rpuDataKey as CFString, nil) != nil
+            && CVBufferCopyAttachment(buffer, kCVImageBufferYCbCrMatrixKey, nil) == nil
     }
 
     /// The attachment payload for the temporal unit in `data`, or nil when it carries no Dolby
@@ -122,15 +131,16 @@ enum AV1DolbyVisionRPU {
 }
 
 extension AetherEngine {
-    /// Default on: whether the AV1 Dolby Vision 10.1 route attaches the RPU to the frames it decodes.
-    /// Off shows that route's HDR10 base layer for A/B viewing, from the next frame on.
+    /// Default on: whether the AV1 Dolby Vision route (10.0, 10.1, 10.4) attaches the RPU to the frames it
+    /// decodes. Off shows the HDR10 or HLG base layer for A/B viewing, from the next frame on. 10.0 has no
+    /// base layer and comes out in wrong colours.
     @_spi(Diagnostics)
     public nonisolated static var attachesAV1DolbyVisionRPU: Bool {
         get { AV1DolbyVisionRPU.attachEnabled }
         set { AV1DolbyVisionRPU.attachEnabled = newValue }
     }
 
-    /// Default off: decode AV1 Dolby Vision 10.1 with dav1d even where VideoToolbox decodes AV1 in
+    /// Default off: decode AV1 Dolby Vision 10.1 and 10.4 with dav1d even where VideoToolbox decodes AV1 in
     /// hardware, the route a device without hardware AV1 (every Apple TV up to the 3rd generation)
     /// takes, so a Mac can reproduce it. The RPU is attached either way. Applies to the next load.
     @_spi(Diagnostics)

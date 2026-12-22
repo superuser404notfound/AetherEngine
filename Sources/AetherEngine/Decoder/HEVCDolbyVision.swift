@@ -53,6 +53,8 @@ struct HEVCDolbyVision: Equatable {
 
     /// Nil as well when the picture contradicts the record: a base layer needs its transfer in the VUI, and a
     /// Profile 5 record over a declared YCbCr base is a mislabelled 7 or 8 (`dolbyVisionBaseLayerIsPresentable`).
+    /// Profile 5 is full range. Where its VUI does not say so, VideoToolbox stretches the values and clips
+    /// black (measured with the flag cleared, a `FullRangeVideo` extension does not help).
     init?(stream: UnsafeMutablePointer<AVStream>) {
         guard let codecpar = stream.pointee.codecpar, codecpar.pointee.codec_id == AV_CODEC_ID_HEVC,
               let dv = AetherEngine.dvConfig(stream: stream) else { return nil }
@@ -61,17 +63,34 @@ struct HEVCDolbyVision: Equatable {
         switch kind {
         case .hdr10Base, .profile7: guard transfer == AVCOL_TRC_SMPTE2084 else { return nil }
         case .hlgBase: guard transfer == AVCOL_TRC_ARIB_STD_B67 else { return nil }
-        case .ipt: guard codecpar.pointee.color_space == AVCOL_SPC_UNSPECIFIED
+        case .ipt: guard codecpar.pointee.color_range == AVCOL_RANGE_JPEG,
+                codecpar.pointee.color_space == AVCOL_SPC_UNSPECIFIED
                 || codecpar.pointee.color_space == AVCOL_SPC_IPT_C2 else { return nil }
         }
     }
 
-    /// Whether the software host gets a VideoToolbox session for this HEVC stream: the device decodes HEVC in
-    /// hardware (a simulator does not) and the extradata is an `hvcC`, not the Annex-B of a transport stream.
-    static func opensHardware(codecpar: UnsafePointer<AVCodecParameters>) -> Bool {
-        guard codecpar.pointee.codec_id == AV_CODEC_ID_HEVC, let extradata = codecpar.pointee.extradata,
-              codecpar.pointee.extradata_size > 22, extradata[0] == 1 else { return false }
-        return VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC)
+    /// Whether the software host can show this Profile 5 stream: the picture is IPT by every sign it gives, and
+    /// VideoToolbox opens both the plain session the host asks for first and the Dolby Vision one. Asked before
+    /// the stream leaves the native route. False on a simulator, for Annex-B extradata and for parameter sets
+    /// that are only in-band.
+    static func opensProfile5(stream: UnsafeMutablePointer<AVStream>) -> Bool {
+        guard let codecpar = stream.pointee.codecpar, let dolbyVision = HEVCDolbyVision(stream: stream),
+              dolbyVision.kind == .ipt, VTCapabilityProbe.opensHardwareDecoder(codecpar: codecpar),
+              let configuration = try? VideoToolboxVideoFormat.make(stream: stream, dolbyVision: dolbyVision)
+        else { return false }
+        var format: CMVideoFormatDescription?
+        guard CMVideoFormatDescriptionCreate(
+            allocator: kCFAllocatorDefault, codecType: configuration.codecType, width: codecpar.pointee.width,
+            height: codecpar.pointee.height, extensions: configuration.extensions, formatDescriptionOut: &format
+        ) == noErr, let format else { return false }
+        let hardware: NSDictionary = [kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder: true]
+        var session: VTDecompressionSession?
+        let status = VTDecompressionSessionCreate(
+            allocator: kCFAllocatorDefault, formatDescription: format, decoderSpecification: hardware,
+            imageBufferAttributes: nil, outputCallback: nil, decompressionSessionOut: &session)
+        if let session { VTDecompressionSessionInvalidate(session) }
+        EngineLog.emit("[VTProbe] Dolby Vision 5 session -> \(session != nil) (status=\(status))", category: .engine)
+        return session != nil
     }
 
     /// DOVIDecoderConfigurationRecord, version 1.0, RPU and base layer present.

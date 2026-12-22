@@ -43,7 +43,7 @@ struct Issue461CustomSourceDecodePathTests {
             preferred: .software,
             codecID: AV_CODEC_ID_H264,
             dvProfile: nil,
-            dvBLCompatID: nil, opensHEVCHardware: false,
+            dvBLCompatID: nil, opensProfile5: false,
             isLive: false,
             hasCompanionAudioReader: false) == nil)
     }
@@ -58,7 +58,7 @@ struct Issue461CustomSourceDecodePathTests {
             preferred: .software,
             codecID: AV_CODEC_ID_HEVC,
             dvProfile: 5,
-            dvBLCompatID: 0, opensHEVCHardware: false,
+            dvBLCompatID: 0, opensProfile5: false,
             isLive: false,
             hasCompanionAudioReader: false) == .softwarePathCannotRepresentSource)
 
@@ -67,7 +67,7 @@ struct Issue461CustomSourceDecodePathTests {
             preferred: .software,
             codecID: AV_CODEC_ID_AV1,
             dvProfile: 10,
-            dvBLCompatID: 0, opensHEVCHardware: false,
+            dvBLCompatID: 0, opensProfile5: false,
             isLive: false,
             hasCompanionAudioReader: false) == nil)
     }
@@ -82,7 +82,7 @@ struct Issue461CustomSourceDecodePathTests {
             preferred: .software,
             codecID: AV_CODEC_ID_HEVC,
             dvProfile: 8,
-            dvBLCompatID: 1, opensHEVCHardware: false,
+            dvBLCompatID: 1, opensProfile5: false,
             isLive: false,
             hasCompanionAudioReader: false) == nil)
 
@@ -91,7 +91,7 @@ struct Issue461CustomSourceDecodePathTests {
             preferred: .software,
             codecID: AV_CODEC_ID_AV1,
             dvProfile: 10,
-            dvBLCompatID: 1, opensHEVCHardware: false,
+            dvBLCompatID: 1, opensProfile5: false,
             isLive: false,
             hasCompanionAudioReader: false) == nil)
     }
@@ -106,7 +106,7 @@ struct Issue461CustomSourceDecodePathTests {
             preferred: .software,
             codecID: AV_CODEC_ID_H264,
             dvProfile: nil,
-            dvBLCompatID: nil, opensHEVCHardware: false,
+            dvBLCompatID: nil, opensProfile5: false,
             isLive: true,
             hasCompanionAudioReader: true) == .demuxedAudioLiveIsNativeOnly)
     }
@@ -117,12 +117,12 @@ struct Issue461CustomSourceDecodePathTests {
     func neitherHalfOfTheLiveGuardRefusesAlone() {
         #expect(SessionOptionCorrection.decodePathRefusal(
             routedSoftware: false, preferred: .software, codecID: AV_CODEC_ID_H264,
-            dvProfile: nil, dvBLCompatID: nil, opensHEVCHardware: false,
+            dvProfile: nil, dvBLCompatID: nil, opensProfile5: false,
             isLive: true, hasCompanionAudioReader: false) == nil)
 
         #expect(SessionOptionCorrection.decodePathRefusal(
             routedSoftware: false, preferred: .software, codecID: AV_CODEC_ID_H264,
-            dvProfile: nil, dvBLCompatID: nil, opensHEVCHardware: false,
+            dvProfile: nil, dvBLCompatID: nil, opensProfile5: false,
             isLive: false, hasCompanionAudioReader: true) == nil)
     }
 
@@ -134,7 +134,7 @@ struct Issue461CustomSourceDecodePathTests {
         for isLive in [false, true] {
             #expect(SessionOptionCorrection.decodePathRefusal(
                 routedSoftware: true, preferred: .software, codecID: AV_CODEC_ID_HEVC,
-                dvProfile: 5, dvBLCompatID: 0, opensHEVCHardware: false,
+                dvProfile: 5, dvBLCompatID: 0, opensProfile5: false,
                 isLive: isLive, hasCompanionAudioReader: true) == nil)
         }
     }
@@ -145,7 +145,7 @@ struct Issue461CustomSourceDecodePathTests {
     func automaticIsNeverRefused() {
         #expect(SessionOptionCorrection.decodePathRefusal(
             routedSoftware: false, preferred: .automatic, codecID: AV_CODEC_ID_HEVC,
-            dvProfile: 5, dvBLCompatID: 0, opensHEVCHardware: false,
+            dvProfile: 5, dvBLCompatID: 0, opensProfile5: false,
             isLive: true, hasCompanionAudioReader: true) == nil)
     }
 

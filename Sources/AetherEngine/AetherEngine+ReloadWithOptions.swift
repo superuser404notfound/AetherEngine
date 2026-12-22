@@ -99,7 +99,7 @@ extension AetherEngine {
             // corrected is representable in software, so a flip to it is not refused.
             dvProfile: routedDVProfile,
             dvBLCompatID: sourceDVBLCompatID,
-            opensHEVCHardware: sourceOpensHEVCHardware,
+            opensProfile5: sourceOpensProfile5InSoftware,
             // The proposal's handling against the loaded source's base layer: a correction that turns
             // the base layer on and moves to software in one step is honoured, one that keeps the
             // Dolby Vision on a Profile 5 record is refused as before.
@@ -505,7 +505,7 @@ enum SessionOptionCorrection {
         codecID: AVCodecID,
         dvProfile: Int?,
         dvBLCompatID: Int?,
-        opensHEVCHardware: Bool,
+        opensProfile5: Bool,
         presentsDolbyVisionBaseLayer: Bool = false,
         isLive: Bool,
         hasCompanionAudioReader: Bool
@@ -517,7 +517,7 @@ enum SessionOptionCorrection {
         if VideoRoutingPolicy.softwarePathCannotRepresent(
             codecID: codecID, dvProfile: dvProfile, dvBlCompatID: dvBLCompatID,
             presentsDolbyVisionBaseLayer: presentsDolbyVisionBaseLayer,
-            opensHEVCHardware: opensHEVCHardware) {
+            opensProfile5: opensProfile5) {
             return .softwarePathCannotRepresentSource
         }
         // The companion reader exists only for a video-only live variant (the resolver spins one up

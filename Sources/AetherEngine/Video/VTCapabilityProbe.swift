@@ -273,7 +273,7 @@ enum VTCapabilityProbe {
 
 extension AetherEngine {
     /// Default off (AE#1144): let tvOS use the hardware AV1 decoder, on the native route and for Dolby
-    /// Vision 10.1 on the software host. Off, every Apple TV plays AV1 with dav1d, because the first box
+    /// Vision 10.1 and 10.4 on the software host. Off, every Apple TV plays AV1 with dav1d, because the first box
     /// with hardware AV1 plays the native route as sound over a black picture. On is for measuring a
     /// later tvOS on that box. No effect on other platforms. Applies to the next load.
     @_spi(Diagnostics)

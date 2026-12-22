@@ -347,13 +347,13 @@ enum VideoRoutingPolicy {
     /// (`AV1DolbyVisionRPU`). Profile 20 (3D) has no such route. Every other profile has a base layer.
     /// Consulted after the final routing decision; a true here fails the load instead of playing wrong color.
     ///
-    /// - `opensHEVCHardware`: `HEVCDolbyVision.opensHardware` for this stream.
+    /// - `opensProfile5`: `HEVCDolbyVision.opensProfile5` for this stream.
     static func softwarePathCannotRepresent(
         codecID: AVCodecID,
         dvProfile: Int?,
         dvBlCompatID: Int?,
         presentsDolbyVisionBaseLayer: Bool = false,
-        opensHEVCHardware: Bool
+        opensProfile5: Bool
     ) -> Bool {
         // The base-layer route exists for a record the VUI contradicts, and it is only taken when the
         // VUI names a YCbCr base (`dolbyVisionBaseLayerIsPresentable`), so the IPT class this guard
@@ -361,9 +361,25 @@ enum VideoRoutingPolicy {
         if presentsDolbyVisionBaseLayer { return false }
         switch codecID {
         case AV_CODEC_ID_HEVC:
-            return dvProfile == 20 || (dvProfile == 5 && !opensHEVCHardware)
+            return dvProfile == 20 || (dvProfile == 5 && !opensProfile5)
         default:
             return false
+        }
+    }
+
+    /// Whether the decoded picture is IPT, which only the system's Dolby Vision display management turns into
+    /// colours. For a consumer that has none, like the AirPlay transcoder.
+    static func decodesToIPT(
+        codecID: AVCodecID,
+        dvProfile: Int?,
+        dvBlCompatID: Int?,
+        presentsDolbyVisionBaseLayer: Bool = false
+    ) -> Bool {
+        if presentsDolbyVisionBaseLayer { return false }
+        switch codecID {
+        case AV_CODEC_ID_HEVC: return hevcDolbyVisionHasIPTBase(dvProfile)
+        case AV_CODEC_ID_AV1: return dvProfile == 10 && dvBlCompatID == 0
+        default: return false
         }
     }
 

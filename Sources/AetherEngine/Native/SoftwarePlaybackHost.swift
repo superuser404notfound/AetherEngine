@@ -336,6 +336,7 @@ final class SoftwarePlaybackHost {
         if #available(visionOS 1.1, *),
            let shown = renderer.displayLayer.sampleBufferRenderer.displayedPixelBuffer() {
             _ = renderer.window(ofShown: shown)
+            renderer.restoreDolbyVision(onShown: shown)
             return shown
         }
         return renderer.lastEnqueuedFrame
@@ -450,8 +451,11 @@ final class SoftwarePlaybackHost {
     ) -> Bool {
         guard AV1DolbyVisionRPU.attachEnabled else { return false }
         switch decoder {
-        case is HardwareVideoDecoder: return HardwareVideoDecoder.decodesAV1DolbyVision(stream: stream)
-        case is SoftwareVideoDecoder: return AV1DolbyVisionRPU.kind(stream: stream) != nil
+        case let hardware as HardwareVideoDecoder:
+            return HardwareVideoDecoder.decodesAV1DolbyVision(stream: stream)
+                && AV1DolbyVisionRPU.kind(stream: stream, baseLayerOnly: hardware.presentsAV1BaseLayer) != nil
+        case let software as SoftwareVideoDecoder:
+            return AV1DolbyVisionRPU.kind(stream: stream, baseLayerOnly: software.presentsAV1BaseLayer) != nil
         default: return false
         }
     }
@@ -1799,11 +1803,9 @@ final class SoftwarePlaybackHost {
             videoDecoder = chosen
             // On every display. A television without Dolby Vision needs it as well: on an Apple TV into an HDR10
             // set the frames with the RPU matched AVPlayer's picture, and the bare base layer came out brighter.
-            // Profile 5 has no base layer, so the option cannot take it away there. The picture processing
-            // does its own tone mapping, and the RPU would grade its result a second time.
+            // Profile 5 has no base layer, so the option cannot take it away there.
             (chosen as? HardwareVideoDecoder)?.wantsHEVCDolbyVision = HEVCDolbyVision(stream: vStream)?.kind == .ipt
-                || (videoProcessingPlan == nil
-                    && dolbyVisionHandling.resolved(forDolbyVisionProfile: dvProfile) == .automatic)
+                || dolbyVisionHandling.resolved(forDolbyVisionProfile: dvProfile) == .automatic
             #if DualLayerDolbyVision
             if let dual = chosen as? DualLayerVideoDecoder {
                 // An in-band primary open failure (no hvcC to open from) leaves nothing to show. Surface it
@@ -1834,12 +1836,12 @@ final class SoftwarePlaybackHost {
                 )
             }
         } else if HardwareVideoDecoder.decodesAV1DolbyVision(stream: vStream) {
-            // AV1 Dolby Vision 10.1: AVFoundation drops the RPU, so the Dolby Vision is only reachable
+            // AV1 Dolby Vision 10.1 and 10.4: AVFoundation drops the RPU, so the Dolby Vision is only reachable
             // from a host that decodes the frame and attaches it (AV1DolbyVisionRPU).
             videoDecoder.close()
             videoDecoder = HardwareVideoDecoder()
             EngineLog.emit(
-                "[SWHost] selected HardwareVideoDecoder (VT AV1, Dolby Vision 10.1 RPU attached) for codec_id="
+                "[SWHost] selected HardwareVideoDecoder (VT AV1 Dolby Vision) for codec_id="
                 + "\(vStream.pointee.codecpar?.pointee.codec_id.rawValue ?? 0)",
                 category: .swPlayback
             )
@@ -1856,6 +1858,11 @@ final class SoftwarePlaybackHost {
                 category: .swPlayback
             )
         }
+
+        let presentsAV1BaseLayer = dolbyVisionHandling.resolved(
+            forDolbyVisionProfile: configuredDVProfile ?? AetherEngine.dvProfile(stream: vStream)) == .baseLayerOnly
+        (videoDecoder as? HardwareVideoDecoder)?.presentsAV1BaseLayer = presentsAV1BaseLayer
+        (videoDecoder as? SoftwareVideoDecoder)?.presentsAV1BaseLayer = presentsAV1BaseLayer
 
         // The parser is lazy and producer-owned; this copies only stream configuration. The
         // observer must be installed before open so libavcodec propagates opaque identities.
@@ -1976,7 +1983,14 @@ final class SoftwarePlaybackHost {
                                category: .swPlayback)
             }
         } else {
+            let carriedDolbyVision = Self.decoderCarriesHEVCDolbyVision(videoDecoder, stream: vStream)
             try videoDecoder.open(stream: vStream, onFrame: onFrame)
+            // The device refused the Dolby Vision session and the decoder opened the base layer.
+            if carriedDolbyVision, !Self.decoderCarriesHEVCDolbyVision(videoDecoder, stream: vStream),
+               let transfer = vStream.pointee.codecpar?.pointee.color_trc {
+                presentedVideoFormat = AetherEngine.softwareRouteVideoFormat(
+                    transfer: transfer, attachesDolbyVisionRPU: false)
+            }
         }
 
         videoDecoder.onFirstHDR10PlusDetected = { [weak self] in
