@@ -12,6 +12,9 @@ the public-API contract.
 
 ### Added
 
+- **DTS:X can decode while other DTS goes to the receiver (tvOS, experimental, AE#1302).** With
+  `LoadOptions.audioBitstreamDecodesDTSX`, a DTS:X track no longer goes over the stereo transport, where many frames
+  only fit as their core and a Denon AVR-X1700H and a Sony STR-DH790 dropped out at every switch. Off by default.
 - **CEA-708 closed captions.** Captions in the newer of the two US broadcast formats are decoded, on both playback
   routes (H.264 / HEVC SEI and MPEG-2 user data). Until now only CEA-608 was read, so a stream that carries only
   708, a Korean broadcast for one, had no captions at all. `LoadOptions.embeddedClosedCaptionPreference` picks the
@@ -24,6 +27,10 @@ the public-API contract.
 
 ### Changed
 
+- **The engine no longer sets Remote IO's undocumented media clock property unless asked (tvOS, experimental,
+  AE#1302).** App Store Review Guideline 2.5.1 allows public APIs only. `LoadOptions.audioBitstreamMediaClock` brings
+  it back. A Samsung HW-Q990F needed it for its first lock after a restart.
+  `AETHER_BITSTREAM_REMOTEIO_MEDIA_CLOCK` replaces `AETHER_BITSTREAM_REMOTEIO_NO_MEDIA_CLOCK`.
 - **A stream with both caption formats now shows its CEA-708 text by default.** The track, its id and its codec
   string are the same, so a host needs no change. The text can differ where a broadcaster's two copies differ, and
   a caption can change up to 5 s late at a point where the 708 copy stops and the 608 copy goes on. Set

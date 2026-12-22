@@ -367,14 +367,12 @@ final class RemoteIOBurstOutput: @unchecked Sendable {
     /// SDK). Takes the UID of an output as a CFString; audiomxd then times the mix by that device's clock
     /// instead of Apple's time-sync clock. mickey2266 saw it set in the tvOS system log of a cold start of
     /// Zappy, then found the value by trying what Remote IO accepts. With it, TrueHD and DTS-HD locked on
-    /// the first play on a Samsung HW-Q990F.
+    /// the first play on a Samsung HW-Q990F. Only set when the host asked (`LoadOptions.audioBitstreamMediaClock`):
+    /// the App Store allows public APIs only.
     static let mediaClockDeviceProperty: AudioUnitPropertyID = 2024
 
-    /// AE#1302 comparison switches: AETHER_BITSTREAM_REMOTEIO_NO_MEDIA_CLOCK leaves property 2024 unset,
-    /// AETHER_BITSTREAM_REMOTEIO_KEEP_MODE leaves the session in its movie playback mode.
-    static var setsMediaClock: Bool {
-        ProcessInfo.processInfo.environment["AETHER_BITSTREAM_REMOTEIO_NO_MEDIA_CLOCK"] == nil
-    }
+    /// AE#1302 comparison switch: AETHER_BITSTREAM_REMOTEIO_KEEP_MODE leaves the session in its movie
+    /// playback mode.
     static var switchesToDefaultMode: Bool {
         ProcessInfo.processInfo.environment["AETHER_BITSTREAM_REMOTEIO_KEEP_MODE"] == nil
     }
@@ -382,7 +380,8 @@ final class RemoteIOBurstOutput: @unchecked Sendable {
     /// Builds and starts Remote IO. Slow (an IPC round trip and a ring of several megabytes), so never
     /// under a lock a transport command waits on. `outputLatency` comes from the caller for the same
     /// reason: the session getter can wait on the audio server.
-    init?(channels: Int, sampleRate: Double, timebase: CMTimebase, outputLatency: Double) {
+    init?(channels: Int, sampleRate: Double, timebase: CMTimebase, outputLatency: Double,
+          namesMediaClock: Bool) {
         self.channels = channels
         self.sampleRate = sampleRate
         self.bytesPerFrame = 2 * channels
@@ -408,7 +407,7 @@ final class RemoteIOBurstOutput: @unchecked Sendable {
             expectsDefaultMode = DefaultModeHold.acquire()
             holdsDefaultMode = true
         }
-        guard start() else {
+        guard start(namesMediaClock: namesMediaClock) else {
             releaseDefaultMode()
             return nil
         }
@@ -616,7 +615,7 @@ final class RemoteIOBurstOutput: @unchecked Sendable {
 
     // MARK: - Remote IO
 
-    private func start() -> Bool {
+    private func start(namesMediaClock: Bool) -> Bool {
         var description = AudioComponentDescription(
             componentType: kAudioUnitType_Output, componentSubType: kAudioUnitSubType_RemoteIO,
             componentManufacturer: kAudioUnitManufacturer_Apple, componentFlags: 0, componentFlagsMask: 0)
@@ -646,7 +645,7 @@ final class RemoteIOBurstOutput: @unchecked Sendable {
         var hardwareSize = size
         AudioUnitGetProperty(unit, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Output, 0, &hardware, &hardwareSize)
         if status == noErr { status = AudioOutputUnitStart(unit) }
-        if status == noErr, Self.setsMediaClock {
+        if status == noErr, namesMediaClock {
             // Start, stop about 60 ms in, name the clock, start again. Zappy's cold start shows this order in the
             // tvOS system log. A Denon AVR-X1700H took DTS-HD at 192 kHz that way and played white noise with the clock
             // set on the running unit (AE#1302, JordanDelorme). Runs on a background queue, never the main one.
@@ -703,7 +702,6 @@ final class RemoteIOBurstOutput: @unchecked Sendable {
     /// Names the HDMI output as Remote IO's media clock device (property 2024). Undocumented, so a refusal
     /// is only logged: the bursts then play on the time-sync clock as before.
     private func setMediaClock(_ unit: AudioUnit) {
-        guard Self.setsMediaClock else { return }
         guard let uid = AVAudioSession.sharedInstance().currentRoute.outputs.first?.uid else {
             EngineLog.emit("[RemoteIOBurst] media clock not set: no output in the route", category: .swPlayback)
             return

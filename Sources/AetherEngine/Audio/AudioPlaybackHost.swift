@@ -239,6 +239,9 @@ final class AudioPlaybackHost {
             normalizationGainDB: normalizationGainDB, timeline: nil, ptsShift: .zero, token: nil))
         self.audioOutput = AudioOutput()
         self.audioOutput?.onBurstOutputFailed = bitstreamOutputFailed
+        #if os(iOS) || os(tvOS)
+        self.audioOutput?.setNamesBurstMediaClock(bitstreamPassthrough.namesMediaClock)
+        #endif
         if case .bitstream = made.route { self.audioOutput?.keepsBurstsAcrossPause = true }
         self.audioOutput?.volume = volume
 

@@ -2465,6 +2465,8 @@ extension AetherEngine {
               !(bitstreamContinuousAudio ?? BitstreamOutput.reportsMoreThanEightChannels) else { return .off }
         return BitstreamPassthroughPolicy(codecs: loadedOptions.audioBitstreamPassthroughCodecs,
                                           dtsHDOverHighBitRate: BitstreamPassthroughPolicy.dtsHDOverHighBitRateRequested(by: loadedOptions),
+                                          decodesDTSX: loadedOptions.audioBitstreamDecodesDTSX,
+                                          namesMediaClock: BitstreamPassthroughPolicy.mediaClockRequested(by: loadedOptions),
                                           checkedTransports: bitstreamCheckedTransports)
     }
 
