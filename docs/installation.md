@@ -47,6 +47,8 @@ What CI runs:
 
 A change that touches only documentation (`docs/`, any `.md` file, `LICENSE`) skips most of `ci.yml`. It runs the doc link check and the three test suites that read the docs (version pins, documented constants, the API tour, the `aetherctl` flags), not the full suite or the Simulator builds. `Scripts/ci-change-scope.sh` decides; a manual run and anything it cannot diff count as a code change.
 
+A pull request with code in it gets the same shortcut once its code is tested. If a commit of the PR has passed `ci.yml` and only documentation changed since, the next push runs just the doc checks.
+
 The run before a release tag goes to the maintainer's Mac (`gh workflow run ci-extended.yml -f runner=aether-local`), because GitHub's macOS runners sometimes queued it for half an hour or cancelled it. It runs the same jobs there one after another, without the flake census. The Mac's Xcode 27 can be newer than GitHub's image, so the nightly run on `xcode-27` stays the toolchain gate for these builds too.
 
 **Below iOS / tvOS 18 and macOS 15.** Playback works the same. Two things differ:
