@@ -89,6 +89,16 @@ the public-API contract.
   gave eight channels while asked and two as soon as the preference was cleared. The preference now stays there. Not
   confirmed on the soundbar yet.
 
+- **An H.264 MP4 without `ctts` plays in display order when a headerless SEI opens its first sample (AE#1387).**
+  The reporting file, written by VLC 2.0.3's stream output, opens its first sample with x264's version SEI minus
+  its NAL header byte. The parser read that unit as an IDR slice and reported picture order -1, the #409 repair
+  refused the head ("sample does not start on a picture-order origin"), and it stayed off for the whole file. A
+  unit that claims to be an IDR slice with `nal_ref_idc` 0, which H.264 forbids, is now kept from the parser when
+  the picture's real IDR slice follows it. The file also has a `1/1001` time base, where a 29.97 fps picture is
+  33.4 ticks. The rate the bitstream states was compared with the average rate rounded to 33 ticks, found 1.2%
+  away and rejected. It is now compared with the unrounded average. Measured on the 58-minute recording: every
+  one of its 105,147 video packets had `PTS == DTS`, and all of them carry the repair's timestamps now.
+
 ## [7.85.0] - 2026-12-21
 
 ### Added

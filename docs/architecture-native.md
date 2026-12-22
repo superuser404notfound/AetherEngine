@@ -600,6 +600,18 @@ The engine repairs these file shapes at the demuxer or the session muxer. The ho
 
 Anything short of that (a picture order that does not advance one rank per picture, a sample that starts nowhere it can be anchored) is delivered exactly as the container wrote it. Reported by @orut34iop; the HEVC case (#699) by @ijuniorfu.
 
+#### A first sample with a damaged unit
+
+**The problem.** The reporting file, an MP4 written by VLC 2.0.3's stream output, opens its first sample with x264's version SEI minus its one-byte NAL header. The SEI's payload type, 5, then reads as an IDR slice unit with `nal_ref_idc` 0. libavcodec's parser reads the first slice unit it meets, so it reported picture order -1 for a picture whose real IDR slice, the next unit, says 0. A head that does not start at 0 cannot be anchored, so the repair left the file alone (AE#1387, [measured](measurements.md#h264-mp4-with-a-damaged-first-sample)).
+
+**The rule.** H.264 (7.4.1) forbids `nal_ref_idc` 0 on an IDR slice unit. The picture-order reader starts the parser behind such units at the head of a length-prefixed sample, when the picture's real IDR slice is what follows them.
+
+- The packet is not changed, only where the parser starts reading it.
+- A well-formed sample goes to the parser whole. So does a sample in which a length up to the IDR slice does not fit the packet, and one where anything but an IDR slice follows the damaged unit: that unit may then be the picture's only slice. Lengths behind the slice are not checked: the parser stops at the slice.
+- Only H.264 in `avcC` framing is looked into. HEVC and Annex B samples are passed as they are. The reader is shared, so the same holds where the partial-region repair and the Matroska slot repair read a picture order.
+
+**Fixtures.** `Scripts/vlc203-mp4-fixture.py` rewrites an x264 MP4 into this shape with the picture data copied byte for byte, so the source is the control.
+
 #### H.264 with a changing decode cadence
 
 For H.264 only, a changing decode cadence can instead use the original-slot policy (keep the timestamps the file already has and hand them out again by display rank) described in [MP4 with composition offsets missing only in later regions](#mp4-with-composition-offsets-missing-only-in-later-regions). This fallback requires:
@@ -628,6 +640,7 @@ How the step is refined:
 
 - The step is then remeasured on the anchors when the writer left them on the presentation axis. The average rate is only an estimate: a 60-picture 29.97 fps clip reports 29.80.
 - The reporting file pushed its P pictures as well (each anchor 1001 ticks past the picture before it), so no two anchors agree. The rate is then the one the bitstream's VUI timing (frame-rate fields in the SPS) states, if that is within 1% of the average rate, snapped to a standard frame rate (any whole rate up to 240, or an NTSC one such as 23.976 or 29.97) within 0.01%.
+- The 1% is measured against the average rate before it is rounded to whole ticks. On a `1/1001` time base a 29.97 fps picture is 33.4 ticks, and rounding the average to 33 alone puts it 1.2% away (AE#1387).
 - Without a VUI rate, it is the standard rate nearest the average rate, if that is within 1%.
 - A head with neither is left untouched.
 - The VUI is what tells 24 from 23.976 on a short clip whose pushed tail drags the average.
