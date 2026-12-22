@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import AetherLibavcodec
 import AetherLibavutil
 @testable import AetherEngine
 
@@ -114,6 +115,63 @@ struct SegmentAudioLeadInTests {
             worth: 0, assumedBase: -9.0, standingAxis: -9.0, openingHeldStartOffset: 0.057)
         #expect(abs(with?.axis ?? 1) < 1e-9)
         #expect(abs((with?.runStart ?? 0) - 75.125) < 1e-9)
+    }
+
+    @Test("AE#1319: the muxer takes the opening keyframe per segment, leading pictures after it")
+    func muxerMeasuresFromTheOpeningKeyframe() throws {
+        let demuxer = Demuxer()
+        defer { demuxer.close() }
+        try demuxer.open(reader: DataIOReader(data: try #require(Data(
+            base64Encoded: AtmosDetectionProbeIntegrationTests.videoOnlyBase64,
+            options: .ignoreUnknownCharacters))), formatHint: "mp4")
+        let stream = try #require(demuxer.stream(at: demuxer.videoStreamIndex))
+        var source: UnsafeMutablePointer<AVPacket>? = try #require(try demuxer.readPacket())
+        defer { trackedPacketFree(&source) }
+        let dir = try scratchDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let muxer = try MP4SegmentMuxer(
+            initialSegmentIndex: 0, sessionDir: dir,
+            video: MP4SegmentMuxer.VideoConfig(
+                codecpar: UnsafePointer(stream.pointee.codecpar), timeBase: stream.pointee.time_base,
+                codecTagOverride: nil),
+            audio: nil, onInitCaptured: { _ in })
+        let frame = av_rescale_q(1, AVRational(num: 1, den: 25), muxer.muxerVideoTimeBase)
+        func write(dts: Int64, pts: Int64, key: Bool = false) throws {
+            var packet: UnsafeMutablePointer<AVPacket>? = try #require(av_packet_clone(source))
+            defer { av_packet_free(&packet) }
+            let p = try #require(packet)
+            p.pointee.stream_index = muxer.videoOutputStreamIndex
+            p.pointee.dts = dts * frame
+            p.pointee.pts = pts * frame
+            p.pointee.duration = frame
+            p.pointee.flags = key ? AV_PKT_FLAG_KEY : 0
+            #expect(muxer.writePacket(p).rc >= 0)
+        }
+        func cut(_ next: Int) throws {
+            guard case .completed = muxer.cutFragmentForNextSegment(next) else {
+                Issue.record("the cut to segment \(next) failed"); return
+            }
+        }
+        // Closed, then open with two leading pictures, then closed again (the reset).
+        for (dts, pts) in [(0, 2), (1, 3), (2, 4)] { try write(dts: Int64(dts), pts: Int64(pts), key: dts == 0) }
+        try cut(1)
+        #expect(abs(muxer.lastCutHeldStartOffsetSeconds) < 1e-6)
+        for (dts, pts) in [(3, 7), (4, 5), (5, 6)] { try write(dts: Int64(dts), pts: Int64(pts), key: dts == 3) }
+        try cut(2)
+        #expect(abs(muxer.lastCutHeldStartOffsetSeconds + 0.08) < 1e-6)
+        #expect(abs((muxer.lastCutOpeningSyncSeconds ?? 0) - 0.28) < 1e-6)
+        for (dts, pts) in [(6, 8), (7, 9), (8, 10)] { try write(dts: Int64(dts), pts: Int64(pts), key: dts == 6) }
+        _ = muxer.finalize()
+        #expect(abs(muxer.lastCutHeldStartOffsetSeconds) < 1e-6)
+        #expect(abs((muxer.lastCutOpeningSyncSeconds ?? 0) - 0.32) < 1e-6)
+    }
+
+    @Test("AE#1319: only a decode-axis plan leaves the keyframe a lead")
+    func keyframeLead() {
+        // Measured on the open-GOP clip in MP4: advertised 4.000, keyframe at item 4.250.
+        #expect(abs(HLSVideoEngine.keyframeLead(openingSyncSeconds: 4.25, advertisedStart: 4) - 0.25) < 1e-9)
+        #expect(HLSVideoEngine.keyframeLead(openingSyncSeconds: 4.1667, advertisedStart: 4.167) == 0)
+        #expect(HLSVideoEngine.keyframeLead(openingSyncSeconds: nil, advertisedStart: 4) == 0)
     }
 
     // MARK: - The cache keeps the lead-in with the bytes it describes

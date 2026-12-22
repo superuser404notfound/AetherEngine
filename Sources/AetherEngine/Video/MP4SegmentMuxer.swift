@@ -343,10 +343,12 @@ final class MP4SegmentMuxer {
     private var segmentOpeningSyncPts: Int64 = Int64.min
     private var segmentHasVideoSample = false
     /// Where AVPlayer reports a run opening on the segment cut last as held from, in seconds against the
-    /// keyframe that opened it, which is the start the playlist advertises. AVPlayer reports a run from
-    /// where both tracks have samples: later than the keyframe when the audio starts late (AE#1211),
+    /// keyframe that opened it, which AVPlayer puts at the advertised start. It reports a run from where both tracks have samples: later than the keyframe when the audio starts late (AE#1211),
     /// earlier when leading pictures and audio lie before it (AE#1319). 0 without video.
     private(set) var lastCutHeldStartOffsetSeconds: Double = 0
+    /// AE#1319: where the keyframe that opened the segment cut last presents, in item seconds. nil when
+    /// the segment did not open on one.
+    private(set) var lastCutOpeningSyncSeconds: Double?
 
     static func heldStartOffsetSeconds(
         videoStartPts: Int64, openingSyncPts: Int64 = Int64.min, videoTimeBase: AVRational,
@@ -368,6 +370,8 @@ final class MP4SegmentMuxer {
             videoStartPts: segmentVideoStartPts, openingSyncPts: segmentOpeningSyncPts,
             videoTimeBase: muxerVideoTimeBase,
             audioStartPts: segmentAudioStartPts, audioTimeBase: muxerAudioTimeBase)
+        lastCutOpeningSyncSeconds = segmentOpeningSyncPts == Int64.min || muxerVideoTimeBase.den <= 0
+            ? nil : Double(segmentOpeningSyncPts) * av_q2d(muxerVideoTimeBase)
         segmentAudioStartPts = Int64.min
         segmentOpeningSyncPts = Int64.min
         segmentHasVideoSample = false

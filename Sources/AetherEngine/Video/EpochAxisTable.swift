@@ -73,9 +73,12 @@ struct EpochAxisTable: Equatable, Sendable {
     /// 600 s origin: without this the reopened clock read -557 s, because nothing published the 600 s
     /// the bytes carry. The segment was cut on its own boundary, so it opens with no backoff. Unlike
     /// `record`, the openings above it stay: each still begins a run of its own.
-    mutating func markAdoptedStart(at index: Int) {
+    ///
+    /// AE#1319: `lead` is how far the segment's keyframe presents past its advertised start. AVPlayer puts
+    /// the keyframe at that start, as it does for a gate, whose shift has the same distance in it.
+    mutating func markAdoptedStart(at index: Int, lead: Double = 0) {
         guard epochs[index] == nil, let carried = carried(at: index) else { return }
-        epochs[index] = EpochAxis(presented: carried, carried: carried, isRecut: false)
+        epochs[index] = EpochAxis(presented: carried + lead, carried: carried, isRecut: false)
     }
 
     /// Record what the epoch beginning at `index` left, dropping every entry at or above it: a

@@ -18,7 +18,7 @@ private final class Collector: @unchecked Sendable {
 }
 
 @Suite("AE#1319: adopted segments report their frame times", .serialized, .timeLimit(.minutes(3)))
-struct Issue1319AdoptedFrameTimesTests {
+struct AdoptedSegmentFrameTimesTests {
 
     private struct Frame: Equatable {
         let source: CMTime, item: CMTime, segment: Int, isKeyframe: Bool
@@ -47,10 +47,10 @@ struct Issue1319AdoptedFrameTimesTests {
         }
         engine.parksSegmentsAtStop = true
         engine.stop()
-        while store.parkedBytes == 0 { try await Task.sleep(for: .milliseconds(20)) }
+        try await waitFor { store.parkedBytes > 0 }
     }
 
-    @Test("the second and the third load report what the first one muxed, under one newer epoch",
+    @Test("AE#1319: the second and the third load report what the first one muxed, under one newer epoch",
           .enabled(if: witnessExists, "run Scripts/fetch-fixtures.sh to generate the witness clip"))
     func adoptedSegmentsReport() async throws {
         let store = ParkedSegmentSessionStore()
@@ -80,7 +80,7 @@ struct Issue1319AdoptedFrameTimesTests {
         }
     }
 
-    @Test("an observer the first session did not have gets the adopted frames too",
+    @Test("AE#1319: an observer the first session did not have gets the adopted frames too",
           .enabled(if: witnessExists, "run Scripts/fetch-fixtures.sh to generate the witness clip"))
     func observerInstalledForTheSecondLoadOnly() async throws {
         let store = ParkedSegmentSessionStore()
@@ -91,7 +91,27 @@ struct Issue1319AdoptedFrameTimesTests {
         #expect(adopted.all.contains { $0.segmentIndex == 0 && $0.isKeyframe })
     }
 
-    @Test("a session that cannot park keeps no frame times",
+    @Test("AE#1319: a restarted producer reports the adopted segments again, under its own epoch",
+          .enabled(if: witnessExists, "run Scripts/fetch-fixtures.sh to generate the witness clip"))
+    func restartReportsAgain() async throws {
+        let store = ParkedSegmentSessionStore()
+        defer { store.discard(reason: "test finished") }
+        let first = makeSession(store, observer: nil)
+        try await playThroughAndPark(first, store)
+        let collector = Collector()
+        let session = makeSession(store, observer: collector)
+        _ = try session.start()
+        defer { session.stop() }
+        let last = session.segmentPlan.count - 1
+        #expect(try #require(session.provider).mediaSegment(at: last) != nil)
+        let before = try #require(collector.all.map(\.epoch).max())
+        session.requestRestart(at: last, authoritative: true)
+        try await waitFor { collector.all.contains { $0.epoch > before && $0.segmentIndex == last } }
+        let newest = try #require(collector.all.map(\.epoch).max())
+        #expect(Set(collector.all.filter { $0.epoch == newest }.map(\.segmentIndex)).isSuperset(of: 0..<last))
+    }
+
+    @Test("AE#1319: a session that cannot park keeps no frame times",
           .enabled(if: witnessExists, "run Scripts/fetch-fixtures.sh to generate the witness clip"))
     func ordinarySessionKeepsNothing() throws {
         let engine = HLSVideoEngine(url: witness, dvModeAvailable: false)

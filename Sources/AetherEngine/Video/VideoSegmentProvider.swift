@@ -974,8 +974,9 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
     /// carries below its advertised start is what moves the axis every consumer folds with.
     private let segmentPlacedHandler: (@Sendable (Int) -> Void)?
     /// AE#418 round 7: what the server made of that request. Set alongside the placed handler.
-    /// AE#1211: with the held-start offset of the bytes it served, nil when it served none.
-    private let segmentServedHandler: (@Sendable (Int, Bool, Double?) -> Void)?
+    /// AE#1211: with the held-start offset and the opening keyframe time (AE#1319) of the bytes it served,
+    /// nil when it served none.
+    private let segmentServedHandler: (@Sendable (Int, Bool, Double?, Double?) -> Void)?
     /// Sodalite#32 Phase 2: tap-fed stores can carry raw ASS event lines (the overlay renders the
     /// styling); the WebVTT rendition must serve plain text, so strip at build time.
     private let stripASSMarkupInVTT: Bool
@@ -1340,7 +1341,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         nativeSubtitleWholeProgram: Bool = false,
         currentShiftSeconds: @escaping @Sendable () -> Double = { 0 },
         segmentPlacedHandler: (@Sendable (Int) -> Void)? = nil,
-        segmentServedHandler: (@Sendable (Int, Bool, Double?) -> Void)? = nil,
+        segmentServedHandler: (@Sendable (Int, Bool, Double?, Double?) -> Void)? = nil,
         outageCloseSuppressed: Bool = false
     ) {
         self.cache = cache
@@ -2020,7 +2021,8 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
     /// can re-adopt or evict the index before the placement is measured.
     func didServeMediaSegment(index: Int, delivered: Bool) {
         guard let segmentServedHandler else { return }
-        segmentServedHandler(index, delivered, delivered ? cache.heldStartOffset(index) : nil)
+        segmentServedHandler(index, delivered, delivered ? cache.heldStartOffset(index) : nil,
+                             delivered ? cache.openingSyncSeconds(index) : nil)
     }
 
     /// AE#418 round 2: whether this request puts a segment into AVPlayer's timeline anew.

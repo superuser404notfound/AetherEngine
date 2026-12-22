@@ -75,6 +75,10 @@ struct Issue1095ParkedSessionCacheTests {
         // On a source with a 600 s origin nothing else would publish the 600 s for a fresh item.
         #expect(adopted.opening(at: 6) == EpochAxis(presented: 600, carried: 600, isRecut: false))
         #expect(adopted.opening(at: 9)?.carried == 604)
+        // AE#1319: a keyframe that presents 0.25 s past the advertised start shows that much more source.
+        var decodeAxis = table.keeping(below: 12)
+        decodeAxis.markAdoptedStart(at: 6, lead: 0.25)
+        #expect(decodeAxis.opening(at: 6) == EpochAxis(presented: 600.25, carried: 600, isRecut: false))
         // A start that already opens a run keeps its real backoff.
         var restartedThere = table.keeping(below: 12)
         restartedThere.markAdoptedStart(at: 9)

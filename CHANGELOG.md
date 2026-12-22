@@ -28,13 +28,15 @@ the public-API contract.
 - **Segments reused after a stop report their frame times (AE#1319, reported by @samimt55).** With
   `LoadOptions.retainsSessionCacheAfterStop`, the next load of the same source plays the kept segments, and its
   producer starts after them. Only the producer calls `NativeVideoFrameTimeObserver`, so the whole reused stretch
-  had no frame times. They are now kept with each segment and reported when the new session starts, on the new
-  item's axis and under its epoch.
+  had no frame times. They are now kept with each segment and reported whenever the new session starts a
+  producer, on the new item's axis and under its epoch.
 
 - **A Resume into reused segments no longer shifts the clock on open-GOP video (AE#1319).** Such a segment holds a
   few B-frames that are shown before its keyframe, and AVPlayer reports it as held from there. The placement check
   read that as a shift, so `presentationAxisMap` and `sourceTime` ran a few frames ahead of the picture until the
-  next seek (0.125 s in the report, 0.167 s on our test clip).
+  next seek (0.125 s in the report, 0.167 s on our test clip). In MP4 and other containers besides Matroska, the
+  same Resume also missed the distance between a keyframe's decode and presentation time, open GOP or not, and
+  ran about two frames or more behind the picture.
 
 - **Raw live MPEG-TS that arrives in bursts no longer stalls, on either route.** A panel that sent 10 s of media
   every 10 s was treated as continuous. The software path joined 4 s behind the newest media and moved back there

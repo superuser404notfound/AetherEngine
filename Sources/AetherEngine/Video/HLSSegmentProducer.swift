@@ -2775,7 +2775,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                         stagingPath: path,
                         byteCount: bytesWritten,
                         videoReach: takeVideoReach(forSegmentIndex: currentMuxerSegmentIndex),
-                        lineage: takeLineage(heldStartOffset: muxer.lastCutHeldStartOffsetSeconds))
+                        lineage: takeLineage(from: muxer))
             // AE#286: per-epoch head. cache.highestStoredIndex is monotonic across restarts and would
             // credit this pump with the previous epoch's production.
             pumpEpochHighestStored = max(pumpEpochHighestStored, currentMuxerSegmentIndex)
@@ -2916,7 +2916,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
 
     /// AE#1109: the lineage of the segment being adopted. The first one this producer adopts opened
     /// its epoch.
-    private func takeLineage(heldStartOffset: Double) -> SegmentLineage? {
+    private func takeLineage(from muxer: MP4SegmentMuxer) -> SegmentLineage? {
         let opensEpoch = !adoptedFirstSegment
         adoptedFirstSegment = true
         let contested = frameGrid?.bandWasContested(segment: currentMuxerSegmentIndex) ?? false
@@ -2924,7 +2924,8 @@ final class HLSSegmentProducer: @unchecked Sendable {
         segmentFrameTimes = nil
         return writtenAxis.map {
             SegmentLineage(axis: $0, opensEpoch: opensEpoch, gridContested: contested,
-                           heldStartOffsetSeconds: heldStartOffset, frameTimes: frameTimes)
+                           heldStartOffsetSeconds: muxer.lastCutHeldStartOffsetSeconds,
+                           openingSyncSeconds: muxer.lastCutOpeningSyncSeconds, frameTimes: frameTimes)
         }
     }
 
@@ -3136,7 +3137,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
             cache.adopt(index: idx, stagingPath: result.path,
                         byteCount: result.bytesWritten,
                         videoReach: takeVideoReach(forSegmentIndex: idx),
-                        lineage: takeLineage(heldStartOffset: muxer.lastCutHeldStartOffsetSeconds))
+                        lineage: takeLineage(from: muxer))
             if isLive {
                 reportLiveSegmentFinalized(index: idx, nextIndex: nil)
             } else if onSequentialSegmentFinalized != nil {
@@ -3198,12 +3199,13 @@ final class HLSSegmentProducer: @unchecked Sendable {
     /// The frame times of the segment being written, while `keepsSegmentFrameTimes`. Pump thread only.
     private var segmentFrameTimes: SegmentFrameTimes?
 
-    /// AE#1319: set before `start()` on the first producer of a session that adopted parked segments.
-    /// This producer starts past them and never muxes their frames, so it reports the kept times before
-    /// its first read. Under its own epoch: a lower one would be retired by its first muxed frame.
-    var reportsAdoptedFrameTimes = false
+    /// AE#1319: set before `start()` on every producer of a session that adopted parked segments. No
+    /// producer of it muxes their frames, so each reports the times kept with the resident segments
+    /// before its first read. Every one and not only the first, because a restart's higher epoch retires
+    /// what the one before it reported.
+    var reportsResidentFrameTimes = false
 
-    private func reportAdoptedFrameTimes() {
+    private func reportResidentFrameTimes() {
         for (index, times) in cache.residentFrameTimes() {
             if checkShouldStop() { return }
             // Resolved per segment, so a teardown that detaches the observer ends the replay.
@@ -3962,10 +3964,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
             bumpRestartCount()
         }
         rpuGapFiller?.reset()
-        if reportsAdoptedFrameTimes {
-            reportsAdoptedFrameTimes = false
-            reportAdoptedFrameTimes()
-        }
+        if reportsResidentFrameTimes { reportResidentFrameTimes() }
         if let position = positionBeforeFirstRead {
             positionBeforeFirstRead = nil
             if !checkShouldStop() { position() }
