@@ -2,6 +2,11 @@ import Testing
 import Foundation
 @testable import AetherEngine
 
+private let witness = URL(fileURLWithPath: #filePath)
+    .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    .appendingPathComponent("Fixtures/restart-witness-av.mp4")
+private let witnessExists = FileManager.default.fileExists(atPath: witness.path)
+
 /// AE#481: a standing axis outlives the stretch it was measured for.
 ///
 /// The #418 axis is published once, at the advertised start of the segment whose gate re-aimed below
@@ -165,5 +170,71 @@ struct Issue481LandingAxisTests {
             worth: 0,
             assumedBase: -9.0,
             standingAxis: 0) == nil)
+    }
+
+    /// Measured on an open-GOP HEVC clip in MP4 (24 fps, four B-frames): the first segment's keyframe leads
+    /// its decode time by 0.083 s, every later one by 0.25 s. A seek to 60 s read its picture 0.167 s ahead
+    /// of the clock until the next seek, because the two admissible answers coincide on an undisplaced
+    /// timeline.
+    @Test("a landing that rebuilt the timeline takes the keyframe lead of the segment that opened it")
+    func rebuiltLandingTakesTheKeyframeLead() {
+        func reading(rebuilt: Bool, start: Double = 57.999, standing: Double = 0) -> Double? {
+            HLSVideoEngine.landingAxisReading(
+                landingItemSeconds: 60, ranges: [(start, 90)], openingSegmentStart: 58.166,
+                worth: 0.167, assumedBase: 0, standingAxis: standing, openingHeldStartOffset: -0.167,
+                rebuiltWithLead: rebuilt)?.axis
+        }
+        #expect(reading(rebuilt: true) == 0.167)
+        // A landing AVPlayer already held rebuilt nothing.
+        #expect(reading(rebuilt: false) == nil)
+        // The axis already says it.
+        #expect(reading(rebuilt: true, standing: 0.167) == nil)
+        // A run that opens elsewhere is not this segment's.
+        #expect(reading(rebuilt: true, start: 58.166) == nil)
+    }
+
+    /// Measured on the same clip: a seek to 50.0 into the segment at 49.833 only ever reads `[50.0-57.924]`.
+    /// The base is 0.083 there, the lead the session's first segment taught it.
+    @Test("a rebuilt landing close behind a segment's start does not wait for a backfill that never comes")
+    func rebuiltLandingCloseToTheSegmentStart() {
+        func reading(landing: Double, base: Double = 0.083, rebuilt: Bool = true) -> Double? {
+            HLSVideoEngine.landingAxisReading(
+                landingItemSeconds: landing, ranges: [(landing, 57.924)], openingSegmentStart: 49.833,
+                worth: 0.167, assumedBase: base, standingAxis: 0, openingHeldStartOffset: -0.167,
+                rebuiltWithLead: rebuilt)?.axis
+        }
+        #expect(reading(landing: 50) == 0.167)
+        #expect(reading(landing: 50, rebuilt: false) == nil)
+        // Further in, AVPlayer fills the run in and the sampler reads it then.
+        #expect(reading(landing: 51) == nil)
+        // A displacement AVPlayer keeps across a seek makes the position ambiguous.
+        #expect(reading(landing: 50, base: -9) == nil)
+    }
+
+    /// The witness clip has closed GOPs, so the delivery states the 0.25 s lead of an open-GOP keyframe.
+    @Test("a quick second seek keeps the rebuilt landing's lead, and the next placement does not add it again",
+          .enabled(if: witnessExists, "run Scripts/fetch-fixtures.sh to generate the witness clip"))
+    func seekLandingLeadSurvivesASecondSeekAndDoesNotCompose() throws {
+        let engine = HLSVideoEngine(url: witness, dvModeAvailable: false)
+        _ = try engine.start()
+        defer { engine.stop() }
+        let last = engine.segmentPlan.count - 1
+        #expect(try #require(engine.provider).mediaSegment(at: last) != nil)
+        engine.handleSegmentPlaced(at: 0)
+        engine.resolveUnreadablePlacement(heldInBuffer: true, answered: true)
+        let top = engine.playlistShiftSeconds
+        let start = engine.segmentPlan[last].startSeconds
+        let carried = try #require(engine.epochAxisByIndex.carried(at: last))
+        let run = (start, start + 6)
+
+        engine.snapAxisAfterSeek(landingItemSeconds: start + 1, landingIsPlaced: false)
+        engine.recordSegmentDelivery(index: last, delivered: true, heldStartOffset: 0,
+                                     openingSyncSeconds: start + 0.25)
+        engine.snapAxisAfterSeek(landingItemSeconds: start + 2, landingIsPlaced: true, landingRange: run)
+        #expect(engine.applyLandingAxisReading(landingItemSeconds: start + 2, ranges: [run]))
+        #expect(abs(engine.playlistShiftSeconds - carried - 0.25) < 0.002)
+
+        engine.handleSegmentPlaced(at: 0)
+        #expect(abs(engine.playlistShiftSeconds - top) < 0.002)
     }
 }

@@ -147,6 +147,31 @@ struct AdoptedSegmentFrameTimesTests {
         #expect(abs(fromTop.playlistShiftSeconds - top) < 0.002)
     }
 
+    /// The witness clip has closed GOPs, so the delivery states the 0.25 s lead of an open-GOP keyframe.
+    @Test("a seek back to the adopted start still reads the keyframe lead after that segment is placed",
+          .enabled(if: witnessExists, "run Scripts/fetch-fixtures.sh to generate the witness clip"))
+    func seekBackToTheAdoptedStart() async throws {
+        let store = ParkedSegmentSessionStore()
+        defer { store.discard(reason: "test finished") }
+        try await playThroughAndPark(makeSession(store, observer: nil), store)
+        let engine = makeSession(store, start: 4.5, observer: nil)
+        _ = try engine.start()
+        defer { engine.stop() }
+        let index = try #require(engine.segmentPlan.lastIndex { $0.startSeconds <= 4.5 })
+        let start = engine.segmentPlan[index].startSeconds
+        let carried = try #require(engine.epochAxisByIndex.carried(at: index))
+        engine.handleSegmentPlaced(at: index)
+        engine.resolveUnreadablePlacement(heldInBuffer: true, answered: true)
+
+        engine.snapAxisAfterSeek(landingItemSeconds: start + 1, landingIsPlaced: false)
+        engine.handleSegmentPlaced(at: index)
+        engine.recordSegmentDelivery(index: index, delivered: true, heldStartOffset: 0,
+                                     openingSyncSeconds: start + 0.25)
+        engine.resolveUnreadablePlacement(heldInBuffer: true, answered: true)
+        #expect(engine.applyLandingAxisReading(landingItemSeconds: start + 1, ranges: [(start, start + 6)]))
+        #expect(abs(engine.playlistShiftSeconds - carried - 0.25) < 0.002)
+    }
+
     @Test("AE#1319: a session that cannot park keeps no frame times",
           .enabled(if: witnessExists, "run Scripts/fetch-fixtures.sh to generate the witness clip"))
     func ordinarySessionKeepsNothing() throws {
