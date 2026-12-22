@@ -8510,12 +8510,12 @@ public final class AetherEngine: ObservableObject {
         //
         // An item that answers nothing reads as not placed, which is the behaviour this rule had
         // before, so a failed read costs the axis and never the session.
-        let landingIsPlaced = nativeVideoSession != nil && nativeHost != nil
-            ? await avPlayerLoadedRanges().contains { clockTarget >= $0.0 && clockTarget <= $0.1 }
-            : false
+        let landingRange = nativeVideoSession != nil && nativeHost != nil
+            ? await avPlayerLoadedRanges().first { clockTarget >= $0.0 && clockTarget <= $0.1 }
+            : nil
         guard loadGeneration == loadGen, seekGeneration == seekGen else { return }
         nativeVideoSession?.snapAxisAfterSeek(
-            landingItemSeconds: clockTarget, landingIsPlaced: landingIsPlaced)
+            landingItemSeconds: clockTarget, landingIsPlaced: landingRange != nil, landingRange: landingRange)
         // AE#481: and what the landing's run carries is a READING, not the composition it inherits. A
         // seek that opens a new run at a segment written on its planned position lands on a source-true
         // stretch, which nothing else in the session ever looks at: measured on the #418 chain with the
