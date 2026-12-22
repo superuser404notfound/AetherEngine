@@ -3319,6 +3319,7 @@ extension AetherEngine {
         carryover.nextExternalOrdinal = nextExternalSubtitleOrdinal
         carryover.hostExplicitSubtitleAction = hostExplicitSubtitleAction
         carryover.activeSubtitleTrackIndex = activeSubtitleTrackIndex
+        carryover.mainCaptionTrackFedBy708 = closedCaptionTap?.mainTrackIsFedBy708 ?? false
         carryover.primarySidecarURL = (isSubtitleActive && activeSubtitleTrackIndex == nil
             && activeEmbeddedSubtitleStreamIndex < 0) ? loadedSidecarURL : nil
         carryover.primarySidecarHeaders = carryover.primarySidecarURL == nil ? nil : loadedSidecarHeaders
@@ -3368,9 +3369,10 @@ extension AetherEngine {
             postLoadSubtitleActive: isSubtitleActive
         ) {
         case .reselect(let index):
-            // A reload may run under a changed `embeddedClosedCaptionPreference`, which can take a
-            // CEA-708 service's own track away.
-            reselectEmbeddedSubtitleAfterReload(index: index, startAt: startAt)
+            // A reload may run under a changed `embeddedClosedCaptionPreference`, which can move
+            // CEA-708 text to another track.
+            reselectEmbeddedSubtitleAfterReload(index: index, startAt: startAt,
+                                                mainTrackWasFedBy708: carryover.mainCaptionTrackFedBy708)
         case .sidecar(let url):
             startSidecarDecode(url: url, httpHeaders: carryover.primarySidecarHeaders, externalTrackID: nil)
         case .clear:

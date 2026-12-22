@@ -87,6 +87,9 @@ final class ClosedCaptionTap: @unchecked Sendable {
     private var surfacedTracks: Set<Int32> = []
     /// `.prefer708`: whether 708 fed the main track's last cue. nil until the first cue. For the log.
     private var mainTrackFedBy708: Bool?
+    /// Whether 708 service 1 fed the main track's last cue. Read by a reload before the teardown,
+    /// to know which format the viewer was reading on the main track.
+    var mainTrackIsFedBy708: Bool { lock.withLock { mainTrackFedBy708 == true } }
 
     init(engine: AetherEngine, ccStreamIndex: Int32, preference: EmbeddedClosedCaptionPreference = .prefer608) {
         self.engine = engine
@@ -444,15 +447,23 @@ extension AetherEngine {
     }
 
     /// Where a subtitle selection goes after a reload, given the preference the reload runs under.
-    /// Only a selected CEA-708 service that lost its own track moves. Service 1 goes to the main
-    /// caption track: the same service feeds it under `.prefer708`, and the 608 copy of the same
-    /// programme does under `.prefer608`. Another service has no 608 counterpart, so under
-    /// `.prefer608` it returns nil and subtitles go off. Selecting the removed id instead would
-    /// read as active and never deliver a cue.
+    /// A selection moves only when its text does. Two cases:
+    ///
+    /// - A selected CEA-708 service lost its own track. Service 1 goes to the main caption track:
+    ///   the same service feeds it under `.prefer708`, and the 608 copy of the same programme does
+    ///   under `.prefer608`. Another service has no 608 counterpart, so under `.prefer608` it
+    ///   returns nil and subtitles go off.
+    /// - The main track was selected and 708 service 1 fed it (`mainTrackFedBy708`, read before the
+    ///   teardown), and the reload runs under `.both`. That text is on the service's own track now,
+    ///   and the main track carries 608 only, which a stream may not have.
+    ///
+    /// Staying on the old id in either case would read as active and never deliver a cue.
     nonisolated static func closedCaptionSelectionAfterReload(
-        _ index: Int, preference: EmbeddedClosedCaptionPreference, mainTrack: Int
+        _ index: Int, preference: EmbeddedClosedCaptionPreference, mainTrack: Int,
+        mainTrackFedBy708: Bool = false
     ) -> Int? {
         let base = cea708ClosedCaptionTrackIDBase
+        if preference == .both, mainTrackFedBy708, index == a53ClosedCaptionTrackID { return base + 1 }
         guard index > base, index <= base + 63, preference != .both else { return index }
         if index == base + 1 { return mainTrack }
         return preference == .prefer608 ? nil : index
@@ -462,12 +473,14 @@ extension AetherEngine {
     /// preference (`closedCaptionSelectionAfterReload`), or turn subtitles off when it has none.
     /// Every reload path that restores an embedded selection goes through here: the session
     /// rebuild (custom sources, audio switches) and the load-based reload (URLs). `preference` is
-    /// the loaded options' value; tests pass their own.
-    func reselectEmbeddedSubtitleAfterReload(index: Int, startAt: Double,
+    /// the loaded options' value; tests pass their own. `mainTrackWasFedBy708` is the old tap's
+    /// `mainTrackIsFedBy708`, read before the teardown.
+    func reselectEmbeddedSubtitleAfterReload(index: Int, startAt: Double, mainTrackWasFedBy708: Bool,
                                              preference: EmbeddedClosedCaptionPreference? = nil) {
         guard let target = Self.closedCaptionSelectionAfterReload(
             index, preference: preference ?? loadedOptions.embeddedClosedCaptionPreference,
-            mainTrack: demuxableClosedCaptionTrack?.id ?? Self.a53ClosedCaptionTrackID) else {
+            mainTrack: demuxableClosedCaptionTrack?.id ?? Self.a53ClosedCaptionTrackID,
+            mainTrackFedBy708: mainTrackWasFedBy708) else {
             clearSubtitle()
             return
         }

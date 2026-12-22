@@ -22,7 +22,7 @@ the public-API contract.
   708 carries no text; `.prefer608` reads 608 only, as before; `.both` lists the two formats as separate tracks,
   with a 708 service at `cea708ClosedCaptionTrackIDBase` plus its service number. Text only: colours, fonts and
   positions are not applied. Korean text (EUC-KR) and Unicode are both read. A reload that changes the option
-  moves a selected 708 service to the track that carries its text. `aetherctl play --cc 608|708|both`
+  moves a selection that 708 feeds to the track that carries that text. `aetherctl play --cc 608|708|both`
   sets the option. See [formats.md › In-band CEA-708 closed captions](docs/formats.md#in-band-cea-708-closed-captions).
 
 ### Changed

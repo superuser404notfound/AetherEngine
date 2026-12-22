@@ -304,7 +304,83 @@ struct EmbeddedClosedCaptionPreferenceTests {
         #expect(moved(base + 2, .prefer608) == nil)
         // Anything that is not a 708 service track is left alone.
         #expect(moved(main, .prefer608) == main)
+        #expect(moved(main, .both) == main)
         #expect(moved(3, .prefer708) == 3)
+    }
+
+    @Test("After a reload to both, a selected main track that CEA-708 fed follows that text to service 1's track")
+    func reloadToBothMovesAMainTrackFedBy708() {
+        let base = AetherEngine.cea708ClosedCaptionTrackIDBase
+        let main = Int(Self.mainID)
+        let moved = { (index: Int, preference: EmbeddedClosedCaptionPreference, fedBy708: Bool) in
+            AetherEngine.closedCaptionSelectionAfterReload(
+                index, preference: preference, mainTrack: main, mainTrackFedBy708: fedBy708)
+        }
+        #expect(moved(main, .both, true) == base + 1)
+        // 608 fed it: the main track still carries that text under `.both`.
+        #expect(moved(main, .both, false) == main)
+        // The main track keeps the text under the other two values, whichever format fed it.
+        #expect(moved(main, .prefer708, true) == main)
+        #expect(moved(main, .prefer608, true) == main)
+        // A demuxable caption stream and other subtitle streams are not the A/53 main track.
+        #expect(moved(3, .both, true) == 3)
+        #expect(moved(base + 2, .both, true) == base + 2)
+    }
+
+    @Test("A stream with only CEA-708 keeps its captions through a reload from prefer708 to both")
+    func reloadToBothKeepsCaptionsOnA708OnlyStream() async throws {
+        let base = AetherEngine.cea708ClosedCaptionTrackIDBase
+        let (engine, tap) = try makeTap(.prefer708)
+        engine.loadedURL = URL(fileURLWithPath: "/synthetic.ts")
+        engine.selectSubtitleTrack(index: Int(Self.mainID), startAt: 0)
+        Feeder(tap).caption708("BEFORE THE RELOAD", at: 1.0)
+        try await waitFor { engine.subtitleCues.contains { $0.text == "BEFORE THE RELOAD" } }
+        let carryover = engine.captureSubtitleSessionCarryover()
+        #expect(carryover.activeSubtitleTrackIndex == Int(Self.mainID))
+        #expect(carryover.mainCaptionTrackFedBy708)
+
+        // The reload: a new session and a new tap under `.both`, then the selection is restored.
+        engine.resetClosedCaptionStateForSessionStart(preference: .both)
+        let reloaded = ClosedCaptionTap(engine: engine, ccStreamIndex: Self.mainID, preference: .both)
+        engine.closedCaptionTap = reloaded
+        engine.reselectEmbeddedSubtitleAfterReload(
+            index: Int(Self.mainID), startAt: 0, mainTrackWasFedBy708: carryover.mainCaptionTrackFedBy708,
+            preference: .both)
+        #expect(engine.activeSubtitleTrackIndex == base + 1)
+        Feeder(reloaded).caption708("AFTER THE RELOAD", at: 2.0)
+        try await waitFor { engine.subtitleCues.contains { $0.text == "AFTER THE RELOAD" } }
+    }
+
+    @Test("A selection restored from a parked snapshot brings along which format fed the main track")
+    func parkedSnapshotCarriesTheMainTrackSource() {
+        var parked = SubtitleSessionCarryover()
+        parked.activeSubtitleTrackIndex = Int(Self.mainID)
+        parked.mainCaptionTrackFedBy708 = true
+        // The live session lost its selection in the background; the parked one is restored.
+        let merged = AetherEngine.mergedSubtitleCarryover(live: SubtitleSessionCarryover(), snapshot: parked)
+        #expect(merged.activeSubtitleTrackIndex == Int(Self.mainID))
+        #expect(merged.mainCaptionTrackFedBy708)
+        // A live selection wins, with its own answer.
+        var live = SubtitleSessionCarryover()
+        live.activeSubtitleTrackIndex = 3
+        #expect(AetherEngine.mergedSubtitleCarryover(live: live, snapshot: parked).mainCaptionTrackFedBy708 == false)
+    }
+
+    @Test("A main track that CEA-608 fed stays selected through a reload from prefer708 to both")
+    func reloadToBothLeavesAMainTrackFedBy608() async throws {
+        let (engine, tap) = try makeTap(.prefer708)
+        engine.loadedURL = URL(fileURLWithPath: "/synthetic.ts")
+        engine.selectSubtitleTrack(index: Int(Self.mainID), startAt: 0)
+        Feeder(tap).caption608("FROM 608", at: 1.0)
+        try await waitFor { engine.subtitleCues.contains { $0.text == "FROM 608" } }
+        let carryover = engine.captureSubtitleSessionCarryover()
+        #expect(carryover.mainCaptionTrackFedBy708 == false)
+        engine.resetClosedCaptionStateForSessionStart(preference: .both)
+        engine.closedCaptionTap = ClosedCaptionTap(engine: engine, ccStreamIndex: Self.mainID, preference: .both)
+        engine.reselectEmbeddedSubtitleAfterReload(
+            index: Int(Self.mainID), startAt: 0, mainTrackWasFedBy708: carryover.mainCaptionTrackFedBy708,
+            preference: .both)
+        #expect(engine.activeSubtitleTrackIndex == Int(Self.mainID))
     }
 
     @Test("A reload under prefer708 leaves service 1's selection on the main track, where its cues arrive")
@@ -318,7 +394,8 @@ struct EmbeddedClosedCaptionPreferenceTests {
         }
         engine.resetClosedCaptionStateForSessionStart(preference: .prefer708)
         engine.closedCaptionTap = tap
-        engine.reselectEmbeddedSubtitleAfterReload(index: base + 1, startAt: 0, preference: .prefer708)
+        engine.reselectEmbeddedSubtitleAfterReload(
+            index: base + 1, startAt: 0, mainTrackWasFedBy708: false, preference: .prefer708)
         #expect(engine.activeSubtitleTrackIndex == Int(Self.mainID))
         Feeder(tap).caption708("AFTER THE RELOAD", at: 1.0)
         try await waitFor { engine.subtitleCues.contains { $0.text == "AFTER THE RELOAD" } }
@@ -331,7 +408,8 @@ struct EmbeddedClosedCaptionPreferenceTests {
         engine.loadedURL = URL(fileURLWithPath: "/synthetic.ts")
         #expect(engine.subtitleTracks.isEmpty)
         engine.reselectEmbeddedSubtitleAfterReload(
-            index: AetherEngine.cea708ClosedCaptionTrackIDBase + 1, startAt: 0, preference: .prefer708)
+            index: AetherEngine.cea708ClosedCaptionTrackIDBase + 1, startAt: 0, mainTrackWasFedBy708: false,
+            preference: .prefer708)
         #expect(engine.activeSubtitleTrackIndex == Int(Self.mainID))
         #expect(engine.subtitleDrainTargets[.primary] == nil)
         Feeder(tap).caption708("LISTED LATER", at: 1.0)
@@ -348,7 +426,8 @@ struct EmbeddedClosedCaptionPreferenceTests {
         engine.selectSubtitleTrack(index: base + 2, startAt: 0)
         #expect(engine.activeSubtitleTrackIndex == base + 2)
         engine.resetClosedCaptionStateForSessionStart(preference: .prefer608)
-        engine.reselectEmbeddedSubtitleAfterReload(index: base + 2, startAt: 0, preference: .prefer608)
+        engine.reselectEmbeddedSubtitleAfterReload(
+            index: base + 2, startAt: 0, mainTrackWasFedBy708: false, preference: .prefer608)
         #expect(engine.activeSubtitleTrackIndex == nil)
         #expect(engine.isSubtitleActive == false)
     }

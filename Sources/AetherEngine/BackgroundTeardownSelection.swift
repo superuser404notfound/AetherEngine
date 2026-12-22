@@ -68,6 +68,7 @@ extension AetherEngine {
         merged.nextExternalOrdinal = max(live.nextExternalOrdinal, snapshot.nextExternalOrdinal)
         if live.activeSubtitleTrackIndex == nil, live.primarySidecarURL == nil {
             merged.activeSubtitleTrackIndex = snapshot.activeSubtitleTrackIndex
+            merged.mainCaptionTrackFedBy708 = snapshot.mainCaptionTrackFedBy708
             merged.primarySidecarURL = snapshot.primarySidecarURL
             merged.primarySidecarHeaders = snapshot.primarySidecarHeaders
             // The ordinal is the active pick's mapping through the rendition table, so it travels
