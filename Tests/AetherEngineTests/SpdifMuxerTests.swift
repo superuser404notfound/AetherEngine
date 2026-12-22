@@ -295,7 +295,13 @@ struct SpdifMuxerTests {
         #expect(HDMIClockVerdict.judge(cycles: 0, movedCycles: 0) == .unknown)
         #expect(HDMIClockVerdict.judge(cycles: HDMIClockVerdict.cyclesNeeded - 1, movedCycles: 0) == .unknown)
         #expect(HDMIClockVerdict.judge(cycles: HDMIClockVerdict.cyclesNeeded, movedCycles: 0) == .timeSync)
-        #expect(HDMIClockVerdict.judge(cycles: 1, movedCycles: 1) == .hdmi)
+        #expect(HDMIClockVerdict.judge(cycles: HDMIClockVerdict.movedCyclesNeeded,
+                                       movedCycles: HDMIClockVerdict.movedCyclesNeeded) == .hdmi)
+        #expect(HDMIClockVerdict.judge(cycles: 1, movedCycles: 1) == .unknown)
+        #expect(HDMIClockVerdict.judge(cycles: 20, movedCycles: 1) == .timeSync, "one odd cycle proves nothing")
+        #expect(HDMIClockVerdict.moved(rateScalar: 1.0000023))
+        #expect(!HDMIClockVerdict.moved(rateScalar: 1))
+        #expect(!HDMIClockVerdict.moved(rateScalar: 0), "an unset scalar")
     }
 
     @Test("the load option asks for DTS-HD over eight channels")

@@ -10,21 +10,28 @@ enum HDMIClockVerdict: Equatable, Sendable {
     /// Too few render cycles to tell.
     case unknown
 
-    /// Enough cycles to call the time-sync clock. On the HDMI clock the rate moves from the first ones on.
+    /// Enough cycles to call the time-sync clock.
     static let cyclesNeeded = 8
+    /// On the HDMI clock the rate moves from the first cycles on. One odd cycle alone proves nothing.
+    static let movedCyclesNeeded = 3
 
-    /// `movedCycles` counts the cycles whose `AudioTimeStamp.mRateScalar` was not exactly 1. The time-sync
-    /// clock reports exactly 1 in every cycle, the HDMI clock a few millionths beside it.
+    /// `movedCycles` counts the cycles that `moved` said yes to.
     static func judge(cycles: Int, movedCycles: Int) -> HDMIClockVerdict {
-        if movedCycles > 0 { return .hdmi }
+        if movedCycles >= movedCyclesNeeded { return .hdmi }
         return cycles >= cyclesNeeded ? .timeSync : .unknown
+    }
+
+    /// The time-sync clock reports an `AudioTimeStamp.mRateScalar` of exactly 1 in every cycle, the HDMI
+    /// clock a few millionths beside it.
+    static func moved(rateScalar: Double) -> Bool {
+        rateScalar != 1 && abs(rateScalar - 1) < 0.001
     }
 }
 
 #if os(tvOS)
 /// Runs a silent Remote IO unit until the clock is known.
 enum HDMIClockCheck {
-    private static let timeoutSeconds = 0.6
+    private static let timeoutSeconds = 1.0
 
     private final class Counter: Sendable {
         let state = OSAllocatedUnfairLock(initialState: (cycles: 0, moved: 0))
@@ -34,9 +41,10 @@ enum HDMIClockCheck {
         }
     }
 
-    /// Blocks on the audio server and on up to 0.6 s of cycles, so it runs off the caller's actor.
+    /// Blocks on the audio server and on up to a second of cycles, so it runs off the caller's actor.
     @concurrent
-    static func run(channels: Int, sampleRate: Double) async -> HDMIClockVerdict {
+    static func run(channels: Int, sampleRate: Double,
+                    stillCurrent: @MainActor @Sendable () -> Bool) async -> HDMIClockVerdict {
         var description = AudioComponentDescription(
             componentType: kAudioUnitType_Output, componentSubType: kAudioUnitSubType_RemoteIO,
             componentManufacturer: kAudioUnitManufacturer_Apple, componentFlags: 0, componentFlagsMask: 0)
@@ -57,10 +65,12 @@ enum HDMIClockCheck {
             mBytesPerPacket: bytesPerFrame, mFramesPerPacket: 1, mBytesPerFrame: bytesPerFrame,
             mChannelsPerFrame: UInt32(channels), mBitsPerChannel: 16, mReserved: 0)
         var callback = AURenderCallbackStruct(inputProc: { refCon, _, timeStamp, _, _, ioData in
-            let moved = timeStamp.pointee.mRateScalar != 1
-            Unmanaged<Counter>.fromOpaque(refCon).takeUnretainedValue().state.withLockIfAvailable {
-                $0.cycles += 1
-                if moved { $0.moved += 1 }
+            if timeStamp.pointee.mFlags.contains(.rateScalarValid) {
+                let moved = HDMIClockVerdict.moved(rateScalar: timeStamp.pointee.mRateScalar)
+                Unmanaged<Counter>.fromOpaque(refCon).takeUnretainedValue().state.withLockIfAvailable {
+                    $0.cycles += 1
+                    if moved { $0.moved += 1 }
+                }
             }
             if let ioData {
                 for buffer in UnsafeMutableAudioBufferListPointer(ioData) {
@@ -75,7 +85,7 @@ enum HDMIClockCheck {
                                    UInt32(MemoryLayout<AURenderCallbackStruct>.size)) == noErr,
               AudioUnitInitialize(unit) == noErr, AudioOutputUnitStart(unit) == noErr else { return .unknown }
         let deadline = Date().addingTimeInterval(timeoutSeconds)
-        while counter.verdict == .unknown, Date() < deadline {
+        while counter.verdict == .unknown, Date() < deadline, await stillCurrent() {
             try? await Task.sleep(nanoseconds: 20_000_000)
         }
         return counter.verdict

@@ -2448,9 +2448,10 @@ extension AetherEngine {
 
     private func prepareBitstreamTransport(_ transport: BitstreamTransport, generation: UInt64) async -> Bool {
         bitstreamPrepareInFlight = true
+        bitstreamPrepareGeneration = generation
         if transport.channels > 2 { bitstreamWideTransportTouchedAt = Date() }
         let ready = await BitstreamOutput.prepare(
-            transport, namesMediaClock: BitstreamPassthroughPolicy.mediaClockRequested(by: loadedOptions)
+            transport, namesMediaClock: BitstreamPassthroughPolicy.mediaClockRequested(by: loadedOptions), load: generation
         ) { [weak self] in self?.loadGeneration == generation }
         bitstreamPrepareInFlight = false
         if transport.channels > 2 { bitstreamWideTransportTouchedAt = Date() }
@@ -2484,6 +2485,13 @@ extension AetherEngine {
     /// Rules on Continuous Audio Connection for this load (`BitstreamOutput.continuousAudioIsOn`), before
     /// anything reads the policy. Not during the MAT detour, whose own link reads like the setting.
     func resolveBitstreamContinuousAudio() async {
+        // A title stopped during its Atmos clip leaves the output in MAT and its prepare unwinding. Without
+        // the wait this load would skip the question below, read the 32 channels as the setting and decode.
+        let deadline = Date().addingTimeInterval(3)
+        while loadedOptions.sendsAnyBitstream, bitstreamPrepareInFlight,
+              bitstreamPrepareGeneration != loadGeneration, Date() < deadline {
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
         guard loadedOptions.sendsAnyBitstream, !loadedOptions.isLive, !bitstreamPrepareInFlight,
               !bitstreamContinuousAudioCheckRunning, BitstreamOutput.routeIsHDMI else { return }
         bitstreamContinuousAudioCheckRunning = true
