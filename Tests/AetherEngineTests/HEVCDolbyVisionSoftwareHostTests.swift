@@ -31,7 +31,7 @@ struct HEVCDolbyVisionSoftwareHostTests {
     }
 
     /// `AETHER_DV_PULSE_DIR`: the clips of `Probes/DolbyVisionPulse/Scripts/build.sh`, and any
-    /// 8.4 and Profile 5 file as `p84.mp4` and `p5.mp4`.
+    /// 8.4 and Profile 5 file as `p84.mp4` and `p5.mp4`, AV1 10.4 and 10.0 as `av1_104.mp4` and `av1_100.mp4`.
     static let clips = ProcessInfo.processInfo.environment["AETHER_DV_PULSE_DIR"]
 
     final class Seen: @unchecked Sendable {
@@ -99,5 +99,33 @@ struct HEVCDolbyVisionSoftwareHostTests {
         let without = try decode(name, dolbyVision: false)
         #expect(without.withRPU == 0)
         #expect(without.onSurface == 0)
+    }
+
+    @Test("AV1 10.0 and 10.4 frames carry the RPU through dav1d",
+          .enabled(if: clips != nil), .timeLimit(.minutes(3)), arguments: ["av1_104.mp4", "av1_100.mp4"])
+    func av1FramesCarryTheRPU(_ name: String) throws {
+        let demuxer = Demuxer()
+        try demuxer.open(url: URL(fileURLWithPath: try #require(Self.clips)).appendingPathComponent(name))
+        defer { demuxer.close() }
+        let stream = try #require(demuxer.stream(at: demuxer.videoStreamIndex))
+        let decoder = SoftwareVideoDecoder()
+        let seen = Seen()
+        try decoder.open(stream: stream) { buffer, _, _ in seen.take(buffer) }
+        while let packet = try demuxer.readPacket() {
+            var owned: UnsafeMutablePointer<AVPacket>? = packet
+            if packet.pointee.stream_index == demuxer.videoStreamIndex { decoder.decode(packet: packet) }
+            av_packet_free(&owned)
+        }
+        decoder.close()
+        print("[pulse] \(name): frames \(seen.frames), rpu \(seen.withRPU), surface \(seen.onSurface), compat "
+              + "\(seen.compatibility), types \(seen.types), primaries \(seen.primaries)")
+        #expect(seen.frames > 50)
+        #expect(seen.withRPU == seen.frames)
+        #expect(seen.onSurface == seen.frames)
+        #expect(seen.compatibility.isEmpty)
+        if name == "av1_100.mp4" {
+            #expect(seen.primaries.isEmpty)
+            #expect(seen.types == [kCVPixelFormatType_420YpCbCr10BiPlanarFullRange])
+        }
     }
 }

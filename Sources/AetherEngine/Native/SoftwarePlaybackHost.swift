@@ -444,7 +444,7 @@ final class SoftwarePlaybackHost {
     /// session opens. Read by the engine after `load` for `AetherEngine.dynamicRangeState`.
     private(set) var presentedVideoFormat: VideoFormat = .sdr
 
-    /// Whether `decoder` puts an AV1 Profile 10.1 RPU on the frames it decodes from `stream`. Both AV1
+    /// Whether `decoder` puts an AV1 Profile 10 RPU on the frames it decodes from `stream`. Both AV1
     /// decoders do, under the same tests they open with: VideoToolbox where it decodes AV1
     /// (`HardwareVideoDecoder.decodesAV1DolbyVision`), libavcodec everywhere else and under
     /// `decodesAV1DolbyVisionInSoftware`. `attachEnabled` off leaves every frame without one.
@@ -455,7 +455,7 @@ final class SoftwarePlaybackHost {
         guard AV1DolbyVisionRPU.attachEnabled else { return false }
         switch decoder {
         case is HardwareVideoDecoder: return HardwareVideoDecoder.decodesAV1DolbyVision(stream: stream)
-        case is SoftwareVideoDecoder: return AV1DolbyVisionRPU.carriesProfile10_1(stream: stream)
+        case is SoftwareVideoDecoder: return AV1DolbyVisionRPU.kind(stream: stream) != nil
         default: return false
         }
     }

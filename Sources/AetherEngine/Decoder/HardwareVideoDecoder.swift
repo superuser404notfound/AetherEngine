@@ -49,11 +49,12 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
     private var streamProfile = AV_PROFILE_UNKNOWN
     private var reportedPixelBufferType: OSType = 0
 
-    /// AV1 Dolby Vision Profile 10.1 (`decodesAV1DolbyVision`): every frame gets the RPU of its temporal
+    /// AV1 Dolby Vision (`decodesAV1DolbyVision`): every frame gets the RPU of its temporal
     /// unit attached (`AV1DolbyVisionRPU`), passed from `decode` to the output callback by presentation
     /// time rather than as the frame refcon, so a frame VideoToolbox drops costs a missing attachment,
     /// never an over-release.
-    private var attachesAV1DolbyVisionRPU = false
+    private var av1DolbyVision: AV1DolbyVisionRPU.Kind?
+    private var attachesAV1DolbyVisionRPU: Bool { av1DolbyVision != nil }
     private let rpuFrameCopier = FrameCopier()
     private let rpuTable = AV1DolbyVisionRPUTable(logPrefix: "[HardwareVideoDecoder]")
 
@@ -68,13 +69,13 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
     /// A17 Pro on) and the platform is not holding it back (tvOS, AE#1144).
     static var canDecodeAV1InHardware: Bool { VTCapabilityProbe.av1HardwareUsable }
 
-    /// AV1 Dolby Vision Profile 10.1 on hardware that decodes AV1: the one AV1 stream this decoder
-    /// opens, since Dolby Vision display management needs its RPU on the decoded frame, which only a
+    /// AV1 Dolby Vision 10.1 and 10.4 on hardware that decodes AV1: the only AV1 streams this decoder
+    /// opens (10.0 stays with dav1d, VideoToolbox's range and tags for it are unmeasured), since Dolby Vision display management needs its RPU on the decoded frame, which only a
     /// host that decodes the frame itself can put there. Elsewhere, and with
     /// `AetherEngine.decodesAV1DolbyVisionInSoftware`, `SoftwareVideoDecoder` attaches it.
     static func decodesAV1DolbyVision(stream: UnsafeMutablePointer<AVStream>) -> Bool {
         canDecodeAV1InHardware && !AV1DolbyVisionRPU.softwareDecodeForced
-            && AV1DolbyVisionRPU.carriesProfile10_1(stream: stream)
+            && [.hdr10Base, .hlgBase].contains(AV1DolbyVisionRPU.kind(stream: stream))
     }
 
     /// Skip pre-seek RASL frames to avoid the "fast forward" effect; decoded for reference but not delivered.
@@ -450,11 +451,11 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         session = createdSession
         beginSessionLocked()
 
-        attachesAV1DolbyVisionRPU = Self.decodesAV1DolbyVision(stream: stream)
+        av1DolbyVision = Self.decodesAV1DolbyVision(stream: stream) ? AV1DolbyVisionRPU.kind(stream: stream) : nil
         guard logsOpen else { return }
         EngineLog.emit(
             "[HardwareVideoDecoder] opened \(codecName) \(width)x\(height) "
-            + (attachesAV1DolbyVisionRPU ? "Dolby Vision 10.1 (RPU attached per frame) " : "")
+            + (av1DolbyVision.map { "Dolby Vision \($0.label) (RPU attached per frame) " } ?? "")
             + (hevcDolbyVision.map { "Dolby Vision \($0.label) " } ?? "")
             + "\(use10Bit ? "10-bit" : "8-bit") "
             + "transfer=\(codecpar.pointee.color_trc.rawValue)",
@@ -1157,7 +1158,7 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
             yCbCrMatrix: colorMatrix,
             pixelAspectRatio: pixelAspectRatio,
             hdr10: currentStaticHDR10())
-        if attachesAV1DolbyVisionRPU {
+        if let av1DolbyVision {
             // On VideoToolbox's own output buffer the attachment is set but never reaches the panel: viewed
             // on the built-in XDR display, switching the RPU off and on changed nothing, and neither did the
             // layer's dynamic range, while the same RPU on a copy in a pool of our own was visibly applied
@@ -1165,7 +1166,7 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
             // unless the normalizer already handed back one of its own.
             outputBuffer = AV1DolbyVisionRPUTable.attachingToOwnedOutput(
                 AV1DolbyVisionRPU.attachEnabled ? rpu : nil,
-                normalized: outputBuffer, original: imageBuffer, copyOriginal: rpuFrameCopier.copy)
+                normalized: outputBuffer, original: imageBuffer, kind: av1DolbyVision, copyOriginal: rpuFrameCopier.copy)
         }
 
         reportDecodedFormat(outputBuffer)

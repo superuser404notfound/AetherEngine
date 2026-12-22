@@ -26,12 +26,46 @@ enum AV1DolbyVisionRPU {
     /// Backs `AetherEngine.decodesAV1DolbyVisionInSoftware`. Read when a session opens its decoder.
     nonisolated(unsafe) static var softwareDecodeForced = false
 
-    /// AV1 Dolby Vision Profile 10.1, the profile whose RPU this route attaches. 10.0 has no base layer
-    /// to present and the HLG base of 10.4 is unmeasured, so both keep the plain libavcodec path.
-    static func carriesProfile10_1(stream: UnsafeMutablePointer<AVStream>) -> Bool {
+    /// The Profile 10 streams whose RPU this route attaches. 10.2 (SDR base) keeps the plain path.
+    enum Kind: Equatable {
+        /// 10.1, HDR10 base.
+        case hdr10Base
+        /// 10.4, HLG base.
+        case hlgBase
+        /// 10.0, IPT without a base layer: the AV1 twin of HEVC Profile 5.
+        case ipt
+
+        var label: String {
+            switch self {
+            case .hdr10Base: return "10.1"
+            case .hlgBase: return "10.4"
+            case .ipt: return "10.0"
+            }
+        }
+
+        /// VideoToolbox sets the compatibility ID on an HEVC 8.1 frame and leaves it off 8.4 and 5.
+        var compatibilityID: String? { self == .hdr10Base ? DoviDisplayMetadata.profile81CompatibilityID : nil }
+    }
+
+    static func kind(stream: UnsafeMutablePointer<AVStream>) -> Kind? {
         guard let codecpar = stream.pointee.codecpar, codecpar.pointee.codec_id == AV_CODEC_ID_AV1,
-              let dv = AetherEngine.dvConfig(stream: stream) else { return false }
-        return dv.profile == 10 && dv.blCompatID == 1
+              let dv = AetherEngine.dvConfig(stream: stream), dv.profile == 10 else { return nil }
+        switch dv.blCompatID {
+        case 0: return .ipt
+        case 1: return .hdr10Base
+        case 4: return .hlgBase
+        default: return nil
+        }
+    }
+
+    /// An IPT frame goes out as VideoToolbox tags Profile 5: PQ, without primaries, matrix or colour space.
+    /// With a YCbCr tag on it the compositor reads the IPT as YCbCr, which is the green and purple picture.
+    static func tagAsIPT(_ buffer: CVImageBuffer) {
+        CVBufferRemoveAttachment(buffer, kCVImageBufferColorPrimariesKey)
+        CVBufferRemoveAttachment(buffer, kCVImageBufferYCbCrMatrixKey)
+        CVBufferRemoveAttachment(buffer, kCVImageBufferCGColorSpaceKey)
+        CVBufferSetAttachment(buffer, kCVImageBufferTransferFunctionKey,
+                              kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ, .shouldPropagate)
     }
 
     /// The attachment payload for the temporal unit in `data`, or nil when it carries no Dolby
@@ -171,6 +205,7 @@ final class AV1DolbyVisionRPUTable: @unchecked Sendable {
         _ rpu: Data?,
         normalized: CVPixelBuffer,
         original: CVPixelBuffer,
+        kind: AV1DolbyVisionRPU.Kind = .hdr10Base,
         copyOriginal: (CVPixelBuffer) -> CVPixelBuffer?
     ) -> CVPixelBuffer {
         let output: CVPixelBuffer
@@ -180,25 +215,28 @@ final class AV1DolbyVisionRPUTable: @unchecked Sendable {
             guard let copy = copyOriginal(original), copy !== original else { return original }
             output = copy
         }
-        attach(rpu, to: output)
+        attach(rpu, to: output, kind: kind)
         return output
     }
 
     /// The two keys VideoToolbox sets on a frame it decodes as HEVC Dolby Vision, on the buffer and
     /// its IOSurface, as it sets them. Cleared on a frame without an RPU: output buffers are recycled
     /// from a pool, and a stale RPU would grade the frame with another frame's metadata.
-    static func attach(_ rpu: Data?, to buffer: CVImageBuffer) {
+    static func attach(_ rpu: Data?, to buffer: CVImageBuffer, kind: AV1DolbyVisionRPU.Kind = .hdr10Base) {
+        if kind == .ipt { AV1DolbyVisionRPU.tagAsIPT(buffer) }
         let rpuKey = DoviDisplayMetadata.rpuDataKey as CFString
         let compatibilityKey = DoviDisplayMetadata.compatibilityIDKey as CFString
-        let compatibilityID = DoviDisplayMetadata.profile81CompatibilityID as CFString
+        let compatibilityID = kind.compatibilityID as CFString?
         let surface = CVPixelBufferGetIOSurface(buffer)?.takeUnretainedValue()
         if let rpu {
             // A CFString, never a number: tvOS parses it with CFStringGetIntValue (DoviDisplayMetadata).
             CVBufferSetAttachment(buffer, rpuKey, rpu as CFData, .shouldPropagate)
-            CVBufferSetAttachment(buffer, compatibilityKey, compatibilityID, .shouldPropagate)
+            if let compatibilityID {
+                CVBufferSetAttachment(buffer, compatibilityKey, compatibilityID, .shouldPropagate)
+            }
             if let surface {
                 IOSurfaceSetValue(surface, rpuKey, rpu as CFData)
-                IOSurfaceSetValue(surface, compatibilityKey, compatibilityID)
+                if let compatibilityID { IOSurfaceSetValue(surface, compatibilityKey, compatibilityID) }
             }
         } else {
             CVBufferRemoveAttachment(buffer, rpuKey)
