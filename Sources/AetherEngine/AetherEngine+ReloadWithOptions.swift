@@ -340,9 +340,9 @@ public enum SessionReloadRefusal: String, Sendable, Equatable, CustomStringConve
     /// A custom `IOReader` source that reported itself non-seekable. The rebuild reopens the
     /// retained reader at the current position, which a forward-only origin cannot serve.
     case customSourceNotSeekable
-    /// AE#461: the correction would move the session onto the software path, and this source's only
-    /// signal is IPT-PQ-c2 (HEVC Profile 5, AV1 Profile 10.0), which has no compatible base layer.
-    /// The software decoders hand that signal on as YCbCr, so the picture would render green/purple.
+    /// AE#461: the correction would move the session onto the software path, and this source is
+    /// Dolby Vision without a base layer that it cannot show there: Profile 20, or a Profile 5 VideoToolbox
+    /// does not open on the software host. The picture would render green and purple.
     /// Reached only from `reloadAtCurrentPosition(applying:)`, and only when the proposal moves a
     /// native session across; a session already on the software path is not moved by it.
     case softwarePathCannotRepresentSource
