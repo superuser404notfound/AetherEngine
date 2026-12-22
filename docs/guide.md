@@ -861,6 +861,7 @@ The two differ by a shift that changes at every restart of the engine's repackag
 The frame observer is called once per packaged video frame, with both axes at once.
 
 - It runs on the producer's pump thread, in **decode** order. With B-frames, `source` is therefore not monotonic: sort before using it as a list of frame boundaries.
+- With [`retainsSessionCacheAfterStop`](api.md#keeping-the-segment-cache-across-a-stop) a load can reuse segments an earlier session packaged. Their frames are reported in one burst whenever that session starts a producer, so your table covers them.
 - `epoch` rises strictly and process-wide. A restart and a `load()` both continue the sequence. So "a higher epoch retires my older entries" separates one item's frames from the next.
 
 ### Per-frame HDR metadata

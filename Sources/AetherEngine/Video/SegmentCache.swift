@@ -657,6 +657,14 @@ final class SegmentCache: @unchecked Sendable {
         return (moved.count, adoptedBytes)
     }
 
+    /// AE#1319: the frame times kept with the resident segments, in index order.
+    func residentFrameTimes() -> [(index: Int, times: SegmentFrameTimes)] {
+        condition.lock()
+        defer { condition.unlock() }
+        return lineages.compactMap { index, lineage in lineage.frameTimes.map { (index, $0) } }
+            .sorted { $0.0 < $1.0 }
+    }
+
     /// Where the first producer of a session that adopts parked segments starts: the first index at or
     /// after `start` that neither holds a segment nor is a hole the old pumps folded over. Never past
     /// the last segment, so a fully parked title still has a producer that reaches the end.
@@ -1351,13 +1359,20 @@ final class SegmentCache: @unchecked Sendable {
         return foldCounts[index] ?? 0
     }
 
-    /// AE#1211: the audio lead-in of the segment stored at `index`, nil when none is stored or its
-    /// producer stated no lineage (live, or an unresolved time base).
-    func audioLeadIn(_ index: Int) -> Double? {
+    /// The held-start offset of the segment stored at `index` (`SegmentLineage.heldStartOffsetSeconds`),
+    /// nil when none is stored or its producer stated no lineage (live, or an unresolved time base).
+    func heldStartOffset(_ index: Int) -> Double? {
         condition.lock()
         defer { condition.unlock() }
         guard entries[index] != nil else { return nil }
-        return lineages[index]?.audioLeadInSeconds
+        return lineages[index]?.heldStartOffsetSeconds
+    }
+
+    /// `SegmentLineage.openingSyncSeconds` of the segment stored at `index`.
+    func openingSyncSeconds(_ index: Int) -> Double? {
+        condition.lock()
+        defer { condition.unlock() }
+        return entries[index] == nil ? nil : lineages[index]?.openingSyncSeconds
     }
 
     /// AE#412: what the stored segment at `index` offers a cold arrival, or nil when nothing was
@@ -1981,10 +1996,18 @@ struct SegmentLineage: Equatable, Sendable {
     /// AE#1273: the frame grid's band reached to within two source ticks of half a slot from its slot, where
     /// a producer restarted at this segment may take the neighbouring slot. Not what another producer would write there.
     var gridContested = false
-    /// AE#1211: how far after its first video frame this segment's first audio sample presents, never
-    /// negative, the host's audio delay included. AVPlayer reports a run as held from where both
-    /// tracks have samples, so a run that opens on this segment reads that much late in
-    /// `loadedTimeRanges`. Kept here so it travels with the bytes it describes: re-adopted, parked
-    /// and restored, and evicted with them. Not part of what makes two segments one run.
-    var audioLeadInSeconds: Double = 0
+    /// Where `loadedTimeRanges` starts for a run that opens on this segment, against the keyframe the
+    /// segment opens with, the host's audio delay included. AVPlayer reports a run as held from where
+    /// both tracks have samples: after the keyframe when the audio starts late (AE#1211), before it when
+    /// an open GOP's leading pictures and the audio start earlier (AE#1319). Kept here so it travels
+    /// with the bytes it describes: re-adopted, parked and restored, and evicted with them. Not part of
+    /// what makes two segments one run.
+    var heldStartOffsetSeconds: Double = 0
+    /// AE#1319: where the keyframe this segment opens with presents, in item seconds, nil when it opens
+    /// on none. Past the advertised start on a plan cut on decode times (every container but Matroska),
+    /// and AVPlayer puts the keyframe AT that start, so a run opening here shows that much more source.
+    var openingSyncSeconds: Double?
+    /// AE#1319: the frame times this segment was reported with, for the session that adopts it after a
+    /// park. nil unless the session can park. Not part of what makes two segments one run.
+    var frameTimes: SegmentFrameTimes?
 }
