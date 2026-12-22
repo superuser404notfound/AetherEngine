@@ -46,7 +46,11 @@ enum VideoToolboxVideoFormat {
         }
     }
 
-    static func make(stream: UnsafeMutablePointer<AVStream>) throws -> Configuration {
+    /// `dolbyVision`: adds the Dolby Vision record to an HEVC description (`HEVCDolbyVision`).
+    static func make(
+        stream: UnsafeMutablePointer<AVStream>,
+        dolbyVision: HEVCDolbyVision? = nil
+    ) throws -> Configuration {
         guard let codecpar = stream.pointee.codecpar else {
             throw VideoDecoderError.noCodecParameters
         }
@@ -59,9 +63,10 @@ enum VideoToolboxVideoFormat {
                 throw VideoDecoderError.noExtradata
             }
             let data = Data(bytes: extradata, count: Int(codecpar.pointee.extradata_size))
-            let atoms: NSDictionary = ["hvcC": data]
+            var atoms = ["hvcC": data]
+            if let dolbyVision { atoms[HEVCDolbyVision.atomName] = dolbyVision.record }
             let extensions = NSMutableDictionary(dictionary: [
-                kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms: atoms
+                kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms: atoms as NSDictionary
             ])
             addColor(codecpar: codecpar, to: extensions)
             let bitDepth = codecpar.pointee.bits_per_raw_sample > 8

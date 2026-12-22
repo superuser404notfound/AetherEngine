@@ -2724,6 +2724,11 @@ extension AetherEngine {
             disabled: sourceUpscaleDisabled)
         host.configuredDVProfile = sourceDVProfile
         host.dolbyVisionHandling = sessionDolbyVisionHandling
+        host.presentsHEVCDolbyVision = Self.softwareRouteDisplayFormat(
+            .dolbyVision,
+            displayCapabilities: (sessionObservedDisplayCaps ?? Self.displayCapabilities)
+                .assertingDolbyVision(loadedOptions.panelPresentsDolbyVision),
+            perModeCapabilitiesObservable: Self.perModeDisplayCapabilitiesObservable) == .dolbyVision
         host.preferDualLayerDolbyVision = loadedOptions.preferDualLayerDolbyVision
         host.stripsHDR10Plus = loadedOptions.hdr10PlusHandling == .strip
         host.upscalePlan = upscaleRebuild.plan

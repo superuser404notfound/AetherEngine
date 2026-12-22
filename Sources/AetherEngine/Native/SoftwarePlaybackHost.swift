@@ -267,6 +267,10 @@ final class SoftwarePlaybackHost {
         framePipeline?.settle()
     }
 
+    /// Whether HEVC Dolby Vision goes onto the frames. The engine turns it off for a display it knows to have
+    /// no Dolby Vision, which then gets the plain HDR10 base layer.
+    var presentsHEVCDolbyVision = true
+
     /// Forwarded Dolby Vision profile number (e.g. 7, 8) if detected from bitstream or container
     var configuredDVProfile: Int?
 
@@ -455,6 +459,16 @@ final class SoftwarePlaybackHost {
         default: return false
         }
     }
+
+    /// Whether `decoder` puts the RPU of an HEVC Profile 7 or 8.1 stream on its frames. Asked before the
+    /// decoder opens, under the test it opens with.
+    nonisolated static func decoderCarriesHEVCDolbyVision(
+        _ decoder: any VideoDecodingPipeline,
+        stream: UnsafeMutablePointer<AVStream>
+    ) -> Bool {
+        (decoder as? HardwareVideoDecoder)?.wantsHEVCDolbyVision == true && HEVCDolbyVision(stream: stream) != nil
+    }
+
     private var vodPacketReadAhead: SoftwarePacketReadAhead?
     /// Forward-only ordinary Live source; held until both source and parked-video cleanup finish.
     private var directLiveReadAhead: DirectLiveAudioReadAhead?
@@ -1787,6 +1801,8 @@ final class SoftwarePlaybackHost {
                 dvProfile: dvProfile
             )
             videoDecoder = chosen
+            (chosen as? HardwareVideoDecoder)?.wantsHEVCDolbyVision = presentsHEVCDolbyVision
+                && dolbyVisionHandling.resolved(forDolbyVisionProfile: dvProfile) == .automatic
             #if DualLayerDolbyVision
             if let dual = chosen as? DualLayerVideoDecoder {
                 // An in-band primary open failure (no hvcC to open from) leaves nothing to show. Surface it
@@ -1879,7 +1895,8 @@ final class SoftwarePlaybackHost {
             presentedVideoFormat = AetherEngine.softwareRouteVideoFormat(
                 transfer: trc,
                 attachesDolbyVisionRPU: decodesDualLayer
-                    || Self.decoderAttachesAV1DolbyVisionRPU(videoDecoder, stream: vStream))
+                    || Self.decoderAttachesAV1DolbyVisionRPU(videoDecoder, stream: vStream)
+                    || Self.decoderCarriesHEVCDolbyVision(videoDecoder, stream: vStream))
             if sourceIsHDR {
                 renderer.setHDROutput(true)
                 EngineLog.emit(

@@ -57,6 +57,13 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
     private let rpuFrameCopier = FrameCopier()
     private let rpuTable = AV1DolbyVisionRPUTable(logPrefix: "[HardwareVideoDecoder]")
 
+    /// Asks for Dolby Vision on the frames of an HEVC Profile 7 or 8.1 stream (`HEVCDolbyVision`). Off by
+    /// default: the FEL decoders and the lookahead read plain pixels. Set before `open`.
+    var wantsHEVCDolbyVision = false
+    /// What `open` made of it.
+    private(set) var hevcDolbyVision: HEVCDolbyVision?
+    private var loggedRPUConversionFailure = false
+
     /// Whether this decoder may open AV1: the device decodes it in hardware (Apple silicon from M3 and
     /// A17 Pro on) and the platform is not holding it back (tvOS, AE#1144).
     static var canDecodeAV1InHardware: Bool { VTCapabilityProbe.av1HardwareUsable }
@@ -356,7 +363,8 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         if codecpar.pointee.codec_id == AV_CODEC_ID_AV1, !Self.canDecodeAV1InHardware {
             throw VideoDecoderError.unsupportedCodec(id: codecpar.pointee.codec_id.rawValue)
         }
-        let configuration = try VideoToolboxVideoFormat.make(stream: stream)
+        hevcDolbyVision = wantsHEVCDolbyVision ? HEVCDolbyVision(stream: stream) : nil
+        let configuration = try VideoToolboxVideoFormat.make(stream: stream, dolbyVision: hevcDolbyVision)
         codecName = configuration.codecName
         formatCodecType = configuration.codecType
         resolveStaticHDR10(codecpar: codecpar)
@@ -443,6 +451,7 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         EngineLog.emit(
             "[HardwareVideoDecoder] opened \(codecName) \(width)x\(height) "
             + (attachesAV1DolbyVisionRPU ? "Dolby Vision 10.1 (RPU attached per frame) " : "")
+            + (hevcDolbyVision.map { "Dolby Vision \($0.convertsProfile7 ? "7 as 8.1" : "8.1") " } ?? "")
             + "\(use10Bit ? "10-bit" : "8-bit") "
             + "transfer=\(codecpar.pointee.color_trc.rawValue)",
             category: .swPlayback
@@ -717,6 +726,22 @@ final class HardwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
     // MARK: - Decode
 
     func decode(packet: UnsafeMutablePointer<AVPacket>, epoch: UInt64? = nil) {
+        guard hevcDolbyVision?.convertsProfile7 == true else { return decodePrepared(packet: packet, epoch: epoch) }
+        // On a clone: the caller's packet can sit in the packet cache and be decoded again. The conversion
+        // swaps the clone's buffer and leaves the shared one alone. Without a clone the packet goes in as it
+        // is and shows its base layer.
+        var clone = av_packet_clone(packet)
+        guard let converted = clone else { return decodePrepared(packet: packet, epoch: epoch) }
+        defer { av_packet_free(&clone) }
+        if !DoviRpuConverter.convertPacketToProfile81(converted, framing: hdr10PlusFraming), !loggedRPUConversionFailure {
+            loggedRPUConversionFailure = true
+            EngineLog.emit("[HardwareVideoDecoder] a Profile 7 RPU did not convert to 8.1; such frames show their "
+                           + "base layer", category: .swPlayback)
+        }
+        decodePrepared(packet: converted, epoch: epoch)
+    }
+
+    private func decodePrepared(packet: UnsafeMutablePointer<AVPacket>, epoch: UInt64?) {
         if streamCodecID == AV_CODEC_ID_VP9, (packet.pointee.flags & AV_PKT_FLAG_KEY) != 0,
            let data = packet.pointee.data, packet.pointee.size > 0,
            let size = VideoToolboxVideoFormat.vp9KeyFrameSize(
