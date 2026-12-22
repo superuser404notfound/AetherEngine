@@ -1099,6 +1099,12 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// AE#1095: this session's first segments came from a parked session, so its first producer
     /// may position the demuxer on its own thread instead of inside `prepare()`.
     private var adoptedParkedSegments = false
+    /// AE#1319: how far the keyframe of the adopted start segment presents past its advertised start. AVPlayer
+    /// puts the keyframe at that start on a timeline that opens there, which is what the item's first
+    /// placement does, so that placement alone is worth it. Not in `epochAxisByIndex`: played into from the
+    /// segment before, in this session or in one that adopts it again, the same segment adds nothing.
+    /// Under `anchorShiftLock`.
+    private var adoptedStartLead: (index: Int, seconds: Double)?
     /// The slot this session parks into and adopts from. Tests give each session a store of its
     /// own, so a parallel suite's session start cannot discard what they parked.
     var parkingStore: ParkedSegmentSessionStore = .shared
@@ -5025,7 +5031,14 @@ public final class HLSVideoEngine: @unchecked Sendable {
         // AE#448: the table answers "is this an epoch's FIRST segment", not "is it worth anything".
         // Every other index is cut on its own boundary inside a run that already carries an axis, and
         // has nothing to say about where that run begins.
-        let epoch = epochAxisByIndex.opening(at: index)
+        var epoch = epochAxisByIndex.opening(at: index)
+        if let lead = adoptedStartLead {
+            adoptedStartLead = nil
+            if lead.index == index, let opened = epoch {
+                epoch = EpochAxis(presented: opened.presented + lead.seconds, carried: opened.carried,
+                                  isRecut: opened.isRecut)
+            }
+        }
         // AE#418 round 8: how far below its axis the last measured placement landed. Zero until one
         // has been read back, which is what makes an item's first placement compose onto the axis.
         let displacement = lastPlacementDisplacement
@@ -5333,8 +5346,9 @@ public final class HLSVideoEngine: @unchecked Sendable {
             ? segmentPlan[opening].startSeconds : nil
         restartLock.unlock()
         guard let advertisedStart else { return false }
-        // AE#1319: an epoch's opening has its keyframe's lead in its worth, a segment cut inside one does not.
-        let lead = epochs.opening(at: opening) == nil
+        // AE#1319: an epoch's opening has its keyframe's lead in its worth. A segment cut inside one does not,
+        // and neither does the adopted start, which the table holds with no backoff.
+        let lead = epochs.opening(at: opening)?.gateBackoffSeconds ?? 0 == 0
             ? Self.keyframeLead(openingSyncSeconds: openingSync, advertisedStart: advertisedStart) : 0
         let standing = playlistShiftSeconds
         guard let reading = Self.landingAxisReading(
@@ -6665,12 +6679,17 @@ extension HLSVideoEngine {
         // The epochs that cut the adopted segments say where AVPlayer places them (AE#418); the
         // producer at the frontier records its own epoch there and drops nothing below it.
         var axis = parked.epochAxis.keeping(below: frontier)
+        var startLead = 0.0
         if frontier > start {
-            axis.markAdoptedStart(at: start, lead: Self.keyframeLead(
-                openingSyncSeconds: segmentCache.openingSyncSeconds(start),
-                advertisedStart: plan[start].startSeconds))
+            // An opening the parked session recorded itself has the lead in its worth already.
+            if axis.opening(at: start) == nil {
+                startLead = Self.keyframeLead(openingSyncSeconds: segmentCache.openingSyncSeconds(start),
+                                              advertisedStart: plan[start].startSeconds)
+            }
+            axis.markAdoptedStart(at: start)
         }
         anchorShiftLock.lock()
+        adoptedStartLead = (start, startLead)
         epochAxisByIndex = axis
         anchorShiftLock.unlock()
         setPlaylistShiftSeconds(parked.playlistShiftSeconds)
