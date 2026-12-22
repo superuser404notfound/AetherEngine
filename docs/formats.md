@@ -1818,7 +1818,9 @@ One exception made the count alone wrong. For a few seconds after Atmos played (
 
 A pause costs about 350 ms of sound. On the Beam, Dolby Digital Plus came back about 4 s after a resume, without "PCM 2.0" in between. Pause bursts played through the whole pause on a second renderer did not shorten that: the Beam showed "No audio" for them as well. On the Beam, AC-3 at 48 kHz still showed "PCM 2.0" for a few seconds after a start or a seek before "Dolby 5.1". The Arc stayed on Dolby 5.1 through a skip (see Measured).
 
-On the renderer the first sound comes about 6 s after the load, through Remote IO about 1 s. The session's sample rate preference is handed back when the engine leaves the renderer paths.
+On the renderer the first sound comes about 6 s after the load, through Remote IO about 1 s, or about 2 to 3 s when the clock has to be brought back first.
+
+The session's sample rate preference is handed back when the last engine leaves the renderer paths, and when a title that decodes takes over from a bitstream title. While another engine still uses the output, the rate stays.
 
 **Measured.** AC-3 showed as Dolby 5.1 on both Sonos, E-AC-3 (7.1 and JOC) as Dolby Digital Plus 5.1, the DTS core as DTS 5.1 on the Arc (that one from a test app, not yet through the engine). A Sonos does not show Atmos for E-AC-3 JOC sent this way.
 
