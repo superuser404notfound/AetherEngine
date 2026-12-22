@@ -5216,6 +5216,7 @@ public final class AetherEngine: ObservableObject {
     var bitstreamPrepareInFlight = false
     /// The load that prepare belongs to.
     var bitstreamPrepareGeneration: UInt64?
+    let bitstreamEngineID = UUID()
     /// The bursts were stopped for a speed other than 1, so speed 1 brings them back. Item-scoped, like
     /// `desiredRate`.
     var bitstreamYieldedToSpeed = false

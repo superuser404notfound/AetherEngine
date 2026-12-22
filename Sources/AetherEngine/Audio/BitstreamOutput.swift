@@ -2,6 +2,12 @@ import AVFoundation
 import Foundation
 import os
 
+/// A load of one engine. The generation alone starts at 0 in every engine, and the output is shared.
+struct BitstreamLoadID: Equatable, Sendable {
+    let engine: UUID
+    let generation: UInt64
+}
+
 /// Readies a tvOS HDMI output for IEC 61937 bursts (`SoftwareBitstreamPassthrough`).
 ///
 /// Measured on an Apple TV 4K (tvOS 27.3) into a Sonos Beam and a Sonos Arc, both behind a TV on eARC,
@@ -150,7 +156,7 @@ enum BitstreamOutput {
     /// rate get resampled into noise. False also when `stillCurrent` says the load was superseded during
     /// the detour; then nothing after it is written, so a teardown that already ran keeps what it restored.
     @MainActor
-    static func prepare(_ transport: BitstreamTransport, namesMediaClock: Bool, load: UInt64,
+    static func prepare(_ transport: BitstreamTransport, namesMediaClock: Bool, load: BitstreamLoadID,
                         stillCurrent: @escaping @MainActor @Sendable () -> Bool) async -> Bool {
         let session = AVAudioSession.sharedInstance()
         let started = Date()
@@ -165,16 +171,19 @@ enum BitstreamOutput {
         savedRate.withLock { saved in
             if saved == nil { saved = session.preferredSampleRate }
         }
+        var landed = false
         if transport.channels <= 2, stereoOnRemoteIO, !namesMediaClock {
             let clock = await reachHDMIClock(transport, session: session, load: load, stillCurrent: stillCurrent)
-            guard clock, stillCurrent() else { return false }
+            guard clock != .unreached, stillCurrent() else { return false }
+            landed = clock == .afterClip
         }
         do { try session.setPreferredSampleRate(Double(transport.sampleRate)) } catch {
             EngineLog.emit("[Passthrough] sample rate \(transport.sampleRate) refused: \(error)", category: .engine)
         }
-        // Already there after the Atmos clip, which waits for the rate itself.
+        // After the clip the output already arrived at this rate. Every other start waits, also at an unchanged
+        // rate: MAT from a title or the detour may still be ending, and nothing here can read that.
         let settle = transport.channels > 2 ? eightChannelSettleSeconds : settleSeconds
-        if transport.channels > 2 || session.sampleRate != Double(transport.sampleRate) {
+        if !landed {
             try? await Task.sleep(nanoseconds: UInt64(settle * 1_000_000_000))
         }
         // Some routes fall back to stereo once the preference is gone: the output of a Samsung HW-Q995GF read
@@ -205,6 +214,8 @@ enum BitstreamOutput {
         return ready
     }
 
+    private enum HDMIClockWay { case alreadyThere, afterClip, unreached }
+
     /// Without the clock property, stereo bursts need the mix on the HDMI device's clock already. tvOS picks
     /// the time-sync clock at every change of the output's channel count, except when it leaves Dolby MAT:
     /// there it keeps the HDMI clock, and later rate changes keep it too. So a moment of silent Atmos brings
@@ -212,47 +223,55 @@ enum BitstreamOutput {
     /// multichannel PCM). At eight channels this cannot work: tvOS always leaves MAT into stereo first
     /// (read in the tvOS 27.3 system log, AE#1302).
     @MainActor
-    private static func reachHDMIClock(_ transport: BitstreamTransport, session: AVAudioSession, load: UInt64,
-                                       stillCurrent: @escaping @MainActor @Sendable () -> Bool) async -> Bool {
+    private static func reachHDMIClock(_ transport: BitstreamTransport, session: AVAudioSession, load: BitstreamLoadID,
+                                       stillCurrent: @escaping @MainActor @Sendable () -> Bool) async -> HDMIClockWay {
         if clipLeftMATUp {
             try? session.setPreferredSampleRate(Double(clockExitRate))
             await outputLands(at: clockExitRate, session: session, stillCurrent: stillCurrent)
-            guard stillCurrent() else { return false }
+            guard stillCurrent() else { return .unreached }
             clipLeftMATUp = false
         }
-        guard await leavesMAT(session, stillCurrent: stillCurrent) else { return false }
-        // At whatever rate runs now: a later rate change keeps the clock.
+        guard await leavesMAT(session, stillCurrent: stillCurrent) else { return .unreached }
+        // At whatever rate runs now: a later rate change keeps the clock. Right after a title handed its rate
+        // back, the clock needs the same patience as after the clip.
+        let justChanged = rateHandedBackAt.withLock { $0.map { Date().timeIntervalSince($0) < clockPatienceSeconds } ?? false }
         let first = await HDMIClockCheck.run(channels: transport.channels, sampleRate: session.sampleRate,
+                                             patience: justChanged ? clockPatienceSeconds : 0,
                                              stillCurrent: stillCurrent)
-        guard stillCurrent() else { return false }
-        if first == .hdmi { return true }
+        guard stillCurrent() else { return .unreached }
+        if first == .hdmi { return .alreadyThere }
         guard clockClipFailedLoad != load else {
             EngineLog.emit("[Passthrough] output clock: the Atmos clip did not bring it back on this load", category: .engine)
-            return false
+            return .unreached
         }
         for clip in [clockClip, clockClipRetry] {
+            // The clip at a 192 kHz preference gave "No audio" for E-AC-3, and the way out below only shows
+            // when it changes the rate.
+            try? session.setPreferredSampleRate(clipRate)
+            await outputLands(at: Int(clipRate), session: session, stillCurrent: stillCurrent)
+            guard stillCurrent() else { return .unreached }
             clipLeftMATUp = true
             await playClockClip(seconds: clip.play, stillCurrent: stillCurrent)
             // tvOS leaves MAT a moment later, and at 48 kHz nothing the app can read shows when: the session
             // says 2 ch 48 kHz all along. Going to 192 kHz first makes it visible.
             for rate in transport.sampleRate == clockExitRate ? [clockExitRate] : [clockExitRate, transport.sampleRate] {
-                guard stillCurrent() else { return false }
+                guard stillCurrent() else { return .unreached }
                 try? session.setPreferredSampleRate(Double(rate))
                 await outputLands(at: rate, session: session, stillCurrent: stillCurrent)
             }
-            guard stillCurrent() else { return false }
+            guard stillCurrent() else { return .unreached }
             clipLeftMATUp = false
             guard await sleep(clip.settle, stillCurrent: stillCurrent),
-                  await leavesMAT(session, stillCurrent: stillCurrent) else { return false }
+                  await leavesMAT(session, stillCurrent: stillCurrent) else { return .unreached }
             let clock = await HDMIClockCheck.run(channels: transport.channels, sampleRate: session.sampleRate,
                                                  patience: clockPatienceSeconds, stillCurrent: stillCurrent)
-            guard stillCurrent() else { return false }
+            guard stillCurrent() else { return .unreached }
             EngineLog.emit("[Passthrough] output clock after \(clip.play) s of silent Atmos: \(clock), session "
                            + "\(session.outputNumberOfChannels) ch \(Int(session.sampleRate)) Hz", category: .engine)
-            if clock == .hdmi { return true }
+            if clock == .hdmi { return .afterClip }
         }
         clockClipFailedLoad = load
-        return false
+        return .unreached
     }
 
     /// The player must be gone when this returns: tvOS holds MAT for as long as it exists.
@@ -311,6 +330,8 @@ enum BitstreamOutput {
     private static let landMaxSeconds: Double = 2
     private static let matLeaveTries = 8
     private static let clockExitRate = 192_000
+    private static let clipRate: Double = 48_000
+    private nonisolated static let rateHandedBackAt = OSAllocatedUnfairLock<Date?>(initialState: nil)
     /// A title stopped or switched during its clip never saw the output leave MAT. The session already says
     /// stereo then, and the clock check passes on MAT's own HDMI clock, so the next title leaves it first.
     @MainActor private static var clipLeftMATUp = false
@@ -318,7 +339,7 @@ enum BitstreamOutput {
     private static let clockPatienceSeconds: Double = 1.5
     /// The load whose clip did not bring the clock back. A DTS-HD track steps down to its core after a
     /// refusal, and that would play the clip again at once.
-    @MainActor private static var clockClipFailedLoad: UInt64?
+    @MainActor private static var clockClipFailedLoad: BitstreamLoadID?
 
     /// Asks for a channel count and reads what tvOS grants, then clears the preference again. Runs on the
     /// session transition queue, before the passthrough producer is built. Fewer than asked (6 of 8 behind
@@ -377,6 +398,7 @@ enum BitstreamOutput {
         }) else { return }
         do {
             try AVAudioSession.sharedInstance().setPreferredSampleRate(rate)
+            rateHandedBackAt.withLock { $0 = Date() }
             EngineLog.emit("[Passthrough] sample rate preference handed back (\(rate))", category: .engine)
         } catch {
             EngineLog.emit("[Passthrough] sample rate hand-back failed: \(error)", category: .engine)
@@ -396,7 +418,7 @@ enum BitstreamOutput {
     }
     #else
     @MainActor
-    static func prepare(_ transport: BitstreamTransport, namesMediaClock: Bool, load: UInt64,
+    static func prepare(_ transport: BitstreamTransport, namesMediaClock: Bool, load: BitstreamLoadID,
                         stillCurrent: @escaping @MainActor @Sendable () -> Bool) async -> Bool { false }
     nonisolated static func restoreSampleRate() {}
     #if os(iOS)

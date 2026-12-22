@@ -891,14 +891,15 @@ public struct LoadOptions: Sendable, Equatable {
     /// instead of stereo, through Remote IO like TrueHD. The wider transport carries the DTS:X peaks that
     /// stereo has to send as their core. Off by default: a Samsung HW-Q990F locked on it, two Denons
     /// (AVR-X1700H, AVR-X1800H) played eight-channel bursts as noise (AE#1302). Where tvOS grants fewer
-    /// than eight channels, DTS-HD goes in stereo as without this.
+    /// than eight channels, DTS-HD goes in stereo as without this. Also needs `audioBitstreamMediaClock` and
+    /// the `BitstreamMediaClock` trait; without them DTS-HD always goes in stereo.
     public var audioBitstreamDTSHDHighBitRate: Bool = false
 
     /// tvOS, experimental: a DTS:X track decodes instead of going out over the stereo transport, whole or as
     /// its core. Many DTS:X frames do not fit there and go as the core alone, so a receiver can keep switching
     /// between DTS-HD and DTS and drop out each time (Denon AVR-X1700H, Sony STR-DH790, AE#1302). Decoded, the
     /// track stays lossless, with heights under `objectAudioRendering`. Other DTS tracks are not affected, and
-    /// with `audioBitstreamDTSHDHighBitRate` DTS:X still goes whole where tvOS grants eight channels. Goes by
+    /// with `audioBitstreamDTSHDHighBitRate` DTS:X still goes whole where that option takes effect. Goes by
     /// the profile the probe found, which misses some DTS:X tracks.
     public var audioBitstreamDecodesDTSX: Bool = false
 

@@ -1653,8 +1653,9 @@ Remote IO is built off the output's lock, on the first burst. The bursts that ar
 
 **Stereo: the engine gets the clock itself.** Before the first burst it runs a silent Remote IO for a moment and reads `mRateScalar` (`HDMIClockCheck`). On the HDMI clock it goes on. On the time-sync clock it plays 0.3 s of the silent Atmos clip through `AVPlayer`, waits until the output is back in stereo and checks again. If the clock is still wrong, it tries once more with 1 s of the clip and a 2 s pause. After that the track decodes instead of going out as noise. The log says `[Passthrough] output clock after 0.3 s of silent Atmos: hdmi`.
 
-Two details matter on the way out of Atmos:
+Three details matter around the clip:
 
+- The clip plays at 48 kHz. At a 192 kHz preference E-AC-3 ended in "No audio".
 - tvOS stays in MAT for as long as the player that played the clip exists, so the engine lets go of it at once.
 - At 48 kHz the session does not show when tvOS has left MAT. The engine asks for 192 kHz first, sees that rate arrive, and then goes to 48 kHz. Right after that the clock check reads "time-sync" for a few hundred milliseconds, so it waits up to 1.5 s before it believes it.
 
@@ -1757,10 +1758,10 @@ It is off by default because receivers differ. A Samsung HW-Q990F locked on True
 
 **Preparing the session.** `BitstreamOutput.prepare` runs before the first burst, in this order:
 
-1. The channel count. A stereo transport asks for two and clears the preference again, but only when the output runs another count. A preference of 0 keeps what the link carries, and after a 5.1 PCM movie that was six. On a Denon AVR-X1800H the six stayed through the MAT detour and the receiver stayed on Atmos. Asked for two first, ten starts in a row locked on DTS-HD, two of them right after PCM (mikhoeg-stack, AE#1302). The eight-channel transport always asks for eight and clears the preference again (step 4 may set it once more).
+1. The channel count. A stereo transport asks for two and clears the preference again, but only when the output runs another count. A preference of 0 keeps what the link carries, and after a 5.1 PCM movie that was six. On a Denon AVR-X1800H the six stayed through the MAT detour and the receiver stayed on Atmos. Asked for two first, ten starts in a row locked on DTS-HD, two of them right after PCM (mikhoeg-stack, AE#1302). The eight-channel transport always asks for eight and clears the preference again (step 5 may set it once more).
 2. The MAT detour, only for stereo on the renderer (`AETHER_BITSTREAM_RENDERER`). Through Remote IO there is none (below).
 3. The output clock, only for stereo through Remote IO without the media clock property. When it is wrong, the silent Atmos clip plays here (0.3 s and a 0.1 s pause, then 1 s and 2 s if that did not help).
-4. The sample rate, then a settle: 0.5 s for stereo through Remote IO, 2 s after a detour and for eight channels. Stereo skips it when the session already runs at the rate.
+4. The sample rate, then a settle: 0.5 s for stereo through Remote IO, 2 s after a detour and for eight channels. After the silent Atmos clip stereo skips it, because the engine already saw the output arrive.
 5. Eight channels only: if the output fell below eight once the preference was gone, the engine asks for eight again and waits another 2 s. If eight hold, the preference stays. If not, it is cleared and the transport counts as refused.
 
 **The start of a run.** The first 300 ms of a start and of a seek go out as silence in place of the bursts. On the renderer a resume after a pause does too. Remote IO plays its idle frames while paused and the bursts right after, which played clean on the Beam and the Arc. The renderer fades in the first samples it plays, and a faded burst reads as PCM, which is where the silence came from. The producer writes that silence as pause bursts and marks it. Remote IO plays the marked part as zeros, the renderer plays the pause bursts. So a session whose Remote IO does not start, or is lost, keeps pause bursts in front of its runs on the renderer. Two variables change it for receiver tests:
@@ -1794,7 +1795,7 @@ One exception made the count alone wrong. For a few seconds after Atmos played (
 
 **What the session has to do.** Measured on an Apple TV 4K (tvOS 27.3) into a Sonos Beam and a Sonos Arc, both behind a TV on eARC:
 
-- No channel preference, except where eight channels only hold with one (step 4 above). `setPreferredOutputNumberOfChannels(2)`, the bursts' own count, turned them into plain "PCM 2.0" at the receiver; with the preference cleared to 0 the same bursts arrived as Dolby 5.1. TrueHD's transport asks for eight, after the sample rate.
+- No channel preference, except where eight channels only hold with one (step 5 above). `setPreferredOutputNumberOfChannels(2)`, the bursts' own count, turned them into plain "PCM 2.0" at the receiver; with the preference cleared to 0 the same bursts arrived as Dolby 5.1. TrueHD's transport asks for eight, after the sample rate.
 - A few seconds of Dolby MAT first. After the HDMI link renegotiated over PCM (a wake from sleep, a channel change) the bursts arrived as PCM, and nothing the app can read tells the two states apart. The engine plays the silent Atmos stream for 4 s, then waits 2 s: bursts that started right after it left the receiver on "No audio" for the whole stream.
 - The sample rate last, after the MAT detour. 192 kHz set before it gave "No audio" for E-AC-3.
 - A check at the end. If the session does not run at the transport's rate and channel count (a TV that only lists 48 kHz PCM refuses 192 kHz), the renderer would resample the bursts into noise. The track decodes instead, and the log says `output NOT ready`.

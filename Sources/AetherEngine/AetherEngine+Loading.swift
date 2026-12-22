@@ -2434,8 +2434,10 @@ extension AetherEngine {
                 bitstreamStepDownRefusals = Set(bitstreamCheckedTransports.filter { !$0.value }.keys)
             }
             EngineLog.emit("[Passthrough] \(codec) decodes: the session did not take \(transport)", category: .engine)
-            await performRendererAudioSessionActivation { BitstreamOutput.restoreSampleRate() }
         }
+        // Also for a title that never sent bursts: one loaded over a bitstream title gets no teardown, and
+        // would decode into the rate that title or its Atmos clip left.
+        await performRendererAudioSessionActivation { BitstreamOutput.restoreSampleRate() }
         let sourceChannels = ownSourceChannels(audioSourceStreamIndex: audioSourceStreamIndex)
         SharedOutputCoordinator.shared.noteSourceChannels(sourceChannels, for: ObjectIdentifier(self))
         let preferred = SharedOutputCoordinator.shared.preferredSourceChannels ?? sourceChannels
@@ -2451,7 +2453,8 @@ extension AetherEngine {
         bitstreamPrepareGeneration = generation
         if transport.channels > 2 { bitstreamWideTransportTouchedAt = Date() }
         let ready = await BitstreamOutput.prepare(
-            transport, namesMediaClock: BitstreamPassthroughPolicy.mediaClockRequested(by: loadedOptions), load: generation
+            transport, namesMediaClock: BitstreamPassthroughPolicy.mediaClockRequested(by: loadedOptions),
+            load: BitstreamLoadID(engine: bitstreamEngineID, generation: generation)
         ) { [weak self] in self?.loadGeneration == generation }
         bitstreamPrepareInFlight = false
         if transport.channels > 2 { bitstreamWideTransportTouchedAt = Date() }
