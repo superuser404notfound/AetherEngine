@@ -357,6 +357,7 @@ final class FrameUpscaler: @unchecked Sendable {
     /// Lanczos off this thread, and its first frame already follows the request it finds.
     var windowsUnderZoom: Bool {
         processLock.lock(); defer { processLock.unlock() }
+        guard !windowRefused else { return false }
         guard let stage else { return !isDisabled }
         return stage.plan.scaler == .lanczos
     }
