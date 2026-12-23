@@ -3,8 +3,15 @@ import AetherLibavformat
 
 /// A forward-only source that delivers a fragmented MP4 stream one segment at a time: no read returns
 /// bytes of two segments, and the source says when the bytes delivered so far end on a segment.
-/// `HLSLiveIngestReader` is one for an `EXT-X-MAP` playlist.
-protocol FragmentedSegmentBoundarySource: AnyObject {
+/// `HLSLiveIngestReader` is one for an `EXT-X-MAP` playlist; a host's own reader — an endless fMP4
+/// stream over a WebSocket, say — conforms the same way.
+///
+/// Conformance is the opt-in that tells FFmpeg the source cannot seek. The `mp4` demuxer treats a
+/// source it thinks is seekable as a file: it skips every `mdat` to read the next `moof` and so
+/// reads a live stream to its end before the first packet. `Demuxer.open(reader:)` therefore clears
+/// `AVIOContext.seekable` only for a conforming reader that has also refused the open-time
+/// seekability probe, and enables the live index trim at the boundaries the source reports.
+public protocol FragmentedSegmentBoundarySource: AnyObject {
     /// True when the last read ended exactly at the end of a segment.
     var deliveredUpToSegmentBoundary: Bool { get }
 }
