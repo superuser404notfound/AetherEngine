@@ -3279,6 +3279,7 @@ Neither live startup option (`liveStartupGraceSeconds`, `liveStartupSingleSegmen
 | `upscalesLowResolutionVideo` | false | Opt in to upscaling SDR video below 1080p to the display's native pixel size (#846). See [`upscalesLowResolutionVideo`](#upscaleslowresolutionvideo). |
 | `upscalesFullHDVideo` | false | Opt in to upscaling SDR 1080p video to the display with Lanczos-3. See [`upscalesFullHDVideo`](#upscalesfullhdvideo). |
 | `ewaLanczos` | nil | An `EWALanczosSettings`: run a Lanczos plan whose ratio repeats (1080p and 720p to 4K) as libplacebo's EWA Lanczos (one radial pass) instead of the separable Lanczos-3. nil keeps the separable one. See [`ewaLanczos`](#ewalanczos). |
+| `upscaleYieldsToAtmos` | false | tvOS: a title that starts on a Dolby Digital Plus track with Atmos stays on the native path, which sends it to the receiver as Atmos, and is not upscaled. See [`upscaleYieldsToAtmos`](#upscaleyieldstoatmos). |
 | `upscaleScaler` | `.automatic` | The scaler that upscale stage runs. `.lineArt` is a 2x line-art network for animation that also takes 1080p and 10-bit SDR (AE#1039). See [`upscaleScaler`](#upscalescaler). |
 | `lineArt` | mode A, small | A `LineArtSettings`: which Anime4K mode and network size `.lineArt` runs (AE#1317). See [`lineArt`](#lineart). |
 | `videoProcessing` | nil | A `VideoProcessingOptions`: tone map HDR10 titles brighter than the display to its peak (#957). nil is off. See [`videoProcessing`](#videoprocessing). |
@@ -3843,6 +3844,7 @@ Why the split: measured on 13 scenes, one 4K frame each, brought down and scaled
 - the simulator, for the automatic route only: it builds no stage (`[Upscale] not taken (the upscale stage is not built for the simulator)`)
 - a source whose coded size is unknown
 - a plan the stage switched itself off for earlier in the process (see below)
+- on tvOS with [`upscaleYieldsToAtmos`](#upscaleyieldstoatmos), a title that starts on a Dolby Digital Plus track with Atmos
 - under the default `.automatic` scaler, an SD source that is not 8-bit 4:2:0, 10-bit SDR included (see [`upscaleScaler`](#upscalescaler)). Above SD the Lanczos stage takes 10-bit too.
 
 The load logs one `[Upscale] taken: <source> -> <target> (<stages>)` / `[Upscale] not taken (<reason>)` line either way.
@@ -3887,6 +3889,18 @@ Opt in to upscaling SDR 1080p video to the display's native pixel size, with Lan
 **How it behaves.** The same stage as the low-resolution one, with the same budget, logs and switch-off. The load logs `[Upscale] taken: 1920x1080 -> 3840x2160 (Lanczos)`, and `UpscaleStatus.scaler` is `.lanczos` with `mlScale` nil. A Lanczos stage that overruns has nothing below it and switches off. With `ewaLanczos` set it runs EWA Lanczos instead, which falls back to this one (see [`ewaLanczos`](#ewalanczos)).
 
 **Correcting it.** A tuning field like `upscalesLowResolutionVideo`, with the same rule on a custom `IOReader` source: turning it on there is refused with `SessionReloadRefusal.upscaleRouteNeedsFreshLoad`, turning it off is honoured in place.
+
+#### `upscaleYieldsToAtmos`
+
+tvOS: keep Atmos on the receiver instead of upscaling. Off by default.
+
+The upscaler runs on the software path, and there tvOS gets a Dolby Digital Plus track with Atmos (E-AC-3 JOC) decoded, so the receiver no longer shows Atmos. With this on, a title that starts on such a track plays natively and keeps its Atmos. The load logs `[Upscale] not taken (the Dolby Digital Plus track carries Atmos, which the native path sends to the receiver)`.
+
+- **It covers every scaler and size,** line art and SD included.
+- **The track the load starts on decides.** Switching to an Atmos track during playback keeps the upscaler, and switching away from one does not start it.
+- **It does not apply** when something else already put the title on the software path, or while `audioShaping` is active, which decodes the track on either path.
+- **With [`audioBitstreamPassthroughCodecs`](#loadoptions)** a Dolby Digital Plus track can still go to the software path as a bitstream. The title is not upscaled there either.
+- **iOS and macOS ignore it.** Their software path keeps the Atmos.
 
 #### `ewaLanczos`
 

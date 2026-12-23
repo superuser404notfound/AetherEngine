@@ -12,6 +12,10 @@ the public-API contract.
 
 ### Added
 
+- **`LoadOptions.upscaleYieldsToAtmos` keeps Atmos on the receiver (tvOS, Sodalite#286).** The upscaler needs the
+  software path, which sends Dolby Digital Plus with Atmos decoded. With the option on, a title that starts on such a
+  track plays natively and is not upscaled. Off by default.
+
 - **DTS:X can decode while other DTS goes to the receiver (tvOS, experimental, AE#1302).** With
   `LoadOptions.audioBitstreamDecodesDTSX`, a DTS:X track no longer goes over the stereo transport, where many frames
   only fit as their core and a Denon AVR-X1700H and a Sony STR-DH790 dropped out at every switch. Off by default.

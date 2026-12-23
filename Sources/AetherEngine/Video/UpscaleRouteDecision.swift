@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import AetherLibavcodec
 import AetherLibavutil
 
 /// Coded picture size plus sample aspect ratio, the geometry the upscale decision works from.
@@ -182,7 +183,20 @@ enum UpscaleRouteDecision: Equatable {
         case displayNotLarger
         case wirelessAirPlayRoute
         case demuxedAudioLive
+        /// `LoadOptions.upscaleYieldsToAtmos`: the native path sends this track to the receiver as Atmos.
+        case atmosOnNativePath
         case stageFailedEarlier
+    }
+
+    /// Whether an upscale would cost the title its Atmos (`LoadOptions.upscaleYieldsToAtmos`): the native
+    /// path would play it, on a platform whose software path decodes E-AC-3 JOC, and nothing decodes the
+    /// track there either way. `profile` is the probe's, which decodes a frame of the track for it.
+    static func costsAtmos(
+        audioCodecID: AVCodecID, audioProfile: Int32, routedSoftware: Bool, shapingActive: Bool,
+        softwarePathDecodesJOC: Bool = SoftwareAtmosRoute.decodesJOCOnThisPlatform
+    ) -> Bool {
+        softwarePathDecodesJOC && !routedSoftware && !shapingActive
+            && audioCodecID == AV_CODEC_ID_EAC3 && audioProfile == 30
     }
 
     static func decide(
@@ -192,7 +206,7 @@ enum UpscaleRouteDecision: Equatable {
         mlScaleFactors: (Int, Int) -> [Float],
         scaler requested: UpscaleScaler = .automatic, isTenBit420: Bool = false, fullHD: Bool = false,
         ewa: EWALanczosSettings? = nil, lineArt: LineArtSettings = LineArtSettings(),
-        stageFailedEarlier: (UpscalePlan) -> Bool = { _ in false }
+        yieldsToAtmos: Bool = false, stageFailedEarlier: (UpscalePlan) -> Bool = { _ in false }
     ) -> UpscaleRouteDecision {
         guard preference || fullHD else { return .notTaken(.preferenceOff) }
         guard osSupportsStage else { return .notTaken(.unsupportedOS) }
@@ -220,6 +234,7 @@ enum UpscaleRouteDecision: Equatable {
         // native path would play onto the software path, and there the sound goes to the speakers alone.
         guard !wirelessAirPlayRoute else { return .notTaken(.wirelessAirPlayRoute) }
         guard !demuxedAudioLive else { return .notTaken(.demuxedAudioLive) }
+        guard !yieldsToAtmos else { return .notTaken(.atmosOnNativePath) }
         guard !stageFailedEarlier(plan) else { return .notTaken(.stageFailedEarlier) }
         return .taken(plan)
     }
@@ -507,6 +522,7 @@ extension UpscaleRouteDecision.Reason {
         case .displayNotLarger: return "display is not larger than the source"
         case .wirelessAirPlayRoute: return "a wireless AirPlay receiver holds the audio route"
         case .demuxedAudioLive: return "live stream with demuxed audio"
+        case .atmosOnNativePath: return "the Dolby Digital Plus track carries Atmos, which the native path sends to the receiver"
         case .stageFailedEarlier: return "the stage disabled itself for this plan earlier in this process"
         }
     }

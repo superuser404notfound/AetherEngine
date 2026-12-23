@@ -7427,6 +7427,8 @@ public final class AetherEngine: ObservableObject {
         }
         useSoftwarePath = VideoRoutingPolicy.usesSoftwarePath(
             routedSoftware: useSoftwarePath, preferred: options.preferredDecodePath)
+        let initialAudioPar = probeOpened && resolvedInitialAudio >= 0
+            ? probe.stream(at: resolvedInitialAudio)?.pointee.codecpar : nil
         // #846: after every other routing decision, because this one only ever adds the software path and
         // the interlace refute probe above can take that path away again.
         let upscaleDecision = !options.upscalesLowResolutionVideo && !options.upscalesFullHDVideo
@@ -7439,7 +7441,12 @@ public final class AetherEngine: ObservableObject {
                 demuxedAudioLive: SessionOptionCorrection.isDemuxedAudioLive(
                     isLive: options.isLive,
                     hasCompanionAudioReader: (customReader as? LiveIngestSourceInfo)?.companionAudioReader != nil),
-                outputFrameRate: inverseTelecine ? presentationRate : nil)
+                outputFrameRate: inverseTelecine ? presentationRate : nil,
+                costsAtmos: initialAudioPar.map {
+                    UpscaleRouteDecision.costsAtmos(
+                        audioCodecID: $0.pointee.codec_id, audioProfile: $0.pointee.profile,
+                        routedSoftware: useSoftwarePath, shapingActive: options.audioShaping.isActive)
+                } ?? false)
         if let line = upscaleDecision.logLine {
             EngineLog.emit(line, category: .engine)
         }
@@ -7540,8 +7547,6 @@ public final class AetherEngine: ObservableObject {
         sessionVideoTranscodeCodec = videoTranscodeCodec
         // Bitstream passthrough needs the software host: AVPlayer decodes every codec it carries. Not for
         // a picture only the native route can show (a Dolby Vision layer the software path drops).
-        let initialAudioPar = probeOpened && resolvedInitialAudio >= 0
-            ? probe.stream(at: resolvedInitialAudio)?.pointee.codecpar : nil
         // Asked on the software path too: the host it builds reads the answer through `bitstreamPolicy`.
         if options.sendsAnyBitstream, !options.isLive, videoTranscodeCodec == nil, let apar = initialAudioPar {
             let rate = Int(apar.pointee.sample_rate)
