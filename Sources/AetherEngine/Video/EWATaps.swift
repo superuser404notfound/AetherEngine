@@ -271,11 +271,16 @@ struct EWATaps {
         let xs = (0..<outputWidth).map { Self.position($0, inputCount: width, outputCount: outputWidth, offset: offset.x) }
         let ys = (0..<outputHeight).map { Self.position($0, inputCount: height, outputCount: outputHeight, offset: offset.y) }
         var out = [Int](repeating: 0, count: outputWidth * outputHeight)
+        // A repeating ratio has a handful of phases, and the taps cost far more than applying them.
+        var tapsByPhase: [SIMD2<Double>: [Tap]] = [:]
         for oy in 0..<outputHeight {
             for ox in 0..<outputWidth {
                 let (bx, fx) = xs[ox], (by, fy) = ys[oy]
+                let phase = SIMD2(fx, fy)
+                let phaseTaps = tapsByPhase[phase] ?? taps(fracX: fx, fracY: fy)
+                tapsByPhase[phase] = phaseTaps
                 var acc = 0.0, alo = 0.0, ahi = 0.0, slo = 0.0, shi = 0.0
-                for t in taps(fracX: fx, fracY: fy) {
+                for t in phaseTaps {
                     let sx = min(max(bx + t.dx, 0), width - 1), sy = min(max(by + t.dy, 0), height - 1)
                     let c = work[sy * width + sx]
                     acc += t.weight * c
