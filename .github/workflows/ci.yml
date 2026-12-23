@@ -39,14 +39,14 @@ jobs:
   # beta 6; the image moved to macOS 27 on 2026-09-16. If it turns unstable again, that shows as
   # a lane red for its image, which is the signal to wait for the GA label, not to lower the bar.
   # The five macOS jobs of a main run stay within the account's five concurrent macOS runners.
-  # A PR from a branch of this repo runs its two `swift test` jobs (or `docs-tests`) on the
-  # maintainer's Mac (self-hosted runner, label `aether-local`, a newer Xcode 27), one job at a time, with the build kept
-  # between runs. On GitHub's image these jobs took half an hour to an hour. The tvOS Simulator
-  # build stays on GitHub and runs beside them. That PR run is a pre-check; the toolchain gate
+  # A PR from a branch of this repo runs its two `swift test` jobs (or `docs-tests`) and the tvOS
+  # Simulator build on the maintainer's Mac (self-hosted runner, label `aether-local`, a newer Xcode 27),
+  # one job at a time, with the build kept between runs. On GitHub's image the test jobs took half an
+  # hour to an hour. That PR run is a pre-check; the toolchain gate
   # is main's run on the image above, which every merge gets. Pushes to main, manual runs, PRs from
   # forks and Dependabot's PRs (new action code nobody has read yet) stay on GitHub's `xcode-27`
   # image entirely: a fork must never run code on that Mac, and the repo asks for approval before
-  # any outside contributor's workflow runs at all. While the Mac is off, a same-repo PR's test jobs
+  # any outside contributor's workflow runs at all. While the Mac is off, a same-repo PR's macOS jobs
   # wait in the queue for it.
   # The three all-traits jobs (two test jobs and `docs-tests`) share one kept build folder, `all-traits`,
   # and ci-extended.yml's release run on the Mac uses it too, next to a `default` one of its own. That is safe because the Mac has one runner,
@@ -302,12 +302,25 @@ jobs:
     name: xcodebuild (tvOS Simulator)
     needs: changes
     if: needs.changes.outputs.scope != 'docs'
-    runs-on: xcode-27
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]') && 'aether-local' || 'xcode-27' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # Xcode's build folder stays on the maintainer's Mac between runs, apart from the `swift build` ones.
+      # Measured there on 2026-12-23: 331 s cold, 71 s after a small change, 246 s after a change to an
+      # interface many files use. GitHub's image took 12.5 min plus about 5 min waiting for a runner.
+      - name: Keep the build between runs (self-hosted)
+        if: runner.environment == 'self-hosted'
+        run: |
+          dir="$RUNNER_WORKSPACE/../builds/xcode-tvos"
+          mkdir -p "$dir"
+          rm -rf .build
+          mkdir .build
+          ln -s "$dir" .build/xcode-tvos
+
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: runner.environment != 'self-hosted'
         with:
           path: ~/Library/Caches/org.swift.swiftpm/repositories
           key: swiftpm-repos-${{ hashFiles('Package.resolved') }}
