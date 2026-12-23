@@ -10,7 +10,8 @@ extension AetherEngine {
     /// inverse telecine (#853) they arrive at 4/5 of it, and that is the per-frame budget the stage has.
     func upscaleRouteDecision(
         options: LoadOptions, videoStream: UnsafeMutablePointer<AVStream>?, dvProfile: Int?,
-        wirelessAirPlayRoute: Bool, demuxedAudioLive: Bool, outputFrameRate: Double? = nil
+        wirelessAirPlayRoute: Bool, demuxedAudioLive: Bool, outputFrameRate: Double? = nil,
+        costsAtmos: Bool = false
     ) -> UpscaleRouteDecision {
         // Spares the off case the display read below.
         guard options.upscalesLowResolutionVideo || options.upscalesFullHDVideo else { return .notTaken(.preferenceOff) }
@@ -60,7 +61,8 @@ extension AetherEngine {
                 display: display,
                 wirelessAirPlayRoute: wirelessAirPlayRoute, demuxedAudioLive: demuxedAudioLive,
                 mlScaleFactors: mlScaleFactors, scaler: scaler, isTenBit420: isTenBit420, fullHD: fullHD,
-                ewa: ewa, lineArt: options.lineArt, stageFailedEarlier: { UpscaleFailureMemory.contains($0, frameRate: frameRate) })
+                ewa: ewa, lineArt: options.lineArt,
+                yieldsToAtmos: options.upscaleYieldsToAtmos && costsAtmos, stageFailedEarlier: { UpscaleFailureMemory.contains($0, frameRate: frameRate) })
         }
         var decision = decide(options.upscaleScaler)
         // EWA that overran here before starts on the separable Lanczos-3, as its overrun falls back to.

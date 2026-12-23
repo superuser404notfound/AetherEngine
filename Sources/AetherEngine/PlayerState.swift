@@ -757,6 +757,15 @@ public struct LoadOptions: Sendable, Equatable {
     /// no Lanczos plan runs. A tuning field like `upscalesLowResolutionVideo`.
     public var ewaLanczos: EWALanczosSettings?
 
+    /// tvOS: leave a title that starts on a Dolby Digital Plus track with Atmos (E-AC-3 JOC) on the native
+    /// path instead of upscaling it, where the software path would drop the Atmos. That path, where the
+    /// upscaler runs, keeps it with `objectAudioRendering` on (decoded into a bed with heights, 5.1 at
+    /// 48 kHz, VOD) and mixes it to plain channels otherwise. Applies to every scaler and source size. Not when
+    /// something else already chose the software path, or when `audioShaping` is active, which decodes the
+    /// track anyway. Decided once per load from the track it starts on: switching to an Atmos track later
+    /// keeps the upscaler. No effect on iOS and macOS, whose software path keeps the Atmos. Default false.
+    public var upscaleYieldsToAtmos: Bool = false
+
     /// Opt in to picture processing for HDR10 titles brighter than the display (#957). nil (the default)
     /// is off.
     ///
@@ -1799,6 +1808,7 @@ public struct LoadOptions: Sendable, Equatable {
         upscaleScaler: UpscaleScaler = .automatic,
         upscalesFullHDVideo: Bool = false,
         ewaLanczos: EWALanczosSettings? = nil,
+        upscaleYieldsToAtmos: Bool = false,
         lineArt: LineArtSettings = LineArtSettings(),
         videoProcessing: VideoProcessingOptions? = nil,
         matchContentEnabled: Bool = true,
@@ -1901,6 +1911,7 @@ public struct LoadOptions: Sendable, Equatable {
         self.lineArt = lineArt
         self.upscalesFullHDVideo = upscalesFullHDVideo
         self.ewaLanczos = ewaLanczos
+        self.upscaleYieldsToAtmos = upscaleYieldsToAtmos
         self.videoProcessing = videoProcessing
         self.matchContentEnabled = matchContentEnabled
         self.panelIsInHDRMode = panelIsInHDRMode
