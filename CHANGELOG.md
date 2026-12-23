@@ -12,6 +12,9 @@ the public-API contract.
 
 ### Added
 
+- **`$upscalerHoldsSoftwarePath` (Sodalite#286).** True while the upscaler alone keeps a session off the native path. An
+  Apple TV app can then offer Picture in Picture for an upscaled title: turn upscaling off, then start it.
+
 - **`LoadOptions.upscaleYieldsToAtmos` keeps Atmos on the receiver (tvOS, Sodalite#286).** The upscaler needs the
   software path, which mixes Dolby Digital Plus with Atmos down to plain channels unless `objectAudioRendering` is on.
   With the option on, a title whose Atmos would be lost that way plays natively and is not upscaled. Off by default.
@@ -41,6 +44,11 @@ the public-API contract.
   `AETHER_BITSTREAM_REMOTEIO_NO_MEDIA_CLOCK`.
 
 ### Fixed
+
+- **An upscaled title follows an AirPlay video receiver (iOS, Sodalite#286).** The upscaler was only refused when the
+  receiver already held the route at load. Picking a TV later moved the sound and left the picture on the device. The
+  session now reloads at its position without the upscaler, as an interlaced title already did. AV1 moves
+  only with `transcodesVideoForAirPlayReceiver` on, since no Apple TV decodes it.
 
 - **A zoom keeps the line-art scaler and the SD ML pass.** With 7.85.0, Fill or Fit past painted bars switched every
   upscaled title to Lanczos for the part on screen (Sodalite#118), animation with `upscaleScaler = .lineArt` included.

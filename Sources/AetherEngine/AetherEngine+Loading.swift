@@ -3016,6 +3016,7 @@ extension AetherEngine {
         softwareHostLoadedForTesting?(host)
         #endif
         if let status = upscaleRebuild.status { activeUpscale = status }
+        updateUpscalerHoldsSoftwarePath(audioSourceStreamIndex: audioSourceStreamIndex)
         wireUpscaleStatus(from: host)
         if let status = processingRebuild.status { activeVideoProcessing = status }
         wireVideoProcessingStatus(from: host)
@@ -3403,7 +3404,11 @@ extension AetherEngine {
                 Self.currentAirPlayReceiverUID().flatMap { airPlayReceiversRefusingTranscode[$0] }?
                     .refuses(codec, at: Self.monotonicSeconds()) ?? false
             } ?? false)
-        let preservedTranscodeReceiverAtLoad = preservedVideoTranscode != nil ? transcodeRouteReceiverAtLoad : nil
+        let preservedTranscodeReceiverAtLoad = Self.transcodeReceiverAnswerCarriedByRebuild(
+            answer: transcodeRouteReceiverAtLoad, sessionCodec: sessionTranscode,
+            carriedCodec: preservedVideoTranscode,
+            optionOn: loadedOptions.transcodesVideoForAirPlayReceiver,
+            hostAskedForSoftware: loadedOptions.preferredDecodePath == .software, titleChanges: titleChanges)
         let targetSoftwarePath = Self.audioSwitchTargetsSoftwarePath(
             preferenceRoutesSoftware: preferenceRoutesSoftware, switchSendsBitstream: switchSendsBitstream,
             transcodeDropped: sessionTranscode != nil && preservedVideoTranscode == nil)
@@ -3647,8 +3652,12 @@ extension AetherEngine {
                     codecID: codecpar.pointee.codec_id,
                     fieldOrder: codecpar.pointee.field_order,
                     spsIndicatesInterlaced: VideoRoutingPolicy.spsIndicatesInterlaced(codecParameters: codecpar))
+                // The outgoing title's answer, unless AVPlayer plays this one too.
+                sourceSoftwareOnlyForUpscale = sourceSoftwareOnlyForUpscale && !reopenedRequiresDeinterlaceWarmup
+                    && [AV_CODEC_ID_H264, AV_CODEC_ID_HEVC].contains(codecpar.pointee.codec_id)
             } else {
                 sourceVideoScan = .unknown
+                sourceSoftwareOnlyForUpscale = false
             }
         }
 

@@ -91,6 +91,23 @@ extension AetherEngine {
         return decision
     }
 
+    nonisolated static func upscalerHoldsSoftwarePath(
+        softwareOnlyForUpscale: Bool, bitstreamsTrack: Bool, hostAskedForSoftware: Bool
+    ) -> Bool {
+        softwareOnlyForUpscale && !bitstreamsTrack && !hostAskedForSoftware
+    }
+
+    /// Settles `upscalerHoldsSoftwarePath`. A bitstreamed track needs the software path itself, so the native
+    /// path would not get the title: asked again when the output route, the speed or the track changes. The
+    /// load passes its own track, since `activeAudioTrackIndex` is not set yet while the host is built.
+    func updateUpscalerHoldsSoftwarePath(audioSourceStreamIndex: Int32? = nil) {
+        let holds = Self.upscalerHoldsSoftwarePath(
+            softwareOnlyForUpscale: sourceSoftwareOnlyForUpscale,
+            bitstreamsTrack: bitstreamPassthroughCandidate(audioSourceStreamIndex: audioSourceStreamIndex),
+            hostAskedForSoftware: loadedOptions.preferredDecodePath == .software)
+        if upscalerHoldsSoftwarePath != holds { upscalerHoldsSoftwarePath = holds }
+    }
+
     /// Connects the stage `host`'s load built to `activeUpscale`. The host's load can already have run it
     /// (the first frame decodes under pause), so what the stage did before the handler existed is caught up.
     /// A disable is latched for the session (`sourceUpscaleDisabled`), so no later host builds the stage again.

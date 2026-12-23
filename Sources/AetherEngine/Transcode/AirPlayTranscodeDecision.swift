@@ -172,6 +172,15 @@ enum AirPlayTranscodeDecision: Equatable {
         routedSoftware || codecID == AV_CODEC_ID_AV1
     }
 
+    /// The two answers about the software host the decision takes, with the upscaler left out while no
+    /// receiver holds the route: a load with one refuses the upscaler, so its plan says nothing about where
+    /// the source goes then. An upscaled AV1 title is one the transcode route takes, an H.264 one is not.
+    static func softwareRouting(
+        routedSoftware: Bool, upscaled: Bool, onlyForUpscale: Bool, receiverHoldsRoute: Bool
+    ) -> (routedSoftware: Bool, upscalerStage: Bool) {
+        receiverHoldsRoute ? (routedSoftware, upscaled) : (routedSoftware && !onlyForUpscale, false)
+    }
+
     /// The decision with a video receiver on the wireless route. `hardwareEncoder` answers for one
     /// codec at the source's size and bit depth.
     static func decide(
