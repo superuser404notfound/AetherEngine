@@ -1697,7 +1697,35 @@ public final class AetherEngine: ObservableObject {
     /// anyone stopped watching, and the host owns that second question.
     private var mediaServicesResetPending = false
 
+    /// Up from the lost notification to the reset one. A player built in between fails at once.
+    private(set) var mediaServicesAreDown = false
+
+    /// How long a rebuild waits for the reset notification. An Apple TV on tvOS 27.3.1 took 3 s (AE#1302).
+    nonisolated static let mediaServicesReturnCap: Duration = .seconds(10)
+    /// The cap this engine uses. A test that holds the wait open raises it past a frozen CI runner.
+    var mediaServicesReturnCap = AetherEngine.mediaServicesReturnCap
+
+    /// Holds a rebuild until media services are back, or until `cap` when the reset never comes.
+    /// False when another load or a stop took the session over during the wait.
+    func waitForMediaServices(generation: UInt64, cap: Duration? = nil) async -> Bool {
+        guard mediaServicesAreDown else { return true }
+        EngineLog.emit("[AetherEngine] #597 media services are down: the rebuild waits for them", category: .engine)
+        let clock = ContinuousClock()
+        let cap = cap ?? mediaServicesReturnCap
+        let deadline = clock.now + cap
+        while mediaServicesAreDown, loadGeneration == generation, clock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        if mediaServicesAreDown, loadGeneration == generation {
+            // Lowered here too, or every later rebuild would wait the full cap again.
+            mediaServicesAreDown = false
+            EngineLog.emit("[AetherEngine] #597 no media services reset within \(cap), rebuilding anyway", category: .engine)
+        }
+        return loadGeneration == generation
+    }
+
     func noteMediaServicesReset(lost: Bool) {
+        mediaServicesAreDown = lost
         mediaServicesResetPending = true
         dropAtmosOutputActivator()
         // AE#1302: on tvOS 27.4 beta the audio server crashed in its resampler as soon as the session ran

@@ -32,6 +32,8 @@ final class DocumentedConstantsTests: XCTestCase {
         XCTAssertEqual(BitstreamOutput.clockClipRetry.play, 1)
         XCTAssertEqual(BitstreamOutput.clockClipRetry.settle, 2)
         assertDocumented("(0.3 s and a 0.1 s pause, then 1 s and 2 s if that did not help)", docs)
+        XCTAssertEqual(AetherEngine.mediaServicesReturnCap, .seconds(10))
+        assertDocumented("The rebuild that decodes the title waits for that, up to 10 s", docs)
     }
 
     /// docs/api.md › `lineArt`: the size table is each rung's multiply-adds against the small upscale alone
