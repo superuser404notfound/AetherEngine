@@ -1304,8 +1304,9 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     /// reconnect at its end can still be checked. winCond-guarded.
     private var headSpanCheckTail: ResidentSpan?
 
-    /// A warm's bytes at the resume position (`WarmedStart`). Dropped by the first playback read past
-    /// its end. winCond-guarded.
+    /// A warm's bytes at the resume position (`WarmedStart`). Kept until a read has reached its end, not
+    /// until one lands past it: between the open and playback the engine still reads elsewhere (the
+    /// HDR10+ head scan loads the Cues and meets the end of the file). winCond-guarded.
     private var startSpan: ResidentSpan?
     private var startSpanServeLogged = false
 
@@ -3117,10 +3118,6 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                                                  data: Data(headSpan.suffix(n)))
                 headSpan = Data()
             }
-            if !openPhaseActive, !indexPassActive, let span = startSpan, spanPos >= span.end,
-               tailSpan?.covers(spanPos) != true {
-                startSpan = nil
-            }
             if !windowCanServe, !headSpan.isEmpty || tailSpan != nil || startSpan != nil,
                let served = serveFromResidentSpansLocked(into: buf.advanced(by: totalRead),
                                                         maxLen: requestSize - totalRead,
@@ -3154,6 +3151,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                     break
                 }
                 position = spanPos + Int64(n)
+                if case .start = served, let end = startSpan?.end, position >= end { startSpan = nil }
                 winCond.broadcast()
                 winCond.unlock()
                 if let spanLine { EngineLog.emit(spanLine, category: .demux) }

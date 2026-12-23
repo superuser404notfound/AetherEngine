@@ -114,6 +114,10 @@ extension PrewarmStoreSuites {
             defer { reader.markClosed(); reader.close() }
             try reader.open()
             reader.markOpenPhaseFinished()
+            // The HDR10+ head scan: back to the head, the Cues in the tail, then the end of the file.
+            #expect(read(reader, at: 0, 1024) != nil)
+            #expect(read(reader, at: fileSize - 1024, 1024) != nil)
+            #expect(read(reader, at: fileSize, 1024) == nil)
             reader.notePlaybackRepositioned()
 
             let end = startOffset + Int64(spanBytes)
