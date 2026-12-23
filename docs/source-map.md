@@ -301,6 +301,7 @@ Notes:
 | `SourceSizeProbeScope.swift` | One file-size discovery with its delayed workers and requests, cancelled and joined as a unit under one deadline. |
 | `SourcePrewarmFetcher.swift` | #551: fetches a source's head (and tail where useful) before it plays; `SourcePrewarmReport` says what a warm did. |
 | `SourcePrewarmPlan.swift` | #551: which tail a warm still has to fetch once its head is in, only for layouts that will look for it. |
+| `SourcePrewarmStartPoint.swift` | Finds the byte a resumed load reads first, from the index in a warm's own bytes, and holds the types of that start span. |
 | `SourcePrewarmStore.swift` | #551: holds prewarmed bytes until a `load()` of the same URL takes them. |
 | `SourceByteStore.swift` | Shared source bytes: one store per playing source per session, shared by every reader of that source. Memory blocks with a budget, range claims (a connection reserves its bytes before it goes on the link; the pump outranks side readers), feeds that hand a reader bytes as they become resident, and validators that disable it on a changed source. See [the spec](notes/shared-source-bytes-spec.md). |
 | `ResidentRanges.swift` | The interval set of held byte ranges behind `SourceByteStore`. |

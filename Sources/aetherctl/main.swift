@@ -236,6 +236,9 @@ func printUsage() {
                      Warm N bytes instead. Measure this against a REAL
                      origin: on loopback the round trip it removes costs
                      nothing, which is the trap #281 was built out of.
+      --prewarm-start
+                     Also warm the bytes at --start-position, the way a
+                     host warms a film the viewer will resume.
 
     Flags (serve / seektest):
       --throttle-kbps N
@@ -1439,6 +1442,7 @@ if first == "play" {
     // with, which is the trap #281 was built out of.
     let prewarmRequested = takeFlag("--prewarm", from: &rest)
     let prewarmBytes = takeIntFlag("--prewarm-bytes", from: &rest)
+    let prewarmStart = takeFlag("--prewarm-start", from: &rest)
     rejectStrayFlags(rest, subcommand: "play")
     if let playThrottleKbps {
         AetherEngine.setSourceThrottleKbpsForTesting(playThrottleKbps)
@@ -1463,7 +1467,7 @@ if first == "play" {
         EngineNetwork.proxyConfigurations = [configuration]
         print("[aetherctl] AE#1196: every engine request goes through the SOCKS5 proxy at \(socks5Proxy)")
     }
-    if prewarmRequested || prewarmBytes != nil {
+    if prewarmRequested || prewarmBytes != nil || prewarmStart {
         let target = parseSourceURL(urlArg)
         let budget = prewarmBytes ?? AetherEngine.defaultPrewarmByteBudget
         let started = Date()
@@ -1473,13 +1477,16 @@ if first == "play" {
         // and the warm never starts. That deadlock is why this flag measured nothing (#551).
         Task.detached {
             let report = await AetherEngine.prewarm(url: target, httpHeaders: playHeaders,
-                                                    byteBudget: budget)
+                                                    byteBudget: budget,
+                                                    startPosition: prewarmStart ? playStartPosition : nil,
+                                                    vodSegmentDuration: PlayStartOverrides.vodSegmentDuration)
             let ms = Int(Date().timeIntervalSince(started) * 1000)
             if let declined = report.declined {
                 print("[aetherctl] prewarm declined after \(ms)ms: \(declined)")
             } else {
                 print("[aetherctl] prewarm retained \(report.retainedBytes)B of "
-                      + "\(report.contentLength.map(String.init) ?? "?")B in \(ms)ms")
+                      + "\(report.contentLength.map(String.init) ?? "?")B in \(ms)ms"
+                      + (prewarmStart ? ", \(report.startPositionBytes)B of it at the start position" : ""))
             }
             done.signal()
         }

@@ -43,6 +43,7 @@ extension AetherEngine {
             .withDetourBlockCap(options.detourBlockBudgetSeconds)
             .withTailPrefetchBytes(options.sourceTailPrefetchBytes)
             .withResumedHeadBound(options.boundsResumedHeadFetch, resumingAt: startPosition, isLive: options.isLive)
+            .withStartPosition(options.isLive ? nil : startPosition)
             .withUntaggedVideoColor(options.untaggedVideoColor)
             .withDecryption(options.decryption)
             .withDiagnosticContext(options.sourceDiagnosticsContext)

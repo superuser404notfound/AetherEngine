@@ -69,14 +69,25 @@ public extension AetherEngine {
     ///     origins that enforce Referer / User-Agent / Authorization.
     ///   - byteBudget: How many bytes to retain from the head. Defaults to
     ///     ``defaultPrewarmByteBudget``.
+    ///   - startPosition: Where that load will start, in seconds, when it resumes mid-file. The warm
+    ///     then also fetches up to `byteBudget` bytes there. It reads the place out of the index in the
+    ///     bytes it already holds, so this needs a Matroska with Cues or an MP4 with its `moov` in the
+    ///     head; elsewhere the warm is the same as without it. A load that starts in another segment
+    ///     uses the head only.
+    ///   - vodSegmentDuration: The load's `LoadOptions.vodSegmentDuration`. The first read is at the
+    ///     start of the segment that holds `startPosition`, and this decides where that is.
     /// - Returns: A ``SourcePrewarmReport`` naming what was retained, or why nothing was.
     @discardableResult
     nonisolated static func prewarm(url: URL,
                                     httpHeaders: [String: String] = [:],
-                                    byteBudget: Int? = nil) async -> SourcePrewarmReport {
+                                    byteBudget: Int? = nil,
+                                    startPosition: Double? = nil,
+                                    vodSegmentDuration: Double? = nil) async -> SourcePrewarmReport {
         await SourcePrewarmFetcher.warm(url: url,
                                         extraHeaders: httpHeaders,
-                                        byteBudget: byteBudget ?? SourcePrewarmFetcher.defaultByteBudget)
+                                        byteBudget: byteBudget ?? SourcePrewarmFetcher.defaultByteBudget,
+                                        startPosition: startPosition,
+                                        vodSegmentDuration: vodSegmentDuration)
     }
 
     /// Whether a source is warm right now, without consuming it.

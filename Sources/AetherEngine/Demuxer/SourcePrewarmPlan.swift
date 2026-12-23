@@ -233,7 +233,7 @@ enum SourcePrewarmPlan {
 
     /// `ftyp` at the start is the ISO base-media brand marker; `moov` / `mdat` / `free` cover the
     /// QuickTime files that open without one.
-    private static func isMP4Family(_ head: Data) -> Bool {
+    static func isMP4Family(_ head: Data) -> Bool {
         guard head.count >= 8 else { return false }
         switch InitSegmentBoxes.readPrintableFourCC(head, at: 4) {
         case "ftyp", "moov", "mdat", "free", "skip", "wide", "pnot": return true

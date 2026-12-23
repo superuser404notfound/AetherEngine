@@ -60,6 +60,9 @@ struct DemuxerOpenProfile: Sendable {
     /// ~300 ms). nil keeps the open-ended behaviour for every other path (playback streams from 0).
     var boundedInitialFetch: Int64? = nil
 
+    /// Where playback begins, in seconds, so the reader knows whether a warm's start span is for this load.
+    var startPosition: Double? = nil
+
     /// `LoadOptions.sequentialOrigin`: the origin fabricates range answers, so the AVIO reader must
     /// run its forward-only streaming mode (one unranged GET from byte 0) and never issue a ranged
     /// request. Lives in the profile so the probe demuxer, the session demuxer, and every fresh
@@ -186,6 +189,12 @@ struct DemuxerOpenProfile: Sendable {
               boundedInitialFetch == nil else { return self }
         var copy = self
         copy.boundedInitialFetch = Self.resumedHeadFetchBytes
+        return copy
+    }
+
+    func withStartPosition(_ seconds: Double?) -> DemuxerOpenProfile {
+        var copy = self
+        copy.startPosition = seconds
         return copy
     }
 
@@ -1257,6 +1266,7 @@ public final class Demuxer: @unchecked Sendable {
             chunkRequestTimeout: openProfile.avioRequestTimeout,
             chunkMaxRetries: openProfile.avioMaxRetries,
             boundedInitialFetch: openProfile.boundedInitialFetch,
+            startPosition: openProfile.startPosition,
             sequentialOnly: openProfile.avioSequentialOnly,
             detourBlockCap: openProfile.avioDetourBlockCap,
             tailPrefetchBytes: openProfile.avioTailPrefetchBytes,
@@ -3827,6 +3837,21 @@ public final class Demuxer: @unchecked Sendable {
             result.append((pts: placed, pos: entry.pointee.pos))
         }
         return result
+    }
+
+    /// Byte position of each audio track's last indexed sample at or before `seconds` on the source axis.
+    func audioIndexPositions(atOrBefore seconds: Double) -> [Int64] {
+        accessLock.lock()
+        defer { accessLock.unlock() }
+        guard let ctx = formatContext else { return [] }
+        return (0..<Int(ctx.pointee.nb_streams)).compactMap { i in
+            guard let stream = ctx.pointee.streams[i], stream.pointee.time_base.num > 0,
+                  stream.pointee.codecpar?.pointee.codec_type == AVMEDIA_TYPE_AUDIO else { return nil }
+            let ticks = seconds * Double(stream.pointee.time_base.den) / Double(stream.pointee.time_base.num)
+            guard let target = Int64(exactly: ticks.rounded(.down)) else { return nil }
+            let entry = av_index_search_timestamp(stream, target, AVSEEK_FLAG_BACKWARD)
+            return entry >= 0 ? avformat_index_get_entry(stream, entry)?.pointee.pos : nil
+        }
     }
 
     /// Ticks (stream time base) by which a delivered keyframe may precede its `indexedKeyframeEntries`
