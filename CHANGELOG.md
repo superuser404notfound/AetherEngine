@@ -38,7 +38,7 @@ the public-API contract.
 
 ### Fixed
 
-- **A title still plays when the audio server crashes under eight channels (tvOS, AE#1302).** Asked for eight
+- **A TrueHD movie decodes after the audio server crashed under eight channels (tvOS, AE#1302).** Asked for eight
   channels at 192 kHz, tvOS 27.3.1 lost its audio server on an Apple TV with a Denon AVR-X1800H. The engine went on
   to decode the TrueHD track, but a second before the server was back, so the title ended with an error. The rebuild
   now waits for the server. Reported by Tchet with a log that showed the order.

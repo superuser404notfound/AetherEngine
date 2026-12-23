@@ -1714,6 +1714,8 @@ public final class AetherEngine: ObservableObject {
             try? await Task.sleep(for: .milliseconds(50))
         }
         if mediaServicesAreDown, loadGeneration == generation {
+            // Lowered here too, or every later rebuild would wait the full cap again.
+            mediaServicesAreDown = false
             EngineLog.emit("[AetherEngine] #597 no media services reset within \(cap), rebuilding anyway", category: .engine)
         }
         return loadGeneration == generation
