@@ -133,6 +133,7 @@ struct FragmentedMP4LiveDemuxIndexTests {
         private var segmentEnds: [Int]
         private var position = 0
         private var lastReadEndedOnSegmentBoundary = false
+        private var reportedBoundaries = 0
         private let lock = NSLock()
 
         init(initSection: Data, segments: [Data]) {
@@ -150,12 +151,20 @@ struct FragmentedMP4LiveDemuxIndexTests {
             lock.lock(); defer { lock.unlock() }
             return lastReadEndedOnSegmentBoundary
         }
+        /// Reads that ended exactly on a segment boundary; the test asserts this is not zero.
+        var boundaryReads: Int {
+            lock.lock(); defer { lock.unlock() }
+            return reportedBoundaries
+        }
         var discImageProbeEnabled: Bool { false }
 
         func read(_ buffer: UnsafeMutablePointer<UInt8>?, size: Int32) -> Int32 {
             lock.lock(); defer { lock.unlock() }
             guard let buffer else { return -1 }
-            let count = min(Int(size), data.count - position)
+            // Never return bytes of two segments: cap at the first segment end past the position.
+            // Looking the position up, instead of consuming the list, keeps this correct across seeks.
+            let nextEnd = segmentEnds.first { $0 > position } ?? data.count
+            let count = min(Int(size), nextEnd - position)
             guard count > 0 else { return 0 }
             data.withUnsafeBytes { raw in
                 guard let base = raw.baseAddress else { return }
@@ -163,12 +172,8 @@ struct FragmentedMP4LiveDemuxIndexTests {
                               count: count)
             }
             position += count
-            if segmentEnds.first == position {
-                lastReadEndedOnSegmentBoundary = true
-                segmentEnds.removeFirst()
-            } else {
-                lastReadEndedOnSegmentBoundary = false
-            }
+            lastReadEndedOnSegmentBoundary = segmentEnds.contains(position)
+            if lastReadEndedOnSegmentBoundary { reportedBoundaries += 1 }
             return Int32(count)
         }
 
@@ -207,6 +212,7 @@ struct FragmentedMP4LiveDemuxIndexTests {
         }
         // The reader reports segment boundaries, but it seeks, so the live index trim must never arm.
         #expect(packets > 0, "the stream was consumed")
-        #expect(demuxer.fragmentIndexTrimCount == 0)
+        #expect(reader.boundaryReads > 0, "the reader did report segment boundaries")
+        #expect(demuxer.fragmentIndexTrimCount == 0, "a conforming reader that seeks is never trimmed")
     }
 }

@@ -1120,7 +1120,7 @@ A rebuild consumes no new stream. Anything a host sets up at the moment it hands
 
 ### Endless fragmented MP4: `FragmentedSegmentBoundarySource`
 
-A live fragmented-MP4 stream that never ends (a go2rtc `/live/mse` WebSocket, a DVR spool) reaches the engine as a custom `IOReader`. FFmpeg's `mp4` demuxer treats a source it believes is seekable as a file and reads it to its end before the first packet, so such a reader must also conform to `FragmentedSegmentBoundarySource`, the public signal that the source is forward-only and delivered one segment at a time. `HLSLiveIngestReader` is the engine's own conformer.
+A live fragmented-MP4 stream that never ends, a go2rtc `/live/mse` WebSocket say, reaches the engine as a custom `IOReader`. FFmpeg's `mp4` demuxer treats a source it believes is seekable as a file and reads it to its end before the first packet, so such a reader must also conform to `FragmentedSegmentBoundarySource`, the public signal that the source is forward-only and delivered one segment at a time. `HLSLiveIngestReader` is the engine's own conformer.
 
 Conform when the reader delivers the stream one `moof`+`mdat` segment per `read` at most, refuses the open-time seekability probe (`seek` returns negative), and can report when the delivered bytes end on a segment. Load it with the exact `"mp4"` hint and `isLive`: `"mp4"` is the only hint that clears `AVIOContext.seekable` for a conforming reader. A `nil` or `"mov"` hint still lets the demuxer read the stream ahead, although the container-based trim below can still be on. A live load keeps the reader where the stream is.
 
@@ -1130,31 +1130,95 @@ options.isLive = true
 try await engine.load(source: .custom(reader, formatHint: "mp4"), options: options)
 ```
 
-A short conforming reader:
+A conforming reader. `append` runs on the receive task; `read`, `deliveredUpToSegmentBoundary` and
+`cancel` run on the engine's demux thread, so one lock guards the state and `IOReader`'s `Sendable`
+requirement is met with `@unchecked Sendable`:
 
 ```swift
-final class FMP4WebSocketReader: IOReader, FragmentedSegmentBoundarySource {
-    private var delivered = Data()      // bytes appended by the WebSocket task
-    private var offset = 0
-    private var endedOnSegment = false  // the appender sets this when a moof+mdat completes
+final class FMP4WebSocketReader: IOReader, FragmentedSegmentBoundarySource, @unchecked Sendable {
+    private let condition = NSCondition()
+    private var buffer = Data()                    // appended by the receive task
+    private var readOffset = 0
+    private var segmentEndOffsets: [Int] = []      // ascending; every offset is past readOffset
+    private var lastReadEndedOnSegmentBoundary = false
+    private var isFinished = false                 // no more data will ever arrive
+    private var isCancelled = false
 
-    var deliveredUpToSegmentBoundary: Bool { endedOnSegment }
-    var discImageProbeEnabled: Bool { false }
+    var deliveredUpToSegmentBoundary: Bool {
+        condition.lock(); defer { condition.unlock() }
+        return lastReadEndedOnSegmentBoundary
+    }
+    var discImageProbeEnabled: Bool { false }      // an ordinary fMP4 stream, not a disc image
 
-    func read(_ buffer: UnsafeMutablePointer<UInt8>?, size: Int32) -> Int32 {
-        guard let buffer else { return -1 }
-        let count = min(Int(size), delivered.count - offset)
-        guard count > 0 else { return 0 }
-        delivered.withUnsafeBytes { raw in
-            buffer.update(from: raw.baseAddress!.assumingMemoryBound(to: UInt8.self)
-                .advanced(by: offset), count: count)
+    /// Call from the receive task for each WebSocket frame. go2rtc sends exactly one `moof` +
+    /// `mdat` per message; a frame that is not one records no boundary, so the trim is only ever
+    /// deferred, never misplaced.
+    func append(_ frame: Data) {
+        condition.lock(); defer { condition.unlock() }
+        guard !isFinished, !isCancelled else { return }
+        if Self.isSingleMoofMdat(frame) { segmentEndOffsets.append(buffer.count) }
+        buffer.append(frame)
+        condition.broadcast()
+    }
+
+    /// Call when the stream is truly over (socket closed, error, teardown); wakes a parked read.
+    func finish() {
+        condition.lock(); defer { condition.unlock() }
+        isFinished = true
+        condition.broadcast()
+    }
+
+    func read(_ target: UnsafeMutablePointer<UInt8>?, size: Int32) -> Int32 {
+        guard let target, size > 0 else { return -1 }
+        condition.lock(); defer { condition.unlock() }
+        // Block until a byte arrives or the stream ends. 0 means EOF, so return it only once the
+        // stream is really over and drained, never while it merely waits for the next frame.
+        while buffer.count - readOffset == 0, !isFinished, !isCancelled { condition.wait() }
+        guard !isCancelled else { return -1 }
+        // Never return bytes of two segments: cap at the first segment end past the cursor.
+        var count = min(Int(size), buffer.count - readOffset)
+        if let nextEnd = segmentEndOffsets.first { count = min(count, nextEnd - readOffset) }
+        guard count > 0 else { return isFinished ? 0 : -1 }
+        buffer.withUnsafeBytes { raw in
+            target.update(from: raw.baseAddress!.assumingMemoryBound(to: UInt8.self)
+                .advanced(by: readOffset), count: count)
         }
-        offset += count
+        readOffset += count
+        // The value the trim reads describes this completed read.
+        lastReadEndedOnSegmentBoundary = segmentEndOffsets.first == readOffset
+        if lastReadEndedOnSegmentBoundary { segmentEndOffsets.removeFirst() }
+        // (A production reader also drops the consumed prefix of `buffer` to bound memory on a
+        //  stream that never ends; the recorded offsets would shift by the same amount.)
         return Int32(count)
     }
 
     func seek(offset: Int64, whence: Int32) -> Int64 { -1 }   // forward-only: refuse the probe
-    func close() {}
+
+    /// The engine calls this at teardown to wake a parked read. Wake it; do not invalidate.
+    func cancel() {
+        condition.lock(); defer { condition.unlock() }
+        isCancelled = true
+        isFinished = true
+        condition.broadcast()
+    }
+
+    func close() { finish() }
+
+    /// True when `frame` is exactly one `moof` box followed by its `mdat`, the two summing to the
+    /// frame size. The init frame (`ftyp` + `moov`) and any malformed frame return false.
+    private static func isSingleMoofMdat(_ frame: Data) -> Bool {
+        frame.withUnsafeBytes { raw -> Bool in
+            guard raw.count >= 16 else { return false }
+            let moofSize = Int(raw.load(fromByteOffset: 0, as: UInt32.self).bigEndian)
+            guard moofSize >= 8, moofSize < raw.count,
+                  raw.load(fromByteOffset: 4, as: UInt32.self).bigEndian == 0x6D6F_6F66 else { return false }
+            let mdatStart = moofSize
+            guard mdatStart + 8 <= raw.count,
+                  raw.load(fromByteOffset: mdatStart + 4, as: UInt32.self).bigEndian == 0x6D64_6174 else { return false }
+            let mdatSize = Int(raw.load(fromByteOffset: mdatStart, as: UInt32.self).bigEndian)
+            return mdatSize >= 8 && mdatStart + mdatSize == raw.count
+        }
+    }
 }
 ```
 

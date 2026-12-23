@@ -2574,7 +2574,7 @@ Raw container times are on the `sourceTime` axis instead.
 
 ## Custom byte sources (`IOReader`)
 
-`MediaSource.custom(reader, formatHint:)` plays from a host-owned byte source (a memory buffer, an encrypted container, a tuner spool) through the same decode paths as a URL. Its contract (`cancel()`, in-place rebuilds, where a reopen starts, the position axis) is in [api › Custom byte sources](api.md#custom-byte-sources-ioreader).
+`MediaSource.custom(reader, formatHint:)` plays from a host-owned byte source (a memory buffer, an encrypted container, a tuner spool) through the same decode paths as a URL. Its contract (`cancel()`, in-place rebuilds, where a reopen starts, the position axis) is in [api › Custom byte sources](api.md#custom-byte-sources-ioreader). An endless fragmented-MP4 live stream, a go2rtc `/live/mse` WebSocket say, conforms to `FragmentedSegmentBoundarySource` ([api › Endless fragmented MP4](api.md#endless-fragmented-mp4-fragmentedsegmentboundarysource)).
 
 ## udp, rtp and rtsp (host-fed only)
 
