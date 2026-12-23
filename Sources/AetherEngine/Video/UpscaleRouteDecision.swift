@@ -623,14 +623,24 @@ enum LineArtCostMemory {
         }
     }
 
-    private static let lock = NSLock()
-    nonisolated(unsafe) private static var overruns: [Overrun] = []
+    final class Ledger: @unchecked Sendable {
+        private let lock = NSLock()
+        private var overruns: [Overrun] = []
+
+        func withOverruns<T>(_ body: (inout [Overrun]) -> T) -> T {
+            lock.lock(); defer { lock.unlock() }
+            return body(&overruns)
+        }
+    }
+
+    /// One for the process. A test binds its own, so a parallel test's reset cannot empty it.
+    @TaskLocal static var ledger = Ledger()
 
     /// `rung` overran on `plan`'s source at `frameInterval`.
     static func record(plan: UpscalePlan, rung: LineArtSettings, frameInterval: Double, meanMs: Double) {
-        lock.lock(); defer { lock.unlock() }
-        record(Overrun(width: plan.sourceWidth, height: plan.sourceHeight, frameInterval: frameInterval,
-                       meanMs: meanMs, work: rung.multiplyAdds), into: &overruns)
+        let overrun = Overrun(width: plan.sourceWidth, height: plan.sourceHeight, frameInterval: frameInterval,
+                              meanMs: meanMs, work: rung.multiplyAdds)
+        ledger.withOverruns { record(overrun, into: &$0) }
     }
 
     /// The strike rule every overrun ledger shares (this one and `EWACostMemory`).
@@ -660,9 +670,10 @@ enum LineArtCostMemory {
 
     /// The overrun covering `rung` on `plan`'s source at `frameInterval`, nil when it may run.
     static func overrun(covering plan: UpscalePlan, rung: LineArtSettings, frameInterval: Double?) -> Overrun? {
-        lock.lock(); defer { lock.unlock() }
-        return remembered(in: overruns, pixels: plan.sourceWidth * plan.sourceHeight, frameInterval: frameInterval,
-                          work: rung.multiplyAdds)
+        ledger.withOverruns {
+            remembered(in: $0, pixels: plan.sourceWidth * plan.sourceHeight, frameInterval: frameInterval,
+                       work: rung.multiplyAdds)
+        }
     }
 
     /// The first rung of `plan.lineArt`'s ladder no overrun covers, nil when every rung is (the load then
@@ -679,7 +690,7 @@ enum LineArtCostMemory {
     }
 
     static func reset() {
-        lock.lock(); overruns.removeAll(); lock.unlock()
+        ledger.withOverruns { $0.removeAll() }
     }
 }
 
