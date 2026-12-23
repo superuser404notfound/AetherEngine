@@ -2510,9 +2510,13 @@ extension AetherEngine {
         // #112 round 10: bounded like the inline reader's; on an index-less remote source the unbounded
         // timestamp seek is the same minutes-long wedge the embedded path had.
         let duration = demuxer.duration
-        if duration > 0, !demuxer.isDiscSource {
+        // Near the start and only where a seek loads an index, like the inline reader: with no Cues a seek to the
+        // middle scanned up to the budget (AE#1320).
+        if duration > 0,
+           HLSVideoEngine.cuePrewarmCanLoadIndex(containerFormatName: demuxer.containerFormatName,
+                                                 isDiscSource: demuxer.isDiscSource) {
             demuxer.withBoundedSourceStoreWaits {
-                demuxer.seekBounded(to: duration * 0.5, timeout: Self.sideReaderSeekBudgetSeconds)
+                demuxer.seekBounded(to: demuxer.indexPrewarmTargetSeconds, timeout: Self.sideReaderSeekBudgetSeconds)
             }
         }
         let freshPlayhead = await MainActor.run { [weak self] in self?.sourceTime }

@@ -131,6 +131,13 @@ The plan needs the source's keyframe positions, read from the container's keyfra
 
 The uniform fallback anchors segment 0 at the content start, so a title that starts late does not advertise empty leading segments.
 
+**Seeking in a Matroska file without Cues (AE#1320).** libavformat parses every cluster from the last index entry it has up to the target, so a resume in the middle read half the file first. The demuxer now finds the place itself (`Demuxer.seekMatroskaByClusterLocked`):
+
+- Every Matroska Cluster starts with its own timestamp. The demuxer guesses a byte offset from the target time, reads on to the next Cluster, and narrows the range until it stands at most 8 s before the target. That is usually one or two reads.
+- The producer starts there, and its keyframe gate drops what comes before the segment. A caller that decodes from the landing (the software host, still extraction, the transcode route) gets the last keyframe before the target instead. If finding it takes more than 3 s, the seek lands about 20 s back and drops packets up to the next keyframe. A file whose GOP is longer than the 60 s it looks back starts from the last keyframe it knows.
+- The search stops after 15 s, or at the caller's own deadline. A producer seek then starts from the closest cluster found.
+- An index that reaches to within 10 s of the target keeps libavformat's own seek, so nothing changes for a file with Cues.
+
 **Declared boundaries come first.** Three sources say where their random-access points are, and the plan is cut on those instead of on the index (`buildSegmentedSourcePlan`):
 
 - **HLS VOD ingest:** the playlist's segment starts, summed from `EXTINF` (#268).

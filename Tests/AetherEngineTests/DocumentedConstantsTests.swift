@@ -36,6 +36,21 @@ final class DocumentedConstantsTests: XCTestCase {
         assertDocumented("The rebuild that decodes the title waits for that, up to 10 s", docs)
     }
 
+    /// docs/architecture-native.md › Segment plan: the limits of a seek without Cues (AE#1320).
+    func testMatroskaClusterSeekLimitsMatchDocumentation() throws {
+        let docs = try documentation()
+        XCTAssertEqual(Demuxer.matroskaClusterWindowSeconds, 8)
+        XCTAssertEqual(Demuxer.matroskaIndexReachSeconds, 10)
+        XCTAssertEqual(Demuxer.matroskaClusterSearchTimeout, 15)
+        XCTAssertEqual(Demuxer.matroskaKeyframeLeadSeconds, [4, 20, 60])
+        XCTAssertEqual(Demuxer().matroskaKeyframeReadSeconds, 3)
+        assertDocumented("until it stands at most 8 s before the target", docs)
+        assertDocumented("If finding it takes more than 3 s, the seek lands about 20 s back", docs)
+        assertDocumented("whose GOP is longer than the 60 s it looks back", docs)
+        assertDocumented("The search stops after 15 s", docs)
+        assertDocumented("An index that reaches to within 10 s of the target", docs)
+    }
+
     /// docs/api.md › `lineArt`: the size table is each rung's multiply-adds against the small upscale alone
     /// (AE#1317). A regenerated network that changes its cost has to change the table too.
     func testLineArtCostTableMatchesDocumentation() throws {
