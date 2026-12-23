@@ -48,9 +48,13 @@ extension AetherEngine {
         let goal = stop ? "decode" : retransport ? "send bursts on another transport" : "send bursts"
         EngineLog.emit("[Passthrough] \(reason): rebuilding at the playhead to \(goal)", category: .engine)
         Task { @MainActor in
-            if self.loadGeneration == generation { self.bitstreamRefusedForRebuild = refused }
-            do { try await self.reloadAtCurrentPosition() } catch {
-                EngineLog.emit("[Passthrough] rebuild for \(reason) did not finish: \(error)", category: .engine)
+            // The audio server that crashed under eight channels takes seconds to come back, and an item
+            // mounted before that failed with -11800/-19221 instead of decoding (AE#1302).
+            if await self.waitForMediaServices(generation: generation) {
+                if self.loadGeneration == generation { self.bitstreamRefusedForRebuild = refused }
+                do { try await self.reloadAtCurrentPosition() } catch {
+                    EngineLog.emit("[Passthrough] rebuild for \(reason) did not finish: \(error)", category: .engine)
+                }
             }
             self.bitstreamRefusedForRebuild = []
             self.bitstreamReanchorInFlight = false

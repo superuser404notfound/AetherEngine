@@ -31,6 +31,51 @@ struct Issue597MediaServicesResetTests {
             backend: .software, nativeHostSurvives: true, mediaServicesWereReset: true))
     }
 
+    /// AE#1302: the audio server crashed under eight channels, and the rebuild that should have decoded
+    /// mounted its item a second before the server was back.
+    @Test("a rebuild waits from the lost notification to the reset", .timeLimit(.minutes(3)))
+    @MainActor
+    func rebuildWaitsForTheReset() async throws {
+        let engine = try AetherEngine()
+        engine.noteMediaServicesReset(lost: true)
+        let generation = engine.loadGeneration
+        var returned = false
+        let wait = Task { @MainActor in
+            let goes = await engine.waitForMediaServices(generation: generation, cap: .seconds(120))
+            returned = true
+            return goes
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(!returned)
+
+        engine.noteMediaServicesReset(lost: false)
+
+        #expect(await wait.value)
+        #expect(!engine.mediaServicesAreDown)
+    }
+
+    @Test("a rebuild goes ahead when the reset never comes", .timeLimit(.minutes(3)))
+    @MainActor
+    func rebuildGivesUpWaiting() async throws {
+        let engine = try AetherEngine()
+        engine.noteMediaServicesReset(lost: true)
+        #expect(await engine.waitForMediaServices(generation: engine.loadGeneration, cap: .milliseconds(100)))
+    }
+
+    @Test("a stop during the wait drops the rebuild", .timeLimit(.minutes(3)))
+    @MainActor
+    func stopDuringTheWaitDropsTheRebuild() async throws {
+        let engine = try AetherEngine()
+        engine.noteMediaServicesReset(lost: true)
+        let generation = engine.loadGeneration
+        let wait = Task { @MainActor in
+            await engine.waitForMediaServices(generation: generation, cap: .seconds(120))
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        engine.stop()
+        #expect(!(await wait.value))
+    }
+
     private static let missingSource = URL(fileURLWithPath: "/nonexistent/aether-597-reset.m4a")
 
     /// Audit CORE-4: the audio-only host is kept across every teardown so its Now Playing session
