@@ -403,6 +403,23 @@ struct SoftwarePiPTransportTests {
         #expect(AetherEngine.backgroundDecision(inputs, trigger: .owedDecisionSettled) == .step(.perform(.doNothing)))
     }
 
+    /// The next load failed, was cancelled or is still opening: no source is there to go by.
+    @Test("a final stop after such a load still resets the flag")
+    @MainActor
+    func finalStopWithoutSourceResetsFlag() throws {
+        let engine = try AetherEngine()
+        engine.softwarePiPSource = SoftwarePiPSource(layer: AVSampleBufferDisplayLayer(), isLive: false, engine: engine)
+        engine.pictureInPictureActive = true
+        engine.stopInternal()
+        engine.stopInternal(finalTeardown: true)
+        #expect(!engine.pictureInPictureActive)
+
+        // A native window's flag never came from a software session and stays the host's.
+        engine.pictureInPictureActive = true
+        engine.stopInternal(finalTeardown: true)
+        #expect(engine.pictureInPictureActive)
+    }
+
     @Test("a load ends PiP for a window the engine's own controller drives",
           .enabled(if: SoftwarePiPTransportTests.pipSupported, "PiP is not supported on this host"))
     @MainActor
