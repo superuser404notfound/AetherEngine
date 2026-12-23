@@ -31,6 +31,12 @@ the public-API contract.
 
 ### Changed
 
+- **The picture area survey covers more of the film and ends sooner without bars (AE#1260, found by hp561).** With
+  `LoadOptions.declaresDetectedPictureArea`, 24 samples left gaps of almost seven minutes on a two-hour film. Now 31
+  samples sit about three and a half minutes apart. Four more near the opening and the ending can widen the area,
+  so a wider passage only there is no longer cropped when a sample hits it. Once the area is the full frame the
+  survey stops, which spares most films without bars the rest of it.
+
 - **Bitstream output in stereo works without undocumented API (tvOS, experimental, AE#1302).** Bursts need the
   output on the HDMI device's clock. The engine now checks that before a stereo bitstream starts and, when it is
   wrong, plays a moment of silent Atmos, which brings the clock back. That start takes about two seconds longer.
