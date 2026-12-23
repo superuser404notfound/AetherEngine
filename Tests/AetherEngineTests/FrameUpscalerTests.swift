@@ -166,6 +166,7 @@ struct FrameUpscalerTests {
         queue.resume()
         queue.sync {}
         #expect(up.isDisabled)
+        #expect(!up.windowsUnderZoom, "a zoom out does not wait for a stage that is off")
         #expect(up.disabledReason?.contains("is not an upscale") == true, "\(String(describing: up.disabledReason))")
         if case .disabled = events.all.last {} else { Issue.record("last event \(String(describing: events.all.last))") }
         #expect(up.upscale(try TestFrames.nv12(1280, 720)) == nil)
