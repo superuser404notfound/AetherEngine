@@ -1130,9 +1130,10 @@ options.isLive = true
 try await engine.load(source: .custom(reader, formatHint: "mp4"), options: options)
 ```
 
-A conforming reader. `append` runs on the receive task; `read`, `deliveredUpToSegmentBoundary` and
-`cancel` run on the engine's demux thread, so one lock guards the state and `IOReader`'s `Sendable`
-requirement is met with `@unchecked Sendable`:
+A conforming reader. `append` runs on the receive task; `read` and `deliveredUpToSegmentBoundary`
+run on the engine's demux thread, while `cancel` can arrive from any thread (its job is to wake a
+`read` that is parked on the demux thread). One lock guards the state, which meets `IOReader`'s
+`Sendable` requirement via `@unchecked Sendable`:
 
 ```swift
 final class FMP4WebSocketReader: IOReader, FragmentedSegmentBoundarySource, @unchecked Sendable {
@@ -1156,8 +1157,11 @@ final class FMP4WebSocketReader: IOReader, FragmentedSegmentBoundarySource, @unc
     func append(_ frame: Data) {
         condition.lock(); defer { condition.unlock() }
         guard !isFinished, !isCancelled else { return }
-        if Self.isSingleMoofMdat(frame) { segmentEndOffsets.append(buffer.count) }
+        // Append first, then record: the offset must be where the segment ENDS, past the frame's
+        // first byte. Recording the start would make a drained reader see `nextEnd == readOffset`
+        // and report EOF while the stream is merely waiting for the next frame.
         buffer.append(frame)
+        if Self.isSingleMoofMdat(frame) { segmentEndOffsets.append(buffer.count) }
         condition.broadcast()
     }
 
@@ -1194,7 +1198,9 @@ final class FMP4WebSocketReader: IOReader, FragmentedSegmentBoundarySource, @unc
 
     func seek(offset: Int64, whence: Int32) -> Int64 { -1 }   // forward-only: refuse the probe
 
-    /// The engine calls this at teardown to wake a parked read. Wake it; do not invalidate.
+    /// The engine calls this at teardown to wake a parked read. It is final here: `isCancelled`
+    /// sticks and every later `read` returns -1. That is acceptable because a non-seekable custom
+    /// source is refused for in-place rebuilds, so a new load needs a new reader.
     func cancel() {
         condition.lock(); defer { condition.unlock() }
         isCancelled = true
@@ -1209,13 +1215,15 @@ final class FMP4WebSocketReader: IOReader, FragmentedSegmentBoundarySource, @unc
     private static func isSingleMoofMdat(_ frame: Data) -> Bool {
         frame.withUnsafeBytes { raw -> Bool in
             guard raw.count >= 16 else { return false }
-            let moofSize = Int(raw.load(fromByteOffset: 0, as: UInt32.self).bigEndian)
+            // `loadUnaligned`, not `load`: the mdat header sits at `moofSize`, which comes from the
+            // stream and need not be 4-aligned, and a `Data` slice can start at any address.
+            let moofSize = Int(raw.loadUnaligned(fromByteOffset: 0, as: UInt32.self).bigEndian)
             guard moofSize >= 8, moofSize < raw.count,
-                  raw.load(fromByteOffset: 4, as: UInt32.self).bigEndian == 0x6D6F_6F66 else { return false }
+                  raw.loadUnaligned(fromByteOffset: 4, as: UInt32.self).bigEndian == 0x6D6F_6F66 else { return false }
             let mdatStart = moofSize
             guard mdatStart + 8 <= raw.count,
-                  raw.load(fromByteOffset: mdatStart + 4, as: UInt32.self).bigEndian == 0x6D64_6174 else { return false }
-            let mdatSize = Int(raw.load(fromByteOffset: mdatStart, as: UInt32.self).bigEndian)
+                  raw.loadUnaligned(fromByteOffset: mdatStart + 4, as: UInt32.self).bigEndian == 0x6D64_6174 else { return false }
+            let mdatSize = Int(raw.loadUnaligned(fromByteOffset: mdatStart, as: UInt32.self).bigEndian)
             return mdatSize >= 8 && mdatStart + mdatSize == raw.count
         }
     }
