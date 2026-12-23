@@ -21,15 +21,15 @@ import Testing
 @Suite("H.264 missing composition offsets behind a damaged first sample (#1387)", .timeLimit(.minutes(3)))
 struct H264DamagedHeadRepairTests {
 
-    // MARK: - what the parser is shown
+    // MARK: - what is dropped from the head of a sample
 
     private func skipped(_ bytes: [UInt8], lengthSize: Int = 4) -> Int {
-        bytes.withUnsafeBufferPointer {
-            H264PictureOrderReader.leadingNonSliceBytes(in: $0, nalLengthSize: lengthSize)
+        bytes.withUnsafeBytes {
+            NALUnitChain.forbiddenIDRHeadLength($0, lengthPrefixSize: lengthSize)
         }
     }
 
-    @Test("a unit that claims to be an IDR slice with nal_ref_idc 0 is kept from the parser")
+    @Test("a unit that claims to be an IDR slice with nal_ref_idc 0 is dropped ahead of the picture's IDR slice")
     func damagedUnitIsSkipped() {
         // The headerless SEI (payload type 5, then its size bytes) and the real IDR slice behind it.
         #expect(skipped([0, 0, 0, 3, 0x05, 0xFF, 0xFF, 0, 0, 0, 2, 0x65, 0x88]) == 7)
@@ -41,7 +41,7 @@ struct H264DamagedHeadRepairTests {
         #expect(skipped([0, 0, 0, 3, 0x05, 0xFF, 0xFF, 0, 0, 0, 2, 0x25, 0x88]) == 7)
     }
 
-    @Test("it is skipped only onto the picture's IDR slice")
+    @Test("it is dropped only onto the picture's IDR slice")
     func nothingIsSkippedWithoutTheSliceBehindIt() {
         // Filler, an SEI or the end of the sequence behind it: the unit may be the picture's only
         // slice with its reference bits lost, and the parser has to be shown it.
@@ -53,7 +53,7 @@ struct H264DamagedHeadRepairTests {
         #expect(skipped([0, 0, 0, 2, 0x05, 0x88, 0, 0, 0, 2, 0x85, 0x88]) == 0)
     }
 
-    @Test("a well-formed access unit goes to the parser whole")
+    @Test("a well-formed access unit is left whole")
     func healthyUnitsAreLeftAlone() {
         #expect(skipped([0, 0, 0, 2, 0x65, 0x88]) == 0)
         // A real SEI unit, then the IDR slice.
@@ -353,7 +353,7 @@ struct H264DamagedHeadRepairTests {
     ///       -preset ultrafast -crf 42 -pix_fmt yuv420p -bf 3 \
     ///       -x264-params 'b-pyramid=normal:b-adapt=0:keyint=15:min-keyint=15:scenecut=0' \
     ///       -video_track_timescale 1001 -movflags +faststart healthy.mp4
-    private static let healthyFixtureBase64 = """
+    static let healthyFixtureBase64 = """
         AAAAIGZ0eXBpc29tAAACAGlzb21pc28yYXZjMW1wNDEAAAVVbW9vdgAAAGxtdmhkAAAAAAAAAAAAAAAAAAAD6AAAA+kAAQAAAQAA
         AAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAA
         BH90cmFrAAAAXHRraGQAAAADAAAAAAAAAAAAAAABAAAAAAAAA+kAAAAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAABAAAA
@@ -431,7 +431,7 @@ struct H264DamagedHeadRepairTests {
     /// times cut down to whole ticks, and the first sample's SEI unit without its NAL header byte.
     ///
     ///     python3 Scripts/vlc203-mp4-fixture.py healthy.mp4 damaged.mp4
-    private static let damagedHeadFixtureBase64 = """
+    static let damagedHeadFixtureBase64 = """
         AAAAGGZ0eXBpc29tAAAAAG1wNDFhdmMxAAADz21vb3YAAABsbXZoZAAAAAAAAAAAAAAAAAABX5AAAV/qAAEAAAEAAAAAAAAAAAAA
         AAABAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIAAANbdHJhawAA
         AFx0a2hkAAAAAQAAAAAAAAAAAAAAAQAAAAAAAV/qAAAAAAAAAAAAAAAAAAAAAAABAAAAAAAAAAAAAAAAAAAAAQAAAAAAAAAAAAAA

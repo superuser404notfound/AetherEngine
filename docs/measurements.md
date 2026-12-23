@@ -1421,7 +1421,7 @@ The repaired fixtures now demux to the healthy twin's timestamps, including the 
 
 ### H.264 MP4 with a damaged first sample
 
-Measured 2026-12-21 on a 58-minute recording written by VLC 2.0.3's stream output in 2012, and on a generated 60-second clip of the same shape: the #409 repair stayed off, and every video packet kept `PTS == DTS`. These readings are why the picture-order reader skips a unit that cannot be a slice, and why the stated rate is also compared with the unrounded average (AE#1387).
+Measured 2026-12-21 on a 58-minute recording written by VLC 2.0.3's stream output in 2012, and on a generated 60-second clip of the same shape: the #409 repair stayed off, and every video packet kept `PTS == DTS`. These readings are why a unit that cannot be a slice is kept from the parser, and why the stated rate is also compared with the unrounded average (AE#1387).
 
 Current rule: [architecture-native.md › A first sample with a damaged unit](architecture-native.md#a-first-sample-with-a-damaged-unit).
 
@@ -1448,6 +1448,43 @@ Current rule: [architecture-native.md › A first sample with a damaged unit](ar
 The timestamps after the change were compared, packet by packet, with ones worked out from the picture order counts outside the engine. The engine logs `repair step=33 lead=67 shift=0 pocStep=2 ladder=nominal-rate` for both files. After a seek, tried at three positions in each file, the packets carry the timestamps they have when played up to.
 
 **A seek onto an open-GOP keyframe.** Measured on a generated 45-picture clip of the same shape with `open-gop=1`. Its second keyframe is decoded at tick 434 and shown at 501, behind two leading pictures. Read as a pushed ladder, a seek put it at 400, 100 ms early. Read from its decode slot, it lands within a tick of the healthy twin.
+
+### H.264 MP4 with no picture behind a forbidden IDR unit
+
+Measured 2026-12-23 with `aetherctl play` on macOS 26.7 (Apple M5 Pro), on the 58-minute recording and the generated 60-second clip of [H.264 MP4 with a damaged first sample](#h264-mp4-with-a-damaged-first-sample). On the native route no picture was presented for the first 8 seconds, and on the software route with the upscaler the first frame enqueued had PTS 8.342 s. These readings are why the demuxer drops a unit that claims to be an IDR slice with `nal_ref_idc` 0 (AE#1388).
+
+Current rule: [architecture-native.md › An H.264 sample that opens with a forbidden IDR unit](architecture-native.md#an-h264-sample-that-opens-with-a-forbidden-idr-unit).
+
+**The file.** The clip's first sample is 3,016 bytes: a 685-byte unit that starts `05 ff ff` (x264's version SEI without its NAL header byte), then the IDR slice, 2,323 bytes. The next keyframe is sample 251, at 8.342 s. The control is the clip with that unit's first byte changed to `0c`, which marks the unit as type 12 (filler data) and leaves its payload as it is.
+
+**Before and after, the clip.** Each run was `aetherctl play --frame-times --seconds 13`: with `--present-times` on the native route, with `--upscale --present-times` for the upscaler, and with `--sw` for the software route without it.
+
+| Reading | Before | After |
+| --- | --- | --- |
+| Native route: the first video packet the muxer was handed | 3,016 bytes | 2,327 bytes |
+| Native route: `pres` at each one-second tick | 0 at eight ticks, then 20, 30, 30, 31, 29 | 0, 26, then 30 or 31 |
+| Native route: frames presented in the run | 141 | 357 |
+| Native route: `hasFirstFrameReadyForDisplay` turned true after | 4.50 s | 0.16 s |
+| With the upscaler: VideoToolbox | reported -12909 six times, then libavcodec decoded in software from the next keyframe | no failure, `VideoToolbox decodes: first hardware frame 720x480` |
+| With the upscaler: `pts` of the first frame enqueued | 8.342 s | 0.000 s |
+| With the upscaler: frame times reported in the run | 83 | 390 |
+| Without the upscaler (`--sw`): `pts` of the first frame enqueued | 0.000 s | 0.000 s |
+
+The control, played after the change, reads as the clip does after it: `pres` 0 at the first tick and 26 at the second, 357 frames presented on the native route, and a first frame with `pts` 0.000 s with the upscaler. Its first packet is still 3,016 bytes, so the type 12 control is left alone.
+
+**Before and after, the recording.** Its first sample opens with the same kind of unit, 686 bytes long. It was read over HTTP from the same Mac, with the commands for the native route and for the upscaler.
+
+| Reading | Before | After |
+| --- | --- | --- |
+| Native route: `pres` at each one-second tick | 0 at eight ticks, then 9, 30, 30, 30, 30 | 0, 23, 31, then 30 |
+| Native route: `hasFirstFrameReadyForDisplay` turned true after | 0.24 s | 0.18 s |
+| With the upscaler: `pts` of the first frame enqueued | 8.342 s | 0.000 s |
+
+Before the change the flag turned true there about eight seconds ahead of the first picture.
+
+Every play was run a second time. The readings were the same to within one frame, at a tick and in a total, and the flag's times to within 0.06 s.
+
+Each clip run after the change logged the drop once: `[Demuxer] AE#1388 stream 1: the sample at dts=0 opens with 689 bytes of NAL units that claim to be IDR slices with nal_ref_idc 0; dropped, the picture's IDR slice follows (logged once)`. The #409 repair logs the same verdict before and after: `repair step=33 lead=67 shift=0 pocStep=2 ladder=nominal-rate`.
 
 ### Matroska slots in coding order
 

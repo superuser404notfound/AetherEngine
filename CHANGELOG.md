@@ -129,6 +129,18 @@ the public-API contract.
   the same time as playing up to it, where it would have been 100 ms early. Measured on the 58-minute recording: every
   one of its 105,147 video packets had `PTS == DTS`, and all of them carry the repair's timestamps now.
 
+- **An H.264 MP4 shows its first pictures when a headerless SEI opens its first sample (AE#1388).** The
+  reporting file of AE#1387 lost the pictures of its first 8 seconds on the native route and on the software
+  route with the upscaler on. Its first sample opens with a unit that claims to be an IDR slice with
+  `nal_ref_idc` 0. libavcodec's software decoder passes over that unit. AVPlayer presented nothing for 8
+  seconds and reported no failure. With the upscaler the first frame enqueued was the next keyframe's, with
+  PTS 8.342 s, and on a 60-second clip of the same shape VideoToolbox reported -12909 six times before the
+  decoder fell back to software. The demuxer now drops the unit where it reads the packet, when the picture's
+  real IDR slice follows it, so the muxer, both decoders and the #409 repair's parser get the same sample. The
+  parser no longer skips the unit itself. Measured on the 58-minute recording and on the clip: with the
+  upscaler the first frame enqueued has PTS 0.000 s, and on the native route the clip presented 357 pictures
+  in 13 seconds where it had presented 141.
+
 - **A caption track selected again after a reload no longer starts a reader for a stream that does not exist.**
   Captions inside the video have no stream of their own, and their track is listed only when caption data
   arrives. A reload that probes the source again restored the selection before that, so the engine took the

@@ -4108,6 +4108,46 @@ public final class Demuxer: @unchecked Sendable {
         return packet
     }
 
+    /// The AE#1388 drop was logged once for this demuxer. Guarded by `accessLock`.
+    private var forbiddenIDRHeadLogged = false
+
+    /// AE#1388: an H.264 sample can open with NAL units that claim to be IDR slices while carrying
+    /// `nal_ref_idc` 0, ahead of the picture's real IDR slice (`NALUnitChain.forbiddenIDRHeadLength`
+    /// has the file this was measured on). libavcodec's software decoder passes over them. With
+    /// AVPlayer, and with VideoToolbox behind libavcodec's hwaccel, the pictures of that file's first
+    /// 8 seconds were missing.
+    /// The units are dropped here rather than in the session muxer or in a decoder, so that every
+    /// consumer of this demuxer gets the same sample: the fMP4 muxer, both decoders, the still
+    /// extractor, and the parser of the #409 repair, which takes its picture order from the first
+    /// slice unit it meets.
+    ///
+    /// Only where the packet starts moves. Its buffer keeps the bytes, so nothing is copied and the
+    /// packet is freed as before. Caller holds `accessLock`.
+    private func dropForbiddenIDRHeadLocked(
+        _ packet: UnsafeMutablePointer<AVPacket>, in ctx: UnsafeMutablePointer<AVFormatContext>
+    ) {
+        let index = Int(packet.pointee.stream_index)
+        guard index >= 0, index < Int(ctx.pointee.nb_streams),
+              let par = ctx.pointee.streams[index]?.pointee.codecpar,
+              par.pointee.codec_id == AV_CODEC_ID_H264,
+              case .lengthPrefixed(let lengthSize) = A53SEIParser.nalFraming(
+                  codec: .h264, extradata: par.pointee.extradata, size: Int(par.pointee.extradata_size)),
+              let data = packet.pointee.data, packet.pointee.size > 0 else { return }
+        let head = NALUnitChain.forbiddenIDRHeadLength(
+            UnsafeRawBufferPointer(start: data, count: Int(packet.pointee.size)), lengthPrefixSize: lengthSize)
+        guard head > 0 else { return }
+        packet.pointee.data = data.advanced(by: head)
+        packet.pointee.size -= Int32(head)
+        guard !forbiddenIDRHeadLogged else { return }
+        forbiddenIDRHeadLogged = true
+        EngineLog.emit(
+            "[Demuxer] AE#1388 stream \(index): the sample at dts=\(packet.pointee.dts) opens with \(head) "
+            + "bytes of NAL units that claim to be IDR slices with nal_ref_idc 0; dropped, the picture's "
+            + "IDR slice follows (logged once)",
+            category: .demux
+        )
+    }
+
     /// What a failed `av_read_frame` means for a demuxer in this state: the code to throw, or nil for
     /// the source's own end of file.
     ///
@@ -4171,6 +4211,8 @@ public final class Demuxer: @unchecked Sendable {
             throw DemuxerError.encryptedWithoutKey
         }
         if let pkt = packet { boundTimestampsLocked(pkt) }
+        // AE#1388: before anything reads this packet's units, the parser of the #409 repair included.
+        if let pkt = packet { dropForbiddenIDRHeadLocked(pkt, in: ctx) }
         // #407: before anything reads a timestamp off this packet. The PTS on these streams was
         // invented by `+genpts` out of decode order and transposes every B/P pair; dropping it leaves
         // the decoder's own reorder to place the picture. See `VFWDecodeOrderPTSRepair`.

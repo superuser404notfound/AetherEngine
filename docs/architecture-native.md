@@ -632,11 +632,7 @@ Anything short of that (a picture order that does not advance one rank per pictu
 
 **The problem.** The reporting file, an MP4 written by VLC 2.0.3's stream output, opens its first sample with x264's version SEI minus its one-byte NAL header. The SEI's payload type, 5, then reads as an IDR slice unit with `nal_ref_idc` 0. libavcodec's parser reads the first slice unit it meets, so it reported picture order -1 for a picture whose real IDR slice, the next unit, says 0. A head that does not start at 0 cannot be anchored, so the repair left the file alone (AE#1387, [measured](measurements.md#h264-mp4-with-a-damaged-first-sample)).
 
-**The rule.** H.264 (7.4.1) forbids `nal_ref_idc` 0 on an IDR slice unit. The picture-order reader starts the parser behind such units at the head of a length-prefixed sample, when the picture's real IDR slice is what follows them.
-
-- The packet is not changed, only where the parser starts reading it.
-- A well-formed sample goes to the parser whole. So does a sample in which a length up to the IDR slice does not fit the packet, and one where anything but an IDR slice follows the damaged unit: that unit may then be the picture's only slice. Lengths behind the slice are not checked: the parser stops at the slice.
-- Only H.264 in `avcC` framing is looked into. HEVC and Annex B samples are passed as they are. The reader is shared, so the same holds where the partial-region repair and the Matroska slot repair read a picture order.
+**The rule.** H.264 (7.4.1) forbids `nal_ref_idc` 0 on an IDR slice unit. The demuxer drops such units from the head of a sample where it reads the packet ([An H.264 sample that opens with a forbidden IDR unit](#an-h264-sample-that-opens-with-a-forbidden-idr-unit), AE#1388), so the first slice unit the parser meets is the picture's real IDR slice. The partial-region repair and the Matroska slot repair read their picture order from the same packets.
 
 **Fixtures.** `Scripts/vlc203-mp4-fixture.py` rewrites an x264 MP4 into this shape with the picture data copied byte for byte, so the source is the control.
 
@@ -777,6 +773,25 @@ The fixture generator `Scripts/nal-overrun-fixture.py` forges the shape into any
 - The session is rebuilt at its playhead with `preferredDecodePath = .software`, which decodes with libavcodec (one skipped frame rather than a dead session) and reads the demuxer directly instead of the loopback HLS.
 - Once per session, and only for a verdict on the MEDIA. A URL-loading failure is a verdict on the SOURCE, which both paths read through the same reader.
 - Whether the software path can serve the source at all is the existing #461 `decodePathRefusal`, so a source it cannot serve costs a refusal and the original failure, not a second dead session.
+
+### An H.264 sample that opens with a forbidden IDR unit
+
+**The problem.** H.264 (7.4.1) forbids `nal_ref_idc` 0 on an IDR slice unit, a NAL unit of type 5. The reporting file, an MP4 written by VLC 2.0.3's stream output, opens its first sample with one: x264's version SEI minus its one-byte NAL header, so that the SEI's payload type, 5, reads as the unit's header. The picture's real IDR slice is the next unit. The consumers answer that differently:
+
+- libavcodec's software decoder logs `A non-intra slice in an IDR NAL unit.`, passes over the unit and decodes the picture.
+- AVPlayer, on the native route, presented no picture in the first 8 seconds and reported no failure. The file's next keyframe is at 8.342 s.
+- VideoToolbox decodes H.264 on the software route when libavcodec's hwaccel is in use, which is the case for a session that only the upscaler moved there. The first frame enqueued there was the next keyframe's, with PTS 8.342 s. On a clip of the same shape VideoToolbox reported -12909 six times, and the decoder then fell back to software from the next keyframe.
+
+So the clip started on its first frame in FFmpeg and on the software route without the hwaccel. On the native route and on the software route with the hwaccel, the clip and the reporting file started without the pictures of their first 8 seconds (AE#1388, [measured](measurements.md#h264-mp4-with-no-picture-behind-a-forbidden-idr-unit)).
+
+**The fix.** The demuxer drops the forbidden units from the head of the sample where it reads the packet (`NALUnitChain.forbiddenIDRHeadLength`). It is done there, not in the session muxer or in a decoder, so that every consumer of the demuxer gets the same sample: the muxer, both decoders, the still extractor, and the parser of the #409 repair, which had read the unit as the picture's slice ([A first sample with a damaged unit](#a-first-sample-with-a-damaged-unit)).
+
+- Units are dropped only at the head of a sample, and only when the next unit is an IDR slice with a `nal_ref_idc`. A forbidden unit with anything else behind it may be the picture's only slice with its reference bits lost, so that sample is delivered as written.
+- A sample in which the length of one of those units, or of that IDR slice, does not fit the packet is delivered as written. Lengths behind the slice are not checked.
+- Only H.264 in `avcC` framing is looked into. HEVC and Annex B samples are delivered as they are.
+- Nothing is copied. The packet starts later in the same buffer.
+
+**Fixtures.** The damaged twin that `Scripts/vlc203-mp4-fixture.py` writes has this first sample, and every later sample is the healthy twin's.
 
 ## Native route variants
 

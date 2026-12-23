@@ -121,4 +121,44 @@ enum NALUnitChain {
         }
         return offset == bytes.count ? ranges : []
     }
+
+    /// Byte length of the NAL units at the head of an H.264 sample that claim to be IDR slices (type 5)
+    /// while carrying `nal_ref_idc` 0, when an IDR slice unit with a `nal_ref_idc` follows them. H.264
+    /// (7.4.1) forbids that pair. 0 when there is nothing to drop.
+    ///
+    /// Measured on an MP4 written by VLC 2.0.3's stream output (AE#1387, AE#1388): its first sample opens
+    /// with x264's version SEI minus its one-byte NAL header, and the SEI's payload type, 5, then reads
+    /// as such a unit. The effects differed by consumer:
+    ///
+    /// - libavcodec's parser reads the first slice unit it meets. It reported picture order -1 for a
+    ///   picture whose real IDR slice says 0, and the #409 repair refused the head.
+    /// - On the native route AVPlayer presented no picture in the first 8 seconds of that file and
+    ///   reported no failure.
+    /// - With VideoToolbox behind libavcodec's hwaccel, the first frame enqueued was the next
+    ///   keyframe's, with PTS 8.342 s. On a clip of the same shape VideoToolbox reported -12909 six
+    ///   times before the decoder fell back to software.
+    ///
+    /// libavcodec's software decoder logs the unit and passes over it, so that route starts on the
+    /// first frame.
+    ///
+    /// The units count only ahead of an IDR slice with a `nal_ref_idc`, so the picture is still in the
+    /// sample: a unit with anything else behind it may be the picture's only slice with its reference
+    /// bits lost. 0 as well when a length up to that slice does not fit the sample.
+    static func forbiddenIDRHeadLength(_ bytes: UnsafeRawBufferPointer, lengthPrefixSize: Int) -> Int {
+        guard (1...4).contains(lengthPrefixSize) else { return 0 }
+        var offset = 0
+        while offset + lengthPrefixSize < bytes.count {
+            var length = 0
+            for index in 0..<lengthPrefixSize { length = (length << 8) | Int(bytes[offset + index]) }
+            let start = offset + lengthPrefixSize
+            guard length > 0, length <= bytes.count - start else { return 0 }
+            // forbidden_zero_bit 0, nal_ref_idc 0, nal_unit_type 5: one byte value.
+            guard bytes[start] == 0x05 else {
+                // The slice behind them: forbidden_zero_bit 0 and nal_unit_type 5, so with a nal_ref_idc.
+                return bytes[start] & 0x9F == 5 ? offset : 0
+            }
+            offset = start + length
+        }
+        return 0
+    }
 }
