@@ -45,6 +45,8 @@ What CI runs:
 | `xcode26-compat.yml` | Weekly (best effort), and before each release | Builds the package for tvOS and iOS with Xcode 26.3 (Swift 6.2). A break there is known before a release ships, but it does not block one. |
 | `floor-smoke.yml` | Weekly (best effort), and before each release | Plays a VP9 and an H.264 clip on the iOS 17.5 and tvOS 17.5 Simulators ([Probes/FloorSmoke](../Probes/FloorSmoke/README.md)), so the code paths below 18 run somewhere. |
 
+A pull request runs a shorter `ci.yml`: the tests with every optional component, the integration tests, the tvOS Simulator build, and the doc links. The tests without the optional components and the iOS Simulator build run after the merge, on `main`. If your change has a side for only one of those (`#if os(iOS)`, code outside a package trait), build it locally before you open the PR.
+
 A change that touches only documentation (`docs/`, any `.md` file, `LICENSE`) skips most of `ci.yml`. It runs the doc link check and the three test suites that read the docs (version pins, documented constants, the API tour, the `aetherctl` flags), not the full suite or the Simulator builds. `Scripts/ci-change-scope.sh` decides; a manual run and anything it cannot diff count as a code change.
 
 A pull request with code in it gets the same shortcut once its code is tested. If a commit of the PR has passed `ci.yml` and only documentation changed since, the next push runs just the doc checks.
