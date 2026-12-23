@@ -2330,13 +2330,16 @@ engine.releaseOutgoingPicture()   // once the fade is done
 - `SoftwarePiPSource.isSupported` (static) says whether the system offers PiP at all.
 - `makePictureInPictureController()` returns a ready `AVPictureInPictureController` (nil when `isSupported` is false). Its content source uses `playbackDelegate`, a `SoftwarePiPPlaybackDelegate` that maps play, pause, skip (clamped to the VOD duration) and the time range onto the engine's transport.
 - The host keeps the controller and sets `pictureInPictureActive` from its callbacks: true in `willStart`, false in `didStop` and in `failedToStartPictureInPictureWithError` (AVKit can fail after `willStart`). On macOS, false in `willStop` instead of `didStop`, see below.
-- A reload replaces `softwarePiPSource`, and the content source holds its delegate weakly. So rebuild the controller on every `$softwarePiPSource` change.
+- A reload replaces `softwarePiPSource`, and the content source holds its delegate weakly. So rebuild the controller on every `$softwarePiPSource` change. A host with its own controller can swap the content source instead, see below.
 
 **Lifecycle.**
 
 - When `state` or `duration` changes, the source invalidates the playback state of the controller it made (the latest one).
-- When `softwarePiPSource` becomes nil (the session ended), the engine stops the controller it made and resets `pictureInPictureActive` to false. A host with its own controller closes PiP at that point and treats `pictureInPictureActive` as false.
-- Any load on the software path ends PiP the same way, because each load builds a new display layer. (The native path hands the item over instead.)
+- When `softwarePiPSource` becomes nil (the session ended) and the controller came from `makePictureInPictureController()`, the engine stops that controller and resets `pictureInPictureActive` to false.
+- For such a controller, any load that replaces a software session ends PiP the same way, because each load builds a new display layer. (The native path hands the item over instead.)
+- **A host with its own controller can keep the window open across a load.** When the new `softwarePiPSource` arrives, give the same controller a new `contentSource` with that source's `layer` and its `playbackDelegate` (or your own delegate). The old source's delegate answers "paused" once that source is gone. The engine leaves `pictureInPictureActive` alone during the load, so a next episode that starts in the background keeps its picture. If you close the window instead, set the flag to false yourself.
+- Sometimes no new `softwarePiPSource` arrives: the load failed, or the title plays on the native or audio route. On the native route, give your controller a content source with `nativePlayerLayer`. Otherwise close the window and set the flag to false.
+- A final `stop()` of a software session resets the flag for both kinds of host, also when the load after it failed or was still opening. Close your own controller at that point.
 
 **Layer geometry.** While `pictureInPictureActive`, a bound `AetherPlayerView` sizes the display layer to the picture's rectangle for the active `videoGravity`. The PiP window copies the layer's own geometry, so this shapes the window.
 

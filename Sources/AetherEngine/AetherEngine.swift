@@ -1306,6 +1306,7 @@ public final class AetherEngine: ObservableObject {
     /// the keepalive policy + pause-safety read it.
     public var pictureInPictureActive = false {
         didSet {
+            if !pictureInPictureActive { pictureInPictureFlagOutlivedSoftwareSession = false }
             #if os(macOS)
             updatePictureInPictureTracking()
             #endif
@@ -1325,6 +1326,9 @@ public final class AetherEngine: ObservableObject {
             #endif
         }
     }
+    /// A load left the flag up for a window the host built itself. The source it belonged to is gone
+    /// until the next software session has one, so a final stop in between goes by this.
+    var pictureInPictureFlagOutlivedSoftwareSession = false
     /// True while `stopInternal` clears `pictureInPictureActive` itself.
     var isResettingPictureInPictureForStop = false
     /// Whether the PiP flag going false is a window closing that owes the background decision. Not when
@@ -11184,11 +11188,18 @@ public final class AetherEngine: ObservableObject {
         // The window shows this session's layer: close it while the host still feeds that layer, and
         // drop the host-set flag so the keepalive policy does not treat a gone window as live (a host
         // that drops its controller with the source never sees a did-stop).
-        if let pipSource = softwarePiPSource {
-            pipSource.endPictureInPicture()
+        // A host that built its own controller can put the next session's layer into the open window.
+        // The flag stays its business until playback ends: cleared here, a next episode loaded in the
+        // background dropped its video and the window kept its spinner over running sound.
+        let pipSource = softwarePiPSource
+        if pipSource?.madeController == true
+            || (finalTeardown && (pipSource != nil || pictureInPictureFlagOutlivedSoftwareSession)) {
+            pipSource?.endPictureInPicture()
             isResettingPictureInPictureForStop = true
             pictureInPictureActive = false
             isResettingPictureInPictureForStop = false
+        } else if pipSource != nil, pictureInPictureActive {
+            pictureInPictureFlagOutlivedSoftwareSession = true
         }
         softwareHost?.setVideoFrameTimeObserver(nil)
         softwareHost?.stop()
