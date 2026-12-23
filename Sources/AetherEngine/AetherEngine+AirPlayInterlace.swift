@@ -51,7 +51,8 @@ extension AetherEngine {
     /// or the upscaler; nil when the receiver had no say in it. They agree whenever more than one is set.
     var airPlayRouteReceiverAtLoad: Bool? {
         interlaceRouteReceiverAtLoad ?? transcodeRouteReceiverAtLoad ?? Self.upscaleReceiverAnswer(
-            softwareOnlyForUpscale: sourceSoftwareOnlyForUpscale, backend: playbackBackend,
+            softwareOnlyForUpscale: sourceSoftwareOnlyForUpscale && loadedOptions.preferredDecodePath != .software,
+            backend: playbackBackend,
             codecID: lastDetectedVideoCodec, answer: upscaleRouteReceiverAnswer)
     }
 
