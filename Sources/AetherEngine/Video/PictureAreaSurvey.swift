@@ -201,7 +201,9 @@ public enum PictureAreaSurvey {
 
     private static func log(_ result: PictureAreaDetection, samples: [Sample], elapsed: Duration) {
         var defining = 0, lit = 0, black = 0, failed = 0
-        for sample in samples {
+        // Edge samples count apart, so the counts are the ones the thresholds were held against.
+        let deciding = samples.filter { !$0.widensOnly }
+        for sample in deciding {
             switch sample.evidence {
             case .defines: defining += 1
             case .lit: lit += 1
@@ -219,8 +221,8 @@ public enum PictureAreaSurvey {
                 + (area.isFullFrame ? " full frame" : "")
         }
         let ms = Double(elapsed.components.seconds) * 1000 + Double(elapsed.components.attoseconds) / 1e15
-        EngineLog.emit("[PictureArea] AE#1260 survey: samples=\(samples.count) defining=\(defining) lit=\(lit) "
-                       + "black=\(black) failed=\(failed) \(verdict) took=\(Int(ms))ms", category: .engine)
+        EngineLog.emit("[PictureArea] AE#1260 survey: samples=\(deciding.count) defining=\(defining) lit=\(lit) "
+                       + "black=\(black) failed=\(failed) edges=\(samples.count - deciding.count) \(verdict) took=\(Int(ms))ms", category: .engine)
     }
 }
 

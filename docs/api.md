@@ -2275,7 +2275,7 @@ The measurement is a `PictureAreaSurvey`. It is stricter than `PictureAreaScanne
 - **Cost.** The survey opens its own reader and decodes one keyframe per sample. On a Mac, a release build took all 35 samples of a local 1080p file in 0.4 to 0.5 s, open included, and under 0.1 s on one without bars. A slow remote source fits fewer samples in the budget and gives up more often; that case is not measured yet.
 - **The remaining risk.** A passage wider than the rest (an IMAX sequence) that falls between two samples is cropped for the session. Samples are about three and a half minutes apart on a two-hour film when all of them fit the budget, and about seven after the first 15. So is a wider passage that is dark at every sample: its lit part sits inside the bars, and it agrees just like white credits on black, which the survey cannot tell apart from it. Pass a known area instead when there is one.
 - **The budget** is clamped to 0 to 60 seconds.
-- **Logs.** One line per survey: `[PictureArea] AE#1260 survey: samples=24 defining=22 lit=2 black=0 failed=0 settled rect=(...) took=...ms`.
+- **Logs.** One line per survey: `[PictureArea] AE#1260 survey: samples=31 defining=29 lit=2 black=0 failed=0 edges=4 settled rect=(...) took=...ms`. `edges` counts the samples near the opening and the ending, which the other counts leave out.
 
 ### Held pictures across an audio switch
 

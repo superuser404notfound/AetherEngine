@@ -1031,6 +1031,25 @@ final class DocumentedConstantsTests: XCTestCase {
         assertDocumented("the 24 MiB behind and 32 MiB ahead of the playback reader", docs)
     }
 
+    /// docs/api.md › Measuring the area during the load quotes the survey's plan and thresholds (AE#1260).
+    func testPictureAreaSurveyNumbersMatchDocumentation() throws {
+        XCTAssertEqual(PictureAreaSurvey.maximumSamples, 31)
+        XCTAssertEqual(PictureAreaSurvey.span, 0.05...0.95)
+        XCTAssertEqual(PictureAreaSurvey.edgeShares.sorted(), [0.02, 0.035, 0.965, 0.98])
+        XCTAssertEqual(PictureAreaSurvey.samplesBeforeEdges, 15)
+        XCTAssertEqual(PictureAreaSurvey.minimumEdgeSeconds, 120)
+        XCTAssertEqual(PictureAreaSurvey.minimumSamples, 12)
+        XCTAssertEqual(PictureAreaSurvey.minimumDefiningFrames, 6)
+        XCTAssertEqual(PictureAreaSurvey.maximumEvidenceGap, 0.15)
+        let docs = try documentation()
+        assertDocumented("Up to 31 keyframes from 5 % to 95 % of the runtime", docs)
+        assertDocumented("Four more keyframes, at 2 %, 3.5 %, 96.5 % and 98 %", docs)
+        assertDocumented("They are taken after the first 15", docs)
+        assertDocumented("a sample less than 120 s from either end is left out", docs)
+        assertDocumented("At least 12 samples between 5 % and 95 % answered, at least 6 of them", docs)
+        assertDocumented("no stretch longer than 15 % of the runtime without evidence", docs)
+    }
+
     // MARK: - Projection (docs/api.md, Projection)
 
     func testFrontHalfBoundToleranceMatchesDocumentation() throws {
