@@ -83,8 +83,11 @@ struct Issue1070AirPlayInterlaceTests {
     }
 
     @Test @MainActor func onlyTheUpscalerHoldingThePathSetsTheFlag() throws {
-        #expect(!AetherEngine.upscalerHoldsSoftwarePath(softwareOnlyForUpscale: true, bitstreamsTrack: true),
+        #expect(!AetherEngine.upscalerHoldsSoftwarePath(
+            softwareOnlyForUpscale: true, bitstreamsTrack: true, hostAskedForSoftware: false),
                 "a bitstreamed track needs the software path itself")
+        #expect(!AetherEngine.upscalerHoldsSoftwarePath(
+            softwareOnlyForUpscale: true, bitstreamsTrack: false, hostAskedForSoftware: true))
         let engine = try AetherEngine()
         engine.sourceSoftwareOnlyForUpscale = true
         engine.updateUpscalerHoldsSoftwarePath()
