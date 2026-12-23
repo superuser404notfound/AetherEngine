@@ -862,6 +862,9 @@ public final class AetherEngine: ObservableObject {
 
     /// #846: the routing would have played this session natively, and only the upscale route took it to software.
     var sourceSoftwareOnlyForUpscale = false
+    /// The receiver answer a session that only the upscaler put on the software path stands on. The upscaler
+    /// refuses any AirPlay route, so it starts false; `recheckInterlaceRouteForAirPlayReceiver` moves it.
+    var upscaleRouteReceiverAnswer = false
 
     /// #846: the load generation whose disabled stage still owes the return to the native path.
     /// #957: the picture processing owes it the same way (`nativeReturnOwedBy` names which).
@@ -9221,6 +9224,7 @@ public final class AetherEngine: ObservableObject {
         sourceUpscalePlan = nil
         sourceUpscaleDisabled = nil
         sourceSoftwareOnlyForUpscale = false
+        upscaleRouteReceiverAnswer = false
         sourceUpscaleFrameRate = nil
         sourceVideoProcessingPlan = nil
         sourceVideoProcessingDisabled = nil

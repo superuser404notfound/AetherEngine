@@ -43,6 +43,30 @@ struct Issue1070AirPlayInterlaceTests {
         }
     }
 
+    @Test("a title only the upscaler put on the software path moves to a video receiver")
+    func upscaledTitleFollowsTheReceiver() {
+        func answer(only: Bool = true, _ backend: PlaybackBackend = .software, _ stored: Bool = false) -> Bool? {
+            AetherEngine.upscaleReceiverAnswer(softwareOnlyForUpscale: only, backend: backend, answer: stored)
+        }
+        #expect(AetherEngine.interlaceRouteNeedsReload(
+            receiverAtLoad: answer(), receiverNow: true, sessionSettled: true, reopensAtPosition: true))
+        #expect(AetherEngine.airPlayPictureCanMoveToReceiver(
+            staysLocal: true, interlaceReceiverAtLoad: answer(), reopensAtPosition: true))
+        // The second route notification of a burst finds the answer already moved.
+        #expect(!AetherEngine.interlaceRouteNeedsReload(
+            receiverAtLoad: answer(.software, true), receiverNow: true, sessionSettled: true, reopensAtPosition: true))
+        #expect(answer(only: false) == nil, "a codec AVPlayer cannot play stays local")
+        #expect(answer(.native) == nil)
+    }
+
+    @Test @MainActor func aSourceResetForgetsTheUpscalersReceiverAnswer() throws {
+        let engine = try AetherEngine()
+        engine.upscaleRouteReceiverAnswer = true
+        #expect(engine.airPlayRouteReceiverAtLoad == nil)
+        engine.stop()
+        #expect(engine.airPlayRouteReceiverAtLoad == nil)
+    }
+
     @Test("the host's 'show it on the TV' action is offered only where it moves the picture")
     func canMoveToReceiver() {
         #expect(AetherEngine.airPlayPictureCanMoveToReceiver(
