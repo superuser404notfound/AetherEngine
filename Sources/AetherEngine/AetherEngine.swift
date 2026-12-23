@@ -1546,6 +1546,12 @@ public final class AetherEngine: ObservableObject {
     /// cleared with the session.
     @Published public internal(set) var activeUpscale: UpscaleStatus?
 
+    /// True while the upscaler alone keeps this session on the software path: a load of the same source with
+    /// both upscale options off plays it natively. A tvOS host can then still offer Picture in Picture, which
+    /// needs the native path there: turn the options off through `reloadAtCurrentPosition(applying:)`, then
+    /// start it. On a custom source that takes a new `load()`, since its rebuild keeps the software path.
+    @Published public internal(set) var upscalerHoldsSoftwarePath = false
+
     /// What the picture processing (`LoadOptions.videoProcessing`, #957) is doing for the current session.
     /// Published on the first processed frame, not when the load decides the route, and again with
     /// `disabledReason` set if the processing switches itself off. nil when it is not running, and
@@ -11164,6 +11170,7 @@ public final class AetherEngine: ObservableObject {
         // against this one's rectangle for as long as it takes its own first frame to arrive.
         softwareDisplaySize = nil
         activeUpscale = nil
+        if upscalerHoldsSoftwarePath { upscalerHoldsSoftwarePath = false }
         activeVideoProcessing = nil
         decodedVideoFormat = nil
         // #314: same detach on the software path, where the outgoing renderer's decode thread is what

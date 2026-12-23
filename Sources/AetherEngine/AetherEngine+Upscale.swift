@@ -95,6 +95,9 @@ extension AetherEngine {
     /// (the first frame decodes under pause), so what the stage did before the handler existed is caught up.
     /// A disable is latched for the session (`sourceUpscaleDisabled`), so no later host builds the stage again.
     func wireUpscaleStatus(from host: SoftwarePlaybackHost) {
+        // A bitstreamed track needs the software path itself, so the native path would not get the title.
+        let holds = sourceSoftwareOnlyForUpscale && !bitstreamPassthroughCandidate()
+        if upscalerHoldsSoftwarePath != holds { upscalerHoldsSoftwarePath = holds }
         #if !targetEnvironment(simulator)
         guard #available(tvOS 26, iOS 26, macOS 26, visionOS 26, *),
               let upscaler = host.frameUpscaler as? FrameUpscaler, let plan = host.upscalePlan else { return }

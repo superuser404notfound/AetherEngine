@@ -12,6 +12,9 @@ the public-API contract.
 
 ### Added
 
+- **`$upscalerHoldsSoftwarePath` (Sodalite#286).** True while the upscaler alone keeps a session off the native path. An
+  Apple TV app can then offer Picture in Picture for an upscaled title: turn upscaling off, then start it.
+
 - **`LoadOptions.upscaleYieldsToAtmos` keeps Atmos on the receiver (tvOS, Sodalite#286).** The upscaler needs the
   software path, which mixes Dolby Digital Plus with Atmos down to plain channels unless `objectAudioRendering` is on.
   With the option on, a title whose Atmos would be lost that way plays natively and is not upscaled. Off by default.

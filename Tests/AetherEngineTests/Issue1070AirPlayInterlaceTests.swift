@@ -62,8 +62,10 @@ struct Issue1070AirPlayInterlaceTests {
     @Test @MainActor func aSourceResetForgetsTheUpscalersReceiverAnswer() throws {
         let engine = try AetherEngine()
         engine.upscaleRouteReceiverAnswer = true
+        engine.upscalerHoldsSoftwarePath = true
         #expect(engine.airPlayRouteReceiverAtLoad == nil)
         engine.stop()
+        #expect(!engine.upscaleRouteReceiverAnswer && !engine.upscalerHoldsSoftwarePath)
         #expect(engine.airPlayRouteReceiverAtLoad == nil)
     }
 
