@@ -454,6 +454,9 @@ public final class Demuxer: @unchecked Sendable {
     /// An fMP4 source that says where its segments end, set at open when the `mp4` demuxer reads it.
     /// Read on the demux thread under `accessLock`; see `FragmentedLiveIndexTrim`.
     private weak var fragmentedSegmentSource: FragmentedSegmentBoundarySource?
+    /// Test seam: whether the live index trim is armed for this source. Only a forward-only
+    /// conforming reader arms it; the trim then resets the byte axis at a reported segment end.
+    var isFragmentIndexTrimArmed: Bool { fragmentedSegmentSource != nil }
     /// How many times the `mp4` demuxer's index was dropped at a segment boundary. Diagnostics and tests.
     private(set) var fragmentIndexTrimCount = 0
     private var _avioProvider: AVIOProvider?

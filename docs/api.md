@@ -1157,9 +1157,8 @@ final class FMP4WebSocketReader: IOReader, FragmentedSegmentBoundarySource, @unc
     func append(_ frame: Data) {
         condition.lock(); defer { condition.unlock() }
         guard !isFinished, !isCancelled else { return }
-        // Append first, then record: the offset must be where the segment ENDS, past the frame's
-        // first byte. Recording the start would make a drained reader see `nextEnd == readOffset`
-        // and report EOF while the stream is merely waiting for the next frame.
+        // Append first: the offset must be where the segment ends. Recording its start would make
+        // `read` fail once the reader has caught up.
         buffer.append(frame)
         if Self.isSingleMoofMdat(frame) { segmentEndOffsets.append(buffer.count) }
         condition.broadcast()

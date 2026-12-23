@@ -213,6 +213,19 @@ struct FragmentedMP4LiveDemuxIndexTests {
         // The reader reports segment boundaries, but it seeks, so the live index trim must never arm.
         #expect(packets > 0, "the stream was consumed")
         #expect(reader.boundaryReads > 0, "the reader did report segment boundaries")
+        #expect(demuxer.isFragmentIndexTrimArmed == false, "a conforming reader that seeks never arms the trim")
         #expect(demuxer.fragmentIndexTrimCount == 0, "a conforming reader that seeks is never trimmed")
+    }
+
+    @Test("A forward-only conforming reader arms the live index trim")
+    func forwardOnlyConformerArmsTheTrim() throws {
+        let segments = FragmentedMP4LiveFixture.continuousVideo(count: 1, startTicks: 1_765_000_000 * 16_384)
+        let initSection = FragmentedMP4LiveFixture.initSection(.video)
+        let reader = SegmentedReader(initSection: initSection, segments: segments, reportsBoundaries: true)
+        let demuxer = Demuxer()
+        defer { demuxer.close() }
+        try demuxer.open(reader: reader, formatHint: "mp4", isLive: true)
+        // Hold `reader`: `fragmentedSegmentSource` is weak, so it must stay alive for the check.
+        #expect(demuxer.isFragmentIndexTrimArmed == true, "a forward-only conforming reader arms the trim")
     }
 }
