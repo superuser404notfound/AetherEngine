@@ -4279,7 +4279,9 @@ public final class Demuxer: @unchecked Sendable {
         return avformat_seek_file(ctx, streamIndex, Int64.min, aim, aim, 0) >= 0
     }
 
-    /// Seek on one stream's native timestamp axis, never before `timestamp`.
+    /// Seek on one stream's native timestamp axis, never before `timestamp`. The exceptions land before it: a
+    /// fragmented MP4 whose next fragment is unread (AE#859), and a Matroska file whose index does not reach
+    /// `timestamp` (AE#1320, a few seconds before, further when the search is cut short).
     @discardableResult
     func seek(to timestamp: Int64, streamIndex: Int32) -> Bool {
         accessLock.lock()

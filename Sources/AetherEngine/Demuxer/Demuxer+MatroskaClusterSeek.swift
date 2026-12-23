@@ -86,8 +86,12 @@ extension Demuxer {
             let isVideo = stream.pointee.codecpar.pointee.codec_type == AVMEDIA_TYPE_VIDEO
             let readUntil = began + matroskaKeyframeReadSeconds
             var through = target
+            var previous: MatroskaClusterLocator.Cluster?
             for (attempt, lead) in Self.matroskaKeyframeLeadSeconds.enumerated() {
-                let cluster = locate(max(start.ticks, target - Int64(lead / scale)))
+                var cluster = locate(max(start.ticks, target - Int64(lead / scale)))
+                // Out of time, a search answers whatever it had, down to the head of the file.
+                if let previous, avioProvider?.readDeadlineFired == true { cluster = previous }
+                previous = cluster
                 landed = cluster.ticks
                 clearLatchedReadStateLocked(ctx)
                 ok = Self.seekToMatroskaEntry(ctx, stream: stream, cluster)
@@ -103,7 +107,8 @@ extension Demuxer {
                     landing = Self.indexedKeyframe(stream, atOrBefore: target) ?? start
                     verified = true
                 } else if keyframe == nil, outOfTime, isVideo, attempt == 0 {
-                    landing = locate(max(start.ticks, target - Int64(Self.matroskaKeyframeLeadSeconds[1] / scale)))
+                    let further = locate(max(start.ticks, target - Int64(Self.matroskaKeyframeLeadSeconds[1] / scale)))
+                    if avioProvider?.readDeadlineFired != true { landing = further }
                     clearLatchedReadStateLocked(ctx)
                 }
                 landed = landing.ticks

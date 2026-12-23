@@ -6592,7 +6592,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
 
 extension HLSVideoEngine {
     /// Puts the demuxer where the first producer starts: no-op at segment 0. Seeks on the video
-    /// stream's exact plan timestamp and forbids an earlier landing. A global time seek can choose
+    /// stream's exact plan timestamp and forbids an earlier landing where the index allows it. A global time seek can choose
     /// the previous sync point in a multi-stream MP4, leaving the producer to scan a whole GOP over
     /// the origin before writing anything (#191).
     func seekToInitialProducerStart(_ dem: Demuxer) {

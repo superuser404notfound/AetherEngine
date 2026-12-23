@@ -6,7 +6,7 @@ import Testing
 
 /// AE#1320: a Matroska file without Cues used to be read from its head up to every seek target.
 @Suite(.timeLimit(.minutes(3)))
-struct Issue1320SeekWithoutCuesTests {
+struct MatroskaSeekWithoutCuesTests {
 
     // MARK: the search
 
@@ -61,14 +61,30 @@ struct Issue1320SeekWithoutCuesTests {
         private let inner: DataIOReader
         private let lock = NSLock()
         private var count = 0
+        private var position: Int64 = 0
+        private var furthest: Int64 = 0
+        /// Called once, by the first read that goes over bytes past this offset a second time.
+        var onReread: (offset: Int64, action: () -> Void)?
         var bytesRead: Int { lock.withLock { count } }
         init(_ data: Data) { inner = DataIOReader(data: data) }
         func read(_ buffer: UnsafeMutablePointer<UInt8>?, size: Int32) -> Int32 {
+            if let hook = onReread, position >= hook.offset, position < furthest {
+                onReread = nil
+                hook.action()
+            }
             let n = inner.read(buffer, size: size)
-            if n > 0 { lock.withLock { count += Int(n) } }
+            if n > 0 {
+                lock.withLock { count += Int(n) }
+                position += Int64(n)
+                furthest = max(furthest, position)
+            }
             return n
         }
-        func seek(offset: Int64, whence: Int32) -> Int64 { inner.seek(offset: offset, whence: whence) }
+        func seek(offset: Int64, whence: Int32) -> Int64 {
+            let landed = inner.seek(offset: offset, whence: whence)
+            if whence == SEEK_SET, landed >= 0 { position = landed }
+            return landed
+        }
         func close() { inner.close() }
     }
 
@@ -168,6 +184,24 @@ struct Issue1320SeekWithoutCuesTests {
         #expect(demuxer.seekBounded(to: 427, timeout: 60))
         let first = try #require(try Self.nextVideo(demuxer))
         #expect(first.key && first.seconds <= 410 && first.seconds >= 390, "\(first)")
+    }
+
+    @Test("a deadline that fires while looking for the keyframe keeps the cluster already found")
+    func deadlineDuringKeyframeRead() throws {
+        let file = UncuedMatroska.file(gop: 40)
+        let (demuxer, reader) = try Self.open(file)
+        defer { demuxer.close() }
+        // The search reads the bytes before the target once, the look for a keyframe reads them again.
+        var fired = false
+        reader.onReread = (Int64(file.count / 600 * 400), {
+            fired = true
+            demuxer.beginReadDeadline(secondsFromNow: 0)
+        })
+        #expect(demuxer.seek(to: 435))
+        #expect(fired)
+        demuxer.endReadDeadline()
+        let first = try #require(try Self.nextVideo(demuxer))
+        #expect(first.seconds >= 430, "\(first)")
     }
 
     @Test("a seek leaves the caller's read deadline armed")
