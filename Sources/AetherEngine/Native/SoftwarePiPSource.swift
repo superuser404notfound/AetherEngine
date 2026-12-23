@@ -32,6 +32,8 @@ public final class SoftwarePiPSource {
     #if canImport(AVKit) && !os(watchOS)
     private weak var controller: AVPictureInPictureController?
     #endif
+    /// Whether the host took its controller from here. Stays true after the host lets go of it.
+    private(set) var madeController = false
     #if os(macOS)
     /// The windows that existed when the controller was made, so the PiP window can be told apart later.
     private(set) var windowsBeforeController: NSHashTable<NSWindow>?
@@ -90,7 +92,7 @@ public final class SoftwarePiPSource {
     public var isPaused: Bool { refreshSnapshot().isPaused }
 
     /// Close the PiP window of the controller this source made, if any. The engine calls this when
-    /// the session ends; a host that built its own controller closes it on `softwarePiPSource == nil`.
+    /// the session ends; a host that built its own controller closes it or gives it the next layer.
     func endPictureInPicture() {
         #if canImport(AVKit) && !os(watchOS)
         controller?.stopPictureInPicture()
@@ -161,6 +163,7 @@ public final class SoftwarePiPSource {
         #endif
         let made = AVPictureInPictureController(contentSource: content)
         controller = made
+        madeController = true
         return made
     }
     #endif

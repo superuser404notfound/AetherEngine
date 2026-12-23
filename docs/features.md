@@ -187,7 +187,7 @@ How to use all of this: [guide.md › Live TV and DVR](guide.md#live-tv-and-dvr)
 PiP works on both playback paths. The host builds the controller; the engine keeps the pipeline alive and gets subtitles into the window.
 
 - **Native path:** an `AVPictureInPictureController` around `currentAVPlayer` or the engine's `nativePlayerLayer`. When one native load follows another, the engine swaps the `AVPlayerItem` in place, so the window survives the move to the next episode. Subtitles reach the window as native renditions, bitmap tracks through OCR.
-- **Software path:** `softwarePiPSource` builds a sample-buffer controller (`makePictureInPictureController()`, with a `SoftwarePiPPlaybackDelegate`). While PiP is active the engine draws the subtitle cues (text and PGS / DVB bitmaps) into the frames. Each load on this path ends PiP.
+- **Software path:** `softwarePiPSource` builds a sample-buffer controller (`makePictureInPictureController()`, with a `SoftwarePiPPlaybackDelegate`). While PiP is active the engine draws the subtitle cues (text and PGS / DVB bitmaps) into the frames. A load ends PiP for that controller. A host that builds its own can keep the window open for the next episode ([api.md](api.md#picture-in-picture-on-the-software-path)).
 - **Platforms:** iOS and macOS. tvOS AVKit does not show sample-buffer content (Apple FB9751461, checked through tvOS 26), so on tvOS only the native path has PiP. On macOS the system draws an opaque bar over the top of the window (Apple FB22411168).
 
 How to wire it: [guide.md › Picture in Picture](guide.md#picture-in-picture). Layer geometry, lifecycle and the macOS window: [api.md › Picture in Picture on the software path](api.md#picture-in-picture-on-the-software-path).
