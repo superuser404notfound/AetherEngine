@@ -1304,11 +1304,11 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     /// reconnect at its end can still be checked. winCond-guarded.
     private var headSpanCheckTail: ResidentSpan?
 
-    /// A warm's bytes at the resume position (`WarmedStart`). Kept until a read has reached its end, not
-    /// until one lands past it: between the open and playback the engine still reads elsewhere (the
-    /// HDR10+ head scan loads the Cues and meets the end of the file). winCond-guarded.
+    /// A warm's bytes at the resume position (`WarmedStart`). Kept until a read has reached its end or
+    /// playback has left it, not until one lands past it: between the open and playback the engine still
+    /// reads elsewhere (the HDR10+ head scan loads the Cues and meets the end of the file). winCond-guarded.
     private var startSpan: ResidentSpan?
-    private var startSpanServeLogged = false
+    private var startSpanConnected = false
 
     /// Measured EWMA delivery rate in bytes per second across persistent deliveries.
     /// Zero until enough body bytes have been observed.
@@ -1848,17 +1848,14 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             // Playback needs the bytes behind the head either way, and issuing it here is what
             // overlaps its round trip with the parse that the warm bytes are already serving.
             //
-            // With a start span the next bytes playback needs are the ones behind that span.
-            winCond.lock()
-            let startFrontier = startSpan?.end
-            winCond.unlock()
-            let warmFrontier = startFrontier ?? warm?.head.end ?? 0
+            // A start span does not move it: the parse may read past the head, and this connection is
+            // checked against the head (AE#958). It moves when playback reads the span.
+            let warmFrontier = warm?.head.end ?? 0
             let gotData: Bool
             let openPrefix: [UInt8]
             if let warm {
                 if warmFrontier < warm.contentLength {
-                    startPersistentConnection(at: warmFrontier,
-                                              boundedTo: startFrontier == nil ? boundedInitialFetch : nil)
+                    startPersistentConnection(at: warmFrontier, boundedTo: boundedInitialFetch)
                 }
                 // The open has its first bytes in hand, so there is nothing to wait for. Waiting
                 // anyway would spend the round trip this whole feature exists to remove.
@@ -3118,6 +3115,12 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                                                  data: Data(headSpan.suffix(n)))
                 headSpan = Data()
             }
+            // The viewer seeked away before playback read the span to its end.
+            if startSpanConnected, !windowCanServe, let span = startSpan,
+               spanPos < span.start || spanPos > span.end + Self.persistentRangeBytes,
+               tailSpan?.covers(spanPos) != true {
+                startSpan = nil
+            }
             if !windowCanServe, !headSpan.isEmpty || tailSpan != nil || startSpan != nil,
                let served = serveFromResidentSpansLocked(into: buf.advanced(by: totalRead),
                                                         maxLen: requestSize - totalRead,
@@ -3126,6 +3129,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                 // Once per span per open: the round trip that did not happen, named. Every serve
                 // after the first says nothing new and would only make the log expensive.
                 var spanLine: String? = nil
+                var connectAt: Int64? = nil
                 switch served {
                 // Two lines, not one, because they are two different findings: the parse's return to
                 // the head was already true in 6.5.2, playback's first read being served is what the
@@ -3139,8 +3143,10 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                     headSpanServeLogged = true
                     spanLine = "[AVIOReader] \(label) retained file head served the return to \(spanPos)"
                         + "; no reconnect for it"
-                case .start where !startSpanServeLogged:
-                    startSpanServeLogged = true
+                case .start where !startSpanConnected && !openPhaseActive && !indexPassActive:
+                    // Playback has begun here, so the bytes behind the span are the next ones wanted.
+                    startSpanConnected = true
+                    if let end = startSpan?.end, end < fileSize { connectAt = end }
                     spanLine = "[AVIOReader] \(label) prewarmed start position served the read at \(spanPos)"
                         + "; no reconnect for it"
                 case .tail where !tailSpanServeLogged:
@@ -3155,6 +3161,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                 winCond.broadcast()
                 winCond.unlock()
                 if let spanLine { EngineLog.emit(spanLine, category: .demux) }
+                if let connectAt { timedReconnect(seek: true, at: connectAt) }
                 totalRead += n
                 diag.recordDetourServe(ms: 0, fetched: false)
                 // No ladder reset, and no phase either (#410): these spans are bytes fetched earlier
@@ -4198,7 +4205,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             + "tail=\(warm.tail?.data.count ?? 0)B "
             + (start.map { "start=\($0.data.count)B at \($0.start) " } ?? "")
             + "of \(warm.contentLength)B; "
-            + "the data connection starts at \(start?.end ?? warm.head.end) (#551)",
+            + "the data connection starts at \(warm.head.end) (#551)",
             category: .demux)
         return warm
     }

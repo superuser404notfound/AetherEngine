@@ -1478,13 +1478,15 @@ if first == "play" {
         Task.detached {
             let report = await AetherEngine.prewarm(url: target, httpHeaders: playHeaders,
                                                     byteBudget: budget,
-                                                    startPosition: prewarmStart ? playStartPosition : nil)
+                                                    startPosition: prewarmStart ? playStartPosition : nil,
+                                                    vodSegmentDuration: PlayStartOverrides.vodSegmentDuration)
             let ms = Int(Date().timeIntervalSince(started) * 1000)
             if let declined = report.declined {
                 print("[aetherctl] prewarm declined after \(ms)ms: \(declined)")
             } else {
                 print("[aetherctl] prewarm retained \(report.retainedBytes)B of "
-                      + "\(report.contentLength.map(String.init) ?? "?")B in \(ms)ms")
+                      + "\(report.contentLength.map(String.init) ?? "?")B in \(ms)ms"
+                      + (prewarmStart ? ", \(report.startPositionBytes)B of it at the start position" : ""))
             }
             done.signal()
         }

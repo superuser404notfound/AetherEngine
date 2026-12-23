@@ -202,6 +202,10 @@ enum SourcePrewarmFetcher {
             startBytes = await warmStart(at: startPosition, vodSegmentDuration: vodSegmentDuration,
                                          of: warmed, source: url, target: tailURL, headers: tailHeaders,
                                          byteBudget: budget, session: session, store: store)
+            if Task.isCancelled {
+                store.discard(warmID: warmed.warmID, for: url)
+                return decline(url, "cancelled")
+            }
         }
         return SourcePrewarmReport(retainedBytes: warmed.byteCount + startBytes,
                                    contentLength: head.total,
@@ -225,18 +229,22 @@ enum SourcePrewarmFetcher {
                            + "\(String(format: "%.1f", startPosition))s; the head alone is warm", category: .demux)
             return 0
         }
-        // What the head already holds is not fetched again.
-        let point = SourcePrewarmStartPoint.Point(offset: max(located.offset, warmed.head.end),
-                                                  positions: located.positions)
-        let length = Int(clamping: min(Int64(byteBudget), warmed.contentLength - point.offset))
-        guard length > 0, located.offset + Int64(byteBudget) > point.offset, !Task.isCancelled else { return 0 }
+        // The budget counts from the picture, not from the audio in front of it. What the head already
+        // holds is not fetched again.
+        let end = min(located.offset + located.leadBytes + Int64(byteBudget), warmed.contentLength)
+        let point = located.starting(at: max(located.offset, warmed.head.end))
+        let length = Int(clamping: end - point.offset)
+        guard length > 0, !Task.isCancelled else { return 0 }
+        // The origin may have started refusing while the head and the tail were on the wire.
+        guard !OriginRequestBudget.shared.requiresSerialRequests(target),
+              !OriginRequestBudget.shared.isPaced(target) else { return 0 }
         let handle = InFlightWarmedStart(point: point)
         guard store.registerInFlightStart(handle, for: source) else { return 0 }
         let fetched = try? await RangeFetch.run(
             url: target, extraHeaders: headers, requestedStart: point.offset, requestedLength: length,
             label: "prewarm start", session: session, inFlightStart: handle)
         let span = fetched.flatMap { result in
-            result.total == warmed.contentLength
+            result.total == warmed.contentLength && point.accepts(result.body)
                 ? WarmedStart(span: ResidentSpan(start: point.offset, data: result.body), positions: point.positions)
                 : nil
         }

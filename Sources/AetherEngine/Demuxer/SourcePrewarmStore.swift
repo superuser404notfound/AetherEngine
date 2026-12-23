@@ -31,6 +31,8 @@ struct PrewarmedSource: Sendable {
     /// AE#860: the head response's `Content-Type`. A warm open decides before its own connection
     /// has answered, so an extensionless disc image is recognized from this.
     var contentType: String? = nil
+    /// Which warm made this entry, so that warm can take back its own when it is cancelled.
+    let warmID = UUID()
     /// The bytes at the position a load is expected to resume at, when the warm was given one.
     var warmedStart: WarmedStart? = nil
 
@@ -215,6 +217,13 @@ final class SourcePrewarmStore: @unchecked Sendable {
         order.append(key)
         _retainedBytes += source.byteCount
         return true
+    }
+
+    /// Drops the entry of a warm that was cancelled after its head was stored. One made since stays.
+    func discard(warmID: UUID, for url: URL) {
+        let key = url.absoluteString
+        lock.lock(); defer { lock.unlock() }
+        if entries[key]?.warmID == warmID { removeLocked(key) }
     }
 
     /// Announces a start span on its way for a stored entry. False when that entry is already gone, and

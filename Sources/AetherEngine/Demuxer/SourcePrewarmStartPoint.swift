@@ -1,4 +1,8 @@
 import Foundation
+import AetherLibavformat
+import AetherLibavcodec
+import AetherLibavutil
+import os
 
 /// The bytes at a resume position, fetched by a warm beside the head.
 struct WarmedStart: Sendable, Equatable {
@@ -19,11 +23,30 @@ enum SourcePrewarmStartPoint {
     struct Point: Equatable {
         let offset: Int64
         let positions: Range<Double>
+        /// Bytes between `offset` and the keyframe: audio an MP4 keeps in front of it.
+        var leadBytes: Int64 = 0
+        /// `offset` is a Matroska Cluster, so the bytes there have to begin with its ID.
+        var isCluster = false
+
+        func starting(at other: Int64) -> Point {
+            other == offset ? self : Point(offset: other, positions: positions)
+        }
+
+        /// AE#958: an origin can answer a range with other bytes under correct headers, and the reader has
+        /// nothing to compare these with. A Cluster ID is the one thing known about them.
+        func accepts(_ bytes: Data) -> Bool {
+            !isCluster || bytes.starts(with: [0x1F, 0x43, 0xB6, 0x75])
+        }
     }
 
-    /// How far before the keyframe an MP4 warm begins: its index names the video sample, and the audio
-    /// chunk for the same moment may sit just before it. A Matroska index names the Cluster, which holds both.
-    static let mp4LeadBytes: Int64 = 512 * 1024
+    /// An MP4 whose audio lies further from its video than this is not read front to back anyway.
+    static let maxLeadBytes: Int64 = 4 * 1024 * 1024
+
+    /// Where to begin so that the audio for the keyframe's moment is in the span too. The demuxer places
+    /// each MP4 track on its own, so an audio chunk can lie well before the picture.
+    static func leadBytes(video: Int64, audio: [Int64]) -> Int64 {
+        video - (audio.filter { $0 > 0 && $0 < video && video - $0 <= maxLeadBytes }.min() ?? video)
+    }
 
     /// Nil wherever the session would not plan from an index either (no Cues, a `moov` past the warm
     /// head, MPEG-TS), and where the position falls into the first segment, which the head covers.
@@ -47,6 +70,8 @@ enum SourcePrewarmStartPoint {
             _ = demuxer.seekBounded(to: demuxer.indexPrewarmTargetSeconds, timeout: 1)
         }
         let entries = demuxer.indexedKeyframeEntries(streamIndex: video)
+        // Without its Cues a Matroska still has entries, one per keyframe the parse met in the head.
+        guard !isMatroska || entries.contains(where: { $0.pos >= Int64(head.count) }) else { return nil }
         let keyframes = entries.map(\.pts)
         // Without the stream analysis an MP4 states its length on the track only.
         let trackSeconds = stream.duration > 0 && timeBase.den > 0
@@ -61,13 +86,27 @@ enum SourcePrewarmStartPoint {
                 keyframes: keyframes, videoTimeBase: timeBase,
                 sourceDurationSeconds: duration, targetSeconds: cut.targetSeconds),
             minDurationSeconds: cut.shortSegmentFloorSeconds)
-        guard let index = plan.lastIndex(where: { $0.startSeconds <= startPosition }), index > 0 else { return nil }
-        let segment = plan[index]
-        guard let position = entries.first(where: { $0.pts == segment.startPts })?.pos,
+        // The software path has no segments: it seeks to the last keyframe before the position. Codecs
+        // AVPlayer cannot take always play there.
+        let codec = stream.codecpar?.pointee.codec_id
+        let isSegmented = codec == AV_CODEC_ID_H264 || codec == AV_CODEC_ID_HEVC || codec == AV_CODEC_ID_AV1
+        let seconds = Double(timeBase.num) / Double(timeBase.den)
+        let first = keyframes.min() ?? 0
+        let starts = isSegmented
+            ? plan.map { (pts: $0.startPts, seconds: $0.startSeconds) }
+            : keyframes.sorted().map { (pts: $0, seconds: Double($0 - first) * seconds) }
+        guard let index = starts.lastIndex(where: { $0.seconds <= startPosition }), index > 0,
+              let position = entries.first(where: { $0.pts == starts[index].pts })?.pos,
               position > 0, position < total else { return nil }
-        let end = index + 1 < plan.count ? plan[index + 1].startSeconds : .infinity
-        return Point(offset: max(0, position - (isMatroska ? 0 : mp4LeadBytes)),
-                     positions: segment.startSeconds..<end)
+        let end = index + 1 < starts.count ? starts[index + 1].seconds : .infinity
+        var lead: Int64 = 0
+        if !isMatroska {
+            // 100 ms early: codec delay and edit lists shift the audio's index a little.
+            let moment = Double(starts[index].pts) * seconds - 0.1
+            lead = leadBytes(video: position, audio: demuxer.audioIndexPositions(atOrBefore: moment))
+        }
+        return Point(offset: position - lead, positions: starts[index].seconds..<end,
+                     leadBytes: lead, isCluster: isMatroska)
     }
 
     /// Reads the resident spans at their real offsets. Anything between them is a read error, so a
@@ -128,16 +167,14 @@ final class InFlightWarmedStart: @unchecked Sendable {
     /// Below this the span saves nothing worth holding.
     static let minimumBytes = 256 * 1024
 
-    let start: Int64
-    let positions: Range<Double>
+    private let point: SourcePrewarmStartPoint.Point
     private let lock = NSLock()
     private var receivedBytes: (() -> Data?)?
     private var cancelTransfer: (() -> Void)?
     private var ended = false
 
     init(point: SourcePrewarmStartPoint.Point) {
-        start = point.offset
-        positions = point.positions
+        self.point = point
     }
 
     func attach(receivedBytes: @escaping () -> Data?, cancel: @escaping () -> Void) {
@@ -161,7 +198,7 @@ final class InFlightWarmedStart: @unchecked Sendable {
         ended = true
         lock.unlock()
         defer { cancel?() }
-        guard let data = bytes?(), data.count >= Self.minimumBytes else { return nil }
-        return WarmedStart(span: ResidentSpan(start: start, data: data), positions: positions)
+        guard let data = bytes?(), data.count >= Self.minimumBytes, point.accepts(data) else { return nil }
+        return WarmedStart(span: ResidentSpan(start: point.offset, data: data), positions: point.positions)
     }
 }

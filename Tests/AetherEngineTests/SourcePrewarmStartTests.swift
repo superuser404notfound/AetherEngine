@@ -7,9 +7,10 @@ extension PrewarmStoreSuites {
     @Suite("Source prewarm at the start position", .serialized, .timeLimit(.minutes(3)))
     struct SourcePrewarmStartTests {
 
-        /// `OneSecondGOPFixture` (fast-start, a keyframe every second for 12 s) with padding at the
-        /// front of its `mdat`, so the media lies far behind a warm head, as in a real film.
+        /// `OneSecondGOPFixture` (fast-start, a keyframe every second for 12 s) with padding on both
+        /// ends of its `mdat`, so the media lies far behind a warm head and far before the end of the file.
         private static let gap = 2 * 1024 * 1024
+        private static let rest = 256 * 1024
 
         private static func film() throws -> Data {
             var data = OneSecondGOPFixture.data
@@ -17,9 +18,10 @@ extension PrewarmStoreSuites {
             let stco = try #require(data.range(of: Data("stco".utf8))).lowerBound + 12
             let offset = data[stco..<stco + 4].reduce(0) { $0 << 8 | Int($1) } + gap
             data.replaceSubrange(stco..<stco + 4, with: withUnsafeBytes(of: UInt32(offset).bigEndian) { Data($0) })
-            let size = data[mdat..<mdat + 4].reduce(0) { $0 << 8 | Int($1) } + gap
+            let size = data[mdat..<mdat + 4].reduce(0) { $0 << 8 | Int($1) } + gap + rest
             data.replaceSubrange(mdat..<mdat + 4, with: withUnsafeBytes(of: UInt32(size).bigEndian) { Data($0) })
             data.insert(contentsOf: Data(count: gap), at: mdat + 8)
+            data.append(Data(count: rest))
             return data
         }
 
@@ -39,6 +41,45 @@ extension PrewarmStoreSuites {
             #expect(short.positions == 6..<7)
             #expect(short.offset >= standard.offset)
             #expect(standard.offset > Int64(Self.headBytes))
+        }
+
+        /// `OneSecondClusterFixture` with 48 KB of Void in front of its Cues. libavformat reads through a gap
+        /// under 32 KB instead of seeking over it, and no real film has one that small.
+        private static func matroska() throws -> Data {
+            var data = OneSecondClusterFixture.data
+            let void = 48 * 1024
+            let cuesID = Data([0x1C, 0x53, 0xBB, 0x6B])
+            let cues = try #require(data.range(of: cuesID, options: .backwards)).lowerBound
+            // SeekPosition of the Cues, two bytes behind ID and size.
+            let seek = try #require(data.range(of: cuesID)).upperBound + 3
+            let position = Int(data[seek]) << 8 | Int(data[seek + 1])
+            data.replaceSubrange(seek..<seek + 2, with: withUnsafeBytes(of: UInt16(position + void).bigEndian) { Data($0) })
+            let size = try #require(data.range(of: Data([0x18, 0x53, 0x80, 0x67]))).upperBound + 1
+            let bytes = data[size..<size + 7].reduce(0) { $0 << 8 | Int($1) } + void
+            data.replaceSubrange(size..<size + 7, with: withUnsafeBytes(of: UInt64(bytes).bigEndian) { Data($0.dropFirst()) })
+            let header = Data([0xEC, 0x01]) + withUnsafeBytes(of: UInt64(void - 9).bigEndian) { Data($0.dropFirst()) }
+            data.insert(contentsOf: header + Data(count: void - 9), at: cues)
+            return data
+        }
+
+        @Test("a Matroska is looked up through the Cues in the tail")
+        func locatesTheCluster() throws {
+            let film = try Self.matroska()
+            let clusterID = Data([0x1F, 0x43, 0xB6, 0x75])
+            var clusters: [Int] = []
+            while let next = film.range(of: clusterID, in: (clusters.last.map { $0 + 4 } ?? 0)..<film.count) {
+                clusters.append(next.lowerBound)
+            }
+            #expect(clusters.count == 48)
+            let cues = try #require(film.range(of: Data([0x1C, 0x53, 0xBB, 0x6B]), options: .backwards)).lowerBound
+            let point = try #require(SourcePrewarmStartPoint.locate(
+                head: film.prefix(4096), tail: ResidentSpan(start: Int64(cues), data: Data(film.suffix(from: cues))),
+                total: Int64(film.count), startPosition: 38.5, vodSegmentDuration: nil))
+            #expect(point.positions == 36..<40)
+            #expect(point.offset == Int64(clusters[36]))
+            #expect(point.accepts(film.suffix(from: clusters[36])))
+            #expect(SourcePrewarmStartPoint.locate(head: film.prefix(4096), tail: nil, total: Int64(film.count),
+                                                   startPosition: 38.5, vodSegmentDuration: nil) == nil)
         }
 
         @Test("the first segment needs no span of its own")
@@ -74,6 +115,47 @@ extension PrewarmStoreSuites {
             let start = try #require(entry.warmedStart)
             #expect(start.span.data == film.subdata(in: Int(start.span.start)..<Int(start.span.end)))
             #expect(report.retainedBytes == entry.byteCount)
+            // The keyframe itself: a 0x33 byte IDR slice.
+            #expect(start.span.data.starts(with: [0, 0, 0, 0x33, 0x65]))
+        }
+
+        @Test("a warm cancelled during the start fetch keeps nothing")
+        func cancelKeepsNothing() async throws {
+            SourcePrewarmStore.shared.clear()
+            let film = try Self.film()
+            let origin = try #require(RangeFilesOrigin())
+            defer { origin.stop() }
+            origin.serve("/film.mp4", film, contentType: "video/mp4")
+            // Stops the start request after its first bytes; the head ends far below.
+            let start = try #require(locate(6.5, cut: nil, film: film)).offset
+            origin.hold("/film.mp4", at: Int(start) + 8 * 1024)
+            let url = try #require(URL(string: origin.baseURL + "/film.mp4"))
+            let warm = Task {
+                await SourcePrewarmFetcher.warm(url: url, extraHeaders: [:], byteBudget: Self.headBytes,
+                                                startPosition: 6.5, into: .shared)
+            }
+            try await waitFor { origin.requests(to: "/film.mp4").contains { $0.range?.hasPrefix("bytes=\(start)-") == true } }
+            #expect(SourcePrewarmStore.shared.isWarm(for: url))
+            warm.cancel()
+            let report = await warm.value
+            #expect(!report.isWarm)
+            #expect(!SourcePrewarmStore.shared.isWarm(for: url))
+        }
+
+        @Test("the span begins at the audio in front of an MP4 keyframe, within reason")
+        func audioLead() {
+            #expect(SourcePrewarmStartPoint.leadBytes(video: 10_000_000, audio: [8_400_000, 9_900_000]) == 1_600_000)
+            #expect(SourcePrewarmStartPoint.leadBytes(video: 10_000_000, audio: [10_200_000]) == 0)
+            #expect(SourcePrewarmStartPoint.leadBytes(video: 10_000_000, audio: [1_000]) == 0)
+            #expect(SourcePrewarmStartPoint.leadBytes(video: 10_000_000, audio: []) == 0)
+        }
+
+        @Test("bytes that are not the Cluster the index names are refused")
+        func fabricatedClusterIsRefused() {
+            let point = SourcePrewarmStartPoint.Point(offset: 5000, positions: 1..<2, isCluster: true)
+            #expect(point.accepts(Data([0x1F, 0x43, 0xB6, 0x75, 0x01])))
+            #expect(!point.accepts(Data([0x47, 0x40, 0x00, 0x10])))
+            #expect(point.starting(at: 6000).accepts(Data([0x47])), "cut at the head's end, it begins mid-Cluster")
         }
 
         // MARK: - Adoption
@@ -121,13 +203,18 @@ extension PrewarmStoreSuites {
             reader.notePlaybackRepositioned()
 
             let end = startOffset + Int64(spanBytes)
-            #expect(read(reader, at: startOffset, spanBytes) == Data(ThrottledOriginServer.patternBytes(at: startOffset, count: spanBytes)))
+            // In steps, as libavformat reads.
+            let step = 64 * 1024
+            for offset in stride(from: startOffset, to: end, by: step) {
+                #expect(read(reader, at: offset, step) == Data(ThrottledOriginServer.patternBytes(at: offset, count: step)))
+            }
             // Straight on into the connection.
             let next = read(reader, at: end, 256 * 1024)
             let want = Data(ThrottledOriginServer.patternBytes(at: end, count: 256 * 1024))
             #expect(next == want)
             let starts = server.requestedRanges.map(\.start)
-            #expect(starts == [end - Int64(AVIOReader.rangeCheckBytes)], "requests: \(starts)")
+            #expect(starts.contains(end - Int64(AVIOReader.rangeCheckBytes)), "requests: \(starts)")
+            #expect(!starts.contains { $0 >= startOffset - 4096 && $0 < end - 4096 }, "requests: \(starts)")
         }
 
         @Test("a load that starts elsewhere takes the head only", arguments: [nil, 50, 105] as [Double?])

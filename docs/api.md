@@ -951,10 +951,10 @@ A cold open costs time. On a non-fast-start MP4 it takes two to three sequential
 await AetherEngine.prewarm(url: filmURL, httpHeaders: headers, startPosition: 3600)
 ```
 
-Without it, a resumed load finds its header warm and still has to fetch its first picture after Play. With it, the warm sends one more request for up to `byteBudget` bytes at that position. So a warm with the default budget reads up to 16 MB.
+Without it, a resumed load finds its header warm and still has to fetch its first picture after Play. With it, the warm sends one more request for up to `byteBudget` bytes at that position. So a warm with the default budget reads about 16 MB. An MP4 can add up to 4 MB for the audio in front of the picture.
 
 - The place comes out of the index in the bytes the warm already holds. That needs a Matroska with Cues within the last 1 MB, or an MP4 whose `moov` fits into the head. For any other source the warm is the same as without a position, and `startPositionBytes` is 0.
-- The load reads from the start of the segment that holds the position, up to a few seconds before it. Pass the load's `LoadOptions.vodSegmentDuration` as `vodSegmentDuration` if you set one, so both cut at the same place.
+- An H.264, HEVC or AV1 load reads from the start of the segment that holds the position, up to a few seconds before it. Other codecs play on the software path, which reads from the last keyframe before the position. Pass the load's `LoadOptions.vodSegmentDuration` as `vodSegmentDuration` if you set one, so both cut at the same place.
 - `load(startPosition:)` uses these bytes when it starts in that same segment. A load that starts elsewhere, from the beginning for example, uses the head as before.
 - A load that comes while these bytes are still arriving takes what is there (from 256 KB up) and fetches the rest itself.
 - Remote disc images and `heldSourceConnection` loads use the head only.
