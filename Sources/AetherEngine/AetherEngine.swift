@@ -7436,7 +7436,12 @@ public final class AetherEngine: ObservableObject {
             && (initialAudioPar.map {
                 UpscaleRouteDecision.costsAtmos(
                     audioCodecID: $0.pointee.codec_id, audioProfile: $0.pointee.profile,
-                    routedSoftware: useSoftwarePath, shapingActive: options.audioShaping.isActive)
+                    routedSoftware: useSoftwarePath, shapingActive: options.audioShaping.isActive,
+                    softwareRoute: SoftwareAtmosRoute.route(
+                        codecID: $0.pointee.codec_id, profile: $0.pointee.profile,
+                        sampleRate: $0.pointee.sample_rate, channels: $0.pointee.ch_layout.nb_channels,
+                        framesPerPacket: $0.pointee.frame_size, isLive: options.isLive,
+                        rendering: options.objectAudioRendering, confirmedJOC: true))
             } ?? false)
         var bitstreamAsked = false
         if upscaleCostsAtmos, options.sendsAnyBitstream, !options.isLive, let apar = initialAudioPar {

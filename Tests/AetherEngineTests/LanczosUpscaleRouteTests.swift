@@ -61,13 +61,15 @@ struct LanczosUpscaleRouteTests {
 
     @Test func onlyAnAtmosTrackTheNativePathWouldSendCounts() {
         func costs(_ codec: AVCodecID = AV_CODEC_ID_EAC3, _ profile: Int32 = 30, software: Bool = false,
-                   shaping: Bool = false, decodes: Bool = true) -> Bool {
+                   shaping: Bool = false, route: SoftwareAtmosRoute = .pcm, decodes: Bool = true) -> Bool {
             UpscaleRouteDecision.costsAtmos(audioCodecID: codec, audioProfile: profile, routedSoftware: software,
-                                            shapingActive: shaping, softwarePathDecodesJOC: decodes)
+                                            shapingActive: shaping, softwareRoute: route,
+                                            softwarePathDecodesJOC: decodes)
         }
         #expect(costs())
         #expect(!costs(AV_CODEC_ID_EAC3, -99), "Dolby Digital Plus without Atmos")
         #expect(!costs(AV_CODEC_ID_TRUEHD, 30), "TrueHD never reaches the receiver through AVPlayer")
+        #expect(!costs(route: .decodedEAC3JOC(.l714)), "the software path keeps the heights")
         #expect(!costs(software: true))
         #expect(!costs(shaping: true))
         #expect(!costs(decodes: false), "iOS and macOS keep the Atmos on the software path")

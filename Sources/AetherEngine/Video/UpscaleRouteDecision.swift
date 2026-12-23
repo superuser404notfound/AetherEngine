@@ -189,14 +189,15 @@ enum UpscaleRouteDecision: Equatable {
     }
 
     /// Whether an upscale would cost the title its Atmos (`LoadOptions.upscaleYieldsToAtmos`): the native
-    /// path would play it, on a platform whose software path decodes E-AC-3 JOC, and nothing decodes the
-    /// track there either way. `profile` is the probe's: only a decoded frame
-    /// sets it, so a probe that ended before one leaves an Atmos track unrecognised, and it is upscaled.
+    /// path would play it, on a platform whose software path decodes E-AC-3 JOC, that decode (`softwareRoute`)
+    /// is the plain channel mix, and nothing decodes the track on the native path either. `profile` is the
+    /// probe's: only a decoded frame sets it, so a probe that ended before one leaves an Atmos track
+    /// unrecognised, and it is upscaled.
     static func costsAtmos(
         audioCodecID: AVCodecID, audioProfile: Int32, routedSoftware: Bool, shapingActive: Bool,
-        softwarePathDecodesJOC: Bool = SoftwareAtmosRoute.decodesJOCOnThisPlatform
+        softwareRoute: SoftwareAtmosRoute, softwarePathDecodesJOC: Bool = SoftwareAtmosRoute.decodesJOCOnThisPlatform
     ) -> Bool {
-        softwarePathDecodesJOC && !routedSoftware && !shapingActive
+        softwarePathDecodesJOC && !routedSoftware && !shapingActive && softwareRoute == .pcm
             && audioCodecID == AV_CODEC_ID_EAC3 && audioProfile == 30
     }
 
@@ -523,7 +524,7 @@ extension UpscaleRouteDecision.Reason {
         case .displayNotLarger: return "display is not larger than the source"
         case .wirelessAirPlayRoute: return "a wireless AirPlay receiver holds the audio route"
         case .demuxedAudioLive: return "live stream with demuxed audio"
-        case .atmosOnNativePath: return "the Dolby Digital Plus track carries Atmos, which the native path sends to the receiver"
+        case .atmosOnNativePath: return "the Dolby Digital Plus track carries Atmos, which only the native path would keep"
         case .stageFailedEarlier: return "the stage disabled itself for this plan earlier in this process"
         }
     }

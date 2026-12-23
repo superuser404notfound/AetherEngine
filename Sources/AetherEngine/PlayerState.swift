@@ -758,8 +758,9 @@ public struct LoadOptions: Sendable, Equatable {
     public var ewaLanczos: EWALanczosSettings?
 
     /// tvOS: leave a title that starts on a Dolby Digital Plus track with Atmos (E-AC-3 JOC) on the native
-    /// path instead of upscaling it. AVPlayer sends that track to the receiver as Atmos; the software path,
-    /// where the upscaler runs, sends it decoded. Applies to every scaler and source size. Not when
+    /// path instead of upscaling it, where the software path would drop the Atmos. That path, where the
+    /// upscaler runs, keeps it with `objectAudioRendering` on (decoded into a bed with heights, 5.1 at
+    /// 48 kHz, VOD) and mixes it to plain channels otherwise. Applies to every scaler and source size. Not when
     /// something else already chose the software path, or when `audioShaping` is active, which decodes the
     /// track anyway. Decided once per load from the track it starts on: switching to an Atmos track later
     /// keeps the upscaler. No effect on iOS and macOS, whose software path keeps the Atmos. Default false.
