@@ -353,8 +353,13 @@ final class FrameUpscaler: @unchecked Sendable {
         processLock.unlock()
     }
 
-    /// Whether the running scaler cuts a window under a zoom. A windowed plan is a `.lanczos` plan too.
-    var windowsUnderZoom: Bool { plan.scaler == .lanczos }
+    /// Whether the stage cuts a window under a zoom, or may once it is built: a fallback from line art builds
+    /// Lanczos off this thread, and its first frame already follows the request it finds.
+    var windowsUnderZoom: Bool {
+        processLock.lock(); defer { processLock.unlock() }
+        guard let stage else { return !isDisabled }
+        return stage.plan.scaler == .lanczos
+    }
 
     /// The overrun budget per frame, from the live frame interval.
     var frameBudgetMs: Double {

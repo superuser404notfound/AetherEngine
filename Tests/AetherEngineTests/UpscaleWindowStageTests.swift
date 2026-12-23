@@ -192,6 +192,23 @@ struct UpscaleWindowStageTests {
         #expect(!up.isDegraded && !up.isDisabled)
     }
 
+    /// While a stage builds, nobody knows yet that it stays whole: a line-art fallback builds Lanczos, which
+    /// windows its first frame. A zoom out waits for that one.
+    @Test @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
+    func aStageStillBuildingCountsAsWindowing() throws {
+        let plan = try #require(UpscaleRouteDecision.makePlan(
+            source: SourceGeometry(width: 960, height: 540, sarNum: 1, sarDen: 1), display: Self.uhd,
+            mlScaleFactors: { _, _ in [] }, scaler: .lineArt))
+        let queue = DispatchQueue(label: "test.upscale.window.build")
+        queue.suspend()
+        let up = FrameUpscaler(plan: plan, frameInterval: 1, buildQueue: queue)
+        let building = up?.windowsUnderZoom
+        queue.resume()
+        queue.sync {}
+        #expect(building == true)
+        #expect(up?.windowsUnderZoom == false)
+    }
+
     /// A zoom that changes nothing on this screen leaves the stage whole.
     @Test @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
     func aZoomThatChangesNothingStaysWhole() throws {
