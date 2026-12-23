@@ -21,11 +21,37 @@ enum DiscReader {
 
     /// Cheap UDF sniff: the Anchor Volume Descriptor Pointer (tag id 2) at
     /// logical sector 256 (offset 256 * 2048).
+    ///
+    /// The id alone is two bytes, and an ordinary file can hold them at that offset. An MP4 with `02 00`
+    /// there, inside its audio `stts` table, was refused as a malformed disc (AE#1389). So a matching id
+    /// is confirmed on two more fields of its 16-byte descriptor tag, see `isUDFAnchorTag`. The other 14
+    /// bytes are read only after the id matched: a source without it costs the one read of two bytes it
+    /// always did.
     static func looksLikeUDF(_ reader: IOReader) -> Bool {
         guard reader.seek(offset: 256 * 2048, whence: SEEK_SET) >= 0 else { return false }
-        var buf = [UInt8](repeating: 0, count: 2)
-        let n = buf.withUnsafeMutableBufferPointer { reader.read($0.baseAddress, size: 2) }
-        return n == 2 && (Int(buf[0]) | (Int(buf[1]) << 8)) == 2
+        var tag = [UInt8](repeating: 0, count: 16)
+        var got = Int(tag.withUnsafeMutableBufferPointer { reader.read($0.baseAddress, size: 2) })
+        guard got == 2, tag[0] == 2, tag[1] == 0 else { return false }
+        tag.withUnsafeMutableBufferPointer { bytes in
+            // A reader may deliver fewer bytes than asked.
+            while got < 16 {
+                let n = reader.read(bytes.baseAddress!.advanced(by: got), size: Int32(16 - got))
+                if n <= 0 { break }
+                got += Int(n)
+            }
+        }
+        return got == 16 && isUDFAnchorTag(tag)
+    }
+
+    /// Whether these 16 bytes carry what a UDF writer records in the descriptor tag of the anchor at
+    /// sector 256 (ECMA-167 3/7.2): tag id 2, in byte 4 the sum modulo 256 of the other fifteen bytes, and
+    /// in bytes 12 to 15 the number of the sector the tag is in. The tag's other fields are not checked.
+    static func isUDFAnchorTag(_ tag: [UInt8]) -> Bool {
+        guard tag.count == 16, tag[0] == 2, tag[1] == 0 else { return false }
+        var sum: UInt8 = 0
+        for index in 0..<16 where index != 4 { sum &+= tag[index] }
+        let location = Int(tag[12]) | (Int(tag[13]) << 8) | (Int(tag[14]) << 16) | (Int(tag[15]) << 24)
+        return sum == tag[4] && location == 256
     }
 
     /// Blu-ray: UDF filesystem with a BDMV directory. Enumerates every playlist as a selectable

@@ -104,6 +104,13 @@ the public-API contract.
   from FunnyBoy).** When the session refused eight channels during a load, the packer kept writing eight, Remote IO
   could not start on the stereo output, and the source decoded. The session now rebuilds with the right packer.
 
+- **A media file with `02 00` at the UDF anchor's offset opens as media, not as a malformed disc (AE#1389).**
+  Disc recognition took those two bytes, the anchor's tag id at sector 256, for a UDF volume. The volume parse
+  then failed with `Disc: malformed structure (no LVD)`, and the file was never tried as ordinary media. The
+  reporting MP4 held the two bytes inside its audio `stts` table. The anchor now counts only when two more fields
+  of its 16-byte descriptor tag hold: the tag's checksum and the sector number it records (ECMA-167). The same
+  check serves custom readers and remote disc images. A source without the two bytes is read exactly as before.
+
 - **Eight channels hold on a route that falls back to stereo (tvOS, experimental, AE#1302).** A Samsung HW-Q995GF
   gave eight channels while asked and two as soon as the preference was cleared. The preference now stays there. Not
   confirmed on the soundbar yet.
