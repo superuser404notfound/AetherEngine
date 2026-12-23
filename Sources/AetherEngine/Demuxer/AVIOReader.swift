@@ -568,6 +568,8 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     /// open-ended `bytes=0-` stream (#93 residual). Scopes to the open connection only; read-loop
     /// reconnects and seek reconnects stay open-ended. nil = open-ended everywhere (playback).
     private let boundedInitialFetch: Int64?
+    /// Where playback begins, for a warm's start span. nil from zero, and for every side reader.
+    private let startPosition: Double?
     private static let avioBufferSize: Int32 = 256 * 1024  // 256 KB
     static let streamTrimThreshold = 1024 * 1024  // 1 MB, keep for small backward seeks
     // Backpressure: suspend the streaming task above highWater, resume below lowWater.
@@ -1302,6 +1304,11 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     /// reconnect at its end can still be checked. winCond-guarded.
     private var headSpanCheckTail: ResidentSpan?
 
+    /// A warm's bytes at the resume position (`WarmedStart`). Dropped by the first playback read past
+    /// its end. winCond-guarded.
+    private var startSpan: ResidentSpan?
+    private var startSpanServeLogged = false
+
     /// Measured EWMA delivery rate in bytes per second across persistent deliveries.
     /// Zero until enough body bytes have been observed.
     var measuredBytesPerSecond: Double {
@@ -1679,7 +1686,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     /// AE#927: grows a controlled probe's sequential ranges. Demux thread only, like `position`.
     private var probeRangeGrowth: ProbeRangeGrowth?
 
-    init(url: URL, extraHeaders: [String: String] = [:], label: String = "source", chunkSize: Int = 4 * 1024 * 1024, prefetchEnabled: Bool = true, isLive: Bool = false, chunkRequestTimeout: TimeInterval = 35, chunkMaxRetries: Int = 3, boundedInitialFetch: Int64? = nil, sequentialOnly: Bool = false, connStallTimeout: TimeInterval = AVIOReader.connStallTimeoutDefault, trickleFloorBytes: Int64? = nil, windowHighWater: Int? = nil, streamHighWater: Int? = nil, detourIdleSeconds: TimeInterval? = nil, detourFetchBudget: TimeInterval? = nil, detourBlockCap: TimeInterval? = nil, tailPrefetchBytes: Int? = nil, heldConnection: Bool = false, probeControl: ProbeControl? = nil, probeRequestSession: URLSession? = nil, probeRangeCeiling: Int? = nil, sourceOpenPolicy: SourceOpenPolicy = .init(), requestHeaderStore: RequestHeaderStore? = nil, backoffScale: Double = 1, pinIdleSeconds: TimeInterval = AVIOReader.pinIdleRepinSecondsDefault, liveRefusalRetryBudget: TimeInterval = AVIOReader.liveRefusalRetryBudget, persistentRequestSession: URLSession? = nil, diagnosticContext: SourceNetworkDiagnostics.Context? = SourceNetworkDiagnostics.context, routesDiscMediaType: Bool = false, liveReopenURL: (@Sendable (URL) -> URL?)? = nil, sourceByteStore: SourceByteStore? = nil, storePriority: SourceByteStore.Priority = .side) {
+    init(url: URL, extraHeaders: [String: String] = [:], label: String = "source", chunkSize: Int = 4 * 1024 * 1024, prefetchEnabled: Bool = true, isLive: Bool = false, chunkRequestTimeout: TimeInterval = 35, chunkMaxRetries: Int = 3, boundedInitialFetch: Int64? = nil, startPosition: Double? = nil, sequentialOnly: Bool = false, connStallTimeout: TimeInterval = AVIOReader.connStallTimeoutDefault, trickleFloorBytes: Int64? = nil, windowHighWater: Int? = nil, streamHighWater: Int? = nil, detourIdleSeconds: TimeInterval? = nil, detourFetchBudget: TimeInterval? = nil, detourBlockCap: TimeInterval? = nil, tailPrefetchBytes: Int? = nil, heldConnection: Bool = false, probeControl: ProbeControl? = nil, probeRequestSession: URLSession? = nil, probeRangeCeiling: Int? = nil, sourceOpenPolicy: SourceOpenPolicy = .init(), requestHeaderStore: RequestHeaderStore? = nil, backoffScale: Double = 1, pinIdleSeconds: TimeInterval = AVIOReader.pinIdleRepinSecondsDefault, liveRefusalRetryBudget: TimeInterval = AVIOReader.liveRefusalRetryBudget, persistentRequestSession: URLSession? = nil, diagnosticContext: SourceNetworkDiagnostics.Context? = SourceNetworkDiagnostics.context, routesDiscMediaType: Bool = false, liveReopenURL: (@Sendable (URL) -> URL?)? = nil, sourceByteStore: SourceByteStore? = nil, storePriority: SourceByteStore.Priority = .side) {
         self.diagnosticContext = diagnosticContext
         self.routesDiscMediaType = routesDiscMediaType
         self.sourceOpenPolicy = sourceOpenPolicy
@@ -1701,6 +1708,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         self.chunkRequestTimeout = chunkRequestTimeout
         self.chunkMaxRetries = max(1, chunkMaxRetries)
         self.boundedInitialFetch = boundedInitialFetch.map { max(1, $0) }
+        self.startPosition = startPosition
         self.throttleKbps = AetherEngine.sourceThrottleKbpsForTesting
         self.backoffScale = backoffScale
         self.pinIdleSeconds = pinIdleSeconds
@@ -1838,12 +1846,18 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             // #551: a warm open moves that connection to the warm frontier rather than skipping it.
             // Playback needs the bytes behind the head either way, and issuing it here is what
             // overlaps its round trip with the parse that the warm bytes are already serving.
-            let warmFrontier = warm?.head.end ?? 0
+            //
+            // With a start span the next bytes playback needs are the ones behind that span.
+            winCond.lock()
+            let startFrontier = startSpan?.end
+            winCond.unlock()
+            let warmFrontier = startFrontier ?? warm?.head.end ?? 0
             let gotData: Bool
             let openPrefix: [UInt8]
             if let warm {
                 if warmFrontier < warm.contentLength {
-                    startPersistentConnection(at: warmFrontier, boundedTo: boundedInitialFetch)
+                    startPersistentConnection(at: warmFrontier,
+                                              boundedTo: startFrontier == nil ? boundedInitialFetch : nil)
                 }
                 // The open has its first bytes in hand, so there is nothing to wait for. Waiting
                 // anyway would spend the round trip this whole feature exists to remove.
@@ -2859,6 +2873,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         // are released with the window rather than living until the reader is deallocated.
         headSpan = Data()
         headSpanCheckTail = nil
+        startSpan = nil
         tailSpan = nil
         fragmentHeaders = nil
         fragmentHeadersIndexPrefix = Data()
@@ -3102,7 +3117,11 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                                                  data: Data(headSpan.suffix(n)))
                 headSpan = Data()
             }
-            if !windowCanServe, !headSpan.isEmpty || tailSpan != nil,
+            if !openPhaseActive, !indexPassActive, let span = startSpan, spanPos >= span.end,
+               tailSpan?.covers(spanPos) != true {
+                startSpan = nil
+            }
+            if !windowCanServe, !headSpan.isEmpty || tailSpan != nil || startSpan != nil,
                let served = serveFromResidentSpansLocked(into: buf.advanced(by: totalRead),
                                                         maxLen: requestSize - totalRead,
                                                         at: spanPos) {
@@ -3122,6 +3141,10 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                 case .head where !headSpanServeLogged:
                     headSpanServeLogged = true
                     spanLine = "[AVIOReader] \(label) retained file head served the return to \(spanPos)"
+                        + "; no reconnect for it"
+                case .start where !startSpanServeLogged:
+                    startSpanServeLogged = true
+                    spanLine = "[AVIOReader] \(label) prewarmed start position served the read at \(spanPos)"
                         + "; no reconnect for it"
                 case .tail where !tailSpanServeLogged:
                     tailSpanServeLogged = true
@@ -4141,6 +4164,11 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             tailSpan = tail
             tailPrefetchFromPrewarm = true
         }
+        // Not on a held connection: that is one request, and it reads on from the head.
+        let start = heldConnectionEnabled ? nil : warm.warmedStart.flatMap { warmed in
+            startPosition.map(warmed.positions.contains) == true ? warmed.span : nil
+        }
+        startSpan = start
         fileSize = warm.contentLength
         adoptedWarmSize = warm.contentLength
         if openContentType == nil { openContentType = warm.contentType }
@@ -4156,6 +4184,9 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             if let tail = warm.tail {
                 tail.data.withUnsafeBytes { _ = store.write($0, at: tail.start, claim: nil) }
             }
+            if let start {
+                start.data.withUnsafeBytes { _ = store.write($0, at: start.start, claim: nil) }
+            }
         }
         // The warm followed the redirect chain and knows where it ended. Pinning that target here
         // is what keeps this session from resolving it a second time: a resolver 302 measured
@@ -4166,8 +4197,10 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         recordResolvedURL(warm.resolvedURL)
         EngineLog.emit(
             "[AVIOReader] \(label) adopted a prewarmed source: head=\(warm.head.data.count)B "
-            + "tail=\(warm.tail?.data.count ?? 0)B of \(warm.contentLength)B; "
-            + "the data connection starts at \(warm.head.end) (#551)",
+            + "tail=\(warm.tail?.data.count ?? 0)B "
+            + (start.map { "start=\($0.data.count)B at \($0.start) " } ?? "")
+            + "of \(warm.contentLength)B; "
+            + "the data connection starts at \(start?.end ?? warm.head.end) (#551)",
             category: .demux)
         return warm
     }
@@ -4877,16 +4910,17 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     /// rather than leaving its absence to be inferred.
     enum SpanServe {
         case head(Int)
+        case start(Int)
         case tail(Int)
 
         var bytes: Int {
             switch self {
-            case .head(let n), .tail(let n): return n
+            case .head(let n), .start(let n), .tail(let n): return n
             }
         }
     }
 
-    /// Serve `offset` from either cold-start span. Caller holds `winCond` (the read loop already
+    /// Serve `offset` from any cold-start span. Caller holds `winCond` (the read loop already
     /// does, and `winCond` is an NSCondition, so re-acquiring here would deadlock). The copy runs
     /// under the lock on purpose: it is a memcpy out of a `Data` the delegate threads only ever
     /// install, never mutate.
@@ -4896,6 +4930,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
            let n = ResidentSpan(start: 0, data: headSpan).serve(into: dst, maxLen: maxLen, at: offset) {
             return .head(n)
         }
+        if let n = startSpan?.serve(into: dst, maxLen: maxLen, at: offset) { return .start(n) }
         if let n = tailSpan?.serve(into: dst, maxLen: maxLen, at: offset) { return .tail(n) }
         return nil
     }
@@ -4931,9 +4966,9 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
             let from = kept.data.startIndex + Int(start - kept.start)
             return kept.data.subdata(in: from..<(from + count))
         }
-        if let tail = tailSpan, start >= tail.start, end <= tail.end {
-            let from = tail.data.startIndex + Int(start - tail.start)
-            return tail.data.subdata(in: from..<(from + count))
+        for case let span? in [startSpan, tailSpan] where start >= span.start && end <= span.end {
+            let from = span.data.startIndex + Int(start - span.start)
+            return span.data.subdata(in: from..<(from + count))
         }
         return nil
     }
@@ -5907,6 +5942,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                 + "dropping the prewarmed bytes (#551)", category: .demux)
             headSpan = Data()
             headSpanCheckTail = nil
+            startSpan = nil
             tailSpan = nil
             fileSize = 0
             adoptedWarmSize = nil

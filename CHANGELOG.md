@@ -12,6 +12,10 @@ the public-API contract.
 
 ### Added
 
+- **`prewarm(startPosition:)` also warms the place a film resumes at.** A warm held only the start of the file, so a
+  resumed film still fetched its first picture after Play. Given the position, the engine finds it in the file's index
+  and reads up to `byteBudget` bytes there too.
+
 - **`$upscalerHoldsSoftwarePath` (Sodalite#286).** True while the upscaler alone keeps a session off the native path. An
   Apple TV app can then offer Picture in Picture for an upscaled title: turn upscaling off, then start it.
 

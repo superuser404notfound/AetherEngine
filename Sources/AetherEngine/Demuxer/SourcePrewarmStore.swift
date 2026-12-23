@@ -31,8 +31,10 @@ struct PrewarmedSource: Sendable {
     /// AE#860: the head response's `Content-Type`. A warm open decides before its own connection
     /// has answered, so an extensionless disc image is recognized from this.
     var contentType: String? = nil
+    /// The bytes at the position a load is expected to resume at, when the warm was given one.
+    var warmedStart: WarmedStart? = nil
 
-    var byteCount: Int { head.data.count + (tail?.data.count ?? 0) }
+    var byteCount: Int { head.data.count + (tail?.data.count ?? 0) + (warmedStart?.span.data.count ?? 0) }
 }
 
 /// Handle to an in-flight prewarm registered with `SourcePrewarmStore`. If `AVIOReader.open()`
@@ -135,6 +137,8 @@ final class SourcePrewarmStore: @unchecked Sendable {
     private var entries: [String: PrewarmedSource] = [:]
     /// Active in-flight warms keyed by URL, for partial adoption when `open()` arrives mid-fetch.
     private var inFlight: [String: InFlightPrewarm] = [:]
+    /// Start spans still arriving for a stored entry, keyed by URL.
+    private var inFlightStarts: [String: InFlightWarmedStart] = [:]
     /// Recency, least recent first. Only `store` writes it: a take removes the entry outright, so
     /// there is no read recency to track.
     private var order: [String] = []
@@ -213,6 +217,30 @@ final class SourcePrewarmStore: @unchecked Sendable {
         return true
     }
 
+    /// Announces a start span on its way for a stored entry. False when that entry is already gone, and
+    /// then there is nothing to fetch it for.
+    func registerInFlightStart(_ handle: InFlightWarmedStart, for url: URL) -> Bool {
+        let key = url.absoluteString
+        lock.lock(); defer { lock.unlock() }
+        guard entries[key] != nil else { return false }
+        inFlightStarts[key] = handle
+        return true
+    }
+
+    /// Adds a finished start span to its entry. False when the entry was adopted, displaced or cleared
+    /// meanwhile, or when it would no longer fit the cap with the span. `warmed` nil ends a failed fetch.
+    @discardableResult
+    func commitStart(_ warmed: WarmedStart?, replacing handle: InFlightWarmedStart, for url: URL) -> Bool {
+        let key = url.absoluteString
+        lock.lock(); defer { lock.unlock() }
+        guard inFlightStarts[key] === handle else { return false }
+        inFlightStarts.removeValue(forKey: key)
+        guard let warmed, var entry = entries[key] else { return false }
+        entry.warmedStart = warmed
+        guard entry.byteCount <= totalByteCap else { return false }
+        return storeLocked(entry, forKey: key)
+    }
+
     func registerInFlight(_ handle: InFlightPrewarm, for url: URL) {
         let key = url.absoluteString
         lock.lock()
@@ -234,9 +262,11 @@ final class SourcePrewarmStore: @unchecked Sendable {
     func take(for url: URL, matchingHeaders: [String: String]? = nil) -> PrewarmedSource? {
         let key = url.absoluteString
         lock.lock()
-        if let hit = entries[key] {
+        if var hit = entries[key] {
+            let arriving = inFlightStarts.removeValue(forKey: key)
             removeLocked(key)
             lock.unlock()
+            if hit.warmedStart == nil { hit.warmedStart = arriving?.takePartial() }
             return hit
         }
         let pending = inFlight[key]
@@ -268,6 +298,9 @@ final class SourcePrewarmStore: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         entries.removeAll()
         inFlight.removeAll()
+        let arriving = Array(inFlightStarts.values)
+        inFlightStarts.removeAll()
+        defer { arriving.forEach { _ = $0.takePartial() } }
         order.removeAll()
         _retainedBytes = 0
     }

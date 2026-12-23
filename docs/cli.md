@@ -604,6 +604,7 @@ Other lines `play` prints:
 | `--throttle-kbps N` | See [Shared flags](#shared-flags). | no cap |
 | `--prewarm` | Warms the source before the load (AE#551) with the engine's default budget (8 MB). | off |
 | `--prewarm-bytes N` | Warms N bytes instead. | none |
+| `--prewarm-start` | Also warms the bytes at `--start-position`. | off |
 
 **Live**
 
@@ -1218,6 +1219,8 @@ The file has to be much larger than the reader's 32 MB range window, or the wind
 **`--max-concurrent-requests N`** sets `LoadOptions.maxConcurrentSourceRequests` (#377): the most requests the reader may have open against the origin at once, across every path it fetches on. `1` also switches off the speculative parallel paths, which is the shape of a connection-metered CDN. Count the requests in the origin's own log, or read the `[AVIOReader]` connection lines, with and without the flag.
 
 **`--prewarm` / `--prewarm-bytes N`** (AE#551) warm the source before the load, the way a host warms the next episode. They print what was retained and how long it took. Bare `--prewarm` takes the engine's default budget (8 MB).
+
+**`--prewarm-start`** also warms the bytes at `--start-position`, the way a host warms a film the viewer will resume. Compare it with `--prewarm` on the same position to see what the resumed start saves.
 
 The load that follows adopts those bytes: its reads inside the warm head cost no request, and its data connection starts at the warm frontier instead of byte zero.
 
