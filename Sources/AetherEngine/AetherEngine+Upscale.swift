@@ -91,12 +91,17 @@ extension AetherEngine {
         return decision
     }
 
+    nonisolated static func upscalerHoldsSoftwarePath(softwareOnlyForUpscale: Bool, bitstreamsTrack: Bool) -> Bool {
+        softwareOnlyForUpscale && !bitstreamsTrack
+    }
+
     /// Settles `upscalerHoldsSoftwarePath`. A bitstreamed track needs the software path itself, so the native
     /// path would not get the title: asked again when the output route, the speed or the track changes. The
     /// load passes its own track, since `activeAudioTrackIndex` is not set yet while the host is built.
     func updateUpscalerHoldsSoftwarePath(audioSourceStreamIndex: Int32? = nil) {
-        let holds = sourceSoftwareOnlyForUpscale
-            && !bitstreamPassthroughCandidate(audioSourceStreamIndex: audioSourceStreamIndex)
+        let holds = Self.upscalerHoldsSoftwarePath(
+            softwareOnlyForUpscale: sourceSoftwareOnlyForUpscale,
+            bitstreamsTrack: bitstreamPassthroughCandidate(audioSourceStreamIndex: audioSourceStreamIndex))
         if upscalerHoldsSoftwarePath != holds { upscalerHoldsSoftwarePath = holds }
     }
 

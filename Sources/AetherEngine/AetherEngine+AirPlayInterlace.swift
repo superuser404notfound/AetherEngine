@@ -57,7 +57,8 @@ extension AetherEngine {
 
     /// The upscaler's part of `airPlayRouteReceiverAtLoad`: nil unless it alone keeps the session on the
     /// software path. Read from the source's state, so an audio switch's rebuild keeps it. Not for AV1: no
-    /// Apple TV decodes it, so moving would trade the picture on this device for none.
+    /// Apple TV decodes it, so moving would trade the picture on this device for none. With
+    /// `transcodesVideoForAirPlayReceiver` on, `transcodeRouteReceiverAtLoad` answers for AV1 first.
     nonisolated static func upscaleReceiverAnswer(
         softwareOnlyForUpscale: Bool, backend: PlaybackBackend, codecID: AVCodecID, answer: Bool
     ) -> Bool? {

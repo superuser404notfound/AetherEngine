@@ -1017,14 +1017,16 @@ public final class AetherEngine: ObservableObject {
     @Published public internal(set) var airPlayPictureStaysLocal = false
 
     /// AE#1070, iOS: true while `airPlayPictureStaysLocal` is true and `setAirPlayReceiverShowsVideo(true)`
-    /// would move the picture to the receiver. Today that is interlaced H.264 on a URL source that can
-    /// reopen at its position: the engine reloads it onto the native route by itself. A host can offer a
+    /// would move the picture to the receiver. Today that is interlaced H.264, a title only the upscaler
+    /// put on the software path (AV1 only with the transcode route on) and a source the transcode route
+    /// takes, each on a URL source that can reopen at its position: the engine reloads it onto the native route by itself. A host can offer a
     /// "show it on the TV" action exactly while this is true, without knowing the routing rules.
     @Published public internal(set) var airPlayPictureCanMoveToReceiver = false
 
     /// iOS: true while `airPlayPictureStaysLocal` is true only because no video receiver was reported at
-    /// this load: the interlace rule (AE#1070) or the transcode route
-    /// (`LoadOptions.transcodesVideoForAirPlayReceiver`) would put the picture on one. Reporting one
+    /// this load: the interlace rule (AE#1070), the transcode route
+    /// (`LoadOptions.transcodesVideoForAirPlayReceiver`) or a load without the upscaler would put the
+    /// picture on one. Reporting one
     /// (`setAirPlayReceiverShowsVideo(true)`) moves it, by the engine's own reload on a URL source, at
     /// the host's next load on a seekable custom source (`airPlayRouteAwaitsLoad`). A host uses it to
     /// tell "this title's picture cannot leave the device" from "the picture is about to follow", so it
@@ -1038,9 +1040,9 @@ public final class AetherEngine: ObservableObject {
     }
 
     /// iOS: true while this session's route was decided for an AirPlay receiver answer that no longer holds,
-    /// and the engine will not move the session itself. Today that is interlaced H.264 on a seekable custom
-    /// source: the interlace rule (AE#1070) picked the software deinterlacer or the native route for the
-    /// receiver at load, the receiver answer changed since (`setAirPlayReceiverShowsVideo(_:)` or the
+    /// and the engine will not move the session itself. Today that is interlaced H.264, an upscaled title or a source
+    /// the transcode route takes, on a seekable custom source: the route was picked for the receiver at
+    /// load, the receiver answer changed since (`setAirPlayReceiverShowsVideo(_:)` or the
     /// wireless route), and a custom source keeps the route it loaded with until the next `load()`. A host
     /// that wants the picture to follow the receiver loads the source again at the playhead while this is
     /// true; the next load decides the route again and the flag drops.
@@ -7525,14 +7527,18 @@ public final class AetherEngine: ObservableObject {
                     codecID: detectedCodecID, dvProfile: correctedDVProfile ?? $0.profile,
                     dvBlCompatID: $0.blCompatID, presentsDolbyVisionBaseLayer: presentsDolbyVisionBaseLayer)
             } ?? false
+            let routing = AirPlayTranscodeDecision.softwareRouting(
+                routedSoftware: useSoftwarePath, upscaled: sourceUpscalePlan != nil,
+                onlyForUpscale: sourceSoftwareOnlyForUpscale && sourceVideoProcessingPlan == nil,
+                receiverHoldsRoute: receiverHoldsRoute)
             let source = AirPlayTranscodeDecision.Source(
                 codecpar: cp,
-                routedSoftware: useSoftwarePath,
+                routedSoftware: routing.routedSoftware,
                 isLive: options.isLive,
                 isSeekable: probe.isSourceSeekable,
                 hostAskedForSoftware: options.preferredDecodePath == .software,
                 softwareOnlyStage: dualLayerDecision.isTaken || multiviewCarriage || containerStereoType != nil
-                    || sourceUpscalePlan != nil || sourceVideoProcessingPlan != nil,
+                    || routing.upscalerStage || sourceVideoProcessingPlan != nil,
                 softwareCannotRepresent: decodesToIPT)
             let decision = AirPlayTranscodeDecision.decide(
                 enabled: true, source: source,

@@ -62,6 +62,38 @@ struct Issue1070AirPlayInterlaceTests {
         #expect(answer(codec: AV_CODEC_ID_AV1) == nil, "an Apple TV has no AV1 decoder")
     }
 
+    @Test("with the transcode route on, an upscaled AV1 title moves too")
+    func upscaledAV1TakesTheTranscodeRoute() {
+        func decide(_ codec: AVCodecID, onlyForUpscale: Bool = true, receiver: Bool = false,
+                    live: Bool = false) -> AirPlayTranscodeDecision {
+            let routing = AirPlayTranscodeDecision.softwareRouting(
+                routedSoftware: true, upscaled: true, onlyForUpscale: onlyForUpscale, receiverHoldsRoute: receiver)
+            return AirPlayTranscodeDecision.decide(
+                enabled: true,
+                source: .init(codecID: codec, width: 1280, height: 720, isTenBit: false, isHDR: false,
+                              routedSoftware: routing.routedSoftware, isLive: live,
+                              softwareOnlyStage: routing.upscalerStage),
+                refusals: .init(), hardwareEncoder: { _ in true })
+        }
+        #expect(decide(AV_CODEC_ID_AV1).codec == .hevc)
+        #expect(decide(AV_CODEC_ID_VP9, onlyForUpscale: false).codec == .hevc)
+        #expect(decide(AV_CODEC_ID_H264) == .notTaken(.receiverPlaysSource), "the native route hands it over")
+        #expect(decide(AV_CODEC_ID_AV1, live: true) == .notTaken(.live))
+        #expect(decide(AV_CODEC_ID_AV1, receiver: true) == .notTaken(.softwareOnlyStage))
+    }
+
+    @Test @MainActor func onlyTheUpscalerHoldingThePathSetsTheFlag() throws {
+        #expect(!AetherEngine.upscalerHoldsSoftwarePath(softwareOnlyForUpscale: true, bitstreamsTrack: true),
+                "a bitstreamed track needs the software path itself")
+        let engine = try AetherEngine()
+        engine.sourceSoftwareOnlyForUpscale = true
+        engine.updateUpscalerHoldsSoftwarePath()
+        #expect(engine.upscalerHoldsSoftwarePath)
+        engine.sourceSoftwareOnlyForUpscale = false
+        engine.updateUpscalerHoldsSoftwarePath()
+        #expect(!engine.upscalerHoldsSoftwarePath)
+    }
+
     @Test @MainActor func aSourceResetForgetsTheUpscalersReceiverAnswer() throws {
         let engine = try AetherEngine()
         engine.upscaleRouteReceiverAnswer = true
