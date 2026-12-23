@@ -7,7 +7,8 @@ name: CI
 # cooperative pool, runs in `ci-extended.yml`, nightly and by hand before a release tag.
 #
 # A PR runs three of the five: both test tiers with every optional component, and the tvOS Simulator
-# build. `test-macos` (no optional components) and `build-ios` wait for main's run. All five took a PR
+# build. `test-macos` (no optional components) and `build-ios` wait for main's run, and ci-rerun.yml
+# starts them again when they got no runner there. All five took a PR
 # 17 to 28 minutes, because the `swift test` jobs share one Mac and the second simulator build often
 # waited for a runner. Of the last 60 red PR runs (2026-12-01..22) none failed in `build-ios`, and none
 # failed to build in `test-macos`. Eight were red in `test-macos` alone: one in the standalone scripts,
@@ -55,6 +56,8 @@ jobs:
   # each paid for five macOS jobs. Manual runs and anything the script cannot diff count as code.
   # A PR is measured from its newest commit whose CI run passed, so a docs touch-up after a green run
   # does not test the same code again. If that list cannot be read, the whole PR counts.
+  # A push to main is measured from the newest main commit whose run passed, not from the push before
+  # it: that one may never have got a runner (see ci-rerun.yml).
   changes:
     name: change scope
     runs-on: ubuntu-latest
@@ -74,14 +77,14 @@ jobs:
       - id: scope
         env:
           GH_TOKEN: ${{ github.token }}
-          BRANCH: ${{ github.event_name == 'pull_request' && github.head_ref || '' }}
-          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'push' && github.event.before || '' }}
+          BRANCH: ${{ github.event_name == 'pull_request' && github.head_ref || github.event_name == 'push' && github.ref_name || '' }}
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'push' && 'green' || '' }}
           HEAD: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
         run: |
           green=()
           if [[ -n "$BRANCH" ]]; then
             runs=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
-              -f branch="$BRANCH" -f event=pull_request -f status=success -f per_page=50 \
+              -f branch="$BRANCH" -f event="$GITHUB_EVENT_NAME" -f status=success -f per_page=50 \
               --jq '.workflow_runs[].head_sha') || runs=""
             read -r -d '' -a green <<< "$runs" || true
           fi
@@ -203,7 +206,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.scope != 'docs'
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]') && 'aether-local' || 'xcode-27' }}
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 

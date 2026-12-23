@@ -34,18 +34,19 @@ Next step: [guide.md › First player](guide.md#first-player).
 
 **Toolchain.** The Swift and Xcode rows are the toolchain main's CI builds and tests with (GitHub's `xcode-27` image), and every merge runs there. Older toolchains are not supported. The OS floor is iOS / tvOS 17.4 and macOS 14.4, with newer calls behind `#available`. Every build checks those calls against the floor, so a call that needs a newer OS without a check does not compile.
 
-PRs from branches of this repo run the three `swift test` jobs on the maintainer's Mac with a newer Xcode 27 first. That run is a pre-check, not the toolchain gate. Fork PRs and Dependabot PRs run on GitHub's image.
+PRs from branches of this repo run the two `swift test` jobs on the maintainer's Mac with a newer Xcode 27 first. That run is a pre-check, not the toolchain gate. Fork PRs and Dependabot PRs run on GitHub's image.
 
 What CI runs:
 
 | Job | When | What |
 | --- | --- | --- |
-| `ci.yml` | Every change | Tests on macOS with and without the optional components, the integration tests in a job of their own, builds the test target for the iOS and tvOS Simulator, and checks the doc links |
+| `ci.yml` | Every change (a pull request runs part of it, see below) | Tests on macOS with and without the optional components, the integration tests in a job of their own, builds the test target for the iOS and tvOS Simulator, and checks the doc links |
+| `ci-rerun.yml` | After a `ci.yml` run on `main` | Starts jobs again that GitHub cancelled because no runner was free, up to three times. A run with a real failure stays red. |
 | `ci-extended.yml` | Nightly, and before each release | Release build, visionOS, the device SDKs with every optional component, a test pass on a one-thread pool, the probe harnesses, and the flake census (three passes, red tests reported on [#1325](https://github.com/superuser404notfound/AetherEngine/issues/1325)) |
 | `xcode26-compat.yml` | Weekly (best effort), and before each release | Builds the package for tvOS and iOS with Xcode 26.3 (Swift 6.2). A break there is known before a release ships, but it does not block one. |
 | `floor-smoke.yml` | Weekly (best effort), and before each release | Plays a VP9 and an H.264 clip on the iOS 17.5 and tvOS 17.5 Simulators ([Probes/FloorSmoke](../Probes/FloorSmoke/README.md)), so the code paths below 18 run somewhere. |
 
-A pull request runs a shorter `ci.yml`: the tests with every optional component, the integration tests, the tvOS Simulator build, and the doc links. The tests without the optional components and the iOS Simulator build run after the merge, on `main`. If your change has a side for only one of those (`#if os(iOS)`, code outside a package trait), build it locally before you open the PR.
+A pull request runs a shorter `ci.yml`: the tests with every optional component, the integration tests, the tvOS Simulator build, and the doc links. The tests without the optional components and the iOS Simulator build run after the merge, on `main`. Two kinds of code are therefore worth a local build before you open the PR. For `#if os(iOS)`, build the `AetherEngineTests` scheme for an iOS Simulator. For `#if !SomeTrait`, or code that uses something declared only inside `#if SomeTrait`, run `swift build --build-tests`.
 
 A change that touches only documentation (`docs/`, any `.md` file, `LICENSE`) skips most of `ci.yml`. It runs the doc link check and the three test suites that read the docs (version pins, documented constants, the API tour, the `aetherctl` flags), not the full suite or the Simulator builds. `Scripts/ci-change-scope.sh` decides; a manual run and anything it cannot diff count as a code change.
 
