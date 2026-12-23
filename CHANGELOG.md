@@ -38,6 +38,10 @@ the public-API contract.
 
 ### Fixed
 
+- **A zoom keeps the line-art scaler and the SD ML pass.** With 7.85.0, Fill or Fit past painted bars switched every
+  upscaled title to Lanczos for the part on screen (Sodalite#118), animation with `upscaleScaler = .lineArt` included.
+  Now only a title that runs Lanczos anyway gets that pass. The others keep their scaler, and the screen zooms its picture.
+
 - **Resuming or seeking in an MKV without Cues no longer reads the file up to the target (AE#1320, reported by
   @samimt55).** With no index, libavformat parsed every cluster on the way, with no time limit. The engine now finds the
   place by the timestamps of the clusters. On a 1.6 GB file over a 100 Mbit/s link, a start at 7 minutes shows its

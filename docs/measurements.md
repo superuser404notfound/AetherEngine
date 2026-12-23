@@ -1191,6 +1191,7 @@ VMAF NEG (`vmaf_v0.6.1neg`) against the reference, means over the 13 scenes:
 
 - PSNR-Y moves the same way, about 0.2 dB.
 - The scenes are clean camera originals, as in the 1080p measurement. Compressed sources were not measured.
+- Only Lanczos was compared. Line art and the SD ML pass were not measured under a zoom, so they keep the whole frame.
 - The compositor being bilinear is the 1080p measurement's finding, taken over for the zoom. The simulation does not run on a device.
 
 **Getting the window onto the screen.** Measured on 2026-12-18 on an M1 Max Mac (macOS 27.2), AetherPlayer playing a 1280x720 test picture with painted bars, the picture size cycled every 3 s through 2.39, Original, 2.00, 2.39, 4:3 and Original. The screen was recorded at 60 fps, and every frame unlike both its neighbours, while the two were alike, counted as a wrong frame.

@@ -2199,13 +2199,14 @@ try await engine.startRecording(to: fileURL, from: engine.currentTime)
 - **`animated: true`** eases the change over 0.35 s. Use it when a result arrives mid-playback and nothing should jump.
 - **It outlives a load**, like `videoGravity`. A host clears or replaces it on an item switch, or the next title inherits the zoom.
 - **While the picture size is unknown** (a held still across a rebuild, a reused native item before its first frame), the zoom stays as it was instead of dropping to the letterboxed picture.
-- **With the upscaler on** (software path, SDR, see [`upscalesLowResolutionVideo`](#upscaleslowresolutionvideo)), the stage scales only the part of the picture the zoom leaves on screen, in one Lanczos-3 pass to the screen pixels it covers. Before, it scaled the whole frame and the compositor zoomed that up. One pass scores about 2 VMAF NEG higher ([measurements](measurements.md#one-pass-under-a-zoom-sodalite118)). `UpscaleStatus.window` says when it runs.
+- **With the upscaler on and a Lanczos scaler running** (software path, SDR, see [`upscalesLowResolutionVideo`](#upscaleslowresolutionvideo)), the stage scales only the part of the picture the zoom leaves on screen, in one Lanczos-3 pass to the screen pixels it covers. Before, it scaled the whole frame and the compositor zoomed that up. One pass scores about 2 VMAF NEG higher ([measurements](measurements.md#one-pass-under-a-zoom-sodalite118)). `UpscaleStatus.window` says when it runs.
   - The windowed pass starts 0.4 s after an animated zoom change, once the zoom has settled. Until then the whole frame is zoomed as before.
   - A zoom that shows more of the picture waits for the wider frames before it moves (up to 0.6 s), so no black edge shows. While paused, the paused frame is decoded again in place for it, which publishes a programmatic seek to the current position. A paused live session decodes nothing, so there the zoom waits until play resumes.
   - A still held on an `AetherStillView` (`holdOutgoingPicture(on:)`) from a windowed frame shows that part at its place in the whole picture, with the rest of the tile empty.
   - Around each switch the frame on screen is held for about six refreshes, so the new frame and its layout appear together.
   - While paused, a zoom into the picture keeps the whole frame zoomed until play resumes.
-  - The windowed pass is always the separable Lanczos-3, whatever the scaler runs on the whole frame. If it overruns or cannot be built, the zoom goes back to the compositor for the rest of the session. Picture in Picture shows the whole frame.
+  - Line art (`upscaleScaler = .lineArt`) and the ML pass for SD keep running on the whole frame under a zoom, and the compositor zooms their picture. `UpscaleStatus.window` stays nil. In 7.85.0 a zoom replaced them with Lanczos.
+  - The windowed pass is always the separable Lanczos-3, also where the whole frame runs EWA Lanczos. If it overruns or cannot be built, the zoom goes back to the compositor for the rest of the session. Picture in Picture shows the whole frame.
 
 `PictureFillGeometry` is the same zoom (cover or fit) as plain functions, all top-left based:
 
