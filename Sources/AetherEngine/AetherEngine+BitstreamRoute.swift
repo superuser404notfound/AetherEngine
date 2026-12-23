@@ -27,6 +27,7 @@ extension AetherEngine {
             return
         }
         bitstreamReconcileOwed = false
+        if playbackBackend == .software { updateUpscalerHoldsSoftwarePath() }
         let sends = sessionSendsBitstream
         let candidate = bitstreamPassthroughCandidate()
         let stop = sends && !candidate

@@ -1,3 +1,4 @@
+import AetherLibavcodec
 import Foundation
 
 // AE#1070: a session the declared-interlace rule routed follows the AirPlay receiver mid-session. The
@@ -51,15 +52,16 @@ extension AetherEngine {
     var airPlayRouteReceiverAtLoad: Bool? {
         interlaceRouteReceiverAtLoad ?? transcodeRouteReceiverAtLoad ?? Self.upscaleReceiverAnswer(
             softwareOnlyForUpscale: sourceSoftwareOnlyForUpscale, backend: playbackBackend,
-            answer: upscaleRouteReceiverAnswer)
+            codecID: lastDetectedVideoCodec, answer: upscaleRouteReceiverAnswer)
     }
 
     /// The upscaler's part of `airPlayRouteReceiverAtLoad`: nil unless it alone keeps the session on the
-    /// software path. Read from the source's state, so an audio switch's rebuild keeps it.
+    /// software path. Read from the source's state, so an audio switch's rebuild keeps it. Not for AV1: no
+    /// Apple TV decodes it, so moving would trade the picture on this device for none.
     nonisolated static func upscaleReceiverAnswer(
-        softwareOnlyForUpscale: Bool, backend: PlaybackBackend, answer: Bool
+        softwareOnlyForUpscale: Bool, backend: PlaybackBackend, codecID: AVCodecID, answer: Bool
     ) -> Bool? {
-        softwareOnlyForUpscale && backend == .software ? answer : nil
+        softwareOnlyForUpscale && backend == .software && codecID != AV_CODEC_ID_AV1 ? answer : nil
     }
 
     func recheckInterlaceRouteForAirPlayReceiver() {

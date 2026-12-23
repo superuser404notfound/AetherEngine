@@ -45,8 +45,10 @@ struct Issue1070AirPlayInterlaceTests {
 
     @Test("a title only the upscaler put on the software path moves to a video receiver")
     func upscaledTitleFollowsTheReceiver() {
-        func answer(only: Bool = true, _ backend: PlaybackBackend = .software, _ stored: Bool = false) -> Bool? {
-            AetherEngine.upscaleReceiverAnswer(softwareOnlyForUpscale: only, backend: backend, answer: stored)
+        func answer(only: Bool = true, _ backend: PlaybackBackend = .software, _ stored: Bool = false,
+                    codec: AVCodecID = AV_CODEC_ID_H264) -> Bool? {
+            AetherEngine.upscaleReceiverAnswer(
+                softwareOnlyForUpscale: only, backend: backend, codecID: codec, answer: stored)
         }
         #expect(AetherEngine.interlaceRouteNeedsReload(
             receiverAtLoad: answer(), receiverNow: true, sessionSettled: true, reopensAtPosition: true))
@@ -57,6 +59,7 @@ struct Issue1070AirPlayInterlaceTests {
             receiverAtLoad: answer(.software, true), receiverNow: true, sessionSettled: true, reopensAtPosition: true))
         #expect(answer(only: false) == nil, "a codec AVPlayer cannot play stays local")
         #expect(answer(.native) == nil)
+        #expect(answer(codec: AV_CODEC_ID_AV1) == nil, "an Apple TV has no AV1 decoder")
     }
 
     @Test @MainActor func aSourceResetForgetsTheUpscalersReceiverAnswer() throws {
