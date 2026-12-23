@@ -243,6 +243,22 @@ extension PrewarmStoreSuites {
             #expect(!starts.contains { $0 >= startOffset && $0 < end - 4096 }, "requests: \(starts)")
         }
 
+        @Test("a read far from the span frees it")
+        func farReadFreesTheSpan() throws {
+            let server = try #require(ThrottledOriginServer(totalSize: fileSize, patternedBody: true))
+            defer { server.stop() }
+            let url = store(server)
+            let reader = AVIOReader(url: url, startPosition: 102)
+            defer { reader.markClosed(); reader.close() }
+            try reader.open()
+            reader.markOpenPhaseFinished()
+            #expect(read(reader, at: startOffset, 64 * 1024) != nil)
+            #expect(read(reader, at: startOffset - 100 * 1024 * 1024, 4096) != nil)
+            #expect(read(reader, at: startOffset + 64 * 1024, 4096) != nil)
+            let starts = server.requestedRanges.map(\.start)
+            #expect(starts.contains { $0 > startOffset - 8 * 1024 * 1024 && $0 <= startOffset + 64 * 1024 }, "requests: \(starts)")
+        }
+
         @Test("a load that starts elsewhere takes the head only", arguments: [nil, 50, 105] as [Double?])
         func otherPositionIgnoresTheSpan(position: Double?) async throws {
             let server = try #require(ThrottledOriginServer(totalSize: fileSize))

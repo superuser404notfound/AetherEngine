@@ -3115,6 +3115,13 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                                                  data: Data(headSpan.suffix(n)))
                 headSpan = Data()
             }
+            // The software path sends no reposition note. A read this far off is a seek there, not a track
+            // stored apart from its picture.
+            if startSpanConnected, !windowCanServe, let span = startSpan,
+               spanPos < span.start - Self.persistentRangeBytes || spanPos > span.end + Self.persistentRangeBytes,
+               tailSpan?.covers(spanPos) != true {
+                startSpan = nil
+            }
             if !windowCanServe, !headSpan.isEmpty || tailSpan != nil || startSpan != nil,
                let served = serveFromResidentSpansLocked(into: buf.advanced(by: totalRead),
                                                         maxLen: requestSize - totalRead,
