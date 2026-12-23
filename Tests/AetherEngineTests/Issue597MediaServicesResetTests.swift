@@ -98,6 +98,7 @@ struct Issue597MediaServicesResetTests {
         options.audioBitstreamPassthroughCodecs = BitstreamCodec.compressed
         _ = try await engine.load(url: file, options: options)
         engine.bitstreamYieldedToSpeed = true
+        engine.mediaServicesReturnCap = .seconds(600)
         return (engine, file)
     }
 
