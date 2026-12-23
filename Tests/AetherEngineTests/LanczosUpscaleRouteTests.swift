@@ -70,6 +70,7 @@ struct LanczosUpscaleRouteTests {
         #expect(!costs(AV_CODEC_ID_EAC3, -99), "Dolby Digital Plus without Atmos")
         #expect(!costs(AV_CODEC_ID_TRUEHD, 30), "TrueHD never reaches the receiver through AVPlayer")
         #expect(!costs(route: .decodedEAC3JOC(.l714)), "the software path keeps the heights")
+        #expect(costs(route: .compressedEAC3JOC), "tvOS plays the compressed stream silent")
         #expect(!costs(software: true))
         #expect(!costs(shaping: true))
         #expect(!costs(decodes: false), "iOS and macOS keep the Atmos on the software path")

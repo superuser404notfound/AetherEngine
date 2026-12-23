@@ -7429,8 +7429,8 @@ public final class AetherEngine: ObservableObject {
             routedSoftware: useSoftwarePath, preferred: options.preferredDecodePath)
         let initialAudioPar = probeOpened && resolvedInitialAudio >= 0
             ? probe.stream(at: resolvedInitialAudio)?.pointee.codecpar : nil
-        // `upscaleYieldsToAtmos`: a track that goes out as a bitstream keeps its Atmos on the software path
-        // too, so the bitstream questions are asked here instead of below for a title that would give way.
+        // `upscaleYieldsToAtmos`: a track that goes out as a bitstream takes the software path either way, so
+        // giving way gains nothing. For a title that would, the bitstream questions are asked here, not below.
         var upscaleCostsAtmos = options.upscaleYieldsToAtmos
             && (options.upscalesLowResolutionVideo || options.upscalesFullHDVideo)
             && (initialAudioPar.map {
@@ -7446,6 +7446,11 @@ public final class AetherEngine: ObservableObject {
         var bitstreamAsked = false
         if upscaleCostsAtmos, options.sendsAnyBitstream, !options.isLive, let apar = initialAudioPar {
             await askBitstreamRoute(for: apar)
+            if loadGeneration != gen {
+                probe.markClosed()
+                BlockingWork.detached { [probe] in probe.close() }
+                try checkLoadCurrent(gen)
+            }
             bitstreamAsked = true
             upscaleCostsAtmos = bitstreamPolicy.codec(
                 for: apar.pointee.codec_id, profile: apar.pointee.profile,

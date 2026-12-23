@@ -3900,11 +3900,11 @@ The upscaler runs on the software path. There tvOS decodes a Dolby Digital Plus 
 - **It covers every scaler and size,** line art and SD included.
 - **The track the load starts on decides.** Switching to an Atmos track during playback keeps the upscaler, and switching away from one does not start it.
 - **It does not apply** when something else already put the title on the software path, or while `audioShaping` is active, which decodes the track on either path.
-- **A track that goes out as a bitstream does not count** ([`audioBitstreamPassthroughCodecs`](#loadoptions)). The software path sends it to the receiver unchanged, so the title is upscaled.
+- **A track that goes out as a bitstream does not count** ([`audioBitstreamPassthroughCodecs`](#loadoptions)). It takes the software path with or without the upscaler, so the title is upscaled. The receiver gets the track unchanged and decides what it shows: a Sonos plays it as Dolby Digital Plus 5.1 ([formats.md](formats.md)).
 - **Atmos is read from the open probe,** which has to decode a frame of the track to see it. With a very small `probesize` it can miss one, and the title is then upscaled.
 - **iOS and macOS ignore it.** Their software path keeps the Atmos.
 
-**Correcting it.** A tuning field, correctable through `reloadAtCurrentPosition(applying:)` on a URL source. On a custom `IOReader` source, changing it while upscaling is on is refused with `SessionReloadRefusal.upscaleRouteNeedsFreshLoad`.
+**Correcting it.** A tuning field, correctable through `reloadAtCurrentPosition(applying:)` on a URL source. On a custom `IOReader` source, changing it while upscaling is on is refused with `SessionReloadRefusal.upscaleRouteNeedsFreshLoad`. Changing `objectAudioRendering`, `audioBitstreamPassthroughCodecs` or `audioShaping` there is not refused, and the session keeps the route it loaded with. Call `load()` again if the rule should decide anew.
 
 #### `ewaLanczos`
 

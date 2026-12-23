@@ -189,15 +189,17 @@ enum UpscaleRouteDecision: Equatable {
     }
 
     /// Whether an upscale would cost the title its Atmos (`LoadOptions.upscaleYieldsToAtmos`): the native
-    /// path would play it, on a platform whose software path decodes E-AC-3 JOC, that decode (`softwareRoute`)
-    /// is the plain channel mix, and nothing decodes the track on the native path either. `profile` is the
+    /// path would play it, on a platform whose software path decodes E-AC-3 JOC, `softwareRoute` is not the
+    /// decode into a bed, and nothing decodes the track on the native path either. The compressed route counts
+    /// as a loss: tvOS plays it silent (`ObjectAudioRendering.apac` asks for it). `profile` is the
     /// probe's: only a decoded frame sets it, so a probe that ended before one leaves an Atmos track
     /// unrecognised, and it is upscaled.
     static func costsAtmos(
         audioCodecID: AVCodecID, audioProfile: Int32, routedSoftware: Bool, shapingActive: Bool,
         softwareRoute: SoftwareAtmosRoute, softwarePathDecodesJOC: Bool = SoftwareAtmosRoute.decodesJOCOnThisPlatform
     ) -> Bool {
-        softwarePathDecodesJOC && !routedSoftware && !shapingActive && softwareRoute == .pcm
+        if case .decodedEAC3JOC = softwareRoute { return false }
+        return softwarePathDecodesJOC && !routedSoftware && !shapingActive
             && audioCodecID == AV_CODEC_ID_EAC3 && audioProfile == 30
     }
 
