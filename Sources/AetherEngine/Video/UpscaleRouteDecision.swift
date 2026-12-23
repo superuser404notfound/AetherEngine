@@ -190,7 +190,8 @@ enum UpscaleRouteDecision: Equatable {
 
     /// Whether an upscale would cost the title its Atmos (`LoadOptions.upscaleYieldsToAtmos`): the native
     /// path would play it, on a platform whose software path decodes E-AC-3 JOC, and nothing decodes the
-    /// track there either way. `profile` is the probe's, which decodes a frame of the track for it.
+    /// track there either way. `profile` is the probe's: only a decoded frame
+    /// sets it, so a probe that ended before one leaves an Atmos track unrecognised, and it is upscaled.
     static func costsAtmos(
         audioCodecID: AVCodecID, audioProfile: Int32, routedSoftware: Bool, shapingActive: Bool,
         softwarePathDecodesJOC: Bool = SoftwareAtmosRoute.decodesJOCOnThisPlatform

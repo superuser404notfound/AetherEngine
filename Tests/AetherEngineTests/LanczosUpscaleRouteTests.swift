@@ -74,6 +74,22 @@ struct LanczosUpscaleRouteTests {
         #expect(!LoadOptions().upscaleYieldsToAtmos)
     }
 
+    @Test func changingTheAtmosRuleForACustomSourceNeedsAFreshLoad() {
+        func refusal(custom: Bool = true, upscales: Bool = true, from: Bool, to: Bool) -> SessionReloadRefusal? {
+            var current = LoadOptions()
+            current.upscalesFullHDVideo = upscales
+            current.upscaleYieldsToAtmos = from
+            var proposed = current
+            proposed.upscaleYieldsToAtmos = to
+            return SessionOptionCorrection.upscaleRouteRefusal(isCustomSource: custom, current: current, proposed: proposed)
+        }
+        #expect(refusal(from: false, to: true) == .upscaleRouteNeedsFreshLoad)
+        #expect(refusal(from: true, to: false) == .upscaleRouteNeedsFreshLoad)
+        #expect(refusal(from: true, to: true) == nil)
+        #expect(refusal(custom: false, from: false, to: true) == nil)
+        #expect(refusal(upscales: false, from: false, to: true) == nil)
+    }
+
     @Test func bothOptionsSplitTheSourcesBySize() throws {
         let sd = try #require(decide(lowRes: true, source: geo(960, 540)).plan)
         #expect(sd.scaler == .automatic && sd.mlScale != nil)

@@ -7429,6 +7429,23 @@ public final class AetherEngine: ObservableObject {
             routedSoftware: useSoftwarePath, preferred: options.preferredDecodePath)
         let initialAudioPar = probeOpened && resolvedInitialAudio >= 0
             ? probe.stream(at: resolvedInitialAudio)?.pointee.codecpar : nil
+        // `upscaleYieldsToAtmos`: a track that goes out as a bitstream keeps its Atmos on the software path
+        // too, so the bitstream questions are asked here instead of below for a title that would give way.
+        var upscaleCostsAtmos = options.upscaleYieldsToAtmos
+            && (options.upscalesLowResolutionVideo || options.upscalesFullHDVideo)
+            && (initialAudioPar.map {
+                UpscaleRouteDecision.costsAtmos(
+                    audioCodecID: $0.pointee.codec_id, audioProfile: $0.pointee.profile,
+                    routedSoftware: useSoftwarePath, shapingActive: options.audioShaping.isActive)
+            } ?? false)
+        var bitstreamAsked = false
+        if upscaleCostsAtmos, options.sendsAnyBitstream, !options.isLive, let apar = initialAudioPar {
+            await askBitstreamRoute(for: apar)
+            bitstreamAsked = true
+            upscaleCostsAtmos = bitstreamPolicy.codec(
+                for: apar.pointee.codec_id, profile: apar.pointee.profile,
+                sampleRate: Int(apar.pointee.sample_rate)) == nil
+        }
         // #846: after every other routing decision, because this one only ever adds the software path and
         // the interlace refute probe above can take that path away again.
         let upscaleDecision = !options.upscalesLowResolutionVideo && !options.upscalesFullHDVideo
@@ -7442,11 +7459,7 @@ public final class AetherEngine: ObservableObject {
                     isLive: options.isLive,
                     hasCompanionAudioReader: (customReader as? LiveIngestSourceInfo)?.companionAudioReader != nil),
                 outputFrameRate: inverseTelecine ? presentationRate : nil,
-                costsAtmos: initialAudioPar.map {
-                    UpscaleRouteDecision.costsAtmos(
-                        audioCodecID: $0.pointee.codec_id, audioProfile: $0.pointee.profile,
-                        routedSoftware: useSoftwarePath, shapingActive: options.audioShaping.isActive)
-                } ?? false)
+                costsAtmos: upscaleCostsAtmos)
         if let line = upscaleDecision.logLine {
             EngineLog.emit(line, category: .engine)
         }
@@ -7548,12 +7561,9 @@ public final class AetherEngine: ObservableObject {
         // Bitstream passthrough needs the software host: AVPlayer decodes every codec it carries. Not for
         // a picture only the native route can show (a Dolby Vision layer the software path drops).
         // Asked on the software path too: the host it builds reads the answer through `bitstreamPolicy`.
-        if options.sendsAnyBitstream, !options.isLive, videoTranscodeCodec == nil, let apar = initialAudioPar {
-            let rate = Int(apar.pointee.sample_rate)
-            await resolveBitstreamContinuousAudio()
-            await checkBitstreamTransport(
-                for: bitstreamPolicy.candidate(for: apar.pointee.codec_id, profile: apar.pointee.profile, sampleRate: rate),
-                sourceSampleRate: rate)
+        if options.sendsAnyBitstream, !options.isLive, videoTranscodeCodec == nil, !bitstreamAsked,
+           let apar = initialAudioPar {
+            await askBitstreamRoute(for: apar)
         }
         if options.sendsAnyBitstream, !useSoftwarePath, !options.isLive, videoTranscodeCodec == nil,
            let apar = initialAudioPar,
