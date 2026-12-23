@@ -1305,7 +1305,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     private var headSpanCheckTail: ResidentSpan?
 
     /// A warm's bytes at the resume position (`WarmedStart`). Kept until a read has reached its end or
-    /// playback has left it, not until one lands past it: between the open and playback the engine still
+    /// a seek leaves it, not until one lands past it: between the open and playback the engine still
     /// reads elsewhere (the HDR10+ head scan loads the Cues and meets the end of the file). winCond-guarded.
     private var startSpan: ResidentSpan?
     private var startSpanConnected = false
@@ -3115,12 +3115,6 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                                                  data: Data(headSpan.suffix(n)))
                 headSpan = Data()
             }
-            // The viewer seeked away before playback read the span to its end.
-            if startSpanConnected, !windowCanServe, let span = startSpan,
-               spanPos < span.start || spanPos > span.end + Self.persistentRangeBytes,
-               tailSpan?.covers(spanPos) != true {
-                startSpan = nil
-            }
             if !windowCanServe, !headSpan.isEmpty || tailSpan != nil || startSpan != nil,
                let served = serveFromResidentSpansLocked(into: buf.advanced(by: totalRead),
                                                         maxLen: requestSize - totalRead,
@@ -3146,6 +3140,9 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                 case .start where !startSpanConnected && !openPhaseActive && !indexPassActive:
                     // Playback has begun here, so the bytes behind the span are the next ones wanted.
                     startSpanConnected = true
+                    // The connection moves here, so the next read elsewhere (an audio chunk in front of
+                    // the span) is no reason to move it again.
+                    playbackRepositionPending = false
                     if let end = startSpan?.end, end < fileSize { connectAt = end }
                     spanLine = "[AVIOReader] \(label) prewarmed start position served the read at \(spanPos)"
                         + "; no reconnect for it"
@@ -3157,11 +3154,14 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
                     break
                 }
                 position = spanPos + Int64(n)
-                if case .start = served, let end = startSpan?.end, position >= end { startSpan = nil }
+                var startSpanIsRead = false
+                if case .start = served, let end = startSpan?.end { startSpanIsRead = position >= end }
                 winCond.broadcast()
                 winCond.unlock()
                 if let spanLine { EngineLog.emit(spanLine, category: .demux) }
                 if let connectAt { timedReconnect(seek: true, at: connectAt) }
+                // Only now: the reconnect checks its first bytes against the span's last ones (AE#958).
+                if startSpanIsRead { winCond.lock(); startSpan = nil; winCond.unlock() }
                 totalRead += n
                 diag.recordDetourServe(ms: 0, fetched: false)
                 // No ladder reset, and no phase either (#410): these spans are bytes fetched earlier
@@ -4908,6 +4908,8 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     func notePlaybackRepositioned() {
         winCond.lock()
         playbackRepositionPending = true
+        // Playback already read from the span, so this is a seek away from it.
+        if startSpanConnected { startSpan = nil }
         winCond.unlock()
     }
 

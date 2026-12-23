@@ -217,6 +217,32 @@ extension PrewarmStoreSuites {
             #expect(!starts.contains { $0 >= startOffset - 4096 && $0 < end - 4096 }, "requests: \(starts)")
         }
 
+        @Test("the connection is checked even when one read takes the whole span, and audio in front keeps it",
+              arguments: [true, false])
+        func spanEdges(whole: Bool) throws {
+            let server = try #require(ThrottledOriginServer(totalSize: fileSize, patternedBody: true))
+            defer { server.stop() }
+            let url = store(server)
+            let reader = AVIOReader(url: url, startPosition: 102)
+            defer { reader.markClosed(); reader.close() }
+            try reader.open()
+            reader.markOpenPhaseFinished()
+            reader.notePlaybackRepositioned()
+            let end = startOffset + Int64(spanBytes)
+            if whole {
+                #expect(read(reader, at: startOffset, spanBytes) != nil)
+            } else {
+                #expect(read(reader, at: startOffset, 64 * 1024) != nil)
+                // An audio chunk 5 MB before the picture, then the picture again.
+                #expect(read(reader, at: startOffset - 5 * 1024 * 1024, 4096) != nil)
+                #expect(read(reader, at: startOffset + 64 * 1024, 64 * 1024) != nil)
+            }
+            #expect(read(reader, at: end, 4096) != nil)
+            let starts = server.requestedRanges.map(\.start)
+            #expect(starts.filter { $0 == end - Int64(AVIOReader.rangeCheckBytes) }.count == 1, "requests: \(starts)")
+            #expect(!starts.contains { $0 >= startOffset && $0 < end - 4096 }, "requests: \(starts)")
+        }
+
         @Test("a load that starts elsewhere takes the head only", arguments: [nil, 50, 105] as [Double?])
         func otherPositionIgnoresTheSpan(position: Double?) async throws {
             let server = try #require(ThrottledOriginServer(totalSize: fileSize))

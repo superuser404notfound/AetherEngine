@@ -108,6 +108,19 @@ final class DocumentedConstantsTests: XCTestCase {
         assertDocumented("with a 1.5 s minimum", docs)
     }
 
+    /// docs/api.md states what a warm with a start position reads.
+    func testStartPositionWarmSizesMatchDocumentation() throws {
+        XCTAssertEqual(SourcePrewarmFetcher.defaultByteBudget, 8 * 1024 * 1024)
+        XCTAssertEqual(SourcePrewarmStartPoint.maxLeadBytes, 4 * 1024 * 1024)
+        XCTAssertEqual(SourcePrewarmPlan.maxTrailingSpanBytes, 1024 * 1024)
+        XCTAssertEqual(InFlightWarmedStart.minimumBytes, 256 * 1024)
+        let api = try sourceFile("docs/api.md")
+        assertDocumented("a warm with the default budget reads about 16 MB", api)
+        assertDocumented("can add up to 4 MB for the audio in front of the picture", api)
+        assertDocumented("a Matroska with Cues within the last 1 MB", api)
+        assertDocumented("takes what is there (from 256 KB up)", api)
+    }
+
     func testFragmentHeaderFetchBoundsMatchDocumentation() throws {
         let docs = try documentation()
         XCTAssertEqual(AVIOReader.fragmentHeaderConnections, 8)

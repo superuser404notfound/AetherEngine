@@ -86,15 +86,17 @@ enum SourcePrewarmStartPoint {
                 keyframes: keyframes, videoTimeBase: timeBase,
                 sourceDurationSeconds: duration, targetSeconds: cut.targetSeconds),
             minDurationSeconds: cut.shortSegmentFloorSeconds)
-        // The software path has no segments: it seeks to the last keyframe before the position. Codecs
-        // AVPlayer cannot take always play there.
-        let codec = stream.codecpar?.pointee.codec_id
-        let isSegmented = codec == AV_CODEC_ID_H264 || codec == AV_CODEC_ID_HEVC || codec == AV_CODEC_ID_AV1
+        // The software path has no segments: it seeks to the last keyframe before the position. Only what
+        // the file declares is known here, not the load's options.
+        guard let codec = stream.codecpar?.pointee else { return nil }
+        let isSegmented = !VideoRoutingPolicy.requiresSoftwarePath(
+            codecID: codec.codec_id, fieldOrder: codec.field_order,
+            av1Available: VTCapabilityProbe.av1HardwareUsable)
         let seconds = Double(timeBase.num) / Double(timeBase.den)
-        let first = keyframes.min() ?? 0
+        let zero = SWClockAnchorPolicy.resumeSessionZero(sourceOriginSeconds: demuxer.resolvedSourceStartOrigin)
         let starts = isSegmented
             ? plan.map { (pts: $0.startPts, seconds: $0.startSeconds) }
-            : keyframes.sorted().map { (pts: $0, seconds: Double($0 - first) * seconds) }
+            : keyframes.sorted().map { (pts: $0, seconds: Double($0) * seconds - zero) }
         guard let index = starts.lastIndex(where: { $0.seconds <= startPosition }), index > 0,
               let position = entries.first(where: { $0.pts == starts[index].pts })?.pos,
               position > 0, position < total else { return nil }
