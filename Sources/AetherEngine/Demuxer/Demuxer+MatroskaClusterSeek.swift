@@ -32,8 +32,7 @@ extension Demuxer {
         landing: MatroskaClusterLanding, armsDeadline: Bool
     ) -> Bool? {
         guard timeSeekableReader == nil, !isDiscSource, ctx.pointee.duration > 0,
-              let name = ctx.pointee.iformat?.pointee.name, strstr(name, "matroska") != nil,
-              let scale = Self.matroskaTimestampScale(ctx) else { return nil }
+              Self.isMatroska(ctx), let scale = Self.matroskaTimestampScale(ctx) else { return nil }
         let anchor = streamIndex >= 0 ? streamIndex : av_find_default_stream_index(ctx)
         guard anchor >= 0, anchor < Int32(ctx.pointee.nb_streams),
               let stream = ctx.pointee.streams[Int(anchor)] else { return nil }
@@ -42,27 +41,24 @@ extension Demuxer {
         guard !matroskaIndexCovers(ctx, target: target, scale: scale, reach: reach) else { return nil }
         guard let pb = ctx.pointee.pb, let start = Self.firstMatroskaIndexEntry(ctx) else { return nil }
         let size = avio_size(pb)
-        guard size > start.position else { return nil }
-
-        let armsDeadline = armsDeadline && !callerArmedReadDeadline
-        if armsDeadline { avioProvider?.beginReadDeadline(secondsFromNow: Self.matroskaClusterSearchTimeout) }
-        defer { if armsDeadline { avioProvider?.endReadDeadline() } }
+        guard size > start.position, Self.isPlausibleIndexTimestamp(target, timeBase: stream.pointee.time_base) else { return nil }
 
         if matroskaIndexedThrough == nil {
             // The Cues are read on the first seek. This one goes to the first entry, inside what the open read.
+            // Under the caller's deadline or none: Cues cut short stay partial for the whole session.
             _ = Self.seekToMatroskaEntry(ctx, stream: stream, start)
             clearLatchedReadStateLocked(ctx)
-            // A load the deadline cut says nothing about the file, so the next seek asks again.
-            guard avioProvider?.readDeadlineFired != true else {
-                return armsDeadline ? Self.seekToMatroskaEntry(ctx, stream: stream, start) : false
-            }
             latchMatroskaIndexReachLocked(ctx)
             guard !matroskaIndexCovers(ctx, target: target, scale: scale, reach: reach) else { return nil }
         }
 
+        let armsDeadline = armsDeadline && !callerArmedReadDeadline
+        if armsDeadline { avioProvider?.beginReadDeadline(secondsFromNow: Self.matroskaClusterSearchTimeout) }
+        defer { if armsDeadline { avioProvider?.endReadDeadline() } }
         let began = DispatchTime.now()
         let window = Int64(Self.matroskaClusterWindowSeconds / scale)
-        let endTicks = Int64(Double(max(0, ctx.pointee.start_time) &+ ctx.pointee.duration) / Double(AV_TIME_BASE) / scale)
+        let endSeconds = (Double(max(0, ctx.pointee.start_time)) + Double(ctx.pointee.duration)) / Double(AV_TIME_BASE)
+        let endTicks = Int64(min(endSeconds / scale, Self.maxPlausibleIndexTicks))
         var probes = 0
         var bytesRead: Int64 = 0
         func locate(_ ticks: Int64) -> MatroskaClusterLocator.Cluster {
@@ -90,23 +86,29 @@ extension Demuxer {
             let isVideo = stream.pointee.codecpar.pointee.codec_type == AVMEDIA_TYPE_VIDEO
             let readUntil = began + matroskaKeyframeReadSeconds
             var through = target
-            for lead in Self.matroskaKeyframeLeadSeconds {
+            for (attempt, lead) in Self.matroskaKeyframeLeadSeconds.enumerated() {
                 let cluster = locate(max(start.ticks, target - Int64(lead / scale)))
                 landed = cluster.ticks
                 clearLatchedReadStateLocked(ctx)
                 ok = Self.seekToMatroskaEntry(ctx, stream: stream, cluster)
                 guard ok, stream.pointee.discard.rawValue < AVDISCARD_ALL.rawValue else { break }
-                let keyframe = lastKeyframeLocked(ctx, streamIndex: anchor, through: through, until: readUntil)
+                let keyframe = lastKeyframeLocked(
+                    ctx, streamIndex: anchor, from: cluster.ticks, through: through, until: readUntil)
                 clearLatchedReadStateLocked(ctx)
                 let outOfTime = DispatchTime.now() >= readUntil || avioProvider?.readDeadlineFired == true
                 var landing = keyframe ?? cluster
-                if keyframe == nil, outOfTime, isVideo, lead < Self.matroskaKeyframeLeadSeconds[1] {
+                var verified = keyframe != nil
+                if keyframe == nil, !outOfTime, isVideo, attempt == Self.matroskaKeyframeLeadSeconds.count - 1 {
+                    // A GOP longer than the last lead: the nearest keyframe known to be one, at worst the first.
+                    landing = Self.indexedKeyframe(stream, atOrBefore: target) ?? start
+                    verified = true
+                } else if keyframe == nil, outOfTime, isVideo, attempt == 0 {
                     landing = locate(max(start.ticks, target - Int64(Self.matroskaKeyframeLeadSeconds[1] / scale)))
                     clearLatchedReadStateLocked(ctx)
                 }
                 landed = landing.ticks
                 ok = Self.seekToMatroskaEntry(ctx, stream: stream, landing)
-                dropsUntilKeyframeStream = keyframe == nil && isVideo ? anchor : nil
+                dropsUntilKeyframe = !verified && isVideo ? (anchor, target) : nil
                 if keyframe != nil || !isVideo || cluster == start || outOfTime || isCloseRequested { break }
                 // Nothing from here up to the target, so the next attempt stops reading here.
                 through = cluster.ticks
@@ -119,6 +121,10 @@ extension Demuxer {
             + "\(String(format: "%.0f", ms))ms\(avioProvider?.readDeadlineFired == true ? ", out of time" : ""))",
             category: .demux)
         return ok
+    }
+
+    static func isMatroska(_ ctx: UnsafeMutablePointer<AVFormatContext>) -> Bool {
+        ctx.pointee.iformat?.pointee.name.map { strstr($0, "matroska") != nil } ?? false
     }
 
     /// Records how far the index reaches without a gap, before anything reads further on in the file. Every
@@ -143,7 +149,8 @@ extension Demuxer {
         let order = (video >= 0 ? [Int(video)] : []) + (0..<Int(ctx.pointee.nb_streams)).filter { $0 != Int(video) }
         for i in order {
             guard let stream = ctx.pointee.streams[i], avformat_index_get_entries_count(stream) > 0,
-                  let entry = avformat_index_get_entry(stream, 0), entry.pointee.pos > 0 else { continue }
+                  let entry = avformat_index_get_entry(stream, 0), entry.pointee.pos > 0,
+                  isPlausibleIndexTimestamp(entry.pointee.timestamp, timeBase: stream.pointee.time_base) else { continue }
             return .init(position: entry.pointee.pos, ticks: entry.pointee.timestamp)
         }
         return nil
@@ -152,16 +159,28 @@ extension Demuxer {
     /// Puts `entry` into the stream's index and lets libavformat seek to it, which resets its cluster parser.
     /// A byte seek does not: the parser keeps the level it was in and resyncs from the old position.
     /// `matroska_read_seek` scans on when its match is the last entry, so a non-keyframe one goes behind it.
+    /// Only a keyframe entry is matched, so a plain cluster is one for the length of the seek and loses the flag
+    /// after it: a later seek would take it for a place to decode from. Reading a real keyframe there sets it again.
     private static func seekToMatroskaEntry(
         _ ctx: UnsafeMutablePointer<AVFormatContext>, stream: UnsafeMutablePointer<AVStream>,
         _ entry: MatroskaClusterLocator.Cluster
     ) -> Bool {
+        let wasKeyframe = indexedKeyframe(stream, atOrBefore: entry.ticks)?.ticks == entry.ticks
         guard av_add_index_entry(stream, entry.position, entry.ticks, 0, 0, Int32(AVINDEX_KEYFRAME)) >= 0 else { return false }
+        defer { if !wasKeyframe { av_add_index_entry(stream, entry.position, entry.ticks, 0, 0, 0) } }
         let count = avformat_index_get_entries_count(stream)
         if let last = avformat_index_get_entry(stream, count - 1), last.pointee.timestamp == entry.ticks {
             av_add_index_entry(stream, entry.position, entry.ticks + 1, 0, 0, 0)
         }
         return avformat_seek_file(ctx, stream.pointee.index, Int64.min, entry.ticks, entry.ticks, 0) >= 0
+    }
+
+    private static func indexedKeyframe(
+        _ stream: UnsafeMutablePointer<AVStream>, atOrBefore ticks: Int64
+    ) -> MatroskaClusterLocator.Cluster? {
+        let index = av_index_search_timestamp(stream, ticks, AVSEEK_FLAG_BACKWARD)
+        guard index >= 0, let entry = avformat_index_get_entry(stream, index), entry.pointee.timestamp <= ticks else { return nil }
+        return .init(position: entry.pointee.pos, ticks: entry.pointee.timestamp)
     }
 
     private func readForClusterSearchLocked(
@@ -180,12 +199,14 @@ extension Demuxer {
         return Array(chunk[0..<max(0, Int(got))])
     }
 
-    /// Reads on from a landing until the stream passes `target` and answers its last keyframe up to there.
+    /// Reads on from a landing until the stream passes `target` and answers its last keyframe in between. Reading
+    /// puts every keyframe into the index under the container's own time, which is what a seek has to name (a
+    /// VFW track's packets carry a generated PTS, a laced audio block several).
     private func lastKeyframeLocked(
-        _ ctx: UnsafeMutablePointer<AVFormatContext>, streamIndex: Int32, through target: Int64, until: DispatchTime
+        _ ctx: UnsafeMutablePointer<AVFormatContext>, streamIndex: Int32, from landing: Int64, through target: Int64,
+        until: DispatchTime
     ) -> MatroskaClusterLocator.Cluster? {
         guard let stream = ctx.pointee.streams[Int(streamIndex)] else { return nil }
-        var found: Int64?
         var packet = av_packet_alloc()
         defer { av_packet_free(&packet) }
         guard let packet else { return nil }
@@ -195,16 +216,10 @@ extension Demuxer {
             defer { av_packet_unref(packet) }
             let pts = packet.pointee.pts != Int64.min ? packet.pointee.pts : packet.pointee.dts
             guard pts != Int64.min, let other = ctx.pointee.streams[Int(packet.pointee.stream_index)] else { continue }
-            if packet.pointee.stream_index == streamIndex {
-                let isKey = packet.pointee.flags & AV_PKT_FLAG_KEY != 0
-                if pts > target { break }
-                if isKey { found = pts }
-            }
+            if packet.pointee.stream_index == streamIndex, pts > target { break }
             if Double(pts) * Double(other.pointee.time_base.num) / Double(other.pointee.time_base.den) > limit { break }
         }
-        guard let found else { return nil }
-        let index = av_index_search_timestamp(stream, found, AVSEEK_FLAG_BACKWARD)
-        guard index >= 0, let entry = avformat_index_get_entry(stream, index), entry.pointee.timestamp == found else { return nil }
-        return .init(position: entry.pointee.pos, ticks: found)
+        guard let found = Self.indexedKeyframe(stream, atOrBefore: target), found.ticks >= landing else { return nil }
+        return found
     }
 }

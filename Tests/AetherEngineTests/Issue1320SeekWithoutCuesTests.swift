@@ -96,12 +96,11 @@ struct Issue1320SeekWithoutCuesTests {
         let (demuxer, reader) = try Self.open(file)
         defer { demuxer.close() }
         // Forward, back into the gap the first jump left, forward again, and near the head.
-        for target in [420.0, 200, 203, 560, 30] {
+        for target in [420.0, 200, 203, 207, 560, 30] {
             let before = reader.bytesRead
             #expect(demuxer.seek(to: Int64(target * 1000), streamIndex: 0))
             let first = try #require(try Self.nextVideo(demuxer))
-            #expect(first.key && first.seconds <= target + UncuedMatroska.gopSeconds, "\(target): \(first)")
-            #expect(first.seconds >= target - 8, "\(target): \(first)")
+            #expect(first.seconds <= target && first.seconds >= target - 8, "\(target): \(first)")
             #expect(reader.bytesRead - before < file.count / 5, "\(target) read \(reader.bytesRead - before) of \(file.count)")
         }
     }
@@ -124,6 +123,41 @@ struct Issue1320SeekWithoutCuesTests {
         #expect(demuxer.seek(to: 435))
         let first = try #require(try Self.nextVideo(demuxer))
         #expect(first.key && first.seconds == 400, "\(first)")
+    }
+
+    @Test("a GOP longer than the search looks back lands on the last known keyframe")
+    func veryLongGOP() throws {
+        let (demuxer, _) = try Self.open(UncuedMatroska.file(gop: 250))
+        defer { demuxer.close() }
+        #expect(demuxer.seekBounded(to: 200, timeout: 60))
+        let first = try #require(try Self.nextVideo(demuxer))
+        #expect(first.key && first.seconds == 0, "\(first)")
+    }
+
+    @Test("a cluster a seek landed on is no keyframe for a later seek")
+    func clusterLandingIsNoKeyframe() throws {
+        let (demuxer, _) = try Self.open(UncuedMatroska.file(gop: 15))
+        defer { demuxer.close() }
+        while let video = try Self.nextVideo(demuxer), video.seconds < 33 {}
+        #expect(demuxer.seek(to: 400_000, streamIndex: 0))
+        #expect(demuxer.matroskaIndexedThrough == 30)
+        // Past the reach, so this one searches from the cluster at 25 s, which holds no keyframe.
+        #expect(demuxer.seekBounded(to: 32, timeout: 60))
+        #expect(try Self.nextVideo(demuxer)?.seconds == 30)
+        #expect(demuxer.seekBounded(to: 29, timeout: 60))
+        let first = try #require(try Self.nextVideo(demuxer))
+        #expect(first.key && first.seconds == 15, "\(first)")
+        #expect(demuxer.indexedKeyframes(streamIndex: 0) == [0, 15_000, 30_000])
+    }
+
+    @Test("Cues that stop early are used as far as they reach")
+    func partialCues() throws {
+        let (demuxer, _) = try Self.open(UncuedMatroska.file(cues: true, cuesUntil: 100))
+        defer { demuxer.close() }
+        for (target, keyframe) in [(427.0, 420.0), (57, 50), (300, 300), (99, 90)] {
+            #expect(demuxer.seekBounded(to: target, timeout: 60))
+            #expect(try Self.nextVideo(demuxer)?.seconds == keyframe, "\(target)")
+        }
     }
 
     @Test("a keyframe read that runs out of time lands further back instead")
@@ -185,7 +219,7 @@ private enum UncuedMatroska {
         element([0x1F, 0x43, 0xB6, 0x75], element([0xE7], uint(ticks)) + blocks.flatMap { $0 })
     }
 
-    static func file(gop: Int = Int(gopSeconds), cues: Bool = false) -> Data {
+    static func file(gop: Int = Int(gopSeconds), cues: Bool = false, cuesUntil: Int = 600) -> Data {
         let seconds = 600
         let header = element([0x1A, 0x45, 0xDF, 0xA3],
                              element([0x42, 0x82], Array("matroska".utf8)) + element([0x42, 0x87], [4]) + element([0x42, 0x85], [2]))
@@ -204,7 +238,7 @@ private enum UncuedMatroska {
         var points: [UInt8] = []
         let headBytes = (cues ? seekHead(0).count : 0) + info.count + tracks.count
         for start in stride(from: 0, to: seconds, by: 5) {
-            if start % gop == 0 {
+            if start % gop == 0, start < cuesUntil {
                 points += element([0xBB], element([0xB3], uint(start * 1000)) + element([0xB7],
                     element([0xF7], [1]) + element([0xF1], uint(headBytes + clusters.count))))
             }
