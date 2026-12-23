@@ -41,7 +41,7 @@ What CI runs:
 | Job | When | What |
 | --- | --- | --- |
 | `ci.yml` | Every change (a pull request runs part of it, see below) | Tests on macOS with and without the optional components, the integration tests in a job of their own, builds the test target for the iOS and tvOS Simulator, and checks the doc links |
-| `ci-rerun.yml` | After a `ci.yml` run on `main` | Starts jobs again that GitHub cancelled because no runner was free, up to three times. A run with a real failure stays red. |
+| `ci-rerun.yml` | After a `ci.yml` run on `main` | Starts jobs again that GitHub cancelled because no runner was free, up to three times and only for the newest commit. A run with a real failure stays red. |
 | `ci-extended.yml` | Nightly, and before each release | Release build, visionOS, the device SDKs with every optional component, a test pass on a one-thread pool, the probe harnesses, and the flake census (three passes, red tests reported on [#1325](https://github.com/superuser404notfound/AetherEngine/issues/1325)) |
 | `xcode26-compat.yml` | Weekly (best effort), and before each release | Builds the package for tvOS and iOS with Xcode 26.3 (Swift 6.2). A break there is known before a release ships, but it does not block one. |
 | `floor-smoke.yml` | Weekly (best effort), and before each release | Plays a VP9 and an H.264 clip on the iOS 17.5 and tvOS 17.5 Simulators ([Probes/FloorSmoke](../Probes/FloorSmoke/README.md)), so the code paths below 18 run somewhere. |
@@ -128,7 +128,7 @@ List the traits on the package dependency:
 1. Patch the generated `.pbxproj` after each generate: a `traits = ( TrueHDObjectAudio, DTSXObjectAudio, );` list in the package's `XCRemoteSwiftPackageReference`, which Xcode 27 builds with.
 2. Depend on a small local package that depends on AetherEngine with the traits set and re-exports it (`@_exported import AetherEngine`). [Probes/AllTraits](../Probes/AllTraits/Package.swift) is such a package with every trait on, and `Probes/DolbyVisionPulse/Device/PulseEngine` one with `DualLayerDolbyVision` alone.
 
-**Building the engine itself** with traits: `swift build --traits TrueHDObjectAudio,DTSXObjectAudio,DualLayerDolbyVision,DolbyVisionFelCurves,DolbyVisionStillReshaping,BitstreamMediaClock` (or `--enable-all-traits`). CI builds and tests both the default and the all-traits configuration on every change, and nightly builds the all-traits engine for tvOS and iOS through `Probes/AllTraits`.
+**Building the engine itself** with traits: `swift build --traits TrueHDObjectAudio,DTSXObjectAudio,DualLayerDolbyVision,DolbyVisionFelCurves,DolbyVisionStillReshaping,BitstreamMediaClock` (or `--enable-all-traits`). CI builds and tests the all-traits configuration on every code change and the default one on `main`, and nightly builds the all-traits engine for tvOS and iOS through `Probes/AllTraits`.
 
 ## FFmpeg in the same app
 
