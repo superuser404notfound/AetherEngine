@@ -2871,8 +2871,9 @@ public struct UpscaleStatus: Sendable, Equatable {
     public let lineArt: LineArtSettings?
     /// Set while the picture is zoomed (`AetherEngine.setFillPictureArea`) and the stage scales only the
     /// visible part of it, normalized to the source picture, in one Lanczos-3 pass to the screen pixels it
-    /// covers. `scaler` then reads `.lanczos` and `targetSize` is that part's size on screen, whatever scaler
-    /// runs on the whole frame; both come back when the zoom ends. nil for the whole frame.
+    /// covers. `scaler` then reads `.lanczos` (with `ewaLanczos` nil) and `targetSize` is that part's size on
+    /// screen; both come back when the zoom ends. nil for the whole frame, which line art and the ML pass
+    /// keep under a zoom.
     public let window: CGRect?
 
     init(plan: UpscalePlan, degraded: Bool = false, disabledReason: String? = nil) {
