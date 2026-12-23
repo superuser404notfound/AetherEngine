@@ -31,6 +31,9 @@ expect docs "the newest green commit wins" "$base" "$docs3" "$code" "$late"
 git checkout -q -b other "$base"; commit Sources/b.swift other > /dev/null
 git checkout -q main; git merge -q --no-edit other
 expect code "code merged in after the green commit" "$base" "$(git rev-parse HEAD)" "$docs3"
+expect docs "main: docs on top of a green commit" green "$docs2" "$code"
+expect code "main: untested code below the docs commit" green "$docs3" "$code"
+expect code "main: nothing green" green "$docs2"
 expect code "no base" "" "$docs"
 expect code "unknown base" 2222222222222222222222222222222222222222 "$docs"
 exit $failures
