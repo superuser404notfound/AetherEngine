@@ -153,6 +153,18 @@ struct PictureAreaSurveyTests {
         }
     }
 
+    @Test("on a short title the edge samples stay off logos and end cards (AE#1260)", .timeLimit(.minutes(3)))
+    func shortTitleSkipsEdges() async throws {
+        let episode = 1500.0
+        // Full-frame cards in the first and last minute of a letterboxed episode.
+        let stills = TimedStills { t in t < 60 || t > 1440 ? fullPicture : scope }
+        let area = try #require(await PictureAreaSurvey.run(source: stills, duration: episode,
+                                                           deadline: ManualDeadline()).area)
+        #expect(!area.isFullFrame)
+        #expect(await stills.asked.count == PictureAreaSurvey.maximumSamples)
+        #expect(PictureAreaSurvey.plan(duration: 7200).count(where: \.widensOnly) == PictureAreaSurvey.edgeShares.count)
+    }
+
     @Test("edge samples never count toward settling (AE#1260)", .timeLimit(.minutes(3)))
     func edgesDoNotSettle() {
         let reading = PictureAreaEvidence.defines(PictureAreaReading(rect: band))

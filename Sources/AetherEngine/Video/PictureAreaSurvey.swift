@@ -45,6 +45,9 @@ public enum PictureAreaSurvey {
     /// open on a wider passage, but a logo or a credit card is no evidence that it has bars. The first
     /// and last 2 % stay out, since a full-frame distributor logo there would cost the film its box.
     public static let edgeShares: [Double] = [0.02, 0.98, 0.035, 0.965]
+    /// `edgeShares` samples closer than this to either end are dropped. Logos and end cards last about as
+    /// long on an episode as on a film, so on a short title a share alone lands on them.
+    public static let minimumEdgeSeconds: Double = 120
     /// The samples inside `span` taken before `edgeShares`: an even pass at 1/16 of `span`.
     static let samplesBeforeEdges = 15
     /// Fewer answered samples than this never settle.
@@ -103,6 +106,7 @@ public enum PictureAreaSurvey {
     static func plan(duration: Double) -> [(seconds: Double, widensOnly: Bool)] {
         let inside = sampleTimes(duration: duration).map { (seconds: $0, widensOnly: false) }
         let edges = edgeShares.map { (seconds: duration * $0, widensOnly: true) }
+            .filter { min($0.seconds, duration - $0.seconds) >= minimumEdgeSeconds }
         return inside.prefix(samplesBeforeEdges) + edges + inside.dropFirst(samplesBeforeEdges)
     }
 

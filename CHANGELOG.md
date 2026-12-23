@@ -33,7 +33,7 @@ the public-API contract.
 
 - **The picture area survey covers more of the film and ends sooner without bars (AE#1260, found by hp561).** With
   `LoadOptions.declaresDetectedPictureArea`, 24 samples left gaps of almost seven minutes on a two-hour film. Now 31
-  samples sit about three and a half minutes apart. Four more near the opening and the ending can widen the area,
+  samples sit about three and a half minutes apart. Four more near the opening and the ending of a film can widen the area,
   so a wider passage only there is no longer cropped when a sample hits it. Once the area is the full frame the
   survey stops, which spares most films without bars the rest of it.
 
