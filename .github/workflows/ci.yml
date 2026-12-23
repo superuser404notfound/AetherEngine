@@ -47,8 +47,8 @@ jobs:
   # image entirely: a fork must never run code on that Mac, and the repo asks for approval before
   # any outside contributor's workflow runs at all. While the Mac is off, a same-repo PR's test jobs
   # wait in the queue for it.
-  # The three all-traits jobs (two test jobs and `docs-tests`) share one kept build folder, and
-  # ci-extended.yml's release run on the Mac uses the same `default` and `all-traits` folders. That is safe because the Mac has one runner,
+  # The three all-traits jobs (two test jobs and `docs-tests`) share one kept build folder, `all-traits`,
+  # and ci-extended.yml's release run on the Mac uses it too, next to a `default` one of its own. That is safe because the Mac has one runner,
   # which takes one job at a time; a second `aether-local` runner needs a folder per job.
   # A change that touches only docs (`docs/`, any `.md`, LICENSE) skips the full suite and the
   # simulator builds and runs `docs-tests` instead: 29 of the last 400 commits were like that, and
