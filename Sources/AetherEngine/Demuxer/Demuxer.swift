@@ -1106,7 +1106,12 @@ public final class Demuxer: @unchecked Sendable {
         // ended a read.
         if isCloseRequested { throw DemuxerError.openFailed(code: -1) }
         try openWithProvider(bridge, inputFormat: inputFormat, isLive: isLive)
-        if let fragmented = source as? FragmentedSegmentBoundarySource, isFragmentedMP4Container {
+        // The live index trim resets the demuxer's byte axis at a reported segment end, which is only
+        // sound when the reader refused the open probe and can never be repositioned. A conforming
+        // reader that seeks (a DVR spool, or one class used for VOD and live) keeps its real byte
+        // axis, so the trim stays off for it.
+        if let fragmented = source as? FragmentedSegmentBoundarySource, !bridge.isSeekable,
+           isFragmentedMP4Container {
             fragmentedSegmentSource = fragmented
         }
     }
