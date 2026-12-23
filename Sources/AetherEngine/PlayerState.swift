@@ -993,8 +993,8 @@ public struct LoadOptions: Sendable, Equatable {
     public var declaresDetectedPictureArea: Bool = false
 
     /// The most the `declaresDetectedPictureArea` survey may add to a load, in seconds. A survey that has
-    /// no clear answer by then declares nothing. A Mac took all 24 samples of a local 1080p file in about
-    /// 0.35 s; a slow remote source fits fewer and gives up more often. Default 3.
+    /// no clear answer by then declares nothing. A Mac took all 35 samples of a local 1080p file in 0.4 to
+    /// 0.5 s; a slow remote source fits fewer and gives up more often. Default 3.
     public var pictureAreaDetectionBudgetSeconds: Double = 3
 
     /// Treat the source as a live stream. `seek(to:)` becomes a no-op; `isLive` surface reflects this for host UIs. Set explicitly: auto-detection from `probe.durationSeconds == 0` is too noisy (VOD MKVs with broken duration headers). Default `false`.

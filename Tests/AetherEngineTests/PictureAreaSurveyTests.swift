@@ -125,7 +125,7 @@ struct PictureAreaSurveyTests {
         // As measured, never snapped: a declared box keeps every line the frames showed.
         #expect(area.snappedRatio == nil)
         #expect(abs(area.rect.minY - band.minY) < 0.01 && abs(area.rect.maxY - band.maxY) < 0.01)
-        #expect(await stills.asked.count == PictureAreaSurvey.maximumSamples)
+        #expect(await stills.asked.count == PictureAreaSurvey.maximumSamples + PictureAreaSurvey.edgeShares.count)
     }
 
     @Test("any prefix of the sample order is spread over the film (AE#1260)", .timeLimit(.minutes(3)))
@@ -135,6 +135,55 @@ struct PictureAreaSurveyTests {
         let all = PictureAreaSurvey.sampleTimes(duration: 1)
         #expect(Set(all).count == all.count)
         #expect(all.allSatisfy { PictureAreaSurvey.span.contains($0) })
+        // A full pass is even: no gap is twice another, as 24 samples left them.
+        let width = PictureAreaSurvey.span.upperBound - PictureAreaSurvey.span.lowerBound
+        #expect(abs(PictureAreaSurvey.largestGap(all) - width / 32) < 1e-9)
+        let beforeEdges = Array(all.prefix(PictureAreaSurvey.samplesBeforeEdges))
+        #expect(abs(PictureAreaSurvey.largestGap(beforeEdges) - width / 16) < 1e-9)
+        #expect(PictureAreaSurvey.edgeShares.allSatisfy { !PictureAreaSurvey.span.contains($0) })
+    }
+
+    @Test("a wider passage only in the opening or the ending widens the area (AE#1260)", .timeLimit(.minutes(3)))
+    func edgesWiden() async throws {
+        for wide in [0.0...0.05, 0.95...1.0] {
+            let stills = TimedStills { t in wide.contains(t / 7200) ? fullPicture : scope }
+            let area = try #require(await PictureAreaSurvey.run(source: stills, duration: runtime,
+                                                               deadline: ManualDeadline()).area)
+            #expect(area.isFullFrame)
+        }
+    }
+
+    @Test("on a short title the edge samples stay off logos and end cards (AE#1260)", .timeLimit(.minutes(3)))
+    func shortTitleSkipsEdges() async throws {
+        let episode = 1500.0
+        // Full-frame cards in the first and last minute of a letterboxed episode.
+        let stills = TimedStills { t in t < 60 || t > 1440 ? fullPicture : scope }
+        let area = try #require(await PictureAreaSurvey.run(source: stills, duration: episode,
+                                                           deadline: ManualDeadline()).area)
+        #expect(!area.isFullFrame)
+        #expect(await stills.asked.count == PictureAreaSurvey.maximumSamples)
+        #expect(PictureAreaSurvey.plan(duration: 7200).count(where: \.widensOnly) == PictureAreaSurvey.edgeShares.count)
+    }
+
+    @Test("edge samples never count toward settling (AE#1260)", .timeLimit(.minutes(3)))
+    func edgesDoNotSettle() {
+        let reading = PictureAreaEvidence.defines(PictureAreaReading(rect: band))
+        let edges = PictureAreaSurvey.edgeShares.map {
+            PictureAreaSurvey.Sample(seconds: $0 * runtime, evidence: reading, widensOnly: true)
+        }
+        let inside = PictureAreaSurvey.sampleTimes(duration: runtime).map {
+            PictureAreaSurvey.Sample(seconds: $0, evidence: reading)
+        }
+        #expect(PictureAreaSurvey.decide(edges, duration: runtime) == .unsettled)
+        let oneShort = Array(inside.prefix(PictureAreaSurvey.minimumSamples - 1))
+        #expect(PictureAreaSurvey.decide(oneShort + edges, duration: runtime) == .unsettled)
+        #expect(PictureAreaSurvey.decide(Array(inside.prefix(PictureAreaSurvey.minimumSamples)),
+                                         duration: runtime).area != nil)
+        // Black edges say nothing and take nothing away.
+        let blackEdges = PictureAreaSurvey.edgeShares.map {
+            PictureAreaSurvey.Sample(seconds: $0 * runtime, evidence: .black, widensOnly: true)
+        }
+        #expect(PictureAreaSurvey.decide(inside + blackEdges, duration: runtime).area != nil)
     }
 
     @Test("a long stretch of white-on-black credits agrees instead of leaving a hole (AE#1260)",
@@ -215,11 +264,12 @@ struct PictureAreaSurveyTests {
         #expect(await PictureAreaSurvey.run(source: stills, duration: runtime, deadline: ManualDeadline()) == .unsettled)
     }
 
-    @Test("a film without bars settles on the full frame (AE#1260)", .timeLimit(.minutes(3)))
+    @Test("a film without bars settles on the full frame and stops there (AE#1260)", .timeLimit(.minutes(3)))
     func fullFrameSettles() async throws {
         let stills = TimedStills { _ in fullPicture }
         let area = try #require(await PictureAreaSurvey.run(source: stills, duration: runtime,
                                                            deadline: ManualDeadline()).area)
         #expect(area.isFullFrame)
+        #expect(await stills.asked.count == 1)
     }
 }
