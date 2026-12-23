@@ -11184,7 +11184,10 @@ public final class AetherEngine: ObservableObject {
         // The window shows this session's layer: close it while the host still feeds that layer, and
         // drop the host-set flag so the keepalive policy does not treat a gone window as live (a host
         // that drops its controller with the source never sees a did-stop).
-        if let pipSource = softwarePiPSource {
+        // A host that built its own controller can put the next session's layer into the open window.
+        // The flag stays its business until playback ends: cleared here, a next episode loaded in the
+        // background dropped its video and the window kept its spinner over running sound.
+        if let pipSource = softwarePiPSource, finalTeardown || pipSource.madeController {
             pipSource.endPictureInPicture()
             isResettingPictureInPictureForStop = true
             pictureInPictureActive = false

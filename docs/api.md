@@ -2335,8 +2335,10 @@ engine.releaseOutgoingPicture()   // once the fade is done
 **Lifecycle.**
 
 - When `state` or `duration` changes, the source invalidates the playback state of the controller it made (the latest one).
-- When `softwarePiPSource` becomes nil (the session ended), the engine stops the controller it made and resets `pictureInPictureActive` to false. A host with its own controller closes PiP at that point and treats `pictureInPictureActive` as false.
+- When `softwarePiPSource` becomes nil (the session ended), the engine stops the controller it made and resets `pictureInPictureActive` to false.
 - Any load on the software path ends PiP the same way, because each load builds a new display layer. (The native path hands the item over instead.)
+- **A host with its own controller can keep the window open across a load.** When the new `softwarePiPSource` arrives, give the same controller a new `contentSource` with that source's `layer`. The engine leaves `pictureInPictureActive` alone during the load, so a next episode that starts in the background keeps its picture. If you close the window instead, set the flag to false yourself.
+- A final `stop()` resets the flag for both kinds of host. Close your own controller at that point.
 
 **Layer geometry.** While `pictureInPictureActive`, a bound `AetherPlayerView` sizes the display layer to the picture's rectangle for the active `videoGravity`. The PiP window copies the layer's own geometry, so this shapes the window.
 

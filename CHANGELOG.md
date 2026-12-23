@@ -51,6 +51,11 @@ the public-API contract.
 
 ### Fixed
 
+- **The next episode keeps its picture in a Picture in Picture window on the software path (iOS, macOS).** A host with
+  its own controller can put the new layer into the open window. The load cleared `pictureInPictureActive` anyway, so
+  with the app in the background the engine saw no window and dropped the video. The sound went on under a spinner.
+  The flag now stays with such a host until the final `stop()`. Upscaled titles were hit because they play there.
+
 - **An upscaled title follows an AirPlay video receiver (iOS, Sodalite#286).** The upscaler was only refused when the
   receiver already held the route at load. Picking a TV later moved the sound and left the picture on the device. The
   session now reloads at its position without the upscaler, as an interlaced title already did. AV1 moves
