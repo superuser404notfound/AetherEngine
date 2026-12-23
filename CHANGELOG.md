@@ -45,6 +45,15 @@ the public-API contract.
 
 ### Fixed
 
+- **A `.fastZap` live join no longer gives up on a connect backlog that is still speeding up.** 7.85.0 waits up to
+  1.5 s for the backlog of a raw stream, unless the backlog lands too slowly for the wait to help. It judged that from
+  the first half second of reads, while the connection was still speeding up, and counted every segment to come at the
+  length of the shortest one so far. A channel that opened with a short segment could be served at once and play 10 to
+  14 s behind the live point. The engine now judges only after a full second of reads, and also counts the media that
+  will be finalized by the end of the wait. A link that really is too slow can start a little later than on 7.85.0,
+  usually by less than half a second and never past the 1.5 s. See
+  [Architecture › Joining after a connect backlog](docs/architecture-native.md#joining-after-a-connect-backlog).
+
 - **An upscaled title follows an AirPlay video receiver (iOS, Sodalite#286).** The upscaler was only refused when the
   receiver already held the route at load. Picking a TV later moved the sound and left the picture on the device. The
   session now reloads at its position without the upscaler, as an interlaced title already did. AV1 moves

@@ -8,6 +8,9 @@ import Foundation
 struct LiveReadHead {
     private var samples: [(at: TimeInterval, ptsSeconds: Double)] = []
     private static let retainedSeconds: TimeInterval = 1.0
+    /// When the reads on the current axis began. The samples keep only the last second, so their span
+    /// cannot say it.
+    private var startedAt: TimeInterval?
 
     /// Newest video presentation time read, on the same axis as the finalized segments' starts.
     var latestPtsSeconds: Double? { samples.last?.ptsSeconds }
@@ -17,12 +20,19 @@ struct LiveReadHead {
         if let last = samples.last, ptsSeconds < last.ptsSeconds - 1 {
             // A discontinuity restarts the axis, and a rate across it means nothing.
             samples.removeAll(keepingCapacity: true)
+            startedAt = nil
         }
+        if startedAt == nil { startedAt = now }
         samples.append((now, ptsSeconds))
         let floor = now - Self.retainedSeconds
         if let keep = samples.firstIndex(where: { $0.at >= floor }), keep > 0 {
             samples.removeFirst(keep)
         }
+    }
+
+    /// Wall seconds since the reads on the current axis began, 0 before the first one.
+    func secondsReading(now: TimeInterval) -> TimeInterval {
+        startedAt.map { max(0, now - $0) } ?? 0
     }
 
     /// Media seconds read per wall second over the trailing `window`, or nil until the samples span
@@ -103,6 +113,10 @@ extension LiveEdgePolicy {
     /// The span the slow-link check averages the read rate over: the read head's whole second. A
     /// source that hands over its backlog in chunks reads unevenly over the calm window, and one quiet
     /// moment between two chunks must not end a hold that is filling the window.
+    ///
+    /// The check may answer "too slowly" only once the head has been reading for this long. A connection
+    /// is still speeding up before that, and its first half second reads far below what it goes on to
+    /// deliver (measured on an IPTV channel: 5.8x after half a second, 24 s in by 1.7 s).
     static let connectBacklogPaceWindowSeconds: TimeInterval = 1.0
 
     /// Whether an initial `.fastZap` join still holds its first manifest for a connect backlog.
@@ -134,13 +148,22 @@ extension LiveEdgePolicy {
     /// What lands by the bound counts in whole segments, because AVPlayer sees finalized segments only.
     /// The cutter cuts at least one segment per `longestSegmentSeconds` it reads past the last cut, and
     /// each is at least the shortest segment long. On a steady cadence the two are equal and the count
-    /// is exact. On an uneven one it is a floor, so the gate never holds for less than the hold can buy.
-    /// What is already finalized after the head counts in full.
+    /// is exact. On an uneven one it is low: a short first segment sets the length of every segment to
+    /// come. So the media itself is counted too. At the bound one segment is still open, taken as the
+    /// longest segment, or as what is open now if that is already more. Everything else read past the
+    /// last cut is finalized by then. The larger count is used. What is already finalized after the head
+    /// counts in full.
+    ///
+    /// This is an estimate, not a guarantee: both counts assume that no later GOP is longer than the
+    /// longest so far. If one is, less finalizes by the bound than counted, and the hold can cost up to
+    /// its bound without moving the start. No headroom is kept for that: a hold for nothing costs that
+    /// much once, and a hold skipped by mistake leaves the whole session behind.
     ///
     /// The cuts are predicted on raw time, which is what the cutter reads. The depth they reach is
     /// compared as the playlist prints it, entry by entry in milliseconds, against the printed
     /// holdback: that is what `LiveReloadPolicy.playerJoinsPastWindowHead` judges the playlist on, so
-    /// the two agree at the boundary.
+    /// the two agree at the boundary. The media is counted in the least those entries can print
+    /// (`leastServedMillisecondsPerSecond`), rounded down.
     static func connectBacklogCanMoveTheStart(readRate: Double, heldSeconds: TimeInterval,
                                               window: ConnectBacklogWindow, holdBackMilliseconds: Int) -> Bool {
         let remaining = max(0, connectBacklogMaximumHoldSeconds - heldSeconds)
@@ -149,9 +172,17 @@ extension LiveEdgePolicy {
         let cuts = (unlisted / window.longestSegmentSeconds).rounded(.down)
         if Double(window.listedSegments) + cuts > Double(window.windowSegments) { return true }
         // At most `windowSegments` here, so the conversion cannot overflow.
-        return window.finalizedMillisecondsPastHead + Int(cuts) * window.shortestSegmentMilliseconds
-            >= holdBackMilliseconds
+        let bySegments = Int(cuts) * window.shortestSegmentMilliseconds
+        let finalizes = max(0, unlisted - max(window.longestSegmentSeconds, window.openSegmentSeconds))
+        let byMedia = Int((finalizes * leastServedMillisecondsPerSecond).rounded(.down))
+        return window.finalizedMillisecondsPastHead + max(bySegments, byMedia) >= holdBackMilliseconds
     }
+
+    /// The fewest milliseconds a playlist prints for a second of media finalized by ordinary cuts. An
+    /// entry prints at most half a millisecond under its raw length, and an ordinary cut comes no sooner
+    /// than the `.fastZap` cut target, half a second. A cut forced by a discontinuity can come sooner, so
+    /// a run of those can print slightly less.
+    static let leastServedMillisecondsPerSecond: Double = 999
 
     /// The first live window as a playlist build would list it now, for `connectBacklogCanMoveTheStart`.
     struct ConnectBacklogWindow: Equatable {

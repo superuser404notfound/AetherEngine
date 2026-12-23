@@ -1527,7 +1527,32 @@ Current rule: [api.md › A raw stream that opens with a backlog](api.md#a-raw-s
 
   Every cell served two segments and sought to their head, as before, and sat 11 to 12 s behind 20 s in on both builds. A build without the slow-link check held 1.5 s through the 15 Mbit/s link and started 2 s further behind.
 
-Two raw MPEG-TS H.264 IPTV channels, same Mac and day, `aetherctl play --live --dvr-window 1800`, 5 min per run, one run per build. The runs on main came about 8.5 hours before the runs with the fix. "Off the edge" counts the 1 Hz readings with `isAtLiveEdge` false. "Landed" is when the last segment of the burst was cut, counted from the second cut, the first moment the gate could serve.
+- **A link the slow-link check misjudged.** Up to 7.85.0 the check trusted the read rate after 0.25 s and counted every segment to come at the length of the shortest one listed. The fixture above has 2 s segments throughout and could not show it. A second seed does: 1080p25 H.264 + AAC, 5 Mbit/s, keyframes 0.8, 2.5, 1.5, 1.0, 2.1, 2.5, 2.9, 2.5, 2.5, 2.5 and 1.6 s apart, repeating. `aetherctl play --live --dvr-window 1800 --throttle-kbps 65000`, 18 s backlog, same Mac, 2026-12-23, one run per cell:
+
+  | | 7.85.0's check (main before) | a full second of reads, and the media count |
+  |---|---|---|
+  | first serve | 2 segments / 3.3 s after 0.27 s, "landing too slowly" (read 12.0x) | 9 segments / 18.3 s after 1.78 s, at the 1.5 s bound |
+  | placement | seek to the head | AVPlayer places |
+  | first frame | 0.51 s | 2.01 s |
+  | behind the live point, from the third 1 Hz reading | 6.4 to 8.0 s, `BEHIND` | 1.6 to 3.7 s, at edge |
+
+  The 2 s seed at 25 Mbit/s, which is too slow, still serves two segments after 1.01 s with its first frame at 1.33 s (1.32 s in the table above): its second segment is in only after a full second of reads, so nothing waits.
+
+  Two IPTV channels, four opens with the corrected check on top of 7.85.0, 2026-12-23. Each was scheduled for 40 s, and the first stopped after 16 s of playback. "Old check" is worked out from the log, taking the reads to begin when the gate was entered. In opens 1 and 4 it is a close call.
+
+  | | channel 1 | channel 1 | channel 1 | channel 2 |
+  |---|---|---|---|---|
+  | first two segments | 0.80 + 1.50 s | 1.79 + 1.27 s | 2.04 + 0.75 s | 1.20 + 0.80 s |
+  | old check | too slow (5.4x) | too slow (6.6x) | too slow (4.9x) | too slow (5.3x) |
+  | hold, all ended on calm | 0.92 s | 0.98 s | 1.01 s | 1.14 s |
+  | first playlist | 25 segments / 24.6 s | 24 segments / 29.3 s | 15 segments / 22.5 s | 18 segments / 28.0 s |
+  | first frame | 2.85 s | 4.10 s | 3.22 s | 3.32 s |
+  | behind the live point, first reading | 0.0 s | 0.0 s | 2.1 s | 0.3 s |
+  | behind at 30 s | not reached (stopped at 16 s) | 0.0 s | 2.0 s | 0.0 s |
+
+  AVPlayer placed every one of them, every reading was at the edge, and none rebuffered. On 7.85.0 itself, the night before, channel 1 served two segments (3.07 s, read 5.8x) and played 10.6 to 14.3 s behind.
+
+Two raw MPEG-TS H.264 IPTV channels, same Mac, 2026-12-16, `aetherctl play --live --dvr-window 1800`, 5 min per run, one run per build. The runs on main came about 8.5 hours before the runs with the fix. "Off the edge" counts the 1 Hz readings with `isAtLiveEdge` false. "Landed" is when the last segment of the burst was cut, counted from the second cut, the first moment the gate could serve.
 
 | | channel 1, main | channel 1, fix | channel 2, main | channel 2, fix |
 |---|---|---|---|---|

@@ -370,12 +370,19 @@ final class DocumentedConstantsTests: XCTestCase {
         XCTAssertEqual(LiveEdgePolicy.connectBacklogCalmWindowSeconds, SoftwareLiveJoinPolicy.calmWindowSeconds,
                        "the docs say the software host judges its burst calm over the same span")
         XCTAssertEqual(LiveEdgePolicy.connectBacklogPaceWindowSeconds, 1.0)
+        XCTAssertEqual(LiveEdgePolicy.leastServedMillisecondsPerSecond, 999)
+        XCTAssertEqual(HLSVideoEngine.fastZapLiveCutTargetSeconds, 0.5,
+                       "an entry prints at most 0.5 ms short, so a second of ordinary cuts prints at least 999 ms")
         XCTAssertEqual(VideoSegmentProvider.graceReadHeadPollSeconds, 0.05)
         let docs = try documentation()
         assertDocumented("read faster than 1.5 x real time, for at most 1.5 s", docs)
         assertDocumented("the newest reading at least 0.25 s old", docs)
         assertDocumented("averaged over the read head's last 1 s", docs)
         assertDocumented("plus the 0.25 s it takes to see the read rate calm", docs)
+        assertDocumented("once the source has been read for a full second", docs)
+        assertDocumented("only once the read head has been reading for a full second", docs)
+        assertDocumented("at least 999 ms for a second of media from ordinary cuts", docs)
+        assertDocumented("a wrong guess can cost up to the 1.5 s bound", docs)
         assertDocumented("looks again every 50 ms", docs)
         assertDocumented("or 1.5 s after the first moment it could have served", docs)
     }
