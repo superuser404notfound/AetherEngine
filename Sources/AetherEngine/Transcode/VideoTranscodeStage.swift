@@ -84,6 +84,7 @@ final class VideoTranscodeStage: @unchecked Sendable {
         decoder.deinterlaceConfig = DeinterlaceConfig(
             mode: transcoder.deinterlace.mode, fieldRate: transcoder.deinterlace.fieldRate,
             decomb: transcoder.deinterlace.decomb, sourceFrameRate: .init(stream: stream))
+        decoder.assumedX264Build = transcoder.sourceX264Build
         // The frame handler runs inside `decode`, on this thread; `unowned` because the decoder is ours.
         try decoder.open(stream: stream) { [unowned self] pixelBuffer, pts, _ in
             self.receive(pixelBuffer, pts: pts)

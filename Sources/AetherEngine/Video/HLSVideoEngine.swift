@@ -2070,6 +2070,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             do {
                 transcoder = try VideoTranscoder(configuration: configuration)
                 transcoder?.deinterlace = transcodeDeinterlace
+                if !isLiveSession { transcoder?.sourceX264Build = dem.x264BuildOfFirstPicture(streamIndex: videoIndex) }
             } catch {
                 throw HLSVideoEngineError.openFailed(reason: "transcode route: \(error)")
             }

@@ -110,7 +110,13 @@ private struct ServedSession {
 }
 
 private func serve(_ fixture: String, codec: VideoTranscodeCodec, only index: Int? = nil) throws -> ServedSession {
-    let engine = HLSVideoEngine(url: fixtureURL(fixture), dvModeAvailable: false, videoTranscode: codec)
+    try serve(fixtureURL(fixture), codec: codec, only: index)
+}
+
+private func serve(_ source: URL, codec: VideoTranscodeCodec, only index: Int? = nil,
+                   startingAt seconds: Double? = nil) throws -> ServedSession {
+    let engine = HLSVideoEngine(url: source, dvModeAvailable: false, videoTranscode: codec)
+    engine.initialStartSeconds = seconds
     _ = try engine.start()
     defer { engine.stop() }
     let mediaURL = try #require(engine.mediaPlaylistURL)
@@ -157,6 +163,35 @@ private func decode(_ session: ServedSession) async throws -> (codec: FourCharCo
     let extensions = CMFormatDescriptionGetExtensions(description) as? [String: Any]
     return (CMFormatDescriptionGetMediaSubType(description), frames,
             extensions?[kCVImageBufferTransferFunctionKey as String] as? String)
+}
+
+/// The luma of the first picture AVFoundation decodes out of `initSegment + segments`.
+private func firstPicture(_ session: ServedSession) async throws -> [UInt8] {
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent("transcode-test-\(UUID().uuidString).mp4")
+    defer { try? FileManager.default.removeItem(at: file) }
+    try session.segments.reduce(session.initSegment, +).write(to: file)
+    let asset = AVURLAsset(url: file)
+    let track = try #require(try await asset.loadTracks(withMediaType: .video).first)
+    let reader = try AVAssetReader(asset: asset)
+    let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
+        kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+    ])
+    reader.add(output)
+    #expect(reader.startReading())
+    defer { reader.cancelReading() }
+    let buffer = try #require(output.copyNextSampleBuffer().flatMap(CMSampleBufferGetImageBuffer))
+    CVPixelBufferLockBaseAddress(buffer, .readOnly)
+    defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+    let base = try #require(CVPixelBufferGetBaseAddressOfPlane(buffer, 0))
+    let width = CVPixelBufferGetWidthOfPlane(buffer, 0)
+    return (0..<CVPixelBufferGetHeightOfPlane(buffer, 0)).flatMap { row in
+        UnsafeRawBufferPointer(start: base + row * CVPixelBufferGetBytesPerRowOfPlane(buffer, 0), count: width)
+    }
+}
+
+private func meanDifference(_ a: [UInt8], _ b: [UInt8]) -> Double {
+    guard a.count == b.count, !a.isEmpty else { return .infinity }
+    return Double(zip(a, b).reduce(0) { $0 + abs(Int($1.0) - Int($1.1)) }) / Double(a.count)
 }
 
 private func fourCC(_ text: String) -> FourCharCode {
@@ -214,6 +249,28 @@ struct AirPlayTranscodeSessionTests {
         #expect(actual.first?.sync.first == true)
         // The cold segment decodes on its own: nothing in it refers to a frame before its keyframe.
         #expect(try await decode(cold).frames == expected.flatMap(\.sync).count)
+    }
+
+    /// The coded pictures are the same in both files, so only a decoder that was told the build tells them apart.
+    @Test("a session started mid-file is decoded by the x264 build the first picture names",
+          .enabled(if: fixtureExists("transcode-x264-444.mkv") && hardwareEncodes(.hevc),
+                   "run Scripts/fetch-fixtures.sh; needs a hardware HEVC encoder"),
+          .timeLimit(.minutes(3)))
+    func midFileStartKnowsTheX264Build() async throws {
+        let source = try Data(contentsOf: fixtureURL("transcode-x264-444.mkv"))
+        let text = Data("x264 - core ".utf8)
+        let digits = try #require(source.range(of: text)).upperBound
+        func started(naming build: String) async throws -> [UInt8] {
+            var bytes = source
+            bytes.replaceSubrange(digits..<digits + 3, with: Data(build.utf8))
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent("x264-\(UUID().uuidString).mkv")
+            defer { try? FileManager.default.removeItem(at: file) }
+            try bytes.write(to: file)
+            return try await firstPicture(try serve(file, codec: .hevc, only: 2, startingAt: 9))
+        }
+        let standard = try await started(naming: "165")
+        #expect(meanDifference(standard, try await started(naming: "164")) < 1)
+        #expect(meanDifference(standard, try await started(naming: "148")) > 3)
     }
 
     @Test("interlaced MPEG-2 is deinterlaced to one frame a field",

@@ -134,6 +134,21 @@ The option is off by default: it trades a CPU decode the device can keep up with
 
 **A session only a stage moved here decodes in VideoToolbox anyway** (Sodalite#276). When the upscaler or the picture processing took a source that would otherwise have played natively (`sourceSoftwareOnlyForUpscale`, `sourceSoftwareOnlyForVideoProcessing`), the host takes the hwaccel without the option (`softwarePathPrefersVideoToolbox`). Natively VideoToolbox would have decoded that stream, so the trade above does not apply, and the CPU it saves is headroom for the stage. On an A15 Apple TV, 1080p25 H.264 under Lanczos took 72% of a core decoded on the CPU and 17% through VideoToolbox ([measurements.md](measurements.md#hardware-decode-under-the-upscaler-sodalite276)). A source that was on the software path for its own reasons (interlaced H.264, live MPEG-TS, a format AVPlayer refuses) still follows the option.
 
+### x264 4:4:4 opened mid-file
+
+x264 before build 151 wrote the 8x8 transform of 4:4:4 pictures differently from the standard. libavcodec
+decodes such a stream right only once it knows the build, which it reads from the "x264 - core N" SEI in the
+first picture. A session that opens past that picture never sees it, and every picture smears.
+
+For H.264 High 4:4:4 Predictive and CAVLC 4:4:4 Intra on demand, the host peeks the first video packet before
+the decoder opens (up to `X264BuildTag.packetsLookedAt` packets, none consumed) and opens the decoder with
+`x264_build` set to the build it names. The look runs off the main actor, and each load clears the build the
+previous one assumed. Live sessions, every other profile and a stream whose profile the probe did not find read
+nothing. Stills out of the session's own packets (`SoftwareStillExtractor`) take the build the player's decoder
+assumes. Stills that open the source (`FrameDecodeContext`) and the transcode route
+(`VideoTranscoder.sourceX264Build`) read it the same way when they open. A still taken from a cached segment does
+not have it.
+
 ### VideoToolbox output metadata
 
 A VideoToolbox decode callback can keep its output image buffer as a reference picture for later frames. So the engine must not change that buffer carelessly when it fixes colour or pixel-aspect attachments. The hardware video decoder passes the callback's `imageBufferModifiable` flag into `VideoToolboxOutputMetadataNormalizer`, which decides:

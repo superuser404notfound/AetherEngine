@@ -37,6 +37,13 @@ the public-API contract.
   the session ends with the new kind `.airPlayReceiverRefused` instead of hanging. This does not make the LG play: it
   refused both playlists, and the cause is still open. The log now shows which requests came from the receiver.
 
+- **H.264 4:4:4 from x264 before build 151 no longer smears when the software path opens mid-file.** libavcodec
+  learns the x264 build from the first picture's SEI, and a decoder that starts after a seek never saw it, so every
+  picture was decoded with the standard 8x8 transform the old build did not write (rows dragged down the frame). The
+  software host now reads the build from the first picture without consuming it and opens the decoder with
+  `x264_build`. Stills, scrub previews and the transcode route get it too. Covered by `X264BuildTagTests` and
+  `AirPlayTranscodeSessionTests`.
+
 - **`nativeVideoFrameRecovery` notices a picture that only shows its keyframes (AE#1346, reported by @chicring).** On an
   iPad Pro and an iPhone 17 Pro, a 720p H.264 file with a keyframe every 0.4 s fell to 2.5 pictures a second after a
   seek and stayed there. Each keyframe restarted the 3 s the repair waits for, so it never ran. Now it sees the pattern

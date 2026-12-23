@@ -131,6 +131,9 @@ final class VideoTranscoder: @unchecked Sendable {
     /// The host's deinterlace choice, which every stage of the session decodes with. Set before the
     /// first producer runs.
     var deinterlace = DeinterlaceConfig()
+    /// The x264 build the source's first picture names (`X264BuildTag`), for every stage of the session: a
+    /// producer that starts after a seek opens its decoder past that picture. Set with `deinterlace`.
+    var sourceX264Build: Int?
     private var encodedFrameCount = 0
     private var encodedByteCount = 0
 
