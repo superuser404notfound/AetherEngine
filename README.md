@@ -26,7 +26,7 @@
 
 ## What it is
 
-AetherEngine is a video and audio player engine for iOS, tvOS, macOS and visionOS. It plays almost any file or stream and keeps Apple's own HDR, Dolby Vision and Dolby Atmos handling intact.
+AetherEngine is a video and audio player engine for iOS, tvOS, macOS, visionOS and Mac Catalyst. It plays almost any file or stream and keeps Apple's own HDR, Dolby Vision and Dolby Atmos handling intact.
 
 - **FFmpeg** opens the file. **VideoToolbox** decodes in hardware. **AVPlayer** presents the picture and passes Dolby Atmos through.
 - Formats Apple cannot decode go to the engine's own software decoder (dav1d, libavcodec).
@@ -108,7 +108,7 @@ Also available as a searchable site: **[aetherengine.superuser404.de](https://ae
 
 ## Requirements
 
-iOS 17.4, tvOS 17.4, macOS 14.4 and visionOS 1, built with Xcode 27 (Swift 6.4). Toolchains, CI and older OS versions: [Installation › Requirements](docs/installation.md#requirements).
+iOS 17.4, tvOS 17.4, macOS 14.4, visionOS 1 and Mac Catalyst, built with Xcode 27 (Swift 6.4). Toolchains, CI and older OS versions: [Installation › Requirements](docs/installation.md#requirements).
 
 ## Optional components
 

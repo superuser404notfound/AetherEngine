@@ -2439,6 +2439,8 @@ In the background the engine keeps a session only while something is still playi
 
 On tvOS only a PiP window (and the retention opt-in) keeps a video session; everything else is released at once.
 
+**Mac Catalyst releases nothing.** A Mac does not suspend an app that is hidden or has no window, so the engine keeps the session there, as it does on macOS. Hiding the app (Cmd-H) or closing its window does not stop playback either. Call `stop()` when your player window closes.
+
 **A pause is a pause, whoever made it.** A paused video in the background is released after the grace window (`backgroundTeardownGraceSeconds`, 15 s by default). That holds for `pause()`, and also for a pause the system makes without the engine: AVPlayer pausing when AirPods are taken out, AVKit pausing from its own controls.
 
 **Loads and seeks wait.** A decision that falls into a `load()` or seek is made when it returns, never under it. That includes a pause pressed during a load, and a load the host starts in the background (next-episode autoplay, a playlist advance).

@@ -23,6 +23,11 @@ the public-API contract.
   sessions alone. The default stays `.default`. It is a hint to the network layers, and whether it helps against
   buffering during a call has not been measured. Requests AVPlayer makes itself, like native remote HLS, are not covered.
 
+- **Mac Catalyst is a supported platform (AE#1318, asked for by @LinkPass888; AE#253, AE#1370, reported by @rrgomes).**
+  FFmpegBuild, LibDovi and LibTrueHD carry a Catalyst slice for Apple silicon and Intel, so the package resolves and
+  links without a patched copy. Two files that stopped compiling for Catalyst in 7.85.0 are fixed. A hidden app or a
+  closed window no longer counts as going to the background there, so a paused title keeps its pipeline.
+
 ### Fixed
 
 - **An AirPlay receiver that refuses the stream gets the fallback, and the host an answer (AE#1356, reported by

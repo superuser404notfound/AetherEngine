@@ -23,6 +23,11 @@ extension AetherEngine {
         // AUDIO (music) keeps playing in the background (UIBackgroundModes audio). Flipping state to .paused
         // while AVPlayer keeps playing desyncs MPNowPlayingInfoPropertyPlaybackRate, breaking the Now-Playing
         // badge + Siri Remote routing. Skip teardown for audio backends.
+        //
+        // Not on Mac Catalyst. Hiding the app (Cmd-H) or closing its window posts the same notification
+        // there, but a Mac does not suspend the process, so a paused title would lose its pipeline for
+        // nothing. Catalyst behaves like the native macOS build, which has no background handling.
+        #if !targetEnvironment(macCatalyst)
         let bgObserver = nc.addObserver(
             forName: UIApplication.didEnterBackgroundNotification,
             object: nil, queue: .main
@@ -35,6 +40,7 @@ extension AetherEngine {
             }
         }
         retainLifecycleObserver(bgObserver)
+        #endif
         let fgObserver = nc.addObserver(
             forName: UIApplication.didBecomeActiveNotification,
             object: nil, queue: .main

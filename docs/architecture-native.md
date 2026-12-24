@@ -1006,6 +1006,8 @@ Two reads that steer playback follow the same rule. They go through one shared c
 
 ## App backgrounding
 
+None of this runs on Mac Catalyst. The `didEnterBackground` observer is not installed there, because hiding the app (Cmd-H) or closing its window posts that notification on a Mac without a suspension behind it. In a probe app on macOS 27.2, `deactivate` and minimizing the window posted nothing.
+
 ### Background audio (iOS)
 
 When the app goes to the background while playing, the engine keeps audio going instead of tearing the pipeline down.
