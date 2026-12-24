@@ -37,10 +37,43 @@ struct MidPlayFailureConfirmationTests {
         defer { session.close() }
         try await session.waitUntilItemDied()
 
+        let before = session.phases.count
         session.perform(stop)
         try await waitFor { session.engine.playbackPhase != .rebuffering }
         #expect(session.engine.playbackPhase == .paused)
         #expect(session.engine.state == .paused)
+        // And nothing takes it back while the failure is decided.
+        try await waitFor { session.engine.playbackPhase.isError }
+        #expect(session.phases[before...].dropLast() == [.paused], "\(session.phases)")
+    }
+
+    @Test("the engine's own play() after a call or an unplugged output is nobody's play press",
+          arguments: [Stop.interruption, .routeRemoved])
+    func ownPlayAfterASystemStop(_ stop: Stop) async throws {
+        let session = try await DyingSession.remote()
+        defer { session.close() }
+        try await session.waitUntilItemDied()
+        session.perform(stop)
+        if stop == .interruption { _ = session.engine.noteAudioInterruptionEnded() }
+        // What the stall recoveries and the item reload do while the transport intent is still to play.
+        session.engine.nativeHost?.play()
+        #expect(!session.engine.failureHoldsPlay)
+        #expect(session.engine.playbackPhase == .paused)
+    }
+
+    @Test("a play pressed after a call or an unplugged output waits for the failure again",
+          arguments: [Stop.interruption, .routeRemoved])
+    func playPressAfterASystemStop(_ stop: Stop) async throws {
+        let session = try await DyingSession.remote()
+        defer { session.close() }
+        try await session.waitUntilItemDied()
+        session.perform(stop)
+        if stop == .interruption { _ = session.engine.noteAudioInterruptionEnded() }
+        let before = session.phases.count
+        session.engine.play()
+        #expect(session.engine.playbackPhase == .rebuffering)
+        try await waitFor { session.engine.playbackPhase.isError }
+        #expect(!session.phases[before...].contains(.paused), "\(session.phases)")
     }
 
     @Test("a failure that does not stand leaves a playing session alone, and its next pause is a pause")
@@ -69,7 +102,7 @@ struct MidPlayFailureConfirmationTests {
         #expect(session.engine.playbackPhase == .paused)
     }
 
-    @Test("a seek while the failure is confirmed does not turn it into a pause")
+    @Test("a seek back while the failure is confirmed does not turn it into a pause")
     func seekWhileConfirming() async throws {
         let session = try await DyingSession.remote()
         defer { session.close() }

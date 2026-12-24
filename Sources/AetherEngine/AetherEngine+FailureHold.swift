@@ -40,16 +40,20 @@ extension AetherEngine {
             }
             .store(in: &nativeCancellables)
         // A pause while the player already stands still moves no status, on `pause()` or on AVPlayer directly.
-        // A play after it asks for the same playback the failure stopped.
+        // Only a change of intent counts: the recoveries call `host.play()` on an intent that never moved,
+        // also after a call or an unplugged output. `play()` asks for the hold itself.
         host.$playIntent
+            .removeDuplicates()
             .sink { [weak self, weak host] plays in
-                if !plays {
-                    self?.endFailureHold()
-                } else if host?.failureConfirmation == .running {
-                    self?.beginFailureHold()
-                }
+                guard let self, let host else { return }
+                if plays { self.resumeFailureHold(host: host) } else { self.endFailureHold() }
             }
             .store(in: &nativeCancellables)
+    }
+
+    /// Someone pressed play while the failure is still being confirmed, after a stop of their own.
+    func resumeFailureHold(host: NativeAVPlayerHost) {
+        if host.failureConfirmation == .running { beginFailureHold() }
     }
 
     /// The session wants to play and its item has failed. An interruption is a stop of its own.

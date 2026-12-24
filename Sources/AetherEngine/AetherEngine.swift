@@ -8088,6 +8088,7 @@ public final class AetherEngine: ObservableObject {
             return
         }
         activeTransportHost?.play()
+        if let nativeHost { resumeFailureHold(host: nativeHost) }
         if state == .paused || state == .loading {
             state = .playing
         }
