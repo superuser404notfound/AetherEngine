@@ -98,6 +98,8 @@ enum TelecineCadenceProbe {
         var elapsedMs = 0
         /// The sample decoded at least one frame flagged interlaced, so the deinterlace graph engages.
         var sawInterlacedFrame = false
+        /// It stopped because `unflaggedFrameLimit` frames came out without that flag.
+        var foundProgressiveFrames = false
         /// The numbers behind the shares, over the whole sample (AE#1348).
         var evidence = ""
 
@@ -220,6 +222,7 @@ enum TelecineCadenceProbe {
                 if flaggedFrames == 0, decodedFrames >= unflaggedFrameLimit {
                     av_frame_unref(f)
                     record()
+                    report.foundProgressiveFrames = true
                     stop = finish { .inconclusive(reason: "the frames are not interlaced", $0) }
                     return
                 }

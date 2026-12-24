@@ -18,8 +18,22 @@ extension AetherEngine {
     /// that fell back to 29.97 drops one frame in five.
     nonisolated static func inverseTelecineUnbuildable(rate: DeinterlaceConfig.SourceFrameRate) -> String? {
         if !DeinterlaceFilter.inverseTelecineFiltersLinked { return "no fieldmatch / decimate in the linked FFmpeg build" }
-        if !rate.isKnown { return "the stream states no frame rate" }
+        guard let fps = rate.framesPerSecond else { return "the stream states no frame rate" }
+        // The load may have measured 29.97 from packets whose container says something else. `decimate`
+        // stamps its frames from the stated rate, so the picture would drift away from the sound.
+        if !TelecineCadenceProbe.isNTSCRate(fps) { return "the stream states \(String(format: "%.3f", fps)) fps" }
         return nil
+    }
+
+    /// The decision a rebuild inherits. A native session made none (interlaced H.264 plays native while an
+    /// AirPlay receiver has it), so the reload back to software samples (AE#1348). Nothing playing: the
+    /// parked session's.
+    nonisolated static func carriedInverseTelecine(backend: PlaybackBackend, last: Bool, parked: Bool?) -> Bool? {
+        switch backend {
+        case .none: parked
+        case .native: nil
+        default: last
+        }
     }
 
     /// AE#1348: whether the session's graph can run `fieldmatch` and `decimate` on the GPU for this
@@ -53,7 +67,10 @@ extension AetherEngine {
         generation gen: UInt64
     ) async throws -> Bool {
         lastInverseTelecineVerdict = nil
+        // A reload that hands H.264 to an AirPlay receiver plays native, where nothing matches fields.
+        let playsNative = codecID == AV_CODEC_ID_H264 && !interlacedH264TakesSoftware
         if let carried = options.inverseTelecineCarryover {
+            guard !playsNative else { return false }
             // Said only when it runs: every reload of every session carries a decision, mostly "off".
             if carried {
                 EngineLog.emit("[Deinterlace] inverse telecine on: the decision of the session this reload rebuilds (#853)",
@@ -121,6 +138,14 @@ extension AetherEngine {
             category: .swPlayback)
         EngineLog.emit("[Deinterlace] inverse telecine evidence: \(verdict.report.evidence) (AE#1348)",
                        category: .swPlayback)
-        return forced || verdict.isFilm
+        guard forced else { return verdict.isFilm }
+        // H.264 that is interlaced by declaration only: the graph would never engage, and the #232 probe
+        // may send it native. The display has to keep the source rate then.
+        if codecID == AV_CODEC_ID_H264, verdict.report.foundProgressiveFrames {
+            EngineLog.emit("[Deinterlace] inverse telecine off after all: the frames are not interlaced (AE#1348)",
+                           category: .swPlayback)
+            return false
+        }
+        return true
     }
 }
