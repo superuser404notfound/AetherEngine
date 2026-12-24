@@ -355,7 +355,7 @@ Notes:
 | `SourceReaderByteLedger.swift` | Network and store-served bytes per source reader label, process wide. Behind the `bytes` field and end summary of `aetherctl play` (shared source bytes). |
 | `SourceNetworkDiagnostics.swift` | Public observer of real source requests, tagged with a playback and attempt id. No headers or bodies. |
 | `PlayedMediaLedger.swift` | AE#514: media bytes keyed by presentation time, so bitrate is metered from what the playhead crossed, not what was transferred. |
-| `VideoFrameProgress.swift` | Whether the video presentation is actually advancing, judged apart from a progressing audio or item clock. |
+| `VideoFrameProgress.swift` | Whether the video presentation is actually advancing, judged apart from a progressing audio or item clock. Also spots output that shows only its keyframes (AE#1346). |
 | `QoSClassName.swift` | One name for a QoS class, read back after setting it, for the self-retuning producers' logs (AE#286, AE#519). |
 | `FelResidualMeasure.swift` | `DualLayerDolbyVision` trait: with `AETHER_FEL_MEASURE=N`, composes every Nth frame with and without the residual and logs the difference. |
 

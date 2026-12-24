@@ -441,13 +441,19 @@ final class NativeAVPlayerHost {
     private var videoFrameSampleAt: Double?
     private var videoFrameSummaryAt: Double?
     private var videoPresentation = VideoPresentationProgress()
+    private var videoCadence = VideoCadenceProgress()
+    /// AE#1346: the engine holds the player for a moment (`restartTransport`). Not a pause anyone made.
+    private(set) var isRestartingTransport = false
+    private var transportRestartTask: Task<Void, Never>?
+    nonisolated static let transportRestartHold: Duration = .milliseconds(500)
     private var hasPresentedVideo = false
     /// Item-axis mirror of `loadedTimeRanges`, kept by KVO so it also moves while paused. The
     /// remote-HLS route publishes its buffer frontier from it (AE#935).
     @Published private(set) var loadedVideoRanges: [(Double, Double)] = []
     private var loadedVideoObservation: NSKeyValueObservation?
     private var videoHealthSummaryAt: Double?
-    var onVideoPresentationRecovery: ((VideoPresentationProgress.Action, Double) -> Void)?
+    /// `sparse`: pictures still arrive, but only one per GOP (AE#1346).
+    var onVideoPresentationRecovery: ((_ action: VideoPresentationProgress.Action, _ position: Double, _ sparse: Bool) -> Void)?
     var pictureInPictureActive = false {
         didSet {
             // Detach BEFORE AVKit takes the layer, not on the first background polling tick.
@@ -455,6 +461,7 @@ final class NativeAVPlayerHost {
                 playerItem?.remove(output)
                 diagnosticVideoOutput = nil
                 videoFrameProgress.reset()
+                videoCadence.interrupt()
             }
         }
     }
@@ -1220,7 +1227,7 @@ final class NativeAVPlayerHost {
                 let rate = self.avPlayer.rate
                 let ready = self.playerItem?.status == .readyToPlay
                 let old = self.playIntent
-                let intent = (self.prematureEndRecoveryInFlight || !ready)
+                let intent = (self.prematureEndRecoveryInFlight || self.isRestartingTransport || !ready)
                     ? old
                     : Self.playIntentAfterRateChange(reason: reason, rate: rate, current: old)
                 EngineLog.emit(
@@ -1757,7 +1764,7 @@ final class NativeAVPlayerHost {
 
     // MARK: - Playback control
 
-    var isEffectivelyPlaying: Bool { avPlayer.timeControlStatus != .paused }
+    var isEffectivelyPlaying: Bool { isRestartingTransport || avPlayer.timeControlStatus != .paused }
     var liveTimeControlStatus: AVPlayer.TimeControlStatus { avPlayer.timeControlStatus }
 
     /// #122: durable engine-routed transport intent (the last play/pause/setRate command), untouched
@@ -2568,7 +2575,27 @@ final class NativeAVPlayerHost {
             + "the nearest \(where_) (playhead \(head))" + status
     }
 
+    /// AE#1346: stop the player for a moment and let it run on, without a seek. Leaves the play intent
+    /// alone, and the engine publishes no pause for it. A transport command or a seek meanwhile ends it.
+    func restartTransport() {
+        guard playIntent, !isRestartingTransport, avPlayer.timeControlStatus == .playing else { return }
+        isRestartingTransport = true
+        avPlayer.pause()
+        transportRestartTask = Task { [weak self] in
+            try? await Task.sleep(for: Self.transportRestartHold)
+            guard !Task.isCancelled, let self, self.isRestartingTransport else { return }
+            self.play()
+        }
+    }
+
+    private func endTransportRestart() {
+        transportRestartTask?.cancel()
+        transportRestartTask = nil
+        isRestartingTransport = false
+    }
+
     func play() {
+        endTransportRestart()
         // Set intent before play() so readyToPlay observer can re-assert if the replaceCurrentItem swap swallowed it.
         playIntent = true
         // Call play() immediately (no defer-until-ready): item.status never advances past .unknown until AVPlayer is told to play.
@@ -2576,6 +2603,7 @@ final class NativeAVPlayerHost {
     }
 
     func pause() {
+        endTransportRestart()
         playIntent = false
         avPlayer.pause()
     }
@@ -2825,6 +2853,7 @@ final class NativeAVPlayerHost {
     /// so `LoadOptions.vodStartsPromptly` leaves it to AVPlayer.
     @discardableResult
     func seek(to seconds: Double, deadlineSeconds: Double?, opensLanding: Bool = true) async -> Bool {
+        if isRestartingTransport { play() }
         let target = CMTime(seconds: seconds, preferredTimescale: 600)
         noteSeekLanding(seconds)
         if opensLanding {
@@ -2980,6 +3009,7 @@ final class NativeAVPlayerHost {
     }
 
     func setRate(_ value: Float) {
+        endTransportRestart()
         // Non-zero rate counts as play intent (must survive replaceCurrentItem swap like play() does).
         playIntent = (value != 0)
         // #436: `play()` is rate 1.0 by definition, and it is re-issued from paths no client can see:
@@ -3135,9 +3165,10 @@ final class NativeAVPlayerHost {
         // so only the separately opted-in recovery policy can act on stalled decoded output.
         let stalled = sessionContract.nativeVideoFrameRecovery
             && videoFrameProgress.isStalled(at: now, lastSampleAt: videoFrameSampleAt, frameDuration: duration)
-        let missing = !isVideoReadyForDisplay || stalled
+        let sparse = sessionContract.nativeVideoFrameRecovery && videoCadence.isSparse
+        let missing = !isVideoReadyForDisplay || stalled || sparse
         let healthy = !sessionContract.nativeVideoFrameRecovery
-            || (videoFrameProgress.samples >= 3 && (age ?? .infinity) < Swift.max(0.35, 3 * (duration ?? 0)))
+            || (!sparse && videoFrameProgress.samples >= 3 && (age ?? .infinity) < Swift.max(0.35, 3 * (duration ?? 0)))
         let previousAttempts = videoPresentation.attempts
         let action = videoPresentation.observe(clock: clock, now: now, eligible: eligible,
             missingVideo: missing, frameDuration: duration, hasHealthyVideo: healthy)
@@ -3147,12 +3178,13 @@ final class NativeAVPlayerHost {
         if action != nil || recovered || summarize {
             videoHealthSummaryAt = now
             let phase = action?.rawValue ?? (recovered ? "resumed" : "sample")
-            let reason = !isVideoReadyForDisplay ? "layer_unready" : (frozenOutput || stalled ? "output_stalled" : "none")
+            let reason = !isVideoReadyForDisplay ? "layer_unready"
+                : (sparse ? "output_sparse" : (frozenOutput || stalled ? "output_stalled" : "none"))
             EngineLog.emit("[NativeVideoHealth] action=\(phase) sid=\(sessionID) clock=\(String(format: "%.3f", clock)) buffer=\(String(format: "%.3f", ahead)) layerReady=\(isVideoReadyForDisplay) frameAge=\(String(format: "%.3f", age ?? -1)) samples=\(videoFrameProgress.samples) attempt=\(videoPresentation.attempts) pip=\(pictureInPictureActive) foreground=\(foreground) eligible=\(eligible) reason=\(reason) repairEnabled=\(sessionContract.nativeVideoFrameRecovery)", category: .engine)
         }
         if let action, sessionContract.nativeVideoFrameRecovery {
-            if stalled { videoFrameProgress.beginRecovery() }
-            onVideoPresentationRecovery?(action, clock)
+            if stalled || sparse { videoFrameProgress.beginRecovery() }
+            onVideoPresentationRecovery?(action, clock, sparse && isVideoReadyForDisplay)
         }
     }
 
@@ -3171,6 +3203,7 @@ final class NativeAVPlayerHost {
         eligible = eligible && avPlayer.timeControlStatus == .playing && avPlayer.rate > 0
         guard eligible else {
             videoFrameProgress.reset(preservingRecovery: mayContinueRepair)
+            videoCadence.interrupt()
             videoFrameSampleAt = nil
             videoFrameSummaryAt = nil
             // Do not keep an extra video consumer attached across HDR/external/background modes.
@@ -3198,11 +3231,13 @@ final class NativeAVPlayerHost {
         if let previous = videoFrameSampleAt, now - previous > 0.25 {
             EngineLog.emit("[NativeVideoFrames] event=observer_delay sid=\(session) age=\(String(format: "%.3f", now - previous)) kind=sampling_delay", category: .engine)
             videoFrameProgress.reset()
+            videoCadence.interrupt()
         }
         videoFrameSampleAt = now
         let duration = detectedVideoFrameRate.flatMap { $0 > 0 ? 1 / $0 : nil }
         let event = videoFrameProgress.observe(frame: frame, clock: currentTime, now: now,
                                                 eligible: eligible, frameDuration: duration)
+        if let frame { videoCadence.observe(frame: frame, now: now, frameDuration: duration) }
         if let event {
             let phase: String, age: Double, advance: Double
             switch event {
@@ -3228,6 +3263,8 @@ final class NativeAVPlayerHost {
         if let output = diagnosticVideoOutput { playerItem?.remove(output) }
         diagnosticVideoOutput = nil
         videoFrameProgress.reset(preservingRecovery: inPlaceSwap)
+        videoCadence.interrupt()
+        endTransportRestart()
         videoFrameSampleAt = nil
         videoFrameSummaryAt = nil
         // Invalidating KVO does not cancel callbacks already queued onto the main actor. Retire
@@ -3257,7 +3294,11 @@ final class NativeAVPlayerHost {
         loadedVideoObservation = nil
         loadedVideoRanges = []
         videoHealthSummaryAt = nil
-        if !inPlaceSwap { videoPresentation = VideoPresentationProgress(); hasPresentedVideo = false }
+        if !inPlaceSwap {
+            videoPresentation = VideoPresentationProgress()
+            videoCadence = VideoCadenceProgress()
+            hasPresentedVideo = false
+        }
         layerReadyObservation?.invalidate()
         layerReadyObservation = nil
         for obs in notificationObservers {

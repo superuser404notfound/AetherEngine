@@ -467,12 +467,17 @@ extension AetherEngine {
             guard let self, let host, self.nativeHost === host else { return false }
             return self.resumeAfterExternalSeekPastEnd(host: host, itemSeconds: itemSeconds)
         }
-        host.onVideoPresentationRecovery = { [weak self, weak host] action, position in
+        host.onVideoPresentationRecovery = { [weak self, weak host] action, position, sparse in
             guard let self, let host, self.nativeHost === host,
                   self.state == .playing, !self.pictureInPictureActive,
                   self.pendingRecoverySeekClockTarget == nil,
                   !self.liveItemPlacementPending else { return }
             switch action {
+            case .nudge where sparse:
+                // AE#1346: a seek is what brings this on, a pause and play is what ended it on the device.
+                EngineLog.emit("[AetherEngine] #1346 only one picture per GOP at \(String(format: "%.2f", position))s; "
+                    + "holding playback for a moment", category: .engine)
+                host.restartTransport()
             case .nudge:
                 self.reengageStalledConsumer(position: position, trigger: "video presentation")
             case .reload:
@@ -1894,6 +1899,7 @@ extension AetherEngine {
         host.$timeControlStatus
             .sink { [weak self, weak host] status in
                 guard let self = self else { return }
+                if status == .paused, host?.isRestartingTransport == true { return }
                 // #93 residual: during active stall recovery AVPlayer can drop a SPURIOUS .paused
                 // (rate 0, no wait reason, no user action). Latching it kills both recovery paths,
                 // so re-assert play() within the bounded window instead (see stallRecoveryWindowUntil).

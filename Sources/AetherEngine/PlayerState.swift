@@ -542,6 +542,7 @@ public struct LoadOptions: Sendable, Equatable {
     /// Opt-in bounded repair of stalled SDR decoded output on native loopback playback.
     /// Enables frame observation independently of diagnostics. Default off; short gaps,
     /// unavailable output, PiP, background, external playback, pause and seeks never repair.
+    /// Output that shows only its keyframes counts as stalled too (AE#1346).
     public var nativeVideoFrameRecovery: Bool = false
 
     /// The host owns the retry after a verified live replay exhausts in-engine recovery: the engine

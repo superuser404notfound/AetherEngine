@@ -3036,6 +3036,7 @@ A failed analysis adds `; find_stream_info failed (<code>)` after those fields. 
 
 - Recovery turns on the same sampling. It ignores unavailable or stale observations and the modes above, and uses the same bounded repair at the current position as missing-layer recovery.
 - Short gaps are only observed. Recovery does not promise to rebuild source pictures that never arrived.
+- It also acts when pictures keep arriving but only one per group of pictures, so the film runs like a slideshow (AE#1346). Three pictures in a row that each come at least 0.2 s (or five frame durations) after the last one count as that, once the session has shown its normal frame rate. If it lasts 3 s more, the engine first holds playback for half a second without a seek, then replaces the item. `state` stays `.playing` during the hold. The log says `reason=output_sparse`. A source without a known frame rate is left alone.
 - It is re-armed by healthy decoded progress, not by a brief readiness flag after a swap.
 - The `aetherctl play --native-video-frame-recovery` flag exercises the same policy.
 - `ReplayVideoBoundary` logs counts of damaged, replaced and unreplaced pictures at confirmed seams, separately from the number of duplicates removed. `superseded` counts conflicting unflagged copies resolved within the verified pending batch. `untimed` counts unpositioned fragments discarded from the held damaged boundary. Unrelated source timestamp resets do not trigger this.

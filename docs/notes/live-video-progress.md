@@ -63,6 +63,7 @@ This is a deterministic defect with a failing-before / passing-after regression,
 
 - Only previously productive, freshly sampled SDR output can supply a stall signal.
 - It uses the existing bounded current-position nudge/reload ladder.
+- Since AE#1346, output that shows only one picture per GOP counts as well. Its first step is a half-second hold instead of the seek.
 - The ladder excludes short gaps, PiP, background, external playback, pause, seeks, hidden layers and source starvation.
 - Unavailable sampling cannot trigger repairs or rearm exhausted attempts.
 - Sustained healthy decoded progress rearms the ladder. A layer that is briefly ready after an item swap is not enough.

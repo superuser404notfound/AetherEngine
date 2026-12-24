@@ -12,6 +12,12 @@ the public-API contract.
 
 ### Fixed
 
+- **`nativeVideoFrameRecovery` notices a picture that only shows its keyframes (AE#1346, reported by @chicring).** On an
+  iPad Pro and an iPhone 17 Pro, a 720p H.264 file with a keyframe every 0.4 s fell to 2.5 pictures a second after a
+  seek and stayed there. Each keyframe restarted the 3 s the repair waits for, so it never ran. Now it sees the pattern
+  and first holds playback for half a second, because pausing and resuming is what helped on the device. The host sees
+  no pause. Why AVPlayer gets into that state is still open.
+
 - **A Mac says Dolby Vision for a title that carries HDR10+ too (Sodalite#268, reported by @mrk820).** The HDR10+
   metadata was found before the player item was ready, and the Dolby Vision label only replaced a plain HDR10 one. So
   those titles kept the HDR10+ label. `videoFormat` and `dynamicRangeState` now read Dolby Vision. The stream handed to

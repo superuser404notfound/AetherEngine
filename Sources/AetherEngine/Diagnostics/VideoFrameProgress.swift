@@ -107,6 +107,43 @@ struct VideoFrameProgress {
     }
 }
 
+/// AE#1346: output that keeps arriving, but only one picture per GOP. AVPlayer can fall into this after
+/// a seek and stay there. Every keyframe ends the gap before it, so `VideoFrameProgress` never sees a
+/// stall that lasts.
+struct VideoCadenceProgress {
+    /// Pictures in a row that each came alone before the output counts as sparse.
+    static let sparseRun = 3
+    /// Closely spaced pictures in a row that prove this source has a normal cadence to lose.
+    static let steadyRun = 20
+    private var steady = 0
+    private var lone = 0
+    private var hasBeenSteady = false
+    private var last: (frame: Double, at: Double)?
+
+    var isSparse: Bool { hasBeenSteady && lone >= Self.sparseRun }
+
+    /// A seek, pause or detached output. What the source has shown so far still counts.
+    mutating func interrupt() { steady = 0; lone = 0; last = nil }
+
+    /// Only for a picture that was not there at the previous sample.
+    mutating func observe(frame: Double, now: Double, frameDuration: Double?) {
+        // Without a known rate, few pictures may simply be what the source has.
+        guard frame.isFinite, now.isFinite,
+              let frameDuration, frameDuration.isFinite, frameDuration > 0 else { interrupt(); return }
+        defer { last = (frame, now) }
+        guard let last else { return }
+        guard frame > last.frame, now > last.at else { steady = 0; lone = 0; return }
+        // Media and wall time both: a late sampling tick or a faster playback rate widens only one.
+        let threshold = Swift.max(0.2, 5 * frameDuration) - 0.001
+        if frame - last.frame >= threshold, now - last.at >= threshold {
+            lone += 1; steady = 0
+        } else {
+            lone = 0; steady += 1
+            if steady >= Self.steadyRun { hasBeenSteady = true }
+        }
+    }
+}
+
 /// Compressed packet cadence after replay admission. A gap is evidence, not a playback command.
 struct VideoPacketProgress {
     struct Gap {
