@@ -467,6 +467,24 @@ Samples were taken at the start position and, for the comparison below, at the m
 - With an MPEG-2 decode in the same process, the totals move by up to 0.6 ms from run to run, because the decoder's threads are counted too. The raw-input runs above repeat within 0.1 ms after the first.
 - Not measured on an Apple TV yet.
 
+**HD and interlaced H.264 (AE#1348).** Measured on 2026-12-24 on an M1 with a release `aetherctl play`. The 1080i clips were made from 2160p film and from 1080p50 video shot at 50 Hz, with light noise added, put on 29.97i and coded as interlaced H.264 at up to 30 Mbit/s. No real 1080i film disc has been tested, and nothing in VC-1.
+
+| Clip | Verdict | Sample, whole picture | Sample, middle quarter |
+|---|---|---|---|
+| 3:2 film, daylight scene | film | 575 ms | 255 ms |
+| 3:2 film, quiet scene | film | 1511 ms | 471 ms |
+| Same daylight clip in MPEG-2 | film | | 230 ms |
+| 1080i video, two stretches | video in both | 427-454 ms | 217-220 ms |
+| Film motion-interpolated to 59.94 fields, two scenes | video in both | | 184-244 ms |
+| 25p film on 29.97i, two scenes | video in both | 366-2076 ms | 212-1397 ms |
+| 30p in interlaced coding | video | 829 ms | 439 ms |
+
+- **Why the steady repeat decides alone.** `idet` read the quiet scene 0% progressive over the 138 decided frames of its sample, while the repeated frame sat at one phase in nearly every cycle. The progressive share alone delayed that verdict to frame 210 in the whole picture. None of the seven clips that are not 3:2 film had a single cadence hit.
+- **Why the middle quarter.** `idet` takes about 10 ms of a 1080 frame, `fieldmatch` about 3, the decode 3.5. On the quarter the two filters take under 2 ms together.
+- **Why a still opening decides nothing.** A dark film opening read as video after one moving cycle. Now the sample reads on to its ceiling (0.9 s here) and ends inconclusive, which keeps the deinterlacer.
+- **What it costs over a network**, `FIRSTFRAME` with a shared rate and a delay per response (`Scripts/slowrange.py`), two runs each: 1080i video at 80 Mbit/s and 10 ms 0.19-0.30 s without the sample and 0.51-0.52 s with it, at 30 Mbit/s and 40 ms 0.30 s and 1.07 s. The 3:2 clip: 0.22 s and 0.77 s, then 0.38 s and 1.67 s. The film clip runs at 14 Mbit/s, the video at 10.
+- **Playback.** The GPU chain held the decoder thread 6.2 ms per 1080i frame, the deinterlacer alone at field rate 5.7 ms.
+
 ### DASH subsegment fetches (AE#1212)
 
 Measured with `aetherctl play` on a Mac (M3, macOS 27) against a synthetic DASH title (300 s, 852x480 H.264 at about 540 kb/s with 5 s subsegments, plus AAC, one sidx per file) behind a range origin with a per-request first-byte delay and a per-connection rate limit, 3 runs each. It decided the subsegment cache and the fetch ahead in [formats.md](formats.md#mpeg-dash-on-demand).
@@ -1191,6 +1209,7 @@ VMAF NEG (`vmaf_v0.6.1neg`) against the reference, means over the 13 scenes:
 
 - PSNR-Y moves the same way, about 0.2 dB.
 - The scenes are clean camera originals, as in the 1080p measurement. Compressed sources were not measured.
+- Only Lanczos was compared. Line art and the SD ML pass were not measured under a zoom, so they keep the whole frame.
 - The compositor being bilinear is the 1080p measurement's finding, taken over for the zoom. The simulation does not run on a device.
 
 **Getting the window onto the screen.** Measured on 2026-12-18 on an M1 Max Mac (macOS 27.2), AetherPlayer playing a 1280x720 test picture with painted bars, the picture size cycled every 3 s through 2.39, Original, 2.00, 2.39, 4:3 and Original. The screen was recorded at 60 fps, and every frame unlike both its neighbours, while the two were alike, counted as a wrong frame.
@@ -1739,6 +1758,20 @@ Measured with `aetherctl play --native-hls --sidecar en=<url> --subs en` on macO
 golfista's bare-AVPlayer runs on tvOS 27 and macOS 27 match the first and third rows (item failed at 30.3 s; stall at media 114 s with no resume).
 
 A sidecar that takes exactly 120 s sits on `SidecarTextFetch`'s 120 s idle budget. In one run it was cut off, the rendition stayed unselected, and playback carried on with the buffer filling to 300 s.
+
+### What the network service type changes on a socket
+
+Measured 2026-12-24 on macOS 27.2 for AE#1352: one process per row reads a slow response from a server on the same Mac, and `nettop` prints the traffic class of its TCP connection. It decided that `EngineNetwork.networkServiceType` is set on the session configuration only; the current rule is [api.md › Network service type](api.md#network-service-type).
+
+| Set on | Task | Traffic class |
+| --- | --- | --- |
+| nothing | data task | `BE` |
+| session, `.avStreaming` | data task, request left at `.default` | `AV` |
+| session, `.avStreaming` | stream task | `AV` |
+| request, `.avStreaming` | data task, session left at `.default` | `AV` |
+| session, `.background` | data task | `BK` |
+
+So a session's type holds for requests that name none, and for stream tasks, which have no request. The engine itself showed the same: two `aetherctl play` runs of one H.264 MKV over HTTP, side by side, had every source connection at `BE` without the setting and at `AV` with it. This shows the marking of the local socket only. It says nothing about buffering on a busy network.
 
 ### Which hosts a proxy configuration takes
 

@@ -1,14 +1,16 @@
+import AetherLibavcodec
 import Foundation
 
 // AE#1070: a session the declared-interlace rule routed follows the AirPlay receiver mid-session. The
 // viewer starts on the device (software deinterlacer), then picks an Apple TV: without a reload the
 // receiver keeps playing the sound of a picture it never gets. The reload's load path decides the route
 // again (`VideoRoutingPolicy.declaredInterlaceYieldsToAirPlayReceiver`), so this only has to notice that
-// the answer would differ from the one the session loaded with.
+// the answer would differ from the one the session loaded with. A title only the upscaler put on the
+// software path follows the same way (Sodalite#286): with a receiver on the route the load takes no plan.
 extension AetherEngine {
 
     /// Whether a session loaded under `receiverAtLoad` should reload now that a video receiver does (or
-    /// does not) hold the route. nil `receiverAtLoad` means interlace did not decide the route.
+    /// does not) hold the route. nil `receiverAtLoad` means the receiver had no say in the route.
     nonisolated static func interlaceRouteNeedsReload(
         receiverAtLoad: Bool?,
         receiverNow: Bool,
@@ -19,7 +21,7 @@ extension AetherEngine {
         return receiverAtLoad != receiverNow
     }
 
-    /// Only a session the interlace rule or the transcode route left on the software host because no
+    /// Only a session the interlace rule, the transcode route or the upscaler left on the software host because no
     /// video receiver was reported moves; a FEL source stays where it is.
     nonisolated static func airPlayPictureCanMoveToReceiver(
         staysLocal: Bool, interlaceReceiverAtLoad: Bool?, reopensAtPosition: Bool
@@ -45,10 +47,23 @@ extension AetherEngine {
         !isCustomSource && loadedURL != nil && (loadedOptions.isLive || isSourceSeekable == true)
     }
 
-    /// The receiver answer this session's route was decided with, by the interlace rule or by the
-    /// transcode route; nil when the receiver had no say in it. The two agree whenever both are set.
+    /// The receiver answer this session's route was decided with, by the interlace rule, the transcode route
+    /// or the upscaler; nil when the receiver had no say in it. They agree whenever more than one is set.
     var airPlayRouteReceiverAtLoad: Bool? {
-        interlaceRouteReceiverAtLoad ?? transcodeRouteReceiverAtLoad
+        interlaceRouteReceiverAtLoad ?? transcodeRouteReceiverAtLoad ?? Self.upscaleReceiverAnswer(
+            softwareOnlyForUpscale: sourceSoftwareOnlyForUpscale && loadedOptions.preferredDecodePath != .software,
+            backend: playbackBackend,
+            codecID: lastDetectedVideoCodec, answer: upscaleRouteReceiverAnswer)
+    }
+
+    /// The upscaler's part of `airPlayRouteReceiverAtLoad`: nil unless it alone keeps the session on the
+    /// software path. Read from the source's state, so an audio switch's rebuild keeps it. Not for AV1: no
+    /// Apple TV decodes it, so moving would trade the picture on this device for none. With
+    /// `transcodesVideoForAirPlayReceiver` on, `transcodeRouteReceiverAtLoad` answers for AV1 first.
+    nonisolated static func upscaleReceiverAnswer(
+        softwareOnlyForUpscale: Bool, backend: PlaybackBackend, codecID: AVCodecID, answer: Bool
+    ) -> Bool? {
+        softwareOnlyForUpscale && backend == .software && codecID != AV_CODEC_ID_AV1 ? answer : nil
     }
 
     func recheckInterlaceRouteForAirPlayReceiver() {
@@ -68,8 +83,13 @@ extension AetherEngine {
         let transcodeBefore = transcodeRouteReceiverAtLoad
         if interlaceBefore != nil { interlaceRouteReceiverAtLoad = receiverNow }
         if transcodeBefore != nil { transcodeRouteReceiverAtLoad = receiverNow }
+        let upscaleBefore = upscaleRouteReceiverAnswer
+        upscaleRouteReceiverAnswer = receiverNow
         EngineLog.emit(
-            transcodeBefore != nil
+            interlaceBefore == nil && transcodeBefore == nil
+            ? "[AirPlay] upscaled title: a video receiver \(receiverNow ? "now holds" : "let go of") the route; "
+              + "reloading \(receiverNow ? "without the upscaler so it gets the picture" : "with the upscaler")"
+            : transcodeBefore != nil
             ? "[AirPlay] a video receiver \(receiverNow ? "now holds" : "let go of") the route; reloading "
               + (receiverNow ? "onto the transcode route so it gets the picture" : "off the transcode route")
             : "[AirPlay] AE#1070 interlaced H.264: a video receiver \(receiverNow ? "now holds" : "let go of") "
@@ -89,8 +109,9 @@ extension AetherEngine {
                     receiverAtLoadNow: airPlayRouteReceiverAtLoad, receiverNow: receiverNow) {
                     interlaceRouteReceiverAtLoad = interlaceBefore
                     transcodeRouteReceiverAtLoad = transcodeBefore
+                    upscaleRouteReceiverAnswer = upscaleBefore
                 }
-                EngineLog.emit("[AirPlay] AE#1070 interlace route reload failed: \(error)", category: .engine)
+                EngineLog.emit("[AirPlay] receiver route reload failed: \(error)", category: .engine)
             }
         }
         #endif

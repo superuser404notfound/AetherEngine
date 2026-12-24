@@ -148,22 +148,34 @@ final class HLSSegmentProducer: @unchecked Sendable {
     private var mergeMainLookahead: UnsafeMutablePointer<AVPacket>?
     private var mergeSideLookahead: UnsafeMutablePointer<AVPacket>?
 
-    /// Synthesized program-clock timestamps for packed-audio HLS (raw ADTS AAC rendition).
-    /// FFmpeg's "aac" demuxer ignores Apple's ID3 PRIV anchor; synthesizing from the PRIV
+    /// Synthesized program-clock timestamps for packed-audio HLS (raw ADTS AAC, AC-3 or E-AC-3 rendition).
+    /// FFmpeg's raw demuxers ignore Apple's ID3 PRIV anchor; synthesizing from the PRIV
     /// value puts side-audio on the same 90 kHz clock as the video.
     struct PackedAudioSynthClock {
-        private(set) var nextPts: Int64
-        /// Fallback advance (1024 samples in stream TB) when demuxer duration is zero.
+        let startPts: Int64
+        /// Fallback advance (one codec frame in stream TB) when demuxer duration is zero.
         let fallbackDurationPts: Int64
+        /// One tick of `elapsed`. Counting samples keeps 44.1 kHz AC-3 in step: its frame is 3134.69
+        /// ticks of 1/90000, FFmpeg states 3134, and summing that loses 0.8 s an hour.
+        private let unit: AVRational
+        private let timeBase: AVRational
+        private var elapsed: Int64 = 0
 
-        init(startPts: Int64, fallbackDurationPts: Int64) {
-            self.nextPts = startPts
+        var nextPts: Int64 { startPts + av_rescale_q(elapsed, unit, timeBase) }
+
+        /// Without a sample rate the durations are summed as stated.
+        init(startPts: Int64, fallbackDurationPts: Int64,
+             timeBase: AVRational = AVRational(num: 1, den: 90000), sampleRate: Int32 = 0) {
+            self.startPts = startPts
             self.fallbackDurationPts = max(1, fallbackDurationPts)
+            self.timeBase = timeBase
+            self.unit = sampleRate > 0 ? AVRational(num: 1, den: sampleRate) : timeBase
         }
 
         mutating func stamp(packetDuration: Int64) -> Int64 {
             let pts = nextPts
-            nextPts += packetDuration > 0 ? packetDuration : fallbackDurationPts
+            let duration = packetDuration > 0 ? packetDuration : fallbackDurationPts
+            elapsed += max(1, av_rescale_q(duration, timeBase, unit))
             return pts
         }
     }
@@ -1726,6 +1738,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
         foldsSequentialTimeline: Bool = false,
         packedSideAudioStartPts: Int64? = nil,
         packedSideAudioFallbackDurationPts: Int64 = 0,
+        packedSideAudioSampleRate: Int32 = 0,
         bufferAheadSegments: Int = 10,
         prefetchDiskBudgetBytes: Int = 0,
         audioMoovPrimeFrame: [UInt8]? = nil,
@@ -1751,7 +1764,9 @@ final class HLSSegmentProducer: @unchecked Sendable {
         if let startPts = packedSideAudioStartPts {
             self.packedSideAudioClock = PackedAudioSynthClock(
                 startPts: startPts,
-                fallbackDurationPts: packedSideAudioFallbackDurationPts
+                fallbackDurationPts: packedSideAudioFallbackDurationPts,
+                timeBase: audio?.sourceTimeBase ?? video.timeBase,
+                sampleRate: packedSideAudioSampleRate
             )
         }
         self.videoStreamIndex = videoStreamIndex

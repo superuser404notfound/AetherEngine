@@ -48,7 +48,8 @@ extension AetherEngine {
             discTitleID: activeDiscTitleID ?? parked?.discTitleID,
             requiresDeinterlaceWarmup: playbackBackend != .none
                 ? lastRequiresDeinterlaceWarmup : parked?.requiresDeinterlaceWarmup,
-            inverseTelecine: playbackBackend != .none ? lastInverseTelecine : parked?.inverseTelecine
+            inverseTelecine: Self.carriedInverseTelecine(
+                backend: playbackBackend, last: lastInverseTelecine, parked: parked?.inverseTelecine)
         )
     }
 

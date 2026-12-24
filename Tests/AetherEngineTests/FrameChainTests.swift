@@ -750,8 +750,10 @@ struct EWAUpscalerTests {
         let maxCode = tenBit ? 1023 : 255
         // nil: the device's threadgroup memory. 16 KB: an A8 or A10X, where a plan whose tile does not fit
         // runs the any-ratio kernel.
-        for limit in [nil, 16_384] as [Int?] {
         for size in Self.sizes {
+        // By plane and component. The threadgroup limit does not change what the picture should be.
+        var references: [[[Int]]] = [[], []]
+        for limit in [nil, 16_384] as [Int?] {
             let scaler = try EWAPlaneScaler(device: device, queue: queue, sourceWidth: size.0, sourceHeight: size.1,
                                             targetWidth: size.2, targetHeight: size.3, settings: settings,
                                             threadgroupMemory: limit)
@@ -779,10 +781,15 @@ struct EWAUpscalerTests {
                 let (low, span) = plane == 0 && settings.sigmoid ? (16 * shift, 219 * shift) : (0, Double(maxCode))
                 var worst = 0
                 for comp in 0..<src.c {
-                    let codes = (0..<(src.w * src.h)).map { Int(src.values[$0 * src.c + comp]) }
-                    let want = planeTaps.scale(codes, width: src.w, height: src.h, outputWidth: ow, outputHeight: oh,
-                                               offset: plane == 0 ? (0, 0) : ChromaSiting.left.chromaOffset,
-                                               maxCode: maxCode, low: low, span: span)
+                    if references[plane].count == comp {
+                        let codes = (0..<(src.w * src.h)).map { Int(src.values[$0 * src.c + comp]) }
+                        references[plane].append(planeTaps.scale(
+                            codes, width: src.w, height: src.h, outputWidth: ow, outputHeight: oh,
+                            offset: plane == 0 ? (0, 0) : ChromaSiting.left.chromaOffset,
+                            maxCode: maxCode, low: low, span: span))
+                    }
+                    let want = references[plane][comp]
+                    #expect(want.count == ow * oh)
                     for y in 0..<fullH {
                         for x in 0..<fullW {
                             let value = Int(got.values[(y * fullW + x) * src.c + comp])

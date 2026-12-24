@@ -149,6 +149,7 @@ extension AetherEngine {
                     // An idle or failed session has no playback to protect, and a stale BEGAN must not
                     // leave a later session unplayable.
                     if stateEligible { self.noteAudioInterruptionBegan() }
+                    self.nativeHost?.turnTransportRestartIntoPause()
                     // Both getters are audio-server XPC calls, read off the main actor (AE#1287).
                     let resumeArmed = self.resumeAfterInterruption
                     AudioRouteDescription.log(category: .engine, read: {

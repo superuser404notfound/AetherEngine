@@ -1208,8 +1208,11 @@ extension AetherEngine {
     /// - `perModeCapabilitiesObservable` keeps tvOS and iOS out, where the table answers and the label
     ///   follows it. A Profile 5 master carries `dvh1` on every panel, so the mirror would relabel a
     ///   tvOS session parked in SDR, or one on an HDR10-only panel, as Dolby Vision.
-    /// - `.hdr10` is the only clamped value taken back. `.sdr` is the clamp being right about a display
-    ///   that presents no HDR at all, and `.dolbyVision` is a session that already says so.
+    /// - `.hdr10` is the clamped value taken back, and `.hdr10Plus` is the same clamp once the producer has
+    ///   seen a T.35 payload next to the RPU. It packages the first segments before the item is ready, so
+    ///   on such a source the label usually reads HDR10+ by the time this runs (Sodalite#268). `.sdr` is
+    ///   the clamp being right about a display that presents no HDR at all, and `.dolbyVision` is a
+    ///   session that already says so.
     /// - the evidence is either the item's own sample entry (`dvh1` / `dvhe`, Profile 5) or the engine's
     ///   own packaging (`servesComposableRecord`: init.mp4 carries the Dolby Vision record). Profile 8.1,
     ///   and Profile 7 served as 8.1, report `hvc1` with the record beside it and compose all the same
@@ -1229,7 +1232,7 @@ extension AetherEngine {
         perModeCapabilitiesObservable: Bool
     ) -> VideoFormat? {
         guard !perModeCapabilitiesObservable,
-              publishedFormat == .hdr10,
+              publishedFormat == .hdr10 || publishedFormat == .hdr10Plus,
               sourceFormat == .dolbyVision,
               itemFormat == .dolbyVision || servesComposableRecord else { return nil }
         return .dolbyVision

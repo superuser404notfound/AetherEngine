@@ -6,7 +6,7 @@ import os
 ///
 /// MPEG-TS or fMP4 (`EXT-X-MAP`) segments on the main variant, clear or AES-128 clear-key (decrypted by `HLSSegmentDecryptor`). An fMP4 stream is its init section followed by its segments, read by FFmpeg's `mp4` demuxer; the reader names that demuxer itself (`resolveSegmentFormatHint`), so a host's `"mpegts"` hint does not have to change. SAMPLE-AES, unreachable and stalled streams go terminal with `HLSIngestError`, and the host falls back to another route.
 ///
-/// Demuxed-audio (ARD-style video-only variants + separate EXT-X-MEDIA:TYPE=AUDIO,URI=...): the resolver spins up a companion `HLSLiveIngestReader` on the rendition playlist and exposes it as `companionAudioReader`. The companion accepts TS, fMP4 and Apple packed audio (ADTS AAC with ID3v2 PRIV program-clock timestamp; ARD masteraudio1 style). `resolveSegmentFormatHint` blocks until the first segment is classified so the engine picks the right FFmpeg demuxer. `packedAudioTimestampOffset90k` anchors the synthesized side-audio clock.
+/// Demuxed-audio (ARD-style video-only variants + separate EXT-X-MEDIA:TYPE=AUDIO,URI=...): the resolver spins up a companion `HLSLiveIngestReader` on the rendition playlist and exposes it as `companionAudioReader`. The companion accepts TS, fMP4 and Apple packed audio (ADTS AAC, AC-3 or E-AC-3 with ID3v2 PRIV program-clock timestamp; ARD masteraudio1 style). `resolveSegmentFormatHint` blocks until the first segment is classified so the engine picks the right FFmpeg demuxer. `packedAudioTimestampOffset90k` anchors the synthesized side-audio clock.
 ///
 /// FIFO caps at 16 MB plus at most one segment of overshoot.
 public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, FragmentedSegmentBoundarySource,
@@ -138,9 +138,10 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
     /// AE#359: EXT-X-PROGRAM-DATE-TIME of the first segment this reader joined at, i.e. the wall time
     /// the engine's own timeline starts at. The anchor a sibling rendition is placed against.
     private var _joinWallClock: Date?
-    /// "mpegts", "aac" or "mp4", classified from the first segment's leading bytes (and its init section), written before that segment's first FIFO byte.
+    /// "mpegts", "mp4", or "aac", "ac3" or "eac3" for packed audio, classified from the first segment's leading bytes (and its init section), written before that segment's first FIFO byte.
     private var _segmentFormatHint: String?
     private var _packedAudioTimestampOffset90k: Int64?
+    private var _packedAudioCodec: PackedAudioCodec?
     /// `LoadOptions.liveEdgeCushionSeconds`, validated, set by the engine before the first read: the
     /// join takes enough of the upstream listing to cover it (`HLSPlaylistTracker.joining(cushion:)`).
     private var _joinCushionSeconds: Double?
@@ -1200,8 +1201,10 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
                         group.cancelAll()
                         return .closed
                     }
+                    let stripsTags = startLock.withLock { _packedAudioCodec?.needsTagsStripped ?? false }
+                    let payload = stripsTags ? PackedAudioID3.strippingLeadingTags(from: head) : head
                     // An fMP4 segment ends a read, so a demuxer can tell where the next one starts.
-                    guard fifo.write(head, endsSegment: streamInitSection != nil) else { // closed underneath us
+                    guard fifo.write(payload, endsSegment: streamInitSection != nil) else { // closed underneath us
                         group.cancelAll()
                         return .closed
                     }
@@ -1470,12 +1473,14 @@ public final class HLSLiveIngestReader: IOReader, LiveIngestSourceInfo, Fragment
                     )
                     throw HLSIngestError.demuxedAudioNotSupported
                 }
+                let codec = PackedAudioCodec.detect(in: bytes)
                 EngineLog.emit(
-                    "[HLSIngest] packed-audio companion: ADTS AAC with ID3 PRIV timestamp "
+                    "[HLSIngest] packed-audio companion: \(codec.rawValue) with ID3 PRIV timestamp "
                     + "\(offset) (90 kHz, \(String(format: "%.3f", Double(offset) / 90000.0))s)",
                     category: .engine
                 )
-                publishSegmentFormat(hint: "aac", packedOffset90k: offset)
+                startLock.withLock { _packedAudioCodec = codec }
+                publishSegmentFormat(hint: codec.rawValue, packedOffset90k: offset)
             case .adtsAAC:
                 EngineLog.emit(
                     "[HLSIngest] packed-audio companion: raw ADTS first segment without the "

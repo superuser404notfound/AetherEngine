@@ -272,11 +272,12 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// sessions. Torn down by `stop()` identically to the main demuxer (markClosed + detached close).
     var sideAudioDemuxer: Demuxer?
 
-    /// Packed-audio companion (Apple HLS packed audio: raw ADTS AAC + ID3 PRIV program-clock anchor).
+    /// Packed-audio companion (Apple HLS packed audio: raw ADTS AAC, AC-3 or E-AC-3 + ID3 PRIV program-clock anchor).
     /// `startPts` is the PRIV timestamp rescaled into the side stream's time base; the fallback duration is
-    /// one AAC frame. Both threaded onto the producer for synthesized side-audio timestamps. nil for TS / muxed.
+    /// one codec frame. Both threaded onto the producer for synthesized side-audio timestamps. nil for TS / muxed.
     private var packedSideAudioStartPts: Int64?
     private var packedSideAudioFallbackDurationPts: Int64 = 0
+    private var packedSideAudioSampleRate: Int32 = 0
 
     /// Stream index actually muxed (post override-validation and stream-copy/bridge cascade), or -1
     /// for video-only. For demuxed-audio sessions indexes the SIDE demuxer. Set once in `start()`;
@@ -1808,8 +1809,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
             throw HLSVideoEngineError.openFailed(reason: Self.companionWithoutAudioReason)
         }
         // Packed audio: anchor synthesized side-audio clock on the ID3 PRIV program-clock timestamp
-        // rescaled into the side stream's own time base (raw "aac" demuxer: 1/28224000).
-        if formatHint == "aac" {
+        // rescaled into the side stream's own time base (raw "aac" demuxer: 1/28224000, the AC-3 ones 1/90000).
+        if PackedAudioCodec(rawValue: formatHint) != nil {
             guard let offset90k = (companion as? LiveIngestSourceInfo)?.packedAudioTimestampOffset90k else {
                 side.close()
                 throw HLSVideoEngineError.openFailed(
@@ -2841,8 +2842,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
         self.videoFallbackDurationPts = videoFallbackDuration
 
         // 6a-pre. Open a side demuxer for demuxed-audio live HLS ingest (separate rendition
-        //     playlist). Companion classifies its first segment to select "mpegts" vs "aac"
-        //     format hint.
+        //     playlist). Companion classifies its first segment to select the
+        //     format hint ("mpegts", "mp4", or the packed codec).
         //
         //     The rendition wins over audio muxed into the variant: a STREAM-INF that names an AUDIO
         //     group with a URI plays that rendition (RFC 8216 4.3.4.1.1), and AVPlayer does the same.
@@ -3071,12 +3072,18 @@ public final class HLSVideoEngine: @unchecked Sendable {
             }
         }
 
-        // 6a-post. Packed side audio: one AAC frame in the side stream's TB. Computed after the
+        // 6a-post. Packed side audio: one codec frame in the side stream's TB. Computed after the
         //     codec repair above so frame_size/sample_rate are fully filled in.
         if packedSideAudioStartPts != nil, audioStreamIndex >= 0,
            let sideStream = audioDem.stream(at: audioStreamIndex) {
             let acp = sideStream.pointee.codecpar.pointee
-            let samples = acp.frame_size > 0 ? Int64(acp.frame_size) : 1024
+            let packedCodec: PackedAudioCodec = switch acp.codec_id {
+            case AV_CODEC_ID_AC3: .ac3
+            case AV_CODEC_ID_EAC3: .eac3
+            default: .aac
+            }
+            let samples = acp.frame_size > 0 ? Int64(acp.frame_size) : packedCodec.samplesPerFrame
+            packedSideAudioSampleRate = acp.sample_rate
             let rate = acp.sample_rate > 0 ? Int64(acp.sample_rate) : 48000
             let tb = sideStream.pointee.time_base
             packedSideAudioFallbackDurationPts = (tb.num > 0 && tb.den > 0)
@@ -3920,6 +3927,15 @@ public final class HLSVideoEngine: @unchecked Sendable {
         let prov = provider
         restartLock.unlock()
         return prov?.sealedLiveTargetDurationSeconds
+    }
+
+    /// The cushion the served HOLD-BACK is built from: the host's, or the deeper one of a source that
+    /// delivers in bursts. Nil when neither raises it.
+    func servedLiveEdgeCushionSeconds() -> Double? {
+        restartLock.lock()
+        let prov = provider
+        restartLock.unlock()
+        return prov?.liveEdgeCushionSeconds
     }
 
     /// A resident segment a scrub still can decode from. Resolving it reads nothing, so an extractor
@@ -4773,6 +4789,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             foldsSequentialTimeline: sequentialOriginPinsProducerToZero,
             packedSideAudioStartPts: packedSideAudioStartPts,
             packedSideAudioFallbackDurationPts: packedSideAudioFallbackDurationPts,
+            packedSideAudioSampleRate: packedSideAudioSampleRate,
             bufferAheadSegments: forwardWindowSegments,
             prefetchDiskBudgetBytes: retentionBudgetBytes,
             // AE#222: nil until a pump proved this source cuts its first segment before any audio packet
@@ -6592,7 +6609,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
 
 extension HLSVideoEngine {
     /// Puts the demuxer where the first producer starts: no-op at segment 0. Seeks on the video
-    /// stream's exact plan timestamp and forbids an earlier landing. A global time seek can choose
+    /// stream's exact plan timestamp and forbids an earlier landing where the index allows it. A global time seek can choose
     /// the previous sync point in a multi-stream MP4, leaving the producer to scan a whole GOP over
     /// the origin before writing anything (#191).
     func seekToInitialProducerStart(_ dem: Demuxer) {

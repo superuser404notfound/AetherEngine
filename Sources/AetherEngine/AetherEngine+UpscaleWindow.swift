@@ -96,9 +96,17 @@ extension AetherEngine {
     }
 
     /// Windowed frames are on screen or on their way: the view lays one out, or the stage was asked for
-    /// them. A zoom that shows more must then wait for the wider frames.
+    /// them. A zoom that shows more must then wait for the wider frames. A stage that stays whole under a
+    /// zoom (line art, ML) never sends any, so nothing waits for it.
     var upscaleWindowInFlight: Bool {
-        boundView?.presentsUpscaleWindow == true || (softwareHost != nil && upscaleWindowRequested)
+        if boundView?.presentsUpscaleWindow == true { return true }
+        #if !targetEnvironment(simulator)
+        guard #available(tvOS 26, iOS 26, macOS 26, visionOS 26, *),
+              let upscaler = softwareHost?.frameUpscaler as? FrameUpscaler else { return false }
+        return upscaleWindowRequested && upscaler.windowsUnderZoom
+        #else
+        return false
+        #endif
     }
 
     /// The bound view was laid out. A new size (a rotation, a window resize) cuts a new window.

@@ -10,7 +10,8 @@ extension AetherEngine {
     /// inverse telecine (#853) they arrive at 4/5 of it, and that is the per-frame budget the stage has.
     func upscaleRouteDecision(
         options: LoadOptions, videoStream: UnsafeMutablePointer<AVStream>?, dvProfile: Int?,
-        wirelessAirPlayRoute: Bool, demuxedAudioLive: Bool, outputFrameRate: Double? = nil
+        wirelessAirPlayRoute: Bool, demuxedAudioLive: Bool, outputFrameRate: Double? = nil,
+        costsAtmos: Bool = false
     ) -> UpscaleRouteDecision {
         // Spares the off case the display read below.
         guard options.upscalesLowResolutionVideo || options.upscalesFullHDVideo else { return .notTaken(.preferenceOff) }
@@ -60,7 +61,8 @@ extension AetherEngine {
                 display: display,
                 wirelessAirPlayRoute: wirelessAirPlayRoute, demuxedAudioLive: demuxedAudioLive,
                 mlScaleFactors: mlScaleFactors, scaler: scaler, isTenBit420: isTenBit420, fullHD: fullHD,
-                ewa: ewa, lineArt: options.lineArt, stageFailedEarlier: { UpscaleFailureMemory.contains($0, frameRate: frameRate) })
+                ewa: ewa, lineArt: options.lineArt,
+                yieldsToAtmos: options.upscaleYieldsToAtmos && costsAtmos, stageFailedEarlier: { UpscaleFailureMemory.contains($0, frameRate: frameRate) })
         }
         var decision = decide(options.upscaleScaler)
         // EWA that overran here before starts on the separable Lanczos-3, as its overrun falls back to.
@@ -87,6 +89,23 @@ extension AetherEngine {
             return fallback
         }
         return decision
+    }
+
+    nonisolated static func upscalerHoldsSoftwarePath(
+        softwareOnlyForUpscale: Bool, bitstreamsTrack: Bool, hostAskedForSoftware: Bool
+    ) -> Bool {
+        softwareOnlyForUpscale && !bitstreamsTrack && !hostAskedForSoftware
+    }
+
+    /// Settles `upscalerHoldsSoftwarePath`. A bitstreamed track needs the software path itself, so the native
+    /// path would not get the title: asked again when the output route, the speed or the track changes. The
+    /// load passes its own track, since `activeAudioTrackIndex` is not set yet while the host is built.
+    func updateUpscalerHoldsSoftwarePath(audioSourceStreamIndex: Int32? = nil) {
+        let holds = Self.upscalerHoldsSoftwarePath(
+            softwareOnlyForUpscale: sourceSoftwareOnlyForUpscale,
+            bitstreamsTrack: bitstreamPassthroughCandidate(audioSourceStreamIndex: audioSourceStreamIndex),
+            hostAskedForSoftware: loadedOptions.preferredDecodePath == .software)
+        if upscalerHoldsSoftwarePath != holds { upscalerHoldsSoftwarePath = holds }
     }
 
     /// Connects the stage `host`'s load built to `activeUpscale`. The host's load can already have run it

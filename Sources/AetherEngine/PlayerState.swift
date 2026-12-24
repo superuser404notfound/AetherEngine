@@ -379,15 +379,16 @@ public enum DeinterlaceFieldRate: String, Sendable, Equatable {
 /// (titles and credits made at video rate) still go through the deinterlacer `DeinterlaceMode`
 /// picks.
 public enum InverseTelecineMode: String, Sendable, Equatable {
-    /// A load-time sample decides (VOD, SD NTSC-rate interlaced MPEG-2 only). A sample that is not
-    /// clearly film keeps the deinterlacer, so true interlaced video plays as before.
+    /// A load-time sample decides, for VOD at 29.97 / 30 fps in interlaced MPEG-2, VC-1 or H.264; above
+    /// 576 lines only where the GPU runs the cadence filters. A sample that is not clearly film keeps
+    /// the deinterlacer, so true interlaced video plays as before.
     case auto
     /// Never: interlaced sources are deinterlaced, as before #853.
     case off
-    /// Always, without the sample, on any interlaced NTSC-rate (29.97 / 30 fps) source of a codec
-    /// that has no native route (MPEG-2, VC-1, MPEG-4 Part 2, not H.264 / HEVC / AV1), so the
-    /// display rate it asks for always meets the graph. On true interlaced video it drops one frame
-    /// in five.
+    /// Always, on any interlaced NTSC-rate (29.97 / 30 fps) source that plays on the software path
+    /// (MPEG-2, VC-1, MPEG-4 Part 2, interlaced H.264), so the display rate it asks for always meets
+    /// the graph. The sample still runs where the source can be read twice, for its log line only. On
+    /// true interlaced video it drops one frame in five.
     case force
 }
 
@@ -542,6 +543,7 @@ public struct LoadOptions: Sendable, Equatable {
     /// Opt-in bounded repair of stalled SDR decoded output on native loopback playback.
     /// Enables frame observation independently of diagnostics. Default off; short gaps,
     /// unavailable output, PiP, background, external playback, pause and seeks never repair.
+    /// Output that shows only its keyframes counts as stalled too (AE#1346).
     public var nativeVideoFrameRecovery: Bool = false
 
     /// The host owns the retry after a verified live replay exhausts in-engine recovery: the engine
@@ -756,6 +758,15 @@ public struct LoadOptions: Sendable, Equatable {
     /// that overruns the frame budget falls back to the separable Lanczos-3 for the session. Ignored while
     /// no Lanczos plan runs. A tuning field like `upscalesLowResolutionVideo`.
     public var ewaLanczos: EWALanczosSettings?
+
+    /// tvOS: leave a title that starts on a Dolby Digital Plus track with Atmos (E-AC-3 JOC) on the native
+    /// path instead of upscaling it, where the software path would drop the Atmos. That path, where the
+    /// upscaler runs, keeps it with `objectAudioRendering` on (decoded into a bed with heights, 5.1 at
+    /// 48 kHz, VOD) and mixes it to plain channels otherwise. Applies to every scaler and source size. Not when
+    /// something else already chose the software path, or when `audioShaping` is active, which decodes the
+    /// track anyway. Decided once per load from the track it starts on: switching to an Atmos track later
+    /// keeps the upscaler. No effect on iOS and macOS, whose software path keeps the Atmos. Default false.
+    public var upscaleYieldsToAtmos: Bool = false
 
     /// Opt in to picture processing for HDR10 titles brighter than the display (#957). nil (the default)
     /// is off.
@@ -984,8 +995,8 @@ public struct LoadOptions: Sendable, Equatable {
     public var declaresDetectedPictureArea: Bool = false
 
     /// The most the `declaresDetectedPictureArea` survey may add to a load, in seconds. A survey that has
-    /// no clear answer by then declares nothing. A Mac took all 24 samples of a local 1080p file in about
-    /// 0.35 s; a slow remote source fits fewer and gives up more often. Default 3.
+    /// no clear answer by then declares nothing. A Mac took all 35 samples of a local 1080p file in 0.4 to
+    /// 0.5 s; a slow remote source fits fewer and gives up more often. Default 3.
     public var pictureAreaDetectionBudgetSeconds: Double = 3
 
     /// Treat the source as a live stream. `seek(to:)` becomes a no-op; `isLive` surface reflects this for host UIs. Set explicitly: auto-detection from `probe.durationSeconds == 0` is too noisy (VOD MKVs with broken duration headers). Default `false`.
@@ -1799,6 +1810,7 @@ public struct LoadOptions: Sendable, Equatable {
         upscaleScaler: UpscaleScaler = .automatic,
         upscalesFullHDVideo: Bool = false,
         ewaLanczos: EWALanczosSettings? = nil,
+        upscaleYieldsToAtmos: Bool = false,
         lineArt: LineArtSettings = LineArtSettings(),
         videoProcessing: VideoProcessingOptions? = nil,
         matchContentEnabled: Bool = true,
@@ -1901,6 +1913,7 @@ public struct LoadOptions: Sendable, Equatable {
         self.lineArt = lineArt
         self.upscalesFullHDVideo = upscalesFullHDVideo
         self.ewaLanczos = ewaLanczos
+        self.upscaleYieldsToAtmos = upscaleYieldsToAtmos
         self.videoProcessing = videoProcessing
         self.matchContentEnabled = matchContentEnabled
         self.panelIsInHDRMode = panelIsInHDRMode
@@ -2871,8 +2884,9 @@ public struct UpscaleStatus: Sendable, Equatable {
     public let lineArt: LineArtSettings?
     /// Set while the picture is zoomed (`AetherEngine.setFillPictureArea`) and the stage scales only the
     /// visible part of it, normalized to the source picture, in one Lanczos-3 pass to the screen pixels it
-    /// covers. `scaler` then reads `.lanczos` and `targetSize` is that part's size on screen, whatever scaler
-    /// runs on the whole frame; both come back when the zoom ends. nil for the whole frame.
+    /// covers. `scaler` then reads `.lanczos` (with `ewaLanczos` nil) and `targetSize` is that part's size on
+    /// screen; both come back when the zoom ends. nil for the whole frame, which line art and the ML pass
+    /// keep under a zoom.
     public let window: CGRect?
 
     init(plan: UpscalePlan, degraded: Bool = false, disabledReason: String? = nil) {

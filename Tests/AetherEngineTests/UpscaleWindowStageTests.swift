@@ -163,7 +163,7 @@ struct UpscaleWindowStageTests {
         #expect(CVPixelBufferGetWidth(windowed) == 3840 && CVPixelBufferGetHeight(windowed) == 2160)
         #expect(abs(tag.window.height - 800.0 / 1080) < 1e-6 && abs(tag.window.width - 1422.2222 / 1920) < 1e-4)
         #expect(tag.logicalSize == Self.uhd)
-        #expect(up.plan.window != nil && up.plan.scaler == .lanczos)
+        #expect(up.plan.window != nil && up.plan.scaler == .lanczos && up.windowsUnderZoom)
         #expect(!up.isDegraded)
 
         up.setWindowRequest(nil)
@@ -173,6 +173,40 @@ struct UpscaleWindowStageTests {
         #expect(!up.isDegraded && !up.isDisabled)
         let windows = events.all.compactMap { if case let .window(plan, degraded) = $0 { (plan.window != nil, degraded) } else { nil } }
         #expect(windows.map(\.0) == [true, false] && windows.allSatisfy { !$0.1 })
+    }
+
+    /// The one-pass window is a Lanczos pass. Line art, as a zoom took it away in 7.85.0, stays on under the
+    /// zoom and the compositor zooms its picture.
+    @Test @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
+    func aZoomKeepsTheLineArtScaler() throws {
+        let plan = try #require(UpscaleRouteDecision.makePlan(
+            source: SourceGeometry(width: 960, height: 540, sarNum: 1, sarDen: 1), display: Self.uhd,
+            mlScaleFactors: { _, _ in [] }, scaler: .lineArt))
+        let up = try #require(FrameUpscaler(plan: plan, frameInterval: 1))
+        let input = try LanczosFusedKernelTests.frame(960, 540, tenBit: false, seed: 1, siting: nil)
+        up.setWindowRequest(UpscaleWindowRequest(area: Self.band, scaling: .cover, viewPixels: Self.uhd))
+        let out = try #require(up.upscale(input, pts: CMTime(value: 0, timescale: 24)))
+        #expect(UpscaleWindowTag.read(from: out) == nil)
+        #expect(up.plan.scaler == .lineArt && up.plan.window == nil)
+        #expect(!up.windowsUnderZoom)
+        #expect(!up.isDegraded && !up.isDisabled)
+    }
+
+    /// While a stage builds, nobody knows yet that it stays whole: a line-art fallback builds Lanczos, which
+    /// windows its first frame. A zoom out waits for that one.
+    @Test @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
+    func aStageStillBuildingCountsAsWindowing() throws {
+        let plan = try #require(UpscaleRouteDecision.makePlan(
+            source: SourceGeometry(width: 960, height: 540, sarNum: 1, sarDen: 1), display: Self.uhd,
+            mlScaleFactors: { _, _ in [] }, scaler: .lineArt))
+        let queue = DispatchQueue(label: "test.upscale.window.build")
+        queue.suspend()
+        let up = FrameUpscaler(plan: plan, frameInterval: 1, buildQueue: queue)
+        let building = up?.windowsUnderZoom
+        queue.resume()
+        queue.sync {}
+        #expect(building == true)
+        #expect(up?.windowsUnderZoom == false)
     }
 
     /// A zoom that changes nothing on this screen leaves the stage whole.

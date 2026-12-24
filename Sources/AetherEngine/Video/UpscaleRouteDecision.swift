@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import AetherLibavcodec
 import AetherLibavutil
 
 /// Coded picture size plus sample aspect ratio, the geometry the upscale decision works from.
@@ -182,7 +183,24 @@ enum UpscaleRouteDecision: Equatable {
         case displayNotLarger
         case wirelessAirPlayRoute
         case demuxedAudioLive
+        /// `LoadOptions.upscaleYieldsToAtmos`: the native path sends this track to the receiver as Atmos.
+        case atmosOnNativePath
         case stageFailedEarlier
+    }
+
+    /// Whether an upscale would cost the title its Atmos (`LoadOptions.upscaleYieldsToAtmos`): the native
+    /// path would play it, on a platform whose software path decodes E-AC-3 JOC, `softwareRoute` is not the
+    /// decode into a bed, and nothing decodes the track on the native path either. The compressed route counts
+    /// as a loss: tvOS plays it silent (`ObjectAudioRendering.apac` asks for it). `profile` is the
+    /// probe's: only a decoded frame sets it, so a probe that ended before one leaves an Atmos track
+    /// unrecognised, and it is upscaled.
+    static func costsAtmos(
+        audioCodecID: AVCodecID, audioProfile: Int32, routedSoftware: Bool, shapingActive: Bool,
+        softwareRoute: SoftwareAtmosRoute, softwarePathDecodesJOC: Bool = SoftwareAtmosRoute.decodesJOCOnThisPlatform
+    ) -> Bool {
+        if case .decodedEAC3JOC = softwareRoute { return false }
+        return softwarePathDecodesJOC && !routedSoftware && !shapingActive
+            && audioCodecID == AV_CODEC_ID_EAC3 && audioProfile == 30
     }
 
     static func decide(
@@ -192,7 +210,7 @@ enum UpscaleRouteDecision: Equatable {
         mlScaleFactors: (Int, Int) -> [Float],
         scaler requested: UpscaleScaler = .automatic, isTenBit420: Bool = false, fullHD: Bool = false,
         ewa: EWALanczosSettings? = nil, lineArt: LineArtSettings = LineArtSettings(),
-        stageFailedEarlier: (UpscalePlan) -> Bool = { _ in false }
+        yieldsToAtmos: Bool = false, stageFailedEarlier: (UpscalePlan) -> Bool = { _ in false }
     ) -> UpscaleRouteDecision {
         guard preference || fullHD else { return .notTaken(.preferenceOff) }
         guard osSupportsStage else { return .notTaken(.unsupportedOS) }
@@ -220,6 +238,7 @@ enum UpscaleRouteDecision: Equatable {
         // native path would play onto the software path, and there the sound goes to the speakers alone.
         guard !wirelessAirPlayRoute else { return .notTaken(.wirelessAirPlayRoute) }
         guard !demuxedAudioLive else { return .notTaken(.demuxedAudioLive) }
+        guard !yieldsToAtmos else { return .notTaken(.atmosOnNativePath) }
         guard !stageFailedEarlier(plan) else { return .notTaken(.stageFailedEarlier) }
         return .taken(plan)
     }
@@ -507,6 +526,7 @@ extension UpscaleRouteDecision.Reason {
         case .displayNotLarger: return "display is not larger than the source"
         case .wirelessAirPlayRoute: return "a wireless AirPlay receiver holds the audio route"
         case .demuxedAudioLive: return "live stream with demuxed audio"
+        case .atmosOnNativePath: return "the Dolby Digital Plus track carries Atmos, which only the native path would keep"
         case .stageFailedEarlier: return "the stage disabled itself for this plan earlier in this process"
         }
     }
@@ -603,14 +623,24 @@ enum LineArtCostMemory {
         }
     }
 
-    private static let lock = NSLock()
-    nonisolated(unsafe) private static var overruns: [Overrun] = []
+    final class Ledger: @unchecked Sendable {
+        private let lock = NSLock()
+        private var overruns: [Overrun] = []
+
+        func withOverruns<T>(_ body: (inout [Overrun]) -> T) -> T {
+            lock.lock(); defer { lock.unlock() }
+            return body(&overruns)
+        }
+    }
+
+    /// One for the process. A test binds its own, so a parallel test's reset cannot empty it.
+    @TaskLocal static var ledger = Ledger()
 
     /// `rung` overran on `plan`'s source at `frameInterval`.
     static func record(plan: UpscalePlan, rung: LineArtSettings, frameInterval: Double, meanMs: Double) {
-        lock.lock(); defer { lock.unlock() }
-        record(Overrun(width: plan.sourceWidth, height: plan.sourceHeight, frameInterval: frameInterval,
-                       meanMs: meanMs, work: rung.multiplyAdds), into: &overruns)
+        let overrun = Overrun(width: plan.sourceWidth, height: plan.sourceHeight, frameInterval: frameInterval,
+                              meanMs: meanMs, work: rung.multiplyAdds)
+        ledger.withOverruns { record(overrun, into: &$0) }
     }
 
     /// The strike rule every overrun ledger shares (this one and `EWACostMemory`).
@@ -640,9 +670,10 @@ enum LineArtCostMemory {
 
     /// The overrun covering `rung` on `plan`'s source at `frameInterval`, nil when it may run.
     static func overrun(covering plan: UpscalePlan, rung: LineArtSettings, frameInterval: Double?) -> Overrun? {
-        lock.lock(); defer { lock.unlock() }
-        return remembered(in: overruns, pixels: plan.sourceWidth * plan.sourceHeight, frameInterval: frameInterval,
-                          work: rung.multiplyAdds)
+        ledger.withOverruns {
+            remembered(in: $0, pixels: plan.sourceWidth * plan.sourceHeight, frameInterval: frameInterval,
+                       work: rung.multiplyAdds)
+        }
     }
 
     /// The first rung of `plan.lineArt`'s ladder no overrun covers, nil when every rung is (the load then
@@ -659,7 +690,7 @@ enum LineArtCostMemory {
     }
 
     static func reset() {
-        lock.lock(); overruns.removeAll(); lock.unlock()
+        ledger.withOverruns { $0.removeAll() }
     }
 }
 

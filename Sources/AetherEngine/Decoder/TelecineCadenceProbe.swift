@@ -45,24 +45,34 @@ enum TelecineCadenceProbe {
         case skip(String)
     }
 
-    /// Whether a source is sampled, forced or left alone. `.auto` samples only VOD, seekable,
-    /// NTSC-rate, SD, interlaced sources on a codec that always decodes on the software path (where
-    /// the filter lives); `.force` needs the codec and the rate only.
+    /// Whether a source is sampled, forced or left alone. `.auto` samples VOD, seekable, NTSC-rate,
+    /// interlaced MPEG-2, VC-1 and H.264 that decodes on the software path (where the filter lives);
+    /// above 576 lines only when the GPU runs the cadence filters. `.force` needs the software path
+    /// and the rate only.
     static func gate(
         mode: InverseTelecineMode, isLive: Bool, isSeekable: Bool, codecID: AVCodecID,
-        fieldOrder: AVFieldOrder, frameRate: Double?, codedHeight: Int32
+        fieldOrder: AVFieldOrder, frameRate: Double?, codedHeight: Int32,
+        interlacedH264TakesSoftware: Bool, gpuRunsCadence: Bool
     ) -> Gate {
         if mode == .off { return .skip("LoadOptions.inverseTelecine is .off") }
-        guard alwaysDecodesInSoftware(codecID) else { return .skip("the codec can route native") }
+        guard alwaysDecodesInSoftware(codecID) || (codecID == AV_CODEC_ID_H264 && interlacedH264TakesSoftware) else {
+            return .skip("the stream can route native")
+        }
         guard let frameRate, isNTSCRate(frameRate) else { return .skip("not a 29.97 / 30 fps source") }
         guard fieldOrder != AV_FIELD_PROGRESSIVE else { return .skip("declared progressive") }
         if mode == .force { return .force }
-        guard codecID == AV_CODEC_ID_MPEG2VIDEO else { return .skip("not MPEG-2") }
+        guard sampledCodecs.contains(codecID) else { return .skip("not MPEG-2, VC-1 or H.264") }
         guard !isLive else { return .skip("live") }
         guard isSeekable else { return .skip("the source cannot seek back after a sample") }
-        guard codedHeight > 0, codedHeight <= 576 else { return .skip("not SD") }
+        guard codedHeight > 0 else { return .skip("unknown picture size") }
+        guard codedHeight <= 576 || gpuRunsCadence else {
+            return .skip("HD needs the GPU cadence filters, which cannot run here")
+        }
         return .sample
     }
+
+    /// The codecs `.auto` samples (AE#1348).
+    static let sampledCodecs: Set<AVCodecID> = [AV_CODEC_ID_MPEG2VIDEO, AV_CODEC_ID_VC1, AV_CODEC_ID_H264]
 
     /// Codecs with no native route (`VideoRoutingPolicy.requiresSoftwarePath`'s default branch): the
     /// display rate chosen for inverse telecine is then sure to meet the filter that delivers it.
@@ -86,6 +96,12 @@ enum TelecineCadenceProbe {
         var progressiveShare = 0.0
         var cadenceShare = 0.0
         var elapsedMs = 0
+        /// The sample decoded at least one frame flagged interlaced, so the deinterlace graph engages.
+        var sawInterlacedFrame = false
+        /// It stopped because `unflaggedFrameLimit` frames came out without that flag.
+        var foundProgressiveFrames = false
+        /// The numbers behind the shares, over the whole sample (AE#1348).
+        var evidence = ""
 
         var summary: String {
             "progressive \(Int((progressiveShare * 100).rounded()))% of \(decided) decided frames, "
@@ -131,9 +147,13 @@ enum TelecineCadenceProbe {
     ) -> Verdict {
         let started = DispatchTime.now()
         var report = Report()
+        var analyzer = TelecineCadenceAnalyzer()
+        var flaggedFrames = 0
         func elapsedMs() -> Int { Int((DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds) / 1_000_000) }
         func finish(_ make: (Report) -> Verdict) -> Verdict {
             report.elapsedMs = elapsedMs()
+            report.sawInterlacedFrame = flaggedFrames > 0
+            report.evidence = analyzer.evidenceLine
             return make(report)
         }
 
@@ -176,9 +196,7 @@ enum TelecineCadenceProbe {
         defer { av_frame_free(&frame) }
 
         let sampler = TelecineCadenceSampler(timeBase: stream.pointee.time_base, frameRate: frameRate)
-        var analyzer = TelecineCadenceAnalyzer()
         var decodedFrames = 0
-        var flaggedFrames = 0
         var packetsRead = 0
         var stop: Verdict?
 
@@ -204,6 +222,7 @@ enum TelecineCadenceProbe {
                 if flaggedFrames == 0, decodedFrames >= unflaggedFrameLimit {
                     av_frame_unref(f)
                     record()
+                    report.foundProgressiveFrames = true
                     stop = finish { .inconclusive(reason: "the frames are not interlaced", $0) }
                     return
                 }
@@ -321,6 +340,11 @@ struct TelecineCadenceAnalyzer: Sendable {
     static let filmCadenceShare = 0.15
     /// ... and at least this many such pairs, so a short run of luck is not a cadence.
     static let minimumCadenceHits = 4
+    /// Film as well, whatever `idet` says: a repeat at one phase in nearly every cycle of the window. In
+    /// 1080i H.264 `idet` read a quiet film scene 0% progressive for 120 frames while every cycle
+    /// repeated its frame at phase 2 (AE#1348). Interlaced video and 25p or 30p film show none.
+    static let steadyCadenceShare = 0.90
+    static let steadyCadenceHits = 9
     /// A cycle's lowest difference counts as a repeated frame below this fraction of the next lowest.
     /// Strict on purpose: a 3:2 repeat differs only by coding noise, an interpolated frame by its motion.
     static let repeatedFrameRatio = 0.35
@@ -328,6 +352,9 @@ struct TelecineCadenceAnalyzer: Sendable {
     static let stillCycleFloor = 1.0
     /// Early "video": the whole sample at or below this share progressive, with no cadence at all.
     static let videoProgressiveShare = 0.25
+    /// ... and at least this many cycles with motion: a near still opening says nothing about the
+    /// cadence, and HD film opening on one read as video after a single moving cycle (AE#1348).
+    static let videoMinimumMovingCycles = 5
     /// Early "video" as well: this many cycles in which every frame moved, with at most
     /// `videoCadenceHits` repeats. It saves true interlaced video most of the sample's ceiling.
     /// Measured on Friends S1: 0-22% of film cycles have every frame moving (the repeat is near still),
@@ -355,22 +382,49 @@ struct TelecineCadenceAnalyzer: Sendable {
             }
         }
         var previousPhase: Int?
-        var index = start
-        while index + 5 <= samples.count {
-            let cycle = samples[index..<(index + 5)].map(\.difference)
-            index += 5
-            guard cycle.allSatisfy({ $0 != nil }) else { previousPhase = nil; continue }
-            let values = cycle.map { $0! }
-            let sorted = values.enumerated().sorted { $0.element < $1.element }
-            let lowest = sorted[0], second = sorted[1]
-            guard second.element >= Self.stillCycleFloor else { previousPhase = nil; continue }
+        for cycle in cycles(from: start) {
+            guard let cycle else { previousPhase = nil; continue }
             e.movingCycles += 1
-            if lowest.element >= Self.everyFrameMovesFloor { e.everyFrameMovingCycles += 1 }
-            let repeats = lowest.element < Self.repeatedFrameRatio * second.element
-            if repeats, previousPhase == lowest.offset { e.cadenceHits += 1 }
-            previousPhase = repeats ? lowest.offset : nil
+            if cycle.lowest >= Self.everyFrameMovesFloor { e.everyFrameMovingCycles += 1 }
+            let repeats = cycle.ratio < Self.repeatedFrameRatio
+            if repeats, previousPhase == cycle.phase { e.cadenceHits += 1 }
+            previousPhase = repeats ? cycle.phase : nil
         }
         return e
+    }
+
+    /// The lowest frame-to-frame difference of one cycle: where it sits, and how far below the next.
+    struct Cycle: Sendable, Equatable {
+        var phase: Int
+        var lowest: Double
+        var ratio: Double
+    }
+
+    /// The whole cycles of `length` frames in `samples[start...]`, nil for one without motion to judge.
+    func cycles(from start: Int, length: Int = 5) -> [Cycle?] {
+        stride(from: start, to: max(start, samples.count - length + 1), by: length).map { index in
+            let values = samples[index..<(index + length)].compactMap(\.difference)
+            guard values.count == length else { return nil }
+            let sorted = values.enumerated().sorted { $0.element < $1.element }
+            guard sorted[1].element >= Self.stillCycleFloor else { return nil }
+            return Cycle(phase: sorted[0].offset, lowest: sorted[0].element,
+                         ratio: sorted[0].element / sorted[1].element)
+        }
+    }
+
+    /// AE#1348: the whole sample's raw numbers, for fitting the thresholds on sources the engine has not
+    /// met: counts, then `phase:ratio` of every five-frame cycle, then of every six-frame one (25p film
+    /// on 29.97i repeats one frame in six, which nothing decides on yet). `-` is a cycle without motion.
+    var evidenceLine: String {
+        let all = evidence(from: 0)
+        func trace(_ length: Int) -> String {
+            cycles(from: 0, length: length).map { cycle in
+                cycle.map { "\($0.phase):\(String(format: "%.2f", $0.ratio))" } ?? "-"
+            }.joined(separator: " ")
+        }
+        return "\(all.progressive)/\(all.decided) progressive, \(all.cadenceHits) cadence hits in "
+            + "\(all.movingCycles) moving cycles, every frame moved in \(all.everyFrameMovingCycles); "
+            + "cycles of 5 [\(trace(5))]; cycles of 6 [\(trace(6))]"
     }
 
     /// Start of the trailing span that holds the last `decidedWindow` decided frames, nil while fewer.
@@ -388,7 +442,9 @@ struct TelecineCadenceAnalyzer: Sendable {
     }
 
     static func isFilm(_ e: Evidence) -> Bool {
-        e.decided >= minimumDecided && e.progressiveShare >= filmProgressiveShare
+        guard e.decided >= minimumDecided else { return false }
+        if e.cadenceShare >= steadyCadenceShare, e.cadenceHits >= steadyCadenceHits { return true }
+        return e.progressiveShare >= filmProgressiveShare
             && e.cadenceShare >= filmCadenceShare && e.cadenceHits >= minimumCadenceHits
     }
 
@@ -400,7 +456,8 @@ struct TelecineCadenceAnalyzer: Sendable {
         let window = evidence(from: windowStart)
         if Self.isFilm(window) { return (.film, window) }
         let all = evidence(from: 0)
-        if all.progressiveShare <= Self.videoProgressiveShare, all.cadenceHits == 0 { return (.video, all) }
+        if all.progressiveShare <= Self.videoProgressiveShare, all.cadenceHits == 0,
+           all.movingCycles >= Self.videoMinimumMovingCycles { return (.video, all) }
         if all.everyFrameMovingCycles >= Self.videoMovingCycles, all.cadenceHits <= Self.videoCadenceHits {
             return (.video, all)
         }
@@ -420,6 +477,9 @@ struct TelecineCadenceAnalyzer: Sendable {
             let window = evidence(from: windowStart)
             if Self.isFilm(window) { return (.film, window) }
         }
+        guard all.movingCycles >= Self.videoMinimumMovingCycles else {
+            return (.undecided("too little motion"), all)
+        }
         if all.progressiveShare < 0.75 || all.cadenceShare < Self.filmCadenceShare { return (.video, all) }
         return (.undecided("no clean film window"), all)
     }
@@ -432,6 +492,26 @@ final class TelecineCadenceSampler {
     /// The probe's graph. `combmatch=none` matches on field differences alone, about a third of the
     /// cost of `full`, and `idet` reads the same verdict on Friends either way.
     static let chain = "fieldmatch=order=auto:combmatch=none,idet"
+
+    /// AE#1348: above SD only the middle quarter of the picture is judged. A whole 1080 frame costs
+    /// 12 ms in the two filters on an M1 (`idet` alone about 10), the quarter under 2, and every 1080i
+    /// title pays the sample before its first frame. The top offset is a multiple of 4 rows, so luma and
+    /// chroma keep their field parity; the left one of 64, so the planes stay aligned.
+    static func middleQuarter(of frame: UnsafeMutablePointer<AVFrame>) -> UnsafeMutablePointer<AVFrame>? {
+        guard let part = av_frame_clone(frame) else { return nil }
+        let width = Int(frame.pointee.width), height = Int(frame.pointee.height)
+        let left = width / 4 / 64 * 64, top = height / 4 / 4 * 4
+        part.pointee.crop_left = left
+        part.pointee.crop_top = top
+        part.pointee.crop_right = width - left - width / 4 * 2
+        part.pointee.crop_bottom = height - top - height / 8 * 4
+        guard av_frame_apply_cropping(part, 0) >= 0 else {
+            var owned: UnsafeMutablePointer<AVFrame>? = part
+            av_frame_free(&owned)
+            return nil
+        }
+        return part
+    }
 
     private let timeBase: AVRational
     private let frameRate: DeinterlaceConfig.SourceFrameRate
@@ -456,6 +536,14 @@ final class TelecineCadenceSampler {
     /// could not be built or failed.
     func push(_ frame: UnsafeMutablePointer<AVFrame>) -> [TelecineCadenceAnalyzer.Sample]? {
         guard !failed else { return nil }
+        guard frame.pointee.height > 576 else { return feed(frame) }
+        var part = Self.middleQuarter(of: frame)
+        guard let quarter = part else { failed = true; return nil }
+        defer { av_frame_free(&part) }
+        return feed(quarter)
+    }
+
+    private func feed(_ frame: UnsafeMutablePointer<AVFrame>) -> [TelecineCadenceAnalyzer.Sample]? {
         if graph == nil, !build(for: frame) { failed = true; return nil }
         guard let src = srcCtx,
               av_buffersrc_add_frame_flags(src, frame, Int32(AV_BUFFERSRC_FLAG_KEEP_REF)) >= 0 else {
