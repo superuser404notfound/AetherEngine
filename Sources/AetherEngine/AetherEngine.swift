@@ -105,7 +105,12 @@ public final class AetherEngine: ObservableObject {
             // caused it can have landed, making that seek arm another one.
             if isBuffering, !oldValue, shouldCatchUpLive, let host = nativeHost,
                host.hasEverPlayed, !host.seekInFlight, !isSeeking, liveStallStartsAtEdge() {
-                pendingLiveCatchUp = (host.itemGeneration, currentSeekGeneration, currentTime, .stall)
+                // A fresh item can run dry before it reloads its playlist. That is still the outage
+                // its catch-up was armed for.
+                let armed = pendingLiveCatchUp.flatMap {
+                    $0.item == host.itemGeneration && $0.seek == currentSeekGeneration ? $0.cause : nil
+                }
+                pendingLiveCatchUp = (host.itemGeneration, currentSeekGeneration, currentTime, armed ?? .stall)
             }
             recomputePlaybackPhase()
         }

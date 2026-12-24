@@ -107,6 +107,17 @@ enum LiveReloadPolicy {
         ceiling - playhead <= targetDuration
     }
 
+    /// AE#1304: whether the item can seek far enough toward `target` to spend the one catch-up on it.
+    ///
+    /// An item that has not reloaded its playlist since the burst ends just ahead of the playhead. A
+    /// seek there took the viewer 0.5 s on (held 9.99, landed 11.0) and left the backlog behind. So
+    /// the move has to clear one target duration, the bar `catchUpTarget` sets for the target itself.
+    /// Until then the catch-up stays pending, within `stallCatchUpExpired`.
+    static func catchUpReachesTarget(playhead: Double, edge: Double, target: Double,
+                                     targetDuration: Double) -> Bool {
+        min(edge, target) - playhead > targetDuration
+    }
+
     /// AE#1328: whether a pending stall catch-up has run out.
     ///
     /// A quiet source gets one target duration of playback past the held place to deliver. When

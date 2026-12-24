@@ -34,6 +34,10 @@ struct LiveLoopbackRecoveryTests {
         #expect(LiveReloadPolicy.stallCatchUpExpired(held: 5.9, playhead: 9.9, targetDuration: 3, backlogResident: false))
         #expect(!LiveReloadPolicy.stallCatchUpExpired(held: 5.9, playhead: 9.9, targetDuration: 3, backlogResident: true))
         #expect(LiveReloadPolicy.stallCatchUpExpired(held: 5.9, playhead: 18.5, targetDuration: 3, backlogResident: true))
+        // An item whose playlist predates the burst ends 0.5 s ahead: the catch-up waits for the reload.
+        #expect(!LiveReloadPolicy.catchUpReachesTarget(playhead: 10.5, edge: 11, target: 19, targetDuration: 3))
+        #expect(LiveReloadPolicy.catchUpReachesTarget(playhead: 10.5, edge: 17, target: 19, targetDuration: 3))
+        #expect(LiveReloadPolicy.catchUpReachesTarget(playhead: 10.5, edge: 28, target: 19, targetDuration: 3))
         #expect(LiveResumeClamp(skippedSeconds: 1, behindLiveSeconds: 0).cause == .pause)
     }
 
@@ -447,7 +451,8 @@ struct LiveLoopbackRecoveryTests {
         // HOLD-BACK, so the swap carries the place it held. The field shape (12:00:20.325).
         feed.release(upTo: LiveLoopbackFLVFixture.byteOffset(in: bytes, atSeconds: 12.5))
         try await waitFor { host.itemGeneration != item }
-        #expect(engine.liveCatchUpAfterOutageSwap != nil)
+        // The mark turns into the pending catch-up once the fresh item plays.
+        #expect(engine.liveCatchUpAfterOutageSwap != nil || engine.pendingLiveCatchUp?.cause == .outage)
         // The backlog lands after the swap, and the source runs on.
         feed.release(upTo: LiveLoopbackFLVFixture.byteOffset(in: bytes, atSeconds: 28))
         let realTime = Self.deliverInRealTime(after: 28, bytes: bytes) { feed.release(upTo: $0) }

@@ -608,8 +608,9 @@ extension AetherEngine {
         // tick can split a delivery burst (5 s target with the producer still cutting).
         guard currentTime - pending.held >= LiveReloadPolicy.stallCatchUpLeadSeconds,
               state == .playing, host.timeControlStatus == .playing,
-              let edge = currentItemLiveEdgeTime, edge > currentTime,
-              let target = liveCatchUpTarget(after: currentTime) else { return }
+              let target = liveCatchUpTarget(after: currentTime), let edge = currentItemLiveEdgeTime,
+              LiveReloadPolicy.catchUpReachesTarget(playhead: currentTime, edge: edge, target: target,
+                                                    targetDuration: duration) else { return }
         pendingLiveCatchUp = nil
         Task { @MainActor [weak self, weak host] in
             guard let self, let host, self.nativeHost === host, host.itemGeneration == pending.item,
