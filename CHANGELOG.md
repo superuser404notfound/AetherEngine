@@ -18,6 +18,11 @@ the public-API contract.
   first picture, which took 0.2 to 0.5 s on an M1 for most clips. `.force` reaches interlaced H.264 too, and logs what
   the sample would have decided. 25p film on 29.97i keeps the deinterlacer for now.
 
+- **A host can mark the engine's network traffic as streaming (AE#1352, requested by @RootBloader).**
+  `EngineNetwork.networkServiceType = .avStreaming` goes on every session the engine builds and leaves the app's own
+  sessions alone. The default stays `.default`. It is a hint to the network layers, and whether it helps against
+  buffering during a call has not been measured. Requests AVPlayer makes itself, like native remote HLS, are not covered.
+
 ### Fixed
 
 - **`nativeVideoFrameRecovery` notices a picture that only shows its keyframes (AE#1346, reported by @chicring).** On an

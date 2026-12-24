@@ -1731,6 +1731,20 @@ golfista's bare-AVPlayer runs on tvOS 27 and macOS 27 match the first and third 
 
 A sidecar that takes exactly 120 s sits on `SidecarTextFetch`'s 120 s idle budget. In one run it was cut off, the rendition stayed unselected, and playback carried on with the buffer filling to 300 s.
 
+### What the network service type changes on a socket
+
+Measured 2026-12-24 on macOS 27.2 for AE#1352: one process per row reads a slow response from a server on the same Mac, and `nettop` prints the traffic class of its TCP connection. It decided that `EngineNetwork.networkServiceType` is set on the session configuration only; the current rule is [api.md › Network service type](api.md#network-service-type).
+
+| Set on | Task | Traffic class |
+| --- | --- | --- |
+| nothing | data task | `BE` |
+| session, `.avStreaming` | data task, request left at `.default` | `AV` |
+| session, `.avStreaming` | stream task | `AV` |
+| request, `.avStreaming` | data task, session left at `.default` | `AV` |
+| session, `.background` | data task | `BK` |
+
+So a session's type holds for requests that name none, and for stream tasks, which have no request. The engine itself showed the same: two `aetherctl play` runs of one H.264 MKV over HTTP, side by side, had every source connection at `BE` without the setting and at `AV` with it. This shows the marking of the local socket only. It says nothing about buffering on a busy network.
+
 ### Which hosts a proxy configuration takes
 
 Measured 2026-12-05 on macOS 27.2 for AE#1196: a `URLSession` whose configuration carries one `ProxyConfiguration(socksv5Proxy:)` pointing at a SOCKS5 listener on loopback, asked for `http://<host>:<port>/` where the listener connects every request to a local origin. A host name that exists nowhere can then only be answered through the proxy. It decided `EngineNetwork.proxies(host:configurations:)`, which the native remote HLS route reads; the current rule is [api.md › Proxy configurations](api.md#proxy-configurations).

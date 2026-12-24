@@ -6,7 +6,8 @@ import Network
 /// A host that sends one source through a SOCKS5 or HTTP CONNECT endpoint (a media server at home
 /// reached through a tunnel inside the app's own process, say) sets that on its own sessions with
 /// `URLSessionConfiguration.proxyConfigurations`. The engine builds its sessions itself, so the
-/// same list is handed over here and every session the engine builds carries it (AE#1196).
+/// same list is handed over here and every session the engine builds carries it (AE#1196). The
+/// network service type is handed over the same way (AE#1352).
 public enum EngineNetwork {
 
     /// The proxy configurations every network session of the engine is built with.
@@ -57,22 +58,53 @@ public enum EngineNetwork {
             lock.unlock()
         }
     }
+
+    /// The `networkServiceType` every network session of the engine is built with (AE#1352).
+    ///
+    /// `.default` leaves the sessions as they are. A host that wants its media traffic marked as
+    /// streaming sets `.avStreaming`, and its own sessions keep their own setting.
+    ///
+    /// It is a hint to the network layers, not a reservation. It marks what this device sends, so
+    /// for a download the request and the acknowledgements, and not the media the server sends back.
+    ///
+    /// Engine-wide, and read when a session is built, by the same rules as `proxyConfigurations`:
+    /// set it before the load it is meant for. Setting the value it already has changes nothing.
+    /// Where AVPlayer fetches a remote URL itself (native remote HLS, native audio-only), it does
+    /// not apply.
+    ///
+    /// Can be set from any thread.
+    public static var networkServiceType: NSURLRequest.NetworkServiceType {
+        get { lock.lock(); defer { lock.unlock() }; return _serviceType }
+        set {
+            lock.lock()
+            if _serviceType != newValue { _generation &+= 1 }
+            _serviceType = newValue
+            lock.unlock()
+        }
+    }
+
     private static let lock = NSLock()
+    nonisolated(unsafe) private static var _serviceType: NSURLRequest.NetworkServiceType = .default
     nonisolated(unsafe) private static var _configurations: [ProxyConfiguration] = []
     nonisolated(unsafe) private static var _generation: UInt64 = 0
 
-    /// Counts the changes of `proxyConfigurations`. A process-wide session remembers the value it
+    /// Counts the changes of `proxyConfigurations` and `networkServiceType`. A process-wide session remembers the value it
     /// was built at and is rebuilt once it has moved (`SharedSession`).
     static var generation: UInt64 {
         lock.lock(); defer { lock.unlock() }
         return _generation
     }
 
-    /// Puts the list on a configuration a session is about to be built from. With an empty list the
-    /// configuration is returned untouched, which is what keeps the default byte for byte what it was.
+    /// Puts the host's settings on a configuration a session is about to be built from. With an empty
+    /// list and the default service type the configuration is returned untouched, which is what keeps
+    /// the default byte for byte what it was.
     @discardableResult
     static func configure(_ configuration: URLSessionConfiguration) -> URLSessionConfiguration {
-        let configurations = proxyConfigurations
+        lock.lock()
+        let configurations = _configurations
+        let serviceType = _serviceType
+        lock.unlock()
+        if serviceType != .default { configuration.networkServiceType = serviceType }
         if !configurations.isEmpty { configuration.proxyConfigurations = configurations }
         return configuration
     }
@@ -156,11 +188,11 @@ public enum EngineNetwork {
 
     // MARK: - Process-wide sessions
 
-    /// A process-wide session that follows `proxyConfigurations`.
+    /// A process-wide session that follows `proxyConfigurations` and `networkServiceType`.
     ///
     /// A `static let` session reads the list once, when the process first uses it, and would carry
     /// that answer for the rest of the process. This builds the session on first use like the
-    /// static did, and builds a new one when the list has changed since. Callers hold a `Lease`
+    /// static did, and builds a new one when a setting has changed since. Callers hold a `Lease`
     /// for as long as they make requests on it.
     final class SharedSession: @unchecked Sendable {
         private let make: @Sendable () -> URLSession
@@ -172,7 +204,7 @@ public enum EngineNetwork {
             self.make = make
         }
 
-        /// The session for the list as it stands. The generation is read under this session's lock,
+        /// The session for the settings as they stand. The generation is read under this session's lock,
         /// so a slower caller never replaces a newer lease with one tagged older. A change that lands
         /// while the session is built leaves a lease one behind, replaced on the next call.
         func lease() -> Lease {
@@ -194,12 +226,12 @@ public enum EngineNetwork {
         }
     }
 
-    /// One process-wide session as built for one value of `proxyConfigurations`.
+    /// One process-wide session as built for one `generation` of the settings.
     ///
     /// The session is invalidated when the last holder lets go, never before: a task created on an
     /// invalidated session raises an uncaught `NSException`, so a session that was replaced has to
-    /// stay usable for the readers that are still on it. Tasks in flight finish. With a list that
-    /// never changes there is one lease per session, `SharedSession` holds it, and the session
+    /// stay usable for the readers that are still on it. Tasks in flight finish. With settings that
+    /// never change there is one lease per session, `SharedSession` holds it, and the session
     /// lives for the process, as the static it replaces did.
     final class Lease: @unchecked Sendable {
         let session: URLSession
