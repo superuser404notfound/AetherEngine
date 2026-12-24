@@ -7985,11 +7985,12 @@ public final class AetherEngine: ObservableObject {
                         nativeHost?.play()
                     }
                     state = .playing
-                    // #227: a receiver that refuses the playlist it was handed neither fails the item nor
-                    // reports a rejection, so the gate above cannot see it. Watch the clock instead.
-                    armAirPlayProgressWatchdog(gen: gen, position: startPosition ?? 0)
                 }
-                // Also for a paused mount: the watch waits for play (AE#1217 review).
+                // #227: a receiver that refuses the playlist it was handed neither fails the item nor
+                // reports a rejection, so the gate above cannot see it. Watch the clock instead.
+                // Both also for a paused mount: the media watch (AE#1356) and the transcode watch
+                // (AE#1217 review) wait for play.
+                armAirPlayProgressWatchdog(gen: gen, position: startPosition ?? 0)
                 armAirPlayTranscodeWatchdog(gen: gen)
                 // The receiver answer can change while a load runs (the host learns that this output
                 // is audio-only), and the recheck only acts on a settled session: ask again now, so a
