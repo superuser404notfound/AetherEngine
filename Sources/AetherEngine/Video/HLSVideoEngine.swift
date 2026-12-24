@@ -1809,7 +1809,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
             throw HLSVideoEngineError.openFailed(reason: Self.companionWithoutAudioReason)
         }
         // Packed audio: anchor synthesized side-audio clock on the ID3 PRIV program-clock timestamp
-        // rescaled into the side stream's own time base (raw "aac" demuxer: 1/28224000).
+        // rescaled into the side stream's own time base (raw "aac" demuxer: 1/28224000, the AC-3 ones 1/90000).
         if PackedAudioCodec(rawValue: formatHint) != nil {
             guard let offset90k = (companion as? LiveIngestSourceInfo)?.packedAudioTimestampOffset90k else {
                 side.close()
@@ -2842,8 +2842,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
         self.videoFallbackDurationPts = videoFallbackDuration
 
         // 6a-pre. Open a side demuxer for demuxed-audio live HLS ingest (separate rendition
-        //     playlist). Companion classifies its first segment to select "mpegts" vs "aac"
-        //     format hint.
+        //     playlist). Companion classifies its first segment to select the
+        //     format hint ("mpegts", "mp4", or the packed codec).
         //
         //     The rendition wins over audio muxed into the variant: a STREAM-INF that names an AUDIO
         //     group with a URI plays that rendition (RFC 8216 4.3.4.1.1), and AVPlayer does the same.
