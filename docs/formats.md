@@ -2230,14 +2230,18 @@ A swap replays the subtitle pick onto the new item, as the rebuild carried it ov
 
 This is the same rule the engine already applies locally: an HDR source on a panel that is not in HDR mode is served the media playlist. DrHurt described it in #86. Changing the manifest does not help either. Against a parked receiver, dropping the DV `SUPPLEMENTAL-CODECS`, clamping the declared `BANDWIDTH`, omitting `RESOLUTION` and declaring `HDCP-LEVEL=TYPE-1` each changed nothing. Declaring the range as SDR was already disproven in #98.
 
-**Catching the silent refusal.** The refusal is silent, so the engine catches it by watching progress. There is no `-11868` and no failed item. The rate flickers to `playing` for a single tick, so even `hasEverPlayed` latches. The picture never starts, while AVKit shows its "not playable on this display" sign.
+**Catching the silent refusal.** An Apple TV refuses silently, so the engine catches it by watching progress. There is no `-11868` and no failed item. The rate flickers to `playing` for a single tick, so even `hasEverPlayed` latches. The picture never starts, while AVKit shows its "not playable on this display" sign.
 
 - On a master handed to a receiver, the engine looks four times a second. The receiver counts as started once it fetches a segment or the clock moves 0.5 s.
-- It counts as refused when the player has sat paused against the viewer's play intent for 2.5 s with the receiver fetching nothing, or after 5 s in any case. A refusal drops the sender's player to paused within about 0.14 s. Either way the LAN media playlist goes in, which every receiver takes (AE#1150).
+- It counts as refused when the player has sat paused against the viewer's play intent for 2.5 s with the receiver fetching nothing, or after 5 s in any case. A refusal drops the sender's player to paused within about 0.14 s. Either way the LAN media playlist goes in, which asks the least of a receiver (AE#1150).
 - A session the viewer has paused gets no verdict. Its receiver fetches nothing and its clock stands still just like a refusal, and the fallback would resume it against the pause.
 - Only fetches from the receiver count: a peer that is neither loopback nor one of the device's own addresses. The sender's own player fetches from the same server over the LAN address, which used to read as the receiver starting.
 - That receiver is remembered by route UID for the rest of the process, so it goes straight to media from then on.
+- Some receivers refuse out loud. An LG OLED from 2024 fetches the master and fails the sender's item with `-11870` (`AVError.externalPlaybackNotSupportedForAsset`). The engine takes that as a refusal at once and hands over the media playlist, without a second master (AE#1356).
+- After such a refusal the media playlist is watched too. If the receiver fetches no segment and the clock stands still for 15 s, or it fails that item with `-11870`, the session ends with `errorInfo.kind == .airPlayReceiverRefused`. A pause or the background starts the 15 s again. A silent refusal gets no such verdict, since a slow source looks the same.
 - A second master attempt, to exploit the output switch the first one triggers, was tried on device and only doubled the wait.
+
+**AirPlay to an LG TV does not work yet (AE#1356).** The reported 2024 OLED takes neither playlist, for HEVC Dolby Vision and for H.264 SDR, and why is not known. To help find out, the engine log marks every request a receiver makes with `receiver=<address>` and prints the headers of its first one.
 
 For subtitles on HDR content over AirPlay, the answer is the receiver's setting: fix its video format to HDR or Dolby Vision. `$nativeSubtitleRenditionsServed` reports which playlist is actually in use, so a host can tell the user their subtitles will not travel to this route rather than dropping them silently. A wired HDMI external display is a different route, and keeps the loopback plus its master.
 

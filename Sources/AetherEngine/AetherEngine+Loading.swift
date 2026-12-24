@@ -1782,6 +1782,9 @@ extension AetherEngine {
         // the session's FIRST item is covered as well as every swap: both used to reconstruct the axis
         // from the cache instead, and a reconstruction is only as good as the older of its two samples.
         host.iFramePlaylistWithheld = { [weak session] in session?.iFrameRenditionWithheld ?? false }
+        host.receiverHoldsMaster = { [weak self] in
+            self?.airPlayActive == true && self?.airPlayServedMasterToReceiver == true
+        }
         host.endJudgeSeconds = { [weak self] raw in self?.nativeEndJudgeSeconds(raw: raw) ?? raw }
         host.onWillAttachItem = { [weak self] in
             // The host owns this closure, so it reaches back for the host rather than capturing it.
@@ -2254,6 +2257,15 @@ extension AetherEngine {
             .sink { [weak self] rejection in
                 self?.hop(for: generation) { [weak self] in
                     self?.fallBackToMediaPlaylist(rejection, expectedGeneration: generation)
+                }
+            }
+            .store(in: &nativeCancellables)
+
+        host.$pendingReceiverRefusal
+            .compactMap { $0 }
+            .sink { [weak self] refusal in
+                self?.hop(for: generation) { [weak self] in
+                    self?.answerReceiverRefusal(refusal, expectedGeneration: generation)
                 }
             }
             .store(in: &nativeCancellables)

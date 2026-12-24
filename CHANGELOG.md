@@ -25,6 +25,12 @@ the public-API contract.
 
 ### Fixed
 
+- **An AirPlay receiver that refuses the stream gets the fallback, and the host an answer (AE#1356, reported by
+  @promonteiro89).** An LG OLED failed the item with `-11870` as soon as it had read the master. The engine now tries the
+  media playlist there, as it does for an Apple TV that refuses silently. If the receiver does not start on that either,
+  the session ends with the new kind `.airPlayReceiverRefused` instead of hanging. This does not make the LG play: it
+  refused both playlists, and the cause is still open. The log now shows which requests came from the receiver.
+
 - **A failure in the middle of playback no longer reads as a pause first (AE#1426).** When an item fails, AVPlayer
   stops at once and the engine watches for 3 to 5 s whether it recovers. In that time `playbackPhase` said `.paused`,
   although nobody had paused, so a host that reopened the source after `.error` came back paused. It now stays on
