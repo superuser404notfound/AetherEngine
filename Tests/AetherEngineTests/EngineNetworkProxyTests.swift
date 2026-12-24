@@ -11,8 +11,8 @@ import Testing
 /// SOCKS5 with a domain address resolves at the proxy, so a response is proof the request went
 /// through it and a request sent directly cannot even resolve. The proxy records what it was asked.
 ///
-/// Everything that sets `EngineNetwork.proxyConfigurations` lives in this one suite: the list is
-/// process-wide and suites otherwise run in parallel. Every list set here names `matchDomains`, so
+/// Everything that sets `EngineNetwork.proxyConfigurations` or `networkServiceType` lives in this one
+/// suite: both are process-wide and suites otherwise run in parallel. Every list set here names `matchDomains`, so
 /// the other suites' origins on `127.0.0.1` are outside it while a test of this suite runs.
 @Suite("EngineNetwork.proxyConfigurations (AE#1196)", .serialized, .timeLimit(.minutes(3)))
 struct EngineNetworkProxyTests {
@@ -139,6 +139,69 @@ struct EngineNetworkProxyTests {
         let again = shared.lease()
         #expect(again !== direct, "clearing the list is a change too")
         #expect(again.session.configuration.proxyConfigurations.isEmpty)
+    }
+
+    // MARK: - The network service type (AE#1352)
+
+    private static func withServiceType<T>(_ type: NSURLRequest.NetworkServiceType,
+                                           _ body: () throws -> T) rethrows -> T {
+        let previous = EngineNetwork.networkServiceType
+        defer { EngineNetwork.networkServiceType = previous }
+        EngineNetwork.networkServiceType = type
+        return try body()
+    }
+
+    @Test("The service type is default until a host sets one, and setting the same one rebuilds nothing")
+    func serviceTypeDefault() {
+        #expect(EngineNetwork.networkServiceType == .default)
+        // A configuration's own type survives the default setting.
+        let own = URLSessionConfiguration.ephemeral
+        own.networkServiceType = .responsiveData
+        #expect(EngineNetwork.configure(own).networkServiceType == .responsiveData)
+
+        let generation = EngineNetwork.generation
+        EngineNetwork.networkServiceType = .default
+        #expect(EngineNetwork.generation == generation)
+    }
+
+    @Test("Sessions built after the change carry the service type, the host's own do not")
+    func serviceTypeReachesTheEngineSessions() {
+        Self.withServiceType(.avStreaming) {
+            for longLived in [false, true] {
+                #expect(AVIOReader.makeSessionConfig(longLived: longLived).networkServiceType == .avStreaming)
+            }
+            #expect(SidecarTextFetch.sessionConfiguration().networkServiceType == .avStreaming)
+            #expect(HLSLiveIngestReader.makeSharedSessionConfiguration().networkServiceType == .avStreaming)
+            #expect(URLSessionConfiguration.ephemeral.networkServiceType == .default)
+            #expect(URLSessionConfiguration.default.networkServiceType == .default)
+        }
+        #expect(AVIOReader.makeSessionConfig().networkServiceType == .default)
+    }
+
+    @Test("A process-wide session is rebuilt when the service type changes, next to a proxy list too")
+    func sharedSessionFollowsTheServiceType() async throws {
+        let shared = EngineNetwork.SharedSession {
+            URLSession(configuration: EngineNetwork.configure(.ephemeral))
+        }
+        let before = shared.lease()
+        #expect(before.session.configuration.networkServiceType == .default)
+        try Self.withServiceType(.avStreaming) {
+            let marked = shared.lease()
+            #expect(marked !== before)
+            #expect(marked.session.configuration.networkServiceType == .avStreaming)
+            #expect(shared.lease() === marked)
+            // The replaced session is still usable for a reader that holds it.
+            before.session.dataTask(with: try #require(URL(string: "http://127.0.0.1:9/"))).cancel()
+        }
+        #expect(shared.lease().session.configuration.networkServiceType == .default)
+
+        try await Self.withProxies([Self.socks(port: 1080)]) {
+            Self.withServiceType(.avStreaming) {
+                let both = shared.lease().session.configuration
+                #expect(both.networkServiceType == .avStreaming)
+                #expect(both.proxyConfigurations.count == 1)
+            }
+        }
     }
 
     // MARK: - Through a proxy

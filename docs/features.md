@@ -157,6 +157,7 @@ How to use all of this: [guide.md › Live TV and DVR](guide.md#live-tv-and-dvr)
   - `EngineTLS.serverTrustEvaluator` is asked per challenge, about the origin that challenge came from. A LAN address with a private certificate and a WAN address with a real one are decided separately.
   - It covers every session the engine owns, and the native remote-HLS route too. AVPlayer asks no delegate of its own there, so the engine puts a loopback relay in front of the origin, where the handshake can be checked.
   - The relay is mounted only for an origin the system actually refuses, and media is relayed as it arrives rather than read whole.
+- **Network service type:** `EngineNetwork.networkServiceType = .avStreaming` marks the engine's media traffic as streaming and leaves the host's own sessions alone. It is a hint to the network layers and off by default. See [api.md › Network service type](api.md#network-service-type).
 - **Proxy configurations:** a host that routes a source through a SOCKS5 or HTTP CONNECT endpoint (a tunnel inside the app, say) hands the engine the same list it sets on its own sessions.
   - `EngineNetwork.proxyConfigurations` is put on every session the engine builds. `matchDomains` scopes it to one source; a change applies from the next load.
   - AVPlayer takes no proxy configuration, so while the list holds anything, native remote HLS goes through the loopback relay (a playlist can lead to a covered host) and never falls back to the origin URL. See [api.md › Proxy configurations](api.md#proxy-configurations).
