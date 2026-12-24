@@ -620,7 +620,7 @@ The label can also be taken back from the item itself, where the platform has no
 
 A Dolby Vision source on macOS resolves to `.hdr10`, because `supportsDolbyVision` cannot be claimed there without a host assertion. Yet AVFoundation plays the `dvh1` sample entry the engine served anyway. Measured with the assertion off on a 16" XDR: a Profile 5 and a Profile 8.1 grade of Dolby's reference content both strobe. So the RPU (the per-frame Dolby Vision metadata) reaches the pixels with no claim set anywhere, and the clamp changed nothing but the label.
 
-The label is upgraded from `.hdr10` to `.dolbyVision` at `readyToPlay` when the probe says the source is Dolby Vision and one of two pieces of evidence is there:
+The label is upgraded from `.hdr10` or `.hdr10Plus` to `.dolbyVision` at `readyToPlay` when the probe says the source is Dolby Vision and one of two pieces of evidence is there:
 
 - the item's sample entry reads `dvh1` / `dvhe` (Profile 5), or
 - the engine served a Dolby Vision record in `init.mp4`. That covers Profile 8.1 and Profile 7 served as 8.1, whose items report `hvc1`. A source served as its base layer, Profile 8.2 and AV1 carry no such record.
@@ -631,6 +631,8 @@ It is an upgrade and not a mirror of what AVFoundation parsed, for two reasons:
 - On tvOS and iOS the per-mode table answers the capability question, so the label follows it rather than a sample entry that a Profile 5 master carries on every panel.
 
 Profile 8.1 reports `hvc1` with the DV configuration alongside it, so the item alone never said Dolby Vision. It composes on a Mac all the same (the measurement above), so the served record is the evidence there. Until Sodalite#268 it kept `.hdr10`, and a Mac badged every streaming-grade Dolby Vision title HDR10 while other players on the same Mac said Dolby Vision.
+
+A source can carry HDR10+ next to its Dolby Vision metadata. On a Mac such a session reads Dolby Vision too. The engine finds the HDR10+ while it packages the first segments, so the label may read `.hdr10Plus` for a moment and moves to `.dolbyVision` at `readyToPlay`. An HDR10+ payload found later does not move it back.
 
 ### What the display gets: `dynamicRangeState` (AE#1227)
 
@@ -870,6 +872,7 @@ HDR10+ metadata (ST 2094-40) stays in the HEVC bitstream as user-data-registered
 **The `videoFormat` label.** The published `videoFormat` starts at `.hdr10` for any BT.2020 / PQ source, and flips to `.hdr10Plus` the first time the producer validates a packet's HDR10+ metadata.
 
 - That includes a Dolby Vision source with an HDR10+ layer next to its RPU (Blu-ray Profile 7 has one, and so does a Profile 8.1 remuxed from one), whenever the label resolved to its HDR10 base. `sourceVideoFormat` keeps saying `.dolbyVision`.
+- On macOS a Dolby Vision source served with its record does not stay there: its label moves on to `.dolbyVision` at `readyToPlay` (Sodalite#268).
 - The evidence is latched per session, so a label republished later by the panel proof (AE#459) keeps it.
 - It is debounced across producer restarts, so a scrub does not re-fire it.
 - Hosts can drive an HDR10+ badge or analytics hook off the `$videoFormat` transition.

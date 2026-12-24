@@ -108,14 +108,41 @@ struct Issue515LoopbackDolbyVisionLabelTests {
         #expect(upgrade(published: .hdr10, source: .hdr10) == nil)
     }
 
-    /// Boundary, deliberately drawn where the measurement stops. A Profile 8.4 HLG base clamps to
-    /// `.hlg`, and an HDR10+ payload can upgrade a Profile 8 base to `.hdr10Plus` before the item parse
-    /// arrives. Neither was measured on a macOS display, and in practice the order settles it: this
-    /// upgrade runs at `readyToPlay`, the T.35 one on the SEI tap during playback, and each blocks the
-    /// other by its own guard.
-    @Test("AE#515: only the PQ clamp is taken back, the HLG and HDR10+ labels are not")
-    func onlyThePQClampIsTakenBack() {
+    /// A Profile 8.4 HLG base clamps to `.hlg` and was not measured on a macOS display, so it stays.
+    @Test("AE#515: the HLG clamp is not taken back")
+    func theHLGClampIsNotTakenBack() {
         #expect(upgrade(published: .hlg) == nil)
-        #expect(upgrade(published: .hdr10Plus) == nil)
+    }
+
+    // MARK: - Sodalite#268, second round: a source with an HDR10+ layer next to its RPU
+
+    /// The producer reads the T.35 payload while it packages the first segments, which is before the item
+    /// is ready, so the label already says HDR10+ when the upgrade runs.
+    @Test("Sodalite#268: an HDR10+ label on a Dolby Vision source is taken back too")
+    func hdr10PlusLabelOnDolbyVisionSourceIsUpgraded() {
+        #expect(upgrade(published: .hdr10Plus) == .dolbyVision)
+        #expect(upgrade(published: .hdr10Plus, item: .hdr10, servesRecord: true) == .dolbyVision)
+    }
+
+    @Test("Sodalite#268: an HDR10+ label stays where Dolby Vision is not what plays")
+    func hdr10PlusLabelStaysWithoutDolbyVision() {
+        #expect(upgrade(published: .hdr10Plus, source: .hdr10Plus, item: .hdr10) == nil)
+        #expect(upgrade(published: .hdr10Plus, item: .hdr10) == nil)
+        #expect(upgrade(published: .hdr10Plus, item: .hdr10, servesRecord: true, perModeCapabilities: true) == nil)
+    }
+
+    @Test("Sodalite#268: the label ends at Dolby Vision whichever of the two arrives first", arguments: [true, false])
+    @MainActor
+    func bothOrdersEndAtDolbyVision(payloadFirst: Bool) throws {
+        let engine = try AetherEngine()
+        engine.sourceVideoFormat = .dolbyVision
+        engine.videoFormat = .hdr10
+
+        if payloadFirst { engine.handleHDR10PlusDetected() }
+        if let upgraded = upgrade(published: engine.videoFormat, item: .hdr10, servesRecord: true) {
+            engine.videoFormat = upgraded
+        }
+        if !payloadFirst { engine.handleHDR10PlusDetected() }
+        #expect(engine.videoFormat == .dolbyVision)
     }
 }
