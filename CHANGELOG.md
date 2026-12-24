@@ -12,6 +12,11 @@ the public-API contract.
 
 ### Added
 
+- **`PictureInPictureSession` keeps one Picture in Picture window open across items (AE#1334, requested by
+  @bulai0408).** It hands the window the next picture once there is one, also when the route changes between native and
+  software. `moveContent(to:)` does the same across two engines, for a host that runs one engine per item. Events
+  say when the picture was replaced and why it was not.
+
 - **`prewarm(startPosition:)` also warms the place a film resumes at.** A warm held only the start of the file, so a
   resumed film still fetched its first picture after Play. Given the position, the engine finds it in the file's index
   and reads up to `byteBudget` bytes there too.
@@ -54,6 +59,14 @@ the public-API contract.
   `AETHER_BITSTREAM_REMOTEIO_NO_MEDIA_CLOCK`.
 
 ### Fixed
+
+- **A Picture in Picture window survives a load from the native to the software path (iOS, macOS, AE#1334).** The engine
+  dropped the native item before the software session had a picture, and iOS closed the window 20 ms later. The old
+  picture now stays, muted, until the new one is there.
+
+- **A Picture in Picture window closes when playback ends with the app in the background (iOS, AE#1334).** iOS ignores
+  `stopPictureInPicture()` there, so a window from `makePictureInPictureController()` stayed up black after a load or a
+  stop. The engine now takes its content away, which closes it.
 
 - **The next episode keeps its picture in a Picture in Picture window on the software path (iOS, macOS).** A host with
   its own controller can put the new layer into the open window. The load cleared `pictureInPictureActive` anyway, so

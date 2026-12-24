@@ -36,7 +36,7 @@ public final class SoftwarePiPSource {
     private(set) var madeController = false
     #if os(macOS)
     /// The windows that existed when the controller was made, so the PiP window can be told apart later.
-    private(set) var windowsBeforeController: NSHashTable<NSWindow>?
+    var windowsBeforeController: NSHashTable<NSWindow>?
     #endif
     private var stateCancellables: Set<AnyCancellable> = []
 
@@ -95,7 +95,10 @@ public final class SoftwarePiPSource {
     /// the session ends; a host that built its own controller closes it or gives it the next layer.
     func endPictureInPicture() {
         #if canImport(AVKit) && !os(watchOS)
-        controller?.stopPictureInPicture()
+        guard madeController, let controller else { return }
+        controller.stopPictureInPicture()
+        // See `PictureInPictureSession.stop()`.
+        if engine?.appIsInBackground ?? true { controller.contentSource = nil }
         #endif
     }
 
@@ -133,6 +136,20 @@ public final class SoftwarePiPSource {
     }
 
     #if canImport(AVKit) && !os(watchOS)
+    #if os(macOS)
+    /// A `PictureInPictureSession` put this layer into a window it opened earlier. `known` are the windows
+    /// from before that, so the engine can tell which one is the PiP window.
+    func followWindow(knownBefore known: NSHashTable<NSWindow>) {
+        windowsBeforeController = known
+        engine?.pictureInPictureAreaTracker?.stop()
+        engine?.updatePictureInPictureTracking()
+    }
+    #endif
+
+    /// Keep a `PictureInPictureSession`'s window up to date. Not `madeController`: that window outlives
+    /// this source.
+    func invalidatesPlaybackState(of controller: AVPictureInPictureController) { self.controller = controller }
+
     /// The playback delegate that maps the PiP window's play, pause, skip and time-range queries onto
     /// this source. Held here because `ContentSource` does not keep its delegate alive.
     public private(set) lazy var playbackDelegate = SoftwarePiPPlaybackDelegate(source: self)

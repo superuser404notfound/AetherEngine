@@ -786,6 +786,41 @@ Playlists, command interception and several engines in one process: [api.md › 
 
 ## Picture in Picture
 
+`PictureInPictureSession` owns the window. It stays open for the next episode, on the native and the software route, and you never touch the controller:
+
+```swift
+let pip = PictureInPictureSession(engine: player)   // one per player screen, keep it
+pip.canStartAutomaticallyFromInline = true          // iOS: open on leaving the app, also from a small player
+pip.onRestoreUserInterface = { done in showPlayer(); done(true) }
+
+pip.$isPossible        // show the button
+pip.start()            // the button's action
+
+pip.events.sink { event in
+    switch event {
+    case .replaced(let route): break          // the window shows the next item
+    case .replacementFailed(let reason): break // it did not get one, and closes
+    default: break
+    }
+}.store(in: &cancellables)
+
+try await player.load(url: nextEpisode)   // nothing else to do for the window
+```
+
+**One engine per item?** Start the load on the new engine, move the window, then stop the old engine:
+
+```swift
+let load = Task { try await next.load(url: nextEpisode) }
+try await pip.moveContent(to: next)   // returns once the window shows the new picture
+old.stop()
+```
+
+If the new item fails, `moveContent(to:)` throws and the window stays on the old engine. One reused engine is still the better setup, it costs one connection and one decoder less.
+
+Events, failures and platforms: [api.md › One window across items](api.md#one-window-across-items).
+
+### Your own controller
+
 ```swift
 // Native route: build the controller around the engine's own layer
 if let layer = player.nativePlayerLayer {
@@ -808,7 +843,7 @@ Which one applies depends on `$videoRoute`. `nativePlayerLayer` is nil on the so
 - **Clear it on a failed start too.** AVKit can call `failedToStartPictureInPictureWithError` after `willStart`. Left at true, the software layer keeps its PiP shape and the compositor stays on.
 - **macOS: clear it in `willStop`, not `didStop`.** Clearing it gives the software layer back its full-view size. If that happens while the system tears the PiP window down, Apple's `PIPAgent` process crashes (AE#1201). iOS showed no difference between the two callbacks.
 - **Rebuild on every change of `softwarePiPSource`.** Each software load builds a new display layer, so a load ends PiP for a controller the engine made, and the old one points at nothing. When the source becomes nil, the engine stops the controller it made and resets `pictureInPictureActive`.
-- **To keep the window open for the next episode, build the controller yourself** and swap its `contentSource` to the new layer. The engine then leaves `pictureInPictureActive` to you until the final `stop()`.
+- **To keep the window open for the next episode, use `PictureInPictureSession`.** With your own controller you swap its `contentSource` to the new layer yourself. The engine then leaves `pictureInPictureActive` to you until the final `stop()`.
 - **tvOS:** AVKit accepts the software route's source but does not show sample-buffer content. In practice software PiP works on iOS and macOS only.
 - **Subtitles in the window** come from native renditions (`prepareNativeSubtitles`) on the native route, and from the frame compositor on the software route. Never from your overlay.
 

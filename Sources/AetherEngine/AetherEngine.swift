@@ -1311,7 +1311,10 @@ public final class AetherEngine: ObservableObject {
     /// the keepalive policy + pause-safety read it.
     public var pictureInPictureActive = false {
         didSet {
-            if !pictureInPictureActive { pictureInPictureFlagOutlivedSoftwareSession = false }
+            if !pictureInPictureActive {
+                pictureInPictureFlagOutlivedSoftwareSession = false
+                releasePictureInPictureOutgoingHost()
+            }
             #if os(macOS)
             updatePictureInPictureTracking()
             #endif
@@ -1510,6 +1513,17 @@ public final class AetherEngine: ObservableObject {
     /// SW-PiP bridge, the software-path analog of `currentAVPlayer`: set when a SW session has its
     /// display layer, nil on teardown. Hosts build their sample-buffer PiP ContentSource from it.
     @Published public internal(set) var softwarePiPSource: SoftwarePiPSource?
+    #if canImport(AVKit) && !os(watchOS)
+    /// AE#1334: the host's window that lives across loads, when it uses one.
+    weak var pictureInPictureSession: PictureInPictureSession?
+    /// The same one while its window is open, held so that the did-stop arrives after the host let go of
+    /// it. Without it the flag stays up on a reused engine.
+    var openPictureInPictureSession: PictureInPictureSession?
+    #endif
+    /// AE#1334: the native host whose picture an open PiP window still shows while a software session
+    /// comes up. iOS closes the window 20 ms after its player loses the item (iPhone, iOS 27).
+    var pictureInPictureOutgoingHost: NativeAVPlayerHost?
+    var pictureInPictureOutgoingRelease: AnyCancellable?
 
     /// #353: the size the software path's picture presents at, in pixels: the coded frame under the
     /// pixel aspect ratio the decoder attached. nil on every other path, before the first frame is
@@ -5878,7 +5892,7 @@ public final class AetherEngine: ObservableObject {
             backend: playbackBackend, nativeHostSurvives: nativeHost != nil,
             mediaServicesWereReset: mediaServicesResetPending)
         stopInternal(resetDisplayCriteria: false, keepNativeHost: keepNativeHost,
-                     keepCurrentItem: keepNativeHost && pendingInPlaceItemHandover)
+                     keepCurrentItem: keepNativeHost && (pendingInPlaceItemHandover || pictureInPictureHoldsNativeItem))
         endSourceByteStore()
         pendingInPlaceItemHandover = false
         state = .idle
@@ -5972,7 +5986,9 @@ public final class AetherEngine: ObservableObject {
         // (inPlaceSwap). The host request is consumed here so it can affect only this load. The
         // RUNNING session is the right question here, unlike the host above: a background teardown
         // has already unloaded the item, so there is nothing left to hand over in place.
-        let handOverInPlace = consumeInPlaceItemHandoverRequest(priorBackendWasNative: priorBackendWasNative)
+        // AE#1334: unless a PiP window still shows an item a failed or superseded load left attached.
+        let handOverInPlace = consumeInPlaceItemHandoverRequest(
+            priorBackendWasNative: priorBackendWasNative || pictureInPictureHoldsNativeItem)
         cancelPendingAudioSelection()
         releaseHeldPicture(reason: "new load")
         pendingInPlaceItemHandover = handOverInPlace
@@ -6760,8 +6776,9 @@ public final class AetherEngine: ObservableObject {
             EngineLog.emit("[AetherEngine] audio dispatch: codec=\(route.audioCodecID.rawValue) -> \(useNativeAudio ? "AVPlayer" : "FFmpeg")\(route.dispatchLogNote)", category: .engine)
             // A preserved video NativeAVPlayerHost from a native->native reload must be released before an audio
             // session; otherwise the old AVPlayer stays alive in currentAVPlayer and the volume setter writes into it.
-            if nativeHost != nil {
-                nativeHost?.tearDown()
+            if let host = nativeHost {
+                // A PiP session decides about its window itself. Any other window closes with the item.
+                if pictureInPictureSession == nil || !keepForPictureInPicture(host) { host.tearDown() }
                 nativeHost = nil
                 currentAVPlayer = nil
             }
@@ -7685,8 +7702,8 @@ public final class AetherEngine: ObservableObject {
                 // SW path reuses the probe demuxer (single AVFormatContext open); do not close here.
                 // Release a preserved NativeAVPlayerHost from a native->native reload: the SW pipeline
                 // renders into its own layer and currentAVPlayer must publish nil to drop AVKit's stale player.
-                if nativeHost != nil {
-                    nativeHost?.tearDown()
+                if let host = nativeHost {
+                    if !keepForPictureInPicture(host) { host.tearDown() }
                     nativeHost = nil
                     currentAVPlayer = nil
                 }
@@ -11025,6 +11042,10 @@ public final class AetherEngine: ObservableObject {
     ///   poll; capped at ~2 s since #117, but still worth skipping).
     func stopInternal(resetDisplayCriteria: Bool = true, keepNativeHost: Bool = false, keepCustomReader: Bool = false, keepCurrentItem: Bool = false, finalTeardown: Bool = false,
                       cacheCleanupReason: SessionCacheCleanupReason = .sourceChanged, keepsStashedSeek: Bool = false) {
+        #if canImport(AVKit) && !os(watchOS)
+        pictureInPictureSession?.engineReleasesContent(final: finalTeardown)
+        #endif
+        if finalTeardown { releasePictureInPictureOutgoingHost() }
         // AE#560: a recording never outlives its session. This covers stop(), a new load() and
         // every reload, all of which pass through here before the demuxer goes away.
         endRecordingIfRunning(reason: .sessionEnded)
