@@ -184,7 +184,11 @@ How to use all of this: [guide.md › Live TV and DVR](guide.md#live-tv-and-dvr)
 
 ## Picture in Picture
 
-PiP works on both playback paths. The host builds the controller; the engine keeps the pipeline alive and gets subtitles into the window.
+PiP works on both playback paths. The engine keeps the pipeline alive and gets subtitles into the window.
+
+- **One window across items:** `PictureInPictureSession` owns the controller and gives the open window the next picture, whichever path the next item takes, and also when it plays on another engine.
+
+A host can also build the controller itself:
 
 - **Native path:** an `AVPictureInPictureController` around `currentAVPlayer` or the engine's `nativePlayerLayer`. When one native load follows another, the engine swaps the `AVPlayerItem` in place, so the window survives the move to the next episode. Subtitles reach the window as native renditions, bitmap tracks through OCR.
 - **Software path:** `softwarePiPSource` builds a sample-buffer controller (`makePictureInPictureController()`, with a `SoftwarePiPPlaybackDelegate`). While PiP is active the engine draws the subtitle cues (text and PGS / DVB bitmaps) into the frames. A load ends PiP for that controller. A host that builds its own can keep the window open for the next episode ([api.md](api.md#picture-in-picture-on-the-software-path)).

@@ -36,7 +36,7 @@ public final class SoftwarePiPSource {
     private(set) var madeController = false
     #if os(macOS)
     /// The windows that existed when the controller was made, so the PiP window can be told apart later.
-    private(set) var windowsBeforeController: NSHashTable<NSWindow>?
+    var windowsBeforeController: NSHashTable<NSWindow>?
     #endif
     private var stateCancellables: Set<AnyCancellable> = []
 
@@ -95,7 +95,7 @@ public final class SoftwarePiPSource {
     /// the session ends; a host that built its own controller closes it or gives it the next layer.
     func endPictureInPicture() {
         #if canImport(AVKit) && !os(watchOS)
-        controller?.stopPictureInPicture()
+        if madeController { controller?.stopPictureInPicture() }
         #endif
     }
 
@@ -133,6 +133,10 @@ public final class SoftwarePiPSource {
     }
 
     #if canImport(AVKit) && !os(watchOS)
+    /// Keep a `PictureInPictureSession`'s window up to date. Not `madeController`: that window outlives
+    /// this source.
+    func invalidatesPlaybackState(of controller: AVPictureInPictureController) { self.controller = controller }
+
     /// The playback delegate that maps the PiP window's play, pause, skip and time-range queries onto
     /// this source. Held here because `ContentSource` does not keep its delegate alive.
     public private(set) lazy var playbackDelegate = SoftwarePiPPlaybackDelegate(source: self)
