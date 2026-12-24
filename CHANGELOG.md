@@ -25,6 +25,12 @@ the public-API contract.
 
 ### Fixed
 
+- **A failure in the middle of playback no longer reads as a pause first (AE#1426).** When an item fails, AVPlayer
+  stops at once and the engine watches for 3 to 5 s whether it recovers. In that time `playbackPhase` said `.paused`,
+  although nobody had paused, so a host that reopened the source after `.error` came back paused. It now stays on
+  `.rebuffering` until the failure is decided, on direct remote HLS and on the loopback path, where the reload of the
+  dead item no longer shows a pause either. A pause, a call or an unplugged output in that time is still a pause.
+
 - **`nativeVideoFrameRecovery` notices a picture that only shows its keyframes (AE#1346, reported by @chicring).** On an
   iPad Pro and an iPhone 17 Pro, a 720p H.264 file with a keyframe every 0.4 s fell to 2.5 pictures a second after a
   seek and stayed there. Each keyframe restarted the 3 s the repair waits for, so it never ran. Now it sees the pattern

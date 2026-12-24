@@ -26,6 +26,7 @@ final class RangeFilesOrigin: @unchecked Sendable {
     private var _stopped = false
     private var _ignoresRange = false
     private var _stalled: Set<String> = []
+    private var _refused: Set<String> = []
     private var _cuts: [String: Int] = [:]
     private var _holds: [String: Int] = [:]
 
@@ -39,12 +40,21 @@ final class RangeFilesOrigin: @unchecked Sendable {
     var baseURL: String { "http://127.0.0.1:\(port)" }
 
     func serve(_ path: String, _ data: Data, contentType: String = "application/octet-stream") {
-        lock.withLock { _files[path] = File(data: data, contentType: contentType) }
+        lock.withLock {
+            _files[path] = File(data: data, contentType: contentType)
+            _refused.remove(path)
+        }
     }
 
     var ignoresRange: Bool {
         get { lock.withLock { _ignoresRange } }
         set { lock.withLock { _ignoresRange = newValue } }
+    }
+
+    /// Requests to these paths are answered 403, as by an origin whose signed URL has expired, until the
+    /// path is served again.
+    func refuse(_ path: String) {
+        lock.withLock { _ = _refused.insert(path) }
     }
 
     /// Requests to these paths are read and never answered, until `stop()`.
@@ -121,12 +131,16 @@ final class RangeFilesOrigin: @unchecked Sendable {
             headers[line[..<colon].lowercased()] =
                 line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
         }
-        let (file, ignoresRange, stalled, hold) = lock.withLock { () -> (File?, Bool, Bool, Int?) in
+        let (file, ignoresRange, stalled, refused, hold) = lock.withLock { () -> (File?, Bool, Bool, Bool, Int?) in
             _requests.append(Request(path: path, range: headers["range"], headers: headers))
-            return (_files[path], _ignoresRange, _stalled.contains(path), _holds[path])
+            return (_files[path], _ignoresRange, _stalled.contains(path), _refused.contains(path), _holds[path])
         }
         if stalled {
             while recv(fd, &chunk, chunk.count, 0) > 0 {}
+            return
+        }
+        if refused {
+            send(fd, Data("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8))
             return
         }
         guard let file else {

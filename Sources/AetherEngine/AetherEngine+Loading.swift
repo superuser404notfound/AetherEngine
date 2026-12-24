@@ -684,6 +684,7 @@ extension AetherEngine {
             videoReadyForDisplay: host.$isVideoReadyForDisplay,
             storeIn: &nativeCancellables
         )
+        wireFailureHold(host: host)
         // Track AVPlayer's REAL transport state. Eager .playing caused a ~10 s black screen during Jellyfin transcode spin-up.
         host.$timeControlStatus
             .sink { [weak self] status in
@@ -692,6 +693,7 @@ extension AetherEngine {
                 // .ended is terminal like .idle: a late .waitingToPlayAtSpecifiedRate from AVPlayer parked at
                 // end must not flip it back to .loading (live HLS can reach real end-of-media).
                 if self.state == .idle || self.state == .ended { return }
+                if self.failureHoldAbsorbs(status) { return }
                 // isBuffering only once playing (not during live startup spin-up).
                 self.isBuffering = self.state == .playing
                     && Self.nativeWaitIsRebuffer(status: status, reason: host.waitingReason)
@@ -1896,6 +1898,7 @@ extension AetherEngine {
             videoReadyForDisplay: host.$isVideoReadyForDisplay,
             storeIn: &nativeCancellables
         )
+        wireFailureHold(host: host)
         host.$timeControlStatus
             .sink { [weak self, weak host] status in
                 guard let self = self else { return }
@@ -1926,6 +1929,7 @@ extension AetherEngine {
                 // stays suspended before this so a slow DV-master pre-roll is never re-anchored. Latched
                 // for the item (reset only by load()), so a later backward-seek wedge (#93) still trips.
                 if status == .playing { self.hasRenderedFirstFrameMirror.set(true) }
+                if self.failureHoldAbsorbs(status) { return }
                 // Reconcile state with external transport commands (AVKit bar, Control Center, hardware button); without this togglePlayPause() is a no-op (swallowed press). .waitingToPlayAtSpecifiedRate maps to .playing so the icon doesn't flicker on rebuffer.
                 if status == .paused { self.pendingLiveCatchUp = nil }
                 // A fresh item reports .paused while it loads with the intent still to play, so only
@@ -2176,7 +2180,10 @@ extension AetherEngine {
                     guard NativeAVPlayerHost.shouldSurfaceDeferredFailure(
                         isPlaying: host.timeControlStatus == .playing,
                         clockAtFailure: clockAtFailure,
-                        clockNow: host.renderedTime) else { return }
+                        clockNow: host.renderedTime) else {
+                        host.withdrawFailureConfirmation()
+                        return
+                    }
                     let sessionItemSeconds = Self.itemDeathSessionItemSeconds(
                         display: self.positionForSessionRebuild, isLive: self.isLive,
                         origin: self.sourcePresentationOrigin, playlistShift: self.playlistShiftSeconds)
@@ -2211,6 +2218,8 @@ extension AetherEngine {
                         }
                         self.hop(for: generation) { [weak self] in
                             await self?.escalateToSoftwarePath(request, expectedGeneration: generation)
+                            // A declined rebuild leaves the dead item mounted, and nothing else comes for it.
+                            if host.failureConfirmation == .running { host.withdrawFailureConfirmation() }
                         }
                         return
                     }

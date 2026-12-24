@@ -1,0 +1,271 @@
+import AVFoundation
+import Combine
+import Foundation
+import Testing
+@testable import AetherEngine
+
+/// AE#1426: a mid-play item failure is confirmed for a few seconds before the engine acts on it (#50, #93),
+/// and AVPlayer stands at rate 0 the whole time. Nobody paused, so the session reads `.rebuffering` until
+/// the failure is decided. A pause, a call or a removed output in those seconds is still a pause.
+///
+/// The player is a real one and the item really dies: its origin refuses the later segments.
+@Suite("A mid-play failure being confirmed is not a pause", .timeLimit(.minutes(3)))
+@MainActor
+struct MidPlayFailureConfirmationTests {
+
+    // MARK: - Remote HLS: watched for 5 s, then surfaced
+
+    @Test("the session rebuffers until the failure is surfaced, and is never paused")
+    func remoteFailureNeverReadsPaused() async throws {
+        let session = try await DyingSession.remote()
+        defer { session.close() }
+        try await session.waitUntilItemDied()
+        #expect(session.engine.playbackPhase == .rebuffering)
+        #expect(session.engine.state == .playing)
+
+        try await waitFor { session.engine.playbackPhase.isError }
+        #expect(!session.sawPaused, "\(session.phases)")
+        #expect(!session.engine.failureHoldsPlay)
+        #expect(!session.engine.isBuffering)
+    }
+
+    enum Stop: CaseIterable { case enginePause, engineToggle, playerPause, interruption, routeRemoved }
+
+    @Test("whoever stops playback while the failure is confirmed is heard at once", arguments: Stop.allCases)
+    func aStopWhileConfirmingIsAPause(_ stop: Stop) async throws {
+        let session = try await DyingSession.remote()
+        defer { session.close() }
+        try await session.waitUntilItemDied()
+
+        session.perform(stop)
+        try await waitFor { session.engine.playbackPhase != .rebuffering }
+        #expect(session.engine.playbackPhase == .paused)
+        #expect(session.engine.state == .paused)
+    }
+
+    @Test("a failure that does not stand leaves a playing session alone, and its next pause is a pause")
+    func remoteFailureWithdrawn() async throws {
+        let session = try await DyingSession.remote(dies: false)
+        defer { session.close() }
+        let host = try #require(session.engine.nativeHost)
+        session.reportFailure()
+        try await waitFor { host.failureConfirmation == .running }
+        try await waitFor { host.failureConfirmation == .withdrawn }
+        #expect(session.phases.allSatisfy { $0 == .playing }, "\(session.phases)")
+
+        host.avPlayer.pause()
+        try await waitFor { session.engine.playbackPhase == .paused }
+    }
+
+    @Test("a failure of a session already paused stays paused")
+    func failureWhilePausedStaysPaused() async throws {
+        let session = try await DyingSession.remote(dies: false)
+        defer { session.close() }
+        session.engine.pause()
+        try await waitFor { session.engine.nativeHost?.timeControlStatus == .paused }
+        session.reportFailure()
+        try await waitFor { session.engine.nativeHost?.failureConfirmation == .running }
+        #expect(!session.engine.failureHoldsPlay)
+        #expect(session.engine.playbackPhase == .paused)
+    }
+
+    @Test("a seek while the failure is confirmed does not turn it into a pause")
+    func seekWhileConfirming() async throws {
+        let session = try await DyingSession.remote()
+        defer { session.close() }
+        try await session.waitUntilItemDied()
+        await session.engine.seek(to: 1)
+        try await waitFor { session.phases.contains(where: \.isError) }
+        #expect(!session.phases.prefix { !$0.isError }.contains(.paused), "\(session.phases)")
+    }
+
+    @Test("a load on the kept host while the failure is confirmed starts clean")
+    func reloadWhileConfirming() async throws {
+        let session = try await DyingSession.remote()
+        defer { session.close() }
+        try await session.waitUntilItemDied()
+        let host = try #require(session.engine.nativeHost)
+        session.serveEverySegment()
+        try await session.loadRemote()
+        #expect(session.engine.nativeHost === host)
+        // What the new load publishes on its way to playing is its own.
+        #expect(!session.phases.prefix { $0 != .loading }.contains(.paused), "\(session.phases)")
+        try await waitFor { session.engine.playbackPhase == .playing }
+        #expect(!session.engine.failureHoldsPlay)
+    }
+
+    // MARK: - Loopback: watched for 3 s, then revived
+
+    @Test("the revive mounts a fresh item and plays on, and the session is never paused")
+    func loopbackRevivePlaysOn() async throws {
+        let session = try await DyingSession.loopback()
+        defer { session.close() }
+        try await session.waitUntilItemDied()
+        #expect(session.engine.playbackPhase == .rebuffering)
+
+        let dead = session.engine.nativeHost?.avPlayer.currentItem
+        session.serveEverySegment()
+        try await waitFor {
+            session.engine.playbackPhase == .playing && session.engine.nativeHost?.avPlayer.currentItem !== dead
+        }
+        #expect(!session.sawPaused, "\(session.phases)")
+        #expect(!session.engine.failureHoldsPlay)
+    }
+
+    @Test("handing the session to the software path does not read as a pause on the way")
+    func loopbackToSoftwarePath() async throws {
+        let session = try await DyingSession.loopback()
+        defer { session.close() }
+        session.engine.itemDeathReviveGate = ItemDeathReviveGate(maxAttempts: 0)
+        try await session.waitUntilItemDied()
+        try await waitFor { session.engine.softwareHost != nil && session.engine.playbackPhase == .playing }
+        #expect(!session.sawPaused, "\(session.phases)")
+        #expect(!session.engine.failureHoldsPlay)
+    }
+
+    @Test("a death the host asked to see is surfaced without a pause before it")
+    func loopbackDeathSurfaced() async throws {
+        let session = try await DyingSession.loopback(escalates: false)
+        defer { session.close() }
+        session.engine.itemDeathReviveGate = ItemDeathReviveGate(maxAttempts: 0)
+        try await session.waitUntilItemDied()
+        try await waitFor { session.engine.playbackPhase.isError }
+        #expect(!session.sawPaused, "\(session.phases)")
+        #expect(!session.engine.failureHoldsPlay)
+        #expect(!session.engine.isBuffering)
+    }
+
+    @Test("a loopback death that does not stand is withdrawn")
+    func loopbackFailureWithdrawn() async throws {
+        let session = try await DyingSession.loopback(dies: false)
+        defer { session.close() }
+        let host = try #require(session.engine.nativeHost)
+        session.reportFailure()
+        try await waitFor { host.failureConfirmation == .running }
+        try await waitFor { host.failureConfirmation == .withdrawn }
+        #expect(!session.engine.failureHoldsPlay)
+        #expect(!session.sawPaused, "\(session.phases)")
+    }
+
+    @Test("the revive does not start playback again after a pause",
+          arguments: [Stop.enginePause, .engineToggle, .playerPause])
+    func reviveAfterAPauseStaysPaused(_ stop: Stop) async throws {
+        let session = try await DyingSession.loopback()
+        defer { session.close() }
+        try await session.waitUntilItemDied()
+        let host = try #require(session.engine.nativeHost)
+        let dead = host.avPlayer.currentItem
+        session.perform(stop)
+        try await waitFor { session.engine.playbackPhase == .paused }
+        session.serveEverySegment()
+        // The fresh item re-asserts a play intent once, when it becomes ready.
+        try await waitFor { host.avPlayer.currentItem !== dead && host.isReady }
+        let started = try await waitFor(upTo: .seconds(2)) { host.avPlayer.timeControlStatus != .paused }
+        #expect(!started)
+        #expect(session.engine.playbackPhase == .paused)
+    }
+}
+
+/// An engine session whose AVPlayer item dies a few seconds in.
+@MainActor
+private final class DyingSession {
+    let engine: AetherEngine
+    /// Every phase published since the item first played.
+    private(set) var phases: [PlaybackPhase] = []
+    private let origin: RangeFilesOrigin
+    private var observation: AnyCancellable?
+    private var reassertObservation: AnyCancellable?
+
+    private init(dies: Bool) throws {
+        engine = try AetherEngine()
+        origin = try #require(RangeFilesOrigin())
+        origin.serve("/index.m3u8", Data(SilentHLSFixture.playlist.utf8),
+                     contentType: "application/vnd.apple.mpegurl")
+        serveEverySegment()
+        if dies { for index in 2..<SilentHLSFixture.segmentCount { origin.refuse("/s\(index).m4s") } }
+        observation = engine.$playbackPhase.sink { [weak self] phase in
+            guard let self, !phases.isEmpty || phase == .playing else { return }
+            phases.append(phase)
+        }
+    }
+
+    static func remote(dies: Bool = true) async throws -> DyingSession {
+        let session = try DyingSession(dies: dies)
+        try await session.loadRemote()
+        try await session.waitUntilPlayed()
+        return session
+    }
+
+    /// The loopback session's own source stays healthy: the item that dies is swapped in under its sinks.
+    static func loopback(dies: Bool = true, escalates: Bool = true) async throws -> DyingSession {
+        let session = try DyingSession(dies: dies)
+        var options = LoadOptions()
+        options.escalatesToSoftwarePath = escalates
+        options.suppressDisplayCriteria = true
+        _ = try await session.engine.load(
+            source: .custom(DataIOReader(data: OneSecondGOPFixture.data), formatHint: "mp4"), options: options)
+        try await session.waitUntilPlayed()
+        #expect(session.engine.videoRoute == .loopback)
+        let host = try #require(session.engine.nativeHost)
+        host.swapItem(url: try session.playlistURL, startPosition: 0)
+        host.play()
+        #expect(!host.hasEverPlayed)
+        // A stall just before the death opens a window in which the engine answers AVPlayer's stop with
+        // play(), three times at most. Spent here, so the stop itself is what the session has to read.
+        session.reassertObservation = host.$failureConfirmation.sink { [engine = session.engine] confirmation in
+            if confirmation == .running { engine.stallRecoveryReasserts = AetherEngine.maxStallRecoveryReasserts }
+        }
+        try await session.waitUntilPlayed()
+        return session
+    }
+
+    private var playlistURL: URL { get throws { try #require(URL(string: "\(origin.baseURL)/index.m3u8")) } }
+
+    func loadRemote() async throws {
+        _ = try await engine.load(url: try playlistURL, options: LoadOptions(nativeRemoteHLS: true))
+    }
+
+    private func waitUntilPlayed() async throws {
+        try await waitFor { [engine] in engine.nativeHost?.hasEverPlayed == true && !phases.isEmpty }
+    }
+
+    /// The item failed, AVPlayer stopped, and the engine has seen both.
+    func waitUntilItemDied() async throws {
+        try await waitFor { [engine] in
+            engine.nativeHost?.failureConfirmation == .running && engine.nativeHost?.timeControlStatus == .paused
+        }
+    }
+
+    var sawPaused: Bool { phases.contains(.paused) }
+
+    func serveEverySegment() {
+        for (name, data) in SilentHLSFixture.files { origin.serve("/\(name)", data, contentType: "video/mp4") }
+    }
+
+    /// The notification alone, on an item that goes on playing.
+    func reportFailure() {
+        NotificationCenter.default.post(name: AVPlayerItem.failedToPlayToEndTimeNotification,
+                                        object: engine.nativeHost?.avPlayer.currentItem)
+    }
+
+    func perform(_ stop: MidPlayFailureConfirmationTests.Stop) {
+        switch stop {
+        case .enginePause: engine.pause()
+        case .engineToggle: engine.togglePlayPause()
+        case .playerPause: engine.nativeHost?.avPlayer.pause()
+        case .interruption: engine.noteAudioInterruptionBegan()
+        case .routeRemoved: engine.noteOutputRouteRemoved()
+        }
+    }
+
+    func close() {
+        observation = nil
+        reassertObservation = nil
+        engine.stop()
+        origin.stop()
+    }
+}
+
+private extension PlaybackPhase {
+    var isError: Bool { if case .error = self { true } else { false } }
+}

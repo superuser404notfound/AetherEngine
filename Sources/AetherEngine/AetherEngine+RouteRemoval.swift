@@ -47,6 +47,7 @@ extension AetherEngine {
         resumeAfterInterruption = false
         playDeferredByInterruption = false
         nativeHost?.turnTransportRestartIntoPause()
+        endFailureHold()
         guard softwareHost != nil || audioHost != nil else { return }
         // A seek in flight is playing as far as the viewer is concerned and resumes into the new route.
         guard state == .playing || state == .seeking else { return }

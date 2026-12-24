@@ -36,6 +36,14 @@ final class DocumentedConstantsTests: XCTestCase {
         assertDocumented("The rebuild that decodes the title waits for that, up to 10 s", docs)
     }
 
+    /// docs/architecture.md › Playback status: how long a mid-play failure is confirmed (AE#1426).
+    func testFailureConfirmationTimesMatchDocumentation() throws {
+        let docs = try documentation()
+        XCTAssertEqual(NativeAVPlayerHost.deferredFailureConfirmSeconds, 5)
+        XCTAssertEqual(AetherEngine.itemDeathConfirmSeconds, 3)
+        assertDocumented("5 s before a remote HLS failure is surfaced, 3 s before a loopback item is reloaded", docs)
+    }
+
     /// docs/architecture-native.md › Segment plan: the limits of a seek without Cues (AE#1320).
     func testMatroskaClusterSeekLimitsMatchDocumentation() throws {
         let docs = try documentation()
