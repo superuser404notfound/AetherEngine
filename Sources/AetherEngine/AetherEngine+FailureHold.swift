@@ -32,22 +32,33 @@ extension AetherEngine {
                 // The item was replaced in place. The fresh one starts from the stop the dead one left, so
                 // the hold goes on until it rolls (`failureHoldAbsorbs`). A new session resets it itself.
                 case .none: break
-                case .running: self.beginFailureHold(host: host)
+                // A failure of a paused session stopped nothing.
+                case .running where host.transportIntentIsPlaying && self.state != .paused: self.beginFailureHold()
+                case .running: break
                 case .withdrawn: self.endFailureHold()
                 }
             }
             .store(in: &nativeCancellables)
         // A pause while the player already stands still moves no status, on `pause()` or on AVPlayer directly.
+        // A play after it asks for the same playback the failure stopped.
         host.$playIntent
-            .filter { !$0 }
-            .sink { [weak self] _ in self?.endFailureHold() }
+            .sink { [weak self, weak host] plays in
+                if !plays {
+                    self?.endFailureHold()
+                } else if host?.failureConfirmation == .running {
+                    self?.beginFailureHold()
+                }
+            }
             .store(in: &nativeCancellables)
     }
 
-    /// Only a session that was playing: a failure of a paused or interrupted one stopped nothing.
-    private func beginFailureHold(host: NativeAVPlayerHost) {
-        guard state == .playing, host.transportIntentIsPlaying, !audioInterruptionActive else { return }
+    /// The session wants to play and its item has failed. An interruption is a stop of its own.
+    private func beginFailureHold() {
+        guard !audioInterruptionActive, state == .playing || state == .seeking || state == .paused else { return }
         failureHoldsPlay = true
+        guard state == .paused else { return }
+        state = .playing
+        isBuffering = true
     }
 
     /// The stop is no longer the failure's. AVPlayer has nothing new to report, so what it already
@@ -71,7 +82,7 @@ extension AetherEngine {
     /// A player that rolls again has recovered: a stop after that is a new one.
     func failureHoldAbsorbs(_ status: AVPlayer.TimeControlStatus) -> Bool {
         if status == .playing { failureHoldsPlay = false }
-        guard failureHoldsPlay, status == .paused, state == .playing else { return false }
+        guard failureHoldsPlay, status != .playing, state == .playing else { return false }
         isBuffering = true
         return true
     }

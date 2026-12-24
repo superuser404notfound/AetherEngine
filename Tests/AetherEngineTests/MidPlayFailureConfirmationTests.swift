@@ -75,8 +75,58 @@ struct MidPlayFailureConfirmationTests {
         defer { session.close() }
         try await session.waitUntilItemDied()
         await session.engine.seek(to: 1)
-        try await waitFor { session.phases.contains(where: \.isError) }
-        #expect(!session.phases.prefix { !$0.isError }.contains(.paused), "\(session.phases)")
+        try await session.waitUntilFailedAndSeekEnded()
+        #expect(!session.sawPaused, "\(session.phases)")
+    }
+
+    @Test("a failure that arrives while a seek is in flight holds too")
+    func failureWhileSeeking() async throws {
+        let session = try await DyingSession.remote(dies: false)
+        defer { session.close() }
+        let host = try #require(session.engine.nativeHost)
+        var stateAtFailure: PlaybackState?
+        let observations = [
+            session.engine.$state.sink { if $0 == .seeking { Task { session.reportFailure() } } },
+            host.$failureConfirmation.sink { if $0 == .running { stateAtFailure = session.engine.state } },
+        ]
+        defer { observations.forEach { $0.cancel() } }
+        async let seek: Void = session.engine.seek(to: 20)
+        try await waitFor { host.failureConfirmation == .running }
+        #expect(stateAtFailure == .seeking)
+        #expect(session.engine.failureHoldsPlay)
+        await seek
+    }
+
+    @Test("a pause during a seek while the failure is confirmed is a pause")
+    func pauseWhileSeekingAndConfirming() async throws {
+        let session = try await DyingSession.remote()
+        defer { session.close() }
+        try await session.waitUntilItemDied()
+        async let seek: Void = session.engine.seek(to: 1)
+        try await waitFor { session.engine.state == .seeking }
+        session.engine.pause()
+        #expect(!session.engine.failureHoldsPlay)
+        await seek
+        try await session.waitUntilFailedAndSeekEnded()
+    }
+
+    enum Play: CaseIterable { case engine, player }
+
+    @Test("a play after a pause while the failure is confirmed waits for the failure again", arguments: Play.allCases)
+    func playAgainWhileConfirming(_ play: Play) async throws {
+        let session = try await DyingSession.remote()
+        defer { session.close() }
+        try await session.waitUntilItemDied()
+        session.engine.pause()
+        try await waitFor { session.engine.playbackPhase == .paused }
+        let before = session.phases.count
+        switch play {
+        case .engine: session.engine.play()
+        case .player: session.engine.nativeHost?.avPlayer.play()
+        }
+        try await waitFor { session.engine.playbackPhase == .rebuffering }
+        try await waitFor { session.engine.playbackPhase.isError }
+        #expect(!session.phases[before...].contains(.paused), "\(session.phases)")
     }
 
     @Test("a load on the kept host while the failure is confirmed starts clean")
@@ -103,12 +153,15 @@ struct MidPlayFailureConfirmationTests {
         try await session.waitUntilItemDied()
         #expect(session.engine.playbackPhase == .rebuffering)
 
+        let died = session.phases.count
         let dead = session.engine.nativeHost?.avPlayer.currentItem
         session.serveEverySegment()
         try await waitFor {
             session.engine.playbackPhase == .playing && session.engine.nativeHost?.avPlayer.currentItem !== dead
         }
         #expect(!session.sawPaused, "\(session.phases)")
+        // Nor does it read as playing before the fresh item rolls.
+        #expect(session.phases[died...] == [.playing], "\(session.phases)")
         #expect(!session.engine.failureHoldsPlay)
     }
 
@@ -234,6 +287,12 @@ private final class DyingSession {
         try await waitFor { [engine] in
             engine.nativeHost?.failureConfirmation == .running && engine.nativeHost?.timeControlStatus == .paused
         }
+    }
+
+    /// The seek lands or gives up on its own time, before or after the failure is surfaced.
+    func waitUntilFailedAndSeekEnded() async throws {
+        try await waitFor { [engine] in phases.contains(where: \.isError) && !engine.isSeeking }
+        #expect(engine.playbackPhase.isError, "\(phases)")
     }
 
     var sawPaused: Bool { phases.contains(.paused) }
