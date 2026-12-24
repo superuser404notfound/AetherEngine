@@ -379,15 +379,16 @@ public enum DeinterlaceFieldRate: String, Sendable, Equatable {
 /// (titles and credits made at video rate) still go through the deinterlacer `DeinterlaceMode`
 /// picks.
 public enum InverseTelecineMode: String, Sendable, Equatable {
-    /// A load-time sample decides (VOD, SD NTSC-rate interlaced MPEG-2 only). A sample that is not
-    /// clearly film keeps the deinterlacer, so true interlaced video plays as before.
+    /// A load-time sample decides, for VOD at 29.97 / 30 fps in interlaced MPEG-2, VC-1 or H.264; above
+    /// 576 lines only where the GPU runs the cadence filters. A sample that is not clearly film keeps
+    /// the deinterlacer, so true interlaced video plays as before.
     case auto
     /// Never: interlaced sources are deinterlaced, as before #853.
     case off
-    /// Always, without the sample, on any interlaced NTSC-rate (29.97 / 30 fps) source of a codec
-    /// that has no native route (MPEG-2, VC-1, MPEG-4 Part 2, not H.264 / HEVC / AV1), so the
-    /// display rate it asks for always meets the graph. On true interlaced video it drops one frame
-    /// in five.
+    /// Always, on any interlaced NTSC-rate (29.97 / 30 fps) source that plays on the software path
+    /// (MPEG-2, VC-1, MPEG-4 Part 2, interlaced H.264), so the display rate it asks for always meets
+    /// the graph. The sample still runs where the source can be read twice, for its log line only. On
+    /// true interlaced video it drops one frame in five.
     case force
 }
 

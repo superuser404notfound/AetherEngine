@@ -144,6 +144,33 @@ struct TelecineCadenceAnalyzerTests {
         #expect(adaptive(samples)?.decision != .video)
     }
 
+    @Test("a repeat at one phase in every cycle is film even where idet reads it combed (AE#1348)")
+    func steadyCadenceOutweighsFieldClass() {
+        let samples = film(120).map { Sample(fieldClass: .interlaced, difference: $0.difference) }
+        let decided = adaptive(samples)
+        #expect(decided?.decision == .film)
+        #expect(decided?.index == Analyzer.decidedWindow - 1)
+    }
+
+    @Test("25p film on 29.97i repeats one frame in six: not film, and the evidence shows it (AE#1348)",
+          arguments: [Analyzer.FieldClass.progressive, .interlaced])
+    func periodSixIsNotThreeTwoFilm(fieldClass: TelecineCadenceAnalyzer.FieldClass) {
+        let samples = (0..<300).map { Sample(fieldClass: fieldClass, difference: $0 % 6 == 2 ? 0.1 : 5.0) }
+        #expect(adaptive(samples)?.decision != .film)
+        let a = analyzer(samples)
+        #expect(a.finalDecision().0 != .film)
+        #expect(a.cycles(from: 0, length: 6).allSatisfy { $0?.phase == 2 })
+        #expect(a.evidenceLine.contains("cycles of 6 [2:0.02 2:0.02"))
+    }
+
+    @Test("a near still opening is not called video, film behind it still decides (AE#1348)")
+    func stillOpeningKeepsReading() {
+        let opening = (0..<100).map { _ in Sample(fieldClass: .interlaced, difference: 0.2) }
+        #expect(adaptive(opening) == nil)
+        #expect(analyzer(opening).finalDecision().0 == .undecided("too little motion"))
+        #expect(adaptive(opening + film(100, startIndex: 100))?.decision == .film)
+    }
+
     @Test("too few decided frames is no evidence either way")
     func shortSampleIsUndecided() {
         let samples = film(40)

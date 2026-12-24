@@ -22,6 +22,20 @@ extension AetherEngine {
         return nil
     }
 
+    /// AE#1348: whether the session's graph can run `fieldmatch` and `decimate` on the GPU for this
+    /// picture. HD film is sampled only then, the CPU filters cost too much of a 1080 frame's time.
+    nonisolated static func gpuRunsInverseTelecine(
+        options: LoadOptions, probe: Demuxer, geometry: (width: Int32, height: Int32)
+    ) -> Bool {
+        guard options.deinterlaceMode == .auto, DeinterlaceFilter.hardwareInverseTelecineFiltersLinked,
+              DeinterlaceFilter.hasMetalDevice,
+              let format = probe.stream(at: probe.videoStreamIndex)?.pointee.codecpar?.pointee.format else {
+            return false
+        }
+        return DeinterlaceFilter.hardwareInverseTelecineAccepts(
+            width: geometry.width, height: geometry.height, pixelFormat: format)
+    }
+
     /// Whether this load runs inverse telecine. A rebuild takes its session's decision
     /// (`LoadOptions.inverseTelecineCarryover`); a fresh load reads `LoadOptions.inverseTelecine`
     /// through `TelecineCadenceProbe.gate` and, for `.auto`, samples the source. The sample moves the
@@ -33,7 +47,8 @@ extension AetherEngine {
         codecID: AVCodecID,
         fieldOrder: AVFieldOrder,
         frameRate: Double?,
-        codedHeight: Int32,
+        geometry: (width: Int32, height: Int32),
+        interlacedH264TakesSoftware: Bool,
         startPosition: Double?,
         generation gen: UInt64
     ) async throws -> Bool {
@@ -51,7 +66,12 @@ extension AetherEngine {
         guard !options.audioOnly else { return false }
         let gate = TelecineCadenceProbe.gate(
             mode: options.inverseTelecine, isLive: options.isLive, isSeekable: probe.isSourceSeekable,
-            codecID: codecID, fieldOrder: fieldOrder, frameRate: frameRate, codedHeight: codedHeight)
+            codecID: codecID, fieldOrder: fieldOrder, frameRate: frameRate, codedHeight: geometry.height,
+            interlacedH264TakesSoftware: interlacedH264TakesSoftware,
+            gpuRunsCadence: Self.gpuRunsInverseTelecine(
+                options: options, probe: probe, geometry: geometry))
+        // `.force` runs the same sample for its log line alone, where the source can be read twice.
+        let forced = gate == .force
         switch gate {
         case .skip(let reason):
             // Said only for a source that could have been a candidate, so a progressive load stays quiet.
@@ -60,15 +80,7 @@ extension AetherEngine {
             }
             return false
         case .force:
-            let rate = probe.stream(at: probe.videoStreamIndex).map { DeinterlaceConfig.SourceFrameRate(stream: $0) }
-                ?? DeinterlaceConfig.SourceFrameRate()
-            if let missing = Self.inverseTelecineUnbuildable(rate: rate) {
-                EngineLog.emit("[Deinterlace] inverse telecine off: \(missing) (#853)", category: .swPlayback)
-                return false
-            }
-            EngineLog.emit("[Deinterlace] inverse telecine on: LoadOptions.inverseTelecine is .force (#853)",
-                           category: .swPlayback)
-            return true
+            break
         case .sample:
             break
         }
@@ -79,6 +91,11 @@ extension AetherEngine {
         if let missing = Self.inverseTelecineUnbuildable(rate: rate) {
             EngineLog.emit("[Deinterlace] inverse telecine off: \(missing) (#853)", category: .swPlayback)
             return false
+        }
+        if forced {
+            EngineLog.emit("[Deinterlace] inverse telecine on: LoadOptions.inverseTelecine is .force (#853)",
+                           category: .swPlayback)
+            guard !options.isLive, probe.isSourceSeekable else { return true }
         }
         let started = DispatchTime.now()
         let verdict = await BlockingWork.detached(priority: .userInitiated) { [probe] in
@@ -99,9 +116,11 @@ extension AetherEngine {
         }
         lastInverseTelecineVerdict = verdict
         EngineLog.emit(
-            "[Deinterlace] inverse telecine \(verdict.isFilm ? "on" : "off"): \(verdict.label), "
-            + "\(verdict.report.summary), \(totalMs) ms with the rewind (#853)",
+            "[Deinterlace] inverse telecine \(forced ? "forced, the sample says" : verdict.isFilm ? "on:" : "off:") "
+            + "\(verdict.label), \(verdict.report.summary), \(totalMs) ms with the rewind (#853)",
             category: .swPlayback)
-        return verdict.isFilm
+        EngineLog.emit("[Deinterlace] inverse telecine evidence: \(verdict.report.evidence) (AE#1348)",
+                       category: .swPlayback)
+        return forced || verdict.isFilm
     }
 }

@@ -3705,7 +3705,9 @@ extension AetherEngine {
                 reopenedInverseTelecine = try await decideInverseTelecine(
                     options: sampleOptions, probe: pre, probeOpened: true,
                     codecID: codecpar.pointee.codec_id, fieldOrder: codecpar.pointee.field_order,
-                    frameRate: Self.detectFrameRate(stream: stream), codedHeight: codecpar.pointee.height,
+                    frameRate: Self.detectFrameRate(stream: stream),
+                    geometry: (codecpar.pointee.width, codecpar.pointee.height),
+                    interlacedH264TakesSoftware: true,  // this rebuild runs the software path
                     startPosition: resumeAt, generation: gen)
             }
             let loadStart = DispatchTime.now()

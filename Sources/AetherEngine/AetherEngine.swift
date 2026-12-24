@@ -6729,11 +6729,22 @@ public final class AetherEngine: ObservableObject {
             AtmosDecoderPrimer.shared.begin()
         }
         #endif
+        // Read once: the route can change between the checks below, and they must agree.
+        let wirelessAirPlayRoute = Self.isWirelessAirPlayRoute()
+        let airPlayVideoReceiver = Self.airPlayVideoReceiverHoldsRoute(
+            wirelessAirPlayRoute: wirelessAirPlayRoute, receiverShowsVideo: airPlayReceiverShowsVideo)
         // #853: decided here, before the criteria, because inverse telecine changes the rate they ask for.
         let inverseTelecine = try await decideInverseTelecine(
             options: options, probe: probe, probeOpened: probeOpened, codecID: detectedCodecID,
             fieldOrder: detectedFieldOrder, frameRate: detectedRate,
-            codedHeight: probedGeometry?.height ?? 0, startPosition: startPosition, generation: gen)
+            geometry: (probedGeometry?.width ?? 0, probedGeometry?.height ?? 0),
+            interlacedH264TakesSoftware: !airPlayVideoReceiver
+                && probe.stream(at: probe.videoStreamIndex)?.pointee.codecpar.map {
+                    VideoRoutingPolicy.routesSoftwareForDeclaredInterlace(
+                        codecID: detectedCodecID, fieldOrder: detectedFieldOrder,
+                        spsIndicatesInterlaced: VideoRoutingPolicy.spsIndicatesInterlaced(codecParameters: $0))
+                } == true,
+            startPosition: startPosition, generation: gen)
         let presentationRate = Self.presentationFrameRate(source: detectedRate, inverseTelecine: inverseTelecine)
         let snappedRate = FrameRateSnap.snap(presentationRate ?? 0)
         lastRequestedDisplayRate = snappedRate
@@ -7167,10 +7178,6 @@ public final class AetherEngine: ObservableObject {
                 frameRate: Self.detectFrameRate(stream: vStream))
         }
         let dualLayerSeekable = probeOpened && probe.videoStreamIndex >= 0 && probe.isSourceSeekable
-        // Read once: the route can change between the pre-probe check and the decision, and the two must agree.
-        let wirelessAirPlayRoute = Self.isWirelessAirPlayRoute()
-        let airPlayVideoReceiver = Self.airPlayVideoReceiverHoldsRoute(
-            wirelessAirPlayRoute: wirelessAirPlayRoute, receiverShowsVideo: airPlayReceiverShowsVideo)
         if DualLayerRouteDecision.blockingReasonBeforeProbe(
             codecID: detectedCodecID,
             dvProfile: detectedDVProfileNum,
@@ -7288,7 +7295,11 @@ public final class AetherEngine: ObservableObject {
         // inconclusive keeps today's routing. VOD + seekable only: the sample moves the read position of
         // the demuxer the session reuses, and live 1080i broadcast (the case the rule exists for) is
         // neither seekable nor mis-declared.
-        if useSoftwarePath, probeOpened, !options.isLive, probe.isSourceSeekable,
+        // AE#1348: the inverse telecine decision already asked the display for the film rate, and its
+        // sample may have seen interlaced frames itself. Either way the route is settled.
+        let telecineSampleSettlesInterlace = inverseTelecine
+            || lastInverseTelecineVerdict?.report.sawInterlacedFrame == true
+        if useSoftwarePath, !telecineSampleSettlesInterlace, probeOpened, !options.isLive, probe.isSourceSeekable,
            probe.videoStreamIndex >= 0, !multiviewCarriage,
            VideoRoutingPolicy.routesSoftwareForDeclaredInterlace(
                codecID: detectedCodecID,

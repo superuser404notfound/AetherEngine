@@ -167,11 +167,25 @@ struct InverseTelecineLoadDecisionTests {
         #expect(engine.lastRequestedDisplayRate == 29.97)
     }
 
-    @Test("force matches fields without a sample, even on interlaced video")
-    func forceSkipsTheSample() async throws {
+    @Test("telecined H.264 stays on the software path at the film rate (AE#1348)", arguments: [InverseTelecineMode.auto, .force])
+    func telecinedH264Engages(mode: InverseTelecineMode) async throws {
+        let (engine, file) = try await load(TelecineCadenceFixtures.telecinedFilmH264, mode: mode)
+        defer { engine.stop(); try? FileManager.default.removeItem(at: file) }
+        #expect(engine.lastInverseTelecineVerdict?.isFilm == true, "\(String(describing: engine.lastInverseTelecineVerdict))")
+        #expect(engine.lastInverseTelecine)
+        #expect(engine.lastRequestedDisplayRate == 23.976)
+        #expect(engine.playbackBackend == .software)
+        try await waitFor { engine.decodedVideoFormat?.deinterlace?.inverseTelecine == true }
+    }
+
+    @Test("force matches fields whatever the sample says, and keeps the verdict for the log")
+    func forceOverridesTheSample() async throws {
         let (engine, file) = try await load(TelecineCadenceFixtures.interlacedVideo, mode: .force)
         defer { engine.stop(); try? FileManager.default.removeItem(at: file) }
-        #expect(engine.lastInverseTelecineVerdict == nil)
+        guard case .video = engine.lastInverseTelecineVerdict else {
+            Issue.record("expected a video verdict, got \(String(describing: engine.lastInverseTelecineVerdict))")
+            return
+        }
         #expect(engine.lastInverseTelecine)
         #expect(engine.lastRequestedDisplayRate == 23.976)
     }

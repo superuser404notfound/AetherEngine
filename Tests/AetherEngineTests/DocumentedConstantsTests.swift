@@ -494,13 +494,19 @@ final class DocumentedConstantsTests: XCTestCase {
         XCTAssertEqual(TelecineCadenceProbe.packetBudget, 3000)
         XCTAssertEqual(TelecineCadenceProbe.wallClockBudget, 2.0)
         assertDocumented("The sample stops at 300 frames, 3000 packets or 2 s", docs)
+        XCTAssertEqual(TelecineCadenceAnalyzer.steadyCadenceShare, 0.90)
+        XCTAssertEqual(TelecineCadenceAnalyzer.steadyCadenceHits, 9)
+        assertDocumented("in at least 90% of the cycle pairs (nine at least) is film whatever `idet` says", docs)
+        XCTAssertEqual(TelecineCadenceAnalyzer.videoMinimumMovingCycles, 5)
+        assertDocumented("fewer than 5 cycles with motion decide nothing", docs)
         func gate(height: Int32) -> TelecineCadenceProbe.Gate {
             TelecineCadenceProbe.gate(mode: .auto, isLive: false, isSeekable: true, codecID: AV_CODEC_ID_MPEG2VIDEO,
-                                      fieldOrder: AV_FIELD_TT, frameRate: 30000.0 / 1001.0, codedHeight: height)
+                                      fieldOrder: AV_FIELD_TT, frameRate: 30000.0 / 1001.0, codedHeight: height,
+                                      interlacedH264TakesSoftware: true, gpuRunsCadence: false)
         }
         XCTAssertEqual(gate(height: 576), .sample)
         XCTAssertNotEqual(gate(height: 577), .sample)
-        assertDocumented("of 576 lines or fewer", docs)
+        assertDocumented("Above 576 lines only when the GPU runs the cadence filters", docs)
     }
 
     func testRebufferProgressNumbersMatchDocumentation() throws {

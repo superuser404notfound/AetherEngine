@@ -1138,13 +1138,22 @@ Nothing binds a render surface in a CLI run, so the absolute drop level belongs 
 
 ### Inverse telecine (#853)
 
-`--inverse-telecine auto|off|force` sets `LoadOptions.inverseTelecine`. On a hard-telecined NTSC MPEG-2 source the load logs its decision before the `[AetherEngine] load` line, and that line's `rate=` is the rate asked of the display:
+`--inverse-telecine auto|off|force` sets `LoadOptions.inverseTelecine`. On a hard-telecined NTSC source the load logs its decision before the `[AetherEngine] load` line, and that line's `rate=` is the rate asked of the display:
 
 ```
 [Deinterlace] inverse telecine on: film, progressive 100% of 60 decided frames, cadence 100%, 61 frames in 155 ms, 155 ms with the rewind (#853)
 [AetherEngine] load url=... rate=23.976
 [Deinterlace] engaged [hardware]: 720x480 pixFmt=0 (format=nv12,hwupload,fieldmatch_videotoolbox=order=auto:combmatch=full,decimate_videotoolbox,bwdif_videotoolbox=mode=send_frame:parity=auto:deint=interlaced) outTB=1001/48000 built in 5.8ms
 ```
+
+A second line carries the numbers behind the verdict (AE#1348), under `force` too, where the first one reads `inverse telecine forced, the sample says ...`:
+
+```
+[Deinterlace] inverse telecine evidence: 60/60 progressive, 10 cadence hits in 11 moving cycles, every frame moved in 0; cycles of 5 [- 2:0.01 2:0.02 2:0.01 ...]; cycles of 6 [- 1:0.01 5:0.32 4:0.00 ...] (AE#1348)
+```
+
+- Each entry is one cycle: the position of its lowest frame-to-frame difference, then that difference divided by the next lowest. `-` is a cycle without motion, or the first one, which has no frame before it.
+- 3:2 film shows one position and ratios near 0 in the cycles of 5. 25p film on 29.97i shows that in the cycles of 6, while its cycles of 5 count upwards. Interlaced video shows changing positions and ratios near 1 in both.
 
 That is the GPU cadence (#1108). When it cannot run (see [formats › Inverse telecine](formats.md#inverse-telecine)), `fieldmatch` and `decimate` sit before `format=nv12,hwupload` on the CPU instead, and a build failure logs a line saying so.
 

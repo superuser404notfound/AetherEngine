@@ -10,6 +10,14 @@ the public-API contract.
 
 ## [Unreleased]
 
+### Added
+
+- **Inverse telecine finds film in HD, and in interlaced VC-1 and H.264 (AE#1348, reported by @classicjazz).** `.auto`
+  looked at SD MPEG-2 only, so a 1080i film disc was deinterlaced and ran at 29.97. On demand and at 29.97 / 30 fps, it
+  now gets its film frames back at 23.976 fps, where the GPU can run the filters. An HD title is sampled before its
+  first picture, which took 0.2 to 0.5 s on an M1 for most clips. `.force` reaches interlaced H.264 too, and logs what
+  the sample would have decided. 25p film on 29.97i keeps the deinterlacer for now.
+
 ### Fixed
 
 - **`nativeVideoFrameRecovery` notices a picture that only shows its keyframes (AE#1346, reported by @chicring).** On an
