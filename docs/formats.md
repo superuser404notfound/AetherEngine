@@ -632,6 +632,8 @@ It is an upgrade and not a mirror of what AVFoundation parsed, for two reasons:
 
 Profile 8.1 reports `hvc1` with the DV configuration alongside it, so the item alone never said Dolby Vision. It composes on a Mac all the same (the measurement above), so the served record is the evidence there. Until Sodalite#268 it kept `.hdr10`, and a Mac badged every streaming-grade Dolby Vision title HDR10 while other players on the same Mac said Dolby Vision.
 
+A source can carry HDR10+ next to its Dolby Vision metadata. On a Mac such a session reads Dolby Vision too. The engine finds the HDR10+ while it packages the first segments, so the label may read `.hdr10Plus` for a moment and moves to `.dolbyVision` at `readyToPlay`. An HDR10+ payload found later does not move it back.
+
 ### What the display gets: `dynamicRangeState` (AE#1227)
 
 `dynamicRangeState` says which dynamic range the mounted route puts on the display. A host uses it for anything drawn over the picture that has to match it, such as subtitle brightness. `videoFormat` cannot answer that question for two reasons:
@@ -870,6 +872,7 @@ HDR10+ metadata (ST 2094-40) stays in the HEVC bitstream as user-data-registered
 **The `videoFormat` label.** The published `videoFormat` starts at `.hdr10` for any BT.2020 / PQ source, and flips to `.hdr10Plus` the first time the producer validates a packet's HDR10+ metadata.
 
 - That includes a Dolby Vision source with an HDR10+ layer next to its RPU (Blu-ray Profile 7 has one, and so does a Profile 8.1 remuxed from one), whenever the label resolved to its HDR10 base. `sourceVideoFormat` keeps saying `.dolbyVision`.
+- On macOS a Dolby Vision source served with its record does not stay there: its label moves on to `.dolbyVision` at `readyToPlay` (Sodalite#268).
 - The evidence is latched per session, so a label republished later by the panel proof (AE#459) keeps it.
 - It is debounced across producer restarts, so a scrub does not re-fire it.
 - Hosts can drive an HDR10+ badge or analytics hook off the `$videoFormat` transition.

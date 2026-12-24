@@ -10,7 +10,11 @@ the public-API contract.
 
 ## [Unreleased]
 
-_Nothing yet._
+### Fixed
+
+- **A Mac says Dolby Vision for a title that carries HDR10+ too (Sodalite#268, reported by @mrk820).** The HDR10+
+  metadata was found before the player item was ready, and the Dolby Vision label only replaced a plain HDR10 one. So
+  those titles kept the HDR10+ label. Only the label changes, the stream handed to the player is the same.
 
 ## [7.86.0] - 2026-12-24
 
