@@ -5889,7 +5889,7 @@ public final class AetherEngine: ObservableObject {
             backend: playbackBackend, nativeHostSurvives: nativeHost != nil,
             mediaServicesWereReset: mediaServicesResetPending)
         stopInternal(resetDisplayCriteria: false, keepNativeHost: keepNativeHost,
-                     keepCurrentItem: keepNativeHost && pendingInPlaceItemHandover)
+                     keepCurrentItem: keepNativeHost && (pendingInPlaceItemHandover || pictureInPictureHoldsNativeItem))
         endSourceByteStore()
         pendingInPlaceItemHandover = false
         state = .idle
@@ -5983,7 +5983,9 @@ public final class AetherEngine: ObservableObject {
         // (inPlaceSwap). The host request is consumed here so it can affect only this load. The
         // RUNNING session is the right question here, unlike the host above: a background teardown
         // has already unloaded the item, so there is nothing left to hand over in place.
-        let handOverInPlace = consumeInPlaceItemHandoverRequest(priorBackendWasNative: priorBackendWasNative)
+        // AE#1334: unless a PiP window still shows an item a failed or superseded load left attached.
+        let handOverInPlace = consumeInPlaceItemHandoverRequest(
+            priorBackendWasNative: priorBackendWasNative || pictureInPictureHoldsNativeItem)
         cancelPendingAudioSelection()
         releaseHeldPicture(reason: "new load")
         pendingInPlaceItemHandover = handOverInPlace
@@ -6771,8 +6773,9 @@ public final class AetherEngine: ObservableObject {
             EngineLog.emit("[AetherEngine] audio dispatch: codec=\(route.audioCodecID.rawValue) -> \(useNativeAudio ? "AVPlayer" : "FFmpeg")\(route.dispatchLogNote)", category: .engine)
             // A preserved video NativeAVPlayerHost from a native->native reload must be released before an audio
             // session; otherwise the old AVPlayer stays alive in currentAVPlayer and the volume setter writes into it.
-            if nativeHost != nil {
-                nativeHost?.tearDown()
+            if let host = nativeHost {
+                // A PiP session decides about its window itself. Any other window closes with the item.
+                if pictureInPictureSession == nil || !keepForPictureInPicture(host) { host.tearDown() }
                 nativeHost = nil
                 currentAVPlayer = nil
             }

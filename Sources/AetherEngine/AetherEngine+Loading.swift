@@ -2843,6 +2843,10 @@ extension AetherEngine {
         // SW-PiP: publish the bridge once the session owns its layer (the layer object is stable for
         // the session; the host attaches it to the view and, on PiP start, to the system window).
         softwarePiPSource = SoftwarePiPSource(layer: host.displayLayer, isLive: isLive, engine: self)
+        #if os(macOS)
+        // The window may have been open since a native session. A PiP session starts this itself.
+        if pictureInPictureSession == nil, pictureInPictureActive { updatePictureInPictureTracking() }
+        #endif
         // SW-PiP Phase C: mirror the published cues (primary + secondary) into the renderer's frame
         // compositor; the PiP flag gates actual drawing (fullscreen stays host-overlay-only).
         Publishers.CombineLatest($subtitleCues, $secondarySubtitleCues)
@@ -3493,13 +3497,20 @@ extension AetherEngine {
                 outgoingServingMaster: nativeVideoSession?.servingMasterPlaylist ?? true,
                 outgoingMasterRefusedByDisplay: masterRefusedByDisplay)
         let carriedRefusalCode = masterRefusalCode
+        // AE#1334: an open PiP window keeps its item through every rebuild, a title switch included.
+        let keepItem = keepAudioSwitchItem
+            || (!targetSoftwarePath && !mediaServicesWereReset && pictureInPictureHoldsNativeItem)
+        if targetSoftwarePath, !mediaServicesWereReset, let host = nativeHost, keepForPictureInPicture(host) {
+            nativeHost = nil
+            currentAVPlayer = nil
+        }
         stopInternal(resetDisplayCriteria: false,
                      keepNativeHost: !targetSoftwarePath && !mediaServicesWereReset,
-                     keepCustomReader: true, keepCurrentItem: keepAudioSwitchItem,
+                     keepCustomReader: true, keepCurrentItem: keepItem,
                      keepsStashedSeek: keepsStashedSeek)
         sessionCacheStatusToken &+= 1
         diagnostics.sessionCacheStatus = .inactive
-        pendingInPlaceItemHandover = keepAudioSwitchItem
+        pendingInPlaceItemHandover = keepItem
         // The rebuilt session starts on the media playlist and never falls back itself, so it inherits
         // the refusal, or the switch after this one would serve the master again.
         masterRefusedByDisplay = keepsMediaRoute

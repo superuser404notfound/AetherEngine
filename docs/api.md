@@ -2355,7 +2355,8 @@ engine.releaseOutgoingPicture()   // once the fade is done
 
 - `replacementStarted`: the engine let go of the old item. The window waits.
 - `replaced(VideoRoute)`: the window shows the new session. A reload of the same item (an audio switch, for example) reports it too.
-- `replacementFailed(ReplacementFailure)`: `loadFailed` (see `errorInfo`), `noPicture` (audio only, or a route without PiP) or `cancelled` (a final `stop()`, a cancelled task, another move).
+- `replacementFailed(ReplacementFailure)`: `loadFailed` (see `errorInfo`), `noPicture` (audio only, or a route without PiP) or `cancelled` (a final `stop()`, a closed window, a cancelled move, another move).
+- A cancelled `load()` alone reports nothing, since the next one usually follows, for example when the viewer skips twice. The window waits. Call `stop()` when no load follows.
 
 **When the switch happens.** On the software route with the first frame. On the native route when the item is ready (`isSessionReady`). There is no first-frame signal there: `AVPlayerLayer.isReadyForDisplay` turns false when the window opens, so `hasFirstFrameReadyForDisplay` stays false for an item loaded in PiP (measured on an iPhone, iOS 27). A host with its own controller must not wait for it either.
 
@@ -2364,7 +2365,7 @@ engine.releaseOutgoingPicture()   // once the fade is done
 - Start the load on the new engine first, then call it. An engine that is still in an error from an earlier load counts as failed.
 - The window shows the old engine until the new one has a picture. Both engines run until you stop the old one, so pause it first if you do not want to hear it.
 - It returns when the session follows the new engine. Then stop the old one.
-- It throws a `ReplacementFailure` when the new engine fails, and the window stays on the old engine.
+- It throws a `ReplacementFailure` when the new engine fails, is stopped or has its load cancelled, and the window stays on the old engine.
 - Without an open window, or when the viewer closes it meanwhile, it returns right away and the session follows the new engine.
 
 **tvOS.** AVKit shows no sample-buffer content there, so an item on the software route ends in `noPicture`.
@@ -2387,7 +2388,7 @@ engine.releaseOutgoingPicture()   // once the fade is done
 - For such a controller, any load that replaces a software session ends PiP the same way, because each load builds a new display layer. (The native path hands the item over instead.)
 - **A host with its own controller can keep the window open across a load.** When the new `softwarePiPSource` arrives, give the same controller a new `contentSource` with that source's `layer` and its `playbackDelegate` (or your own delegate). The old source's delegate answers "paused" once that source is gone. The engine leaves `pictureInPictureActive` alone during the load, so a next episode that starts in the background keeps its picture. If you close the window instead, set the flag to false yourself.
 - iOS ignores `stopPictureInPicture()` while the app is in the background (iPhone, iOS 27). To close your own controller's window there, also set its `contentSource` to nil.
-- After a native session the old picture stays in the window, muted, until the software session has its first frame (AE#1334). Swap the source by then, afterwards the old player is torn down.
+- After a native session the old picture stays in the window, muted, until the next session has a picture or its load fails (AE#1334). Swap the source by then, afterwards the old player is torn down and iOS closes a window that still shows it.
 - Sometimes no new `softwarePiPSource` arrives: the load failed, or the title plays on the native or audio route. On the native route, give your controller a content source with `nativePlayerLayer`. Otherwise close the window and set the flag to false.
 - A final `stop()` of a software session resets the flag for both kinds of host, also when the load after it failed or was still opening. Close your own controller at that point.
 

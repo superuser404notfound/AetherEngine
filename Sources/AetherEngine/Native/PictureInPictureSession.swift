@@ -40,14 +40,15 @@ public final class PictureInPictureSession: NSObject {
         /// The new session plays, but it has no picture a window can show (audio only, or a route
         /// without Picture in Picture).
         case noPicture
-        /// Playback ended, the task was cancelled, or another `moveContent(to:)` took over.
+        /// Playback ended, the window closed, the task or the next engine's load was cancelled, or another
+        /// `moveContent(to:)` took over.
         case cancelled
     }
 
     /// Whether the system offers Picture in Picture on this device.
     public static var isSupported: Bool { AVPictureInPictureController.isPictureInPictureSupported() }
 
-    /// Window and replacement events, delivered on the main actor.
+    /// Window and replacement events, in order, on the main queue.
     public var events: AnyPublisher<Event, Never> { eventSubject.eraseToAnyPublisher() }
     /// Whether `start()` can open a window now.
     @Published public private(set) var isPossible = false
@@ -88,12 +89,15 @@ public final class PictureInPictureSession: NSObject {
         case fail(ReplacementFailure)
     }
 
-    private final class Move {
+    @MainActor private final class Move {
         weak var target: AetherEngine?
+        /// The load or stop the target was at when the move began.
+        let generation: UInt64
         let continuation: CheckedContinuation<Void, any Error>
         var subscription: AnyCancellable?
         init(target: AetherEngine, continuation: CheckedContinuation<Void, any Error>) {
             self.target = target
+            generation = target.loadGeneration
             self.continuation = continuation
         }
     }
@@ -122,7 +126,8 @@ public final class PictureInPictureSession: NSObject {
         (NSApp?.windows ?? []).forEach(windowsBeforeStart.add)
         if case .software(let source)? = content { source.windowsBeforeController = windowsBeforeStart }
         #endif
-        controller?.startPictureInPicture()
+        guard let controller else { return send(.failedToStart("There is no picture to show yet.")) }
+        controller.startPictureInPicture()
     }
 
     /// Close the window.
@@ -130,7 +135,7 @@ public final class PictureInPictureSession: NSObject {
         controller?.stopPictureInPicture()
         // iOS ignores the call while the app is in the background and leaves a dead window up. Without
         // content it closes (iPhone, iOS 27). In the foreground that would cut the way back short.
-        if isActive, engine?.isBackgrounded ?? true { mount(nil) }
+        if isActive, engine?.appIsInBackground ?? true { mount(nil) }
     }
 
     /// Hand the window to another engine, for a host that runs one engine per item.
@@ -145,7 +150,7 @@ public final class PictureInPictureSession: NSObject {
         guard isActive else { return follow(next) }
         // Without the flag a load in the background counts as having no window and drops its video.
         next.pictureInPictureActive = true
-        eventSubject.send(.replacementStarted)
+        send(.replacementStarted)
         let id = UUID()
         moveID = id
         try await withTaskCancellationHandler {
@@ -172,12 +177,12 @@ public final class PictureInPictureSession: NSObject {
         if final {
             if isReplacing {
                 isReplacing = false
-                eventSubject.send(.replacementFailed(.cancelled))
+                send(.replacementFailed(.cancelled))
             }
             stop()
         } else if !isReplacing {
             isReplacing = true
-            eventSubject.send(.replacementStarted)
+            send(.replacementStarted)
         }
     }
 
@@ -256,10 +261,10 @@ public final class PictureInPictureSession: NSObject {
             isReplacing = false
             if next?.layer !== content?.layer { mount(next) }
             engine.releasePictureInPictureOutgoingHost()
-            eventSubject.send(.replaced(engine.videoRoute))
+            send(.replaced(engine.videoRoute))
         case .fail(let failure):
             isReplacing = false
-            eventSubject.send(.replacementFailed(failure))
+            send(.replacementFailed(failure))
             if closesWindowOnFailedReplacement { stop() }
         }
     }
@@ -267,6 +272,10 @@ public final class PictureInPictureSession: NSObject {
     private func settleMove() {
         guard let move else { return }
         guard let target = move.target else {
+            return finishMove(with: .failure(ReplacementFailure.cancelled))
+        }
+        // Idle before its load is one thing, idle after it was stopped or cancelled another.
+        if target.state == .idle, target.loadGeneration != move.generation {
             return finishMove(with: .failure(ReplacementFailure.cancelled))
         }
         let (step, next) = Self.step(for: target)
@@ -277,7 +286,7 @@ public final class PictureInPictureSession: NSObject {
             isReplacing = false
             if next?.layer !== content?.layer { mount(next) }
             follow(target)
-            eventSubject.send(.replaced(target.videoRoute))
+            send(.replaced(target.videoRoute))
             finishMove(with: .success(()))
         case .fail(let failure):
             finishMove(with: .failure(failure))
@@ -291,7 +300,7 @@ public final class PictureInPictureSession: NSObject {
         move.subscription = nil
         if case .failure(let error) = result {
             move.target?.pictureInPictureActive = false
-            eventSubject.send(.replacementFailed(error as? ReplacementFailure ?? .cancelled))
+            send(.replacementFailed(error as? ReplacementFailure ?? .cancelled))
         }
         move.continuation.resume(with: result)
     }
@@ -305,7 +314,7 @@ public final class PictureInPictureSession: NSObject {
         case .software(let software):
             source = .init(sampleBufferDisplayLayer: software.layer, playbackDelegate: software.playbackDelegate)
             #if os(macOS)
-            software.windowsBeforeController = windowsBeforeStart
+            software.followWindow(knownBefore: windowsBeforeStart)
             #endif
         case nil:
             source = nil
@@ -337,9 +346,20 @@ public final class PictureInPictureSession: NSObject {
         }
     }
 
+    /// One main turn later, in order: some of these start inside the engine's teardown, where a host that
+    /// answers with a `load()` or `stop()` would cut into it.
+    private func send(_ event: Event) {
+        DispatchQueue.main.async { [eventSubject] in eventSubject.send(event) }
+    }
+
     private func windowClosed() {
         guard isActive else { return }
         isActive = false
+        if isReplacing, move == nil {
+            var failure = ReplacementFailure.cancelled
+            if let engine, case .fail(let reason) = Self.step(for: engine).0 { failure = reason }
+            send(.replacementFailed(failure))
+        }
         isReplacing = false
         engine?.pictureInPictureActive = false
         if let move, let target = move.target {
@@ -359,30 +379,31 @@ extension PictureInPictureSession: @preconcurrency AVPictureInPictureControllerD
     public func pictureInPictureControllerWillStartPictureInPicture(_ controller: AVPictureInPictureController) {
         isActive = true
         engine?.pictureInPictureActive = true
-        eventSubject.send(.willStart)
+        send(.willStart)
     }
 
     public func pictureInPictureControllerDidStartPictureInPicture(_ controller: AVPictureInPictureController) {
-        eventSubject.send(.didStart)
+        send(.didStart)
     }
 
     public func pictureInPictureController(_ controller: AVPictureInPictureController,
                                            failedToStartPictureInPictureWithError error: Error) {
         windowClosed()
-        eventSubject.send(.failedToStart(error.localizedDescription))
+        send(.failedToStart(error.localizedDescription))
     }
 
     public func pictureInPictureControllerWillStopPictureInPicture(_ controller: AVPictureInPictureController) {
         #if os(macOS)
         // Cleared any later, the layout change crashes PIPAgent (AE#1201).
         engine?.pictureInPictureActive = false
+        move?.target?.pictureInPictureActive = false
         #endif
-        eventSubject.send(.willStop)
+        send(.willStop)
     }
 
     public func pictureInPictureControllerDidStopPictureInPicture(_ controller: AVPictureInPictureController) {
         windowClosed()
-        eventSubject.send(.didStop)
+        send(.didStop)
     }
 
     public func pictureInPictureController(

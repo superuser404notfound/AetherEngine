@@ -98,7 +98,7 @@ public final class SoftwarePiPSource {
         guard madeController, let controller else { return }
         controller.stopPictureInPicture()
         // See `PictureInPictureSession.stop()`.
-        if engine?.isBackgrounded ?? true { controller.contentSource = nil }
+        if engine?.appIsInBackground ?? true { controller.contentSource = nil }
         #endif
     }
 
@@ -136,6 +136,16 @@ public final class SoftwarePiPSource {
     }
 
     #if canImport(AVKit) && !os(watchOS)
+    #if os(macOS)
+    /// A `PictureInPictureSession` put this layer into a window it opened earlier. `known` are the windows
+    /// from before that, so the engine can tell which one is the PiP window.
+    func followWindow(knownBefore known: NSHashTable<NSWindow>) {
+        windowsBeforeController = known
+        engine?.pictureInPictureAreaTracker?.stop()
+        engine?.updatePictureInPictureTracking()
+    }
+    #endif
+
     /// Keep a `PictureInPictureSession`'s window up to date. Not `madeController`: that window outlives
     /// this source.
     func invalidatesPlaybackState(of controller: AVPictureInPictureController) { self.controller = controller }

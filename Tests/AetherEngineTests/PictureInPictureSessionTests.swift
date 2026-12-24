@@ -65,8 +65,9 @@ struct PictureInPictureSessionTests {
         await mainTurns()
         #expect(recorder.events == [.willStart, .replacementStarted])
 
+        engine.playbackBackend = .software
         engine.hasFirstFrameReadyForDisplay = true
-        try await waitFor { recorder.events.last == .replaced(engine.videoRoute) }
+        try await waitFor { recorder.events.last == .replaced(.software) }
         #expect(!session.isReplacing)
     }
 
@@ -84,6 +85,7 @@ struct PictureInPictureSessionTests {
 
         engine.stopInternal()
         engine.stopInternal(finalTeardown: true)
+        await mainTurns()
         #expect(recorder.events.suffix(2) == [.replacementStarted, .replacementFailed(.cancelled)])
 
         session.pictureInPictureControllerDidStopPictureInPicture(controller)
@@ -195,7 +197,9 @@ struct PictureInPictureSessionTests {
         #expect(engine.keepForPictureInPicture(host))
         #expect(host.avPlayer.isMuted)
         // A second one never reached the window.
-        #expect(!engine.keepForPictureInPicture(NativeAVPlayerHost()))
+        let second = NativeAVPlayerHost()
+        second.avPlayer.replaceCurrentItem(with: AVPlayerItem(url: URL(fileURLWithPath: "/dev/null")))
+        #expect(!engine.keepForPictureInPicture(second))
         engine.hasFirstFrameReadyForDisplay = true
         try await waitFor { engine.pictureInPictureOutgoingHost == nil }
         #expect(host.avPlayer.currentItem == nil)
@@ -204,6 +208,55 @@ struct PictureInPictureSessionTests {
         #expect(engine.keepForPictureInPicture(host))
         engine.pictureInPictureActive = false
         #expect(engine.pictureInPictureOutgoingHost == nil)
+
+        // The host's own controller: a failed load closes the window as before.
+        host.avPlayer.replaceCurrentItem(with: AVPlayerItem(url: URL(fileURLWithPath: "/dev/null")))
+        engine.pictureInPictureActive = true
+        #expect(engine.keepForPictureInPicture(host))
+        engine.state = .error("gone")
+        try await waitFor { engine.pictureInPictureOutgoingHost == nil }
+
+        host.avPlayer.replaceCurrentItem(with: AVPlayerItem(url: URL(fileURLWithPath: "/dev/null")))
+        #expect(engine.keepForPictureInPicture(host))
+        engine.stopInternal(finalTeardown: true)
+        #expect(engine.pictureInPictureOutgoingHost == nil)
+    }
+
+    @Test("a second load before the first one mounted still finds the item in the window")
+    func secondLoadKeepsItem() throws {
+        let engine = try AetherEngine()
+        let host = NativeAVPlayerHost()
+        host.avPlayer.replaceCurrentItem(with: AVPlayerItem(url: URL(fileURLWithPath: "/dev/null")))
+        engine.nativeHost = host
+        engine.pictureInPictureActive = true
+        engine.playbackBackend = .native
+        engine.stopInternal(keepNativeHost: true, keepCurrentItem: true)
+        #expect(engine.playbackBackend == .none)
+        #expect(engine.pictureInPictureHoldsNativeItem)
+
+        engine.pendingInPlaceItemHandover = false
+        engine.endCancelledGeneration(engine.loadGeneration)
+        #expect(host.avPlayer.currentItem != nil)
+        engine.pictureInPictureActive = false
+        #expect(!engine.pictureInPictureHoldsNativeItem)
+    }
+
+    @Test("a stopped or cancelled next engine ends the move")
+    func nextEngineGoesIdle() async throws {
+        let controller = try #require(controller)
+        let old = try AetherEngine(), next = try AetherEngine()
+        give(old, picture: true)
+        let session = Session(engine: old)
+        session.pictureInPictureControllerWillStartPictureInPicture(controller)
+        // Idle because the load has not started yet is no reason to give up.
+        let move = Task { try await session.moveContent(to: next) }
+        try await waitFor { next.pictureInPictureActive }
+        await mainTurns()
+        #expect(next.pictureInPictureActive)
+        next.stop()
+        await #expect(throws: Session.ReplacementFailure.cancelled) { try await move.value }
+        #expect(session.engine === old)
+        #expect(!next.pictureInPictureActive)
     }
     #endif
 
