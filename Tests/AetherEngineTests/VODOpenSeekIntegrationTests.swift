@@ -121,9 +121,22 @@ struct VODOpenSeekIntegrationTests {
         engine.togglePlayPause()
         try await Task.sleep(for: NativeAVPlayerHost.transportRestartHold * 2)
         #expect(engine.state == .paused && player.rate == 0)
+        #expect(host.timeControlStatus == .paused && !engine.playIntentMirror.get())
+
+        // The other ways to stop inside the hold: a rate of 0, and the system taking the audio.
+        for stop in [{ engine.setRate(0) }, { engine.noteOutputRouteRemoved() }] {
+            engine.play()
+            try await waitFor { host.timeControlStatus == .playing && engine.state == .playing }
+            host.restartTransport()
+            #expect(host.isRestartingTransport)
+            stop()
+            try await Task.sleep(for: NativeAVPlayerHost.transportRestartHold * 2)
+            #expect(engine.state == .paused && player.rate == 0)
+            #expect(!engine.playIntentMirror.get())
+        }
 
         engine.play()
-        try await waitFor { player.timeControlStatus == .playing }
+        try await waitFor { host.timeControlStatus == .playing }
         host.restartTransport()
         await engine.seek(to: 12)
         try await waitFor { engine.state == .playing && engine.currentTime > 12.5 }

@@ -1899,7 +1899,6 @@ extension AetherEngine {
         host.$timeControlStatus
             .sink { [weak self, weak host] status in
                 guard let self = self else { return }
-                if status == .paused, host?.isRestartingTransport == true { return }
                 // #93 residual: during active stall recovery AVPlayer can drop a SPURIOUS .paused
                 // (rate 0, no wait reason, no user action). Latching it kills both recovery paths,
                 // so re-assert play() within the bounded window instead (see stallRecoveryWindowUntil).

@@ -124,7 +124,7 @@ struct VideoProgressTests {
                 let picture = (t / interval + 0.000001).rounded(.down) * interval
                 let fresh = picture == frames.frameTime ? nil : picture
                 _ = frames.observe(frame: fresh, clock: t, now: t, eligible: true, frameDuration: duration)
-                if let fresh { cadence.observe(frame: fresh, now: t, frameDuration: duration) }
+                if let fresh { cadence.observe(frame: fresh, now: t, previousSampleAt: t - 0.05, frameDuration: duration) }
                 guard tick.isMultiple(of: 2) else { continue }
                 let stalled = frames.isStalled(at: t, lastSampleAt: t, frameDuration: duration)
                 if let action = presentation.observe(clock: t, now: t, eligible: true,
@@ -159,9 +159,17 @@ struct VideoProgressTests {
         for duration in [0.2, nil] as [Double?] {
             var run = CadenceRun()
             run.play(seconds: 10, interval: 0.05, duration: 1 / 29.97)
+            run.seek()
             run.play(seconds: 20, interval: 0.2, duration: duration)
             #expect(run.actions.isEmpty)
         }
+        // A screen recording that goes from motion to slides, with no seek in between.
+        var recording = CadenceRun()
+        recording.play(seconds: 10, interval: 1 / 29.97, duration: 1 / 29.97)
+        recording.seek()
+        recording.play(seconds: 5, interval: 1 / 29.97, duration: 1 / 29.97)
+        recording.play(seconds: 20, interval: 0.5, duration: 1 / 29.97)
+        #expect(recording.actions.isEmpty)
         for fps in [23.976, 25, 29.97, 59.94] {
             var run = CadenceRun()
             run.play(seconds: 30, interval: 1 / fps, duration: 1 / fps)
@@ -171,13 +179,47 @@ struct VideoProgressTests {
 
     @Test("a hitch or two in normal output is not a keyframe cadence (AE#1346)")
     func isolatedHitches() {
-        var cadence = VideoCadenceProgress()
-        var t = 0.0
+        var cadence = steadyCadence()
+        var t = 100.0
         for step in 0..<400 {
             t += step % 20 < 2 ? 0.4 : 0.05
-            cadence.observe(frame: t, now: t, frameDuration: 0.04)
+            cadence.observe(frame: t, now: t, previousSampleAt: t - 0.05, frameDuration: 0.04)
             #expect(!cadence.isSparse)
         }
+    }
+
+    @Test("a sampler held up by a busy main thread does not make healthy output look sparse (AE#1346)")
+    func lateSampler() {
+        for (previous, sparse) in [(0.22, false), (0.05, true)] {
+            var cadence = steadyCadence()
+            for step in 0..<40 {
+                let t = 100 + Double(step) * 0.22
+                cadence.observe(frame: t, now: t, previousSampleAt: t - previous, frameDuration: 0.04)
+            }
+            #expect(cadence.isSparse == sparse)
+        }
+    }
+
+    @Test("a new seek gives the repair its attempts back (AE#1346)")
+    func seekRearmsRepair() {
+        var run = CadenceRun()
+        run.play(seconds: 10, interval: 1 / 29.97, duration: 1 / 29.97)
+        run.seek()
+        run.play(seconds: 20, interval: 0.4, duration: 1 / 29.97)
+        #expect(run.actions == [.nudge, .reload])
+        run.seek(); run.presentation.rearm()
+        run.play(seconds: 5, interval: 0.4, duration: 1 / 29.97)
+        #expect(run.actions == [.nudge, .reload, .nudge])
+    }
+
+    private func steadyCadence() -> VideoCadenceProgress {
+        var cadence = VideoCadenceProgress()
+        for step in 0..<40 {
+            let t = Double(step) * 0.05
+            cadence.observe(frame: t, now: t, previousSampleAt: t - 0.05, frameDuration: 0.04)
+        }
+        cadence.interrupt()
+        return cadence
     }
 
     private func warmed() -> VideoFrameProgress {

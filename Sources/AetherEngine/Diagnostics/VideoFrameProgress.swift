@@ -12,6 +12,8 @@ struct VideoPresentationProgress {
     private var lastObservation: Double?
     private(set) var attempts = 0
 
+    mutating func rearm() { attempts = 0; suspectClock = nil; suspectAt = nil }
+
     mutating func observe(clock: Double, now: Double, eligible: Bool,
                           missingVideo: Bool, frameDuration: Double?,
                           hasHealthyVideo: Bool = true) -> Action? {
@@ -113,34 +115,44 @@ struct VideoFrameProgress {
 struct VideoCadenceProgress {
     /// Pictures in a row that each came alone before the output counts as sparse.
     static let sparseRun = 3
-    /// Closely spaced pictures in a row that prove this source has a normal cadence to lose.
+    /// Closely spaced pictures in a row that show the output is running normally.
     static let steadyRun = 20
     private var steady = 0
     private var lone = 0
+    /// The source has shown a normal cadence, so there is one to lose.
     private var hasBeenSteady = false
+    /// Normal since the last seek or pause. Few pictures after that are the source's own (a slide in a
+    /// screen recording), not the state a seek leaves behind.
+    private var steadySinceInterrupt = false
     private var last: (frame: Double, at: Double)?
 
-    var isSparse: Bool { hasBeenSteady && lone >= Self.sparseRun }
+    var isSparse: Bool { hasBeenSteady && !steadySinceInterrupt && lone >= Self.sparseRun }
 
     /// A seek, pause or detached output. What the source has shown so far still counts.
-    mutating func interrupt() { steady = 0; lone = 0; last = nil }
+    mutating func interrupt() { steady = 0; lone = 0; last = nil; steadySinceInterrupt = false }
 
-    /// Only for a picture that was not there at the previous sample.
-    mutating func observe(frame: Double, now: Double, frameDuration: Double?) {
+    /// Only for a picture that was not there at the previous sample, taken at `previousSampleAt`.
+    mutating func observe(frame: Double, now: Double, previousSampleAt: Double?, frameDuration: Double?) {
         // Without a known rate, few pictures may simply be what the source has.
         guard frame.isFinite, now.isFinite,
-              let frameDuration, frameDuration.isFinite, frameDuration > 0 else { interrupt(); return }
+              let frameDuration, frameDuration.isFinite, frameDuration > 0 else {
+            steady = 0; lone = 0; last = nil
+            return
+        }
         defer { last = (frame, now) }
         guard let last else { return }
         guard frame > last.frame, now > last.at else { steady = 0; lone = 0; return }
-        // Media and wall time both: a late sampling tick or a faster playback rate widens only one.
         let threshold = Swift.max(0.2, 5 * frameDuration) - 0.001
-        if frame - last.frame >= threshold, now - last.at >= threshold {
-            lone += 1; steady = 0
-        } else {
+        guard frame - last.frame >= threshold, now - last.at >= threshold else {
             lone = 0; steady += 1
-            if steady >= Self.steadyRun { hasBeenSteady = true }
+            if steady >= Self.steadyRun { hasBeenSteady = true; steadySinceInterrupt = true }
+            return
         }
+        steady = 0
+        // A busy main thread samples late and jumps over pictures that were there. Only a look shortly
+        // before, which found nothing new, shows that this one came alone.
+        guard let previousSampleAt, now - previousSampleAt <= threshold / 2 else { lone = 0; return }
+        lone += 1
     }
 }
 

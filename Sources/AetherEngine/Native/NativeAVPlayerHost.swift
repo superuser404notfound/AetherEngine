@@ -442,6 +442,7 @@ final class NativeAVPlayerHost {
     private var videoFrameSummaryAt: Double?
     private var videoPresentation = VideoPresentationProgress()
     private var videoCadence = VideoCadenceProgress()
+    private var videoCadenceRepaired = false
     /// AE#1346: the engine holds the player for a moment (`restartTransport`). Not a pause anyone made.
     private(set) var isRestartingTransport = false
     private var transportRestartTask: Task<Void, Never>?
@@ -1068,6 +1069,8 @@ final class NativeAVPlayerHost {
                 guard let self, self.sessionID == sid else { return }
                 // AE#287: swallow the pause AVPlayer takes while a premature-end recovery re-seeks.
                 if status == .paused, self.prematureEndRecoveryInFlight { return }
+                // AE#1346: the hold's own pause. Whatever ends the hold publishes the status it leaves.
+                if status == .paused, self.isRestartingTransport { return }
                 self.waitingReason = waitingReason.map(AVPlayer.WaitingReason.init(rawValue:))
                 self.timeControlStatus = status
                 self.startLiveJoinImmediatelyIfHolding(waitingReason: reason)
@@ -2594,6 +2597,24 @@ final class NativeAVPlayerHost {
         isRestartingTransport = false
     }
 
+    /// The system takes the audio (interruption, headphones pulled) while the hold has the player at
+    /// rate 0. AVPlayer has nothing left to pause then, so the hold becomes the pause it would have made.
+    func turnTransportRestartIntoPause() {
+        guard isRestartingTransport else { return }
+        endTransportRestart()
+        timeControlStatus = avPlayer.timeControlStatus
+    }
+
+    /// A pause that lands in the hold moves no status on AVPlayer, so nothing else would report it.
+    /// On the next turn, like the KVO path, so the caller's own state write comes first.
+    private func publishPauseAfterHold() {
+        let sid = sessionID
+        Task { @MainActor [weak self] in
+            guard let self, self.sessionID == sid, !self.isRestartingTransport else { return }
+            self.timeControlStatus = self.avPlayer.timeControlStatus
+        }
+    }
+
     func play() {
         endTransportRestart()
         // Set intent before play() so readyToPlay observer can re-assert if the replaceCurrentItem swap swallowed it.
@@ -2603,7 +2624,7 @@ final class NativeAVPlayerHost {
     }
 
     func pause() {
-        endTransportRestart()
+        if isRestartingTransport { endTransportRestart(); publishPauseAfterHold() }
         playIntent = false
         avPlayer.pause()
     }
@@ -2854,6 +2875,11 @@ final class NativeAVPlayerHost {
     @discardableResult
     func seek(to seconds: Double, deadlineSeconds: Double?, opensLanding: Bool = true) async -> Bool {
         if isRestartingTransport { play() }
+        if opensLanding, videoCadenceRepaired {
+            // The hold worked or the viewer moved on: a new seek can bring the state back at once.
+            videoCadenceRepaired = false
+            videoPresentation.rearm()
+        }
         let target = CMTime(seconds: seconds, preferredTimescale: 600)
         noteSeekLanding(seconds)
         if opensLanding {
@@ -3009,7 +3035,7 @@ final class NativeAVPlayerHost {
     }
 
     func setRate(_ value: Float) {
-        endTransportRestart()
+        if isRestartingTransport { endTransportRestart(); if value == 0 { publishPauseAfterHold() } }
         // Non-zero rate counts as play intent (must survive replaceCurrentItem swap like play() does).
         playIntent = (value != 0)
         // #436: `play()` is rate 1.0 by definition, and it is re-issued from paths no client can see:
@@ -3184,6 +3210,7 @@ final class NativeAVPlayerHost {
         }
         if let action, sessionContract.nativeVideoFrameRecovery {
             if stalled || sparse { videoFrameProgress.beginRecovery() }
+            if sparse { videoCadenceRepaired = true }
             onVideoPresentationRecovery?(action, clock, sparse && isVideoReadyForDisplay)
         }
     }
@@ -3231,13 +3258,15 @@ final class NativeAVPlayerHost {
         if let previous = videoFrameSampleAt, now - previous > 0.25 {
             EngineLog.emit("[NativeVideoFrames] event=observer_delay sid=\(session) age=\(String(format: "%.3f", now - previous)) kind=sampling_delay", category: .engine)
             videoFrameProgress.reset()
-            videoCadence.interrupt()
         }
+        let previousSampleAt = videoFrameSampleAt
         videoFrameSampleAt = now
         let duration = detectedVideoFrameRate.flatMap { $0 > 0 ? 1 / $0 : nil }
         let event = videoFrameProgress.observe(frame: frame, clock: currentTime, now: now,
                                                 eligible: eligible, frameDuration: duration)
-        if let frame { videoCadence.observe(frame: frame, now: now, frameDuration: duration) }
+        if let frame {
+            videoCadence.observe(frame: frame, now: now, previousSampleAt: previousSampleAt, frameDuration: duration)
+        }
         if let event {
             let phase: String, age: Double, advance: Double
             switch event {
@@ -3297,6 +3326,7 @@ final class NativeAVPlayerHost {
         if !inPlaceSwap {
             videoPresentation = VideoPresentationProgress()
             videoCadence = VideoCadenceProgress()
+            videoCadenceRepaired = false
             hasPresentedVideo = false
         }
         layerReadyObservation?.invalidate()
