@@ -81,6 +81,13 @@ the public-API contract.
   to decode the TrueHD track, but a second before the server was back, so the title ended with an error. The rebuild
   now waits for the server. Reported by Tchet with a log that showed the order.
 
+- **A backward seek before a late-starting audio track lands where the track begins.** AVPlayer does not land a seek
+  where only the picture has media, so a seek to 0 on an AC-3 dub whose first packet is at 16.91 s completed at 16.91 s.
+  The recovery read that as a seek that never arrived, held the clock at 0 and reported a stall after 16 s while the
+  item played on. Measured on 2026-12-13 on a MacBook Pro (M5 Pro). The session now keeps the late audio starts its
+  producers measured, across producer restarts, and such a seek finalizes there. With `retainsSessionCacheAfterStop`
+  they travel with the parked segments. Covered by `SeekLateAudioStartTests`.
+
 - **A decoded title loaded right over a bitstream title gets the old sample rate back (tvOS, experimental).** Without
   a `stop()` in between, the output stayed at the bitstream's rate, up to 192 kHz, and tvOS resampled the sound.
 

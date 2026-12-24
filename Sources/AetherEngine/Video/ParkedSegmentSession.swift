@@ -37,6 +37,9 @@ final class ParkedSegmentSession: @unchecked Sendable {
     let segments: SegmentCache.ParkedSegments
     let epochAxis: EpochAxisTable
     let playlistShiftSeconds: Double
+    /// Where the parked session's audio began well after its picture. The adopting producer starts past
+    /// that stretch and never measures it, so a seek back into it would not know where it lands.
+    let lateAudioStarts: [HLSSegmentProducer.LateAudioStart]
     /// What the parked session's readers harvested of the embedded subtitles. The adopting pump
     /// starts past the parked segments and never reads that span, so without it every embedded cue
     /// there was missing (measured: none between the resume point and the pump's start). In RAM
@@ -63,13 +66,15 @@ final class ParkedSegmentSession: @unchecked Sendable {
     private var released = false
 
     init(key: Key, plan: [HLSVideoEngine.Segment], segments: SegmentCache.ParkedSegments,
-         epochAxis: EpochAxisTable, playlistShiftSeconds: Double, subtitles: SubtitlePacketStore,
+         epochAxis: EpochAxisTable, playlistShiftSeconds: Double,
+         lateAudioStarts: [HLSSegmentProducer.LateAudioStart] = [], subtitles: SubtitlePacketStore,
          unindexedSource: UnindexedSource? = nil, markerFD: Int32) {
         self.key = key
         self.plan = plan
         self.segments = segments
         self.epochAxis = epochAxis
         self.playlistShiftSeconds = playlistShiftSeconds
+        self.lateAudioStarts = lateAudioStarts
         self.subtitles = subtitles
         self.unindexedSource = unindexedSource
         self.markerFD = markerFD

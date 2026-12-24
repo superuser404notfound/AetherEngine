@@ -727,6 +727,30 @@ final class HLSSegmentProducer: @unchecked Sendable {
         packetCounterLock.unlock()
     }
 
+    /// A producer whose audio begins well after its picture, both on the item axis in seconds.
+    struct LateAudioStart: Equatable, Sendable {
+        /// The shortest gap that counts. A restart's audio begins within a frame or two of its video.
+        static let minimumGapSeconds = 0.75
+        let videoSeconds: Double
+        let audioSeconds: Double
+
+        init?(videoSeconds: Double, audioSeconds: Double) {
+            guard videoSeconds.isFinite, audioSeconds.isFinite,
+                  audioSeconds - videoSeconds > Self.minimumGapSeconds else { return nil }
+            self.videoSeconds = videoSeconds
+            self.audioSeconds = audioSeconds
+        }
+
+        /// Whether `target` lies in the stretch where this producer has a picture and no audio yet.
+        func covers(_ target: Double, tolerance: Double = minimumGapSeconds) -> Bool {
+            videoSeconds <= target + tolerance && target < audioSeconds - tolerance
+        }
+    }
+
+    /// Fires on the pump when the audio gate opens on a track that starts late. AVPlayer lands a seek
+    /// before `audioSeconds` there, not at the target. Set once before `start()`.
+    var onLateAudioStart: (@Sendable (LateAudioStart) -> Void)?
+
     /// PTS of first kept video packet (AV_PKT_FLAG_KEY); used to drop HEVC RASL leading B-frames (open-GOP CRA).
     private var firstActualVideoPts: Int64 = Int64.min
     private var loggedFirstLeadingDrop: Bool = false
@@ -4966,6 +4990,16 @@ final class HLSSegmentProducer: @unchecked Sendable {
                             ? Double(gapInAudioTb) * Double(audioTb.num) * 1000.0 / Double(audioTb.den)
                             : 0
                         self.setLastAVGapMs(gapMs)
+                        if audioTb.den > 0, sourceVideoTimeBase.den > 0, firstActualVideoDts != Int64.min {
+                            let audioTicks = SourceTimestampBounds.difference(firstActualAudioDts, audioShiftPts)
+                            let videoTicks = SourceTimestampBounds.difference(firstActualVideoDts, videoShiftPts)
+                            if let late = LateAudioStart(
+                                videoSeconds: Double(videoTicks) * Double(sourceVideoTimeBase.num)
+                                    / Double(sourceVideoTimeBase.den),
+                                audioSeconds: Double(audioTicks) * Double(audioTb.num) / Double(audioTb.den)) {
+                                self.onLateAudioStart?(late)
+                            }
+                        }
                         EngineLog.emit(
                             "[HLSSegmentProducer] audio gate open: "
                             + "actual=\(firstActualAudioDts) "
