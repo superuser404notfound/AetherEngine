@@ -3175,7 +3175,7 @@ The session log says so once per session. Playback itself is unaffected.
 
 ## LoadOptions
 
-All fields default to safe values; the tables below are the full set. Options with a longer contract have a details section after the tables. More depth on the media-related ones is in [formats.md](formats.md#wireless-airplay-86-227).
+All fields default to safe values; the tables below are the full set. Options with a longer contract have a details section after the tables. More depth on the media-related ones is in [formats.md](formats.md).
 
 Every field is a `var`. All but three are also `init` parameters. The three exceptions are `sourceDiagnosticsContext`, `softwareDVRRetention` and `liveDVRByteBudget`: set them as properties after `LoadOptions(...)`.
 
