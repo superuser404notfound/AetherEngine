@@ -425,6 +425,25 @@ struct LiveLoopbackRecoveryTests {
                 "no second catch-up jump after fresh segments arrive. \(summary)")
     }
 
+    @Test("AE#1304: a bursting source's catch-up target sits behind the HOLD-BACK it is served")
+    func targetUsesBurstHoldBack() async throws {
+        let bytes = try LiveLoopbackFLVFixture.data()
+        // Quiet once its connect backlog landed, so the first serve takes it as bursting.
+        let feed = StagedFeed(bytes: bytes,
+                              initialLimit: LiveLoopbackFLVFixture.byteOffset(in: bytes, atSeconds: 28))
+        let engine = try AetherEngine()
+        defer { feed.close(); engine.stop() }
+        var options = LoadOptions(isLive: true)
+        options.suppressDisplayCriteria = true
+        try await engine.load(source: .custom(feed, formatHint: "flv"), options: options)
+        try await waitFor { engine.nativeVideoSession?.provider?.burstHoldbackSeconds != nil }
+        let served = try #require(engine.nativeVideoSession?.provider?.burstHoldbackSeconds)
+        let resident = try #require(engine.residentLiveRangeSessionSeconds())
+        let target = try #require(engine.liveCatchUpTarget(after: resident.lowerBound))
+        #expect(abs(target - (resident.upperBound - served)) < 0.001,
+                "target=\(target) resident=\(resident) served=\(served)")
+    }
+
     @Test("AE#1304: an outage swap that beat its backlog still catches up once the new item plays")
     func outageSwapBeforeBacklog() async throws {
         let bytes = try LiveLoopbackFLVFixture.data()

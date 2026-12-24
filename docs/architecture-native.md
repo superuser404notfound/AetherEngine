@@ -1219,7 +1219,7 @@ Measured: [measurements.md › Live join: a connect backlog on a raw stream](mea
 
 A live session on the loopback with no DVR window moves back up to the live point after a stall or a source outage (AE#1304). A source that pauses and then hands over its backlog at once would otherwise leave the picture the length of the pause further behind after every interruption. The software route has done the same since #882 ([architecture-software.md › Live audio look-ahead and edge rebuffer](architecture-software.md#live-audio-look-ahead-and-edge-rebuffer)).
 
-The target is `LiveReloadPolicy.catchUpTarget`: the producer's newest complete segment minus the playlist's `HOLD-BACK` (`LiveEdgePolicy.holdBackSeconds`, with `liveEdgeCushionSeconds` when it is deeper), never below the oldest resident segment.
+The target is `LiveReloadPolicy.catchUpTarget`: the producer's newest complete segment minus the playlist's `HOLD-BACK` (`LiveEdgePolicy.holdBackSeconds`, with `liveEdgeCushionSeconds` or the burst holdback when that is deeper), never below the oldest resident segment.
 
 A target less than one target duration ahead of the playhead means no move. A viewer at the edge sits between `HOLD-BACK` and `HOLD-BACK` plus one segment behind the producer, so a smaller gap is that sawtooth and not a backlog. The same margin keeps an outage swap from replaying: AVPlayer joins at a segment start, at most one segment before the target. The software route holds the same band (`SoftwareLiveHoldback.resumeCatchUpSpanSeconds`).
 
