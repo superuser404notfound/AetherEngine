@@ -1516,6 +1516,9 @@ public final class AetherEngine: ObservableObject {
     #if canImport(AVKit) && !os(watchOS)
     /// AE#1334: the host's window that lives across loads, when it uses one.
     weak var pictureInPictureSession: PictureInPictureSession?
+    /// The same one while its window is open, held so that the did-stop arrives after the host let go of
+    /// it. Without it the flag stays up on a reused engine.
+    var openPictureInPictureSession: PictureInPictureSession?
     #endif
     /// AE#1334: the native host whose picture an open PiP window still shows while a software session
     /// comes up. iOS closes the window 20 ms after its player loses the item (iPhone, iOS 27).

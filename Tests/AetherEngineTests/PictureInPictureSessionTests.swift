@@ -71,6 +71,38 @@ struct PictureInPictureSessionTests {
         #expect(!session.isReplacing)
     }
 
+    @Test("a window that opens in the middle of a load gets the next picture")
+    func opensDuringLoad() async throws {
+        let controller = try #require(controller)
+        let engine = try AetherEngine()
+        give(engine, picture: true)
+        let session = Session(engine: engine)
+        let recorder = Recorder(session)
+        engine.stopInternal()
+        engine.state = .loading
+        session.pictureInPictureControllerWillStartPictureInPicture(controller)
+        give(engine, picture: true)
+        try await waitFor { recorder.events.count == 3 }
+        #expect(recorder.events.prefix(2) == [.willStart, .replacementStarted])
+        #expect(session.content?.layer === engine.softwarePiPSource?.layer)
+    }
+
+    @Test("a session the host lets go of still hears its window close")
+    func releasedWithOpenWindow() throws {
+        let controller = try #require(controller)
+        let engine = try AetherEngine()
+        weak var released: PictureInPictureSession?
+        do {
+            let session = Session(engine: engine)
+            session.pictureInPictureControllerWillStartPictureInPicture(controller)
+            released = session
+        }
+        #expect(engine.pictureInPictureActive)
+        try #require(released).pictureInPictureControllerDidStopPictureInPicture(controller)
+        #expect(!engine.pictureInPictureActive)
+        #expect(engine.openPictureInPictureSession == nil)
+    }
+
     @Test("a failed load reports it, a final stop cancels, a closed window clears the flag")
     func failures() async throws {
         let controller = try #require(controller)

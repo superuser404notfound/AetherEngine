@@ -790,7 +790,7 @@ Playlists, command interception and several engines in one process: [api.md › 
 
 ```swift
 let pip = PictureInPictureSession(engine: player)   // one per player screen, keep it
-pip.canStartAutomaticallyFromInline = true          // iOS: open when the viewer leaves the app
+pip.canStartAutomaticallyFromInline = true          // iOS: open on leaving the app, also from a small player
 pip.onRestoreUserInterface = { done in showPlayer(); done(true) }
 
 pip.$isPossible        // show the button

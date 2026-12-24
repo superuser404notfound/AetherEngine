@@ -63,7 +63,8 @@ public final class PictureInPictureSession: NSObject {
     /// another load in the open window, and call `stop()` when giving up.
     public var closesWindowOnFailedReplacement = true
     #if os(iOS)
-    /// Open the window when the viewer leaves the app while the player is on screen.
+    /// Open the window when the viewer leaves the app, also from a player that does not fill the screen.
+    /// For one that fills the width iOS opens it either way (iPhone, iOS 27).
     public var canStartAutomaticallyFromInline = false {
         didSet { controller?.canStartPictureInPictureAutomaticallyFromInline = canStartAutomaticallyFromInline }
     }
@@ -238,8 +239,10 @@ public final class PictureInPictureSession: NSObject {
     private func follow(_ next: AetherEngine) {
         if let engine, engine !== next, engine.pictureInPictureSession === self {
             engine.pictureInPictureSession = nil
+            engine.openPictureInPictureSession = nil
             engine.pictureInPictureActive = false
         }
+        if isActive { next.openPictureInPictureSession = self }
         engine = next
         next.pictureInPictureSession = self
         engineSubscription = changes(of: next).sink { [weak self] in self?.settle() }
@@ -362,6 +365,7 @@ public final class PictureInPictureSession: NSObject {
         }
         isReplacing = false
         engine?.pictureInPictureActive = false
+        engine?.openPictureInPictureSession = nil
         if let move, let target = move.target {
             // Nothing left to keep open: the host still wants the session on the next engine.
             target.pictureInPictureActive = false
@@ -378,8 +382,14 @@ public final class PictureInPictureSession: NSObject {
 extension PictureInPictureSession: @preconcurrency AVPictureInPictureControllerDelegate {
     public func pictureInPictureControllerWillStartPictureInPicture(_ controller: AVPictureInPictureController) {
         isActive = true
+        engine?.openPictureInPictureSession = self
         engine?.pictureInPictureActive = true
         send(.willStart)
+        // Opened in the middle of a load, whose teardown ran before there was a window to tell.
+        if engine?.state == .loading, !isReplacing {
+            isReplacing = true
+            send(.replacementStarted)
+        }
     }
 
     public func pictureInPictureControllerDidStartPictureInPicture(_ controller: AVPictureInPictureController) {

@@ -2349,7 +2349,7 @@ engine.releaseOutgoingPicture()   // once the fade is done
 | `moveContent(to:)` | `async throws`. Hands the window to another engine, see below. |
 | `onRestoreUserInterface` | Called when the viewer returns to the app from the window. Bring the player back and call the closure once. |
 | `closesWindowOnFailedReplacement` | Default true. With false the window stays open after a failed load, so you can try another. Call `stop()` when giving up. |
-| `canStartAutomaticallyFromInline` | iOS, default false. Opens the window when the viewer leaves the app. |
+| `canStartAutomaticallyFromInline` | iOS, default false. Opens the window when the viewer leaves the app, also from a player that does not fill the screen. For a player that fills the width iOS opened it with false too (iPhone, iOS 27). |
 
 **Events.** `willStart`, `didStart`, `failedToStart`, `willStop` and `didStop` are AVKit's. The other three are about the picture in an open window:
 
