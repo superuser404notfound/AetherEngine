@@ -10,6 +10,10 @@ the public-API contract.
 
 ## [Unreleased]
 
+_Nothing yet._
+
+## [7.86.0] - 2026-12-24
+
 ### Added
 
 - **`PictureInPictureSession` keeps one Picture in Picture window open across items (AE#1334, requested by
