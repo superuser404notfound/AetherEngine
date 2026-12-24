@@ -5109,7 +5109,7 @@ final class SoftwarePlaybackHost {
                 guard isPlaying() || rebuffering else { return }
                 action = AudioLookaheadPolicy.directLiveClockAction(
                     rebuffering: rebuffering,
-                    clockRunning: aOut.rate != 0,
+                    clockRunning: aOut.isCommandedToRun,
                     lastFedAudioPTS: lastEnqueuedAudioPtsSec,
                     clockSeconds: aOut.currentTimeSeconds,
                     sourceDry: { directLiveSource.packets.queuedPacketCount == 0 })

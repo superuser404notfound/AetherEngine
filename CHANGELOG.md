@@ -81,6 +81,12 @@ the public-API contract.
   to decode the TrueHD track, but a second before the server was back, so the title ended with an error. The rebuild
   now waits for the server. Reported by Tchet with a log that showed the order.
 
+- **A ringless software live session no longer reports a rebuffer while it plays.** AE#1121 pauses the clock when
+  the lead runs out and ends the hold at 2 s of lead. A host `setRate` or `play()` during the hold starts the clock
+  again, and a source that delivers exactly in real time then never builds those 2 s, so `isBuffering` stayed true
+  for the whole session while picture and sound ran on. A running clock at or over the underrun point now ends the
+  hold. Covered by `AudioLookaheadTests`.
+
 - **A decoded title loaded right over a bitstream title gets the old sample rate back (tvOS, experimental).** Without
   a `stop()` in between, the output stayed at the bitstream's rate, up to 192 kHz, and tvOS resampled the sound.
 

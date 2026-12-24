@@ -514,6 +514,14 @@ final class DocumentedConstantsTests: XCTestCase {
         assertDocumented("Readings are throttled to 0.1 s of change.", docs)
     }
 
+    /// docs/architecture-software.md quotes the lead at which a running clock ends a live hold (AE#1121).
+    func testLiveHoldUnderrunPointMatchesDocumentation() throws {
+        XCTAssertEqual(AudioLookaheadPolicy.underrunPauseLeadSeconds, 0.15)
+        let docs = try documentation()
+        assertDocumented("the audio lead falls under `underrunPauseLeadSeconds` (0.15 s)", docs)
+        assertDocumented("ends as soon as the lead is back at the underrun point (0.15 s)", docs)
+    }
+
     private func documentation() throws -> String {
         let root = Self.repoRoot
         guard let readme = try? String(contentsOf: root.appendingPathComponent("README.md"), encoding: .utf8),
