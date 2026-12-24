@@ -571,10 +571,13 @@ extension AetherEngine {
     }
 
     func liveCatchUpTarget(after held: Double) -> Double? {
-        guard shouldCatchUpLive, let duration = nativeVideoSession?.sealedLiveTargetDurationSeconds(),
+        guard shouldCatchUpLive, let session = nativeVideoSession,
+              let duration = session.sealedLiveTargetDurationSeconds(),
               let range = residentLiveRangeSessionSeconds() else { return nil }
+        // The served cushion, not the load option: a bursting source is served a deeper HOLD-BACK, and
+        // an outage swap judged by the shallower one joins behind the held place and replays.
         return LiveReloadPolicy.catchUpTarget(after: held, resident: range, targetDuration: duration,
-                                              cushion: loadedOptions.liveEdgeCushionSeconds)
+                                              cushion: session.servedLiveEdgeCushionSeconds())
     }
 
     // A burst can reach the playlist just after playback rolls. A quiet source gets one segment
@@ -608,8 +611,9 @@ extension AetherEngine {
         // tick can split a delivery burst (5 s target with the producer still cutting).
         guard currentTime - pending.held >= LiveReloadPolicy.stallCatchUpLeadSeconds,
               state == .playing, host.timeControlStatus == .playing,
-              let edge = currentItemLiveEdgeTime, edge > currentTime,
-              let target = liveCatchUpTarget(after: currentTime) else { return }
+              let target = liveCatchUpTarget(after: currentTime), let edge = currentItemLiveEdgeTime,
+              LiveReloadPolicy.catchUpReachesTarget(playhead: currentTime, edge: edge, target: target,
+                                                    targetDuration: duration) else { return }
         pendingLiveCatchUp = nil
         Task { @MainActor [weak self, weak host] in
             guard let self, let host, self.nativeHost === host, host.itemGeneration == pending.item,

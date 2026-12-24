@@ -132,6 +132,12 @@ the public-API contract.
   gave eight channels while asked and two as soon as the preference was cleared. The preference now stays there. Not
   confirmed on the soundbar yet.
 
+- **A live catch-up after an outage swap no longer stops half a second on (AE#1304).** The new item could still
+  have its playlist from before the backlog, and the one catch-up went to the end of that. The engine now waits
+  until the item can move more than one target duration ahead. A swapped item that runs dry first still reports
+  its catch-up as `.outage`. Thanks to @nulltuple. For a source that delivers in bursts, the target now also counts
+  the deeper `HOLD-BACK` it is served, so an outage swap does not replay.
+
 ## [7.85.0] - 2026-12-21
 
 ### Added

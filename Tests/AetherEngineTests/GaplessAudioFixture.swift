@@ -1,17 +1,19 @@
 import Foundation
 
-/// Writes a short sine as a real FLAC file (verbatim subframes, no encoder needed), so a test can
-/// open it with `Demuxer` and drive code that reads a probed stream.
+/// Writes a real FLAC file without an encoder, so a test can open it with `Demuxer` and drive code that
+/// reads a probed stream: a short sine (verbatim subframes), or silence of any length (constant ones).
 enum GaplessAudioFixture {
     static let blockSize = 4096
 
     /// The length is rounded up to whole 4096-sample blocks, so every frame has the STREAMINFO size.
     /// `comments` go into a Vorbis comment block in order ("TITLE=A", "CHAPTER001=00:00:00.000",
     /// "CHAPTER001NAME=Intro"), which FFmpeg reads as tags and chapters.
+    /// `silent` writes constant subframes of zero, about 14 bytes a frame, so a long file costs nothing
+    /// to build. The sine is computed sample by sample in an unoptimised build.
     static func writeFLAC(seconds: Double, sampleRate: Int = 44100, channels: Int = 2,
-                          comments: [String] = []) throws -> URL {
+                          comments: [String] = [], silent: Bool = false) throws -> URL {
         let blocks = max(1, Int((seconds * Double(sampleRate) / Double(blockSize)).rounded(.up)))
-        precondition(blocks < 128, "frame number is written as a single UTF-8 byte")
+        precondition(blocks < 0xD800, "frame number is written as a Unicode scalar")
         precondition((1...8).contains(channels))
         let total = blocks * blockSize
 
@@ -43,9 +45,14 @@ enum GaplessAudioFixture {
         default: preconditionFailure("unsupported fixture rate \(sampleRate)")
         }
         for block in 0..<blocks {
-            var frame = Data([0xFF, 0xF8, 0b1100_0000 | rateCode, UInt8(channels - 1) << 4 | 0b1000, UInt8(block)])
+            var frame = Data([0xFF, 0xF8, 0b1100_0000 | rateCode, UInt8(channels - 1) << 4 | 0b1000])
+            frame.append(contentsOf: String(UnicodeScalar(UInt16(block))!).utf8)  // FLAC codes it like UTF-8
             frame.append(crc8(frame))
             for _ in 0..<channels {
+                if silent {
+                    frame.append(contentsOf: [0x00, 0, 0])  // constant subframe, one 16-bit zero
+                    continue
+                }
                 frame.append(0x02)  // verbatim subframe
                 for i in 0..<blockSize {
                     let t = Double(block * blockSize + i) / Double(sampleRate)

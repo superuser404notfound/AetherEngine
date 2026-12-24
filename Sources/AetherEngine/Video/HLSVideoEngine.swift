@@ -3922,6 +3922,15 @@ public final class HLSVideoEngine: @unchecked Sendable {
         return prov?.sealedLiveTargetDurationSeconds
     }
 
+    /// The cushion the served HOLD-BACK is built from: the host's, or the deeper one of a source that
+    /// delivers in bursts. Nil when neither raises it.
+    func servedLiveEdgeCushionSeconds() -> Double? {
+        restartLock.lock()
+        let prov = provider
+        restartLock.unlock()
+        return prov?.liveEdgeCushionSeconds
+    }
+
     /// A resident segment a scrub still can decode from. Resolving it reads nothing, so an extractor
     /// LRU hit costs no I/O; `makeReader()` maps the segment file rather than reading it into the heap
     /// (audit SEG-2). SegmentCache only ever replaces or unlinks a segment file, never rewrites it in
