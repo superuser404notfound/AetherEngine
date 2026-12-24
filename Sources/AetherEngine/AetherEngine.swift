@@ -4595,7 +4595,7 @@ public final class AetherEngine: ObservableObject {
                     category: .session)
                 if refusedByReceiver { rememberReceiverRefusal(session) }
                 airPlayServedMasterToReceiver = false
-                airPlayWatchesMediaStart = airPlayActive
+                watchMediaStartIfRefusedOutLoud(refusedByReceiver)
                 host.swapItem(url: gateItemURL(mediaURL), startPosition: position)
                 host.play()
                 // The media playlist is the universal-compatible route, so only a dead item ends the
@@ -9737,6 +9737,8 @@ public final class AetherEngine: ObservableObject {
     /// the offer has to be made once and remembered. Per process on purpose: a user who switches the
     /// receiver's output format to HDR gets the offer again on the next launch.
     private var airPlayReceiversRefusingHDRMaster: Set<String> = []
+    /// AE#1356: receivers that failed an item with -11870 this process (`watchMediaStartIfRefusedOutLoud`).
+    private var airPlayReceiversRefusingOutLoud: Set<String> = []
     /// AE#1217 review: receivers that started on an HDR master this process. They keep getting it
     /// in the background, where a refusal could not be repaired, so they keep their subtitle renditions.
     private var airPlayReceiversAcceptingHDRMaster: Set<String> = []
@@ -9759,24 +9761,30 @@ public final class AetherEngine: ObservableObject {
         airPlayProgressWatchdog = nil
         guard airPlayActive, airPlayServedMasterToReceiver || airPlayWatchesMediaStart else { return }
         let servedMaster = airPlayServedMasterToReceiver
-        let baseline = currentTime
-        let receiverRequestsAtArm = nativeVideoSession?.receiverMediaRequestCount ?? 0
+        var baseline = currentTime
+        let receiverRequestsAtArm = servedMaster
+            ? nativeVideoSession?.receiverMediaRequestCount ?? 0 : airPlayRequestsBeforeMedia
         airPlayProgressWatchdog = Task { @MainActor [weak self] in
             // AE#1150: polled instead of one flat wait. A receiver that refuses drops the player to
             // paused at once, so the refusal is called after `refusalGraceSeconds` of that.
-            let armedAt = DispatchTime.now().uptimeNanoseconds
+            var armedAt = DispatchTime.now().uptimeNanoseconds
             var pausedSince: UInt64?
             while true {
                 try? await Task.sleep(nanoseconds: UInt64(AetherEngine.airPlayProgressPollSeconds * 1_000_000_000))
                 guard let self, !Task.isCancelled, self.loadGeneration == gen,
                       self.airPlayActive, self.airPlayServedMasterToReceiver == servedMaster,
                       let host = self.nativeHost else { return }
+                // The media watch outlives a pause and the background, where iOS refuses a start, and counts
+                // anew after them: nothing else would answer for this receiver (AE#1356).
+                if !servedMaster, !host.transportIntentIsPlaying || self.isBackgrounded {
+                    armedAt = DispatchTime.now().uptimeNanoseconds
+                    baseline = self.currentTime
+                    continue
+                }
                 // A paused session gives no verdict: its receiver fetches nothing and its clock stands
                 // still exactly like a refusal, and the fallback would resume it against the viewer's
                 // pause. The rebuild armed this only for an autostart load for the same reason.
                 guard host.transportIntentIsPlaying else { return }
-                // iOS refuses a start from the background, so a still clock there is not the receiver's.
-                if !servedMaster, self.isBackgrounded { return }
                 guard self.airPlayReceiverStartIsJudgeable(host: host) else {
                     EngineLog.emit("[AirPlay] the item failed on this side; no verdict on the playlist the receiver was handed",
                                    category: .engine)
@@ -9837,7 +9845,7 @@ public final class AetherEngine: ObservableObject {
     /// only doubled the wait before the picture appeared, so the honest answer for such a receiver is the
     /// media playlist plus a host telling the user to set the format to HDR or Dolby Vision.
     @MainActor
-    private func handleRefusedAirPlayMaster(_ what: String, position: Double) {
+    private func handleRefusedAirPlayMaster(_ what: String, position: Double, outLoud: Bool = false) {
         guard airPlayActive, airPlayServedMasterToReceiver else { return }
         guard let host = nativeHost, let session = nativeVideoSession,
               let mediaURL = session.mediaPlaylistURL else { return }
@@ -9857,7 +9865,7 @@ public final class AetherEngine: ObservableObject {
         noteSessionLeftPrimaryMaster(session)
         nativeSubtitleRenditionsServed = false
         airPlayServedMasterToReceiver = false
-        airPlayWatchesMediaStart = true
+        watchMediaStartIfRefusedOutLoud(outLoud)
         // A live session rejoins its playlist at the player's join point (`LiveReloadPolicy`): a seek to the
         // armed position would point the item at the start of the window.
         holdExternalPlaybackEdgesForItemSwap()
@@ -9868,6 +9876,20 @@ public final class AetherEngine: ObservableObject {
         if host.transportIntentIsPlaying { host.play() }
         armAirPlayProgressWatchdog(gen: loadGeneration, position: position)
     }
+
+    /// AE#1356: only after a refusal that named itself. A silent one is a guess from the clock, which a slow
+    /// source produces too, and a wrong guess here would end a session that was about to start. The
+    /// transcode route has its own watch, which answers with another codec.
+    @MainActor
+    private func watchMediaStartIfRefusedOutLoud(_ outLoud: Bool) {
+        airPlayWatchesMediaStart = outLoud && airPlayActive && !sessionTranscodesForAirPlay
+        airPlayRequestsBeforeMedia = nativeVideoSession?.receiverMediaRequestCount ?? 0
+        if outLoud, let receiverUID = Self.currentAirPlayReceiverUID() {
+            airPlayReceiversRefusingOutLoud.insert(receiverUID)
+        }
+    }
+
+    private var sessionTranscodesForAirPlay: Bool { sessionVideoTranscodeCodec != nil }
 
     /// An HDR refusal is kept for the process, so the next title goes to this receiver as media at once.
     @MainActor
@@ -9883,13 +9905,17 @@ public final class AetherEngine: ObservableObject {
     @MainActor
     func answerReceiverRefusal(_ refusal: DisplayRejection, expectedGeneration: UInt64) {
         guard loadGeneration == expectedGeneration else { return }
-        guard airPlayActive, airPlayServedMasterToReceiver, nativeHost != nil,
-              nativeVideoSession?.mediaPlaylistURL != nil else {
+        // This runs a hop after the failure. When AirPlay ended meanwhile, or the item was replaced, the
+        // refusal belongs to an item nobody plays any more.
+        guard airPlayActive, airPlayServedMasterToReceiver,
+              nativeHost?.avPlayer.currentItem?.status == .failed else { return }
+        guard nativeVideoSession?.mediaPlaylistURL != nil else {
             publishError(PlaybackErrorInfo(kind: .airPlayReceiverRefused, message: refusal.message,
                                            underlyingDomain: refusal.domain, underlyingCode: refusal.code))
             return
         }
-        handleRefusedAirPlayMaster("refused the master (code=\(refusal.code))", position: currentTime)
+        handleRefusedAirPlayMaster("refused the master (code=\(refusal.code))", position: currentTime,
+                                   outLoud: true)
     }
 
     /// AE#1356: the receiver took neither playlist. Nothing would follow from here, so the host is told.
@@ -10252,7 +10278,9 @@ public final class AetherEngine: ObservableObject {
             return (url, session.servingMasterPlaylist)
         }
         airPlayServedMasterToReceiver = carriesRenditions
-        airPlayWatchesMediaStart = refusedBefore && !carriesRenditions
+        airPlayRequestsBeforeMedia = session.receiverMediaRequestCount
+        airPlayWatchesMediaStart = !carriesRenditions && !sessionTranscodesForAirPlay
+            && receiverUID.map { airPlayReceiversRefusingOutLoud.contains($0) } ?? false
         EngineLog.emit("[AirPlay] loadNative serving via \(lanURL.absoluteString) (playlist=\(playlist) "
                        + "sourceIsHDR=\(session.servedSourceIsHDR) refusedBefore=\(refusedBefore) "
                        + "background=\(isBackgrounded) "
@@ -10270,6 +10298,9 @@ public final class AetherEngine: ObservableObject {
 
     /// AE#1356: the receiver refused a master and holds the media playlist, so the watchdog judges that.
     private var airPlayWatchesMediaStart = false
+    /// The receiver's segment requests before it was handed the media playlist. Taken at the swap, since
+    /// the readiness gate waits on that playlist before the watchdog is armed.
+    private var airPlayRequestsBeforeMedia = 0
 
     /// The same loopback URL on the device's LAN IP, path untouched (master, reduced master, media). For the
     /// readiness gate's reloads while AirPlaying, which otherwise hand the receiver a 127.0.0.1 URL it cannot

@@ -109,7 +109,8 @@ enum StartupReadinessGate {
         refusedByDisplay: Bool = false,
         refusedByReceiver: Bool = false
     ) -> StartupGateAction {
-        if outcome == .ready { return .proceed }
+        // Ahead of `.ready`: a refusing receiver can flicker to .playing, which latches as ready.
+        if outcome == .ready, !refusedByReceiver { return .proceed }
         if refusedByDisplay || refusedByReceiver {
             return !masterAlreadyFellBack && hasMediaFallbackURL ? .fallBackToMedia : .giveUp
         }

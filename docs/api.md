@@ -138,7 +138,7 @@ Kinds that need their own handling:
 - **`.sourceFabricatesRanges`** asks for a different load, not a retry. Load the source again with `sequentialOrigin` and `declaredDurationSeconds` (see [`sequentialOrigin`](#sequentialorigin)). The origin answered a byte range with other bytes (AE#958): a `206` named the requested offset, but the body did not hold the bytes the reader already had there. An IPTV timeshift archive answering on its own chunk boundary does this. Nothing past byte 0 can be placed.
 - **`.encryptedWithoutKey`** asks for keys, not a retry. The source's audio or video is CENC-encrypted and `LoadOptions.decryption` held no key for it. Load it again with the keys (see [`decryption`](#decryption)).
 - **`.decryptionFailed`** asks for the right key, not a retry. Keys were given, but the samples they decrypt do not decode, or a track's key ID has none of them. Fetch the key again and load with it.
-- **`.airPlayReceiverRefused`** is about the TV, not the source. The AirPlay receiver failed the item with `-11870`, or never started on the media playlist after refusing the master (AE#1356). Before, the first case arrived as `.nativeItemFailed` and the second not at all. Offer playback on the device or another receiver. See [Catching the silent refusal](formats.md).
+- **`.airPlayReceiverRefused`** is about the TV, not the source. The AirPlay receiver failed the item with `-11870`, or refused the master that way and then never started on the media playlist (AE#1356). Before, the first case arrived as `.nativeItemFailed` and the second not at all. Offer playback on the device or another receiver. See [Catching the silent refusal](formats.md#wireless-airplay-86-227).
 - **`.liveSourceUnavailable`**, **`.hlsFormatUnsupported`**, **`.hlsIngestFailed`**, **`.customSourceProbeFailed`**: see the sections below.
 
 How these kinds arrived in earlier releases is in [measurements.md › API history notes](measurements.md#api-history-notes).
@@ -3175,7 +3175,7 @@ The session log says so once per session. Playback itself is unaffected.
 
 ## LoadOptions
 
-All fields default to safe values; the tables below are the full set. Options with a longer contract have a details section after the tables. More depth on the media-related ones is in [formats.md](formats.md).
+All fields default to safe values; the tables below are the full set. Options with a longer contract have a details section after the tables. More depth on the media-related ones is in [formats.md](formats.md#wireless-airplay-86-227).
 
 Every field is a `var`. All but three are also `init` parameters. The three exceptions are `sourceDiagnosticsContext`, `softwareDVRRetention` and `liveDVRByteBudget`: set them as properties after `LoadOptions(...)`.
 

@@ -48,6 +48,10 @@ struct AirPlayReceiverRefusalTests {
         #expect(StartupReadinessGate.nextAction(
             outcome: .dead, attempt: 1, masterAlreadyFellBack: true, hasMediaFallbackURL: true,
             refusedByReceiver: true) == .giveUp)
+        // The flicker to .playing latched as ready before the refusal was read.
+        #expect(StartupReadinessGate.nextAction(
+            outcome: .ready, attempt: 1, masterAlreadyFellBack: false, hasMediaFallbackURL: true,
+            refusedByReceiver: true) == .fallBackToMedia)
         #expect(StartupReadinessGate.nextAction(
             outcome: .dead, attempt: 1, masterAlreadyFellBack: false, hasMediaFallbackURL: true) == .reloadMaster)
     }
