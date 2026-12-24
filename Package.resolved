@@ -1,13 +1,13 @@
 {
-  "originHash" : "a7614d1791793e65522b09476d94134ba603f8a26a2ee00294b24fc6d057568a",
+  "originHash" : "e34b80677c00b0761d8986b7a78b705c2d5060a38701017b65c560f312846fce",
   "pins" : [
     {
       "identity" : "ffmpegbuild",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/superuser404notfound/FFmpegBuild",
       "state" : {
-        "revision" : "1d079deaf86e1bc54e223951a77920bcb266db05",
-        "version" : "4.2.2"
+        "revision" : "b0e711efd682244649d1517b6e566ff66f978858",
+        "version" : "4.3.0"
       }
     },
     {
@@ -15,8 +15,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/superuser404notfound/LibDovi",
       "state" : {
-        "revision" : "caff700968700467c089a3f38c8b4180620518b5",
-        "version" : "2.2.0"
+        "revision" : "7af1242159484b6954aec4a8d7ced1ede10acc2c",
+        "version" : "2.3.0"
       }
     },
     {
@@ -24,8 +24,8 @@
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/superuser404notfound/LibTrueHD",
       "state" : {
-        "revision" : "75d2090039f09a52ac7bcc81e78fb2dafb1371af",
-        "version" : "3.2.1"
+        "revision" : "311cbeca7fb72cf53abc94721adcdf58ccca3c75",
+        "version" : "3.3.0"
       }
     },
     {

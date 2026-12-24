@@ -2,6 +2,7 @@ import Foundation
 import CoreMedia
 import AVFoundation
 import AudioToolbox
+import CoreAudio
 import os
 
 /// AE#1302: the frames `RemoteIOBurstOutput` plays, kept by their frame on the renderer axis, and the

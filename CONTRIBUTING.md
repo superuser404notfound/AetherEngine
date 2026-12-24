@@ -15,7 +15,7 @@ If the problem is in a host app's UI rather than the engine, report it on that a
 
 ## Building and testing
 
-AetherEngine is a Swift package. It builds for iOS 17.4+, tvOS 17.4+, macOS 14.4+, and visionOS 1+.
+AetherEngine is a Swift package. It builds for iOS 17.4+, tvOS 17.4+, macOS 14.4+, visionOS 1+, and Mac Catalyst (iOS 17.4 / macOS 14.4).
 
 ```bash
 swift build
