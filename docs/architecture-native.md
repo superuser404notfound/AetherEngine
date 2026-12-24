@@ -1006,7 +1006,9 @@ Two reads that steer playback follow the same rule. They go through one shared c
 
 ## App backgrounding
 
-None of this runs on Mac Catalyst. The `didEnterBackground` observer is not installed there, because hiding the app (Cmd-H) or closing its window posts that notification on a Mac without a suspension behind it. In a probe app on macOS 27.2, `deactivate` and minimizing the window posted nothing.
+None of this runs on Mac Catalyst. The `didEnterBackground` observer is not installed there, because hiding the app (Cmd-H) posts that notification on a Mac without a suspension behind it. Closing the only window posts it too, and `willTerminate` follows at once. In a probe app on macOS 27.2, `deactivate` and minimizing the window posted nothing.
+
+The software path does not need its audio-only mode there either. With a VP9 title playing and the app hidden, the display layer kept taking about 24 frames a second and the audio lead stayed at 4.0 s, over 14 s on an M1.
 
 ### Background audio (iOS)
 

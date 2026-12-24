@@ -24,8 +24,8 @@ extension AetherEngine {
         // while AVPlayer keeps playing desyncs MPNowPlayingInfoPropertyPlaybackRate, breaking the Now-Playing
         // badge + Siri Remote routing. Skip teardown for audio backends.
         //
-        // Not on Mac Catalyst. Hiding the app (Cmd-H) or closing its window posts the same notification
-        // there, but a Mac does not suspend the process, so a paused title would lose its pipeline for
+        // Not on Mac Catalyst. Hiding the app (Cmd-H) posts the same notification there, but a Mac
+        // does not suspend the process, so a paused title would lose its pipeline for
         // nothing. Catalyst behaves like the native macOS build, which has no background handling.
         #if !targetEnvironment(macCatalyst)
         let bgObserver = nc.addObserver(

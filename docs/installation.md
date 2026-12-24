@@ -33,6 +33,8 @@ Next step: [guide.md › First player](guide.md#first-player).
 | Swift | 6.4 |
 | Xcode | 27.0 |
 
+**Sandboxed Mac apps.** An app for macOS or Mac Catalyst that runs in the App Sandbox (the Mac App Store requires it) needs [`com.apple.security.network.server`](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.network.server), and [`com.apple.security.network.client`](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.security.network.client) to connect. The native path plays through a small HTTP server inside the app. Without the server entitlement that server cannot open its port and the title fails to load, a local file too. An iOS app never needed either, so this shows up when you add the Catalyst destination.
+
 **Toolchain.** The Swift and Xcode rows are the toolchain main's CI builds and tests with (GitHub's `xcode-27` image), and every merge runs there. Older toolchains are not supported. The OS floor is iOS / tvOS 17.4 and macOS 14.4, with newer calls behind `#available`. Every build checks those calls against the floor, so a call that needs a newer OS without a check does not compile.
 
 PRs from branches of this repo run the two `swift test` jobs and the tvOS Simulator build on the maintainer's Mac with a newer Xcode 27 first. That run is a pre-check, not the toolchain gate. Fork PRs and Dependabot PRs run on GitHub's image.
