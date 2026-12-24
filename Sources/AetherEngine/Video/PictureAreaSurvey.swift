@@ -107,7 +107,7 @@ public enum PictureAreaSurvey {
         let inside = sampleTimes(duration: duration).map { (seconds: $0, widensOnly: false) }
         let edges = edgeShares.map { (seconds: duration * $0, widensOnly: true) }
             .filter { min($0.seconds, duration - $0.seconds) >= minimumEdgeSeconds }
-        return inside.prefix(samplesBeforeEdges) + edges + inside.dropFirst(samplesBeforeEdges)
+        return Array(inside.prefix(samplesBeforeEdges)) + edges + Array(inside.dropFirst(samplesBeforeEdges))
     }
 
     /// The sample times inside `span` in the order they are taken.
