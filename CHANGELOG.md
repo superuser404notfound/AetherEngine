@@ -64,6 +64,10 @@ the public-API contract.
   dropped the native item before the software session had a picture, and iOS closed the window 20 ms later. The old
   picture now stays, muted, until the new one is there.
 
+- **A Picture in Picture window closes when playback ends with the app in the background (iOS, AE#1334).** iOS ignores
+  `stopPictureInPicture()` there, so a window from `makePictureInPictureController()` stayed up black after a load or a
+  stop. The engine now takes its content away, which closes it.
+
 - **The next episode keeps its picture in a Picture in Picture window on the software path (iOS, macOS).** A host with
   its own controller can put the new layer into the open window. The load cleared `pictureInPictureActive` anyway, so
   with the app in the background the engine saw no window and dropped the video. The sound went on under a spinner.

@@ -95,7 +95,10 @@ public final class SoftwarePiPSource {
     /// the session ends; a host that built its own controller closes it or gives it the next layer.
     func endPictureInPicture() {
         #if canImport(AVKit) && !os(watchOS)
-        if madeController { controller?.stopPictureInPicture() }
+        guard madeController, let controller else { return }
+        controller.stopPictureInPicture()
+        // See `PictureInPictureSession.stop()`.
+        if engine?.isBackgrounded ?? true { controller.contentSource = nil }
         #endif
     }
 

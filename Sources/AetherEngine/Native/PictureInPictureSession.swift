@@ -100,7 +100,7 @@ public final class PictureInPictureSession: NSObject {
 
     private let eventSubject = PassthroughSubject<Event, Never>()
     private var controller: AVPictureInPictureController?
-    private var content: Content?
+    private(set) var content: Content?
     private var possibleObservation: NSKeyValueObservation?
     private var engineSubscription: AnyCancellable?
     private(set) var isReplacing = false
@@ -126,7 +126,12 @@ public final class PictureInPictureSession: NSObject {
     }
 
     /// Close the window.
-    public func stop() { controller?.stopPictureInPicture() }
+    public func stop() {
+        controller?.stopPictureInPicture()
+        // iOS ignores the call while the app is in the background and leaves a dead window up. Without
+        // content it closes (iPhone, iOS 27). In the foreground that would cut the way back short.
+        if isActive, engine?.isBackgrounded ?? true { mount(nil) }
+    }
 
     /// Hand the window to another engine, for a host that runs one engine per item.
     ///

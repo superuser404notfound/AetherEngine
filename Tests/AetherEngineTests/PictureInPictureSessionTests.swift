@@ -91,6 +91,24 @@ struct PictureInPictureSessionTests {
         #expect(!engine.pictureInPictureActive)
     }
 
+    @Test("closing in the background takes the content away, and the closed window gets it back")
+    func stopInBackground() async throws {
+        let controller = try #require(controller)
+        let engine = try AetherEngine()
+        give(engine, picture: true)
+        let session = Session(engine: engine)
+        session.pictureInPictureControllerWillStartPictureInPicture(controller)
+        session.stop()
+        #expect(session.content != nil)
+        engine.isBackgrounded = true
+        session.stop()
+        #expect(session.content == nil)
+        await mainTurns()
+        #expect(session.content == nil)
+        session.pictureInPictureControllerDidStopPictureInPicture(controller)
+        #expect(session.content?.layer === engine.softwarePiPSource?.layer)
+    }
+
     @Test("moving to another engine waits for its picture and hands the flag over")
     func moveBetweenEngines() async throws {
         let controller = try #require(controller)
