@@ -82,6 +82,10 @@ public struct PlaybackErrorKind: RawRepresentable, Sendable, Equatable, Hashable
     /// `AVPlayerItem` reached `.failed`. The message is AVFoundation's `localizedDescription`, so it is
     /// in the device's language; `underlyingDomain` / `underlyingCode` are the part that classifies.
     public static let nativeItemFailed = PlaybackErrorKind(rawValue: "nativeItemFailed")
+    /// The AirPlay receiver does not play what the engine serves (AE#1356): it failed the item with
+    /// AVFoundation's -11870, or it never started on the media playlist after refusing the master. The
+    /// source is fine and plays on the device, so offer that or another receiver.
+    public static let airPlayReceiverRefused = PlaybackErrorKind(rawValue: "airPlayReceiverRefused")
     /// The remote-HLS bypass reached its readiness ceiling: AVFoundation built no track within the
     /// budget and the source's carriage could not be identified (#334).
     public static let noPlayableTrackWithinBudget = PlaybackErrorKind(rawValue: "noPlayableTrackWithinBudget")
@@ -247,6 +251,10 @@ extension AetherEngine {
         // A native session that failed while starting already classified its failure.
         if let failure = error as? HLSVideoEngine.VODSourceFailure {
             publishError(failure.errorInfo)
+            return
+        }
+        if let refusal = (error as? StartupGateFailure)?.receiverRefusal {
+            publishError(refusal)
             return
         }
         // AE#1180: the same two refusals, whether the open or the session's first pump met them.

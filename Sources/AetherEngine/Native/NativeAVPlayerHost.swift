@@ -80,6 +80,9 @@ final class NativeAVPlayerHost {
     /// AE#682: whether the session's server withheld its I-frame playlist from this item (see
     /// `MasterFallbackDecision.isMasterRejection(_:mediaErrorCodes:iFramePlaylistWithheld:)`).
     var iFramePlaylistWithheld: (@Sendable () -> Bool)?
+    /// AE#1356: whether an AirPlay receiver was handed this session's master, so a refusal still has the
+    /// media playlist to go to. Set by the engine at mount.
+    var receiverHoldsMaster: (@MainActor () -> Bool)?
     /// AE#561: what the session can still offer when AVPlayer refuses the media, answered by the
     /// engine because the host owns none of it. Set at mount, read only while classifying a failure.
     var softwarePathAvailability: (@MainActor () -> SoftwarePathEscalation.Availability?)?
@@ -282,6 +285,8 @@ final class NativeAVPlayerHost {
     /// engine's fallback subscriber reads it, decides, and either reloads the media playlist or
     /// surfaces the failure. Reset on each load.
     @Published private(set) var pendingDisplayRejection: DisplayRejection?
+    /// AE#1356: the AirPlay receiver refused the master this item handed it.
+    @Published private(set) var pendingReceiverRefusal: DisplayRejection?
 
     /// AE#561: a failure this host would otherwise have made terminal, offered to the engine's own
     /// decoder instead. The engine's subscriber rebuilds the session on the software path at the
@@ -372,6 +377,18 @@ final class NativeAVPlayerHost {
     var startupDisplayRejectionCode: Int? {
         guard let item = playerItem, item.status == .failed else { return nil }
         return displayRejectionCode(of: item)
+    }
+
+    /// AE#1356: the current item failed because the AirPlay receiver refused the master.
+    var startupReceiverRefused: Bool {
+        guard let item = playerItem, item.status == .failed else { return false }
+        return receiverRefusalRoute(item.error as NSError?) != nil
+    }
+
+    func receiverRefusalRoute(_ error: NSError?) -> ItemFailureRoute? {
+        guard let error, AirPlayPlaylistDecision.isReceiverRefusal(error),
+              receiverHoldsMaster?() == true else { return nil }
+        return .receiverRefusal(code: error.code)
     }
 
     private func displayRejectionCode(of item: AVPlayerItem) -> Int? {
@@ -901,6 +918,7 @@ final class NativeAVPlayerHost {
         routedFailures = [:]
         startupEndConfirmItem = nil
         pendingDisplayRejection = nil
+        pendingReceiverRefusal = nil
         pendingSoftwarePathEscalation = nil
         pendingStereoRefusal = nil
         lastSuppressedStartupFailure = nil
@@ -1508,6 +1526,9 @@ final class NativeAVPlayerHost {
             // this death leaves the status at readyToPlay, so a gate-held one reached no one.
             return .confirmStartupEndFailure
         }
+        // AE#1356: before the confirmation below, since a refusing receiver can flicker to .playing first
+        // (#227) and its refusal does not heal.
+        if !startupReadinessGateActive, let route = receiverRefusalRoute(item.error as NSError?) { return route }
         // #50: after the first .playing a failure may be a self-healing transient, so it is confirmed
         // before anything acts on it.
         if hasEverPlayed { return .confirmAfterPlayback }
@@ -1616,6 +1637,11 @@ final class NativeAVPlayerHost {
             pendingDisplayRejection = DisplayRejection(code: rejection,
                                                        message: desc,
                                                        domain: failureError?.domain)
+        case .receiverRefusal(let refusal):
+            EngineLog.emit(
+                "[NativeAVPlayerHost] #\(sessionID) the AirPlay receiver refused the master (code=\(refusal)); "
+                + "signalling engine for the media playlist instead of surfacing", category: .engine)
+            pendingReceiverRefusal = DisplayRejection(code: refusal, message: desc, domain: failureError?.domain)
         case .stereoRefusal:
             stereoRefusalFallbackArmed = false
             EngineLog.emit(
@@ -3341,6 +3367,7 @@ final class NativeAVPlayerHost {
         startupEndConfirmItem = nil
         // Audit Vcore-102: the same replay would hand the successor's sinks this item's refusal.
         pendingDisplayRejection = nil
+        pendingReceiverRefusal = nil
         pendingSoftwarePathEscalation = nil
         didReachEnd = false
         // #315: same reason. The layer itself still reads true for a few tens of ms past this point
@@ -3973,8 +4000,8 @@ extension NativeAVPlayerHost {
     /// AE#495: classify a failed item before publishing it. AVFoundation's own error is what
     /// `item.error` reports (`-11800` and friends), and a refused certificate rides one or two levels
     /// below it in `NSUnderlyingErrorKey`, so a host reading domain and code alone sees AVFoundation
-    /// giving up and nothing about why. Everything that is not a trust refusal keeps
-    /// `nativeItemFailed` exactly as before.
+    /// giving up and nothing about why. An AirPlay receiver's refusal has its own kind too (AE#1356).
+    /// Everything else keeps `nativeItemFailed`.
     ///
     /// `relayRefusalCode` is the same verdict reached one hop away. With the AE#495 relay mounted the
     /// player's request went to loopback and came back a plain 502, so the chain it would have been
@@ -3987,6 +4014,8 @@ extension NativeAVPlayerHost {
                                      underlyingDomain: NSURLErrorDomain,
                                      underlyingCode: code)
         }
-        return PlaybackErrorInfo(kind: .nativeItemFailed, message: desc, underlying: itemError)
+        let refusedByReceiver = AirPlayPlaylistDecision.isReceiverRefusal(itemError as NSError?)
+        return PlaybackErrorInfo(kind: refusedByReceiver ? .airPlayReceiverRefused : .nativeItemFailed,
+                                 message: desc, underlying: itemError)
     }
 }

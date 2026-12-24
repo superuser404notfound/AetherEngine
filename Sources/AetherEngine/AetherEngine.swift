@@ -4462,7 +4462,9 @@ public final class AetherEngine: ObservableObject {
         // moment. Read right after each wait, because the next swap replaces the item, and the AE#535 /
         // AE#667 guards have to judge the refusal's moment, not the fallback's seconds later.
         var refusal: (code: Int, eligible: Bool, switching: Bool)?
+        var refusedByReceiver = false   // AE#1356
         func noteRefusal() {
+            if host.startupReceiverRefused { refusedByReceiver = true }
             if let code = host.startupDisplayRejectionCode {
                 refusal = (code, AVPlayer.eligibleForHDRPlayback, displayCriteria.displayModeSwitchInProgress)
             }
@@ -4496,7 +4498,8 @@ public final class AetherEngine: ObservableObject {
                 hasMediaFallbackURL: session.mediaPlaylistURL != nil,
                 dataWaitRounds: dataWaitRounds,
                 productionFinished: productionFinished,
-                refusedByDisplay: refusal != nil
+                refusedByDisplay: refusal != nil,
+                refusedByReceiver: refusedByReceiver
             ) {
             case .proceed:
                 return
@@ -4537,11 +4540,12 @@ public final class AetherEngine: ObservableObject {
                 // may start where the cold DV handshake did not. This case is terminal (returns/throws),
                 // so it runs at most once per gate; no guard needed.
                 let masterVerdict = refusal.map { "the display refused the master (code=\($0.code))" }
-                    ?? "master never produced tracks"
+                    ?? (refusedByReceiver ? "the AirPlay receiver refused the master" : "master never produced tracks")
                 // AE#1143: after a refusal the reduced master is only worth its 3 s when it differs from
                 // the refused one, i.e. when the master carried DV in SUPPLEMENTAL-CODECS. Otherwise it is
                 // the same HDR variant on the same panel.
-                if let reducedURL = session.reducedHDRMasterPlaylistURL,
+                // AE#1356: a receiver's refusal is not about the DV signaling, so it skips this step too.
+                if !refusedByReceiver, let reducedURL = session.reducedHDRMasterPlaylistURL,
                    refusal == nil || session.masterCarriesSupplementalCodecs {
                     EngineLog.emit(
                         "[AetherEngine] #35 readiness gate: \(masterVerdict); trying the "
@@ -4565,7 +4569,7 @@ public final class AetherEngine: ObservableObject {
                     }
                 }
                 guard let mediaURL = session.mediaPlaylistURL else {
-                    throw StartupGateFailure(message: startupGateFailureMessage(host))
+                    throw startupGateFailure(host)
                 }
                 masterFallbackUsed = true
                 session.notePanelPresentsHDR(false)   // AE#1018
@@ -4589,6 +4593,9 @@ public final class AetherEngine: ObservableObject {
                         masterCarriesSupplementalCodecs: session.masterCarriesSupplementalCodecs)
                     + ")",
                     category: .session)
+                if refusedByReceiver { rememberReceiverRefusal(session) }
+                airPlayServedMasterToReceiver = false
+                airPlayWatchesMediaStart = airPlayActive
                 host.swapItem(url: gateItemURL(mediaURL), startPosition: position)
                 host.play()
                 // The media playlist is the universal-compatible route, so only a dead item ends the
@@ -4598,14 +4605,24 @@ public final class AetherEngine: ObservableObject {
                 let mediaOutcome = await host.awaitStartupReadiness(timeoutSeconds: Self.startupGateMediaSeconds)
                 try checkLoadCurrent(gen)
                 if mediaOutcome == .dead {
-                    throw StartupGateFailure(message: startupGateFailureMessage(host))
+                    throw startupGateFailure(host)
                 }
                 return
 
             case .giveUp:
-                throw StartupGateFailure(message: startupGateFailureMessage(host))
+                throw startupGateFailure(host)
             }
         }
+    }
+
+    @MainActor
+    private func startupGateFailure(_ host: NativeAVPlayerHost) -> StartupGateFailure {
+        let message = startupGateFailureMessage(host)
+        let error = host.avPlayer.currentItem?.error
+        return StartupGateFailure(
+            message: message,
+            receiverRefusal: AirPlayPlaylistDecision.isReceiverRefusal(error as NSError?)
+                ? PlaybackErrorInfo(kind: .airPlayReceiverRefused, message: message, underlying: error) : nil)
     }
 
     /// The message for a terminal gate failure: prefer the real startup error the gate suppressed
@@ -9734,13 +9751,14 @@ public final class AetherEngine: ObservableObject {
         #endif
     }
 
-    /// Arm the progress watchdog for a load that handed the receiver a playlist with subtitle renditions.
-    /// No-op otherwise: the media playlist is the fallback itself, and a local session cannot be refused.
+    /// Arm the progress watchdog for a load that handed the receiver a playlist with subtitle renditions, or
+    /// the media playlist after a refusal (AE#1356). No-op otherwise: a local session cannot be refused.
     @MainActor
     func armAirPlayProgressWatchdog(gen: UInt64, position: Double) {
         airPlayProgressWatchdog?.cancel()
         airPlayProgressWatchdog = nil
-        guard airPlayActive, airPlayServedMasterToReceiver else { return }
+        guard airPlayActive, airPlayServedMasterToReceiver || airPlayWatchesMediaStart else { return }
+        let servedMaster = airPlayServedMasterToReceiver
         let baseline = currentTime
         let receiverRequestsAtArm = nativeVideoSession?.receiverMediaRequestCount ?? 0
         airPlayProgressWatchdog = Task { @MainActor [weak self] in
@@ -9751,12 +9769,14 @@ public final class AetherEngine: ObservableObject {
             while true {
                 try? await Task.sleep(nanoseconds: UInt64(AetherEngine.airPlayProgressPollSeconds * 1_000_000_000))
                 guard let self, !Task.isCancelled, self.loadGeneration == gen,
-                      self.airPlayActive, self.airPlayServedMasterToReceiver,
+                      self.airPlayActive, self.airPlayServedMasterToReceiver == servedMaster,
                       let host = self.nativeHost else { return }
                 // A paused session gives no verdict: its receiver fetches nothing and its clock stands
                 // still exactly like a refusal, and the fallback would resume it against the viewer's
                 // pause. The rebuild armed this only for an autostart load for the same reason.
                 guard host.transportIntentIsPlaying else { return }
+                // iOS refuses a start from the background, so a still clock there is not the receiver's.
+                if !servedMaster, self.isBackgrounded { return }
                 guard self.airPlayReceiverStartIsJudgeable(host: host) else {
                     EngineLog.emit("[AirPlay] the item failed on this side; no verdict on the playlist the receiver was handed",
                                    category: .engine)
@@ -9766,24 +9786,32 @@ public final class AetherEngine: ObservableObject {
                 let pausedAgainstIntent = host.timeControlStatus == .paused
                 if pausedAgainstIntent { pausedSince = pausedSince ?? now } else { pausedSince = nil }
                 let receiverRequests = self.nativeVideoSession?.receiverMediaRequestCount ?? 0
-                let verdict = AirPlayPlaylistDecision.receiverStart(
-                    elapsed: Double(now - armedAt) / 1e9,
-                    clockAdvanced: self.currentTime - baseline,
-                    receiverFetchedSegment: receiverRequests > receiverRequestsAtArm,
+                let elapsed = Double(now - armedAt) / 1e9
+                let clockAdvanced = self.currentTime - baseline
+                let fetched = receiverRequests > receiverRequestsAtArm
+                let verdict = servedMaster ? AirPlayPlaylistDecision.receiverStart(
+                    elapsed: elapsed, clockAdvanced: clockAdvanced, receiverFetchedSegment: fetched,
                     pausedAgainstIntentFor: pausedSince.map { Double(now - $0) / 1e9 } ?? 0,
                     deadline: AetherEngine.airPlayProgressWatchdogSeconds)
+                    : AirPlayPlaylistDecision.mediaReceiverStart(
+                        elapsed: elapsed, clockAdvanced: clockAdvanced, receiverFetchedSegment: fetched)
                 switch verdict {
                 case .keepWatching:
                     continue
                 case .started:
-                    if self.nativeVideoSession?.servedSourceIsHDR == true,
+                    if servedMaster, self.nativeVideoSession?.servedSourceIsHDR == true,
                        let receiverUID = Self.currentAirPlayReceiverUID() {
                         self.airPlayReceiversAcceptingHDRMaster.insert(receiverUID)
                     }
                     return
                 case .refused:
-                    self.handleRefusedAirPlayMaster(baseline: baseline, position: position,
-                                                    elapsed: Double(now - armedAt) / 1e9)
+                    guard servedMaster else {
+                        self.endSessionTheReceiverNeverStarted(elapsed: elapsed)
+                        return
+                    }
+                    self.handleRefusedAirPlayMaster(
+                        "did not start in \(String(format: "%.1f", elapsed))s (clock advanced "
+                        + "\(String(format: "%.2f", clockAdvanced))s, no segment fetched)", position: position)
                     return
                 }
             }
@@ -9801,7 +9829,7 @@ public final class AetherEngine: ObservableObject {
     }
 
     /// The receiver never started on the playlist it was handed (#227): reload the LAN media playlist, which
-    /// every receiver takes, and remember an HDR refusal so the same receiver is not made to wait again.
+    /// asks the least of a receiver, and remember an HDR refusal so the same receiver is not made to wait again.
     ///
     /// A second master attempt was tried and dropped. The idea was that the first, refused attempt is what
     /// makes a Match-Dynamic-Range receiver switch its output to HDR, the way the #35 cold-DV gate's failed
@@ -9809,29 +9837,19 @@ public final class AetherEngine: ObservableObject {
     /// only doubled the wait before the picture appeared, so the honest answer for such a receiver is the
     /// media playlist plus a host telling the user to set the format to HDR or Dolby Vision.
     @MainActor
-    private func handleRefusedAirPlayMaster(baseline: Double, position: Double, elapsed: Double) {
+    private func handleRefusedAirPlayMaster(_ what: String, position: Double) {
         guard airPlayActive, airPlayServedMasterToReceiver else { return }
-        guard let host = nativeHost, host.transportIntentIsPlaying, let session = nativeVideoSession,
+        guard let host = nativeHost, let session = nativeVideoSession,
               let mediaURL = session.mediaPlaylistURL else { return }
         // Deliberately NOT gated on `state`: a refused session parks at paused, which is exactly the case
         // this exists for, and an earlier version guarded on `state == .playing` and therefore never fired
         // (device log 2026-07-27, where the #65 wedge recovery then nudged six times and gave up). The
         // verdict is the watchdog's (`AirPlayPlaylistDecision.receiverStart`): a receiver that refuses the
         // manifest fetches playlists and never a segment, while one that took it fetched its init segment.
-        let advanced = currentTime - baseline
-
-        let receiverUID = Self.currentAirPlayReceiverUID()
-        if let receiverUID, session.servedSourceIsHDR {
-            airPlayReceiversRefusingHDRMaster.insert(receiverUID)
-            airPlayReceiversAcceptingHDRMaster.remove(receiverUID)
-        }
+        let remembered = rememberReceiverRefusal(session)
         EngineLog.emit(
-            "[AirPlay] receiver did not start in "
-            + "\(String(format: "%.1f", elapsed))s (clock advanced "
-            + "\(String(format: "%.2f", advanced))s, no segment fetched); the playlist it was handed is "
-            + "refused, falling back to the LAN media playlist (subtitle renditions dropped"
-            + (receiverUID != nil && session.servedSourceIsHDR
-               ? ", and this receiver is remembered as refusing HDR masters" : "") + ")",
+            "[AirPlay] receiver \(what); the playlist it was handed is refused, falling back to the LAN media playlist (subtitle renditions dropped"
+            + (remembered ? ", and this receiver is remembered as refusing HDR masters" : "") + ")",
             category: .session)
         session.markServingMediaAfterFallback()
         // The receiver now mounts media.m3u8, which drops a cross-compatible Dolby Vision's brand, as the
@@ -9839,13 +9857,49 @@ public final class AetherEngine: ObservableObject {
         noteSessionLeftPrimaryMaster(session)
         nativeSubtitleRenditionsServed = false
         airPlayServedMasterToReceiver = false
+        airPlayWatchesMediaStart = true
         // A live session rejoins its playlist at the player's join point (`LiveReloadPolicy`): a seek to the
         // armed position would point the item at the start of the window.
         holdExternalPlaybackEdgesForItemSwap()
         host.swapItem(url: airPlayHostSwapped(mediaURL),
                       startPosition: loadedOptions.isLive ? nil : position,
                       skipInitialSeek: LiveReloadPolicy.skipInitialSeek(isLive: loadedOptions.isLive, isRejoin: true))
-        host.play()
+        // A receiver can refuse a session the viewer has paused (AE#1356); it stays paused.
+        if host.transportIntentIsPlaying { host.play() }
+        armAirPlayProgressWatchdog(gen: loadGeneration, position: position)
+    }
+
+    /// An HDR refusal is kept for the process, so the next title goes to this receiver as media at once.
+    @MainActor
+    @discardableResult
+    private func rememberReceiverRefusal(_ session: HLSVideoEngine) -> Bool {
+        guard session.servedSourceIsHDR, let receiverUID = Self.currentAirPlayReceiverUID() else { return false }
+        airPlayReceiversRefusingHDRMaster.insert(receiverUID)
+        airPlayReceiversAcceptingHDRMaster.remove(receiverUID)
+        return true
+    }
+
+    /// AE#1356: the receiver failed the item instead of staying silent.
+    @MainActor
+    func answerReceiverRefusal(_ refusal: DisplayRejection, expectedGeneration: UInt64) {
+        guard loadGeneration == expectedGeneration else { return }
+        guard airPlayActive, airPlayServedMasterToReceiver, nativeHost != nil,
+              nativeVideoSession?.mediaPlaylistURL != nil else {
+            publishError(PlaybackErrorInfo(kind: .airPlayReceiverRefused, message: refusal.message,
+                                           underlyingDomain: refusal.domain, underlyingCode: refusal.code))
+            return
+        }
+        handleRefusedAirPlayMaster("refused the master (code=\(refusal.code))", position: currentTime)
+    }
+
+    /// AE#1356: the receiver took neither playlist. Nothing would follow from here, so the host is told.
+    @MainActor
+    private func endSessionTheReceiverNeverStarted(elapsed: Double) {
+        EngineLog.emit(
+            "[AirPlay] receiver did not start on the media playlist either in "
+            + "\(String(format: "%.1f", elapsed))s; it does not play this stream", category: .session)
+        publishError(.airPlayReceiverRefused, "The AirPlay receiver did not start this stream.")
+        nativeHost?.pause()
     }
 
     /// AE#1150: hold external-playback edges while an AirPlay item swap settles, then read the route once.
@@ -10045,6 +10099,7 @@ public final class AetherEngine: ObservableObject {
             served = airPlayAdjustedPlayback(url: loopback, session: session)
         } else if let localItem, !loadedOptions.isLive {
             airPlayServedMasterToReceiver = false
+            airPlayWatchesMediaStart = false
             served = (localItem.url, localItem.servedMaster)
             airPlayLocalItem = nil
         } else {
@@ -10171,6 +10226,7 @@ public final class AetherEngine: ObservableObject {
     /// serves it.
     func airPlayAdjustedPlayback(url: URL, session: HLSVideoEngine) -> (url: URL, subtitleRenditionsServed: Bool) {
         airPlayServedMasterToReceiver = false
+        airPlayWatchesMediaStart = false
         #if os(iOS) || os(macOS)
         guard airPlayActive else { return (url, session.servingMasterPlaylist) }
         // A flag kept through a teardown (`externalPlaybackEdgeIsTeardown`) whose route has since left the
@@ -10196,6 +10252,7 @@ public final class AetherEngine: ObservableObject {
             return (url, session.servingMasterPlaylist)
         }
         airPlayServedMasterToReceiver = carriesRenditions
+        airPlayWatchesMediaStart = refusedBefore && !carriesRenditions
         EngineLog.emit("[AirPlay] loadNative serving via \(lanURL.absoluteString) (playlist=\(playlist) "
                        + "sourceIsHDR=\(session.servedSourceIsHDR) refusedBefore=\(refusedBefore) "
                        + "background=\(isBackgrounded) "
@@ -10210,6 +10267,9 @@ public final class AetherEngine: ObservableObject {
     /// startup-readiness gate on that hop: the sender cannot read the receiver's HDR mode, so a rejected or
     /// silently parked master has to be caught and downgraded to the LAN media playlist.
     private(set) var airPlayServedMasterToReceiver = false
+
+    /// AE#1356: the receiver refused a master and holds the media playlist, so the watchdog judges that.
+    private var airPlayWatchesMediaStart = false
 
     /// The same loopback URL on the device's LAN IP, path untouched (master, reduced master, media). For the
     /// readiness gate's reloads while AirPlaying, which otherwise hand the receiver a 127.0.0.1 URL it cannot
@@ -11179,6 +11239,7 @@ public final class AetherEngine: ObservableObject {
         playbackPanelProbe?.cancel()
         playbackPanelProbe = nil
         airPlayServedMasterToReceiver = false
+        airPlayWatchesMediaStart = false
         extractorYieldState.deactivate()
         sideReaderLinkGate.setVideoBufferedAhead(nil)
         setPendingRecoverySeekTarget(nil)
