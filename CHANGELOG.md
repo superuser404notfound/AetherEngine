@@ -17,6 +17,12 @@ the public-API contract.
   those titles kept the HDR10+ label. `videoFormat` and `dynamicRangeState` now read Dolby Vision. The stream handed to
   the player is the same.
 
+- **A live HLS master whose best variant has raw AC-3 or E-AC-3 audio opens (AE#1344, reported by @s1rd4v3).** The load
+  failed with "demuxed-audio companion has no audio stream", because every audio rendition without a container was read
+  as AAC. The engine now reads the codec from the first segment. It also takes the ID3 tag off each AC-3 segment, which
+  would have pushed the sound 32 ms further from the picture every time. Apple's `img_bipbop_adv_example_ts` plays live
+  with its 5.1 track. AC-3 at 44.1 kHz keeps in step too.
+
 ## [7.86.0] - 2026-12-24
 
 ### Added
