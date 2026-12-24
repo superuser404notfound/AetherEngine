@@ -620,7 +620,7 @@ The label can also be taken back from the item itself, where the platform has no
 
 A Dolby Vision source on macOS resolves to `.hdr10`, because `supportsDolbyVision` cannot be claimed there without a host assertion. Yet AVFoundation plays the `dvh1` sample entry the engine served anyway. Measured with the assertion off on a 16" XDR: a Profile 5 and a Profile 8.1 grade of Dolby's reference content both strobe. So the RPU (the per-frame Dolby Vision metadata) reaches the pixels with no claim set anywhere, and the clamp changed nothing but the label.
 
-The label is upgraded from `.hdr10` to `.dolbyVision` at `readyToPlay` when the probe says the source is Dolby Vision and one of two pieces of evidence is there:
+The label is upgraded from `.hdr10` or `.hdr10Plus` to `.dolbyVision` at `readyToPlay` when the probe says the source is Dolby Vision and one of two pieces of evidence is there:
 
 - the item's sample entry reads `dvh1` / `dvhe` (Profile 5), or
 - the engine served a Dolby Vision record in `init.mp4`. That covers Profile 8.1 and Profile 7 served as 8.1, whose items report `hvc1`. A source served as its base layer, Profile 8.2 and AV1 carry no such record.
