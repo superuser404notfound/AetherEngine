@@ -1376,22 +1376,27 @@ final class HLSLocalServer: @unchecked Sendable {
         // AE#446: the fd is what says whether a blocking-reload hold is parking the connection the
         // next segment request needs. Same fd on both, and the segment could not be read until the
         // hold returned; different fds, and the client chose not to fetch.
-        EngineLog.emit("[HLSLocalServer] \(loggedRequest) fd=\(fd)", category: .hlsServer)
+        // AE#1356: a request from an AirPlay receiver names it, or its playlist fetches read like the sender's.
+        let peer = Self.peerAddress(of: fd)
+        let isReceiver = peer.map { Self.isReceiverPeer($0, ownAddresses: Self.ownIPAddresses()) } ?? false
+        EngineLog.emit("[HLSLocalServer] \(loggedRequest) fd=\(fd)"
+                       + (isReceiver ? " receiver=\(peer ?? "?")" : ""), category: .hlsServer)
         // #227 diag: name each distinct client once, so an AirPlay session shows whether the receiver fetches
         // for itself (its own LAN address appears) or the sender pulls everything (only 127.0.0.1 / own IP).
-        let peer = Self.peerAddress(of: fd)
+        var isNewReceiver = false
         if let peer {
             stateLock.lock()
             let isNewPeer = loggedPeers.insert(peer).inserted
             stateLock.unlock()
+            isNewReceiver = isNewPeer && isReceiver
             if isNewPeer {
                 EngineLog.emit("[HLSLocalServer] #227 client \(peer) first request: \(loggedRequest)", category: .hlsServer)
             }
         }
-        // Dump request headers once per session; AVPlayer capability headers (Accept, Range, X-Playback-Session-Id) can influence silent variant rejection.
+        // Dump request headers once per session, and once per receiver (AE#1356); AVPlayer capability headers (Accept, Range, X-Playback-Session-Id) can influence silent variant rejection.
         stateLock.lock()
-        let dumpHeaders = !loggedRequestHeaders
-        if dumpHeaders { loggedRequestHeaders = true }
+        let dumpHeaders = !loggedRequestHeaders || isNewReceiver
+        loggedRequestHeaders = true
         stateLock.unlock()
         if dumpHeaders {
             let allLines = text.components(separatedBy: "\r\n")

@@ -24,6 +24,8 @@ enum StartupReadiness: Sendable, Equatable {
 /// sitting failed-but-silent (its startup failure was consumed while the gate held it).
 struct StartupGateFailure: LocalizedError {
     let message: String
+    /// AE#1356: set when the last item died of the AirPlay receiver's refusal, which has its own kind.
+    var receiverRefusal: PlaybackErrorInfo? = nil
     var errorDescription: String? { message }
 }
 
@@ -93,6 +95,8 @@ enum StartupReadinessGate {
     /// pair or the withheld I-frame playlist that stands in for it. That is an answer, not a warm-up:
     /// the #35 cold start fails with -11819 or parks silently, and a reload of the same master onto
     /// the same panel was measured refusing again 3 s later. So it skips the data-wait and the reload.
+    ///
+    /// AE#1356: `refusedByReceiver` is the same kind of answer from an AirPlay receiver (-11870).
     static func nextAction(
         outcome: StartupReadiness,
         attempt: Int,
@@ -102,10 +106,12 @@ enum StartupReadinessGate {
         dataWaitRounds: Int = 0,
         maxDataWaitRounds: Int = maxDataWaitRounds,
         productionFinished: Bool = false,
-        refusedByDisplay: Bool = false
+        refusedByDisplay: Bool = false,
+        refusedByReceiver: Bool = false
     ) -> StartupGateAction {
-        if outcome == .ready { return .proceed }
-        if refusedByDisplay {
+        // Ahead of `.ready`: a refusing receiver can flicker to .playing, which latches as ready.
+        if outcome == .ready, !refusedByReceiver { return .proceed }
+        if refusedByDisplay || refusedByReceiver {
             return !masterAlreadyFellBack && hasMediaFallbackURL ? .fallBackToMedia : .giveUp
         }
         // First segment not served yet: keep the current master (DV preserved) and keep waiting, bounded

@@ -25,6 +25,12 @@ the public-API contract.
 
 ### Fixed
 
+- **An AirPlay receiver that refuses the stream gets the fallback, and the host an answer (AE#1356, reported by
+  @promonteiro89).** An LG OLED failed the item with `-11870` as soon as it had read the master. The engine now tries the
+  media playlist there, as it does for an Apple TV that refuses silently. If the receiver does not start on that either,
+  the session ends with the new kind `.airPlayReceiverRefused` instead of hanging. This does not make the LG play: it
+  refused both playlists, and the cause is still open. The log now shows which requests came from the receiver.
+
 - **`nativeVideoFrameRecovery` notices a picture that only shows its keyframes (AE#1346, reported by @chicring).** On an
   iPad Pro and an iPhone 17 Pro, a 720p H.264 file with a keyframe every 0.4 s fell to 2.5 pictures a second after a
   seek and stayed there. Each keyframe restarted the 3 s the repair waits for, so it never ran. Now it sees the pattern
