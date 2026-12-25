@@ -69,7 +69,7 @@ final class DocumentedConstantsTests: XCTestCase {
         XCTAssertEqual(CEA708Decoder.p16HistoryLength, 16)
         XCTAssertEqual(EmbeddedClosedCaptionPreference.engineDefault, .prefer708)
         assertDocumented("`cea708ClosedCaptionTrackIDBase` (99700) plus its service number (1 to 63)", docs)
-        assertDocumented("only when 708 service 1 has written no text for 5 s", docs)
+        assertDocumented("only when 708 service 1 has written or shown no text for 5 s", docs)
         assertDocumented("nothing followed for 0.5 s", docs)
         assertDocumented("A row holds up to 42 characters whatever the window declares", docs)
         assertDocumented("When 2 of the service's last 16 codes are such codes", docs)

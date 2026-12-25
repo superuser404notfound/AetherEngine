@@ -2027,7 +2027,7 @@ In-band CEA-608 (`eia_608` / QuickTime `c608`, a demuxable caption track) produc
 
 - A producer restart resets only the decoder, before its first packet. A caption whose text was sent before the restart point and shown after it can be missing.
 - When the source's own timestamps restart (a live reopen, a chunk seam), the cues go, because their times no longer say when they belong.
-- A session kept with `retainsSessionCacheAfterStop` hands its captions on with its segments. If the next session runs under another `embeddedClosedCaptionPreference`, they move to the track that shows them there.
+- A session kept with `retainsSessionCacheAfterStop` hands its captions on with its segments. If the next session runs under another `embeddedClosedCaptionPreference`, they move to the track that shows them there. From `.both` to `.prefer708`, the 608 captions fill the stretches where 708 was silent.
 
 **PiP and AirPlay.** A demuxable caption track is also served as a native WebVTT rendition when the host sets `LoadOptions.prepareNativeSubtitles` (#98). Captions inside the video bitstream are host overlay only.
 
@@ -2045,7 +2045,7 @@ CEA-708 (DTVCC) captions carried inside the video produce `.text(String)` cues, 
 
 - **Track ids.** The main caption track is `a53ClosedCaptionTrackID` (99608), codec `eia_608`. A 708 service with a track of its own has the id `cea708ClosedCaptionTrackIDBase` (99700) plus its service number (1 to 63) and the codec `eia_708`.
 - **`.prefer708` keeps one entry.** The main track keeps its id and its codec string whichever format feeds it, so a host that remembers the caption track by id sees no change. A log line (`closed captions: main track fed by ...`) says which format feeds it.
-- **Fallback to 608.** The main track takes a 608 caption only when 708 service 1 has written no text for 5 s. That covers a stream whose 708 packets are only padding, and a stretch without 708 (an advert break) in a stream that has it otherwise. When 708 writes text again it takes the track back. While a 608 caption is still on screen, a 608 erase takes it down even after 708 has started to load its next caption.
+- **Fallback to 608.** The main track takes a 608 caption only when 708 service 1 has written or shown no text for 5 s. After a seek on a track that 708 fed, the 5 s start again. That covers a stream whose 708 packets are only padding, and a stretch without 708 (an advert break) in a stream that has it otherwise. When 708 writes text again it takes the track back. While a 608 caption is still on screen, a 608 erase takes it down even after 708 has started to load its next caption.
 - **Which services become tracks.** A service appears at its first non-space character. A service that only sends commands, or nothing, never becomes a menu entry. Under `.prefer708` and `.both`, a second or third service with text gets its own track.
 - **Changing the option with a reload.** `reloadAtCurrentPosition(applying:)` can change the preference, and the selected text can change track that way. The selection follows it, whether the session plays a URL or a custom source:
   - **A selected 708 service loses its own track** (`.both` to another value). Service 1 moves to the main caption track: under `.prefer708` the same service feeds it, under `.prefer608` the 608 copy does. Another service has no 608 copy, so under `.prefer608` subtitles go off.
@@ -2064,8 +2064,10 @@ CEA-708 (DTVCC) captions carried inside the video produce `.text(String)` cues, 
 **When text is shown.** A receiver paints each character as it arrives. A cue per character would be noise, so text is shown at three kinds of moment:
 
 - A window command or a carriage return changed what is visible: at once. This covers pop-on captions (a hidden window is filled, then shown) and roll-up lines that end with a carriage return.
-- Characters went into a visible window and nothing followed for 0.5 s: then, with the time of the last character. Some broadcasts send the carriage return first and the line after it. Without this rule their captions would run one line behind.
+- Characters went into a visible window and nothing followed for 0.5 s: then, with the time of the last character. Pictures without caption data count as time passing. Some broadcasts send the carriage return first and the line after it. Without this rule their captions would run one line behind.
 - A command is about to remove text that still waits for those 0.5 s (a clear, a hide, a delete, or the carriage return of a one-row window): the text first, with the time of its last character, then the command's result. Live captions typed without a pause would otherwise lose that text.
+
+**The first erase after a seek counts.** The decoder starts empty there, but a caption from before the seek can still be up. So the first clear, hide, delete or reset ends it, even when it names a window the decoder has not seen defined.
 
 **16-bit characters.** The standard does not say which character set a P16 code uses, and the descriptor that does is not visible to the decoder, so the bytes decide, per service:
 

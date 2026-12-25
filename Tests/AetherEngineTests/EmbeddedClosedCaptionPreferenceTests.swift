@@ -258,6 +258,110 @@ struct EmbeddedClosedCaptionPreferenceTests {
         #expect(texts(tap, Self.mainID).isEmpty)
     }
 
+    @Test("The first erase after a seek ends a caption the new run did not see start",
+          arguments: [EmbeddedClosedCaptionPreference.prefer708, .both])
+    func firstEraseAfterSeekCounts(preference: EmbeddedClosedCaptionPreference) throws {
+        let (_, tap) = try makeTap(preference)
+        let feed = Feeder(tap)
+        feed.caption708("KEPT", at: 10.0)
+        tap.beginRun(at: 12)
+        feed.send708(Bytes.deleteWindows(0xFF), at: 13.0)
+        #expect(tap.cues(forTrack: tap.trackID(forService: 1)).map(\.endTime) == [13.0])
+    }
+
+    @Test("A CEA-708 service that only erases leaves a 608 caption alone")
+    func commandOnlyServiceDoesNotClaimTheTrack() throws {
+        let (_, tap) = try makeTap(.prefer708)
+        let feed = Feeder(tap)
+        feed.send708(Bytes.deleteWindows(0xFF), at: 0.5)
+        #expect(!tap.mainTrackIsFedBy708)
+        feed.caption608("SIX", at: 1.0)
+        tap.beginRun(at: 2)
+        feed.send708(Bytes.deleteWindows(0xFF), at: 3.0)
+        #expect(tap.cues(forTrack: Self.mainID).map(\.endTime) == [13.0])
+        #expect(!tap.mainTrackIsFedBy708)
+    }
+
+    @Test("Parked 608 captions fill the stretches where CEA-708 was silent")
+    func parked608FillsSilentStretches() throws {
+        let (_, parked) = try makeTap(.both)
+        let feed = Feeder(parked)
+        feed.caption608("COPY A", at: 0.9)
+        feed.caption708("A", at: 1.0)
+        feed.send708(Bytes.deleteWindows(0xFF), at: 4.0)
+        feed.caption608("ADVERT", at: 20.0)
+        feed.caption608("ADVERT TWO", at: 24.0)
+        feed.caption608("COPY B", at: 40.0)
+        feed.caption708("B", at: 40.1)
+        let (_, tap) = try makeTap(.prefer708)
+        tap.adopt(parked.harvestForParking())
+        #expect(texts(tap, Self.mainID) == ["A", "ADVERT", "ADVERT TWO", "B"])
+    }
+
+    @Test("Painted CEA-708 text shows after its quiet period when the pictures after it carry no caption data")
+    func quietPeriodRunsWithoutCaptionData() throws {
+        let (_, tap) = try makeTap(.prefer708)
+        var sequence = 0
+        let painted = Bytes.triplets(service: 1, sequence: &sequence,
+                                     Bytes.defineWindow(0, visible: true, rows: 1) + Bytes.text("PAINTED"))
+        tap.ingestA53Ordered(painted, ptsSeconds: 10.0)
+        tap.ingestA53Ordered([], ptsSeconds: 10.6)
+        #expect(texts(tap, Self.mainID) == ["PAINTED"])
+
+        // The producer route: the picture's group also has to leave the reorder buffer.
+        let (_, live) = try makeTap(.prefer708)
+        let run = live.beginRun(at: 0)
+        live.ingestA53(painted, ptsSeconds: 10.0, dtsSeconds: 9.9, run: run)
+        live.ingestA53([], ptsSeconds: 10.6, dtsSeconds: 10.6, run: run)
+        #expect(texts(live, Self.mainID) == ["PAINTED"])
+    }
+
+    @Test("After a seek the lagging 608 copy does not cut a kept CEA-708 caption")
+    func seekHolds608BackFrom708Track() throws {
+        let (_, tap) = try makeTap(.prefer708)
+        let feed = Feeder(tap)
+        feed.caption708("HELLO THERE", at: 9.8)
+        feed.send708(Bytes.deleteWindows(0xFF), at: 14.0)
+        tap.beginRun(at: 10.05)
+        feed.caption608("THERE", at: 10.3)
+        #expect(texts(tap, Self.mainID) == ["HELLO THERE"])
+        #expect(tap.cues(forTrack: Self.mainID).map(\.endTime) == [14.0])
+        feed.caption608("NO 708 HERE", at: 16.0)
+        #expect(texts(tap, Self.mainID) == ["HELLO THERE", "NO 708 HERE"])
+    }
+
+    @Test("Text loaded early and shown late still holds the 608 copy back")
+    func displayCountsAsAlive() throws {
+        let (_, tap) = try makeTap(.prefer708)
+        let feed = Feeder(tap)
+        feed.send708(Bytes.defineWindow(0, visible: false, rows: 1) + Bytes.text("SEVEN"), at: 0)
+        feed.send708(Bytes.displayWindows(0x01), at: 4.8)
+        feed.caption608("SIX", at: 5.2)
+        #expect(texts(tap, Self.mainID) == ["SEVEN"])
+    }
+
+    @Test("Parked captions of a mixed main track are split by the format each came from")
+    func mixedMainTrackIsSplitPerCue() throws {
+        let (_, parked) = try makeTap(.prefer708)
+        let feed = Feeder(parked)
+        feed.caption708("SEVEN", at: 1.0)
+        feed.caption608("ADVERT", at: 20.0)
+        let (_, tap) = try makeTap(.both)
+        tap.adopt(parked.harvestForParking())
+        #expect(texts(tap, Self.serviceID(1)) == ["SEVEN"])
+        #expect(texts(tap, Self.mainID) == ["ADVERT"])
+    }
+
+    @Test("A second reload before any caption still knows that CEA-708 fed the main track")
+    func sourceSurvivesASecondReload() throws {
+        let (engine, tap) = try makeTap(.prefer708)
+        engine.loadedURL = URL(fileURLWithPath: "/synthetic.ts")
+        engine.reselectEmbeddedSubtitleAfterReload(
+            index: Int(Self.mainID), startAt: 0, mainTrackWasFedBy708: true, preference: .prefer708)
+        #expect(tap.mainTrackIsFedBy708)
+        #expect(engine.captureSubtitleSessionCarryover().mainCaptionTrackFedBy708)
+    }
+
     @Test("Timestamps that restart on their own drop every track's cues")
     func restartedClockDropsEveryTrack() throws {
         let (_, tap) = try makeTap(.both)

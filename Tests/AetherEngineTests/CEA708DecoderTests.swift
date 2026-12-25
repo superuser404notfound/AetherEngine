@@ -166,7 +166,7 @@ struct CEA708DecoderTests {
     func textRemovedInItsOwnFrameIsNotShown() {
         let d = CEA708Decoder()
         frame(d, Bytes.defineWindow(0, visible: true, rows: 1), at: 0.9)
-        #expect(frame(d, Bytes.text("GONE AT ONCE") + Bytes.clearWindows(0x01), at: 1.0).isEmpty)
+        #expect(frame(d, Bytes.text("GONE AT ONCE") + Bytes.clearWindows(0x01), at: 1.0).map(\.action) == [.clear])
         #expect(d.advance(to: 5.0).isEmpty)
     }
 

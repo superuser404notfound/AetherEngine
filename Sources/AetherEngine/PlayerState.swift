@@ -1617,6 +1617,8 @@ public struct LoadOptions: Sendable, Equatable {
         copy.boundsResumedHeadFetch = false
         copy.sharesSourceBytes = false
         copy.sourceByteStoreMemoryBytes = nil
+        // Captions never enter a segment; `ClosedCaptionHarvest.moved(to:)` puts the parked ones on their new tracks.
+        copy.embeddedClosedCaptionPreference = .engineDefault
         return copy
     }
 

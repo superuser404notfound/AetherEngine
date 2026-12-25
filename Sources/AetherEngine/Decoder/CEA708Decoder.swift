@@ -149,6 +149,7 @@ final class CEA708Decoder {
     private func emit(_ rendered: String, _ service: Service, _ number: Int, at pts: Double,
                       into events: inout [Event]) {
         guard rendered != service.lastRendered else { return }
+        if rendered.isEmpty, service.lastRendered == nil, !service.sawErase { return }
         service.lastRendered = rendered
         events.append(Event(service: number, pts: pts, action: rendered.isEmpty ? .clear : .display(rendered)))
     }
@@ -370,7 +371,11 @@ private final class Service {
     var structuralChange = false
     /// Time of the last character painted into a visible window and not shown yet.
     var pendingTextPTS: Double?
-    var lastRendered = ""
+    /// nil until this run has shown or erased something. The screen may then still hold a caption from
+    /// before a seek, so the first erase counts even though the window it names is unknown here.
+    var lastRendered: String?
+    /// An erase command arrived while `lastRendered` was nil.
+    var sawErase = false
     var lastTextPTS: Double?
     /// Painted text a command was about to remove before its quiet period ran out: what was visible,
     /// and the time of its last character. `CEA708Decoder.advance` shows it ahead of the command's result.
@@ -424,6 +429,10 @@ private final class Service {
 
     private func execute(_ bytes: [UInt8], at i: Int, pts: Double, decoder: CEA708Decoder) {
         let b = bytes[i]
+        if lastRendered == nil, b == 0x8F || ([0x88, 0x8A, 0x8C].contains(b) && bytes[i + 1] != 0) {   // RST, CLW, HDW, DLW
+            sawErase = true
+            structuralChange = true
+        }
         switch b {
         case 0x08: backspace(pts: pts)
         case 0x0C: formFeed(pts: pts, decoder: decoder)

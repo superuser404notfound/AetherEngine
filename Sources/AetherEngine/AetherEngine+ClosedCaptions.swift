@@ -91,7 +91,17 @@ final class ClosedCaptionTap: @unchecked Sendable {
     private var surfacedTracks: Set<Int32> = []
     /// Whether 708 service 1 fed the main track's last cue. Read by a reload before the teardown,
     /// to know which format the viewer was reading on the main track.
-    var mainTrackIsFedBy708: Bool { lock.withLock { harvest.mainTrackFedBy708 == true } }
+    var mainTrackIsFedBy708: Bool {
+        lock.withLock { harvest.mainTrackFedBy708 ?? mainTrackWasFedBy708BeforeReload }
+    }
+    /// The previous session's answer, for a second reload before this one has shown a caption.
+    private var mainTrackWasFedBy708BeforeReload = false
+    /// Whether the video has carried any 708 packet data. Pictures without caption data only matter then.
+    private var has708Data = false
+    /// `.prefer708`: last time 708 service 1 put text on the main track. After a seek, the time the
+    /// run started: 708 fed the track before, so 608 has to wait out the fallback time again.
+    private var last708Display: Double?
+    private var holds608FromRunStart = false
 
     init(engine: AetherEngine, ccStreamIndex: Int32, isLive: Bool = false,
          preference: EmbeddedClosedCaptionPreference = .prefer608) {
@@ -99,6 +109,10 @@ final class ClosedCaptionTap: @unchecked Sendable {
         self.ccStreamIndex = ccStreamIndex
         self.isLive = isLive
         self.preference = preference
+    }
+
+    func noteMainTrackSourceBeforeReload(is708: Bool) {
+        lock.withLock { mainTrackWasFedBy708BeforeReload = is708 }
     }
 
     /// Track id of a 708 service: the main track for service 1 under `.prefer708`, where 708 and 608
@@ -168,12 +182,15 @@ final class ClosedCaptionTap: @unchecked Sendable {
         reorder.reset()
         resetDecodersLocked()
         harvest.beginRun()
+        holds608FromRunStart = harvest.mainTrackFedBy708 == true
     }
 
     private func resetDecodersLocked() {
         decoder.reset()
         assembler.reset()
         decoder708.reset()
+        last708Display = nil
+        holds608FromRunStart = false
     }
 
     /// The captions of the segments a stopped session parked, for the session that adopts them.
@@ -218,6 +235,10 @@ final class ClosedCaptionTap: @unchecked Sendable {
             harvest.removeAll()
         }
         lastPTS = pts
+        if holds608FromRunStart {
+            holds608FromRunStart = false
+            last708Display = pts
+        }
         for p in pairs {
             if p.type == 0 {
                 for action in decoder.feed(p.d0, p.d1) {
@@ -237,14 +258,23 @@ final class ClosedCaptionTap: @unchecked Sendable {
                 // While 608 holds the main track, a 708 clear has nothing of its own to clear: it
                 // would blank the 608 caption on screen. Seen when 708 returns after a gap: the
                 // sequence break deletes the (empty) windows before any 708 text arrives.
-                if event.action == .clear, harvest.mainTrackFedBy708 == false { continue }
-                noteMainTrackSourceLocked(is708: true)
+                // The same before 708 has shown anything: a service that only sends commands must
+                // not claim the track.
+                if event.action == .clear {
+                    guard harvest.mainTrackFedBy708 == true else { continue }
+                } else {
+                    noteMainTrackSourceLocked(is708: true)
+                    last708Display = event.pts
+                }
             }
             switch event.action {
             case .display(let text): showLocked(text, at: event.pts, track: track)
             case .clear: showLocked(nil, at: event.pts, track: track)
             }
             changed.insert(track)
+            if track == ccStreamIndex, event.action != .clear, let id = harvest.timeline.openCueID {
+                harvest.mainCuesFrom708.insert(id)
+            }
         }
         for service in decoder708.servicesWithText {
             surfaceLocked(track: trackID(forService: service))
@@ -253,14 +283,15 @@ final class ClosedCaptionTap: @unchecked Sendable {
     }
 
     /// Whether a 608 action reaches the main track. Always, except under `.prefer708` while 708
-    /// service 1 is alive: it has written text within `cea708FallbackSeconds`. A 608 clear still
+    /// service 1 is alive: it has written or shown text within `cea708FallbackSeconds`. A 608 clear still
     /// gets through while the caption on screen is a 608 one: 708 counts as alive from its first
     /// character, which can sit in a hidden window for a while, and its own clears are not applied
     /// to a 608 caption (see `feedLocked`), so nothing else would take that caption down.
     /// Caller holds `lock`.
     private func admits608Locked(_ action: CEA608Decoder.Action, at pts: Double) -> Bool {
         guard preference == .prefer708 else { return true }
-        if let last708 = decoder708.lastTextPTS(service: 1), pts - last708 <= Self.cea708FallbackSeconds {
+        if let last708 = [decoder708.lastTextPTS(service: 1), last708Display].compactMap({ $0 }).max(),
+           pts - last708 <= Self.cea708FallbackSeconds {
             return action == .clear && harvest.mainTrackFedBy708 == false
         }
         noteMainTrackSourceLocked(is708: false)
@@ -318,9 +349,11 @@ final class ClosedCaptionTap: @unchecked Sendable {
     /// before decode (see `A53ReorderBuffer`). Runs on the producer pump thread.
     func ingestA53(_ triplets: [CCDataParser.CCTriplet], ptsSeconds: Double, dtsSeconds: Double?, run: Int) {
         let pairs = pairs(from: triplets)
-        guard !pairs.isEmpty else { return }
+        guard !pairs.isEmpty || preference != .prefer608 else { return }
         lock.lock()
         defer { lock.unlock() }
+        if !has708Data { has708Data = pairs.contains { $0.type >= 2 } }
+        guard !pairs.isEmpty || has708Data else { return }
         guard run == self.run else { return }
         detectCaptionDataLocked(pairs)
         let ready = reorder.insert(pts: ptsSeconds, pairs: pairs, dts: dtsSeconds)
@@ -340,9 +373,11 @@ final class ClosedCaptionTap: @unchecked Sendable {
     /// buffer. Runs on the SW host's demux thread.
     func ingestA53Ordered(_ triplets: [CCDataParser.CCTriplet], ptsSeconds: Double) {
         let pairs = pairs(from: triplets)
-        guard !pairs.isEmpty else { return }
+        guard !pairs.isEmpty || preference != .prefer608 else { return }
         lock.lock()
         defer { lock.unlock() }
+        if !has708Data { has708Data = pairs.contains { $0.type >= 2 } }
+        guard !pairs.isEmpty || has708Data else { return }
         detectCaptionDataLocked(pairs)
         publishLocked(feedLocked(pairs: pairs, pts: ptsSeconds))
     }
@@ -526,6 +561,7 @@ extension AetherEngine {
             clearSubtitle()
             return
         }
+        closedCaptionTap?.noteMainTrackSourceBeforeReload(is708: mainTrackWasFedBy708)
         selectSubtitleTrack(index: target, startAt: startAt)
     }
 

@@ -18,7 +18,7 @@ struct ClosedCaptionTimeline: Sendable {
 
     private let maxCues: Int
     private(set) var cues: [SubtitleCue] = []
-    private var openCueID: Int?
+    private(set) var openCueID: Int?
     private var nextID = 0
     /// Cues below this id were decoded by an earlier run.
     private var runFirstID = 0
@@ -47,6 +47,29 @@ struct ClosedCaptionTimeline: Sendable {
     mutating func show(_ text: String?, at pts: Double) {
         guard let text, !text.isEmpty else { return endCurrent(at: pts) }
         display(text, at: pts)
+    }
+
+    /// The cues whose ids are in `ids`, or those that are not.
+    func keeping(_ ids: Set<Int>, _ inside: Bool) -> ClosedCaptionTimeline {
+        var kept = self
+        kept.cues = cues.filter { ids.contains($0.id) == inside }
+        return kept
+    }
+
+    /// Take the cues of `other` that fall where this track is silent: they start more than `silence`
+    /// after the last cue here began, and overlap none.
+    mutating func fillGaps(from other: ClosedCaptionTimeline, silence: Double) {
+        let own = cues
+        for cue in other.cues {
+            let next = AetherEngine.upperBoundByStartTime(cue.startTime, in: own)
+            if next > 0, own[next - 1].endTime > cue.startTime || cue.startTime - own[next - 1].startTime <= silence {
+                continue
+            }
+            if next < own.count, own[next].startTime < cue.endTime { continue }
+            cues.insert(SubtitleCue(id: nextID, startTime: cue.startTime, endTime: cue.endTime, body: cue.body),
+                        at: AetherEngine.upperBoundByStartTime(cue.startTime, in: cues))
+            nextID += 1
+        }
     }
 
     private mutating func display(_ text: String, at pts: Double) {
@@ -126,6 +149,8 @@ struct ClosedCaptionHarvest: Sendable {
     var preference: EmbeddedClosedCaptionPreference = .prefer608
     /// `.prefer708`: whether 708 fed the main track's last cue. nil until the first cue.
     var mainTrackFedBy708: Bool?
+    /// `.prefer708`: ids of the main track's cues that came from 708.
+    var mainCuesFrom708: Set<Int> = []
 
     func tracks(main: Int32) -> Set<Int32> { Set(services.keys).union([main]) }
 
@@ -138,6 +163,7 @@ struct ClosedCaptionHarvest: Sendable {
         timeline.removeAll()
         for id in services.keys { services[id]?.removeAll() }
         coverage = SubtitleHarvestCoverage()
+        mainCuesFrom708 = []
     }
 
     /// The same captions on the tracks another preference puts them on. The parked segments are not
@@ -147,6 +173,7 @@ struct ClosedCaptionHarvest: Sendable {
         var moved = self
         moved.preference = target
         moved.mainTrackFedBy708 = nil
+        moved.mainCuesFrom708 = []
         let firstService = Int32(AetherEngine.cea708ClosedCaptionTrackIDBase + 1)
         switch target {
         case .prefer608:
@@ -154,12 +181,15 @@ struct ClosedCaptionHarvest: Sendable {
         case .prefer708:
             if let first = moved.services.removeValue(forKey: firstService), !first.cues.isEmpty {
                 moved.timeline = first
+                moved.mainCuesFrom708 = Set(first.cues.map(\.id))
+                moved.timeline.fillGaps(from: timeline, silence: ClosedCaptionTap.cea708FallbackSeconds)
                 moved.mainTrackFedBy708 = true
             }
         case .both:
-            if mainTrackFedBy708 == true {
-                moved.services[firstService] = timeline
-                moved.timeline = ClosedCaptionTimeline()
+            let from708 = timeline.keeping(mainCuesFrom708, true)
+            if !from708.cues.isEmpty {
+                moved.services[firstService] = from708
+                moved.timeline = timeline.keeping(mainCuesFrom708, false)
             }
         }
         return moved

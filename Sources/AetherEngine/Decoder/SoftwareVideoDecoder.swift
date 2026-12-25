@@ -753,15 +753,14 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
 
             // #131: A53 captions surface as decoded-frame side data on the FFmpeg path (MPEG-2
             // picture user data and friends). Presentation order by construction of decoder output.
-            if let onA53 = onA53Captions,
-               let sd = av_frame_get_side_data(f, AV_FRAME_DATA_A53_CC),
-               let sdData = sd.pointee.data, sd.pointee.size >= 3,
-               f.pointee.pts != Int64.min, timeBase.den > 0 {
-                let extracted = CCDataParser.parseCCDataTriplets(bytes: sdData, count: Int(sd.pointee.size))
-                if !extracted.isEmpty {
-                    let pts = Double(f.pointee.pts) * Double(timeBase.num) / Double(timeBase.den)
-                    onA53(extracted, pts)
+            // Frames without any are reported too: they are the CEA-708 decoder's clock.
+            if let onA53 = onA53Captions, f.pointee.pts != Int64.min, timeBase.den > 0 {
+                var extracted: [CCDataParser.CCTriplet] = []
+                if let sd = av_frame_get_side_data(f, AV_FRAME_DATA_A53_CC),
+                   let sdData = sd.pointee.data, sd.pointee.size >= 3 {
+                    extracted = CCDataParser.parseCCDataTriplets(bytes: sdData, count: Int(sd.pointee.size))
                 }
+                onA53(extracted, Double(f.pointee.pts) * Double(timeBase.num) / Double(timeBase.den))
             }
 
             let isInterlaced = (f.pointee.flags & (1 << 3)) != 0  // AV_FRAME_FLAG_INTERLACED
