@@ -30,6 +30,9 @@ the public-API contract.
   `videoFrameTapState` says when and why nothing comes: paused, background, PiP, AirPlay, or a native Dolby Vision
   title, whose picture would lose its Dolby Vision processing if the engine read it.
 
+- **`AetherEngine.switchesAudioInPlace`** tells a host whether an audio pick on the current software live session
+  switches in place or reloads.
+
 - **Inverse telecine finds film in HD, and in interlaced VC-1 and H.264 (AE#1348, reported by @classicjazz).** `.auto`
   looked at SD MPEG-2 only, so a 1080i film disc was deinterlaced and ran at 29.97. On demand and at 29.97 / 30 fps, it
   now gets its film frames back at 23.976 fps, where the GPU can run the filters. An HD title is sampled before its
@@ -123,6 +126,14 @@ the public-API contract.
   media playlist there, as it does for an Apple TV that refuses silently. If the receiver does not start on that either,
   the session ends with the new kind `.airPlayReceiverRefused` instead of hanging. This does not make the LG play: it
   refused both playlists, and the cause is still open. The log now shows which requests came from the receiver.
+- **An audio-track switch on a software live session without a ring no longer reopens the source.** AE#1100
+  switches in place only when the session has a packet ring; a live session with neither `dvrWindowSeconds` nor
+  `liveEdgeCushionSeconds` still rebuilt and opened the source again, and on a forward-only custom source the pick was
+  ignored. The direct read loop already receives every audio track, so it now keeps the last 16 s of each track and a
+  pick starts the new track 0.25 s past the clock; the picture keeps going. A pick made right after
+  the load, before the clock has started, now waits for it (up to 10 s) and switches in place; on a forward-only
+  source it was ignored.
+  `LiveAudioSwitchWithoutRingTests` covers the kept packets, the wait and a switch during playback.
 
 - **H.264 4:4:4 from x264 before build 151 no longer smears when the software path opens mid-file.** libavcodec
   learns the x264 build from the first picture's SEI, and a decoder that starts after a seek never saw it, so every

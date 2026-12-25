@@ -43,6 +43,43 @@ struct ForwardPacketReadTests {
         #expect(source.residentRanges.isEmpty)
     }
 
+    /// An audio pick has to end a wait on a source that has run dry (`wakeConsumer`).
+    @Test
+    func test_read_wakesWhenItNoLongerKeepsWaiting() async throws {
+        // Arrange: nothing ever arrives, and the read has no deadline.
+        let source = Self.source { _ in nil }
+        defer { source.close() }
+        let waits = ProbeTestBox(true)
+        let read = Task.detached { try source.read(keepsWaiting: { waits.value }) }
+        try await waitFor { source.consumerWaitStateForTesting.waiting > 0 }
+
+        // Act
+        waits.update { $0 = false }
+        source.wakeConsumer()
+
+        // Assert
+        await #expect(throws: SoftwarePacketReadAhead.ReadError.idle) { _ = try await read.value }
+    }
+
+    /// A packet already in the queue is handed over whatever the pick says: a lost one breaks the picture.
+    @Test
+    func test_read_handsOverAQueuedPacketWhenItNoLongerWaits() async throws {
+        // Arrange
+        let calls = ProbeTestBox(0)
+        let packet = Self.packet()
+        let source = Self.source { _ in
+            calls.update { $0 += 1 }
+            return calls.value == 1 ? packet : nil
+        }
+        defer { source.close() }
+        source.start()
+        try await waitFor { source.snapshot.sourceEnded }
+
+        // Act, Assert
+        #expect(try source.read(keepsWaiting: { false }) == packet)
+        #expect(try source.read(keepsWaiting: { false }) == nil)
+    }
+
     /// A retired host generation and a closed source take precedence over an idle deadline.
     @Test
     func test_read_cancellationIsDistinctFromIdle() throws {

@@ -729,6 +729,8 @@ Ordinary live software playback with audio uses `DirectLiveAudioReadAhead` on th
 - `[SWHost] AE#1145 read gate stays open for starved video` marks each stretch with both leads.
 - Only this route passes a video lead. The VOD loop and the DVR feeder keep the audio rule.
 
+**Every audio track is kept for a switch.** The loop reads all audio tracks and decodes one. `LiveSoundBacklog` keeps the last 16 s of each, longer than the 12 s ceiling above, because a switch has to start the new track at the clock and not at the read position. That costs 768 KB for a 384 kbit/s track. The loop looks for a new pick at the top of each pass, and a pick ends a wait at the read gate or on an empty source. It then flushes the queued audio and feeds the new track's kept packets from 0.25 s past the clock. A timestamp jump is found in each kept track on its own (`LiveAlternateFolds`), so the packets around it stay usable. The host side is in [Switching audio tracks](api.md#switching-audio-tracks).
+
 **Memory budgets.** The forward store and the parked-video queue use fixed in-memory pacing budgets, independent of `sessionCacheByteBudget`, free disk space and disk-retention claims.
 
 - These are queue thresholds, not total allocation ceilings: one indivisible packet may exceed a threshold. The forward producer then waits for consumption, and parked video drains before an oversized packet is admitted alone.

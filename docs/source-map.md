@@ -513,6 +513,8 @@ On-demand MPEG-DASH (AE#859): one static Period, each representation a single `S
 | `LiveBurstCadenceMeter.swift` | How a raw live source on the software ring reader really delivers: the wall-clock gaps between moments its newest media moved forward. The longest recent gap of 2 s or more is the delivery unit the holdback is sized from. |
 | `LiveSourceCadenceMemory.swift` | The burst rhythm each live origin (scheme, host, port) showed, kept for the process, so the next software join on that origin starts at the right depth without waiting to find out. |
 | `DirectLiveAudioReadAhead.swift` | Software live without a DVR feeder: a forward-only read-ahead on the one existing source connection. |
+| `LiveAlternateFolds.swift` | Finds a timestamp jump in each audio track that is not playing, so its kept packets stay on the session's timeline. |
+| `LiveSoundBacklog.swift` | The last seconds of every audio track of a software live session without a ring, so an audio pick switches in place. |
 | `SoftwareStillExtractor.swift` | #544: decodes one still from the software live path's packet window with a real `SoftwareVideoDecoder`. |
 | `PausedFirstFrame.swift` | Sodalite#104: a pause before the first frame still decodes and shows that frame instead of black. |
 | `SeekWindow.swift` | AE#491: the stretch between a seek's request and its completion, and what reads mean inside it. |

@@ -6,6 +6,8 @@ import Foundation
 /// reopen the source: the host swaps the decoder here and reseeds the feeder at the playhead. The
 /// rebuild it replaces reopened the URL, and an origin whose live URL replays the session from its
 /// start when opened twice (HDHomeRun with the same SessionID) put the viewer back at the tune-in.
+/// Without a ring the direct read loop takes the snapshot instead and starts the track from
+/// `LiveSoundBacklog`.
 ///
 /// The feeder takes one snapshot per packet. A packet already inside the old decoder when the swap
 /// lands finishes there, and the reseed's audio flush retires what it produces.
@@ -15,6 +17,9 @@ final class LiveAudioSelection: @unchecked Sendable {
         let streamIndex: Int32
         let decoder: (any SoftwareAudioProducing)?
         let timeBaseSeconds: Double
+        /// Counts the picks. The stream alone does not tell them apart: a pick away and straight back names the
+        /// same stream with a new decoder, and the one before it is closed.
+        var revision = 0
     }
 
     private let lock = NSLock()
@@ -32,7 +37,8 @@ final class LiveAudioSelection: @unchecked Sendable {
 
     func replace(streamIndex: Int32, decoder: (any SoftwareAudioProducing)?, timeBaseSeconds: Double) {
         lock.lock()
-        current = Snapshot(streamIndex: streamIndex, decoder: decoder, timeBaseSeconds: timeBaseSeconds)
+        current = Snapshot(streamIndex: streamIndex, decoder: decoder, timeBaseSeconds: timeBaseSeconds,
+                           revision: current.revision + 1)
         lock.unlock()
     }
 

@@ -1148,4 +1148,16 @@ final class DocumentedConstantsTests: XCTestCase {
         assertDocumented("A short jump that returns within 10 s", docs)
         assertDocumented("A stream whose packets lie 1 s or more apart", docs)
     }
+
+    // MARK: - Live audio switch without a ring (docs/api.md)
+
+    func testLiveSoundBacklogNumbersMatchDocumentation() throws {
+        XCTAssertEqual(LiveSoundBacklog.windowSeconds, 16)
+        XCTAssertEqual(LiveSoundBacklog.switchLeadSeconds, 0.25)
+        XCTAssertEqual(AetherEngine.liveAudioSwitchClockWaitSeconds, 10)
+        let docs = try documentation()
+        assertDocumented("It keeps the last 16 s of each track in memory", docs)
+        assertDocumented("feeds the new track's kept packets from 0.25 s past the clock", docs)
+        assertDocumented("waits up to 10 s for it, on either software live route", docs)
+    }
 }
