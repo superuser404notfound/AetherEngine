@@ -237,7 +237,7 @@ final class ClosedCaptionTap: @unchecked Sendable {
         lastPTS = pts
         if runJustStarted {
             runJustStarted = false
-            if runStartsOn708Locked(at: pts) { last708Display = pts }
+            settleMainTrackSourceLocked(at: pts)
         }
         for p in pairs {
             if p.type == 0 {
@@ -298,13 +298,15 @@ final class ClosedCaptionTap: @unchecked Sendable {
         return true
     }
 
-    /// Whether 708 fed the main track at the place a new run starts: its last caption there decides,
-    /// and where none is known, the format that fed the track last. Caller holds `lock`.
-    private func runStartsOn708Locked(at pts: Double) -> Bool {
-        guard preference == .prefer708 else { return false }
+    /// A new run starts at `pts`. Which format feeds the main track is set to what its last caption
+    /// there came from; where none is known, the format that fed the track last stays. On a 708
+    /// stretch 608 is then held back, erases included. Caller holds `lock`.
+    private func settleMainTrackSourceLocked(at pts: Double) {
+        guard preference == .prefer708 else { return }
         let cues = harvest.timeline.cues
         let next = AetherEngine.upperBoundByStartTime(pts, in: cues)
-        return next > 0 ? harvest.mainCuesFrom708.contains(cues[next - 1].id) : harvest.mainTrackFedBy708 == true
+        if next > 0 { noteMainTrackSourceLocked(is708: harvest.mainCuesFrom708.contains(cues[next - 1].id)) }
+        if harvest.mainTrackFedBy708 == true { last708Display = pts }
     }
 
     /// Log which format feeds the main track when it changes (`.prefer708` only). Caller holds `lock`.

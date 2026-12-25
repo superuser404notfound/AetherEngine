@@ -324,6 +324,8 @@ struct EmbeddedClosedCaptionPreferenceTests {
         feed.send708(Bytes.deleteWindows(0xFF), at: 14.0)
         feed.caption608("ADVERT", at: 20.0)   // the viewer leaves from a stretch 608 fed
         tap.beginRun(at: 10.05)
+        let erase608 = CCDataParser.CCTriplet(type: 0, data0: 0x94, data1: 0x2C)
+        tap.ingestA53Ordered([erase608], ptsSeconds: 10.2)
         feed.caption608("THERE", at: 10.3)
         #expect(texts(tap, Self.mainID) == ["HELLO THERE", "ADVERT"])
         #expect(tap.cues(forTrack: Self.mainID).first?.endTime == 14.0)
