@@ -5952,7 +5952,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
         // Sodalite#236: the retimer owns every packet of a 24p grid, so its window sees them all.
         let onGridMuxer = muxer.muxerVideoTimeBase.den == frameGrid?.outputTimeBase.den
         // The drift band starts afresh with every segment and keeps only the previous segment's side of a
-        // slot, so a restarted producer writes a segment as the continuous one did (AE#1273 has the exception).
+        // slot, so a restarted producer writes a segment as the continuous one did (AE#1273 and AE#1376 have the exceptions).
         frameGrid?.beginSegment(muxer.currentSegmentIndex)
         let gridded: (pts: Int64, dts: Int64, duration: Int64)?
         if !onGridMuxer {

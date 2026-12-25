@@ -72,6 +72,16 @@ the public-API contract.
   would have pushed the sound 32 ms further from the picture every time. Apple's `img_bipbop_adv_example_ts` plays live
   with its 5.1 track. AC-3 at 44.1 kHz keeps in step too.
 
+- **A section at another frame rate keeps its even steps (AE#1376, reported with measurements by @Brady3035).** In a file
+  that switches from 23.976 to 29.97 for a while, or from 60 to 50, every fifth frame of many segments was moved by up
+  to three eighths of a frame, since 7.77.0. The frame grid now lets go once the frames stop fitting and comes back one
+  regular segment later. In a file built from his recipe, 40 s of the 29.97 section went from 356 uneven steps to none. A seek into a
+  section that is only 0.1% off, like 24 in 23.976 or 59.94 in 60, can still move the first second or two.
+
+- **Two frames no longer share one time at a fragment's start (AE#1376).** When a fragment's first frame decoded a
+  fraction of a millisecond before the previous one ended, the muxer lost its presentation time and showed it a frame
+  early. A drifting 23.976 file with a 29.97 section did that about once a second, in 7.76.0 already.
+
 ## [7.86.0] - 2026-12-24
 
 ### Added

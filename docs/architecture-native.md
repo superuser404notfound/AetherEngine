@@ -263,12 +263,22 @@ So each producer checks frames against the track's own band instead of the ancho
 
 Two guards keep the band from doing harm, because it can move a frame by more than a third of a frame:
 
-- **An irregular keyframe.** The segment's first frame is its keyframe. If the next frame does not fit, the keyframe stood alone, and the band opens once more on that frame. Without this, one keyframe 6 ms off would take its whole segment off the grid.
+- **An irregular keyframe.** The segment's first frame is its keyframe. If the next frame does not fit, the keyframe stood alone, and the band opens once more on that frame. That frame itself keeps its own time if it is more than a source tick from its slot. Without the second opening, one keyframe 6 ms off would take its whole segment off the grid.
 - **Order.** A frame only snaps where it stays in presentation order with the segment's recent frames, snapped or not, and moves less than the smallest spacing the segment has shown. The second rule covers frames that have not come yet. Both matter only in a variable-rate stretch whose frames sit closer than three eighths of a frame, which a constant-rate track never has.
 
-The band starts empty at every segment, and the segment's first frame opens it from that segment's own packets. A phase shift from an edit or a joined file therefore costs at most the rest of one segment, because the next one opens its own band.
+The band starts empty at every segment, and the segment's first frame opens it from that segment's own packets.
 
-**Moving on one slot (AE#1273).** A drifting track crosses half a slot once per drift cycle. Near that point the first frame's rounding alone would decide which of two slots a segment takes, so consecutive segments could flip between them, and each flip puts one fragment's first frame on top of its neighbour. So the one thing a segment takes from the segment before is its side:
+**A section at another rate (AE#1376).** Some files change rate in the middle, like 29.97 inside a 23.976 track. Five 29.97 frames last as long as four at 23.976, so every fifth frame of the section has the same offset. A band opened there fits those and moved them by up to three eighths of a slot, between four frames that kept their time. So the band has to prove itself:
+
+- When three of the last eight frames miss the band, the segment is running at another rate. The rest of it goes back to the one-tick test, which moves no frame by more than one source tick.
+- The segment that follows on starts without a band too. The producer still follows the band there, without placing anything by it.
+- A segment that never misses that often gives the next one its band back. An irregular keyframe is allowed for there as well.
+
+An edit or a joined file that shifts the track inside a segment looks the same at first. It costs the rest of that segment and the one after it, both on the one-tick test.
+
+A producer that starts inside such a section does not know that yet and opens a band. In most sections it moves a frame or two at most before it notices. A section only 0.1% off (24 in 23.976, 59.94 in 60) is the slow case, because its frames creep out of the band over a second or two. Measured with 24 in 23.976, 37 frames were moved by 9.5 ms.
+
+**Moving on one slot (AE#1273).** A drifting track crosses half a slot once per drift cycle. Near that point the first frame's rounding alone would decide which of two slots a segment takes, so consecutive segments could flip between them, and each flip puts one fragment's first frame on top of its neighbour. So a segment takes its side from the segment before:
 
 - A band that follows straight on from the previous segment's (within two source ticks of its middle) stays on that slot up to five eighths of a slot.
 - Past that it moves on one slot, once per drift cycle. A track that runs slow shows that as one frame step of two frames.
@@ -277,13 +287,15 @@ The band starts empty at every segment, and the segment's first frame opens it f
 
 What this bounds. A snapped frame sits at most five eighths of a frame (plus two source ticks) from its own time: 10.4 ms at 60 fps, 26 ms at 23.976. Before, the band could only open within three eighths, so for a quarter of every drift cycle a 60 fps track left the grid entirely and went out as 16 and 17 ms steps. At 2 ppm that stretch lasted 35 minutes.
 
-**Restart equality, with one exception.** A producer restarted at a segment writes it exactly as the continuous one did, except while the continuous producer follows on past three eighths of a slot. There the restarted one has no side to follow and takes the later slot. Its join to the old producer's segments is then one frame long at worst, never two frames on one time. A track that runs fast is restarted on the same slots as its twin, apart from the one frame that takes the short step when the band moves on.
+**Restart equality, with two exceptions.** A producer restarted at a segment writes it exactly as the continuous one did, except behind a segment at another rate (above), where the restarted one opens a band and the continuous one has none, and while the continuous producer follows on past three eighths of a slot. In that second case the restarted one has no side to follow and takes the later slot. Its join to the old producer's segments is then one frame long at worst, never two frames on one time. A track that runs fast is restarted on the same slots as its twin, apart from the one frame that takes the short step when the band moves on.
 
-A segment where a restart may pick the other slot is marked in its lineage (`SegmentLineage.gridContested`, set when an edge of its band came within two source ticks of half a slot from its slot, or past it, since rounding moves single frames by up to half a tick). A restarted producer never parks in front of a resident run that contains one (AE#1109), and a producer whose own band is contested does not park at all. Otherwise a restart on the later slot could join an earlier producer's segments with two frames on one time.
+A segment where a restart may pick the other slot is marked in its lineage (`SegmentLineage.gridContested`, set when an edge of its band came within two source ticks of half a slot from its slot, or past it, since rounding moves single frames by up to half a tick). A segment that started without a band is marked as well, because a restarted producer would open one there. A restarted producer never parks in front of a resident run that contains one (AE#1109), and a producer whose own band is contested does not park at all. Otherwise a restart on the later slot could join an earlier producer's segments with two frames on one time.
 
-The other exception is 24p film, where the pulldown retimer decides which packets reach the grid, and its window carries history across segments.
+A third case is 24p film, where the pulldown retimer decides which packets reach the grid, and its window carries history across segments.
 
 **The fragment join.** movenc starts every fragment at the decode time where the previous sample ended, and moves the first sample's presentation time by the same step when its decode time differs. On the grid the previous sample ends one frame after its decode time, so when the band moved on at a cut, the new keyframe was pulled a slot back onto a neighbour (measured, two frames on one time). The producer therefore gives a gridded fragment's first sample that decode time itself (`HLSSegmentProducer.fragmentStartDts`), so its presentation time stays where the grid put it. Decode times stay rising, and the sample's own presentation time is never passed.
+
+The opposite case is a first sample that decodes before the previous one ended. movenc then drops its presentation time and shows the frame at its decode time, on top of a neighbour. A fraction of a millisecond is enough, for example when one decode time took its grid slot and the next one did not. It can happen at every fragment, and a long segment is flushed as several. So `MP4SegmentMuxer` moves such a decode time up to the end of the previous sample (AE#1376).
 
 **When the declared rate is not a standard rate.** Then `SourceFrameRateMeasurement` fits the rate to the head packets that `find_stream_info` already queued (peeked, not consumed), and the load uses that instead (Sodalite#236). This matters because mkvmerge writes the first frame's duration as a track's DefaultDuration, so film carrying 2:3 pulldown timing declares 20 fps while it runs at 23.976.
 
