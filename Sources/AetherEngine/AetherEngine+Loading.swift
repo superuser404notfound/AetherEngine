@@ -2896,6 +2896,7 @@ extension AetherEngine {
             host.onA53Captions = { [weak ccTap] triplets, pts in
                 ccTap?.ingestA53Ordered(triplets, ptsSeconds: pts)
             }
+            host.onA53CaptionsRepositioned = { [weak ccTap] in ccTap?.beginRunAfterSoftwareSeek() }
         }
         applyDesiredVolume(to: host)
         applyDesiredRate(to: host)

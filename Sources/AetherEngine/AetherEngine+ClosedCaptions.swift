@@ -64,8 +64,6 @@ final class ClosedCaptionTap: @unchecked Sendable {
     /// Which producer is feeding. A restart gives up on an old pump after a join timeout, so one can
     /// still deliver packets, and its cues would now stay for the session.
     private var run = 0
-    /// Where a software seek is headed, until the jump there arrives.
-    private var announcedSeek: Double?
 
     /// #131 A53 mode (`ccStreamIndex == AetherEngine.a53ClosedCaptionTrackID`): triplets come from
     /// video-packet SEI (producer path, decode order) or decoded-frame side data (SW path,
@@ -110,17 +108,10 @@ final class ClosedCaptionTap: @unchecked Sendable {
         })
     }
 
-    /// The software host seeks inside one reader, so no producer announces the move. Frames from the
-    /// old position can still arrive, which is why the run only starts at the jump itself.
-    func announceSeek(to seconds: Double) {
+    /// The software host moved its one reader and dropped every frame of the old position. The cues
+    /// stay, on live too: a rewind there reads the same stretch of the same clock again.
+    func beginRunAfterSoftwareSeek() {
         lock.lock(); defer { lock.unlock() }
-        announcedSeek = abs(seconds - lastPTS) > 1.0 ? seconds : nil
-    }
-
-    private func beginRunAtAnnouncedJumpLocked(to pts: Double) {
-        guard let target = announcedSeek, lastPTS >= 0, abs(pts - lastPTS) > 1.0,
-              abs(pts - target) < abs(lastPTS - target) else { return }
-        announcedSeek = nil
         beginRunLocked()
         lastPTS = -1
     }
@@ -225,7 +216,6 @@ final class ClosedCaptionTap: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         detectCaptionDataLocked(pairs)
-        beginRunAtAnnouncedJumpLocked(to: ptsSeconds)
         guard feedLocked(pairs: pairs, pts: ptsSeconds) else { return }
         publishSnapshot()
     }

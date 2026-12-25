@@ -8593,7 +8593,6 @@ public final class AetherEngine: ObservableObject {
                 // playhead are both source-axis, so the anchor is stated there too.
                 let targetSource = host.sourceSeconds(forSession: target)
                 softwareSubtitlePacketStore?.noteHarvestAnchor(.pump, at: targetSource)
-                closedCaptionTap?.announceSeek(to: targetSource)
                 await host.seek(to: target)
                 guard loadGeneration == loadGen, seekGeneration == seekGen else { return }
                 clock.currentTime = target
@@ -8736,7 +8735,6 @@ public final class AetherEngine: ObservableObject {
             // `SubtitleHarvestCoverage` exists to refuse.
             let landingSource = host.sourceSeconds(forSession: clockTarget)
             softwareSubtitlePacketStore?.noteHarvestAnchor(.pump, at: landingSource)
-            closedCaptionTap?.announceSeek(to: landingSource)
             // AE#1022: the landing read goes out with the seek, not with the first drain tick after
             // it, which comes only once the landed frame has prerolled (measured 0.67 s). The ground
             // behind the landing is then read by the time that tick asks about it.

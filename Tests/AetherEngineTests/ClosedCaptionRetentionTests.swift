@@ -197,19 +197,17 @@ struct ClosedCaptionTapRunTests {
         #expect(starts(tap) == [20, 75, 260])
     }
 
-    @Test("An announced software seek keeps the cues, also when old frames still arrive")
-    func softwareSeekKeepsCues() throws {
-        let tap = ClosedCaptionTap(engine: try AetherEngine(), ccStreamIndex: 3)
-        feed(tap, "ONE", at: 100)
-        tap.announceSeek(to: 21)
+    /// The decoder reports from the keyframe on, so a skip ahead can start behind where it had read to.
+    @Test("A software seek keeps the cues wherever its first frame lands", arguments: [false, true])
+    func softwareSeekKeepsCues(isLive: Bool) throws {
+        let tap = ClosedCaptionTap(engine: try AetherEngine(), ccStreamIndex: 3, isLive: isLive)
+        feed(tap, "ONE", at: 90)
         feed(tap, "TWO", at: 102)
-        feed(tap, "THREE", at: 20)
-        #expect(starts(tap) == [20, 100, 102])
-
-        tap.announceSeek(to: 20.5)
-        feed(tap, "FOUR", at: 22)
-        feed(tap, "FIVE", at: 5)
-        #expect(starts(tap) == [5])
+        tap.beginRunAfterSoftwareSeek()
+        feed(tap, "THREE", at: 100)
+        #expect(starts(tap) == [90, 100, 102])
+        feed(tap, "FOUR", at: 20)
+        #expect(starts(tap) == [20])
     }
 
     @Test("Timestamps that restart on their own drop the cues, on live also across a reopen")
