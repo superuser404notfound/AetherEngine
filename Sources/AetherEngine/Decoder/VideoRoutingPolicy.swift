@@ -209,17 +209,25 @@ enum VideoRoutingPolicy {
     /// render it (`nativeRendersNon420H264`). Measured on an Apple TV 4K: H.264 High 4:4:4 Predictive at
     /// 720x406, `canHardwareDecode -> true`, `dispatch: codec=27 → native`, the item `readyToPlay` and
     /// playing, and `isReadyForDisplay` only 33.5 s later; libavcodec decodes the same file in real time.
+    ///
+    /// 8-bit HEVC under PQ goes to software where the native path loses its chroma (`nativeRendersEightBitPQ`).
+    /// VideoToolbox still decodes it there. `HardwareVideoDecoder` asks for 10-bit buffers under every HDR
+    /// transfer; the depth of the delivered ones was not measured.
     static func forcesSoftwareForUndecodableFormat(
         codecID: AVCodecID,
         dvProfile: Int?,
         h264Profile: Int32 = AV_PROFILE_UNKNOWN,
         pixelFormat: Int32 = -1,
         nativeRendersNon420H264: Bool = VideoRoutingPolicy.nativeRendersNon420H264,
+        eightBitPQ: Bool = false,
+        nativeRendersEightBitPQ: Bool = VideoRoutingPolicy.nativeRendersEightBitPQ,
         canHardwareDecode: () -> Bool
     ) -> Bool {
         switch codecID {
         case AV_CODEC_ID_HEVC where hevcDolbyVisionHasIPTBase(dvProfile):
             return false
+        case AV_CODEC_ID_HEVC where !nativeRendersEightBitPQ && eightBitPQ:
+            return true
         case AV_CODEC_ID_H264 where routesH264AheadOfProbe(
             profile: h264Profile, pixelFormat: pixelFormat, nativeRendersNon420H264: nativeRendersNon420H264):
             return true
@@ -238,6 +246,22 @@ enum VideoRoutingPolicy {
     #else
     static let nativeRendersNon420H264 = true
     #endif
+
+    /// Whether the native path shows 8-bit HEVC under PQ in its own colours. Measured false on
+    /// an Apple TV 4K (A10X) between 2026-12-17 and 2026-12-21; the same file on an iPhone and a Mac is
+    /// right, so only tvOS is ruled out.
+    #if os(tvOS)
+    static let nativeRendersEightBitPQ = false
+    #else
+    static let nativeRendersEightBitPQ = true
+    #endif
+
+    /// 8-bit samples tagged PQ. An unknown pixel format is not evidence of anything.
+    static func isEightBitPQ(pixelFormat: Int32, transfer: AVColorTransferCharacteristic) -> Bool {
+        guard transfer == AVCOL_TRC_SMPTE2084,
+              let described = av_pix_fmt_desc_get(AVPixelFormat(rawValue: pixelFormat)) else { return false }
+        return described.pointee.comp.0.depth == 8
+    }
 
     /// Whether the tvOS rule sends this H.264 stream to software without asking the probe. The load uses it
     /// to skip the AE#348 re-ask after the panel settles, which only a probe answer needs.

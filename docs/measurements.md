@@ -1612,6 +1612,16 @@ Measured 2026-12-04 on macOS 27 with AVPlayer, the click of a 1 kHz burst agains
 - `AVAssetReader` on the relay's segments showed why: without an edit list it reports an implicit edit starting at 0.088 s, which is 2112 samples at the 24 kHz the HE-AAC track decodes at.
 - An end-of-item still read (`holdOutgoingPicture(on:)`) depends on this too. With the audio no longer cut 44 ms short, the item in `Issue1113OutgoingPictureTests` ended at 4.008 to 4.012 s against a last frame at 4.000 s, and a seek 1 ms back from the item end rendered nothing. The seekable range ended at 4.000 s.
 
+### 8-bit HEVC under PQ on tvOS
+
+Measured between 2026-12-17 and 2026-12-21 on an Apple TV 4K (A10X, tvOS 26.6.1), engine 7.66.0 with host patches: a 3840x1602 HEVC Main (8-bit) film tagged BT.2020 PQ played on AVPlayer with the whole picture green in every run, luma intact. The log read `source-format=hdr10`, `canHardwareDecode -> true` and `codec=172 → native`. The same file had the right colours on an iPhone 15 Pro (iOS 27.2.1) and on a MacBook Pro (M5 Pro) on 2026-12-19. It decided that tvOS sends such a file to the software host.
+
+On 2026-12-21 the same Apple TV played the file on the software host, still on 7.66.0 with a host patch that routed it there. VideoToolbox decoded it (`VideoToolbox HEVC (HW)`) and the colours were right. The depth of the decoded buffers was not read.
+
+Measured again on 2026-12-25 on the same Apple TV (tvOS 26.6.1), with a stand-alone app and no host patch, after 7.85.0: upstream main showed the paused picture at 14 s green, the same main with this rule showed it in its own colours. On the software host the 24 fps film then ran at the clock's rate with no decoder drop and took about 8% of a core.
+
+Current rule: [formats.md › High profiles without a hardware decoder](formats.md#high-profiles-without-a-hardware-decoder).
+
 ### H.264 HDR on the media playlist on tvOS
 
 Measured: on an Apple TV 4K (A10X, tvOS 26.6.1) an H.264 Main PQ 2160p film whose HDR master was refused with `-11848` showed wrong colours on the media playlist, and the right colours on the software path. That decided that tvOS moves such a session to the software path.

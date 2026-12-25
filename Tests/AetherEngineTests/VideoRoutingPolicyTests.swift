@@ -1,5 +1,6 @@
 import Testing
 import AetherLibavcodec
+import AetherLibavutil
 @testable import AetherEngine
 
 @Suite("VideoRoutingPolicy (#107 interlaced H.264 deinterlace routing)")
@@ -256,6 +257,28 @@ struct VideoRoutingPolicyTests {
         #expect(VideoRoutingPolicy.forcesSoftwareForUndecodableFormat(
             codecID: AV_CODEC_ID_H264, dvProfile: nil, h264Profile: 244,
             nativeRendersNon420H264: true, canHardwareDecode: { false }))
+    }
+
+    @Test("8-bit HEVC under PQ goes software only where the native path loses its chroma")
+    func eightBitPQSoftwareWhereNativeLosesItsChroma() {
+        #expect(VideoRoutingPolicy.isEightBitPQ(pixelFormat: AV_PIX_FMT_YUV420P.rawValue, transfer: AVCOL_TRC_SMPTE2084))
+        #expect(!VideoRoutingPolicy.isEightBitPQ(pixelFormat: AV_PIX_FMT_YUV420P10LE.rawValue, transfer: AVCOL_TRC_SMPTE2084))
+        #expect(!VideoRoutingPolicy.isEightBitPQ(pixelFormat: AV_PIX_FMT_YUV420P.rawValue, transfer: AVCOL_TRC_ARIB_STD_B67))
+        #expect(!VideoRoutingPolicy.isEightBitPQ(pixelFormat: AV_PIX_FMT_YUV420P.rawValue, transfer: AVCOL_TRC_BT709))
+        #expect(!VideoRoutingPolicy.isEightBitPQ(pixelFormat: AV_PIX_FMT_NONE.rawValue, transfer: AVCOL_TRC_SMPTE2084))
+
+        #expect(VideoRoutingPolicy.forcesSoftwareForUndecodableFormat(
+            codecID: AV_CODEC_ID_HEVC, dvProfile: nil, eightBitPQ: true,
+            nativeRendersEightBitPQ: false, canHardwareDecode: { true }))
+        #expect(!VideoRoutingPolicy.forcesSoftwareForUndecodableFormat(
+            codecID: AV_CODEC_ID_HEVC, dvProfile: nil, eightBitPQ: true,
+            nativeRendersEightBitPQ: true, canHardwareDecode: { true }))
+        #expect(!VideoRoutingPolicy.forcesSoftwareForUndecodableFormat(
+            codecID: AV_CODEC_ID_HEVC, dvProfile: nil, eightBitPQ: false,
+            nativeRendersEightBitPQ: false, canHardwareDecode: { true }))
+        #expect(!VideoRoutingPolicy.forcesSoftwareForUndecodableFormat(
+            codecID: AV_CODEC_ID_HEVC, dvProfile: 5, eightBitPQ: true,
+            nativeRendersEightBitPQ: false, canHardwareDecode: { true }))
     }
 
     @Test("codecs outside the gate ignore it (own policy governs them)")
