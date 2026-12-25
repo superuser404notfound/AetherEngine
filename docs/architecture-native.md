@@ -999,18 +999,18 @@ The reason is the audio server. Every `AVAudioSession` getter is a synchronous X
 
 The queue is serial, so one read is outstanding at a time and the lines keep their order. Use `AudioRouteDescription.log` for a new route line, and `AudioRouteDescription.channels()` when code needs the counts.
 
-Three reads that steer playback follow the same rule. They go through one shared cache, `AudioRouteDescription.routeCache`. It reads the ports and the output latency on that queue, holds them in memory and reads again on every route change. It is first filled at engine setup.
+Three reads that steer playback follow the same rule. They go through one shared cache, `AudioRouteDescription.routeCache`. It reads the ports and the output latency on a second queue, `decisionQueue`, holds them in memory and reads again on every route change. It is first filled at engine setup.
 
 - **`AtmosOutputActivator`** takes the route's ports from the cache, so a play right after attach still starts the silent Atmos stream inside that call. It runs again whenever a read lands, which is how it follows a route change. Before the very first read the route counts as empty and the stream stays off, as for a route in transition.
 - **The renderer's clock start** (`AudioOutput`) needs the route's output latency to choose a start on the host clock or an unscheduled one. It takes it from the cache. When the renderer session goes active, `applyRendererAudioSession` stores the active session's value, and a read queued before that cannot overwrite it. With no value yet the start is unscheduled, which is correct on every route.
 - **The bitstream passthrough policy** takes "is every output HDMI" from the cache (`BitstreamOutput.lastKnownRouteIsHDMI`). A load, a route change and the end of a transport change first await a fresh read (`refreshRoute`). Without that, the policy would still see HDMI right after a move to headphones and keep sending bursts there.
 
-**A load that needs the route as it is now waits for a fresh read** instead of using the cache. `AudioRouteDescription.readOffMain` runs the read on the same queue, and the load suspends without blocking the main actor. Such a load has to check afterwards that it is still the current one.
+**A load that needs the route as it is now waits for a fresh read** instead of using the cache. `AudioRouteDescription.readOffMain` runs the read on `decisionQueue`, so it does not stand behind log lines, and the load suspends without blocking the main actor. Such a load has to check afterwards that it is still the current one.
 
 - **PCM or APAC for a rendered bed** goes through `SpatialBedFormat.resolve`. It reads the route only when the two formats lead to different answers. An unknown route must not count as "not AirPlay" here, because the session would keep the wrong format until the next load.
-- **The wireless AirPlay check** of an iOS load, and the producer factory's own HDMI check before it builds bursts.
+- **The wireless AirPlay check** and the receiver's id for the video transcode of an iOS load, and the producer factory's own HDMI check before it builds bursts.
 
-Some session calls still run on the main actor: the iOS AirPlay checks that react to a route change or a player flag, `BitstreamOutput.prepare`, which sets up the output for bursts, and the channel count passthrough reads when a load has no Continuous Audio answer yet.
+Some session calls still run on the main actor: the iOS AirPlay checks that react to a route change or a player flag, an iOS load's reads while AirPlay is already active (`airPlayAdjustedPlayback`, `settleHeldExternalPlaybackEdgeBeforeFreshLoad`), `BitstreamOutput.prepare`, which sets up the output for bursts, and the channel count passthrough reads when a load has no Continuous Audio answer yet.
 
 ## App backgrounding
 

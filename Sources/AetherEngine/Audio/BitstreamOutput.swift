@@ -229,7 +229,7 @@ enum BitstreamOutput {
         let ready = rate == transport.sampleRate && channels >= transport.channels
         let took = Int(Date().timeIntervalSince(started) * 1000)
         AudioRouteDescription.log(category: .engine, read: {
-            "\(AVAudioSession.sharedInstance().currentRoute.outputs.map(\.portName))"
+            "\(AVAudioSession.sharedInstance().currentRoute.outputs.map(\.portType.rawValue))"
         }) {
             "[Passthrough] output \(ready ? "ready" : "NOT ready") in \(took)ms: "
                 + "rate \(rate) channels \(channels) (asked \(transport)) ports \($0)"

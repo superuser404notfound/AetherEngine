@@ -42,7 +42,7 @@ enum SpatialBedFormat: String, Sendable, Equatable {
     }
 
     /// What `decide` says for the route as it is now. The route is read on
-    /// `AudioRouteDescription.readQueue`, and only when the two formats lead to different answers
+    /// `AudioRouteDescription.decisionQueue`, and only when the two formats lead to different answers
     /// (AE#1287). `decide` runs before the suspension, so it may read a stream the caller has to check again
     /// afterwards.
     static func resolve<T: Equatable>(

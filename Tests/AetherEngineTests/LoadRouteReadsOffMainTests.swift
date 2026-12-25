@@ -79,6 +79,36 @@ struct Issue1287LoadRouteReadsTests {
         }
     }
 
+    @Test("withdrawing a staged item during the read ends its build, with the host still playing")
+    func withdrawalDuringRead() async throws {
+        let demuxer = try openEAC3()
+        defer { demuxer.close() }
+        var factory = makeFactory(isStopped: { false })
+        factory.bitstreamPassthrough = BitstreamPassthroughPolicy(codecs: BitstreamCodec.compressed)
+        factory.readRouteIsHDMI = {
+            demuxer.markClosed()
+            return true
+        }
+        await #expect(throws: CancellationError.self) {
+            _ = try await factory.make(demuxer: demuxer, streamIndex: demuxer.audioStreamIndex, isLive: false)
+        }
+    }
+
+    @Test("a load's read does not wait behind a log line's")
+    func loadReadPassesLogReads() async {
+        let release = DispatchSemaphore(value: 0)
+        let logDone = Flag()
+        AudioRouteDescription.log(category: .engine, read: {
+            _ = release.wait(timeout: .now() + 5)
+            logDone.value = true
+            return nil
+        }) { $0 }
+        let answer = await AudioRouteDescription.readOffMain { true }
+        #expect(answer)
+        #expect(!logDone.value)
+        release.signal()
+    }
+
     #if TrueHDObjectAudio
     @Test("a stop during the bed format read ends the build before it touches the stream again")
     func stopDuringFormatRead() async throws {

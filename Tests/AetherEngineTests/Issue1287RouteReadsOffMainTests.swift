@@ -88,7 +88,7 @@ struct Issue1287RouteReadsOffMainTests {
         cache.storeOutputLatency(0.08)
         release.signal()
         await withCheckedContinuation { continuation in
-            AudioRouteDescription.readQueue.async { continuation.resume() }
+            AudioRouteDescription.decisionQueue.async { continuation.resume() }
         }
         #expect(cache.outputLatency == 0.08)
     }

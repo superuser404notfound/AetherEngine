@@ -2397,10 +2397,12 @@ extension AetherEngine {
         // Accept an explicit stream index parameter because during a reload (track change)
         // `activeAudioTrackIndex` is temporarily nil (cleared by stopInternal), so the
         // published property cannot be relied on here.
+        let entered = loadGeneration
         if let track = bitstreamTrack(audioSourceStreamIndex: audioSourceStreamIndex) {
             await resolveBitstreamContinuousAudio()
             await checkBitstreamTransport(for: bitstreamPolicy.candidate(for: track),
                                           sourceSampleRate: track.sampleRate > 0 ? track.sampleRate : 48_000)
+            guard loadGeneration == entered else { return }
         }
         if var (codec, sourceRate) = bitstreamPassthroughCodec(audioSourceStreamIndex: audioSourceStreamIndex) {
             // No channel count at all: any preference, even two for the bursts' two channels, puts a
@@ -2517,17 +2519,19 @@ extension AetherEngine {
     /// anything reads the policy. Not during the MAT detour, whose own link reads like the setting.
     /// Also reads the route the policy goes by, unless the caller just did.
     func resolveBitstreamContinuousAudio(routeIsFresh: Bool = false) async {
+        let generation = loadGeneration
         // A title stopped during its Atmos clip leaves the output in MAT and its prepare unwinding. Without
         // the wait this load would skip the question below, read the 32 channels as the setting and decode.
         let deadline = Date().addingTimeInterval(3)
         while loadedOptions.sendsAnyBitstream, bitstreamPrepareInFlight,
-              bitstreamPrepareGeneration != loadGeneration, Date() < deadline {
+              bitstreamPrepareGeneration != generation, Date() < deadline {
             try? await Task.sleep(nanoseconds: 50_000_000)
         }
         guard loadedOptions.sendsAnyBitstream, !loadedOptions.isLive else { return }
         if !routeIsFresh { await BitstreamOutput.refreshRoute() }
-        // No suspension from here to the flag, or two callers would both ask.
-        guard !bitstreamPrepareInFlight, !bitstreamContinuousAudioCheckRunning,
+        // A replaced load must not ask under the newer one, nor take the flag it needs. No suspension from
+        // here to the flag, or two callers would both ask.
+        guard loadGeneration == generation, !bitstreamPrepareInFlight, !bitstreamContinuousAudioCheckRunning,
               BitstreamOutput.lastKnownRouteIsHDMI else { return }
         bitstreamContinuousAudioCheckRunning = true
         defer {

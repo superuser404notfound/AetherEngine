@@ -6804,6 +6804,12 @@ public final class AetherEngine: ObservableObject {
                                                profile: audioPar?.pointee.profile ?? AV_PROFILE_UNKNOWN,
                                                sampleRate: audioRate),
                 sourceSampleRate: audioRate)
+            // Below, the native host goes: a replaced load must not take the newer load's.
+            if loadGeneration != gen {
+                probe.markClosed()
+                BlockingWork.detached { [probe] in probe.close() }
+                try checkLoadCurrent(gen)
+            }
             let route = Self.audioOnlyRoute(
                 probe: probe, probeOpened: probeOpened, streamIndex: resolvedInitialAudio,
                 isCustomSource: isCustomSource, url: url, preferred: options.preferredDecodePath,
@@ -7591,7 +7597,12 @@ public final class AetherEngine: ObservableObject {
         if options.transcodesVideoForAirPlayReceiver, probeOpened,
            let vStream = probe.stream(at: probe.videoStreamIndex), let cp = vStream.pointee.codecpar {
             let receiverHoldsRoute = airPlayVideoReceiver || Self.forceAirPlayTranscodeRouteForTesting
-            let receiverUID = Self.currentAirPlayReceiverUID()
+            let receiverUID = await AudioRouteDescription.readOffMain { Self.currentAirPlayReceiverUID() }
+            if loadGeneration != gen {
+                probe.markClosed()
+                BlockingWork.detached { [probe] in probe.close() }
+                try checkLoadCurrent(gen)
+            }
             // The encoder has no display management, so an RPU on the frame does not help it.
             let decodesToIPT = Self.dvConfig(stream: vStream).map {
                 VideoRoutingPolicy.decodesToIPT(
@@ -7660,6 +7671,11 @@ public final class AetherEngine: ObservableObject {
         if options.sendsAnyBitstream, !options.isLive, videoTranscodeCodec == nil, !bitstreamAsked,
            let apar = initialAudioPar {
             await askBitstreamRoute(for: apar)
+            if loadGeneration != gen {
+                probe.markClosed()
+                BlockingWork.detached { [probe] in probe.close() }
+                try checkLoadCurrent(gen)
+            }
         }
         if options.sendsAnyBitstream, !useSoftwarePath, !options.isLive, videoTranscodeCodec == nil,
            let apar = initialAudioPar,
