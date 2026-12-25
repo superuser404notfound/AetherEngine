@@ -46,6 +46,13 @@ final class HDRToneMapper: @unchecked Sendable {
 
     init() {}
 
+    /// Lets a test hold the mapper the way a running still does.
+    func whileBusyForTesting(_ body: () -> Void) {
+        lock.lock()
+        defer { lock.unlock() }
+        body()
+    }
+
     /// The engine's scrub mapper dies with the engine, usually on the main actor, and a still that
     /// was in flight at stop can have built a graph after the reset. Freed here it would stall the
     /// main thread the same way (AE#1307).
@@ -122,8 +129,18 @@ final class HDRToneMapper: @unchecked Sendable {
     /// Drops the kept graph now and frees it on `queue`. Freeing joins the graph's slice threads,
     /// which held a Mac's main thread for 685 ms when playback stopped (AE#1307), so the engine's
     /// main-actor callers use this one.
+    ///
+    /// A running still holds the lock for its whole conversion, so then the wait for it moves to
+    /// `queue` too. That late reset can drop a graph the next session already built, which costs one
+    /// rebuild and changes no pixels.
     func resetInBackground(on queue: DispatchQueue = .global(qos: .utility)) {
-        guard let detached = detachGraph() else { return }
+        guard lock.try() else {
+            queue.async { self.reset() }
+            return
+        }
+        let detached = detachGraphLocked()
+        lock.unlock()
+        guard let detached else { return }
         queue.async { detached.free() }
     }
 
@@ -139,6 +156,10 @@ final class HDRToneMapper: @unchecked Sendable {
     private func detachGraph() -> DetachedGraph? {
         lock.lock()
         defer { lock.unlock() }
+        return detachGraphLocked()
+    }
+
+    private func detachGraphLocked() -> DetachedGraph? {
         let detached = graph.map { DetachedGraph(graph: $0) }
         graph = nil
         source = nil

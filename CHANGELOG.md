@@ -142,6 +142,11 @@ the public-API contract.
   it twice a second for the rest of the session. The captions still arrived. The selection is now tap-fed from
   the start.
 
+- **`stop()` no longer waits for a scrub still that is being tone-mapped (AE#1307, reported and measured by
+  @RootBloader).** 7.85.0 moved freeing the HDR tone-map graph off the main thread, but `stop()` still took the
+  mapper's lock there, and a running still holds that lock for its whole conversion. On an M2 MacBook Air with a 4K
+  still that was up to 40 ms. The wait now happens on the background queue too.
+
 - **A media file with `02 00` at the UDF anchor's offset opens as media, not as a malformed disc (AE#1389).**
   Disc recognition took those two bytes, the anchor's tag id at sector 256, for a UDF volume. The volume parse
   then failed with `Disc: malformed structure (no LVD)`, and the file was never tried as ordinary media. The
