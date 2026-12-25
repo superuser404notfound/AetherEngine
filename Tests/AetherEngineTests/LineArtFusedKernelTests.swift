@@ -338,7 +338,7 @@ private struct GPU {
         try dispatch(pipeline, grid: grid, textures: textures, params: &none)
     }
 
-    func dispatch<P>(_ pipeline: MTLComputePipelineState, grid: (Int, Int), textures: [MTLTexture], params: inout P) throws {
+    func dispatch<P: BitwiseCopyable>(_ pipeline: MTLComputePipelineState, grid: (Int, Int), textures: [MTLTexture], params: inout P) throws {
         let cb = try #require(queue.makeCommandBuffer()), enc = try #require(cb.makeComputeCommandEncoder())
         enc.setComputePipelineState(pipeline)
         enc.setBytes(&params, length: MemoryLayout<P>.size, index: 0)

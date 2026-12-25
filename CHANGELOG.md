@@ -48,6 +48,13 @@ the public-API contract.
 
 ### Changed
 
+- **Line art takes 17 to 27% less GPU time for 1080p to 2160p on an M1, with the same picture bit for bit (AE#1363, by
+  @classicjazz).** The default (restore, small) goes from 10.2 to 8.0 ms, and mode A large from 36.7 to 30.4 ms, which
+  now clears the 24 fps budget there. Most passes of the small and medium networks write two or four samples per thread
+  and share the reads, and fewer full-size textures are written and read back. Mode A large also needs about 90 instead
+  of 130 MB of GPU memory at 1080p. Not timed on an Apple TV yet
+  ([measurements](docs/measurements.md#line-art-kernels-on-a-base-m1)).
+
 - **A stream with both caption formats now shows its CEA-708 text by default.** The track, its id and its codec
   string are the same, so a host needs no change. The text can differ where a broadcaster's two copies differ, and
   a caption can change up to 5 s late at a point where the 708 copy stops and the 608 copy goes on. Set

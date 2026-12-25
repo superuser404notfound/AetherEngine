@@ -793,7 +793,7 @@ final class FrameUpscaler: @unchecked Sendable {
         var lower = plan
         lower.lineArt = next
         // The old stage goes first, so its textures are free before the lower one allocates (Metal keeps
-        // what a frame still in flight uses): restore L at 1080p holds about 130 MB.
+        // what a frame still in flight uses): restore L at 1080p holds about 90 MB.
         stage?.release()
         stage = nil
         let rebuilt: Stage

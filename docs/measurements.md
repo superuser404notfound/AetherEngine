@@ -905,7 +905,7 @@ Measured on a MacBook Air (M1, 8-core GPU, 8 GB, macOS 27.2.1) on 2026-12-21 wit
 - The times follow the networks' multiply-adds per pixel (`LineArtNetwork.multiplyAdds`): the small upscale is 972, mode A large 8352, and the GPU time grows by 7.2x for 8.6x the work.
 - The base M1 is 1.5 to 1.7 times as fast as an A15 Apple TV on the small rungs (5.0 against 8.6 ms, 10.1 against 15.6 ms).
 - The Lanczos case in the same run took 0.74 ms GPU, so line art costs 7 to 50 times as much.
-- These readings are from before the line-art kernels were fused (next section).
+- These readings are from before AE#1363. The same Mac with the faster kernels is under [Line-art kernels on a base M1](#line-art-kernels-on-a-base-m1).
 
 ### Line-art kernels fused
 
@@ -976,6 +976,27 @@ What changed: a thread of a 3x3 pass writes a block of neighbouring samples inst
 - Byte check: the same 4,032 cases as above, 576 of them at an odd size, all identical to `main`.
 - Compiling the restore small kernels takes 0.63 instead of 0.53 s, restore medium 0.79 instead of 0.62 s, the median of five.
 - Not timed on an Apple TV. Blocks need more registers, so another GPU may gain less, or more where memory is tighter.
+
+### Line-art kernels on a base M1
+
+AE#1363. Measured on a MacBook Air (M1, 8-core GPU, 8 GB, macOS 27.2.1) on 2026-12-25: GPU time per frame, median of 30 frames, three runs of each build alternated, the median of the three quoted. Before is `main` at `76fd68e6d`, after is all three changes above together. **Every rung takes 17 to 27% less GPU time at 1080p and 13 to 42% less at 720p. Mode A large goes from 36.7 to 30.4 ms, so it now clears the 37.5 ms budget at 23.976.**
+
+| Rung | 1080p to 2160p, before | after | change | 720p to 2160p, before | after | change |
+|---|---|---|---|---|---|---|
+| restore, small (the default) | 10.21 ms | 8.03 ms | -21% | 6.66 ms | 4.40 ms | -34% |
+| restore, medium | 22.11 | 18.19 | -18% | 11.92 | 9.37 | -21% |
+| restore, large | 36.67 | 30.36 | -17% | 18.16 | 13.83 | -24% |
+| denoise, small | 6.51 | 4.77 | -27% | 5.01 | 2.93 | -42% |
+| denoise, medium | 12.18 | 9.35 | -23% | 7.53 | 5.36 | -29% |
+| denoise, large | 19.98 | 16.34 | -18% | 10.92 | 7.63 | -30% |
+| upscale only, small | 5.05 | 4.22 | -17% | 3.39 | 2.71 | -20% |
+| upscale only, medium | 10.77 | 8.82 | -18% | 5.86 | 5.09 | -13% |
+| upscale only, large | 18.57 | 15.16 | -18% | 9.32 | 7.39 | -21% |
+
+- Soft restore matches restore within 1.3 points.
+- The gain is larger than on the M1 Max, most of all in the large networks (17 to 18% against 13 to 15% at 1080p). The base M1 has less memory bandwidth, which fits, but it was not tested as the cause.
+- Byte check: the same 4,032 cases are identical to `main` here too.
+- These are back-to-back frames at full clock. Playback reads higher, because the GPU lowers its clock under a load that leaves it idle part of each frame.
 
 ### Hardware decode under the upscaler (Sodalite#276)
 
