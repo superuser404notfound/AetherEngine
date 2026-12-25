@@ -68,6 +68,9 @@ the public-API contract.
 
 ### Changed
 
+- **Video on the software path plays up to 3x (AE#1433, asked for by @LinkPass888).** `maxSupportedRate` returns 3.0
+  there. On the native path it stays 2.0, because AVPlayer's picture and sound break above that.
+
 - **Hardware-deinterlaced and hardware-decoded frames no longer wait for their copy on the decoder's thread (AE#1409, by @classicjazz).** With
   the upscaler off, each frame is copied out of FFmpeg's pool before display (#107), and the decoder waited for it:
   7.2 to 7.4 ms per 1080i input frame on an Apple TV 4K (A15). The same copy now runs on its own queue. The picture is
@@ -94,6 +97,13 @@ the public-API contract.
   `embeddedClosedCaptionPreference = .prefer608` for the old behaviour.
 
 ### Fixed
+
+- **AirPlay to a TV that refuses the master playlist no longer reads the source twice (AE#1356, reported by
+  @promonteiro89).** The subtitle readers kept running although the playlist the TV fell back to has no subtitles, and
+  on Matroska they pull the whole file again. They stop now, and stay off until a playlist with subtitles is back.
+
+- **A resume position survives a TV that is slow to start (AE#1356).** The TV reported 0 before it played, and
+  the session continued from there. Not confirmed on a TV yet.
 
 - **A revived stream stays paused after a call or unplugged headphones (AE#1427, reported by @bulai0408).** When a native
   item died and the system stopped playback while the engine was confirming it, the fresh item started on its own.

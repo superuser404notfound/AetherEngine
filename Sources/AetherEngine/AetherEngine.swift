@@ -2276,7 +2276,13 @@ public final class AetherEngine: ObservableObject {
     /// Whether a legible rendition is rendered on a wired external display is AVKit's business and is not
     /// observable from here, so do not derive that from this flag. Useful as a reload signal (a serving
     /// change means a rebuilt item) and for diagnostics.
-    @Published public internal(set) var nativeSubtitleRenditionsServed: Bool = false
+    @Published public internal(set) var nativeSubtitleRenditionsServed: Bool = false {
+        didSet {
+            // AE#1356: the mounted playlist has no subtitles any more, and on Matroska the readers pull the
+            // whole file a second time, over the Wi-Fi an AirPlay receiver is fed from.
+            if oldValue, !nativeSubtitleRenditionsServed { cancelNativeSubtitleReaders() }
+        }
+    }
 
     /// Ordered native mov_text subtitle tracks for the session (#55). Populated from nativeSubtitleTrackTable
     /// when `LoadOptions.prepareNativeSubtitles` is set; empty otherwise. Cleared on stop/load.
@@ -10744,8 +10750,8 @@ public final class AetherEngine: ObservableObject {
         // audio AVPlayer hosts are REUSED across loads, and the rate they resume at lives on that
         // player, so a new item would otherwise inherit the previous one's speed from a host object
         // the engine's own memory no longer describes.
-        // Re-clamped per host: the cap is 3.0 for an audio-only session and 2.0 for video, so a rate
-        // carried out of one must not outrun the other.
+        // Re-clamped per host: the cap is 3.0 for audio-only and software video and 2.0 for native video,
+        // so a rate carried out of one must not outrun the other.
         host.setResumeRate(min(desiredRate ?? 1.0, maxSupportedRate))
     }
 
@@ -10813,11 +10819,12 @@ public final class AetherEngine: ObservableObject {
         )
     }
 
-    /// Maximum reliable forward rate: 3x for audio-only sessions, 2x for video.
-    /// Above the cap AVPlayer fast-forward becomes unstable (AetherEngine#39).
-    /// Hosts should size their speed picker against this. Query after load; returns 2.0 while idle.
+    /// Maximum reliable forward rate: 3x for audio-only sessions and for video on the software path, 2x for
+    /// video on the native path, where AVPlayer's picture and sound break above that (AetherEngine#39).
+    /// Hosts should size their speed picker against this. Query after load; returns 2.0 while idle. A session
+    /// that changes its path changes this too.
     public var maxSupportedRate: Float {
-        (audioAVPlayerActive || audioHost != nil) ? 3.0 : 2.0
+        (audioAVPlayerActive || audioHost != nil || softwareHost != nil) ? 3.0 : 2.0
     }
 
     /// Set playback speed. Clamped to `maxSupportedRate` (AetherEngine#39). 0 pauses. While paused a

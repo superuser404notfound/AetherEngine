@@ -9,6 +9,18 @@ import Testing
 /// and the film replayed 3.9 s after the rescue.
 @Suite("A mount holds the clock until its mount seek lands")
 struct Issue629MountClockHoldTests {
+    @Test("AE#1356: a receiver's clock at 0 does not replace the place it was mounted at")
+    func receiverClockBeforeItPlays() {
+        func holds(_ clock: Double, played: Bool = false, external: Bool = true) -> Bool {
+            NativeAVPlayerHost.receiverClockIsAStart(clock, mountedAt: 1115.24, hasPlayed: played, external: external)
+        }
+        #expect(holds(0))
+        #expect(!holds(1112))
+        #expect(!holds(0, played: true))
+        #expect(!holds(0, external: false))
+        #expect(!NativeAVPlayerHost.receiverClockIsAStart(0, mountedAt: 4.64, hasPlayed: false, external: true))
+    }
+
 
     @Test("Every seeking swap holds, a fresh mount only on VOD past the head")
     func whichMountsHold() {

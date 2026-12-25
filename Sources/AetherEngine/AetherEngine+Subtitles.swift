@@ -2417,6 +2417,11 @@ extension AetherEngine {
     /// produced region meanwhile, so only the AVKit-prefetch-burst coverage is deferred.
     func startLazyNativeSubtitleReadersWhenIdle() {
         guard nativeSubtitleReadersTask == nil, let params = nativeSubtitleReaderParams else { return }
+        if nativeVideoSession != nil, !nativeSubtitleRenditionsServed {
+            EngineLog.emit("[AetherEngine] native subtitle readers stay off: the mounted playlist has no subtitle "
+                           + "renditions", category: .engine)
+            return
+        }
         var restartBusy = nativeVideoSession?.restartInFlight == true
         #if DEBUG
         if let override = testHookRestartInFlightOverride { restartBusy = override }

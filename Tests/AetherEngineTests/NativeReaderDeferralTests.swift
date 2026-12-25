@@ -38,6 +38,17 @@ struct NativeReaderDeferralTests {
         engine.cancelNativeSubtitleReaders()
     }
 
+    @Test("AE#1356: the readers stop when the session falls back to a playlist without subtitles")
+    func stopWithoutRenditions() throws {
+        let engine = try prepared()
+        engine.nativeSubtitleRenditionsServed = true
+        engine.testHookRestartInFlightOverride = false
+        engine.startLazyNativeSubtitleReadersWhenIdle()
+        #expect(engine.nativeSubtitleReadersTask != nil)
+        engine.nativeSubtitleRenditionsServed = false
+        #expect(engine.nativeSubtitleReadersTask == nil)
+    }
+
     @Test("deselect cancels a pending deferral; readers never start")
     func deselectCancelsDeferral() async throws {
         let engine = try prepared()

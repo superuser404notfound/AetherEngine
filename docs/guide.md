@@ -79,7 +79,7 @@ A `CancellationError` out of `load()` is not a failure. It means a newer load re
 player.play()
 player.pause()
 player.togglePlayPause()
-player.setRate(1.5)        // clamped to player.maxSupportedRate (2x video, 3x audio-only)
+player.setRate(1.5)        // clamped to player.maxSupportedRate (2x native video, 3x software video and audio-only)
 await player.seek(to: 120)
 player.stop()
 ```

@@ -439,6 +439,8 @@ final class NativeAVPlayerHost {
     /// same window, and there the rebuild resumed at 12.00 s once that load had returned. See
     /// `mountHoldsClock`.
     private var mountSeekPending = false
+    /// AE#1356: where this item was mounted, until it plays or somebody seeks. See `receiverClockIsAStart`.
+    private var receiverStart: Double?
     /// AE#1247: the item time of the last seek, the mount seek and AVPlayer's own jumps (AVKit, Control
     /// Center) included. AVPlayer's first loaded range after an exact seek opens here, which the #418
     /// readings must not take for a placement.
@@ -800,6 +802,7 @@ final class NativeAVPlayerHost {
         noteSeekLanding(mountedStartPosition)
         mountSeekPending = Self.mountHoldsClock(inPlaceSwap: inPlaceSwap, skipInitialSeek: skipInitialSeek,
                                                 startPosition: startPosition, isLive: contract.isLive)
+        receiverStart = skipInitialSeek || contract.isLive ? nil : startPosition
         // A swap keeps the outgoing item's clock, which already reads the place it holds. A fresh
         // mount has nothing there yet, so it states the place it is mounted at until the landing.
         if mountSeekPending, !inPlaceSwap, let startPosition {
@@ -1304,6 +1307,9 @@ final class NativeAVPlayerHost {
                 guard let self, self.sessionID == sid else { return }
                 if self.mountSeekPending { return }
                 self.forgetSystemStopIfPlaying()
+                if let start = self.receiverStart,
+                   Self.receiverClockIsAStart(value, mountedAt: start, hasPlayed: self.hasEverPlayed,
+                                              external: self.avPlayer.isExternalPlaybackActive) { return }
                 // renderedTime tracks the parked on-screen frame mid-seek (issue #49).
                 self.renderedTime = value
                 // seekInFlight suppresses currentTime: AVPlayer still reports pre-seek clock until physical landing (issue #37).
@@ -2319,6 +2325,16 @@ final class NativeAVPlayerHost {
         itemIsReadyToPlay
     }
 
+    /// AE#1356: an AirPlay receiver that loads slowly reports 0 after the mount seek has completed here, and
+    /// asks for the first segment. Published, that 0 replaced the resume position, and the recovery seek and
+    /// the item swap at the end of AirPlay both went there. Until the item plays, a clock well before the
+    /// place it was mounted at is not a position.
+    nonisolated static func receiverClockIsAStart(
+        _ clock: Double, mountedAt start: Double, hasPlayed: Bool, external: Bool
+    ) -> Bool {
+        external && !hasPlayed && clock < start - 5
+    }
+
     /// AE#629 round 5: whether a mount holds the clock until its mount seek lands. Every in-place swap
     /// that seeks does (#646). A fresh mount does when it is VOD placed past the head: at the head
     /// there is no earlier segment start to read, and a live mount's anchor sits on the item axis
@@ -2963,6 +2979,7 @@ final class NativeAVPlayerHost {
         publishedClockPeak = nil
         // AE#629: this seek's own landing publishes the clock from here on.
         mountSeekPending = false
+        receiverStart = nil
         latestSeekRenderedTimePublished = false
         latestSeekCompletionSeconds = nil
         let resumeGuard = SeekResumeGuard()
