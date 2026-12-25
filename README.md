@@ -164,6 +164,7 @@ AetherEngine follows [Semantic Versioning](https://semver.org). Every `public` d
 - [Dionysus Player](https://github.com/imbenjamin/dionysus-player): Slick Jellyfin client with offline download playback for iOS and optimised playback on tvOS.
 - [vioKoni](https://viokoni.com): player for your own Xtream Codes and M3U subscriptions on Apple TV, iPhone and iPad.
 - [Emby Companion](https://github.com/ffinly/emby-companion): A free, multilingual native Mac app to search TMDB, browse curated lists, check your Emby library, play what you have, and request what’s missing.
+- [Canopy+](https://github.com/narenh/CanopyPlus-Setup): Native SwiftUI Plex client for tvOS designed for use with CoreELEC/Nvidia Shield.
 <!-- used-by:end -->
 
 Shipping something on AetherEngine? [Submit it](https://github.com/superuser404notfound/AetherEngine/issues/new?template=used-by-submission.yml) to get listed here and on [aetherengine.superuser404.de](https://aetherengine.superuser404.de).
