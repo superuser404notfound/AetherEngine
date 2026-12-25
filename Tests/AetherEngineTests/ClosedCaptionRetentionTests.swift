@@ -232,10 +232,10 @@ struct ClosedCaptionTapRunTests {
         engine.activeEmbeddedSubtitleStreamIndex = 3
         let cues = [SubtitleCue(id: 0, startTime: 15, endTime: 17, body: .text("A"))]
         engine.subtitleCues = cues
-        engine.ccCueSnapshot = cues
+        engine.ccCueSnapshots[3] = cues
         engine.reanchorSubtitleOverlays()
         #expect(engine.subtitleCues.map(\.startTime) == [15])
-        #expect(engine.ccCueSnapshot.map(\.startTime) == [15])
+        #expect(engine.ccCueSnapshots[3]?.map(\.startTime) == [15])
     }
 
     @Test("Adopted captions reach the store, and the next run adds to them", .timeLimit(.minutes(3)))

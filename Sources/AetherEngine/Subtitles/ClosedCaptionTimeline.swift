@@ -1,8 +1,8 @@
 import Foundation
 
-/// The CEA-608 cues of one session, in order and never overlapping (AE#1380).
+/// The cues of one caption track of a session, in order and never overlapping (AE#1380).
 ///
-/// A 608 service shows one screen at a time, so whatever changes it at `pts` also ends the cue that
+/// A caption service shows one screen at a time, so whatever changes it at `pts` also ends the cue that
 /// was up. Holding the cues to that rule is what lets a region be decoded twice: the producer is
 /// restarted by seeks, and each restart is a new run over ground an earlier run may have read.
 struct ClosedCaptionTimeline: Sendable {
@@ -18,7 +18,7 @@ struct ClosedCaptionTimeline: Sendable {
 
     private let maxCues: Int
     private(set) var cues: [SubtitleCue] = []
-    private var openCueID: Int?
+    private(set) var openCueID: Int?
     private var nextID = 0
     /// Cues below this id were decoded by an earlier run.
     private var runFirstID = 0
@@ -38,11 +38,15 @@ struct ClosedCaptionTimeline: Sendable {
 
     mutating func apply(_ action: CEA608Decoder.Action, pts: Double) {
         switch action {
-        case .clear: endCurrent(at: pts)
-        case .display(let text):
-            guard !text.isEmpty else { return endCurrent(at: pts) }
-            display(text, at: pts)
+        case .clear: show(nil, at: pts)
+        case .display(let text): show(text, at: pts)
         }
+    }
+
+    /// The screen changed at `pts`: `text` is the caption now showing, nil when it was cleared.
+    mutating func show(_ text: String?, at pts: Double) {
+        guard let text, !text.isEmpty else { return endCurrent(at: pts) }
+        display(text, at: pts)
     }
 
     private mutating func display(_ text: String, at pts: Double) {
@@ -113,6 +117,27 @@ struct ClosedCaptionTimeline: Sendable {
 /// What a caption tap has decoded and which stretches of the source it read for it. Travels with the
 /// segments a stopped session parks (AE#1095), whose captions no later pump reads again.
 struct ClosedCaptionHarvest: Sendable {
+    /// The main caption track.
     var timeline = ClosedCaptionTimeline()
+    /// CEA-708 services with a track of their own, by track id.
+    var services: [Int32: ClosedCaptionTimeline] = [:]
     var coverage = SubtitleHarvestCoverage()
+    /// `.prefer708`: whether 708 fed the main track's last cue. nil until the first cue.
+    var mainTrackFedBy708: Bool?
+    /// `.prefer708`: ids of the main track's cues that came from 708.
+    var mainCuesFrom708: Set<Int> = []
+
+    func tracks(main: Int32) -> Set<Int32> { Set(services.keys).union([main]) }
+
+    mutating func beginRun() {
+        timeline.beginRun()
+        for id in services.keys { services[id]?.beginRun() }
+    }
+
+    mutating func removeAll() {
+        timeline.removeAll()
+        for id in services.keys { services[id]?.removeAll() }
+        coverage = SubtitleHarvestCoverage()
+        mainCuesFrom708 = []
+    }
 }

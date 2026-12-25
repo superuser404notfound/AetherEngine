@@ -35,6 +35,24 @@ the public-API contract.
   app (Cmd-H) no longer counts as going to the background there, so a paused title keeps its pipeline and a playing
   one keeps playing.
 
+- **CEA-708 closed captions (PR #1375, by @RootBloader).** Captions in the newer of the two US broadcast formats are
+  decoded, on both playback routes (H.264 / HEVC SEI and MPEG-2 user data). Until now only CEA-608 was read, so a
+  stream that carries only 708, a Korean broadcast for one, had no captions at all.
+  `LoadOptions.embeddedClosedCaptionPreference` picks the format: `.prefer708` (the default) shows 708 on the existing
+  caption track (id 99608) and falls back to 608 where 708 carries no text; `.prefer608` reads 608 only, as before;
+  `.both` lists the two formats as separate tracks, with a 708 service at `cea708ClosedCaptionTrackIDBase` plus its
+  service number. Text only: colours, fonts and positions are not applied. Korean text (EUC-KR) and Unicode are both
+  read. A reload that changes the option moves a selection that 708 feeds to the track that carries that text.
+  `aetherctl play --cc 608|708|both` sets the option. See [formats.md › In-band CEA-708 closed
+  captions](docs/formats.md#in-band-cea-708-closed-captions).
+
+### Changed
+
+- **A stream with both caption formats now shows its CEA-708 text by default.** The track, its id and its codec
+  string are the same, so a host needs no change. The text can differ where a broadcaster's two copies differ, and
+  a caption can change up to 5 s late at a point where the 708 copy stops and the 608 copy goes on. Set
+  `embeddedClosedCaptionPreference = .prefer608` for the old behaviour.
+
 ### Fixed
 
 - **A Resume or a seek no longer runs beside the clock in files whose audio is ahead of the picture (AE#1319, reported
@@ -110,6 +128,13 @@ the public-API contract.
   away and rejected. The unrounded average now counts too. A seek onto an open-GOP keyframe in such a file lands on
   the same time as playing up to it, where it would have been 100 ms early. Measured on the 58-minute recording: every
   one of its 105,147 video packets had `PTS == DTS`, and all of them carry the repair's timestamps now.
+
+- **A caption track selected again after a reload no longer starts a reader for a stream that does not exist.**
+  Captions inside the video have no stream of their own, and their track is listed only when caption data
+  arrives. A reload that probes the source again restored the selection before that, so the engine took the
+  track for an ordinary subtitle stream, logged `#1281 subtitle decoder refused ... noStreamAtIndex` and polled
+  it twice a second for the rest of the session. The captions still arrived. The selection is now tap-fed from
+  the start.
 
 ## [7.86.0] - 2026-12-24
 

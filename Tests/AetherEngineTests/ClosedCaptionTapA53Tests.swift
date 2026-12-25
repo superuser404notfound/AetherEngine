@@ -68,15 +68,15 @@ struct ClosedCaptionTapA53Tests {
         let current = ClosedCaptionTap(engine: engine, ccStreamIndex: 3)
         let replaced = ClosedCaptionTap(engine: engine, ccStreamIndex: 3)
         engine.closedCaptionTap = current
-        engine.ccLastSnapshotSeq = 0
+        engine.ccLastSnapshotSeqs = [:]
         let stale = [SubtitleCue(id: 1, startTime: 100, endTime: 101, body: .text("old session"))]
         let fresh = [SubtitleCue(id: 1, startTime: 1, endTime: 2, body: .text("new session"))]
 
         engine.updateClosedCaptionCues(stale, seq: 412, ccStreamIndex: 3, from: replaced)
-        #expect(engine.ccCueSnapshot.isEmpty)
-        #expect(engine.ccLastSnapshotSeq == 0)
+        #expect(engine.ccCueSnapshots[3] == nil)
+        #expect(engine.ccLastSnapshotSeqs[3] == nil)
 
         engine.updateClosedCaptionCues(fresh, seq: 1, ccStreamIndex: 3, from: current)
-        #expect(engine.ccCueSnapshot.map(\.startTime) == fresh.map(\.startTime))
+        #expect(engine.ccCueSnapshots[3]?.map(\.startTime) == fresh.map(\.startTime))
     }
 }

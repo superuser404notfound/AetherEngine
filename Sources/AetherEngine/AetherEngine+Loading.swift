@@ -2886,12 +2886,11 @@ extension AetherEngine {
         // Resets run unconditionally, hoisted above the arming guard: a SW-routed source WITH a real
         // demuxable c608 track otherwise inherits the previous session's tap/cue snapshot, and selecting
         // that track mirrors stale cross-session cues (`selectSubtitleTrack`'s CC branch does
-        // `subtitleCues = ccCueSnapshot`).
-        closedCaptionTap = nil
-        ccCueSnapshot = []
-        ccLastSnapshotSeq = 0
+        // `subtitleCues = ccCueSnapshots[streamIndex]`).
+        resetClosedCaptionStateForSessionStart(preference: loadedOptions.embeddedClosedCaptionPreference)
         if demuxableClosedCaptionTrack == nil {
-            let ccTap = ClosedCaptionTap(engine: self, ccStreamIndex: Int32(Self.a53ClosedCaptionTrackID))
+            let ccTap = ClosedCaptionTap(engine: self, ccStreamIndex: Int32(Self.a53ClosedCaptionTrackID),
+                                         preference: loadedOptions.embeddedClosedCaptionPreference)
             closedCaptionTap = ccTap
             host.onA53Captions = { [weak ccTap] triplets, pts in
                 ccTap?.ingestA53Ordered(triplets, ptsSeconds: pts)
@@ -3351,6 +3350,7 @@ extension AetherEngine {
         // which has already zeroed that clock. See `AetherEngine.rebuildPosition`.
         var resumeAt = resumeOverride ?? positionForSessionRebuild
         let embeddedStreamToResume: Int32 = activeEmbeddedSubtitleStreamIndex
+        let mainCaptionTrackWasFedBy708 = closedCaptionTap?.mainTrackIsFedBy708 ?? false
         let sidecarToResume: URL? = isSubtitleActive && activeEmbeddedSubtitleStreamIndex < 0
             ? loadedSidecarURL
             : nil
@@ -3976,7 +3976,10 @@ extension AetherEngine {
             // #112 (audio-switch reanchor): pass the pre-stopInternal source PTS explicitly; the parameterless form
             // reads the live sourceTime, which has collapsed to the playlist axis here (shift reset, not yet
             // republished) and would re-arm the reader ~shift seconds behind the line.
-            selectSubtitleTrack(index: Int(embeddedStreamToResume), startAt: preSwitchSourceTime)
+            // The rebuild may run under a changed `embeddedClosedCaptionPreference`, which can move
+            // CEA-708 text to another track: the selection moves with it, or goes off.
+            reselectEmbeddedSubtitleAfterReload(index: Int(embeddedStreamToResume), startAt: preSwitchSourceTime,
+                                                mainTrackWasFedBy708: mainCaptionTrackWasFedBy708)
             // #112 full umbau: re-seed the on-screen bitmap line the switch would otherwise drop. selectSubtitleTrack
             // cleared subtitleCues and spawned a fresh reader; restore the pre-switch visible cues so the line stays
             // up until the reader's reconstruction pass republishes it (its first composition trims these cleanly).

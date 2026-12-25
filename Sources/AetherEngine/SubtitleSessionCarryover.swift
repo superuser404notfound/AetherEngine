@@ -25,6 +25,9 @@ struct SubtitleSessionCarryover: Sendable, Equatable {
     /// reload's preferred-language auto-selection, mirroring the in-session contract.
     var hostExplicitSubtitleAction = false
     var activeSubtitleTrackIndex: Int?
+    /// Whether CEA-708 service 1 fed the main closed-caption track (`.prefer708`). A reload that
+    /// changes `embeddedClosedCaptionPreference` to `.both` moves a selected main track with it.
+    var mainCaptionTrackFedBy708 = false
     /// One-shot `selectSidecarSubtitle` source (active with no track id); restored by URL.
     var primarySidecarURL: URL?
     /// The explicit headers it was selected with. Credentials: never logged (audit SUB-204).

@@ -1,7 +1,8 @@
 import Foundation
 
 /// Minimal CEA-608 (line-21) caption decoder. Issue #77, first cut: **field 1 / channel CC1 only**.
-/// Field 2 and CEA-708 (DTVCC) are intentionally out of scope and dropped by the caller.
+/// Field 2 is out of scope and dropped by the caller. CEA-708 (DTVCC) has its own decoder,
+/// `CEA708Decoder`.
 ///
 /// Consumes the `(cc_data_1, cc_data_2)` byte pairs from field-1 triplets (see `CCDataParser`) in
 /// display order and produces high-level `Action`s (show a snapshot of the displayed caption, or clear

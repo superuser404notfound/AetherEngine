@@ -3476,11 +3476,12 @@ public final class AetherEngine: ObservableObject {
     /// Whether the video frame tap delivers, and if not, why. See `installVideoFrameTap(maxFPS:maxWidth:)`.
     @Published public internal(set) var videoFrameTapState: VideoFrameTapState = .off
 
-    /// #77: in-band CEA-608 tap state. The tap owns the cue buffer and publishes snapshots; `ccCueSnapshot`
-    /// is the latest, mirrored into `subtitleCues` while the CC track is active.
+    /// #77: in-band closed-caption tap state. The tap owns one cue buffer per caption track and publishes
+    /// snapshots; `ccCueSnapshots` holds the latest of each by track id, mirrored into `subtitleCues`
+    /// while that track is active.
     var closedCaptionTap: ClosedCaptionTap?
-    var ccCueSnapshot: [SubtitleCue] = []
-    var ccLastSnapshotSeq: Int = 0
+    var ccCueSnapshots: [Int32: [SubtitleCue]] = [:]
+    var ccLastSnapshotSeqs: [Int32: Int] = [:]
 
     /// AE#359: SUBTITLES renditions the live master declared, ordinal-aligned with the track ids
     /// published from `liveSubtitleRenditionTrackIDBase`. The fetch task exists only while such a

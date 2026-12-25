@@ -75,7 +75,7 @@ func printUsage() {
       aetherctl play [--fel [--fel-output]] [--upscale [--line-art]] [--upscale-fullhd] [--ewa-lanczos SPEC] [--tone-map NITS] [--surface | --window] [--cycle-el SECONDS] [--dv-pin SPEC] [--seconds N] [--live] [--no-sw-escalation] [--standard-join] [--live-start-immediately] [--live-rebuffer-resume SECONDS] [--live-cushion SECONDS] [--live-join-at-start] [--dvr-window N] [--subs <codec-or-lang>]
                  [--assert-dv] [--dv-base-layer | --dv-base-layer-p7]
                  [--start-position S] [--switch-audio <index>[@ms]] [--live-reopen-param NAME]
-                 [--teletext-page N] [--switch-teletext-page <page|auto>[@ms]]
+                 [--teletext-page N] [--switch-teletext-page <page|auto>[@ms]] [--cc 608|708|both]
                  [--subtitle-offset-reach SECONDS] [--subtitle-delay-reach SECONDS] [--subtitle-advance-reach SECONDS]
                  [--audio-delay <ms>] [--switch-audio-delay <ms>[@ms]]... [--paused] [--timeline-origin S]
                  [--decryption-key [KID:]KEY]...
@@ -110,7 +110,9 @@ func printUsage() {
                       needs a producer restart; --switch-audio replays a host
                       applying a language preference just after play, default +20 ms;
                       --teletext-page fixes the caption page at load, while
-                      --switch-teletext-page changes it on the playing channel
+                      --switch-teletext-page changes it on the playing channel;
+                      --cc picks the closed-caption format read from the video
+                      (708 with 608 as fallback, 608 only, or both as two tracks)
                       --drop-audio forces the audio pipeline to fail (AE#462), so
                       the video-only drop and its published audioDelivery can be
                       observed without a source this build cannot decode
@@ -118,7 +120,7 @@ func printUsage() {
                       --reload-applying corrects a LoadOption on the playing
                       session through #460's session-preserving reload, repeatable;
                       keys header.<Name>, audio-bridge, preferred-audio,
-                      decode-path, dolby-vision, untagged-color, prefer-dual-layer-dv, is-live
+                      decode-path, dolby-vision, untagged-color, prefer-dual-layer-dv, cc, is-live
                       (is-live is there to show the refusal: a field that names the
                       session is refused, not silently ignored), default +20 s;
                       --sequential-origin declares a fake-range origin (one unranged
@@ -1243,6 +1245,15 @@ if first == "play" {
                                   delayMilliseconds: parts.count == 2 ? (Int(parts[1]) ?? 20) : 20)
     }
     let teletextPage = takeIntFlag("--teletext-page", from: &rest)
+    // LoadOptions.embeddedClosedCaptionPreference: which caption format is read from A/53 data in the video.
+    let closedCaptionValues: [String: EmbeddedClosedCaptionPreference] = ["608": .prefer608, "708": .prefer708, "both": .both]
+    let closedCaptions: EmbeddedClosedCaptionPreference? = takeStringFlag("--cc", from: &rest).map { value in
+        guard let preference = closedCaptionValues[value.lowercased()] else {
+            FileHandle.standardError.write(Data("--cc takes 608, 708 or both\n".utf8))
+            exit(64)
+        }
+        return preference
+    }
     // AE#1031: the two directions can be set apart; a direction left out keeps the offset reach.
     let subtitleReach = SubtitleReachRequest(
         offset: takeDoubleFlag("--subtitle-offset-reach", in: 0...600, from: &rest),
@@ -1383,8 +1394,14 @@ if first == "play" {
                 exit(64)
             }
             optionChanges.append(.autoplay(flag))
+        } else if key == "cc" {
+            guard let preference = closedCaptionValues[value.lowercased()] else {
+                print("ERROR: --reload-applying cc takes 608|708|both, got '\(value)'")
+                exit(64)
+            }
+            optionChanges.append(.closedCaptions(preference))
         } else {
-            print("ERROR: --reload-applying key '\(key)' is not one of header.<Name>, audio-bridge, preferred-audio, decode-path, dolby-vision, prefer-dual-layer-dv, fel-mode, is-live, autoplay")
+            print("ERROR: --reload-applying key '\(key)' is not one of header.<Name>, audio-bridge, preferred-audio, decode-path, dolby-vision, prefer-dual-layer-dv, fel-mode, is-live, autoplay, cc")
             exit(64)
         }
     }
@@ -1498,7 +1515,7 @@ if first == "play" {
     exit(runPlay(url: parseSourceURL(urlArg), seconds: seconds, live: live, nativeHLS: nativeHLS, liveIngest: liveIngest, fastZap: playFastZap, liveStartImmediately: liveStartImmediately, liveRebufferResume: liveRebufferResume, liveCushion: liveCushion, liveJoinAtStart: liveJoinAtStart, dvrWindow: dvrWindow, subsPick: subsPick, hostCalls: hostCalls, audioStats: audioStats, frameTap: frameTap, liveReopenParameter: liveReopenParameter, seekEvery: seekEvery, seekPattern: seekPattern, seekCount: seekCount, seekAfter: seekAfter, startPosition: playStartPosition, mallocCensus: mallocCensus, forceSoftware: playForceSW, softwareEscalation: playSoftwareEscalation,
                  censusThresholdMB: censusThresholdMB, censusHz: censusHz, frameTimes: frameTimes, presentTimes: presentTimes, servedURL: servedURL, pictureProbe: pictureProbe, pictureOrigin: pictureOrigin, nativeVideoFrameDiagnostics: nativeVideoFrameDiagnostics, nativeVideoFrameRecovery: nativeVideoFrameRecovery, sidecars: sidecars,
                  audioSwitch: audioSwitch,
-                 teletextPage: teletextPage, teletextSwitch: teletextSwitch,
+                 teletextPage: teletextPage, closedCaptions: closedCaptions, teletextSwitch: teletextSwitch,
                  subtitleReach: subtitleReach,
                  audioDelayMs: audioDelayMs, audioDelaySwitches: audioDelaySwitches,
                  audioShaping: audioShaping, audioShapingSwitches: audioShapingSwitches,

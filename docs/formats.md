@@ -95,7 +95,8 @@ The audio columns describe the native path. The software host decodes every trac
 | PGS (embedded or `.sup`), DVB, DVD | Yes | Host overlay, as images | OCR-fed renditions for PiP / AirPlay ([Bitmap subtitles through OCR](#bitmap-subtitles-through-ocr)) |
 | VobSub sidecar (`.idx` + `.sub`) | Local files only | Host overlay | [External subtitle files](#external-subtitle-files-as-first-class-tracks) |
 | DVB teletext | Yes | Host overlay | [DVB teletext](#dvb-teletext) |
-| CEA-608 (caption track, or A/53 in the video) | Yes, CC1 | Host overlay (`subtitleCues`) | A caption track also gets a native WebVTT rendition for PiP / AirPlay, opt-in. CEA-708 and field 2 are not decoded ([CEA-608](#in-band-cea-608-closed-captions)) |
+| CEA-608 (caption track, or A/53 in the video) | Yes, CC1 | Host overlay (`subtitleCues`) | A caption track also gets a native WebVTT rendition for PiP / AirPlay, opt-in. Field 2 is not decoded ([CEA-608](#in-band-cea-608-closed-captions)) |
+| CEA-708 (A/53 in the video) | Yes, every service that carries text | Host overlay only | Text only: colours, fonts and positions are not applied ([CEA-708](#in-band-cea-708-closed-captions)) |
 | Live HLS WebVTT renditions | Yes | Host overlay | [Live HLS subtitle renditions](#live-hls-subtitle-renditions-host-overlay) |
 
 Native renditions need a master playlist, so they are not served for HDR on an SDR panel, on the software path or for live sources ([Routing scope](#routing-scope)).
@@ -1866,7 +1867,7 @@ No noise at any step. The engine sends bursts about 6 s after the load, and the 
 
 ## Subtitles
 
-Subtitle cues come from one read of the source. Every cue, whatever its codec, ends up in a single published `[SubtitleCue]` list (`subtitleCues`) that the host renders as an overlay. Each packet decodes through `avcodec_decode_subtitle2`, except in-band CEA-608, which has an in-house line-21 decoder ([below](#in-band-cea-608-closed-captions)).
+Subtitle cues come from one read of the source. Every cue, whatever its codec, ends up in a single published `[SubtitleCue]` list (`subtitleCues`) that the host renders as an overlay. Each packet decodes through `avcodec_decode_subtitle2`, except in-band closed captions, which have in-house decoders: [CEA-608](#in-band-cea-608-closed-captions) and [CEA-708](#in-band-cea-708-closed-captions).
 
 Some SubRip tracks store each line of a two- or three-line subtitle as its own entry with the same timing, top line first. So the list is sorted by start time, and cues that start together keep the order they were decoded in, which is the source's. A host can stack them top to bottom as they come.
 
@@ -1928,6 +1929,7 @@ Sidecars are fetched once. A text sidecar over HTTP (SRT, WebVTT, ASS/SSA, by ex
 | DVB teletext | `.text(String)`, or `.richText` when the page carries colour |
 | Bitmap codecs (PGS / HDMV PGS / DVB / DVD) | `.image(SubtitleImage)` |
 | In-band CEA-608 | `.text(String)` |
+| In-band CEA-708 | `.text(String)` |
 
 #### Text codecs
 
@@ -2008,7 +2010,7 @@ In-band CEA-608 (`eia_608` / QuickTime `c608`, a demuxable caption track) produc
 - FFmpegBuild ships no `ccaption` decoder, so these never reach `avcodec_decode_subtitle2`.
 - Instead, a read-only tap on the segment producer's existing source connection reads the caption track's `cc_data`. Its packets are kept in the demuxer's keep-set, observed, then dropped. They are never muxed, so the loopback-HLS output stays byte-identical.
 - An in-house line-21 decoder (validated against FFmpeg's `ccaption_dec.c`) turns it into cues, and they publish on the same `subtitleCues` overlay path as every other codec.
-- First cut: field-1 / channel CC1 only. CEA-708 (DTVCC) and field 2 are follow-ons.
+- Field 1 / channel CC1 only. Field 2 is not decoded. CEA-708 has a decoder of its own ([below](#in-band-cea-708-closed-captions)).
 - Only CC1 caption characters reach the screen. Field 1 also carries three other services, and the decoder keeps their characters out:
   - CC2, the second caption channel. Its control codes start with 0x18-0x1F instead of CC1's 0x10-0x17.
   - XDS (Extended Data Services), packets of programme data such as the network name. A packet starts with a byte from 0x01-0x0F.
@@ -2021,13 +2023,67 @@ In-band CEA-608 (`eia_608` / QuickTime `c608`, a demuxable caption track) produc
 - On the software-decode path (MPEG-2 and friends), the triplets come from `AV_FRAME_DATA_A53_CC` decoded-frame side data.
 - No caption AVStream exists, so a synthetic `eia_608` track (id 99608) appears lazily on the first real (non-padding) caption pair. Uncaptioned channels never show a dead menu entry.
 
-**How long captions are kept (AE#1380).** The tap keeps every cue it decoded until the session ends, up to 10,000 of them. No other reader could bring one back: a segment served from the cache is not read again. So a seek, or a picture that moves to an AirPlay receiver and back, finds its captions still there. Reading a stretch a second time does not double them.
+**How long captions are kept (AE#1380).** The tap keeps every cue it decoded until the session ends, up to 10,000 per caption track, CEA-608 and CEA-708 alike. No other reader could bring one back: a segment served from the cache is not read again. So a seek, or a picture that moves to an AirPlay receiver and back, finds its captions still there. Reading a stretch a second time does not double them.
 
 - A producer restart resets only the decoder, before its first packet. A caption whose text was sent before the restart point and shown after it can be missing.
 - When the source's own timestamps restart (a live reopen, a chunk seam), the cues go, because their times no longer say when they belong.
-- A session kept with `retainsSessionCacheAfterStop` hands its captions on with its segments.
+- A session kept with `retainsSessionCacheAfterStop` hands its captions on with its segments. A session under another `embeddedClosedCaptionPreference` starts over, segments included, because the captions it needs may never have been read.
 
 **PiP and AirPlay.** A demuxable caption track is also served as a native WebVTT rendition when the host sets `LoadOptions.prepareNativeSubtitles` (#98). Captions inside the video bitstream are host overlay only.
+
+#### In-band CEA-708 closed captions
+
+CEA-708 (DTVCC) captions carried inside the video produce `.text(String)` cues, like 608. They ride the same A/53 `cc_data` as 608, in H.264 / HEVC SEI on the native path and in MPEG-2 user data on the software path. US broadcasts carry both formats, usually with the same words. Some streams, Korean broadcasts for one, carry only 708.
+
+**Which format is read.** `LoadOptions.embeddedClosedCaptionPreference` (an `EmbeddedClosedCaptionPreference`) decides, at load:
+
+| Value | Stream with 608 and 708 | 708 only | 608 only |
+| --- | --- | --- | --- |
+| `.prefer708` (default) | One track, id 99608: 708 service 1, with 608 as fallback | Id 99608, fed by 708 | Id 99608, fed by 608 |
+| `.prefer608` | One track, id 99608: 608. 708 is not decoded | No track | Id 99608 |
+| `.both` | Two tracks: 99608 (608) and 99701 (708 service 1) | 99701 | 99608 |
+
+- **Track ids.** The main caption track is `a53ClosedCaptionTrackID` (99608), codec `eia_608`. A 708 service with a track of its own has the id `cea708ClosedCaptionTrackIDBase` (99700) plus its service number (1 to 63) and the codec `eia_708`.
+- **`.prefer708` keeps one entry.** The main track keeps its id and its codec string whichever format feeds it, so a host that remembers the caption track by id sees no change. A log line (`closed captions: main track fed by ...`) says which format feeds it.
+- **Fallback to 608.** The main track takes a 608 caption only when 708 service 1 has written or shown no text for 5 s. After a seek on a track that 708 fed, the 5 s start again. That covers a stream whose 708 packets are only padding, and a stretch without 708 (an advert break) in a stream that has it otherwise. When 708 writes text again it takes the track back. While a 608 caption is still on screen, a 608 erase takes it down even after 708 has started to load its next caption.
+- **Which services become tracks.** A service appears at its first non-space character. A service that only sends commands, or nothing, never becomes a menu entry. Under `.prefer708` and `.both`, a second or third service with text gets its own track.
+- **Changing the option with a reload.** `reloadAtCurrentPosition(applying:)` can change the preference, and the selected text can change track that way. The selection follows it, whether the session plays a URL or a custom source:
+  - **A selected 708 service loses its own track** (`.both` to another value). Service 1 moves to the main caption track: under `.prefer708` the same service feeds it, under `.prefer608` the 608 copy does. Another service has no 608 copy, so under `.prefer608` subtitles go off.
+  - **The selected main track was fed by 708, and the reload goes to `.both`.** The selection moves to service 1's own track, where that text is now. On a stream without 608 the main track would stay empty. A main track that 608 fed stays selected.
+  - **To `.prefer608` the main track stays selected** and shows 608 only. A stream without 608 then shows no captions, which is what the value asks for.
+- **Not affected.** A caption track of its own in the container (QuickTime `c608`) carries 608 only.
+
+**How it decodes.**
+
+- `A53ReorderBuffer` puts the caption data in presentation order, for 608 and 708 together. A 708 packet is split over several pictures, so decode order would scramble it.
+- `DTVCCPacketAssembler` builds packets from the `cc_data` triplets of type 3 (packet start) and 2 (packet data). A packet is complete when its announced size has arrived. A gap in the packet sequence numbers clears every window, because commands were lost. So does a packet whose end never arrived: it is dropped, and the next packet counts as following a gap.
+- `CEA708Decoder` reads the service blocks (extended service numbers included), the C0, C1, G0, G1, G2 and G3 code sets, 16-bit characters (P16), and the eight windows of each service: define, show, hide, toggle, clear, delete, pen location, carriage return, form feed, backspace, reset.
+- The visible windows become one text: windows from top to bottom by their place on screen, each window's rows from top to bottom, joined with a newline.
+- Cue timing is the 608 tap's: a caption starts at the frame that showed it and ends when the next one replaces or clears it.
+
+**When text is shown.** A receiver paints each character as it arrives. A cue per character would be noise, so text is shown at three kinds of moment:
+
+- A window command or a carriage return changed what is visible: at once. This covers pop-on captions (a hidden window is filled, then shown) and roll-up lines that end with a carriage return.
+- Characters went into a visible window and nothing followed for 0.5 s: then, with the time of the last character. Pictures without caption data count as time passing. Some broadcasts send the carriage return first and the line after it. Without this rule their captions would run one line behind.
+- A command is about to remove text that still waits for those 0.5 s (a clear, a hide, a delete, or the carriage return of a one-row window): the text first, with the time of its last character, then the command's result. Live captions typed without a pause would otherwise lose that text.
+
+**The first erase after a seek counts.** The decoder starts empty there, but a caption from before the seek can still be up. So the first clear, hide, delete or reset ends it, even when it names a window the decoder has not seen defined.
+
+**16-bit characters.** The standard does not say which character set a P16 code uses, and the descriptor that does is not visible to the decoder, so the bytes decide, per service:
+
+- A code with a zero high byte is Unicode (Korean broadcasts send ASCII this way).
+- A code whose two bytes are both in 0xA1 to 0xFE is read as EUC-KR.
+- Any other code counts as evidence for Unicode. When 2 of the service's last 16 codes are such codes, every 16-bit code of that service is read as Unicode, text already in its windows included. One damaged code in a Korean stream is then one wrong character and nothing more. A gap in the packet sequence drops the evidence.
+
+**What is not decoded.**
+
+- Colours, fonts, pen attributes and window positions. Positions only order the windows.
+- The delay command: text is shown when it arrives.
+- Print and scroll directions other than left to right and bottom to top.
+- The declared width of a window. A row holds up to 42 characters whatever the window declares, so a line a broadcaster filled past its window keeps its last words.
+- Text still waiting for its 0.5 s when the file ends.
+
+CEA-708 is host-overlay only (no PiP / AirPlay), like CEA-608 inside the video.
 
 ### External subtitle files as first-class tracks
 

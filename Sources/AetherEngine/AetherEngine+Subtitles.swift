@@ -114,15 +114,18 @@ extension AetherEngine {
         // demuxer. Selecting it just makes it the active track and mirrors the tap's cue snapshot. Tear down
         // any running embedded reader first (no reuse: CC won't touch the side demuxer, so don't pin a remote
         // connection open while it plays).
-        if let codec = subtitleTracks.first(where: { $0.id == index })?.codec,
-           Self.isEmbeddedClosedCaptionCodec(codec) {
+        // A synthetic caption id is tap-fed whether or not its track is listed yet: after a reload
+        // that probes again, the selection is restored before the tap has seen caption data and
+        // listed the track. Taking the drainer path there would poll a stream that does not exist.
+        if Self.isSyntheticClosedCaptionTrackID(index)
+            || subtitleTracks.first(where: { $0.id == index }).map({ Self.isEmbeddedClosedCaptionCodec($0.codec) }) == true {
             cancelSidecarTask()
             clearSubtitleDrainTarget(channel: .primary, reason: .closedCaptionsSelected)   // #112 rework: CC is tap-fed, not drained
             isSubtitleActive = true
             activeEmbeddedSubtitleStreamIndex = streamIndex
             activeSubtitleTrackIndex = index
             isLoadingSubtitles = false
-            subtitleCues = ccCueSnapshot
+            subtitleCues = ccCueSnapshots[streamIndex] ?? []
             return
         }
 
@@ -3320,6 +3323,7 @@ extension AetherEngine {
         carryover.nextExternalOrdinal = nextExternalSubtitleOrdinal
         carryover.hostExplicitSubtitleAction = hostExplicitSubtitleAction
         carryover.activeSubtitleTrackIndex = activeSubtitleTrackIndex
+        carryover.mainCaptionTrackFedBy708 = closedCaptionTap?.mainTrackIsFedBy708 ?? false
         carryover.primarySidecarURL = (isSubtitleActive && activeSubtitleTrackIndex == nil
             && activeEmbeddedSubtitleStreamIndex < 0) ? loadedSidecarURL : nil
         carryover.primarySidecarHeaders = carryover.primarySidecarURL == nil ? nil : loadedSidecarHeaders
@@ -3369,7 +3373,10 @@ extension AetherEngine {
             postLoadSubtitleActive: isSubtitleActive
         ) {
         case .reselect(let index):
-            selectSubtitleTrack(index: index, startAt: startAt)
+            // A reload may run under a changed `embeddedClosedCaptionPreference`, which can move
+            // CEA-708 text to another track.
+            reselectEmbeddedSubtitleAfterReload(index: index, startAt: startAt,
+                                                mainTrackWasFedBy708: carryover.mainCaptionTrackFedBy708)
         case .sidecar(let url):
             startSidecarDecode(url: url, httpHeaders: carryover.primarySidecarHeaders, externalTrackID: nil)
         case .clear:

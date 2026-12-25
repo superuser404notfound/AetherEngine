@@ -6028,15 +6028,11 @@ final class HLSSegmentProducer: @unchecked Sendable {
         if let kind = a53CodecKind, let observe = a53CaptionObserver,
            let data = packet.pointee.data, packet.pointee.pts != Int64.min {
             let size = Int(packet.pointee.size)
-            if A53SEIParser.mayContainA53(data, size) {
-                let extracted = A53SEIParser.triplets(in: data, size: size, codec: kind, framing: a53NALFraming)
-                if !extracted.isEmpty {
-                    observe(extracted,
-                            Self.foldingShiftBack(packet.pointee.pts, shift: videoShiftPts),
-                            Self.foldingShiftBack(packet.pointee.dts, shift: videoShiftPts),
-                            sourceVideoTimeBase)
-                }
-            }
+            // Pictures without caption data are reported too: they are the CEA-708 decoder's clock.
+            observe(A53SEIParser.triplets(in: data, size: size, codec: kind, framing: a53NALFraming),
+                    Self.foldingShiftBack(packet.pointee.pts, shift: videoShiftPts),
+                    Self.foldingShiftBack(packet.pointee.dts, shift: videoShiftPts),
+                    sourceVideoTimeBase)
         }
 
         // #260: capture the source axis BEFORE the rescale (after it the packet carries muxer TB) and the

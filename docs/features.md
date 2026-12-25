@@ -125,6 +125,7 @@ Details: [formats.md › TrueHD Atmos with heights](formats.md#truehd-atmos-with
 | Text: SRT, ASS, SSA, VTT, mov_text | Inline text cues |
 | Bitmap: PGS, DVB, DVD, plus local VobSub `.idx` + `.sub` sidecars | `CGImage` cues |
 | CEA-608 closed captions (field 1) | Text cues. From an `eia_608` / `c608` demuxable track, or extracted from A53 `cc_data` in the video bitstream: H.264 / HEVC SEI on the native path, decoded-frame side data (such as MPEG-2) on the software path. The caption track appears lazily on the first real caption data. |
+| CEA-708 closed captions | Text cues, from A53 `cc_data` in the video bitstream, on both paths. `LoadOptions.embeddedClosedCaptionPreference` picks between 708 and 608; by default 708 feeds the caption track and 608 is the fallback. See [formats.md](formats.md#in-band-cea-708-closed-captions). |
 | DVB teletext | Decoded to text cues with the broadcaster's colours (libzvbi). Pick the caption page with `LoadOptions.teletextPage` at load, or `setTeletextPage(_:)` while the channel plays. |
 | External files | First-class tracks: registered, listed and selected like embedded streams |
 | A live channel's HLS `SUBTITLES` renditions | Listed as tracks, fetched only once one is selected |
