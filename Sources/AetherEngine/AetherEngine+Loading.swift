@@ -1581,7 +1581,7 @@ extension AetherEngine {
             // the default: 608 is user-selected.
             if let ccTrack = demuxableClosedCaptionTrack {
                 let ccStore = NativeSubtitleCueStore()
-                self.ccNativeStore = ccStore
+                closedCaptionTap?.nativeStore = ccStore
                 let ccOrdinal = session.nativeSubtitleCueStoresForSession.count
                 let ccName = ccTrack.language.map { "CC (\($0))" } ?? "Closed Captions"
                 session.nativeSubtitleCueStoresForSession.append(ccStore)
@@ -2890,13 +2890,13 @@ extension AetherEngine {
         closedCaptionTap = nil
         ccCueSnapshot = []
         ccLastSnapshotSeq = 0
-        ccNativeStore = nil
         if demuxableClosedCaptionTrack == nil {
             let ccTap = ClosedCaptionTap(engine: self, ccStreamIndex: Int32(Self.a53ClosedCaptionTrackID))
             closedCaptionTap = ccTap
             host.onA53Captions = { [weak ccTap] triplets, pts in
                 ccTap?.ingestA53Ordered(triplets, ptsSeconds: pts)
             }
+            host.onA53CaptionsRepositioned = { [weak ccTap] in ccTap?.beginRunAfterSoftwareSeek() }
         }
         applyDesiredVolume(to: host)
         applyDesiredRate(to: host)

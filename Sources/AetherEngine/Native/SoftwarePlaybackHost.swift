@@ -311,6 +311,10 @@ final class SoftwarePlaybackHost {
     /// #131: forwarded from the video decoder; decoded-frame A53 cc_data triplets, presentation order.
     nonisolated(unsafe) var onA53Captions: (@Sendable ([CCDataParser.CCTriplet], Double) -> Void)?
 
+    /// AE#1380: every seek, the host's own recoveries included, once no caption of the old position can
+    /// follow and before the first one of the new position.
+    var onA53CaptionsRepositioned: (@Sendable () -> Void)?
+
     // MARK: - Output
 
     /// The display layer the engine attaches to the bound `AetherPlayerView`.
@@ -2011,7 +2015,8 @@ final class SoftwarePlaybackHost {
             Task { @MainActor [weak self] in self?.handleKeyframeWhileSessionLost() }
         }
         videoDecoder.onA53Captions = { [weak self] triplets, pts in
-            self?.onA53Captions?(triplets, pts)
+            guard let self, self.decodeGeneration == self.seekGeneration else { return }
+            self.onA53Captions?(triplets, pts)
         }
 
         if resolvedAudioIdx >= 0, let aStream = dem.stream(at: resolvedAudioIdx),
@@ -3071,6 +3076,7 @@ final class SoftwarePlaybackHost {
         // see where `setRenderClock` is called; a skewed sample corrects itself within one sweep.)
         #endif
         videoDecoder.flush()
+        onA53CaptionsRepositioned?()
         settleFramePipeline()
         audioDecoder?.flush()
         // Hold the last frame through the seek (don't blank the display) so the viewer sees the previous

@@ -87,9 +87,10 @@ struct Issue259A53CaptionAxisTests {
         let axisSeparation = MuxedAxisSeparation()
         engine.setNativeVideoFrameTimeObserver { axisSeparation.record($0) }
         let collector = PTSCollector()
-        engine.a53CaptionObserverForSession = { _, pts, _, tb in
+        let observe: @Sendable ([CCDataParser.CCTriplet], Int64, Int64, AVRational) -> Void = { _, pts, _, tb in
             collector.append(pts, timeBase: tb)
         }
+        engine.closedCaptionFeedForSession = { _ in .init(a53: observe) }
         _ = try engine.start()
         defer { engine.stop() }
         let prov = try #require(engine.provider)

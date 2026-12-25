@@ -400,14 +400,15 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// provider makes the served one the group's primary entry. Empty = opt-out.
     var audioTrackChoicesForSession: [AudioRenditionChoice] = []
 
-    /// #77: in-band CC stream index + observer, re-threaded onto every producer so the tap survives
-    /// seek/reload/wedge. Set before start(). -1 / nil = no CC tap.
+    /// #77 / #131: the caption tap's stream (-1 when captions sit in the video bitstream or there is no
+    /// tap), and what a producer feeds it. Set before start(). Asked for every producer with the source
+    /// position it reads from (AE#1380), so the tap survives seek/reload/wedge and knows each new run.
     var closedCaptionStreamIndexForSession: Int32 = -1
-    var closedCaptionObserverForSession: (@Sendable (UnsafePointer<AVPacket>, AVRational) -> Void)?
-
-    /// #131: A53/SEI caption observer, re-threaded onto every producer like the #77 CC observer.
-    /// Set before start() when the source has no demuxable CC stream.
-    var a53CaptionObserverForSession: (@Sendable ([CCDataParser.CCTriplet], Int64, Int64, AVRational) -> Void)?
+    var closedCaptionFeedForSession: (@Sendable (Double?) -> ClosedCaptionTap.Feed)?
+    /// AE#1095: the captions decoded for the segments this session parks, and where a session that
+    /// adopts parked segments hands theirs over.
+    var closedCaptionHarvestForParking: (@Sendable () -> ClosedCaptionHarvest?)?
+    var onParkedClosedCaptions: (@Sendable (ClosedCaptionHarvest) -> Void)?
 
     /// #260: per-frame presentation times on both axes. Lock-guarded because the pump reads it once per muxed
     /// frame while the host can install or clear it from any thread at any time (a subtitle track switched
@@ -4872,8 +4873,13 @@ public final class HLSVideoEngine: @unchecked Sendable {
         prod.outageRunwayProvider = { [weak self] in
             self?.provider?.outageRunwayAheadOfConsumer ?? false
         }
-        prod.closedCaptionObserver = closedCaptionObserverForSession   // #77
-        prod.a53CaptionObserver = a53CaptionObserverForSession   // #131
+        // #77 / #131: a live reopen joins the broadcast wherever it is, so it names no position.
+        let feedStart = liveReopenOutputEndSeconds == nil && segmentPlan.indices.contains(baseIndex)
+            ? Double(segmentPlan[baseIndex].startPts) * Double(cfg.timeBase.num) / Double(cfg.timeBase.den)
+            : nil
+        let captionFeed = closedCaptionFeedForSession?(feedStart)
+        prod.closedCaptionObserver = captionFeed?.packet
+        prod.a53CaptionObserver = captionFeed?.a53
         // #260: resolved per frame, so installing an observer mid-session reaches this producer too.
         prod.nativeVideoFrameTimeObserverProvider = { [weak self] in
             self?.nativeVideoFrameTimeObserverSnapshot()
@@ -6678,6 +6684,8 @@ extension HLSVideoEngine {
         let epochAxis: EpochAxisTable
         let playlistShiftSeconds: Double
         let subtitles: SubtitlePacketStore
+        /// Asked at the parking itself, after the pump read its last packet.
+        let closedCaptions: (@Sendable () -> ClosedCaptionHarvest?)?
         let unindexedSource: ParkedSegmentSession.UnindexedSource?
         let store: ParkedSegmentSessionStore
         let storeLook: UInt64
@@ -6694,7 +6702,9 @@ extension HLSVideoEngine {
         anchorShiftLock.unlock()
         return ParkingSnapshot(key: key, plan: plan, epochAxis: axis,
                                playlistShiftSeconds: playlistShiftSeconds,
-                               subtitles: subtitlePacketStore, unindexedSource: unindexedSource,
+                               subtitles: subtitlePacketStore,
+                               closedCaptions: closedCaptionHarvestForParking,
+                               unindexedSource: unindexedSource,
                                store: parkingStore,
                                storeLook: parkingStore.lookCount)
     }
@@ -6713,7 +6723,8 @@ extension HLSVideoEngine {
         snapshot.store.park(ParkedSegmentSession(
             key: snapshot.key, plan: snapshot.plan, segments: segments,
             epochAxis: snapshot.epochAxis, playlistShiftSeconds: snapshot.playlistShiftSeconds,
-            subtitles: snapshot.subtitles, unindexedSource: snapshot.unindexedSource,
+            subtitles: snapshot.subtitles, closedCaptions: snapshot.closedCaptions?(),
+            unindexedSource: snapshot.unindexedSource,
             markerFD: directory.markerFD),
             ifNoLookSince: snapshot.storeLook)
     }
@@ -6760,6 +6771,7 @@ extension HLSVideoEngine {
         anchorShiftLock.unlock()
         setPlaylistShiftSeconds(parked.playlistShiftSeconds)
         subtitlePacketStore.adoptContents(of: parked.subtitles)
+        if let captions = parked.closedCaptions { onParkedClosedCaptions?(captions) }
         initialProducerBaseIndex = frontier
         adoptedParkedSegments = true
         parked.finishAdoption(segments: adopted.segments, bytes: adopted.bytes, frontier: frontier)
