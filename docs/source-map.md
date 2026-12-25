@@ -199,6 +199,7 @@ Notes:
 | `A53ReorderBuffer.swift` | Decode-to-presentation reorder for SEI caption groups (#131). |
 | `A53SEIParser.swift` | A53/GA94 cc_data extraction from H.264/HEVC SEI NALs (#131). |
 | `DualLayerPictureAlignment.swift` | Software FEL path (`DualLayerDolbyVision` trait): pairs each EL picture with the base picture of the same display slot (POC), falling back to access-unit pairing (#702). |
+| `FramePackingSEI.swift` | Reads side-by-side and over-under views and their eye order from an H.264 or HEVC frame packing SEI. |
 | `FrameSideDataRing.swift` | Software FEL path (`DualLayerDolbyVision` trait): fixed ring of per-frame RPU parameters and display metadata, keyed by timestamp (#702). |
 | `OrderedDelivery.swift` | Software FEL path (`DualLayerDolbyVision` trait): hands composed frames from the Metal completion queue to the renderer in decode order, with an epoch for seeks and a stall guard (#702). |
 | `CCDataParser.swift` | Parses the bare cc_data triplet stream from a demuxable CEA-608 caption track (#77). |

@@ -286,6 +286,12 @@ final class DocumentedConstantsTests: XCTestCase {
         assertDocumented("stops holding the other back after 10 s of its media", docs)
     }
 
+    /// docs/api.md › Stereo layout: the prefix sampled from a key packet.
+    func testFramePackingSampleLimitMatchesDocumentation() throws {
+        XCTAssertEqual(FramePackingSEI.sampleByteLimit, 32 * 1024)
+        assertDocumented("at most 32 KiB of the first key packet", try documentation())
+    }
+
     /// docs/architecture-software.md quotes how many key frames the HDR10 static metadata scan reads (AE#957).
     func testHDR10KeyFrameScanMatchesDocumentation() throws {
         XCTAssertEqual(HDR10StaticMetadataSEI.keyFramesToScan, 3)

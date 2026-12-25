@@ -505,6 +505,9 @@ public final class Demuxer: @unchecked Sendable {
     /// reposition and by `close()`. Guarded by `accessLock`.
     private var peekedPackets: [UnsafeMutablePointer<AVPacket>] = []
 
+    /// One already requested key packet, not a read-ahead. Guarded by accessLock.
+    private var packingSample: (index: Int32, receive: @Sendable ([UInt8]) -> Void)?
+
     /// #407: video streams whose PTS `+genpts` invented out of decode order, because the container
     /// carries none of its own. Cleared on the way out of `readPacketLocked` so the decoder's reorder
     /// owns the presentation axis. Decided once at open, see `armGeneratedPTSSuppression`.
@@ -3278,14 +3281,41 @@ public final class Demuxer: @unchecked Sendable {
         return compositionRepair?.keyframeAdvanceTicks ?? 0
     }
 
-    func readPacket(isCurrent: @Sendable () -> Bool = { true }) throws -> UnsafeMutablePointer<AVPacket>? {
-        accessLock.lock()
+    /// Arm before handing the probe to the playback host. Never wait on a read or make a new one.
+    /// `receive` runs on the reader outside the lock and must hand off the work immediately.
+    func sampleFramePacking(at index: Int32, receive: @escaping @Sendable ([UInt8]) -> Void) {
+        guard accessLock.try() else { return }
         defer { accessLock.unlock() }
-        if !peekedPackets.isEmpty {
-            guard isCurrent() else { throw CancellationError() }
-            return peekedPackets.removeFirst()
+        guard formatContext != nil else { return }
+        packingSample = (index, receive)
+    }
+
+    func readPacket(isCurrent: @Sendable () -> Bool = { true }) throws -> UnsafeMutablePointer<AVPacket>? {
+        var receive: (@Sendable ([UInt8]) -> Void)?
+        let packet = try accessLock.withLock {
+            let packet: UnsafeMutablePointer<AVPacket>?
+            if !peekedPackets.isEmpty {
+                guard isCurrent() else { throw CancellationError() }
+                packet = peekedPackets.removeFirst()
+            } else {
+                packet = try readPipelinePacketLocked(isCurrent: isCurrent)
+            }
+            if let sample = packingSample, let packet, packet.pointee.stream_index == sample.index,
+               packet.pointee.flags & AV_PKT_FLAG_KEY != 0 {
+                packingSample = nil
+                if packet.pointee.flags & (AV_PKT_FLAG_CORRUPT | AV_PKT_FLAG_DISCARD) == 0 {
+                    receive = sample.receive
+                }
+            }
+            return packet
         }
-        return try readPipelinePacketLocked(isCurrent: isCurrent)
+        // The packet is ours until return. Copy its prefix outside the read lock; no packet or
+        // demuxer pointer crosses the asynchronous boundary.
+        if let receive, let packet, packet.pointee.size > 0, let data = packet.pointee.data {
+            let count = min(Int(packet.pointee.size), FramePackingSEI.sampleByteLimit)
+            receive(Array(UnsafeBufferPointer(start: data, count: count)))
+        }
+        return packet
     }
 
     /// Shows the packets at the read position to `inspect`, in order, WITHOUT consuming them: what it
@@ -4493,6 +4523,7 @@ public final class Demuxer: @unchecked Sendable {
         interrupt.requestClose()
         avioProvider?.markClosed()  // unblocks av_read_frame (tvOS suspends threads in background)
         accessLock.lock()
+        packingSample = nil
         interrupt.disarmInputCeiling()
         // Audit DMX-108: the table is emptied BEFORE the streams are freed, and close waits for
         // every `withStream` caller already inside, so no thread is left holding a freed `AVStream*`.

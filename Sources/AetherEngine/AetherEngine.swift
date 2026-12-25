@@ -836,12 +836,23 @@ public final class AetherEngine: ObservableObject {
     /// settles it. Whether a deinterlacer actually runs is `decodedVideoFormat?.deinterlace`.
     @Published public internal(set) var sourceVideoScan: VideoScan = .unknown
 
-    /// The 3D layout the source declares, read at load: the video stream's `AV_PKT_DATA_STEREO3D` (Matroska
-    /// `StereoMode`, an MP4's `st3d` or `vexu`) and its multilayer disposition (MV-HEVC), the declaration
-    /// `StereoPresentation.automatic` acts on. The same on every system and under every presentation, so a
-    /// host that draws the views itself under `.mono` reads it too. nil before load, without video, when the
-    /// source declares nothing and on the probe-free remote-HLS bypass.
+    /// The 3D layout the source declares. Stream side data (Matroska `StereoMode`, MP4 `st3d` or `vexu`)
+    /// and multilayer disposition (MV-HEVC) are read at load and drive `StereoPresentation.automatic`.
+    /// Otherwise, on demand, the first key packet can name the packing of an H.264 or HEVC sequence.
+    /// That one-shot update waits for the first picture and never reconfigures playback.
+    /// nil before load, without a declaration or on the probe-free remote-HLS bypass.
     @Published public internal(set) var sourceVideoStereoLayout: VideoStereoLayout? = nil
+    private var pendingFramePacking: VideoStereoLayout?
+
+    /// The packet and the first picture can arrive in either order. A stream declaration always wins.
+    func acceptFramePacking(_ layout: VideoStereoLayout) {
+        guard sourceVideoStereoLayout == nil else { return }
+        if hasFirstFrameReadyForDisplay {
+            sourceVideoStereoLayout = layout
+        } else {
+            pendingFramePacking = layout
+        }
+    }
 
     /// The projection the source declares, read at load: the video stream's `AV_PKT_DATA_SPHERICAL` (an
     /// MP4's `sv3d`, APMP's `vexu { proj }`, Matroska `Projection`), for a host that maps 180° or 360° video
@@ -1323,7 +1334,13 @@ public final class AetherEngine: ObservableObject {
     ///
     /// For "has this seek reached the screen", the per-seek answer is `SeekEvent.landed`, not this
     /// flag: a seek keeps the previous frame up, so the layer never stops being ready for display.
-    @Published public internal(set) var hasFirstFrameReadyForDisplay = false
+    @Published public internal(set) var hasFirstFrameReadyForDisplay = false {
+        didSet {
+            guard hasFirstFrameReadyForDisplay, let layout = pendingFramePacking else { return }
+            pendingFramePacking = nil
+            acceptFramePacking(layout)
+        }
+    }
 
     /// True while the running session has a host video-display signal to fold (#315). Set with the
     /// host sinks, cleared with the session, and what keeps the external-playback latch from arming
@@ -5921,9 +5938,7 @@ public final class AetherEngine: ObservableObject {
                 probedGeometry = (width, height, sar.map { Double($0.num) / Double($0.den) })
                 detectedVideoBitrate = probe.declaredBitrate(stream: stream)
                 detectedVideoStreamFormat = VideoStreamFormat(codecpar: stream.pointee.codecpar)
-                detectedVideoStereoLayout = VideoStereoLayout.resolve(
-                    multilayer: (stream.pointee.disposition & AV_DISPOSITION_MULTILAYER) != 0,
-                    containerStereo: StereoVideoSignal.containerStereo(stream.pointee.codecpar))
+                detectedVideoStereoLayout = stereoLayout(for: stream, in: probe, options: options, generation: gen)
                 detectedVideoProjection = VideoProjection.container(stream.pointee.codecpar)
             }
             probedAudioTracks = probe.audioTrackInfos()
@@ -10347,6 +10362,7 @@ public final class AetherEngine: ObservableObject {
         damagedStretches.removeAll()
         // Bump generation to invalidate in-flight load() checkpoints.
         loadGeneration &+= 1
+        pendingFramePacking = nil
         clearDisplaySwitchGate()
         scrubPreviewSourceGeneration = UUID()
         resumeAfterInterruption = false
