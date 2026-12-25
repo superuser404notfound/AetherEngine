@@ -68,6 +68,15 @@ the public-API contract.
 
 ### Changed
 
+- **Hardware-deinterlaced and hardware-decoded frames no longer wait for their copy on the decoder's thread (AE#1409, by @classicjazz).** With
+  the upscaler off, each frame is copied out of FFmpeg's pool before display (#107), and the decoder waited for it:
+  7.2 to 7.4 ms per 1080i input frame on an Apple TV 4K (A15). The same copy now runs on its own queue. The picture is
+  unchanged, and a new `[PoolCopy] timing` log line shows what the copy costs.
+
+- **EWA Lanczos takes about 18% less GPU time at 1080p to 4K and 12% less at 720p to 4K (AE#1411, by @classicjazz).** Measured on an M1 Max with
+  `ewa_lanczos`; not timed on an Apple TV. The stage read the source one sample at a time. It now reads four luma or
+  two CbCr samples at once where the picture's width allows. The output is the same, byte for byte.
+
 - **Hosts can read a packed 3D layout even when the container says nothing.** For on-demand H.264
   and HEVC video, `$sourceVideoStereoLayout` can now report side-by-side or over-under packing once
   the first picture is ready. This does not change how the engine plays the video.
@@ -334,11 +343,6 @@ the public-API contract.
   output on the HDMI device's clock. The engine now checks that before a stereo bitstream starts and, when it is
   wrong, plays a moment of silent Atmos, which brings the clock back. That start takes about two seconds longer.
   If the clock stays wrong, the track decodes instead of going out as noise.
-
-- **Hardware-deinterlaced and hardware-decoded frames no longer wait for their copy on the decoder's thread.** With
-  the upscaler off, each frame is copied out of FFmpeg's pool before display (#107), and the decoder waited for it:
-  7.2 to 7.4 ms per 1080i input frame on an Apple TV 4K (A15). The same copy now runs on its own queue. The picture is
-  unchanged, and a new `[PoolCopy] timing` log line shows what the copy costs.
 
 - **TrueHD bitstream output needs the new `BitstreamMediaClock` package trait and
   `LoadOptions.audioBitstreamMediaClock` (tvOS, experimental, AE#1302).** Eight channels only work with a Remote IO

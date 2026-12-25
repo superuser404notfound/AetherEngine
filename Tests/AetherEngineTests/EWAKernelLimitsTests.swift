@@ -59,9 +59,10 @@ struct EWAKernelLimitsTests {
                     Issue.record("\(r) does not repeat")
                     continue
                 }
-                let plan = EWAPeriodicPlan(taps: taps, period: (px, py), width: r.0, height: r.1,
-                                           outputWidth: r.2, outputHeight: r.3, offset: (0, 0))
-                for chroma in [false, true] where plan.memory(chroma: chroma) > 16_384 {
+                for chroma in [false, true] {
+                    let plan = EWAPeriodicPlan(taps: taps, period: (px, py), width: r.0, height: r.1,
+                                               outputWidth: r.2, outputHeight: r.3, offset: (0, 0), chroma: chroma)
+                    guard plan.memory(chroma: chroma) > 16_384 else { continue }
                     over.append("\(settings.filter.libplaceboName) \(r.0)x\(r.1)->\(r.2)x\(r.3) \(chroma ? "CbCr" : "luma") \(plan.memory(chroma: chroma))")
                 }
             }

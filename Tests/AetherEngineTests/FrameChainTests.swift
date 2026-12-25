@@ -865,6 +865,51 @@ struct EWAUpscalerTests {
         }
     }
 
+    /// Reading four luma samples or two CbCr samples per texel changes no byte against reading one, on either
+    /// plane. A width that does not divide by the view's samples, or a picture that starts inside a texel,
+    /// takes a narrower view.
+    @Test(arguments: [false, true])
+    @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
+    func severalSourceSamplesPerTexelGiveTheSameBytes(tenBit: Bool) throws {
+        let device = try #require(MTLCreateSystemDefaultDevice())
+        let queue = try #require(device.makeCommandQueue())
+        // Source, target, the picture's first column and row in the frame, samples per texel read.
+        let cases: [(size: (Int, Int, Int, Int), at: (Int, Int), luma: Int, chroma: Int)] = [
+            ((64, 36, 128, 72), (0, 0), 4, 2),
+            ((64, 36, 192, 108), (0, 0), 4, 2),
+            ((48, 36, 72, 54), (0, 0), 4, 2),
+            ((300, 172, 600, 344), (0, 0), 4, 2),
+            ((62, 40, 124, 80), (0, 0), 2, 1),     // CbCr is 31 samples wide
+            ((63, 41, 126, 82), (0, 0), 1, 1),
+            ((94, 50, 192, 102), (0, 0), 2, 1),    // snapped, with a border
+            ((64, 36, 256, 144), (0, 0), 1, 1),    // 4x keeps one
+            ((64, 36, 128, 72), (4, 2), 4, 2),
+            ((64, 36, 128, 72), (2, 2), 1, 1),
+            ((64, 36, 128, 72), (6, 0), 1, 1),
+        ]
+        for settings in Self.settings {
+            for c in cases {
+                // Content right of and below the picture too, so an edge that reads past it shows.
+                let input = try LanczosUpscalerTests.pattern(c.size.0 + (c.at == (0, 0) ? 0 : 16),
+                                                             c.size.1 + (c.at == (0, 0) ? 0 : 8), tenBit: tenBit)
+                var planes: [[[Double]]] = []
+                for wide in [true, false] {
+                    let scaler = try EWAPlaneScaler(device: device, queue: queue, sourceWidth: c.size.0,
+                                                    sourceHeight: c.size.1, targetWidth: c.size.2,
+                                                    targetHeight: c.size.3, settings: settings, wideReads: wide)
+                    let (out, work) = try scaler.encode(input, picture: FrameUpscaler.PictureRegion(
+                        x: c.at.0, y: c.at.1, width: c.size.0, height: c.size.1))
+                    work.commandBuffer.commit()
+                    work.commandBuffer.waitUntilCompleted()
+                    _ = try work.finish()
+                    #expect(scaler.lastSourceLanes == (wide ? (c.luma, c.chroma) : (1, 1)), "\(c), wide \(wide)")
+                    planes.append([LanczosUpscalerTests.plane(out, 0).values, LanczosUpscalerTests.plane(out, 1).values])
+                }
+                #expect(planes[0] == planes[1], "\(settings), tenBit \(tenBit), \(c)")
+            }
+        }
+    }
+
     private func ewaPlan(_ w: Int, _ h: Int) throws -> UpscalePlan {
         var plan = try #require(UpscaleRouteDecision.makePlan(
             source: SourceGeometry(width: w, height: h, sarNum: 1, sarDen: 1),

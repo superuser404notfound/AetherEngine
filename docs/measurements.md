@@ -1293,6 +1293,28 @@ Current rule: [api.md › ewaLanczos](api.md#ewalanczos).
 - `gpu` runs from the start to the end of the command buffer and includes other GPU work in between, such as the deinterlacer on the 1080i channel. Compare it with other runs on the same box, not with the M1 Max table.
 - This is EWA against Lanczos-3, not before and after AE#1272.
 
+**Fewer source reads, same bytes.** Measured on 2026-12-22, M1 Max, macOS 27.3, against 14cde3c5, the same way. 8-bit saves the same share.
+
+| Source to target | Filter | Before | Now |
+|---|---|---|---|
+| 1920x1080 to 3840x2160 | `ewa_lanczos` | 0.208 ms | 0.171 ms |
+| 1920x1080 to 3840x2160 | `ewa_lanczos4sharpest` | 0.459 ms | 0.377 ms |
+| 1920x1080 to 3840x2160 | anti-ringing 0.5 | 0.384 ms | 0.330 ms |
+| 1920x800 to 3840x1600 | `ewa_lanczos` | 0.156 ms | 0.129 ms |
+| 1916x1036 to 3840x2076 | `ewa_lanczos` | 0.204 ms | 0.168 ms |
+| 1280x720 to 3840x2160 | `ewa_lanczos` | 0.190 ms | 0.168 ms |
+| 1280x720 to 3840x2160 | `ewa_lanczos4sharpest` | 1.043 ms | 1.038 ms |
+| 1920x1080 to 2560x1440 | `ewa_lanczos` | 0.179 ms | 0.129 ms |
+| 1280x720 to 1920x1080 | `ewa_lanczos` | 0.092 ms | 0.069 ms |
+
+- **Several source samples per texel.** The threadgroup's tile is filled from a view of the plane with four luma or two CbCr samples per texel. Texture reads were the cost: a kernel without them ran 21% faster at 1080p to 2160p. A width that does not divide by four uses two luma samples, and an odd one uses one. A crop that starts inside a texel uses one.
+- **A tile without a rim.** It held the filter's whole window. Now it holds the samples the taps reach, 38x14 before the rounding to whole texels instead of 40x16 for luma at 2x.
+- **16 x 8 repeats per threadgroup at 2x** for `ewa_lanczos4sharpest` and anti-ringing, and **32 x 4 for CbCr at 3x** without them.
+- **Paced**, where the GPU clocks down, it saves more: 20 to 22% at 1080p and 13 to 14% at 720p, at 24 and 60 fps.
+- **Exact.** Both planes hash the same as 14cde3c5 in 32,256 outputs: 28 geometries, every filter, anti-ringing and sigmoid, 8 and 10-bit, video and full range, cropped regions, at the device's threadgroup memory and at 16 KB. `EWAUpscalerTests` compares wide and single reads.
+- **Two ratios keep single reads:** 4x, and 4/3 with `ewa_lanczos4sharpest`. There the other fill changed how the compiler groups some weights, which moved some samples by a code.
+- Not timed on an Apple TV.
+
 ### Which scaler below 1080p (AE#1229)
 
 Measured on 2026-12-10, Apple M1 (7 GPU cores), macOS 27.2. **The answer first: at 720p Lanczos-3 and EWA Lanczos beat the super-resolution chain by 9 to 20 VMAF points and cost a tenth. At SD the super-resolution chain wins on compressed frames, by its ML pass alone.** That is why the automatic route splits at 1024x576 ([api.md › upscalesLowResolutionVideo](api.md#upscaleslowresolutionvideo)).
