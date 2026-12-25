@@ -4180,16 +4180,16 @@ Measured, 1080p to 2160p, GPU time per frame with the GPU at full clock:
 
 | Rung | A15 (Apple TV 4K, 3rd generation) | M1 (8-core GPU) |
 | --- | --- | --- |
-| upscale only, small | 8.6 ms | 5.0 ms |
-| restore, small (default) | 15.6 ms | 10.1 ms |
-| upscale only, medium | 20.6 ms\* | 10.7 ms |
-| restore, medium | 39.2 ms\* | 21.9 ms |
-| upscale only, large | 30.5 ms\* | 18.5 ms |
-| restore, large | not measured | 36.1 ms |
+| upscale only, small | 8.6 ms | 4.2 ms |
+| restore, small (default) | 15.6 ms | 8.0 ms |
+| upscale only, medium | 20.6 ms\* | 8.8 ms |
+| restore, medium | 39.2 ms\* | 18.2 ms |
+| upscale only, large | 30.5 ms\* | 15.2 ms |
+| restore, large | not measured | 30.4 ms |
 
-The M1 column is `aetherctl bench` (release build, 2026-12-21). On the A15 the small rungs are the engine's own; the starred ones come from an earlier test app that still went through a 2x RGB texture, which costs the small upscale 11.6 ms instead of 8.6, so they read high. A 720p source costs about half: mode A large takes 18.1 ms on the M1.
+The M1 column is from 2026-12-25, with the faster kernels of AE#1363 ([measurements](measurements.md#line-art-kernels-on-a-base-m1)). The A15 column is older than those kernels, so an A15 should now read lower; nobody has timed it yet. On the A15 the small rungs are the engine's own; the starred ones come from an earlier test app that still went through a 2x RGB texture, which costs the small upscale 11.6 ms instead of 8.6, so they read high. A 720p source costs about half: mode A large takes 13.8 ms on the M1.
 
-The frame budget is 90% of the frame interval: 37.5 ms at 24 fps, 15 ms at 60 fps. On an Apple TV only the small rungs fit in playback, where the GPU's clock runs lower than in these numbers. A base M1 runs the medium rungs at film rates; mode A large sits at the edge of the 24 fps budget for 1080p. A host that wants more on a stronger device asks for it there, and the ladder catches a device that cannot keep up.
+The frame budget is 90% of the frame interval: 37.5 ms at 24 fps, 15 ms at 60 fps. On an Apple TV only the small rungs fit in playback, where the GPU's clock runs lower than in these numbers. A base M1 runs every rung at film rates on paper: mode A large takes 30.4 ms of the 37.5 ms for 1080p. In playback the lower clock can still use that up. A host that wants more on a stronger device asks for it there, and the ladder catches a device that cannot keep up.
 
 **The ladder.** A rung that overruns the frame budget gives way to the next one down:
 
@@ -4199,9 +4199,9 @@ The frame budget is 90% of the frame interval: 37.5 ms at 24 fps, 15 ms at 60 fp
 
 `UpscaleStatus.lineArt` names the rung that runs; with `degraded` true it is below the one asked for.
 
-**GPU memory.** Each network's intermediate results are textures at the source size, 16.6 MB each for 1080p. A texture no later pass reads is reused, and the upscale network takes over the restore network's, so mode A large at 1080p holds about 130 MB of them and the small default about 85 MB. A step down frees the old rung before it builds the next.
+**GPU memory.** Each network's intermediate results are textures at the source size, 16.6 MB each for 1080p. A texture no later pass reads is reused, and the upscale network takes over the restore network's, so mode A large at 1080p holds about 90 MB of them, mode A medium about 140 MB and the small default about 60 MB. A step down frees the old rung before it builds the next.
 
-**Compiling.** A stage compiles its own rung when it is built, off the decoder's thread. The rungs below compile right after, on a queue of their own, so a step down does not stall frames for a compile.
+**Compiling.** A stage compiles its own rung when it is built, off the decoder's thread. The rungs below compile right after, on a queue of their own, so a step down does not stall frames for a compile. A size change mid-stream that needs kernels not compiled yet, like the first odd width or height, builds them off the decoder's thread too, and frames pass through untouched meanwhile.
 
 **Correcting it.** A tuning field like `upscaleScaler`. On a custom `IOReader` source, changing it while line art runs is refused with `SessionReloadRefusal.upscaleRouteNeedsFreshLoad`.
 

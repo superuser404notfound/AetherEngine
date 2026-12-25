@@ -309,10 +309,16 @@ final class FrameUpscaler: @unchecked Sendable {
     /// while they compile waits for the cache instead of compiling the same network a second time.
     private static let lineArtWarmQueue = DispatchQueue(label: "AetherEngine.lineArtWarm", qos: .utility)
 
+    /// Forgets the compiled line-art kernels, after what is still warming.
+    static func resetLineArtKernelsForTesting() {
+        lineArtWarmQueue.sync {}
+        LineArtKernels.resetForTesting()
+    }
+
     private static func warmLineArtLadder(_ plan: UpscalePlan, gpu: GPU) {
         guard plan.scaler == .lineArt, plan.lineArt.cheaper != nil else { return }
         let device = UncheckedSendable(gpu.device)
-        lineArtWarmQueue.async { LineArtKernels.warm(plan.lineArt, device: device.value) }
+        lineArtWarmQueue.async { LineArtKernels.warm(plan.lineArt, size: (plan.sourceWidth, plan.sourceHeight), device: device.value) }
     }
 
     private func install(_ built: Result<UncheckedSendable<Stage>, Error>, ms: Double, generation: Int) {
@@ -645,8 +651,12 @@ final class FrameUpscaler: @unchecked Sendable {
             plan.ewa = settings
         }
         // An EWA stage compiles its kernel the first time a ratio comes up (580 ms on an A15), so it is built
-        // off the decoder's thread while frames pass through, like the first stage.
-        if plan.ewa != nil, let buildQueue {
+        // off the decoder's thread while frames pass through, like the first stage. So is a line-art stage whose
+        // kernels are not compiled: an odd width or height has pipelines of its own (AE#1363), and a size
+        // policy can reach line art for the first time here.
+        let compilesLineArt = plan.scaler == .lineArt
+            && !LineArtKernels.areCompiled(plan.lineArt, size: (width, height), device: gpu.device)
+        if plan.ewa != nil || compilesLineArt, let buildQueue {
             stage?.release()
             stage = nil
             buildGeneration += 1
@@ -654,7 +664,7 @@ final class FrameUpscaler: @unchecked Sendable {
             stageFrames = 0
             timingLines = 0
             EngineLog.emit("[Upscale] input size changed: \(width)x\(height) -> \(plan.targetWidth)x\(plan.targetHeight), "
-                           + "building EWA Lanczos", category: .swPlayback)
+                           + "building " + (compilesLineArt ? "line art" : "EWA Lanczos"), category: .swPlayback)
             buildAsync(plan, on: buildQueue, generation: buildGeneration)
             return false
         }
@@ -793,7 +803,7 @@ final class FrameUpscaler: @unchecked Sendable {
         var lower = plan
         lower.lineArt = next
         // The old stage goes first, so its textures are free before the lower one allocates (Metal keeps
-        // what a frame still in flight uses): restore L at 1080p holds about 130 MB.
+        // what a frame still in flight uses): restore L at 1080p holds about 90 MB.
         stage?.release()
         stage = nil
         let rebuilt: Stage
