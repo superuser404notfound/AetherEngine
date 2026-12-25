@@ -102,12 +102,14 @@ struct KeyframeSnappedSeekTests {
         }
     }
 
-    /// The first packet a cache hit at 5.5 s hands the decoder: 10 s at 25 fps on a 1/1000 time base,
-    /// a keyframe every second.
-    private func cacheHitStart(anchorsOnLastKeyframe: Bool) async throws -> Int64? {
+    /// The first packet a cache hit at `target` hands the decoder. By default 10 s at 25 fps on a 1/1000
+    /// time base, a keyframe every second.
+    private func cacheHitStart(anchorsOnLastKeyframe: Bool, target: Double = 5.5,
+                               frameTicks: Int64 = 40, framesPerKeyframe: Int = 25) async throws -> Int64? {
         let input = Input((0..<250).map { i in
-            SoftwareStoredPacket(pts: Int64(i) * 40, dts: Int64(i) * 40, duration: 40, position: 0,
-                                 streamIndex: 0, flags: i % 25 == 0 ? 1 : 0, timeBaseNumerator: 1,
+            SoftwareStoredPacket(pts: Int64(i) * frameTicks, dts: Int64(i) * frameTicks, duration: frameTicks,
+                                 position: 0, streamIndex: 0, flags: i % framesPerKeyframe == 0 ? 1 : 0,
+                                 timeBaseNumerator: 1,
                                  timeBaseDenominator: 1000, bytes: Data(repeating: 7, count: 100),
                                  sideData: [])
         })
@@ -119,9 +121,9 @@ struct KeyframeSnappedSeekTests {
         source.start()
         defer { source.close() }
         try await waitFor { source.snapshot.sourceEnded }
-        let token = source.beginSeek(to: 5.5)
-        guard try source.prepareSeek(token, to: 5.5) else { return nil }
-        source.endSeek(token, sourceClock: 5.5)
+        let token = source.beginSeek(to: target)
+        guard try source.prepareSeek(token, to: target) else { return nil }
+        source.endSeek(token, sourceClock: target)
         return try source.read()?.pts
     }
 
@@ -132,6 +134,26 @@ struct KeyframeSnappedSeekTests {
     func cacheHitStartsOnTheLastKeyframe() async throws {
         #expect(try await cacheHitStart(anchorsOnLastKeyframe: false) == 4000)
         #expect(try await cacheHitStart(anchorsOnLastKeyframe: true) == 5000)
+    }
+
+    /// Measured on an Apple TV 4K (A15), 4K AV1 with a 10 s GOP: a seek to 660 s, snapped to the keyframe at
+    /// 660.66 s and served from the cache, held the clock 3.2 to 3.6 s in 13 of 13 runs, because the decoder
+    /// was handed the keyframe at 650.65 s.
+    @Test("A snapped target one bit short of its keyframe still starts on that keyframe",
+          .timeLimit(.minutes(3)))
+    func cacheHitStartsOnTheSnappedKeyframeDespiteRounding() async throws {
+        // What `keyframeLanding(forSession:)` returns for a seek to 8 s that snaps to 10.01 s.
+        let requested = 8.0, keyframe = 10.01
+        let landing = requested + keyframe - requested
+        #expect(landing < keyframe)
+        // A keyframe every 10.01 s.
+        let start = try await cacheHitStart(anchorsOnLastKeyframe: true, target: landing,
+                                            frameTicks: 143, framesPerKeyframe: 70)
+        #expect(start == 10_010)
+        // One tick in front of the keyframe is in front of it.
+        let before = try await cacheHitStart(anchorsOnLastKeyframe: true, target: 10.009,
+                                             frameTicks: 143, framesPerKeyframe: 70)
+        #expect(before == 0)
     }
 
     @Test("Snapping is on by default")

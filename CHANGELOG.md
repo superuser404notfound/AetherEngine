@@ -86,6 +86,11 @@ the public-API contract.
 
 ### Fixed
 
+- **Two slow seeks in AV1 films on the software path (AE#1422, AE#1423, both found and fixed by @cmcpherson274).** A seek
+  onto a keyframe in the packet cache could start one keyframe too early, because of a rounding bit, and held the clock
+  for about 3 s. After a resume, the first far seek sometimes missed its keyframe, because the list was read before the
+  container's index was loaded.
+
 - **The software path shows the last frames of a file (AE#1420, reported by @bulai0408).** Without an audio track the end
   was reported while frames were still queued. A 10 s clip stopped at 9.04 s, a 2 s clip right after its start.
 

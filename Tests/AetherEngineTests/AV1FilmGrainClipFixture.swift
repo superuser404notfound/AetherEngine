@@ -78,14 +78,19 @@ enum AV1FilmGrainClipFixture {
         CAgICAgICAvIgMCAQGBAIId11t9vWBxTu2uXv4T2svt1u4+zgQC3iveBAfGCAaDwgQk=
         """
 
-    /// The clip written to a temporary file; the caller removes it.
-    static func write() throws -> URL {
+    static func data() throws -> Data {
         guard let data = Data(base64Encoded: mkv, options: .ignoreUnknownCharacters) else {
             throw CocoaError(.fileReadCorruptFile)
         }
+        return data
+    }
+
+    /// The clip written to a temporary file; the caller removes it.
+    static func write() throws -> URL {
+        let clip = try data()
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("av1-film-grain-\(UUID().uuidString).mkv")
-        try data.write(to: url)
+        try clip.write(to: url)
         return url
     }
 }

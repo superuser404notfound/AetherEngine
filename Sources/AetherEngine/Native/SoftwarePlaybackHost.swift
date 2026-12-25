@@ -2215,7 +2215,6 @@ final class SoftwarePlaybackHost {
         snapsSeeksToKeyframes = SWKeyframeSnap.enabled && videoDecoder is SoftwareVideoDecoder
             && vStream.pointee.codecpar?.pointee.codec_id == AV_CODEC_ID_AV1
         snapKeyframeSeconds = []
-        refreshSnapKeyframes()
         // AE#395: the route this session plays into, the counterpart of the native host's line. Without
         // it a silent software session on a long-latency route and an audible one on HDMI log the same.
         // Read off the main actor (AE#1287).
@@ -2266,6 +2265,9 @@ final class SoftwarePlaybackHost {
         } else {
             initialClockTime = .zero
         }
+        // After the reposition above, not beside it: Matroska reads its Cues there. The two raced for the
+        // demuxer's access lock, and a list that got it first held one keyframe until the first landing.
+        refreshSnapKeyframes()
 
         // A local path is left on the direct loop: the spool exists to avoid a second trip to a
         // SOURCE, and re-reading a file is a page-cache hit. Measured on a file:// session, the
@@ -2950,6 +2952,8 @@ final class SoftwarePlaybackHost {
     var layerFramesForTesting: Int { renderer.acceptedFrameCount }
     var framesDecodedForTesting: Int { framesEnqueued }
     var audioOutputForTesting: AudioOutput? { audioOutput }
+    /// How many keyframes `refreshSnapKeyframes` last read from the index.
+    var snapKeyframeCountForTesting: Int { snapKeyframeSeconds.count }
     /// A session the system has invalidated and whose rebuild is owed, as `handleVideoSessionLost()` leaves it.
     func setVideoSessionRecoveryOwedForTesting() { videoSessionRecoveryOwed = true }
     func keyframeWhileSessionLostForTesting() { handleKeyframeWhileSessionLost() }
@@ -3074,8 +3078,9 @@ final class SoftwarePlaybackHost {
     /// Reads the index's video keyframes for `SWKeyframeSnap` off the main actor and keeps them for the
     /// next seek. Never read at the seek itself: `indexedKeyframes` takes the demuxer's access lock,
     /// which a slow remote read holds (#254). Matroska reads its Cues only when the demuxer
-    /// repositions, so the list is read again after every landing; until then the packet cache's
-    /// retained keyframes are the ones a seek can snap to (`SWKeyframeSnap.candidates`).
+    /// repositions, so the list is read after the load's own reposition and again after every landing;
+    /// until then the packet cache's retained keyframes are the ones a seek can snap to
+    /// (`SWKeyframeSnap.candidates`).
     private func refreshSnapKeyframes() {
         guard snapsSeeksToKeyframes, let dem = demuxer else { return }
         let streamIndex = videoStreamIndex
