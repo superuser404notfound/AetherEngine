@@ -4201,7 +4201,7 @@ The frame budget is 90% of the frame interval: 37.5 ms at 24 fps, 15 ms at 60 fp
 
 **GPU memory.** Each network's intermediate results are textures at the source size, 16.6 MB each for 1080p. A texture no later pass reads is reused, and the upscale network takes over the restore network's, so mode A large at 1080p holds about 90 MB of them, mode A medium about 140 MB and the small default about 60 MB. A step down frees the old rung before it builds the next.
 
-**Compiling.** A stage compiles its own rung when it is built, off the decoder's thread. The rungs below compile right after, on a queue of their own, so a step down does not stall frames for a compile.
+**Compiling.** A stage compiles its own rung when it is built, off the decoder's thread. The rungs below compile right after, on a queue of their own, so a step down does not stall frames for a compile. A size change mid-stream that needs kernels not compiled yet, like the first odd width or height, builds them off the decoder's thread too, and frames pass through untouched meanwhile.
 
 **Correcting it.** A tuning field like `upscaleScaler`. On a custom `IOReader` source, changing it while line art runs is refused with `SessionReloadRefusal.upscaleRouteNeedsFreshLoad`.
 

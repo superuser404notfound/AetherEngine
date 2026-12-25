@@ -162,9 +162,20 @@ final class LineArtKernels: @unchecked Sendable {
             [false, true].map { (Key(network: network.name, partialBlocks: $0), MetalPipelineCache<LineArtKernels>()) }
         })
 
+    static func resetForTesting() { caches.values.forEach { $0.removeAll() } }
+
+    private static func partialBlocks(_ size: (Int, Int)) -> Bool { size.0 % 2 != 0 || size.1 % 2 != 0 }
+
+    /// Whether a stage for `settings` and a picture of `size` finds its networks compiled.
+    static func areCompiled(_ settings: LineArtSettings, size: (Int, Int), device: MTLDevice) -> Bool {
+        ([settings.restoreNetwork].compactMap { $0 } + [settings.upscaleNetwork]).allSatisfy {
+            caches[Key(network: $0.name, partialBlocks: partialBlocks(size))]?.isResolved(device: device) ?? false
+        }
+    }
+
     /// The network's pipelines for a picture of `size`.
     static func shared(_ network: LineArtNetwork, size: (Int, Int), device: MTLDevice) throws -> LineArtKernels {
-        let partialBlocks = size.0 % 2 != 0 || size.1 % 2 != 0
+        let partialBlocks = partialBlocks(size)
         guard let cache = caches[Key(network: network.name, partialBlocks: partialBlocks)] else {
             throw FrameChain.Failure("unknown line-art network \(network.name)")
         }

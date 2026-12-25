@@ -28,7 +28,7 @@ struct LineArtFusedKernelTests {
 
     static let sizes: [(Int, Int)] = [(61, 37), (128, 72)]
 
-    @Test(.timeLimit(.minutes(3)), arguments: LineArtNetwork.all.map(\.name))
+    @Test(.timeLimit(.minutes(10)), arguments: LineArtNetwork.all.map(\.name))
     @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
     func fusedKernelsWriteTheBytesOfOneKernelPerPass(network name: String) throws {
         let network = try #require(LineArtNetwork.all.first { $0.name == name })

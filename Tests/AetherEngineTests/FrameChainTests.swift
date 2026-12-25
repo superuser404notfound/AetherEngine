@@ -512,6 +512,25 @@ struct LineArtUpscalerTests {
         #expect(up.upscale(try ChainFrames.gradient(2560, 1440, tenBit: false), pts: .invalid) == nil)
         #expect(!up.isDisabled)
     }
+
+    /// AE#1363: an odd size has pipelines of its own. A stream that changes to one builds them on the build queue
+    /// and frames pass through until they are in, so the decoder's thread never waits for the compile.
+    @Test
+    @available(macOS 26, iOS 26, tvOS 26, visionOS 26, *)
+    func aChangeToAnOddSizeCompilesOffTheDecoderThread() throws {
+        FrameUpscaler.resetLineArtKernelsForTesting()
+        let queue = DispatchQueue(label: "test.lineArt.build")
+        let up = try #require(FrameUpscaler(plan: try plan(640, 360), frameInterval: 1, buildQueue: queue))
+        queue.sync {}
+        _ = try #require(up.upscale(try ChainFrames.gradient(640, 360, tenBit: false), pts: .invalid))
+        // Same parity, kernels compiled: rebuilt in place, no frame passes through.
+        _ = try #require(up.upscale(try ChainFrames.gradient(640, 340, tenBit: false), pts: .invalid))
+        let odd = try ChainFrames.gradient(639, 359, tenBit: false)
+        #expect(up.upscale(odd, pts: .invalid) == nil, "the frame passes through while the odd kernels compile")
+        queue.sync {}
+        _ = try #require(up.upscale(odd, pts: .invalid))
+        #expect(up.plan.scaler == .lineArt && up.plan.sourceWidth == 639 && !up.isDisabled)
+    }
 }
 
 /// `UpscaleScaler.lanczos` on the GPU: the planes come out as the CPU reference computes them from the same

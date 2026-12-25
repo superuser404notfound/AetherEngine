@@ -197,6 +197,13 @@ final class MetalPipelineCache<Value>: @unchecked Sendable {
         return try result.get()
     }
 
+    /// Whether `resolve` would return at once. False while another thread compiles, which `resolve` waits for.
+    func isResolved(device: MTLDevice) -> Bool {
+        guard lock.try() else { return false }
+        defer { lock.unlock() }
+        return entries[device.registryID].map { !isExpired($0) } ?? false
+    }
+
     private func isExpired(_ entry: Entry) -> Bool {
         guard case .failure = entry.result, let failureRetryInterval else { return false }
         return entry.builtAt.duration(to: now()) >= failureRetryInterval
