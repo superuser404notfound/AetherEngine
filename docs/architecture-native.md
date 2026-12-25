@@ -1067,6 +1067,18 @@ A paused session waits a short grace window before it tears down in the backgrou
 - Host seeks that arrive while the (re)built AVPlayer item is not yet ready are deferred (`shouldDeferHostSeek`), and the latest one replays at readiness. An early seek would clamp to 0 against empty seekable ranges and replace `load()`'s own startPosition seek.
 - Hosts observe the published `isSessionReady` to gate corrective actions (restore watchdogs, position clamps), instead of guessing readiness from `currentTime` being stuck at 0.
 
+### The loopback listener after a suspension (iOS)
+
+iOS shuts down the sockets of an app it suspends. The session's loopback listener is then dead, and `HLSLocalServer.ensureListening()` binds the same port again (AE#1217). It runs on `willEnterForeground`, before an AirPlay item swap, and before the engine reloads a stalled or dead item.
+
+**The descriptor does not tell.** After the shutdown, `getsockname` still answers with the old port, and the accept loop's `poll` sees no connection to wake it (AE#1373). Only new connections are refused. So the check makes a non-blocking connect to `127.0.0.1` on its own port (`refusesConnections`), and only `ECONNREFUSED` counts as dead. A full backlog or a process out of descriptors does not.
+
+**The dead socket is closed before the port is bound again.** `/dev/null` takes over its descriptor number, which the accept loop still owns and closes on its way out.
+
+**When the port cannot be bound**, the session is rebuilt at its position on a new server. A session that cannot be rebuilt (`sessionReloadRefusal`) keeps the plain item reload, and its failure reaches the host.
+
+To see this state on a Mac, call `pid_shutdown_sockets(pid, 2)` on a process with a listener. It is a private libc call, so it belongs in a probe, not in the engine.
+
 ### What a teardown hands the reload that follows it
 
 The background teardown saves the viewer's track selection for the later reload: it parks a `BackgroundTeardownSelection` before `stopInternal` (the engine's internal teardown), and `reloadAtCurrentPosition` claims it once.

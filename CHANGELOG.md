@@ -31,6 +31,16 @@ the public-API contract.
 
 ### Fixed
 
+- **iOS: closing the PiP window in the background no longer leaves a paused session to be suspended whole (AE#1372,
+  reported by @RootBloader).** AVKit pauses while `pictureInPictureActive` is still true, so the pause asked for
+  nothing, and only tvOS asked again when the flag cleared. iOS now does too: the grace window is armed and the
+  pipeline is released before the suspension. A session that is still playing keeps its audio.
+
+- **A loopback listener that a suspension killed is found and bound again (AE#1373, reported by @RootBloader).** The
+  dead socket still named its port, so the check from 7.79.0 took it for alive, and every request failed with `-1004`
+  until the item died. The engine now connects to its own port to find out, on return to the foreground and before it
+  reloads a stalled or dead item.
+
 - **Most route reads of a load are off the main actor (AE#1287, found by @secunit404).** With
   `objectAudioRendering = .render`, a software or audio-only session asked for the route there to choose between PCM and
   APAC. So did three other checks: the wireless AirPlay check of every iOS load, the E-AC-3 check under audio shaping
