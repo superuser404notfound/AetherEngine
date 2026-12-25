@@ -41,6 +41,7 @@ The host contracts come first. A mistake there costs a shipped app a bug report,
 | [The engine moves a refused session onto the software path](#the-engine-moves-a-refused-session-onto-the-software-path) | Observe `softwarePathEscalations`, or opt out |
 | [A host that watches its own items](#a-host-that-watches-its-own-items) | Ask `failureDisposition(of:event:)` before acting on an item failure |
 | [The audio tap ends with its session](#the-audio-tap-ends-with-its-session) | Re-install the tap when its stream ends |
+| [The video frame tap](#the-video-frame-tap) | Install it again once the next session is ready, follow `$videoFrameTapState` for the neutral state |
 | [Handing over the next audio track](#handing-over-the-next-audio-track) | On `didAdvanceToPreloaded`, move your queue and do not call `load()` for that item |
 | [Correcting a `LoadOption` without restarting the item](#correcting-a-loadoption-without-restarting-the-item) | Use `reloadAtCurrentPosition(applying:)`, handle its refusals |
 | [Rotating a credential without a rebuild](#rotating-a-credential-without-a-rebuild) | Call `updateRequestHeaders(_:)`, watch `sourceAuthorizationRefused` |
@@ -2200,7 +2201,7 @@ try await engine.startRecording(to: fileURL, from: engine.currentTime)
 | `setSoftwareVideoFrameTimeObserver(_:)`, `softwarePresentationTimebase` | The software-path equivalent: a `SoftwareVideoFrameTimeObserver` over `SoftwareVideoFrameTime` (`presentation`, `generation`), in ascending presentation order, on the same axis as the cues. `generation` moves on every renderer flush. |
 
 1. **Source size.** On `.remoteBypass` it comes from AVPlayer's item video track once that resolves, so it is the delivered size. The ratio is 1 on square pixels, and on a declared ratio the engine refuses (#290); it is never a guess. On the paths that draw, prefer what is on screen (`softwareDisplaySize`, `AVPlayerLayer.videoRect`) over recomputing it from these.
-2. **Background policy.** `backgroundPlaybackEnabled` defaults to `true` (iOS: PiP and background audio; tvOS: the PiP keepalive). On iOS it also sets the native AVPlayer's `audiovisualBackgroundPlaybackPolicy` (`.continuesIfPossible` when on, `.automatic` when off), including on a player that already exists. Under `.automatic`, iOS pauses any item with video once the app leaves the foreground. The host still declares the `audio` background mode and a playback audio session. The grace window (15 s default) lets a paused session survive a quick app switch. It applies on iOS only and is ignored on tvOS; 0 restores the immediate teardown.
+2. **Background policy.** `backgroundPlaybackEnabled` defaults to `true` (iOS: PiP and background audio; tvOS: the PiP keepalive). On iOS it also sets the native AVPlayer's `audiovisualBackgroundPlaybackPolicy` (`.continuesIfPossible` when on, `.automatic` when off), including on a player that already exists. Under `.automatic`, iOS pauses any item with video once the app leaves the foreground. The host still declares the `audio` background mode and a playback audio session. The grace window (15 s default) lets a paused session survive a quick app switch. It applies on iOS only and is ignored on tvOS; 0 restores the immediate teardown. On Mac Catalyst neither property does anything, see [Background behaviour](#background-behaviour).
 3. **`presentationAxisMap`.** Cue times and `sourceTime` live on the source axis; `AVPlayerItem.currentTime()` lives on the item axis. They differ by the producer shift.
    - The property itself is never nil. Its three conversions return nil, not a guess, where no seam covers the position.
    - A host or test can also build its own: `init(seams:)`, `anchored(shiftSeconds:)` (one shift covering everything), `appendSeam(shiftSeconds:activatingAtItemSeconds:)`, and `maxSeams` (64; older seams are dropped beyond that).
@@ -2439,6 +2440,10 @@ In the background the engine keeps a session only while something is still playi
 
 On tvOS only a PiP window (and the retention opt-in) keeps a video session; everything else is released at once.
 
+**Mac Catalyst releases nothing.** A Mac does not suspend a hidden app, so the engine keeps the session there, as it does on macOS. A playing title also keeps playing while the app is hidden (Cmd-H), with `backgroundPlaybackEnabled` on or off, so the option has no effect there. To stop playback then, call `stop()` or `pause()` yourself. Closing the only window ended our test app altogether, and playback with it. An app with several windows keeps running, so call `stop()` when the player's window closes.
+
+**Closing the PiP window in the background counts as well (AE#1372).** AVKit pauses the player just before the window goes, while `pictureInPictureActive` is still true. The engine decides again when the host clears the flag, on iOS and tvOS. A paused video then gets its grace window (iOS) or is released (tvOS). On iOS, one that is still playing follows the rules above: it keeps playing for its audio while `backgroundPlaybackEnabled` is on.
+
 **A pause is a pause, whoever made it.** A paused video in the background is released after the grace window (`backgroundTeardownGraceSeconds`, 15 s by default). That holds for `pause()`, and also for a pause the system makes without the engine: AVPlayer pausing when AirPods are taken out, AVKit pausing from its own controls.
 
 **Loads and seeks wait.** A decision that falls into a `load()` or seek is made when it returns, never under it. That includes a pause pressed during a load, and a load the host starts in the background (next-episode autoplay, a playlist advance).
@@ -2446,6 +2451,8 @@ On tvOS only a PiP window (and the retention opt-in) keeps a video session; ever
 **A load while a video plays in the background keeps it playing (AE#1217).** A host that loads the next title in the background (an episode autoplay, a playlist advance, a new cast) gets the item handover a PiP window gets: the playing item stays attached until the new one replaces it. Before, the load paused and emptied the player, the app was no longer playing, and iOS refused every start of the new item (`SetRateFailed`), on AirPlay and off it.
 
 **The loopback server after a suspension (AE#1217, iOS).** iOS reclaims the sockets of an app it suspends, the native session's loopback listener included. On `willEnterForeground`, and before an AirPlay item swap, the engine binds the same port again, so the URLs AVPlayer and a receiver hold stay valid. When the port is taken, the session reloads at its position on a new server. A dead listener used to show up as `-1004` on return.
+
+The engine finds a dead listener by connecting to its own port (AE#1373). It asks the same before it reloads a stalled or dead item, so a listener lost at any other time is replaced too. How that works is in [architecture-native.md](architecture-native.md#the-loopback-listener-after-a-suspension-ios).
 
 **Phone calls and Siri.** A pause from an interruption is a pause like any other, so a paused video in the background is released after the grace window.
 
@@ -2710,6 +2717,41 @@ A decode route gives up after 10 s. A 4K Dolby Vision Profile 5 frame is reshape
 - A software session that needs the decode, on a source that allows no second reader.
 - A native Dolby Vision title in its first second, before its first segment is written whole. Ask again.
 - The decode ran past its 10 s budget.
+
+### The video frame tap
+
+`installVideoFrameTap(maxFPS:maxWidth:)` delivers small sRGB pictures of what is on screen while it plays (AE#1383). It is made for ambient light that follows the picture, such as Philips Hue. For one full-size picture use `captureDisplayedFrame()`.
+
+```swift
+for await frame in engine.installVideoFrameTap(maxFPS: 20, maxWidth: 64) {
+    lights.update(frame.rgba, width: frame.width, height: frame.height)
+}
+```
+
+A `VideoTapFrame` holds `width`, `height`, `rgba` and `presentationTime` (on the axis of `sourceTime`). `rgba` is tightly packed, four bytes per pixel, rows from top to bottom, the fourth byte always 255. The height follows the display aspect, and a [declared picture area](#declaring-the-picture-area-to-avkit) is cropped to, so its bars are not in the picture. HDR10 and HLG are tone-mapped. Subtitles the host draws are not in the picture.
+
+**Timing.** Each frame arrives when it is shown. The software path decodes ahead, so the engine holds its small copies back until the clock reaches them.
+
+**What the host must do:**
+
+- Install the tap again for the next session. Like the audio tap it belongs to its session: `load()`, `stop()` and a session-preserving reload (an audio-track switch, for example) finish the stream.
+- Wait for that session first. The stream ends when the old session goes, and an install made before the new one exists finishes at once. Install when `$isSessionReady` turns true: it goes false with every rebuild and comes back with the new session.
+- Watch `$videoFrameTapState` to know when to set the lights to neutral. While the tap cannot read the picture, the stream stays open and silent.
+
+| `videoFrameTapState` | Meaning |
+| --- | --- |
+| `.off` | No tap, or its stream has ended. |
+| `.active` | Frames are delivered. |
+| `.suspended(.notPlaying)` | Paused, seeking, buffering or ended. |
+| `.suspended(.background)`, `.suspended(.pictureInPicture)`, `.suspended(.externalPlayback)` | The picture is not on this screen, or not in the app. |
+| `.suspended(.dolbyVision)` | No frames for this title, see below. |
+| `.suspended(.formatPending)` | Remote HLS whose dynamic range AVPlayer has not reported yet. |
+
+`removeVideoFrameTap()` takes the tap off and finishes the stream. Ending the task that reads it does the same.
+
+**Dolby Vision.** On the native path a Dolby Vision title delivers nothing. Reading its frames needs an `AVPlayerItemVideoOutput`, and attaching one switches the layer's Dolby Vision processing off. A second decode beside playback would avoid that, but costs too much on older devices. On the software path, profiles with a normal HDR10, HLG or SDR base layer deliver that base layer. Profile 5, 20 and AV1 Profile 10 deliver nothing.
+
+**Limits.** `maxFPS` is clamped to 1...60 and `maxWidth` to 1...512. The stream keeps only the newest frame, so a slow consumer loses frames and never slows playback down. Without a tap nothing is attached or copied. With one, a 1080p HDR10 title at 20 fps cost about 8 % of one core on an M1 (release build).
 
 ### `FrameExtractor`
 
@@ -3241,7 +3283,8 @@ A "tuning field" is one that `reloadAtCurrentPosition(applying:)` can correct on
 6. **`vodStartsPromptly`.** AVPlayer shows the first frame and then holds it until it trusts the link. The engine ends that hold once 1.5 s is buffered ahead and the buffer has filled at 1.5 times the playing rate or faster since the start or the seek.
    - At a faster rate both bars rise with it: at 2x, 3 s filled at 3 times real time.
    - A paused session stays paused. A stall later in playback, and the engine's own recovery from one, are left to AVPlayer.
-   - On a fast link AVPlayer rolls by itself before the conditions are met, and nothing changes.
+   - A fast link does not rule the hold out. On an Apple TV over a wired LAN, `load` to playing went from about 2.6 s to 0.5 s (AE#1312).
+   - Where AVPlayer rolls by itself before the conditions are met, nothing changes. A display mode switch at the start can also hide the hold, and then there is nothing to gain.
    - A first segment that arrives in one piece counts as a fill too (AE#1312). AVPlayer asks for the second segment only once it plays, so the buffer jumps to the first segment's depth and stops there. 4 s of media within 0.3 s of the start reads as about 13 times the playing rate.
    - The cost: a source that delivers fast and then collapses within the first seconds stalls where it would have started later.
    - `liveJoinStartsImmediately` is the live counterpart.

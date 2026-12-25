@@ -26,6 +26,63 @@ struct MovencFragmentEndTests {
     }
     #endif
 
+    // movenc drops the presentation time of a fragment's first sample when that sample decodes before the
+    // previous one ended, and shows it at its decode time, next to a neighbour (AE#1376).
+    @Test("A fragment's first frame that decodes a hair early keeps its presentation time")
+    func fragmentStartKeepsPresentationTime() throws {
+        let demuxer = Demuxer()
+        defer { demuxer.close() }
+        try demuxer.open(
+            reader: DataIOReader(data: Data(
+                base64Encoded: AtmosDetectionProbeIntegrationTests.videoOnlyBase64,
+                options: .ignoreUnknownCharacters) ?? Data()),
+            formatHint: "mp4")
+        let stream = try #require(demuxer.stream(at: demuxer.videoStreamIndex))
+        let source = try #require(try demuxer.readPacket())
+        defer { var o: UnsafeMutablePointer<AVPacket>? = source; trackedPacketFree(&o) }
+
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("movenc-fragment-start-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var initSegment = Data()
+        let muxer = try MP4SegmentMuxer(
+            initialSegmentIndex: 0, sessionDir: dir,
+            video: MP4SegmentMuxer.VideoConfig(
+                codecpar: UnsafePointer(stream.pointee.codecpar), timeBase: AVRational(num: 1, den: 24000),
+                codecTagOverride: nil),
+            audio: nil,
+            onInitCaptured: { initSegment = $0 })
+        try #require(muxer.muxerVideoTimeBase.den == 24000)
+
+        func write(dts: Int64, pts: Int64) throws -> MP4SegmentMuxer.WrittenTimestamps {
+            let packet = try #require(av_packet_clone(source))
+            defer { var o: UnsafeMutablePointer<AVPacket>? = packet; av_packet_free(&o) }
+            packet.pointee.stream_index = muxer.videoOutputStreamIndex
+            packet.pointee.dts = dts
+            packet.pointee.pts = pts
+            packet.pointee.duration = 1001
+            packet.pointee.flags |= AV_PKT_FLAG_KEY
+            return muxer.writePacket(packet).written
+        }
+        _ = try write(dts: 0, pts: 1001)
+        // Inside a fragment a decode time stays as it is.
+        #expect(try write(dts: 990, pts: 2002).dts == 990)
+        guard case .completed = muxer.cutFragmentForNextSegment(1) else { throw ScenarioError.cutFailed }
+        // The sample before ends at 1991, this one decodes at 1980.
+        let first = try write(dts: 1980, pts: 3003)
+        #expect(first.dts == 1991 && first.pts == 3003)
+        guard case .completed(let segment, _) = muxer.cutFragmentForNextSegment(2) else { throw ScenarioError.cutFailed }
+
+        // What a player reads back.
+        let reader = Demuxer()
+        defer { reader.close() }
+        try reader.open(reader: DataIOReader(data: initSegment + (try Data(contentsOf: segment))), formatHint: "mp4")
+        let packet = try #require(try reader.readPacket())
+        defer { var o: UnsafeMutablePointer<AVPacket>? = packet; trackedPacketFree(&o) }
+        #expect(packet.pointee.pts - packet.pointee.dts == 3003 - 1991)
+    }
+
     // MARK: - Scenario
 
     static func runOvershootThenFinalize() throws {

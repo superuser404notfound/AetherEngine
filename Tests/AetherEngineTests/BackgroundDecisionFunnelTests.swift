@@ -197,6 +197,50 @@ struct BackgroundDecisionEngineTests {
         #expect(log.entries.first?.1 == .step(.deferTeardown(afterSeconds: 15)))
     }
 
+    @Test("a PiP window closing in the background over a paused session arms the grace window (AE#1372)")
+    func pictureInPictureClosedAfterThePause() async throws {
+        let engine = try AetherEngine()
+        defer { engine.stop() }
+        let log = Self.observe(engine)
+        engine.state = .playing
+        engine.pictureInPictureActive = true
+        engine.noteDidEnterBackground()
+        // AVKit's order on iOS: the pause comes at will-stop, the host clears the flag at did-stop.
+        engine.state = .paused
+        try await waitFor { log.entries.count == 1 }
+        #expect(log.entries.first?.1 == .step(.perform(.doNothing)))
+        engine.pictureInPictureActive = false
+        try await waitFor { log.entries.count == 2 }
+        #expect(log.entries.last?.0 == .pictureInPictureClosed)
+        #expect(log.entries.last?.1 == .step(.deferTeardown(afterSeconds: 15)))
+    }
+
+    @Test("a session still playing when its PiP window closes in the background keeps its pipeline (AE#1372)")
+    func pictureInPictureClosedWhilePlaying() async throws {
+        let engine = try AetherEngine()
+        defer { engine.stop() }
+        let log = Self.observe(engine)
+        engine.state = .playing
+        engine.pictureInPictureActive = true
+        engine.noteDidEnterBackground()
+        engine.pictureInPictureActive = false
+        try await waitFor { !log.entries.isEmpty }
+        #expect(log.entries.first?.0 == .pictureInPictureClosed)
+        #expect(log.entries.first?.1 == .step(.perform(.doNothing)))
+    }
+
+    @Test("a PiP window closing in the foreground asks for nothing (AE#1372)")
+    func pictureInPictureClosedInForeground() async throws {
+        let engine = try AetherEngine()
+        defer { engine.stop() }
+        let log = Self.observe(engine)
+        engine.state = .paused
+        engine.pictureInPictureActive = true
+        engine.pictureInPictureActive = false
+        let asked = try await waitFor(upTo: .milliseconds(300)) { !log.entries.isEmpty }
+        #expect(!asked)
+    }
+
     @Test("pause() during a load leaves the load alone and is decided when it returns (audit LIF-201)")
     func pauseDuringLoadIsOwed() async throws {
         let engine = try AetherEngine()

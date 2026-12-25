@@ -314,6 +314,11 @@ final class NativeAVPlayerHost {
     /// HDR, programs `preferredDisplayCriteria` (the panel switch AVPlayer needs to present HDR at all).
     @Published private(set) var detectedVideoFormat: VideoFormat?
 
+    /// Whether the item's sample entry carries a Dolby Vision record (`dvcC` / `dvvC`). Profile 8.1 and 8.4
+    /// report `hvc1` with the record beside it, so `detectedVideoFormat` reads HDR10 or HLG for a title
+    /// AVPlayer composes in Dolby Vision (AE#493). Set before `detectedVideoFormat`.
+    private(set) var itemCarriesDolbyVisionRecord = false
+
     /// AetherEngine#168: the same-read nominal frame rate, so the engine's remote-HLS criteria also carry
     /// Match Frame Rate (the reporter's 4K item is 50 fps). nil when no video track / rate resolves.
     @Published private(set) var detectedVideoFrameRate: Double?
@@ -3382,6 +3387,7 @@ final class NativeAVPlayerHost {
         didSampleSettledRoute = false
         // #168: a reused host must not report the prior session's dynamic range before the new item resolves.
         detectedVideoFormat = nil
+        itemCarriesDolbyVisionRecord = false
         detectedVideoFrameRate = nil
         detectedVideoCodecName = nil
         detectedVideoDescription = nil
@@ -3755,6 +3761,7 @@ final class NativeAVPlayerHost {
             // Rate, codec and description before format: the engine's format sink reads them when it fires.
             if let rate, rate > 0 { detectedVideoFrameRate = rate }
             detectedVideoCodecName = RemoteHLSFormatDetection.codecName(videoSubType: subType)
+            itemCarriesDolbyVisionRecord = RemoteHLSFormatDetection.carriesDolbyVisionRecord(extensions: ext)
             let description = RemoteHLSStreamDescription.video(from: cm)
             if detectedVideoDescription != description { detectedVideoDescription = description }
             if detectedVideoFormat != fmt {

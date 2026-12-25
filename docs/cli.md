@@ -656,6 +656,7 @@ Other lines `play` prints:
 | `--atmos-bed <layout>`, `--bed-format apac\|lpcm\|auto` | Object-audio bed. See [Shared flags](#shared-flags). | off, `apac` |
 | `--drop-audio` | Forces every audio pipeline to fail (AE#462). | off |
 | `--audio-stats` | Installs the audio tap and reports PCM continuity and audio lead. | off |
+| `--frame-tap` | Installs the video frame tap and prints a `FRAMETAP` line per second. | off |
 
 **Decode path and video**
 
@@ -1316,6 +1317,18 @@ Besides the 30 s sample it arms a jump trigger, because the 30 s memprobe cannot
 - per second, appended to the telemetry: `alead` (last decoded audio PTS minus the synchronizer clock) and `abufs` (buffers delivered).
 
 `alead` is the audio renderer's safety margin. On the SW live path the look-ahead pump holds it near `AudioLookaheadPolicy.targetLeadSeconds`. A collapse toward zero means the source or the feeder cannot keep real time. This is how the #107 audio-chopping report was diagnosed.
+
+### Video frame tap (`--frame-tap`)
+
+`--frame-tap` installs the video frame tap (AE#1383) after the load and prints one line per second:
+
+```
+FRAMETAP n=20 total=54 64x36 rgb=33/27/17 pts=2.625 lag=-0.017 state=active
+```
+
+- `n` is the number of frames in the last second, `rgb` the mean colour of the newest one.
+- `lag` is `sourceTime` minus the frame's time when it arrived. `sourceTime` is published about ten times a second, less often on the software path, so a few hundredths to a quarter second below zero is that step and not an early frame.
+- `state` is `videoFrameTapState`. A native Dolby Vision title reads `suspended(...dolbyVision)` with `n=0`.
 
 ### Recording (`--record`)
 

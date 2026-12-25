@@ -166,7 +166,7 @@ struct AdoptedSegmentFrameTimesTests {
         engine.snapAxisAfterSeek(landingItemSeconds: start + 1, landingIsPlaced: false)
         engine.handleSegmentPlaced(at: index)
         engine.recordSegmentDelivery(index: index, delivered: true, heldStartOffset: 0,
-                                     openingSyncSeconds: start + 0.25)
+                                     openingVideoSeconds: start + 0.25)
         engine.resolveUnreadablePlacement(heldInBuffer: true, answered: true)
         #expect(engine.applyLandingAxisReading(landingItemSeconds: start + 1, ranges: [(start, start + 6)]))
         #expect(abs(engine.playlistShiftSeconds - carried - 0.25) < 0.002)

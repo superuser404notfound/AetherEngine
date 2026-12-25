@@ -1321,17 +1321,17 @@ public final class AetherEngine: ObservableObject {
             updatePictureFit()
             refreshUpscaleWindowRequest()
             nativeHost?.pictureInPictureActive = pictureInPictureActive
+            videoFrameTapController?.refresh()
             // SW-PiP Phase C: flip the frame compositor with the PiP state so subtitles appear in the
             // window and never double-draw under the fullscreen host overlay.
             softwareHost?.updateSubtitleCompositor(cues: subtitleCues + secondarySubtitleCues, enabled: pictureInPictureActive, delaySeconds: softwareSubtitleDelaySeconds)
             noteVideoPresentationToHost()
-            #if os(tvOS)
             // PiP window closed while backgrounded: nothing keeps the app running anymore, so the
-            // wedge-safe teardown is due before idle suspension (mirrors the iOS pause-while-backgrounded path).
+            // wedge-safe teardown is due before idle suspension. The pause does not cover it on iOS
+            // (AE#1372): AVKit pauses at will-stop, with this flag still up until did-stop.
             if closingPictureInPictureOwesBackgroundDecision(wasActive: oldValue) {
                 settleBackgroundDecisionAfterPictureInPictureClosed()
             }
-            #endif
         }
     }
     /// A load left the flag up for a window the host built itself. The source it belonged to is gone
@@ -3470,6 +3470,12 @@ public final class AetherEngine: ObservableObject {
     /// #95 audio tap lifecycle owner; nil when no tap installed. Torn down by stopInternal.
     var audioTapController: AudioTapController?
 
+    /// AE#1383 video frame tap; nil when none is installed. Torn down by stopInternal.
+    var videoFrameTapController: VideoFrameTapController?
+
+    /// Whether the video frame tap delivers, and if not, why. See `installVideoFrameTap(maxFPS:maxWidth:)`.
+    @Published public internal(set) var videoFrameTapState: VideoFrameTapState = .off
+
     /// #77: in-band CEA-608 tap state. The tap owns the cue buffer and publishes snapshots; `ccCueSnapshot`
     /// is the latest, mirrored into `subtitleCues` while the CC track is active.
     var closedCaptionTap: ClosedCaptionTap?
@@ -3667,12 +3673,6 @@ public final class AetherEngine: ObservableObject {
         /// answered "not yet" rather than held.
         func markPending() { targets.forEach { $0.store.markExternalFillPending() } }
     }
-
-    /// Native WebVTT rendition store for the in-band CEA-608 track (#98). The CC tap feeds it (via
-    /// `updateClosedCaptionCues`) so 608 captions ride a native AVKit-selectable rendition and
-    /// survive PiP / AirPlay, not just the overlay. Nil when there is no 608 track or native
-    /// subtitles are off. Set in the load path, cleared with the tap.
-    var ccNativeStore: NativeSubtitleCueStore?
 
     /// Last ordinal the host requested via setNativeSubtitleSelected (nil after a deselect).
     /// The #93 stage-2 recovery reload swaps AVPlayerItems and legible selection is per-item,
@@ -4764,6 +4764,11 @@ public final class AetherEngine: ObservableObject {
         guard Self.stalledConsumerRecoveryAllowed(
             consumerIsPaused: player.timeControlStatus == .paused,
             allowPausedConsumer: allowPausedConsumer) else { return }
+        if let session = nativeVideoSession, Self.lostServerNeedsRebuild(
+            serverListening: session.ensureServerListening(), refusal: sessionReloadRefusal) {
+            reloadAfterLostServer()
+            return
+        }
         // AE#422: mirror, not `currentTime()`. See `reengageStalledConsumer`; this path runs one
         // grace window deeper into the same stall.
         let anchor = Self.recoveryAnchorPosition(
@@ -6742,12 +6747,22 @@ public final class AetherEngine: ObservableObject {
         #if !os(tvOS)
         // AE#923: started here so the registration overlaps the display criteria and routing; `loadNative`
         // waits for what is left of it.
-        if !options.audioOnly, needsAtmosDecoderBeforeLoad(audioStreamIndex: nil, isLive: options.isLive) {
+        if !options.audioOnly, await needsAtmosDecoderBeforeLoad(audioStreamIndex: nil, isLive: options.isLive) {
             AtmosDecoderPrimer.shared.begin()
         }
         #endif
-        // Read once: the route can change between the checks below, and they must agree.
-        let wirelessAirPlayRoute = Self.isWirelessAirPlayRoute()
+        // Read once: the route can change between the checks below, and they must agree. Off the main actor,
+        // the audio server can take seconds to answer (AE#1287).
+        #if os(iOS)
+        let wirelessAirPlayRoute = await AudioRouteDescription.readOffMain { Self.isWirelessAirPlayRoute() }
+        #else
+        let wirelessAirPlayRoute = false
+        #endif
+        if loadGeneration != gen {
+            probe.markClosed()
+            BlockingWork.detached { [probe] in probe.close() }
+            try checkLoadCurrent(gen)
+        }
         let airPlayVideoReceiver = Self.airPlayVideoReceiverHoldsRoute(
             wirelessAirPlayRoute: wirelessAirPlayRoute, receiverShowsVideo: airPlayReceiverShowsVideo)
         // #853: decided here, before the criteria, because inverse telecine changes the rate they ask for.
@@ -6794,6 +6809,12 @@ public final class AetherEngine: ObservableObject {
                                                profile: audioPar?.pointee.profile ?? AV_PROFILE_UNKNOWN,
                                                sampleRate: audioRate),
                 sourceSampleRate: audioRate)
+            // Below, the native host goes: a replaced load must not take the newer load's.
+            if loadGeneration != gen {
+                probe.markClosed()
+                BlockingWork.detached { [probe] in probe.close() }
+                try checkLoadCurrent(gen)
+            }
             let route = Self.audioOnlyRoute(
                 probe: probe, probeOpened: probeOpened, streamIndex: resolvedInitialAudio,
                 isCustomSource: isCustomSource, url: url, preferred: options.preferredDecodePath,
@@ -7496,18 +7517,25 @@ public final class AetherEngine: ObservableObject {
             ? probe.stream(at: resolvedInitialAudio)?.pointee.codecpar : nil
         // `upscaleYieldsToAtmos`: a track that goes out as a bitstream takes the software path either way, so
         // giving way gains nothing. For a title that would, the bitstream questions are asked here, not below.
-        var upscaleCostsAtmos = options.upscaleYieldsToAtmos
-            && (options.upscalesLowResolutionVideo || options.upscalesFullHDVideo)
-            && (initialAudioPar.map {
+        var upscaleCostsAtmos = false
+        if options.upscaleYieldsToAtmos, options.upscalesLowResolutionVideo || options.upscalesFullHDVideo,
+           let apar = initialAudioPar {
+            upscaleCostsAtmos = await SpatialBedFormat.resolve { format in
                 UpscaleRouteDecision.costsAtmos(
-                    audioCodecID: $0.pointee.codec_id, audioProfile: $0.pointee.profile,
+                    audioCodecID: apar.pointee.codec_id, audioProfile: apar.pointee.profile,
                     routedSoftware: useSoftwarePath, shapingActive: options.audioShaping.isActive,
                     softwareRoute: SoftwareAtmosRoute.route(
-                        codecID: $0.pointee.codec_id, profile: $0.pointee.profile,
-                        sampleRate: $0.pointee.sample_rate, channels: $0.pointee.ch_layout.nb_channels,
-                        framesPerPacket: $0.pointee.frame_size, isLive: options.isLive,
-                        rendering: options.objectAudioRendering, confirmedJOC: true))
-            } ?? false)
+                        codecID: apar.pointee.codec_id, profile: apar.pointee.profile,
+                        sampleRate: apar.pointee.sample_rate, channels: apar.pointee.ch_layout.nb_channels,
+                        framesPerPacket: apar.pointee.frame_size, isLive: options.isLive,
+                        rendering: options.objectAudioRendering, confirmedJOC: true, routeFormat: format))
+            }
+            if loadGeneration != gen {
+                probe.markClosed()
+                BlockingWork.detached { [probe] in probe.close() }
+                try checkLoadCurrent(gen)
+            }
+        }
         var bitstreamAsked = false
         if upscaleCostsAtmos, options.sendsAnyBitstream, !options.isLive, let apar = initialAudioPar {
             await askBitstreamRoute(for: apar)
@@ -7574,7 +7602,12 @@ public final class AetherEngine: ObservableObject {
         if options.transcodesVideoForAirPlayReceiver, probeOpened,
            let vStream = probe.stream(at: probe.videoStreamIndex), let cp = vStream.pointee.codecpar {
             let receiverHoldsRoute = airPlayVideoReceiver || Self.forceAirPlayTranscodeRouteForTesting
-            let receiverUID = Self.currentAirPlayReceiverUID()
+            let receiverUID = await AudioRouteDescription.readOffMain { Self.currentAirPlayReceiverUID() }
+            if loadGeneration != gen {
+                probe.markClosed()
+                BlockingWork.detached { [probe] in probe.close() }
+                try checkLoadCurrent(gen)
+            }
             // The encoder has no display management, so an RPU on the frame does not help it.
             let decodesToIPT = Self.dvConfig(stream: vStream).map {
                 VideoRoutingPolicy.decodesToIPT(
@@ -7643,6 +7676,11 @@ public final class AetherEngine: ObservableObject {
         if options.sendsAnyBitstream, !options.isLive, videoTranscodeCodec == nil, !bitstreamAsked,
            let apar = initialAudioPar {
             await askBitstreamRoute(for: apar)
+            if loadGeneration != gen {
+                probe.markClosed()
+                BlockingWork.detached { [probe] in probe.close() }
+                try checkLoadCurrent(gen)
+            }
         }
         if options.sendsAnyBitstream, !useSoftwarePath, !options.isLive, videoTranscodeCodec == nil,
            let apar = initialAudioPar,
@@ -7756,13 +7794,10 @@ public final class AetherEngine: ObservableObject {
                 // AE#550: the one thing a viewer on a receiver needs said out loud. This backend's
                 // picture cannot leave the device, so a wireless route carries the sound alone, and
                 // the report that opened this was someone hearing a film they could not see.
-                if Self.isWirelessAirPlayRoute() {
-                    EngineLog.emit(
-                        "[AetherEngine] AE#550: software path with a wireless receiver on the audio route; "
+                AudioRouteDescription.log(category: .engine, read: { Self.isWirelessAirPlayRoute() ? "" : nil }) { _ in
+                    "[AetherEngine] AE#550: software path with a wireless receiver on the audio route; "
                         + "the sound goes to the receiver and the picture stays on this device "
-                        + "(screen mirroring is what carries it)",
-                        category: .engine
-                    )
+                        + "(screen mirroring is what carries it)"
                 }
                 activeVideoDecoder = Self.videoDecoderLabel(
                     codecID: detectedCodecID,
@@ -9096,19 +9131,14 @@ public final class AetherEngine: ObservableObject {
     }
 
     /// #112 rework: the playhead jumped (seek landing or wedge reconcile). Reset the PGS
-    /// stale-arrival gates (#100: a held stale arrival belongs to the old position) and reset the
-    /// CC tap at the discontinuity. Drained overlay channels keep their retained cues: a backward
+    /// stale-arrival gates (#100: a held stale arrival belongs to the old position). Closed captions
+    /// keep every cue (AE#1380): nothing reads a cached segment's captions again, and the tap resets
+    /// its decoder itself when a producer starts. Drained overlay channels keep their retained cues: a backward
     /// in-window seek re-displays instantly (the old retained-coverage semantics), and the drainer's
     /// jump detection rebuilds its decoder and re-decodes the window around the new position on the
     /// next tick.
     func reanchorSubtitleOverlays() {
         pgsStaleArrivalGates = [:]
-        if activeEmbeddedSubtitleStreamIndex >= 0,
-           activeSubtitleStreamIsClosedCaption(activeEmbeddedSubtitleStreamIndex) {
-            subtitleCues = []
-            ccCueSnapshot = []
-            closedCaptionTap?.requestReset()
-        }
     }
 
     /// Re-base the loopback producer onto the recovery position after a seek deadline, so the
@@ -11215,6 +11245,7 @@ public final class AetherEngine: ObservableObject {
         }
         audioTapController?.teardown()
         audioTapController = nil
+        removeVideoFrameTap()
         // #214 follow-up: the confirmation ledger is NOT cleared here. It is keyed to the source and a
         // session-preserving reload runs through stopInternal too; clearing would re-pay the pass on
         // every audio switch. A new item invalidates it in startAtmosConfirmation().

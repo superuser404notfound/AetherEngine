@@ -2,7 +2,7 @@ name: CI (extended)
 
 # The builds that moved out of the per-push gate (ci.yml) because they only check that a further
 # configuration still compiles, and break rarely: Release aetherctl, the device SDKs with every
-# optional component, visionOS, and the device harnesses under Probes/. Also the one-thread
+# optional component, visionOS, Mac Catalyst, and the device harnesses under Probes/. Also the one-thread
 # cooperative pool pass over the test suite, and the flake census. Nightly against main, and by
 # hand before every release tag (`gh workflow run ci-extended.yml`), so a break is found the next
 # morning at the latest and never ships. A PR that touches this file runs it too.
@@ -184,7 +184,7 @@ jobs:
           swiftc -typecheck Probes/DolbyVisionPulse/Scripts/dump_attachments.swift
 
   devices-tvos:
-    name: xcodebuild (tvOS devices, visionOS, harnesses)
+    name: xcodebuild (tvOS devices, visionOS, Mac Catalyst, harnesses)
     runs-on: ${{ inputs.runner || 'xcode-27' }}
     timeout-minutes: 45
     steps:
@@ -256,6 +256,26 @@ jobs:
             -scheme AetherEngine \
             -destination 'generic/platform=visionOS Simulator' \
             -derivedDataPath .build/xcode-visionos \
+            CODE_SIGNING_ALLOWED=NO
+
+      # Catalyst compiles the iOS branches against the macOS SDK, where some imports bring in less and
+      # canImport(AppKit) is true next to UIKit. #1250 and #1370 both broke only there.
+      - name: Build for Mac Catalyst
+        run: |
+          xcodebuild build \
+            -scheme AetherEngine \
+            -destination 'generic/platform=macOS,variant=Mac Catalyst' \
+            -derivedDataPath .build/xcode-catalyst \
+            CODE_SIGNING_ALLOWED=NO
+
+      # Also the only step that resolves LibTrueHD's Catalyst slice, which its trait pulls in.
+      - name: Build with every optional component for Mac Catalyst
+        working-directory: Probes/AllTraits
+        run: |
+          xcodebuild build \
+            -scheme AetherEngineAllTraits \
+            -destination 'generic/platform=macOS,variant=Mac Catalyst' \
+            -derivedDataPath ../../.build/xcode-alltraits-catalyst \
             CODE_SIGNING_ALLOWED=NO
 
   devices-ios:

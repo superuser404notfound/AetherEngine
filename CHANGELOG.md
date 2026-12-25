@@ -12,6 +12,12 @@ the public-API contract.
 
 ### Added
 
+- **A host can read small frames of the running picture (AE#1383, requested by @ErxhanSelmani).**
+  `installVideoFrameTap(maxFPS:maxWidth:)` delivers sRGB pictures of up to 512 pixels width at up to 60 fps, each when it
+  is shown, on the native and the software path. It is meant for ambient light such as Philips Hue. HDR is tone-mapped.
+  `videoFrameTapState` says when and why nothing comes: paused, background, PiP, AirPlay, or a native Dolby Vision
+  title, whose picture would lose its Dolby Vision processing if the engine read it.
+
 - **Inverse telecine finds film in HD, and in interlaced VC-1 and H.264 (AE#1348, reported by @classicjazz).** `.auto`
   looked at SD MPEG-2 only, so a 1080i film disc was deinterlaced and ran at 29.97. On demand and at 29.97 / 30 fps, it
   now gets its film frames back at 23.976 fps, where the GPU can run the filters. An HD title is sampled before its
@@ -23,7 +29,43 @@ the public-API contract.
   sessions alone. The default stays `.default`. It is a hint to the network layers, and whether it helps against
   buffering during a call has not been measured. Requests AVPlayer makes itself, like native remote HLS, are not covered.
 
+- **Mac Catalyst is a supported platform (AE#1318, asked for by @LinkPass888; AE#253, AE#1370, reported by @rrgomes).**
+  FFmpegBuild, LibDovi and LibTrueHD carry a Catalyst slice for Apple silicon and Intel, so the package resolves and
+  links without a patched copy. Two files that stopped compiling for Catalyst in 7.85.0 are fixed. Hiding the
+  app (Cmd-H) no longer counts as going to the background there, so a paused title keeps its pipeline and a playing
+  one keeps playing.
+
 ### Fixed
+
+- **A Resume or a seek no longer runs beside the clock in files whose audio is ahead of the picture (AE#1319, reported
+  by @samimt55).** In such an MKV the audio opened a segment before its keyframe was read, so the last pictures of the
+  previous one came first. AVPlayer puts the first picture on the segment's start, and picture and sound then ran up to
+  half a second late against the reported time and the subtitles. The audio now waits for the keyframe, up to 4 s. This is the
+  0.125 s shift that 7.86.0 still showed.
+
+- **Closed captions stay after a seek and on an AirPlay receiver (AE#1380, reported by @RootBloader).** The caption
+  tap kept 180 s behind the newest cue and was emptied at every seek, while cached segments are never read again. So
+  captions were missing after a jump back, for the first seconds after a jump ahead, and for good on a receiver that
+  fetched the whole file at once. The cues now stay for the session, and a producer restart resets only the decoder.
+  Resuming a session kept with `retainsSessionCacheAfterStop` brings its captions back too.
+
+- **iOS: closing the PiP window in the background no longer leaves a paused session to be suspended whole (AE#1372,
+  reported by @RootBloader).** AVKit pauses while `pictureInPictureActive` is still true, so the pause asked for
+  nothing, and only tvOS asked again when the flag cleared. iOS now does too: the grace window is armed and the
+  pipeline is released before the suspension. A session that is still playing keeps its audio.
+
+- **A loopback listener that a suspension killed is found and bound again (AE#1373, reported by @RootBloader).** The
+  dead socket still named its port, so the check from 7.79.0 took it for alive, and every request failed with `-1004`
+  until the item died. The engine now connects to its own port to find out, on return to the foreground and before it
+  reloads a stalled or dead item.
+
+- **Most route reads of a load are off the main actor (AE#1287, found by @secunit404).** With
+  `objectAudioRendering = .render`, a software or audio-only session asked for the route there to choose between PCM and
+  APAC. So did three other checks: the wireless AirPlay check of every iOS load, the E-AC-3 check under audio shaping
+  on iOS and macOS, and the HDMI check of bitstream passthrough on tvOS. While HDMI or AirPlay renegotiates, the audio
+  server can take seconds to answer. These reads now run on a background queue and the load waits for them without
+  blocking the app. An iOS load with AirPlay already active still makes two on the main actor. The `[Passthrough] output`
+  log line now names ports by type, not by the name the user gave the device. See [Architecture › Audio route lines](docs/architecture-native.md#audio-route-lines).
 
 - **An AirPlay receiver that refuses the stream gets the fallback, and the host an answer (AE#1356, reported by
   @promonteiro89).** An LG OLED failed the item with `-11870` as soon as it had read the master. The engine now tries the
@@ -47,6 +89,16 @@ the public-API contract.
   as AAC. The engine now reads the codec from the first segment. It also takes the ID3 tag off each AC-3 segment, which
   would have pushed the sound 32 ms further from the picture every time. Apple's `img_bipbop_adv_example_ts` plays live
   with its 5.1 track. AC-3 at 44.1 kHz keeps in step too.
+
+- **A section at another frame rate keeps its even steps (AE#1376, reported with measurements by @Brady3035).** In a file
+  that switches from 23.976 to 29.97 for a while, or from 60 to 50, every fifth frame of many segments was moved by up
+  to three eighths of a frame, since 7.77.0. The frame grid now lets go once the frames stop fitting and comes back one
+  regular segment later. In a file built from his recipe, 40 s of the 29.97 section went from 356 uneven steps to none. A seek into a
+  section that is only 0.1% off, like 24 in 23.976 or 59.94 in 60, can still move the first second or two.
+
+- **Two frames no longer share one time at a fragment's start (AE#1376).** When a fragment's first frame decoded a
+  fraction of a millisecond before the previous one ended, the muxer lost its presentation time and showed it a frame
+  early. A drifting 23.976 file with a 29.97 section did that about once a second, in 7.76.0 already.
 
 - **An H.264 MP4 without `ctts` plays in display order when a headerless SEI opens its first sample (AE#1387).**
   The reporting file, written by VLC 2.0.3's stream output, opens its first sample with x264's version SEI minus

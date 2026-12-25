@@ -95,7 +95,7 @@ public final class AetherStillView: PlatformBaseView, HeldStillSurface {
         let w = tag.window
         var placed = CGRect(x: plane.minX + w.minX * plane.width, y: plane.minY + w.minY * plane.height,
                             width: w.width * plane.width, height: w.height * plane.height)
-        #if canImport(AppKit)
+        #if canImport(AppKit) && !canImport(UIKit)
         if !isFlipped { placed.origin.y = box.height - placed.maxY }
         #endif
         placed.origin.x += bounds.minX

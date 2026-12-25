@@ -560,6 +560,16 @@ The channel layout and timestamp rules of the PCM decode are under [Audio channe
 - A host that wants a compressed sound sets it with `AudioShaping`, the same on both paths.
 - E-AC-3 JOC on this host goes through Apple's converter (`SoftwareEAC3AtmosDecoder`) or stays compressed, so it was never affected.
 
+## Video frame tap
+
+`installVideoFrameTap()` (AE#1383) gives the host small pictures of the running title. On this path `SampleBufferRenderer` offers every frame the display queue accepted to `VideoFrameTapWorker`, before subtitles are drawn on it.
+
+- The worker takes at most one frame per `1/maxFPS` of source time and shrinks it at once on its own queue, so the decoder gets its buffer back. It holds two decoder buffers at most and drops frames beyond that.
+- Frames are handed over before they are due. The small copies wait until the master clock reaches them. A flush (a seek) drops the waiting ones by its generation number.
+- The colour conversion is done with tables in `VideoFrameTapColour`. Going through a `CGImage` cost about 20 ms of CPU per frame on an M1, because its colour pipeline is set up again for every image.
+
+The native path pulls from an `AVPlayerItemVideoOutput` that stays on the item while the tap may read. What the host sees is in [API › The video frame tap](api.md#the-video-frame-tap).
+
 ## Audio tap
 
 The audio tap gives the host app a copy of the audio that is playing. `installAudioTap()` (#95) returns an `AsyncStream<AudioTapBuffer>` of decoded playback audio:
