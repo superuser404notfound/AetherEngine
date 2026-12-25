@@ -1,9 +1,10 @@
+import Foundation
 import Testing
 import CoreGraphics
 import CoreVideo
 @testable import AetherEngine
 
-@Suite("Subtitle frame compositor logic")
+@Suite("Subtitle frame compositor logic", .timeLimit(.minutes(3)))
 struct SubtitleFrameCompositorTests {
     private func cue(_ id: Int, _ start: Double, _ end: Double) -> SubtitleCue {
         SubtitleCue(id: id, startTime: start, endTime: end, body: .text("line \(id)"))
@@ -280,5 +281,307 @@ struct SubtitleFrameCompositorTests {
     func untaggedSourceFallsBackTo709() throws {
         let space = SubtitleFrameCompositor.renderColorSpace(for: try blackFrame(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange))
         #expect(space.name == CGColorSpace.itur_709)
+    }
+
+    // MARK: - Host overlay provider & CPU background context
+
+    private func filledBlackFrame(width: Int, height: Int, format: OSType) throws -> CVPixelBuffer {
+        var pb: CVPixelBuffer?
+        let attrs: [CFString: Any] = [kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary]
+        CVPixelBufferCreate(kCFAllocatorDefault, width, height, format, attrs as CFDictionary, &pb)
+        let buffer = try #require(pb)
+        CVPixelBufferLockBaseAddress(buffer, [])
+        if let luma = CVPixelBufferGetBaseAddressOfPlane(buffer, 0) {
+            memset(luma, 0, CVPixelBufferGetBytesPerRowOfPlane(buffer, 0) * CVPixelBufferGetHeightOfPlane(buffer, 0))
+        }
+        CVPixelBufferUnlockBaseAddress(buffer, [])
+        return buffer
+    }
+
+    private func solidWhiteOverlay(width: Int, height: Int) throws -> CGImage {
+        let ctx = try #require(CGContext(
+            data: nil, width: width, height: height,
+            bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        ctx.setFillColor(CGColor(red: 1, green: 1, blue: 1, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        return try #require(ctx.makeImage())
+    }
+
+    private func maxLuma8(_ buffer: CVPixelBuffer) -> UInt8 {
+        CVPixelBufferLockBaseAddress(buffer, [.readOnly])
+        defer { CVPixelBufferUnlockBaseAddress(buffer, [.readOnly]) }
+        guard let luma = CVPixelBufferGetBaseAddressOfPlane(buffer, 0) else { return 0 }
+        let width = CVPixelBufferGetWidthOfPlane(buffer, 0)
+        let height = CVPixelBufferGetHeightOfPlane(buffer, 0)
+        let bpr = CVPixelBufferGetBytesPerRowOfPlane(buffer, 0)
+        var peak: UInt8 = 0
+        for row in 0..<height {
+            let p = luma.advanced(by: row * bpr).assumingMemoryBound(to: UInt8.self)
+            for col in 0..<width { peak = max(peak, p[col]) }
+        }
+        return peak
+    }
+
+    private final class LockedBox<T>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _value: T
+        init(_ value: T) { _value = value }
+        var value: T {
+            get { lock.lock(); defer { lock.unlock() }; return _value }
+            set { lock.lock(); _value = newValue; lock.unlock() }
+        }
+    }
+
+    @Test("host overlay provider supports .none passthrough, .image caching, .unchanged reuse, and invalidation")
+    func hostProviderPassthroughAndCaching() throws {
+        let compositor = SubtitleFrameCompositor(styleProvider: { .standard }, observesSystemStyle: false)
+        compositor.isAppInBackground = { false }
+        let buffer = try filledBlackFrame(width: 640, height: 360, format: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
+        let white = try solidWhiteOverlay(width: 640, height: 360)
+
+        let mode = LockedBox<Int>(0) // 0 = .none, 1 = .image, 2 = .unchanged
+        let lastHasCached = LockedBox<Bool?>(nil)
+        let lastPTS = LockedBox<Double?>(nil)
+
+        compositor.setOverlayProvider { pts, size, hasCached in
+            lastPTS.value = pts
+            lastHasCached.value = hasCached
+            #expect(size == CGSize(width: 640, height: 360))
+            switch mode.value {
+            case 0: return .none
+            case 1: return .image(white)
+            default: return .unchanged
+            }
+        }
+        compositor.update(cues: [], enabled: true, delaySeconds: 5.0)
+
+        // .none passes through untouched and keeps overlaysRendered at 0.
+        let noneOut = compositor.composite(buffer, ptsSeconds: 12.5)
+        #expect(noneOut === buffer)
+        #expect(compositor.overlaysRendered == 0)
+        #expect(lastHasCached.value == false)
+        #expect(lastPTS.value == 12.5) // raw source PTS, not shifted by delaySeconds
+
+        // .image renders, caches, and increments overlaysRendered.
+        mode.value = 1
+        let imgOut = compositor.composite(buffer, ptsSeconds: 13.0)
+        #expect(imgOut !== buffer)
+        #expect(compositor.overlaysRendered == 1)
+        #expect(lastHasCached.value == false)
+        #expect(maxLuma8(imgOut) > 100)
+
+        // .unchanged reuses cached overlay without incrementing overlaysRendered.
+        mode.value = 2
+        let cachedOut = compositor.composite(buffer, ptsSeconds: 13.5)
+        #expect(cachedOut !== buffer)
+        #expect(compositor.overlaysRendered == 1)
+        #expect(lastHasCached.value == true)
+        #expect(maxLuma8(cachedOut) > 100)
+
+        // invalidateOverlay drops the cache so the next call sees hasCachedOverlay == false.
+        compositor.invalidateOverlay()
+        let invalidatedOut = compositor.composite(buffer, ptsSeconds: 14.0)
+        #expect(lastHasCached.value == false)
+        #expect(invalidatedOut === buffer)
+    }
+
+    @Test("invalidateOverlay or setOverlayProvider during an in-flight provider call prevents caching the stale image")
+    func hostProviderConcurrentInvalidationAndSwap() throws {
+        let compositor = SubtitleFrameCompositor(styleProvider: { .standard }, observesSystemStyle: false)
+        compositor.isAppInBackground = { false }
+        let buffer = try filledBlackFrame(width: 640, height: 360, format: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
+        let white = try solidWhiteOverlay(width: 640, height: 360)
+
+        // 1. invalidateOverlay() arrives while provider is drawing: result must not populate the cache.
+        let calls = LockedBox(0)
+        let secondCallHasCached = LockedBox<Bool?>(nil)
+        compositor.setOverlayProvider { [weak compositor] _, _, hasCached in
+            let n = calls.value
+            calls.value = n + 1
+            if n == 0 {
+                compositor?.invalidateOverlay()
+                return .image(white)
+            }
+            secondCallHasCached.value = hasCached
+            return .unchanged
+        }
+        compositor.update(cues: [], enabled: true, delaySeconds: 0)
+
+        let firstOut = compositor.composite(buffer, ptsSeconds: 1.0)
+        #expect(firstOut !== buffer)
+        let secondOut = compositor.composite(buffer, ptsSeconds: 2.0)
+        #expect(secondCallHasCached.value == false)
+        #expect(secondOut === buffer)
+
+        // 2. setOverlayProvider(newProvider) arrives while old provider is drawing: newProvider must see false.
+        let newProviderHasCached = LockedBox<Bool?>(nil)
+        compositor.setOverlayProvider { [weak compositor] _, _, _ in
+            compositor?.setOverlayProvider { _, _, hasCached in
+                newProviderHasCached.value = hasCached
+                return .unchanged
+            }
+            return .image(white)
+        }
+
+        _ = compositor.composite(buffer, ptsSeconds: 3.0)
+        let afterSwapOut = compositor.composite(buffer, ptsSeconds: 4.0)
+        #expect(newProviderHasCached.value == false)
+        #expect(afterSwapOut === buffer)
+    }
+
+    @Test("frame size change invalidates host cache and mismatched overlay images scale to fit")
+    func hostProviderFrameSizeChangeAndScaling() throws {
+        let compositor = SubtitleFrameCompositor(styleProvider: { .standard }, observesSystemStyle: false)
+        compositor.isAppInBackground = { false }
+        let small = try filledBlackFrame(width: 640, height: 360, format: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
+        let large = try filledBlackFrame(width: 1280, height: 720, format: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
+        let smallOverlay = try solidWhiteOverlay(width: 640, height: 360)
+
+        let mode = LockedBox<Int>(1) // 1 = .image(smallOverlay), 2 = .unchanged
+        let lastHasCached = LockedBox<Bool?>(nil)
+        compositor.setOverlayProvider { _, _, hasCached in
+            lastHasCached.value = hasCached
+            return mode.value == 1 ? .image(smallOverlay) : .unchanged
+        }
+        compositor.update(cues: [], enabled: true, delaySeconds: 0)
+
+        _ = compositor.composite(small, ptsSeconds: 1.0)
+        #expect(compositor.overlaysRendered == 1)
+
+        // Switching to 1280x720 must report hasCachedOverlay == false and not reuse the 640x360 cache.
+        mode.value = 2
+        let passthrough = compositor.composite(large, ptsSeconds: 2.0)
+        #expect(lastHasCached.value == false)
+        #expect(passthrough === large)
+
+        // Returning a 640x360 overlay for a 1280x720 frame scales to cover the entire 1280x720 frame.
+        mode.value = 1
+        let scaled = compositor.composite(large, ptsSeconds: 3.0)
+        #expect(scaled !== large)
+        #expect(CVPixelBufferGetWidth(scaled) == 1280)
+        #expect(CVPixelBufferGetHeight(scaled) == 720)
+        #expect(compositor.overlaysRendered == 2)
+        // Check top-right pixel too to verify scaling covered the full frame, not only the bottom-left 640x360.
+        CVPixelBufferLockBaseAddress(scaled, [.readOnly])
+        let topRightLuma: UInt8
+        if let luma = CVPixelBufferGetBaseAddressOfPlane(scaled, 0) {
+            let bpr = CVPixelBufferGetBytesPerRowOfPlane(scaled, 0)
+            topRightLuma = luma.advanced(by: 10 * bpr).assumingMemoryBound(to: UInt8.self)[1270]
+        } else {
+            topRightLuma = 0
+        }
+        CVPixelBufferUnlockBaseAddress(scaled, [.readOnly])
+        #expect(topRightLuma > 100)
+    }
+
+    @Test("IPT frames bypass host overlay provider without calling it")
+    func hostProviderSkipsIPTFrames() throws {
+        let compositor = SubtitleFrameCompositor(styleProvider: { .standard }, observesSystemStyle: false)
+        let ipt = try filledBlackFrame(width: 640, height: 360, format: kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange)
+        CVBufferSetAttachment(ipt, DoviDisplayMetadata.rpuDataKey as CFString, Data([0x01, 0x02]) as CFData, .shouldPropagate)
+        CVBufferSetAttachment(ipt, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ, .shouldPropagate)
+        #expect(AV1DolbyVisionRPU.isIPT(ipt))
+
+        let calls = LockedBox(0)
+        compositor.setOverlayProvider { _, _, _ in
+            calls.value += 1
+            return .none
+        }
+        compositor.update(cues: [], enabled: true, delaySeconds: 0)
+
+        let out = compositor.composite(ipt, ptsSeconds: 1.0)
+        #expect(out === ipt)
+        #expect(calls.value == 0)
+    }
+
+    @Test("clearing host provider restores built-in compositing and loads style lazily; reset drops provider")
+    func hostProviderFallbackAndReset() throws {
+        let styleReads = LockedBox(0)
+        let compositor = SubtitleFrameCompositor(
+            styleProvider: { styleReads.value += 1; return .standard },
+            observesSystemStyle: false
+        )
+        compositor.isAppInBackground = { false }
+        let buffer = try filledBlackFrame(width: 640, height: 360, format: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
+
+        compositor.setOverlayProvider { _, _, _ in .none }
+        compositor.update(cues: [SubtitleCue(id: 1, startTime: 0, endTime: 10, body: .text("BUILT-IN"))],
+                          enabled: true, delaySeconds: 0)
+        // Style should not be loaded while host provider owns rendering.
+        #expect(styleReads.value == 0)
+        #expect(compositor.composite(buffer, ptsSeconds: 5.0) === buffer)
+
+        // Clearing provider loads style and restores built-in rendering.
+        compositor.setOverlayProvider(nil)
+        #expect(styleReads.value == 1)
+        let builtInOut = compositor.composite(buffer, ptsSeconds: 5.0)
+        #expect(builtInOut !== buffer)
+        #expect(maxLuma8(builtInOut) > 100)
+
+        // reset() drops the provider and disables compositing.
+        let callsAfterReset = LockedBox(0)
+        compositor.setOverlayProvider { _, _, _ in
+            callsAfterReset.value += 1
+            return .none
+        }
+        compositor.reset()
+        compositor.update(cues: [], enabled: true, delaySeconds: 0)
+        _ = compositor.composite(buffer, ptsSeconds: 5.0)
+        #expect(callsAfterReset.value == 0)
+    }
+
+    @Test("background CPU context composites NV12 and 10-bit P010 PQ frames while preserving attachments")
+    func cpuContextCompositesNV12AndP010PQ() throws {
+        let compositor = SubtitleFrameCompositor(styleProvider: { .standard }, observesSystemStyle: false)
+        compositor.isAppInBackground = { true }
+        let white = try solidWhiteOverlay(width: 640, height: 360)
+
+        // 8-bit NV12 with host provider.
+        let nv12 = try filledBlackFrame(width: 640, height: 360, format: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
+        compositor.setOverlayProvider { _, _, _ in .image(white) }
+        compositor.update(cues: [], enabled: true, delaySeconds: 0)
+        let nv12Out = compositor.composite(nv12, ptsSeconds: 1.0)
+        #expect(nv12Out !== nv12)
+        #expect(maxLuma8(nv12Out) > 100)
+
+        // 10-bit P010 PQ with built-in renderer and HDR/PAR attachments.
+        compositor.setOverlayProvider(nil)
+        compositor.update(cues: [SubtitleCue(id: 1, startTime: 0, endTime: 10, body: .text("HDR"))],
+                          enabled: true, delaySeconds: 0)
+        let p010 = try filledBlackFrame(width: 640, height: 360, format: kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange)
+        let aspect: NSDictionary = [
+            kCVImageBufferPixelAspectRatioHorizontalSpacingKey: 32,
+            kCVImageBufferPixelAspectRatioVerticalSpacingKey: 27,
+        ]
+        CVBufferSetAttachment(p010, kCVImageBufferPixelAspectRatioKey, aspect, .shouldPropagate)
+        CVBufferSetAttachment(p010, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_2020, .shouldPropagate)
+        CVBufferSetAttachment(p010, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ, .shouldPropagate)
+        CVBufferSetAttachment(p010, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_2020, .shouldPropagate)
+
+        let p010Out = compositor.composite(p010, ptsSeconds: 5.0)
+        #expect(p010Out !== p010)
+        #expect(attachment(p010Out, kCVImageBufferTransferFunctionKey) as? String
+                == kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ as String)
+        #expect(attachment(p010Out, kCVImageBufferColorPrimariesKey) as? String
+                == kCVImageBufferColorPrimaries_ITU_R_2020 as String)
+        #expect(attachment(p010Out, kCVImageBufferYCbCrMatrixKey) as? String
+                == kCVImageBufferYCbCrMatrix_ITU_R_2020 as String)
+        let par = attachment(p010Out, kCVImageBufferPixelAspectRatioKey) as? NSDictionary
+        #expect(par?[kCVImageBufferPixelAspectRatioHorizontalSpacingKey] as? Int == 32)
+    }
+
+    @MainActor
+    @Test("engine overlay provider persists across stop and invalidateSubtitleFrameOverlay is safe without a host")
+    func engineOverlayProviderPersistsAcrossStop() throws {
+        let engine = try AetherEngine()
+        engine.subtitleFrameOverlayProvider = { _, _, _ in .none }
+        engine.invalidateSubtitleFrameOverlay()
+        engine.stop()
+        #expect(engine.subtitleFrameOverlayProvider != nil)
+        engine.subtitleFrameOverlayProvider = nil
+        #expect(engine.subtitleFrameOverlayProvider == nil)
     }
 }

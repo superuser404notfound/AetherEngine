@@ -75,6 +75,19 @@ final class SubtitleFrameCompositor: @unchecked Sendable {
 
     // MARK: - State
 
+    /// iOS refuses Metal GPU command buffers while the app is backgrounded
+    /// (`kIOGPUCommandBufferCallbackErrorBackgroundExecutionNotPermitted`), including during software
+    /// PiP. Process-wide, written from `AetherEngine+Background.swift` lifecycle observers (excluding
+    /// Mac Catalyst), read on the render thread to switch compositing to a CPU `CIContext`.
+    static var appInBackground: Bool {
+        get { backgroundLock.lock(); defer { backgroundLock.unlock() }; return _appInBackground }
+        set { backgroundLock.lock(); _appInBackground = newValue; backgroundLock.unlock() }
+    }
+    private static let backgroundLock = NSLock()
+    nonisolated(unsafe) private static var _appInBackground = false
+    /// Reads `appInBackground`; a test swaps it so it never flips the process-wide flag under others.
+    var isAppInBackground: @Sendable () -> Bool = { SubtitleFrameCompositor.appInBackground }
+
     private let lock = NSLock()
     private var cues: [SubtitleCue] = []
     private var enabled = false
@@ -82,6 +95,13 @@ final class SubtitleFrameCompositor: @unchecked Sendable {
     /// What the overlay currently rendered was drawn from; nil = no overlay cached.
     private var cachedKey: OverlayKey?
     private var cachedOverlay: CIImage?
+    /// Optional host-provided overlay renderer; when non-nil, replaces the built-in cue renderer.
+    private var overlayProvider: SubtitleFrameOverlayProvider?
+    private var cachedHostOverlay: CIImage?
+    private var cachedHostSize: (width: Int, height: Int)?
+    /// Bumped on every provider swap, invalidation, or reset so an in-flight provider call cannot
+    /// write a stale image back into the cache after it returns.
+    private var hostOverlayGeneration: UInt64 = 0
     /// Overlays drawn so far (a cache miss each).
     var overlaysRendered: Int { lock.lock(); defer { lock.unlock() }; return _overlaysRendered }
     private var _overlaysRendered = 0
@@ -92,9 +112,26 @@ final class SubtitleFrameCompositor: @unchecked Sendable {
     private var styleLoaded = false
     private var styleObservation: SubtitleCaptionStyle.Observation?
 
-    private lazy var ciContext = CIContext(options: [.cacheIntermediates: false])
+    private var _gpuCIContext: CIContext?
+    private var _cpuCIContext: CIContext?
     private var pool: CVPixelBufferPool?
     private var poolFormat: (width: Int, height: Int, pixelFormat: OSType)?
+
+    private func renderContext(useCPU: Bool) -> CIContext {
+        lock.lock()
+        defer { lock.unlock() }
+        if useCPU {
+            if let existing = _cpuCIContext { return existing }
+            let ctx = CIContext(options: [.useSoftwareRenderer: true, .cacheIntermediates: false])
+            _cpuCIContext = ctx
+            return ctx
+        } else {
+            if let existing = _gpuCIContext { return existing }
+            let ctx = CIContext(options: [.cacheIntermediates: false])
+            _gpuCIContext = ctx
+            return ctx
+        }
+    }
 
     /// Any thread; called by the engine when its published cues or the PiP flag change.
     func update(cues: [SubtitleCue], enabled: Bool, delaySeconds: Double) {
@@ -102,9 +139,34 @@ final class SubtitleFrameCompositor: @unchecked Sendable {
         self.cues = cues
         self.enabled = enabled
         if delaySeconds.isFinite { self.delaySeconds = delaySeconds }
-        let needsStyle = enabled && !styleLoaded
+        let needsStyle = enabled && !styleLoaded && overlayProvider == nil
         lock.unlock()
         if needsStyle { loadStyle() }
+    }
+
+    /// Any thread; replaces the host overlay provider and drops any cached overlay.
+    func setOverlayProvider(_ provider: SubtitleFrameOverlayProvider?) {
+        lock.lock()
+        overlayProvider = provider
+        cachedHostOverlay = nil
+        cachedHostSize = nil
+        cachedKey = nil
+        cachedOverlay = nil
+        hostOverlayGeneration &+= 1
+        let needsStyle = provider == nil && enabled && !styleLoaded
+        lock.unlock()
+        if needsStyle { loadStyle() }
+    }
+
+    /// Any thread; clears cached overlays so the next frame re-renders.
+    func invalidateOverlay() {
+        lock.lock()
+        cachedKey = nil
+        cachedOverlay = nil
+        cachedHostOverlay = nil
+        cachedHostSize = nil
+        hostOverlayGeneration &+= 1
+        lock.unlock()
     }
 
     /// The one system read, with the observation seeded from it. Runs outside the lock: a settings
@@ -186,16 +248,13 @@ final class SubtitleFrameCompositor: @unchecked Sendable {
     func composite(_ buffer: CVPixelBuffer, ptsSeconds: Double) -> CVPixelBuffer {
         lock.lock()
         let enabled = self.enabled
+        let provider = self.overlayProvider
+        let generation = self.hostOverlayGeneration
         let cues = self.cues
         let delay = self.delaySeconds
         let style = self.style
         lock.unlock()
         guard enabled else { return buffer }
-        let active = Self.activeCues(in: cues, at: ptsSeconds, delaySeconds: delay)
-        guard !active.isEmpty else {
-            lock.lock(); cachedKey = nil; cachedOverlay = nil; lock.unlock()
-            return buffer
-        }
 
         // Dolby Vision 5 and AV1 10.0: the planes are IPT, which CoreImage would read and write as YCbCr. The
         // picture stays right and goes without its subtitles here.
@@ -207,24 +266,77 @@ final class SubtitleFrameCompositor: @unchecked Sendable {
         let width = CVPixelBufferGetWidth(buffer)
         let height = CVPixelBufferGetHeight(buffer)
         let overlay: CIImage
-        let key = OverlayKey(cues: active.map(OverlayKey.Cue.init), width: width, height: height, style: style)
-        lock.lock()
-        let cacheHit = cachedKey == key ? cachedOverlay : nil
-        lock.unlock()
-        if let cacheHit {
-            overlay = cacheHit
+
+        if let provider {
+            lock.lock()
+            let hasCached = cachedHostOverlay != nil
+                && cachedHostSize?.width == width
+                && cachedHostSize?.height == height
+                && hostOverlayGeneration == generation
+            lock.unlock()
+
+            switch provider(ptsSeconds, CGSize(width: width, height: height), hasCached) {
+            case .none:
+                lock.lock()
+                if hostOverlayGeneration == generation {
+                    cachedHostOverlay = nil
+                    cachedHostSize = nil
+                }
+                lock.unlock()
+                return buffer
+            case .unchanged:
+                lock.lock()
+                let cached = (hostOverlayGeneration == generation
+                    && cachedHostSize?.width == width
+                    && cachedHostSize?.height == height)
+                    ? cachedHostOverlay : nil
+                lock.unlock()
+                guard let cached else { return buffer }
+                overlay = cached
+            case .image(let cgImage):
+                var image = CIImage(cgImage: cgImage)
+                if cgImage.width > 0, cgImage.height > 0,
+                   (cgImage.width != width || cgImage.height != height) {
+                    image = image.transformed(by: CGAffineTransform(
+                        scaleX: CGFloat(width) / CGFloat(cgImage.width),
+                        y: CGFloat(height) / CGFloat(cgImage.height)
+                    ))
+                }
+                overlay = image
+                lock.lock()
+                if hostOverlayGeneration == generation {
+                    cachedHostOverlay = image
+                    cachedHostSize = (width, height)
+                }
+                _overlaysRendered += 1
+                lock.unlock()
+            }
         } else {
-            guard let rendered = Self.renderOverlay(for: active, frameWidth: CGFloat(width), frameHeight: CGFloat(height),
-                                                     style: style) else {
-                logFailureOnce("overlay render failed")
+            let active = Self.activeCues(in: cues, at: ptsSeconds, delaySeconds: delay)
+            guard !active.isEmpty else {
+                lock.lock(); cachedKey = nil; cachedOverlay = nil; lock.unlock()
                 return buffer
             }
-            overlay = CIImage(cgImage: rendered)
+
+            let key = OverlayKey(cues: active.map(OverlayKey.Cue.init), width: width, height: height, style: style)
             lock.lock()
-            cachedKey = key
-            cachedOverlay = overlay
-            _overlaysRendered += 1
+            let cacheHit = cachedKey == key ? cachedOverlay : nil
             lock.unlock()
+            if let cacheHit {
+                overlay = cacheHit
+            } else {
+                guard let rendered = Self.renderOverlay(for: active, frameWidth: CGFloat(width), frameHeight: CGFloat(height),
+                                                         style: style) else {
+                    logFailureOnce("overlay render failed")
+                    return buffer
+                }
+                overlay = CIImage(cgImage: rendered)
+                lock.lock()
+                cachedKey = key
+                cachedOverlay = overlay
+                _overlaysRendered += 1
+                lock.unlock()
+            }
         }
 
         guard let output = dequeueBuffer(width: width, height: height, pixelFormat: CVPixelBufferGetPixelFormatType(buffer)) else {
@@ -238,8 +350,9 @@ final class SubtitleFrameCompositor: @unchecked Sendable {
         Self.carryAttachments(from: buffer, to: output)
         let base = CIImage(cvPixelBuffer: buffer)
         let composited = overlay.composited(over: base)
-        ciContext.render(composited, to: output, bounds: CGRect(x: 0, y: 0, width: width, height: height),
-                         colorSpace: Self.renderColorSpace(for: buffer))
+        let context = renderContext(useCPU: isAppInBackground())
+        context.render(composited, to: output, bounds: CGRect(x: 0, y: 0, width: width, height: height),
+                       colorSpace: Self.renderColorSpace(for: buffer))
         Self.carryAttachments(from: buffer, to: output)
         return output
     }
@@ -543,13 +656,17 @@ final class SubtitleFrameCompositor: @unchecked Sendable {
         }
     }
 
-    /// Session teardown: drop cache and pool.
+    /// Session teardown: drop cache, provider, and pool.
     func reset() {
         lock.lock()
         cues = []
         enabled = false
         cachedKey = nil
         cachedOverlay = nil
+        overlayProvider = nil
+        cachedHostOverlay = nil
+        cachedHostSize = nil
+        hostOverlayGeneration &+= 1
         pool = nil
         poolFormat = nil
         loggedFailure = false

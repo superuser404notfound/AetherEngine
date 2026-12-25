@@ -555,7 +555,7 @@ Live recording (AE#560): `AetherEngine+Recording.swift` starts it; these files c
 | File | What it does |
 | --- | --- |
 | `SampleBufferRenderer.swift` | Software path: `AVSampleBufferDisplayLayer` + B-frame reorder, HDR10+ attachments. `flush(removingDisplayedImage:)` holds the last frame through a seek (#90). The decode thread reaches the layer only through its `sampleBufferRenderer`, taken once on the main actor (#351). Records where the upscaler's window changes and knows a read-back frame's window by its IOSurface (Sodalite#118). |
-| `SubtitleFrameCompositor.swift` | Draws active cues into decoded software-path frames while PiP is active, since the system PiP window shows only the sample-buffer layer. Playback wins: every failure path returns the original buffer untouched. |
+| `SubtitleFrameCompositor.swift` | Draws active cues (or a host-supplied `SubtitleFrameOverlayProvider` image) into decoded software-path frames while PiP is active, since the system PiP window shows only the sample-buffer layer. Switches to a CPU `CIContext` while backgrounded on iOS. Playback wins: every failure path returns the original buffer untouched. |
 | `PresentationFloor.swift` | The lowest presentation time still to come, fed to `presentationTimeExpectation` for frames handed over in decode order. |
 
 ## `Subtitles/`
@@ -579,6 +579,7 @@ Live recording (AE#560): `AetherEngine+Recording.swift` starts it; these files c
 | `SubtitleHarvestCoverage.swift` | Which spans of the source the harvest runs actually read (#416). See note. |
 | `SubtitleOverlayDrainer.swift` | Playhead-paced decode planning for the overlay (#112 rework). See note. |
 | `SubtitleCaptionStyle.swift` | The user's system caption style (font, size, colours, opacity, edge style) for the software host's text rendering, with `current()` and `observeChanges(_:)`. A field is set only where it differs from the system default. |
+| `SubtitleFrameOverlay.swift` | Public `SubtitleFrameOverlayResult` and `SubtitleFrameOverlayProvider` types for host-rendered subtitle overlays during software-route Picture in Picture. |
 | `SubtitleForwardPrefetcher.swift` | VOD-only subtitle side reader that fills the same store up to playhead + drain lead, past the producer's own forward park, so a host advance sync offset finds cues (#151). |
 | `SideReaderLoop.swift` | The read step (EOF told from a transport error) and the link-yield valve both subtitle side readers share (audit SUB-201, SUB-R201). |
 | `SideReaderLinkPolicy.swift` | Who gets the source link when the video path and a subtitle side reader both want it. On Matroska a "subtitle-only" reader still pulls every block off the wire, so the video path has priority, with a bounded grace and a yield ceiling (#240). |

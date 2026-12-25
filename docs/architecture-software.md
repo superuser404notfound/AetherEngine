@@ -22,6 +22,7 @@ Contents:
   - [Audio channel layout and timestamps](#audio-channel-layout-and-timestamps)
   - [Live audio look-ahead and edge rebuffer](#live-audio-look-ahead-and-edge-rebuffer)
   - [Software renderer retirement](#software-renderer-retirement)
+  - [Software PiP subtitle compositing](#software-pip-subtitle-compositing)
 - [Optional video stages](#optional-video-stages): upscaling, Dolby Vision FEL
 - [Audio on the software host](#audio-on-the-software-host)
 - [Audio tap](#audio-tap)
@@ -347,6 +348,14 @@ Retirement is how a stopped host lets go of its renderers safely. Each software 
 - A shared retirement task keeps the output, synchronizer and display layer alive until AVFoundation calls the completion handler. Cancellation does not release them early.
 - Repeated detach requests share that task.
 - A caller that reuses the same layer must await retirement before attaching it again.
+
+### Software PiP subtitle compositing
+
+While `pictureInPictureActive` is true, `SampleBufferRenderer` passes each decoded frame through `SubtitleFrameCompositor` so subtitles appear inside the system PiP window, which displays only the sample-buffer layer.
+
+- By default the compositor renders active cues with CoreText using `SubtitleCaptionStyle` and caches the resulting overlay across frames. A host can replace that drawing with its own renderer via `subtitleFrameOverlayProvider`.
+- Every failure path and IPT frame (Dolby Vision Profile 5 and AV1 10.0) passes the input buffer through untouched, and composited frames carry the source pixel aspect ratio, colour tags, and Dolby Vision metadata.
+- On iOS (excluding Mac Catalyst), `SubtitleFrameCompositor.appInBackground` is updated by the engine's lifecycle observers so compositing switches to a CPU `CIContext` while backgrounded instead of submitting Metal work, for the same reason as the deinterlace graph ([Deinterlace timing log](#deinterlace-timing-log-ae1112)).
 
 ## Optional video stages
 
