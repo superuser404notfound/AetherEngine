@@ -118,6 +118,13 @@ ffmpeg -hide_banner -loglevel error -y \
     -t 14 -vf "interlace=scan=tff,setsar=16/15" -c:v mpeg2video -b:v 4M -g 12 -bf 2 \
     -flags +ilme+ildct -c:a mp2 -b:a 128k \
     "$FIXTURES_DIR/transcode-mpeg2i.ts"
+# The build number in it is rewritten by the test: x264 before 151 wrote another 8x8 transform for 4:4:4.
+echo "→ transcode-x264-444.mkv (H.264 High 4:4:4 Predictive 720p @ 24fps + Opus, 14 s)"
+ffmpeg -hide_banner -loglevel error -y \
+    -f lavfi -i "testsrc2=size=1280x720:rate=24" "${TRANSCODE_AUDIO[@]}" \
+    -t 14 -pix_fmt yuv444p -c:v libx264 -profile:v high444 -preset veryfast -crf 23 -g 96 -keyint_min 96 \
+    -sc_threshold 0 -x264-params "8x8dct=1" -c:a libopus -b:a 64k \
+    "$FIXTURES_DIR/transcode-x264-444.mkv"
 if [ ${#AV1_ENC[@]} -gt 0 ]; then
     echo "→ transcode-av1-hdr.mkv (AV1 10-bit BT.2020 / PQ 720p @ 24fps + Opus, 14 s)"
     ffmpeg -hide_banner -loglevel error -y \

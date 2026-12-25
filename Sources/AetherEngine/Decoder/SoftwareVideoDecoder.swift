@@ -211,6 +211,11 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
     /// they are, and a stream VideoToolbox refuses is decoded in software. See `LoadOptions.softwarePathHardwareDecode`.
     var prefersVideoToolbox = false
 
+    /// The x264 build the stream's first picture names, for an H.264 decoder that may never see that
+    /// picture. Set by the host BEFORE `open`; nil leaves libavcodec to read it from the stream.
+    /// See `X264BuildTag`.
+    var assumedX264Build: Int?
+
     /// Whether this decoder's frames come from VideoToolbox: the hwaccel opened, and VideoToolbox has
     /// neither refused the stream's format nor failed its way back to software. True from the open on,
     /// before the first frame, the way the native path names its decoder at load.
@@ -488,7 +493,7 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
             return try FFmpegDecoderContext.open(
                 codec: codec, codecpar: codecpar, maxPixels: FFmpegDecoderContext.maxVideoPixels,
                 // Belt-and-suspenders with the get_format rejection: some decoders ignore get_format.
-                options: hardware ? [:] : ["hwaccel": "none"]
+                options: decoderOptions(codecpar: codecpar, hardware: hardware)
             ) { ctx in
                 if hardware, let device = videoToolboxDevice {
                     ctx.pointee.hw_device_ctx = av_buffer_ref(device)
@@ -526,6 +531,13 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         } catch {
             throw VideoDecoderError.sessionCreationFailed(status: -2)
         }
+    }
+
+    private func decoderOptions(codecpar: UnsafePointer<AVCodecParameters>, hardware: Bool) -> [String: String] {
+        var options: [String: String] = hardware ? [:] : ["hwaccel": "none"]
+        options[X264BuildTag.decoderOptionName] = X264BuildTag.decoderOption(
+            codecID: codecpar.pointee.codec_id, build: assumedX264Build)
+        return options
     }
 
     private func releaseVideoToolbox() {

@@ -1935,6 +1935,22 @@ final class SoftwarePlaybackHost {
         // Applied here (not init) so it also covers a decoder replaced above.
         (videoDecoder as? SoftwareVideoDecoder)?.deinterlaceConfig = deinterlaceConfig
         (videoDecoder as? SoftwareVideoDecoder)?.prefersVideoToolbox = prefersVideoToolbox
+        // Cleared first: a decoder kept from the previous load must not carry that title's build.
+        (videoDecoder as? SoftwareVideoDecoder)?.assumedX264Build = nil
+        if !isLive, videoDecoder is SoftwareVideoDecoder, let codecpar = vStream.pointee.codecpar,
+           X264BuildTag.matters(codecID: codecpar.pointee.codec_id, profile: codecpar.pointee.profile) {
+            // The look may read the source, so it runs off the main actor like the other head peeks.
+            let vIdx = dem.videoStreamIndex
+            let build = await BlockingWork.detached(priority: .userInitiated) {
+                dem.x264BuildOfFirstPicture(streamIndex: vIdx)
+            }.value
+            // A stop() can land on this suspension as on the start-position seek below.
+            guard !stopRequested else { return }
+            if let build { (videoDecoder as? SoftwareVideoDecoder)?.assumedX264Build = build }
+            EngineLog.emit("[SWHost] H.264 4:4:4: the first picture names "
+                           + (build.map { "x264 build \($0); the decoder assumes it" } ?? "no x264 build"),
+                           category: .swPlayback)
+        }
 
         let baseOnFrame: DecodedFrameHandler = { [weak self] pixelBuffer, pts, hdr10PlusData in
             guard let self else { return }
@@ -3278,7 +3294,8 @@ final class SoftwarePlaybackHost {
                     stream: stream,
                     videoStreamIndex: videoStreamIndex,
                     timeBaseSeconds: videoTimeBaseSeconds,
-                    deinterlace: stillDeinterlace)
+                    deinterlace: stillDeinterlace,
+                    x264Build: (videoDecoder as? SoftwareVideoDecoder)?.assumedX264Build)
                 // Its absence is the point: a session that never scrubs should never print it,
                 // which is the whole of AE#595 stated as an observable. It prints again after a
                 // release (AE#1153).

@@ -44,11 +44,14 @@ final class SoftwareStillExtractor: @unchecked Sendable {
          videoStreamIndex: Int32,
          timeBaseSeconds: Double,
          deinterlace: DeinterlaceConfig,
+         x264Build: Int? = nil,
          limits: Limits = Limits()) throws {
         self.videoStreamIndex = videoStreamIndex
         self.timeBaseSeconds = timeBaseSeconds
         self.limits = limits
         decoder.deinterlaceConfig = deinterlace
+        // A still opens past the first picture, so the decoder is told the build (`X264BuildTag`).
+        decoder.assumedX264Build = x264Build
         decoder.decodesSingleThreaded = true
         try decoder.open(stream: stream) { _, _, _ in }
         isOpen = true
