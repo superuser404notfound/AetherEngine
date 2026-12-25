@@ -337,7 +337,7 @@ Measured: what `vodSegmentDuration`, `vodStartsPromptly`, `sourceTailPrefetchByt
 
 Current rule: [api.md › Buffering and caching](api.md#buffering-and-caching) and [api.md › Source and network](api.md#source-and-network).
 
-Taken 2026-12-13 with `aetherctl play` (release build) on a Mac with macOS 27.2.1, against a local HTTP/1.1 origin that shares one rate between its connections, adds 45 ms per request and 150 ms per new connection. No Apple TV was measured. Source: H.264 1080p24 at 35 Mbit/s with a keyframe every second, in Matroska. Times are medians in seconds until the `playing` phase.
+Taken 2026-12-13 with `aetherctl play` (release build) on a Mac with macOS 27.2.1, against a local HTTP/1.1 origin that shares one rate between its connections, adds 45 ms per request and 150 ms per new connection. That was before 7.85.0 (AE#1312), so the prompt start could not yet read a first segment that arrives whole. Apple TV numbers from after that fix are at the end of this section. Source: H.264 1080p24 at 35 Mbit/s with a keyframe every second, in Matroska. Times are medians in seconds until the `playing` phase.
 
 A start resumed at 40 s, video only, 3 runs per arm:
 
@@ -368,6 +368,18 @@ The two fetch options, on a source whose Cues start 184 KB before the end (H.264
 | 300 Mbit/s | 0.83 | 0.77 | 0.66 | 0.61 |
 
 The bounded head opened one connection less at 300 Mbit/s and as many as before on the slower links, where 4 MB had not arrived by the time of the seek.
+
+**The prompt start on an Apple TV (AE#1312).** Measured by the reporter on 7.85.0, on an Apple TV 4K (3rd generation) over a wired LAN ([their numbers](https://github.com/superuser404notfound/AetherEngine/issues/1312#issuecomment-7922366959)). Source: H.264 1080p25 in Matroska over HTTP, started from the beginning, with the panel already at 50 Hz so no display switch was needed.
+
+| `vodStartsPromptly` | Starts | First frame ready to playing | `load` to playing |
+| --- | --- | --- | --- |
+| off | 3 | 2.45 to 2.48 s | 2.58 to 2.63 s |
+| on | 4 | 0.34 to 0.35 s | 0.47 to 0.50 s |
+
+- On a link limited to 20 Mbit/s, a 25 fps file resumed at 600 s went from 3.48 and 3.45 s to 2.23 and 2.29 s, `load` to playing.
+- A 23.976 fps film that switched the display mode gained nothing (3.55 s off, 3.63 s on). The switch takes about 2.9 s and hides the hold.
+- A far seek in that film took 0.31 s either way.
+- No stall followed the LAN starts or the 20 Mbit/s starts with the option on.
 
 ### `customio --live` spool (AE#445, AE#460, AE#461, AE#1117)
 
