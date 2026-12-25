@@ -25,6 +25,25 @@ struct HLSLocalServerReclaimedListenerTests {
         try await waitFor { await Self.answer(port: port, path: path) == 200 }
     }
 
+    @Test("AE#1373: a listener whose descriptor still names the port but refuses connections is bound again")
+    func defunctListenerRebindsOnTheSamePort() async throws {
+        let server = HLSLocalServer(provider: StubProvider())
+        try server.start()
+        defer { server.stop() }
+        let port = server.port
+        let path = "/\(server.pathToken)/media.m3u8"
+        try await waitFor { await Self.answer(port: port, path: path) == 200 }
+
+        #expect(!HLSLocalServer.refusesConnections(port: port))
+        try #require(server.defunctListenerForTesting())
+        #expect(HLSLocalServer.refusesConnections(port: port))
+        #expect(await Self.answer(port: port, path: path) == 0, "nothing listens now")
+
+        #expect(server.ensureListening())
+        #expect(server.port == port)
+        try await waitFor { await Self.answer(port: port, path: path) == 200 }
+    }
+
     @Test("AE#1217: a live listener is left alone")
     func liveListenerIsLeftAlone() async throws {
         let server = HLSLocalServer(provider: StubProvider())

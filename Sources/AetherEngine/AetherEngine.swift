@@ -4763,6 +4763,12 @@ public final class AetherEngine: ObservableObject {
         guard Self.stalledConsumerRecoveryAllowed(
             consumerIsPaused: player.timeControlStatus == .paused,
             allowPausedConsumer: allowPausedConsumer) else { return }
+        // AE#1373: with the session's own listener gone, the same URL refuses the fresh item too. A session
+        // that cannot be rebuilt keeps the item reload, whose failure then reaches the host.
+        if let session = nativeVideoSession, !session.ensureServerListening(), sessionReloadRefusal == nil {
+            reloadAfterLostServer()
+            return
+        }
         // AE#422: mirror, not `currentTime()`. See `reengageStalledConsumer`; this path runs one
         // grace window deeper into the same stall.
         let anchor = Self.recoveryAnchorPosition(

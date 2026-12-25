@@ -668,12 +668,18 @@ extension AetherEngine {
     #endif
 
     /// AE#1217: bind the native session's port again if the suspension took it, or rebuild the session
-    /// when the port is gone for good. A live listener costs one getsockname.
+    /// when the port is gone for good. A live listener costs one getsockname and one loopback connect.
     @MainActor
     func restoreServerAfterSuspension() {
         guard playbackBackend == .native, let session = nativeVideoSession, loadedURL != nil else { return }
         guard !session.ensureServerListening() else { return }
-        EngineLog.emit("[AetherEngine] the session's server lost its port in the suspension; reloading",
+        reloadAfterLostServer()
+    }
+
+    /// In a task of its own: the rebuild cancels the recovery task that may be asking.
+    @MainActor
+    func reloadAfterLostServer() {
+        EngineLog.emit("[AetherEngine] the session's server lost its port; reloading at the position",
                        category: .engine)
         Task { try? await reloadAtCurrentPosition() }
     }
