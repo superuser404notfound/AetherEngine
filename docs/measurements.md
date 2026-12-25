@@ -1421,7 +1421,7 @@ The repaired fixtures now demux to the healthy twin's timestamps, including the 
 
 ### H.264 MP4 with a damaged first sample
 
-Measured 2026-12-21 on a 58-minute recording written by VLC 2.0.3's stream output in 2012, and on a generated 60-second clip of the same shape: the #409 repair stayed off, and every video packet kept `PTS == DTS`. These readings are why the picture-order reader skips a unit that cannot be a slice, and why the stated rate is also compared with the unrounded average (AE#1387).
+Measured 2026-12-21 on a 58-minute recording written by VLC 2.0.3's stream output in 2012, and on a generated 60-second clip of the same shape: the #409 repair stayed off, and every video packet kept `PTS == DTS`. These readings are why the demuxer drops a unit that cannot be a slice, and why the stated rate is also compared with the unrounded average (AE#1387).
 
 Current rule: [architecture-native.md › A first sample with a damaged unit](architecture-native.md#a-first-sample-with-a-damaged-unit).
 
@@ -1448,6 +1448,16 @@ Current rule: [architecture-native.md › A first sample with a damaged unit](ar
 The timestamps after the change were compared, packet by packet, with ones worked out from the picture order counts outside the engine. The engine logs `repair step=33 lead=67 shift=0 pocStep=2 ladder=nominal-rate` for both files. After a seek, tried at three positions in each file, the packets carry the timestamps they have when played up to.
 
 **A seek onto an open-GOP keyframe.** Measured on a generated 45-picture clip of the same shape with `open-gop=1`. Its second keyframe is decoded at tick 434 and shown at 501, behind two leading pictures. Read as a pushed ladder, a seek put it at 400, 100 ms early. Read from its decode slot, it lands within a tick of the healthy twin.
+
+**The picture at the start (AE#1388).** The same clip, played for 13 s with `aetherctl play` on an M1 on 2026-12-25. The clip's second keyframe is at 8.342 s.
+
+| Route | Before | With the unit dropped |
+| --- | --- | --- |
+| Native, pictures AVPlayer presented (`--present-times`) | 129, none in seconds 1 to 8 | 357, none in second 1 only |
+| Software with VideoToolbox (`--upscale`), first frame | 8.342 s, after six packets failed with -12909 | 0.000 s, decoded by VideoToolbox |
+| Software with libavcodec (`--sw`), first frame | 0.000 s | 0.000 s |
+
+A native run from 20 s that seeks back to 0 presents 29 pictures in the first second after the seek.
 
 ### Matroska slots in coding order
 

@@ -122,12 +122,18 @@ the public-API contract.
   @gbballpack).** The reporting file, written by VLC 2.0.3's stream output, opens its first sample with x264's version SEI minus
   its NAL header byte. The parser read that unit as an IDR slice and reported picture order -1, the #409 repair
   refused the head ("sample does not start on a picture-order origin"), and it stayed off for the whole file. A
-  unit that claims to be an IDR slice with `nal_ref_idc` 0, which H.264 forbids, is now kept from the parser when
+  unit that claims to be an IDR slice with `nal_ref_idc` 0, which H.264 forbids, is now dropped when
   the picture's real IDR slice follows it. The file also has a `1/1001` time base, where a 29.97 fps picture is
   33.4 ticks. The rate the bitstream states was compared with the average rate rounded to 33 ticks, found 1.2%
   away and rejected. The unrounded average now counts too. A seek onto an open-GOP keyframe in such a file lands on
   the same time as playing up to it, where it would have been 100 ms early. Measured on the 58-minute recording: every
   one of its 105,147 video packets had `PTS == DTS`, and all of them carry the repair's timestamps now.
+
+- **The same file shows its picture from the start (AE#1388, reported by @gbballpack).** Apple's decoder refuses a
+  keyframe sample that opens with such a unit, and without the keyframe nothing decodes until the next one. AVPlayer stayed
+  black for 8.3 s and reported no failure, and the software route with the upscaler on started at 8.342 s. The demuxer now
+  drops the unit, so every route gets a clean sample. On the reporter's clip the first picture is the one for 0.000 s
+  on both routes, also after a seek back to the start.
 
 - **A caption track selected again after a reload no longer starts a reader for a stream that does not exist.**
   Captions inside the video have no stream of their own, and their track is listed only when caption data

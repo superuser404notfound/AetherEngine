@@ -121,4 +121,35 @@ enum NALUnitChain {
         }
         return offset == bytes.count ? ranges : []
     }
+
+    /// How many bytes at the head of a length-prefixed H.264 access unit are NAL units that claim to
+    /// be IDR slices (type 5) while carrying `nal_ref_idc` 0, with the picture's real IDR slice right
+    /// behind them. H.264 (7.4.1) forbids that pair.
+    ///
+    /// Measured on an MP4 written by VLC 2.0.3's stream output: its first sample opens with x264's
+    /// version SEI minus its one-byte NAL header, whose payload type, 5, then reads as an IDR unit.
+    /// libavcodec's parser reads the first slice unit it meets and reported picture order -1 for the
+    /// picture (AE#1387). VideoToolbox answers the sample with -12909, and with its keyframe gone
+    /// shows nothing until the next one, 8.3 s later (AE#1388).
+    ///
+    /// Only onto an IDR slice with a `nal_ref_idc`: a unit with anything else behind it may be the
+    /// picture's only slice with its reference bits lost. 0 when there is nothing to drop, when
+    /// anything else follows, and when a length up to that slice does not fit the packet.
+    static func leadingStrayIDRBytes(_ bytes: UnsafeRawBufferPointer, lengthPrefixSize: Int) -> Int {
+        guard (1...4).contains(lengthPrefixSize) else { return 0 }
+        var offset = 0
+        while offset + lengthPrefixSize < bytes.count {
+            var length = 0
+            for index in 0..<lengthPrefixSize { length = (length << 8) | Int(bytes[offset + index]) }
+            let start = offset + lengthPrefixSize
+            guard length > 0, length <= bytes.count - start else { return 0 }
+            // forbidden_zero_bit 0, nal_ref_idc 0, nal_unit_type 5: one byte value.
+            guard bytes[start] == 0x05 else {
+                // The slice behind them: forbidden_zero_bit 0 and nal_unit_type 5, so with a nal_ref_idc.
+                return bytes[start] & 0x9F == 5 ? offset : 0
+            }
+            offset = start + length
+        }
+        return 0
+    }
 }

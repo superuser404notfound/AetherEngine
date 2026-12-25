@@ -632,11 +632,14 @@ Anything short of that (a picture order that does not advance one rank per pictu
 
 **The problem.** The reporting file, an MP4 written by VLC 2.0.3's stream output, opens its first sample with x264's version SEI minus its one-byte NAL header. The SEI's payload type, 5, then reads as an IDR slice unit with `nal_ref_idc` 0. libavcodec's parser reads the first slice unit it meets, so it reported picture order -1 for a picture whose real IDR slice, the next unit, says 0. A head that does not start at 0 cannot be anchored, so the repair left the file alone (AE#1387, [measured](measurements.md#h264-mp4-with-a-damaged-first-sample)).
 
-**The rule.** H.264 (7.4.1) forbids `nal_ref_idc` 0 on an IDR slice unit. The picture-order reader starts the parser behind such units at the head of a length-prefixed sample, when the picture's real IDR slice is what follows them.
+The same unit also cost the picture. VideoToolbox answers such a sample with -12909, and without its keyframe nothing decodes until the next one. AVPlayer showed no picture for 8.3 s and reported no failure, and the software route with VideoToolbox (the upscaler's) started at the second keyframe (AE#1388).
 
-- The packet is not changed, only where the parser starts reading it.
-- A well-formed sample goes to the parser whole. So does a sample in which a length up to the IDR slice does not fit the packet, and one where anything but an IDR slice follows the damaged unit: that unit may then be the picture's only slice. Lengths behind the slice are not checked: the parser stops at the slice.
-- Only H.264 in `avcC` framing is looked into. HEVC and Annex B samples are passed as they are. The reader is shared, so the same holds where the partial-region repair and the Matroska slot repair read a picture order.
+**The rule.** H.264 (7.4.1) forbids `nal_ref_idc` 0 on an IDR slice unit. The demuxer takes such units off the head of a length-prefixed sample when the picture's real IDR slice is what follows them (`NALUnitChain.leadingStrayIDRBytes`). Every route, the still extractor and the timestamp repairs read through the demuxer, so they all get the clean sample.
+
+- Nothing is copied. Only the start of the packet moves.
+- A well-formed sample stays whole. So does a sample in which a length up to the IDR slice does not fit the packet, and one where anything but an IDR slice follows the damaged unit: that unit may then be the picture's only slice. Lengths behind the slice are not checked here.
+- Only H.264 in `avcC` framing is looked into. HEVC and Annex B samples are passed as they are.
+- The first cut of a session is logged as `[Demuxer] #1388`.
 
 **Fixtures.** `Scripts/vlc203-mp4-fixture.py` rewrites an x264 MP4 into this shape with the picture data copied byte for byte, so the source is the control.
 

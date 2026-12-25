@@ -894,9 +894,6 @@ final class H264PictureOrderReader {
     private var parser: UnsafeMutablePointer<AVCodecParserContext>?
     private var context: UnsafeMutablePointer<AVCodecContext>?
     private let codecID: AVCodecID
-    /// Bytes in each NAL unit's length prefix, from an H.264 stream's `avcC` record. 0 when there is
-    /// none to read (HEVC, Annex-B parameter sets, no extradata), and then no packet is looked into.
-    private let nalLengthSize: Int
     var isFramePicture: Bool { parser?.pointee.picture_structure == AV_PICTURE_STRUCTURE_FRAME }
     /// The picture rate the bitstream's VUI timing states, once the parser has read a parameter set.
     var frameRate: AVRational? {
@@ -906,14 +903,6 @@ final class H264PictureOrderReader {
 
     init?(codecParameters: UnsafePointer<AVCodecParameters>, timeBase: AVRational) {
         codecID = codecParameters.pointee.codec_id
-        if codecParameters.pointee.codec_id == AV_CODEC_ID_H264,
-           case .lengthPrefixed(let size) = A53SEIParser.nalFraming(
-               codec: .h264, extradata: codecParameters.pointee.extradata,
-               size: Int(codecParameters.pointee.extradata_size)) {
-            nalLengthSize = size
-        } else {
-            nalLengthSize = 0
-        }
         guard codecID == AV_CODEC_ID_H264 || codecID == AV_CODEC_ID_HEVC,
               let codec = avcodec_find_decoder(codecID),
               let context = avcodec_alloc_context3(codec) else { return nil }
@@ -943,58 +932,16 @@ final class H264PictureOrderReader {
         self.parser?.pointee.flags |= Int32(PARSER_FLAG_COMPLETE_FRAMES)
     }
 
-    /// How many bytes at the head of an AVCC access unit libavcodec's parser must not be shown: the
-    /// NAL units, ahead of the picture's IDR slice, that claim to be IDR slices (type 5) while carrying
-    /// `nal_ref_idc` 0. H.264 (7.4.1) forbids that pair. The parser reads the first slice unit it meets
-    /// and stops, so it would take such a unit's bytes for the picture's slice header and report a
-    /// picture order the picture does not have.
-    ///
-    /// Measured on an MP4 written by VLC 2.0.3's stream output (AE#1387): its first sample opens with x264's
-    /// version SEI minus its one-byte NAL header. Its payload type, 5, then reads as an IDR unit, and its size
-    /// bytes read as picture order 63 of 64, which libavcodec turns into -1. The real IDR slice follows
-    /// and reads 0. With the -1 the classifier refused the head ("sample does not start on a
-    /// picture-order origin") and the repair stayed off for the whole file.
-    ///
-    /// The units are skipped only onto an IDR slice with a `nal_ref_idc`, so the parser still has the
-    /// picture to read: a unit with anything else behind it may be the picture's only slice with its
-    /// reference bits lost. 0 when there is nothing to skip, when anything else follows, and when a
-    /// length up to that slice does not fit the packet. The packet then goes to the parser as it is.
-    static func leadingNonSliceBytes(in accessUnit: UnsafeBufferPointer<UInt8>, nalLengthSize: Int) -> Int {
-        guard (1...4).contains(nalLengthSize) else { return 0 }
-        var offset = 0
-        while offset + nalLengthSize < accessUnit.count {
-            var length = 0
-            for index in 0..<nalLengthSize {
-                length = (length << 8) | Int(accessUnit[offset + index])
-            }
-            let start = offset + nalLengthSize
-            guard length > 0, length <= accessUnit.count - start else { return 0 }
-            // forbidden_zero_bit 0, nal_ref_idc 0, nal_unit_type 5: one byte value.
-            guard accessUnit[start] == 0x05 else {
-                // The slice behind them: forbidden_zero_bit 0 and nal_unit_type 5, so with a nal_ref_idc.
-                return accessUnit[start] & 0x9F == 5 ? offset : 0
-            }
-            offset = start + length
-        }
-        return 0
-    }
-
     /// nil when the parser could not resolve this access unit.
     func pictureOrderCount(for packet: UnsafeMutablePointer<AVPacket>) -> Int64? {
         guard let parser, let context, let data = packet.pointee.data, packet.pointee.size > 0 else {
             return nil
         }
-        // The packet itself is not changed, only where the parser starts reading it.
-        let size = Int(packet.pointee.size)
-        let skipped = nalLengthSize > 0
-            ? Self.leadingNonSliceBytes(
-                in: UnsafeBufferPointer(start: data, count: size), nalLengthSize: nalLengthSize)
-            : 0
         var outData: UnsafeMutablePointer<UInt8>?
         var outSize: Int32 = 0
         let consumed = av_parser_parse2(
             parser, context, &outData, &outSize,
-            data + skipped, Int32(size - skipped),
+            data, packet.pointee.size,
             packet.pointee.pts, packet.pointee.dts, packet.pointee.pos
         )
         guard consumed >= 0, outSize > 0 else { return nil }

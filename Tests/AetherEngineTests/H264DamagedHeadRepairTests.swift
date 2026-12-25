@@ -21,15 +21,13 @@ import Testing
 @Suite("H.264 missing composition offsets behind a damaged first sample (#1387)", .timeLimit(.minutes(3)))
 struct H264DamagedHeadRepairTests {
 
-    // MARK: - what the parser is shown
+    // MARK: - what is dropped from the sample
 
     private func skipped(_ bytes: [UInt8], lengthSize: Int = 4) -> Int {
-        bytes.withUnsafeBufferPointer {
-            H264PictureOrderReader.leadingNonSliceBytes(in: $0, nalLengthSize: lengthSize)
-        }
+        bytes.withUnsafeBytes { NALUnitChain.leadingStrayIDRBytes($0, lengthPrefixSize: lengthSize) }
     }
 
-    @Test("a unit that claims to be an IDR slice with nal_ref_idc 0 is kept from the parser")
+    @Test("a unit that claims to be an IDR slice with nal_ref_idc 0 is dropped")
     func damagedUnitIsSkipped() {
         // The headerless SEI (payload type 5, then its size bytes) and the real IDR slice behind it.
         #expect(skipped([0, 0, 0, 3, 0x05, 0xFF, 0xFF, 0, 0, 0, 2, 0x65, 0x88]) == 7)
@@ -41,10 +39,10 @@ struct H264DamagedHeadRepairTests {
         #expect(skipped([0, 0, 0, 3, 0x05, 0xFF, 0xFF, 0, 0, 0, 2, 0x25, 0x88]) == 7)
     }
 
-    @Test("it is skipped only onto the picture's IDR slice")
+    @Test("it is dropped only onto the picture's IDR slice")
     func nothingIsSkippedWithoutTheSliceBehindIt() {
         // Filler, an SEI or the end of the sequence behind it: the unit may be the picture's only
-        // slice with its reference bits lost, and the parser has to be shown it.
+        // slice with its reference bits lost, and the decoder has to be shown it.
         #expect(skipped([0, 0, 0, 2, 0x05, 0x88, 0, 0, 0, 3, 0x0C, 0xFF, 0x80]) == 0)
         #expect(skipped([0, 0, 0, 2, 0x05, 0xFF, 0, 0, 0, 2, 0x06, 0x05, 0, 0, 0, 2, 0x65, 0x88]) == 0)
         #expect(skipped([0, 0, 0, 2, 0x05, 0x88, 0, 0, 0, 1, 0x0A]) == 0)
@@ -53,7 +51,7 @@ struct H264DamagedHeadRepairTests {
         #expect(skipped([0, 0, 0, 2, 0x05, 0x88, 0, 0, 0, 2, 0x85, 0x88]) == 0)
     }
 
-    @Test("a well-formed access unit goes to the parser whole")
+    @Test("a well-formed access unit stays whole")
     func healthyUnitsAreLeftAlone() {
         #expect(skipped([0, 0, 0, 2, 0x65, 0x88]) == 0)
         // A real SEI unit, then the IDR slice.
@@ -63,13 +61,13 @@ struct H264DamagedHeadRepairTests {
         #expect(skipped([0, 0, 0, 2, 0x45, 0x88]) == 0)
         // nal_ref_idc 0 is legal on a non-IDR slice: a B picture nothing refers to.
         #expect(skipped([0, 0, 0, 2, 0x01, 0x9A]) == 0)
-        // The damaged unit only counts at the head, where the parser would stop on it.
+        // The damaged unit only counts at the head.
         #expect(skipped([0, 0, 0, 2, 0x65, 0x88, 0, 0, 0, 3, 0x05, 0xFF, 0xFF]) == 0)
     }
 
     @Test("a length that does not fit, up to the IDR slice, leaves the packet untouched")
     func malformedPacketsAreLeftAlone() {
-        // Nothing but the damaged unit: skipping it would leave the parser nothing.
+        // Nothing but the damaged unit: dropping it would leave no picture.
         #expect(skipped([0, 0, 0, 3, 0x05, 0xFF, 0xFF]) == 0)
         // A length past the end of the packet, on the damaged unit and on the one after it.
         #expect(skipped([0, 0, 0, 9, 0x05, 0xFF]) == 0)
@@ -319,6 +317,36 @@ struct H264DamagedHeadRepairTests {
         // The healthy twin reorders, so a twin still in decode order cannot equal it.
         #expect(healthy.contains { $0.pts != $0.dts })
         #expect(damaged == healthy)
+    }
+
+    private static func videoPayloads(base64: String) throws -> [[UInt8]] {
+        let data = try #require(Data(base64Encoded: base64, options: .ignoreUnknownCharacters))
+        let demuxer = Demuxer()
+        try demuxer.open(reader: DataIOReader(data: data), formatHint: "mp4")
+        defer { demuxer.close() }
+        let videoIndex = demuxer.videoStreamIndex
+        var result: [[UInt8]] = []
+        while let packet = try? demuxer.readPacket() {
+            if packet.pointee.stream_index == videoIndex, let bytes = packet.pointee.data {
+                result.append(Array(UnsafeBufferPointer(start: bytes, count: Int(packet.pointee.size))))
+            }
+            var owned: UnsafeMutablePointer<AVPacket>? = packet
+            trackedPacketFree(&owned)
+        }
+        return result
+    }
+
+    @Test("the first packet leaves the demuxer without the damaged unit, every other one as written (#1388)")
+    func demuxerDropsTheDamagedUnit() throws {
+        let healthy = try Self.videoPayloads(base64: Self.healthyFixtureBase64)
+        let damaged = try Self.videoPayloads(base64: Self.damagedHeadFixtureBase64)
+        let first = try #require(damaged.first)
+        let healthyFirst = try #require(healthy.first)
+        // One unit, the IDR slice, byte for byte the healthy twin's.
+        #expect(first.count > 5 && first[4] == 0x65)
+        #expect(first.count < healthyFirst.count)
+        #expect(first == Array(healthyFirst.suffix(first.count)))
+        #expect(Array(damaged.dropFirst()) == Array(healthy.dropFirst()))
     }
 
     @Test("a seek onto the second sequence lands on the healthy axis")
