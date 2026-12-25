@@ -12,6 +12,12 @@ the public-API contract.
 
 ### Added
 
+- **Host apps can supply custom subtitle overlays for software-route Picture in Picture.**
+  `AetherEngine.subtitleFrameOverlayProvider` lets a host provide its own premultiplied-RGBA `CGImage` (for example from
+  `libass`) to `SubtitleFrameCompositor` during software PiP, while keeping the engine's pixel buffer pool, HDR color-space
+  handling, Dolby Vision metadata propagation, and IPT guard. `invalidateSubtitleFrameOverlay()` clears the compositor's
+  cached overlay when host subtitle state changes.
+
 - **A host can read small frames of the running picture (AE#1383, requested by @ErxhanSelmani).**
   `installVideoFrameTap(maxFPS:maxWidth:)` delivers sRGB pictures of up to 512 pixels width at up to 60 fps, each when it
   is shown, on the native and the software path. It is meant for ambient light such as Philips Hue. HDR is tone-mapped.
@@ -59,7 +65,8 @@ the public-API contract.
   Previously, CoreImage composited subtitle overlays with its default Metal `CIContext` even after the app entered the
   background, risking background GPU command-buffer rejections (`0xdead10cc` /
   `kIOGPUCommandBufferCallbackErrorBackgroundExecutionNotPermitted`). `SubtitleFrameCompositor` now switches to a CPU
-  `CIContext` while the app is backgrounded on iOS (excluding Mac Catalyst).
+  `CIContext` while the app is backgrounded on iOS (excluding Mac Catalyst), covering both built-in and host-provided
+  overlays.
 
 - **A Resume or a seek no longer runs beside the clock in files whose audio is ahead of the picture (AE#1319, reported
   by @samimt55).** In such an MKV the audio opened a segment before its keyframe was read, so the last pictures of the

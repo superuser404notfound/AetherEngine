@@ -703,6 +703,7 @@ The notable exceptions:
 - **The prewarm statics are `nonisolated`**: `prewarm(url:httpHeaders:byteBudget:startPosition:vodSegmentDuration:)`, `isPrewarmed(url:)`, `discardPrewarmedSources()` and `prewarmDualLayerDolbyVision()`. So is `AetherEngine.version`. `defaultPrewarmByteBudget` is not; it is read on the main actor.
 - **`presentationAxisMap` is `nonisolated`**, so a compositor pairing samples off the main actor can convert without hopping actors.
 - **The two frame-time observers are `@Sendable` and run on the pipeline's own threads.** `NativeVideoFrameTimeObserver` runs on the producer pump, in decode order. `SoftwareVideoFrameTimeObserver` runs on the software decode thread, inline with the handover to the renderer, in presentation order. Neither may block or assume the main actor.
+- **`subtitleFrameOverlayProvider` is `@Sendable` and runs synchronously on the software video render thread.** It must be thread-safe and must not hop synchronously onto `@MainActor`.
 - **`EngineLog.handler` and `EngineLog.structuredHandler` fire on whatever thread emitted the line** (demuxer, producer, local server, audio bridge). Hop onto your own queue before writing anywhere.
 
 `player.clock` is a separate `@MainActor ObservableObject` on purpose. Otherwise its ~10 Hz ticks would fire `objectWillChange` on the engine and re-render every view observing it; on tvOS that rebuilds open `Menu` dropdowns while the viewer uses them. Time-driven UI observes `clock`; everything else observes the engine. `diagnostics` is split out for the same reason, at 1 Hz.
@@ -2401,6 +2402,15 @@ engine.releaseOutgoingPicture()   // once the fade is done
 - `resizeAspectFill`: the larger aspect-fill rectangle, clipped by the view.
 - Afterwards it restores the full-view frame. A gravity change during PiP is applied at once.
 - A host that mounts `softwarePiPSource.layer` in its own view must size the layer to the picture itself.
+
+**Custom subtitle overlays in software PiP.** By default, `SubtitleFrameCompositor` draws active cues into software-path frames using CoreText and `SubtitleCaptionStyle` while `pictureInPictureActive` is true. A host that renders its own subtitles (for example with `libass` or custom styling) can supply a `SubtitleFrameOverlayProvider` through `subtitleFrameOverlayProvider`:
+
+- While `subtitleFrameOverlayProvider` is non-nil and `pictureInPictureActive` is true, the compositor calls the provider on the video render thread with `(ptsSeconds, frameSize, hasCachedOverlay)`. `ptsSeconds` is on the raw source axis; `softwareSubtitleDelaySeconds` is not applied.
+- Return `SubtitleFrameOverlayResult.none` for zero-copy passthrough, `.unchanged` to reuse the compositor's cached overlay when `hasCachedOverlay` is true, or `.image(CGImage)` to composite a premultiplied-RGBA overlay and cache it. An image whose dimensions differ from `frameSize` is scaled to fit `frameSize`.
+- `hasCachedOverlay` is false on the first frame, after `.none`, after a frame-size change, after `invalidateSubtitleFrameOverlay()`, and after a session rebuild. Return `.image` (or `.none`) whenever it is false.
+- Call `invalidateSubtitleFrameOverlay()` when host-side subtitle styling, delay, track selection, or fonts change so the next frame re-renders.
+- `subtitleFrameOverlayProvider` persists across `load()`, `reloadAtCurrentPosition()`, and `stop()` until set back to nil. IPT frames (Dolby Vision Profile 5 and AV1 10.0) always pass through without calling the provider.
+- On iOS (excluding Mac Catalyst), compositing switches to a CPU `CIContext` while the app is in the background so PiP frames do not submit Metal GPU work.
 
 **macOS.**
 
@@ -4275,6 +4285,7 @@ So correcting it through `reloadAtCurrentPosition(applying:)` does nothing. Call
 | `SubtitleTextRun` | `text`, `color`, `isBold`, `isItalic`, `isUnderlined`, `isStruckThrough`, `fontName`, `fontSize`, `isStyled`. |
 | `SubtitleTextPlacement` | `alignment` (numpad), `position` (a [0, 1] anchor). |
 | `SubtitleImage` | `cgImage`, `position`, `canvasSize`, `isForced`, `recognizedText` (nil unless `recognizesBitmapSubtitleText` is on and the picture was read). |
+| `SubtitleFrameOverlayResult`, `SubtitleFrameOverlayProvider` | Host-supplied subtitle overlay result (`.none`, `.unchanged`, `.image(CGImage)`) and render-thread callback for software-route PiP. See [Picture in Picture on the software path](#picture-in-picture-on-the-software-path). |
 | `SubtitleRecognizedText` | `lines` (each a `Line` with `text`, `confidence` 0 to 1, and a `boundingBox` normalized to the picture with a top-left origin), `language` (the pin used, nil when unpinned), `level` (`.accurate` or `.fast`), plus a `text` convenience joining the lines. See [formats.md › Bitmap cues as text](formats.md#bitmap-cues-as-text-ae1114). |
 | `ExternalSubtitleTrack` | `url`, `name`, `language`, `isForced`, `isHearingImpaired`, `isDefault`, `httpHeaders` (nil inherits `LoadOptions.httpHeaders` for a same-origin URL only, see [External subtitle request headers](#external-subtitle-request-headers)), `formatHint` for URLs whose path hides the format, and `sourceStreamIndex` for a container holding several subtitle streams. That index addresses the container at `url`, not the played media. `language` also picks the code page of a sidecar whose text is not UTF-8, see [formats.md › Text codecs](formats.md#text-codecs). |
 | `NativeSubtitleTrack` | `ordinal`, `language`, `displayName`, plus `sameLanguageRank(of:in:)` for telling same-language options apart (eng Full against eng SDH). |

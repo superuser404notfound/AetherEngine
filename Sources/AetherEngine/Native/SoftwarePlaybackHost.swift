@@ -363,6 +363,14 @@ final class SoftwarePlaybackHost {
         renderer.subtitleCompositor.update(cues: cues, enabled: enabled, delaySeconds: delaySeconds)
     }
 
+    func setSubtitleOverlayProvider(_ provider: SubtitleFrameOverlayProvider?) {
+        renderer.subtitleCompositor.setOverlayProvider(provider)
+    }
+
+    func invalidateSubtitleOverlay() {
+        renderer.subtitleCompositor.invalidateOverlay()
+    }
+
     // MARK: - Upscale window (Sodalite#118 follow-up)
 
     /// See `SampleBufferRenderer.setWindowTransitionObserver`.

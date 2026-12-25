@@ -1278,6 +1278,24 @@ public final class AetherEngine: ObservableObject {
         syncSubtitleForwardPrefetchWithAdvanceReach()   // AE#1015
     }
 
+    /// Optional host-provided subtitle overlay renderer for software-route Picture in Picture.
+    ///
+    /// When non-nil, `SubtitleFrameCompositor` calls this provider instead of its built-in
+    /// CoreText renderer while `pictureInPictureActive` is true. Persists across `load()`,
+    /// `reloadAtCurrentPosition()`, and `stop()` until cleared to `nil`.
+    public var subtitleFrameOverlayProvider: SubtitleFrameOverlayProvider? {
+        didSet {
+            softwareHost?.setSubtitleOverlayProvider(subtitleFrameOverlayProvider)
+        }
+    }
+
+    /// Clears any cached host subtitle overlay in `SubtitleFrameCompositor` so the next rendered
+    /// frame passes `hasCachedOverlay == false` and re-renders. Call when subtitle style, delay,
+    /// track selection, or fonts change.
+    public func invalidateSubtitleFrameOverlay() {
+        softwareHost?.invalidateSubtitleOverlay()
+    }
+
     /// Master enable for background playback (iOS: PiP + background audio; tvOS: PiP keepalive). Default on.
     /// On iOS it also picks the native AVPlayer's `audiovisualBackgroundPlaybackPolicy` (AE#1080).
     public var backgroundPlaybackEnabled = true {
