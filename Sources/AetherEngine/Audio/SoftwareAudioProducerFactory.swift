@@ -46,7 +46,7 @@ struct SoftwareAudioProducerFactory {
         // closed on the main actor first. After every suspension nothing below touches the streams until this
         // has passed.
         func stillLive() throws {
-            if isStopped() || Task.isCancelled || dem.closeWasRequested { throw CancellationError() }
+            if isStopped() || Task.isCancelled || dem.isCloseRequested { throw CancellationError() }
         }
         if !isLive, let codec = bitstreamPassthrough.codec(for: par.pointee.codec_id, profile: par.pointee.profile,
                                                                   sampleRate: Int(par.pointee.sample_rate)) {
@@ -207,7 +207,7 @@ struct SoftwareAudioProducerFactory {
                 demuxer: dem, stream: stream, streamIndex: streamIndex, layout: layout, format: format,
                 binaural: binauralObjects, shaping: shapedObjects ? audioShaping : nil)
             if let settled = try SoftwarePlaybackHost.settleAPACProducer(
-                producer, stopped: isStopped() || Task.isCancelled) {
+                producer, stopped: isStopped() || Task.isCancelled || dem.isCloseRequested) {
                 return (settled, binauralObjects ? .binauralBed(layout) : route)
             }
             return try pcm()
@@ -247,7 +247,7 @@ struct SoftwareAudioProducerFactory {
                 let verdict = await BlockingWork.detached(priority: .userInitiated) {
                     HLSVideoEngine.dtsxVerdict(decoder: verdictDecoder, demuxer: dem, streamIndex: streamIndex)
                 }.value
-                guard !isStopped(), !Task.isCancelled else { return nil }
+                guard !isStopped(), !Task.isCancelled, !dem.isCloseRequested else { return nil }
                 guard case .renders(let presentation) = verdict else {
                     EngineLog.emit("\(logPrefix) audio: DTS-HD MA track is not DTS:X this build renders; PCM decode",
                                    category: .swPlayback)

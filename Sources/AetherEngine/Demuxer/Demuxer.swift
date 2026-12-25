@@ -5114,13 +5114,6 @@ public final class Demuxer: @unchecked Sendable {
         cancelOwnedSourceReader()
     }
 
-    /// Whether `markClosed()` ran: whoever called it frees the streams next.
-    var closeWasRequested: Bool {
-        closeRequestLock.lock()
-        defer { closeRequestLock.unlock() }
-        return closeRequested
-    }
-
     /// Wake a blocked AVIO read without permanently closing the demuxer or provider.
     /// Safe to call outside `accessLock` so a blocked `readPacket()` unwinds and releases `accessLock`.
     func interruptActiveRead() {
