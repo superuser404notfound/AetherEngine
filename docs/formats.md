@@ -2517,6 +2517,10 @@ Decrypted disc images play through the normal decode path via a synthetic seekab
 
 **Not supported, for both formats:** decryption (CSS / AACS retail discs must be ripped decrypted first), GPL nav libraries, menus, BD-J, multi-angle.
 
+**Telling an image from a file.** A local media file is checked for a disc image by its content, not its name, and so is a custom reader unless it turns the check off (`discImageProbeEnabled`). With the ISO 9660 signature or a UDF anchor it goes to the disc readers. Without either it opens as ordinary media.
+
+The anchor is the descriptor that leads to a UDF volume's structure. It counts only when three fields of its descriptor tag hold: the tag id, the tag's checksum and the sector number the tag records (ECMA-167). The id alone is two bytes, which an ordinary file can hold at the anchor's offset. An MP4 that did was refused as a malformed disc (AE#1389).
+
 ### DVD-Video ISO
 
 1. `ISO9660Reader` reads the ISO9660 bridge filesystem. An image without a bridge volume (UDF only) has `VIDEO_TS` listed by `UDFReader` instead, once no `BDMV` is found there.
