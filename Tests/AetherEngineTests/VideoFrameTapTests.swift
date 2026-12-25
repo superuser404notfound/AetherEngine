@@ -104,6 +104,33 @@ struct VideoFrameTapTests {
         #expect(Self.pixel(tiny.rgba, width: 32, x: 16, y: 9)[1] > 180)
     }
 
+    @Test("the clean aperture is cropped to")
+    func scalerAperture() throws {
+        // 2.39:1 grey between black bars, declared as the engine declares a picture area.
+        let source = try Self.grey10(1920, 1080, transfer: kCVImageBufferTransferFunction_ITU_R_709_2) {
+            (140..<940).contains($0) ? 502 : 64
+        }
+        CVBufferSetAttachment(source, kCVImageBufferCleanApertureKey, [
+            kCVImageBufferCleanApertureWidthKey: 1920, kCVImageBufferCleanApertureHeightKey: 800,
+            kCVImageBufferCleanApertureHorizontalOffsetKey: 0, kCVImageBufferCleanApertureVerticalOffsetKey: 0,
+        ] as CFDictionary, .shouldPropagate)
+        let small = try #require(VideoFrameTapScaler().scale(source, maxWidth: 64))
+        #expect(small.width == 64)
+        #expect(small.height == 27)
+        for y in [0, 13, 26] {
+            let value = Self.pixel(small.rgba, width: 64, x: 32, y: y)[0]
+            #expect(abs(value - 128) < 8, "row \(y) reads \(value)")
+        }
+    }
+
+    @Test("a Dolby Vision record beside hvc1 is seen")
+    func dolbyVisionRecord() {
+        let key = kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms as String
+        #expect(RemoteHLSFormatDetection.carriesDolbyVisionRecord(extensions: [key: ["hvcC": Data(), "dvvC": Data()]]))
+        #expect(!RemoteHLSFormatDetection.carriesDolbyVisionRecord(extensions: [key: ["hvcC": Data()]]))
+        #expect(!RemoteHLSFormatDetection.carriesDolbyVisionRecord(extensions: [:]))
+    }
+
     @Test("PQ goes through its own curve")
     func scalerHDR() throws {
         // PQ code 0.51 is about 100 nits, a bright grey in SDR; read as BT.709 it would be a middle grey.
@@ -129,6 +156,9 @@ struct VideoFrameTapTests {
             get { lock.lock(); defer { lock.unlock() }; return _clock }
             set { lock.lock(); _clock = newValue; lock.unlock() }
         }
+        private var host = 0.0
+        /// Host time for the next delivery pass, a second on, so the rate limit stays out of the way.
+        func tick() -> Double { host += 1; return host }
         func take(_ frame: VideoTapFrame) { lock.lock(); _times.append(frame.presentationTime); lock.unlock() }
     }
 
@@ -148,15 +178,15 @@ struct VideoFrameTapTests {
             worker.drainForTesting()
         }
         sink.clock = 0.05
-        worker.tickForTesting()
+        worker.tickForTesting(at: sink.tick())
         #expect(sink.times == [0])
-        worker.tickForTesting()
+        worker.tickForTesting(at: sink.tick())
         #expect(sink.times == [0], "nothing new is due")
         sink.clock = 0.55
-        worker.tickForTesting()
+        worker.tickForTesting(at: sink.tick())
         #expect(sink.times == [0, 0.5])
         sink.clock = nil
-        worker.tickForTesting()
+        worker.tickForTesting(at: sink.tick())
         #expect(sink.times.count == 2, "a standing clock delivers nothing")
     }
 
@@ -170,7 +200,7 @@ struct VideoFrameTapTests {
         }
         for clock in [0.0, 0.1, 0.2, 0.3, 0.4] {
             sink.clock = clock
-            worker.tickForTesting()
+            worker.tickForTesting(at: sink.tick())
         }
         #expect(sink.times == [0, 0.1, 0.2, 0.3, 0.4])
     }
@@ -185,7 +215,7 @@ struct VideoFrameTapTests {
         worker.offer(frame, sourceSeconds: 50.2, generation: 1)
         worker.drainForTesting()
         sink.clock = 60
-        worker.tickForTesting()
+        worker.tickForTesting(at: sink.tick())
         #expect(sink.times == [10])
     }
 
@@ -198,9 +228,43 @@ struct VideoFrameTapTests {
             worker.offer(frame, sourceSeconds: Double(index) / source, generation: 1)
             worker.drainForTesting()
             sink.clock = Double(index) / source
-            worker.tickForTesting()
+            worker.tickForTesting(at: Double(index) / source)
         }
         #expect(abs(sink.times.count - perSecond * 2) <= 1, "\(sink.times.count)")
+    }
+
+    @Test("maxFPS holds in real time at every playback speed", arguments: [(2.0, true), (2.0, false), (0.5, true)])
+    func playbackRate(rate: Double, told: Bool) throws {
+        // Not told: the frames were thinned for normal speed before the viewer sped up.
+        let (worker, sink) = Self.worker(fps: 20)
+        if told { worker.setPlaybackRate(rate) }
+        let frame = try Self.bgra(64, 36) { _, _ in (1, 2, 3) }
+        for index in 0..<240 {
+            let source = Double(index) / 60
+            worker.offer(frame, sourceSeconds: source, generation: 1)
+            worker.drainForTesting()
+            sink.clock = source
+            worker.tickForTesting(at: source / rate)
+        }
+        let perSecond = Double(sink.times.count) / (4 / rate)
+        #expect(abs(perSecond - 20) <= 1.5, "\(perSecond) fps")
+    }
+
+    @Test("a tap that was off for a while does not open with an old picture")
+    func discardsWaiting() throws {
+        let (worker, sink) = Self.worker()
+        let frame = try Self.bgra(64, 36) { _, _ in (1, 2, 3) }
+        worker.offer(frame, sourceSeconds: 1, generation: 1)
+        worker.discardWaiting()
+        worker.drainForTesting()
+        worker.offer(frame, sourceSeconds: 600, generation: 1)
+        worker.drainForTesting()
+        sink.clock = 599
+        worker.tickForTesting(at: sink.tick())
+        #expect(sink.times.isEmpty)
+        sink.clock = 600
+        worker.tickForTesting(at: sink.tick())
+        #expect(sink.times == [600])
     }
 
     @Test("a stopped worker delivers nothing")
@@ -209,7 +273,7 @@ struct VideoFrameTapTests {
         let frame = try Self.bgra(64, 36) { _, _ in (1, 2, 3) }
         worker.offer(frame, sourceSeconds: 0, generation: 1)
         worker.stop()
-        worker.tickForTesting()
+        worker.tickForTesting(at: sink.tick())
         worker.offer(frame, sourceSeconds: 1, generation: 1)
         #expect(sink.times.isEmpty)
     }
@@ -305,13 +369,5 @@ struct VideoFrameTapTests {
         #expect(item.outputs.isEmpty)
         for await _ in stream {}
         #expect(engine.videoFrameTapState == .off)
-    }
-
-    func waitFor(_ condition: @MainActor () -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(60)
-        while !condition() {
-            try #require(ContinuousClock.now < deadline, "timed out")
-            try await Task.sleep(for: .milliseconds(20))
-        }
     }
 }

@@ -72,7 +72,8 @@ extension AetherEngine {
     /// and its default reads SDR for a Dolby Vision title.
     fileprivate var videoFrameTapFormat: VideoFormat? {
         guard let host = nativeHost else { return sourceVideoFormat }
-        if sourceVideoFormat == .dolbyVision || host.detectedVideoFormat == .dolbyVision { return .dolbyVision }
+        if sourceVideoFormat == .dolbyVision || host.detectedVideoFormat == .dolbyVision
+            || host.itemCarriesDolbyVisionRecord { return .dolbyVision }
         return nativeVideoSession == nil ? host.detectedVideoFormat : sourceVideoFormat
     }
 
@@ -80,12 +81,20 @@ extension AetherEngine {
         Self.videoFrameTapSuspension(
             isNative: nativeHost != nil, videoFormat: videoFrameTapFormat, dolbyVisionProfile: sourceDVProfile,
             backgrounded: isBackgrounded, pictureInPicture: pictureInPictureActive,
-            externalPlayback: Self.externalPlaybackActive(nativeHost), playing: state == .playing)
+            externalPlayback: Self.externalPlaybackActive(nativeHost), playing: state == .playing && !isBuffering)
     }
 
     /// What turns item time into `sourceTime`, the way the clock sinks of the two native routes do it.
-    fileprivate var videoFrameTapItemToSourceSeconds: Double {
-        nativeVideoSession == nil ? -remoteHLSItemOffset : playlistShiftSeconds
+    /// The loopback shift is looked up per frame, since it changes at a seam and not at a poll.
+    fileprivate var videoFrameTapItemToSource: @Sendable (Double) -> Double {
+        if nativeVideoSession == nil {
+            let offset = remoteHLSItemOffset
+            return { $0 - offset }
+        }
+        if displayAxisIsItemAxis { return { $0 } }
+        return { [axis = presentationAxisMirror, fallback = playlistShiftSeconds] item in
+            item + (axis.get().shiftSeconds(atItemSeconds: item) ?? fallback)
+        }
     }
 }
 
@@ -94,14 +103,14 @@ extension AetherEngine {
 @MainActor
 final class VideoFrameTapController {
 
-    /// External playback, a replaced item and the time shift have no one signal to follow, so they are read.
+    /// External playback, a replaced item and the playback rate have no one signal to follow, so they are read.
     static let pollInterval: Duration = .milliseconds(250)
 
     let worker: VideoFrameTapWorker
     private weak var engine: AetherEngine?
     private let continuation: AsyncStream<VideoTapFrame>.Continuation
     private var poll: Task<Void, Never>?
-    private var stateSink: AnyCancellable?
+    private var sinks: Set<AnyCancellable> = []
     private var attached: (output: AVPlayerItemVideoOutput, item: AVPlayerItem)?
     private weak var tappedHost: SoftwarePlaybackHost?
 
@@ -112,9 +121,12 @@ final class VideoFrameTapController {
     }
 
     func start() {
-        // `$state` fires before the property is written, so the read has to wait a turn.
-        stateSink = engine?.$state.dropFirst().receive(on: DispatchQueue.main).sink { [weak self] _ in
-            MainActor.assumeIsolated { self?.refresh() }
+        // The publishers fire before the property is written, so the read has to wait a turn.
+        if let engine {
+            engine.$state.map { _ in }.merge(with: engine.$isBuffering.map { _ in })
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] in MainActor.assumeIsolated { self?.refresh() } }
+                .store(in: &sinks)
         }
         poll = Task { [weak self] in
             while !Task.isCancelled {
@@ -133,6 +145,7 @@ final class VideoFrameTapController {
         let mayRead = suspension == nil || suspension == .notPlaying
         if let host = engine.softwareHost {
             detachOutput()
+            worker.setPlaybackRate(Double(min(engine.desiredRate ?? 1, engine.maxSupportedRate)))
             if mayRead, tappedHost !== host {
                 tappedHost?.setVideoFrameTap(nil)
                 host.setVideoFrameTap(worker)
@@ -144,7 +157,7 @@ final class VideoFrameTapController {
             detachSoftware()
             if mayRead, let item = engine.nativeHost?.avPlayer.currentItem {
                 attachOutput(to: item)
-                worker.setItemToSource(seconds: engine.videoFrameTapItemToSourceSeconds)
+                worker.setItemToSource(engine.videoFrameTapItemToSource)
             } else {
                 detachOutput()
             }
@@ -157,7 +170,7 @@ final class VideoFrameTapController {
     func stop() {
         poll?.cancel()
         poll = nil
-        stateSink = nil
+        sinks.removeAll()
         detachOutput()
         detachSoftware()
         worker.stop()
@@ -183,7 +196,9 @@ final class VideoFrameTapController {
     }
 
     private func detachSoftware() {
-        tappedHost?.setVideoFrameTap(nil)
-        tappedHost = nil
+        guard let tappedHost else { return }
+        tappedHost.setVideoFrameTap(nil)
+        self.tappedHost = nil
+        worker.discardWaiting()
     }
 }

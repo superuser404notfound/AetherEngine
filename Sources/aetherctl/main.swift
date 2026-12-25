@@ -101,8 +101,9 @@ func printUsage() {
                       into a window; --cycle-el S flips the FEL residual every S
                       seconds, which needs --fel and a surface; --subs activates the first
                       matching embedded subtitle track and logs overlay cues;
+                      --frame-tap installs the video frame tap and prints its
+                      frames per second, mean colour and lag;
                       --audio-stats taps decoded PCM and prints per-second audio lead
-                      --frame-tap installs the video frame tap and prints its frames per second, mean colour and lag
                       plus PTS-continuity gaps; seekback rewinds 20 s at t=15 and
                       returns to the live edge at t=30; seekfar (or seekfar@N)
                       seeks past the produced window at t=15 (or t=N), so the landing

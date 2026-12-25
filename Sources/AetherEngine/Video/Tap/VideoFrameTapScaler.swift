@@ -28,7 +28,9 @@ final class VideoFrameTapScaler {
     deinit { if let session { VTPixelTransferSessionInvalidate(session) } }
 
     func scale(_ source: CVPixelBuffer, maxWidth: Int) -> (width: Int, height: Int, rgba: Data)? {
-        let sourceWidth = CVPixelBufferGetWidth(source), sourceHeight = CVPixelBufferGetHeight(source)
+        // The part the player shows: a declared picture area (AE#1260) reaches the buffer as its aperture.
+        let shown = CVImageBufferGetCleanRect(source).size
+        let sourceWidth = Int(shown.width), sourceHeight = Int(shown.height)
         guard sourceWidth > 0, sourceHeight > 0, maxWidth > 0 else { return nil }
         let (width, height) = FrameDecodeContext.displayDimensions(
             srcW: sourceWidth, srcH: sourceHeight,
@@ -86,6 +88,10 @@ final class VideoFrameTapScaler {
     private func shrink(_ source: CVPixelBuffer, width: Int, height: Int) -> CVPixelBuffer? {
         if session == nil {
             VTPixelTransferSessionCreate(allocator: nil, pixelTransferSessionOut: &session)
+            if let session {
+                VTSessionSetProperty(session, key: kVTPixelTransferPropertyKey_ScalingMode,
+                                     value: kVTScalingMode_CropSourceToCleanAperture)
+            }
         }
         guard let session else { return nil }
         // The buffer is tagged once per colour and size: tagging it again makes the session set itself up again.
