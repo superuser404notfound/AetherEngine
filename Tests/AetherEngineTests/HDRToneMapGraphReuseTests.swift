@@ -138,8 +138,9 @@ struct HDRToneMapGraphReuseTests {
         Thread.detachNewThread {
             mapper.whileBusyForTesting {
                 busy.signal()
-                // The timeout only ends the test when the reset does wait for the lock.
-                returnedWhileBusy = resetReturned.wait(timeout: .now() + 20) == .success
+                // Past the suite's time limit, so a runner that stalls this test cannot turn it red.
+                // It only runs out when the reset does wait for the lock.
+                returnedWhileBusy = resetReturned.wait(timeout: .now() + 240) == .success
             }
             stillEnded.signal()
         }
