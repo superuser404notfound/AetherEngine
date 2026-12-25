@@ -1622,7 +1622,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
     /// #133: latched at init. When true, the video gate withholds until a decodable access unit
     /// (in-band SPS+PPS and an IDR or immediate intra recovery point, AE#627) arrives, rather than
     /// opening on any AV_PKT_FLAG_KEY packet.
-    private let liveH264AnnexBJoin: Bool
+    private let h264AnnexBJoin: Bool
 
     /// Sodalite#32: text-subtitle tap, generalizing the #77 CC tap. Streams in this set are kept by the
     /// pump (not discarded) and each of their packets is handed to `subtitleTapObserver` (with the
@@ -1817,10 +1817,11 @@ final class HLSSegmentProducer: @unchecked Sendable {
             codec: a53CodecKind ?? .h264,
             extradata: video.codecpar.pointee.extradata.map { UnsafePointer($0) },
             size: Int(video.codecpar.pointee.extradata_size))
-        self.liveH264AnnexBJoin = Self.liveH264JoinRequiresParameterSets(
+        self.h264AnnexBJoin = Self.h264JoinRequiresParameterSets(
             isLive: isLive,
             codecIsH264: a53CodecKind == .h264,
-            framingIsAnnexB: a53NALFraming == .annexB)
+            framingIsAnnexB: a53NALFraming == .annexB,
+            probedExtradataSize: video.extradataOverride?.count ?? Int(video.codecpar.pointee.extradata_size))
         if !isLive, a53CodecKind == .h264, case .lengthPrefixed = a53NALFraming {
             let extra = video.extradataOverride ?? video.codecpar.pointee.extradata.map {
                 Array(UnsafeBufferPointer(start: $0, count: Int(video.codecpar.pointee.extradata_size)))
@@ -2328,8 +2329,12 @@ final class HLSSegmentProducer: @unchecked Sendable {
     /// access unit arrives). Only for live H.264 with Annex-B framing, i.e. MPEG-TS ingest joining
     /// mid-broadcast: fMP4 live carries valid out-of-band avcC so its keyframes are already decodable, and
     /// VOD probes the full file up front. HEVC keeps the existing AV_PKT_FLAG_KEY gate.
-    static func liveH264JoinRequiresParameterSets(isLive: Bool, codecIsH264: Bool, framingIsAnnexB: Bool) -> Bool {
-        isLive && codecIsH264 && framingIsAnnexB
+    ///
+    /// AE#958: on demand too when the probe found no parameter sets. An IPTV archive request can land in
+    /// the middle of a GOP, and an init segment without SPS/PPS makes AVPlayer refuse the item (-19601).
+    static func h264JoinRequiresParameterSets(isLive: Bool, codecIsH264: Bool, framingIsAnnexB: Bool,
+                                              probedExtradataSize: Int) -> Bool {
+        (isLive || probedExtradataSize == 0) && codecIsH264 && framingIsAnnexB
     }
 
     /// #133 follow-up pure decision: a mid-stream keyframe's in-band SPS/PPS diverge from the sets backing the
@@ -2341,6 +2346,12 @@ final class HLSSegmentProducer: @unchecked Sendable {
         return active != incoming
     }
 
+    /// On demand the wait has no limit, so a source that only refreshes gradually (no IDR anywhere) must
+    /// not be asked for one: the parameter sets are enough there.
+    static func acceptsJoinEntry(isLive: Bool, isRandomAccess: Bool) -> Bool {
+        !isLive || isRandomAccess
+    }
+
     /// #133 join gate: a decodable H.264 access unit at a mid-stream join needs in-band SPS + PPS and an
     /// entry point, an IDR or an immediate intra recovery point (AE#627, see `isRandomAccessEntry`). Returns
     /// the reconstructed (width, height, Annex-B extradata) so a zero-dimension probe codecpar can be
@@ -2349,7 +2360,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
         guard let data = packet.pointee.data, packet.pointee.size > 0 else { return nil }
         let buf = UnsafeBufferPointer(start: data, count: Int(packet.pointee.size))
         guard let (sps, pps) = H264SPS.extractSPSandPPS(fromAnnexB: buf),
-              H264SPS.isRandomAccessEntry(fromAnnexB: buf),
+              Self.acceptsJoinEntry(isLive: isLive, isRandomAccess: H264SPS.isRandomAccessEntry(fromAnnexB: buf)),
               let dim = H264SPS.dimensions(fromNAL: sps) else { return nil }
         guard let width = Int32(exactly: dim.width), let height = Int32(exactly: dim.height) else { return nil }
         return (AV_CODEC_ID_H264, width, height,
@@ -4660,9 +4671,9 @@ final class HLSSegmentProducer: @unchecked Sendable {
                                     from: videoConfig.codecpar.pointee.codec_id,
                                     accessUnit: UnsafeBufferPointer(start: data, count: Int(packet.pointee.size)))
                             } : nil
-                        let joinConfig = joinSwitch ?? ((liveH264AnnexBJoin && isKey && targetSatisfied)
+                        let joinConfig = joinSwitch ?? ((h264AnnexBJoin && isKey && targetSatisfied)
                             ? extractJoinVideoConfig(packet) : nil)
-                        let joinGateSatisfied = !liveH264AnnexBJoin || joinConfig != nil
+                        let joinGateSatisfied = !h264AnnexBJoin || joinConfig != nil
                         guard isKey, targetSatisfied, joinGateSatisfied else {
                             if isKey {
                                 let ts = packet.pointee.pts != Int64.min
@@ -4693,7 +4704,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                             }
                             if pregateVideoDropCount - lastPregateVideoLog >= Self.pregateLogInterval {
                                 lastPregateVideoLog = pregateVideoDropCount
-                                let awaiting = (isKey && targetSatisfied && liveH264AnnexBJoin)
+                                let awaiting = (isKey && targetSatisfied && h264AnnexBJoin)
                                     ? "SPS/PPS + entry-point access unit" : "video keyframe"
                                 EngineLog.emit(
                                     "[HLSSegmentProducer] still waiting for \(awaiting): "
@@ -4840,7 +4851,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                             videoShiftPts)
                         // #133 follow-up: the gating IDR's in-band SPS/PPS back this epoch's muxer avcC. Establish
                         // the baseline so a later same-PID parameter-set change (encoder restart / regional splice)
-                        // is detected against it. joinConfig is non-nil only in the liveH264AnnexBJoin scope.
+                        // is detected against it. joinConfig is non-nil only in the h264AnnexBJoin scope.
                         if let joinConfig {
                             activeMuxerVideoExtradata = joinConfig.extradata
                         }

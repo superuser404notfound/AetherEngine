@@ -14,26 +14,41 @@ struct LiveH264JoinGateTests {
 
     @Test("Engages for live H.264 Annex-B ingest (the MPEG-TS join case)")
     func engagesForLiveH264AnnexB() {
-        #expect(HLSSegmentProducer.liveH264JoinRequiresParameterSets(
-            isLive: true, codecIsH264: true, framingIsAnnexB: true) == true)
+        #expect(HLSSegmentProducer.h264JoinRequiresParameterSets(
+            isLive: true, codecIsH264: true, framingIsAnnexB: true, probedExtradataSize: 40) == true)
     }
 
     @Test("Does not engage for VOD (full-file probe already resolved dimensions)")
     func skipsForVOD() {
-        #expect(HLSSegmentProducer.liveH264JoinRequiresParameterSets(
-            isLive: false, codecIsH264: true, framingIsAnnexB: true) == false)
+        #expect(HLSSegmentProducer.h264JoinRequiresParameterSets(
+            isLive: false, codecIsH264: true, framingIsAnnexB: true, probedExtradataSize: 40) == false)
+    }
+
+    @Test("AE#958: engages on demand when the probe found no parameter sets")
+    func engagesForVODWithoutExtradata() {
+        #expect(HLSSegmentProducer.h264JoinRequiresParameterSets(
+            isLive: false, codecIsH264: true, framingIsAnnexB: true, probedExtradataSize: 0))
+        #expect(!HLSSegmentProducer.h264JoinRequiresParameterSets(
+            isLive: false, codecIsH264: false, framingIsAnnexB: true, probedExtradataSize: 0))
+    }
+
+    @Test("AE#958: on demand the parameter sets are enough, since that wait has no limit")
+    func onDemandNeedsNoIDR() {
+        #expect(HLSSegmentProducer.acceptsJoinEntry(isLive: false, isRandomAccess: false))
+        #expect(HLSSegmentProducer.acceptsJoinEntry(isLive: true, isRandomAccess: true))
+        #expect(!HLSSegmentProducer.acceptsJoinEntry(isLive: true, isRandomAccess: false))
     }
 
     @Test("Does not engage for length-prefixed (fMP4 / avcC) live H.264")
     func skipsForLengthPrefixedFraming() {
-        #expect(HLSSegmentProducer.liveH264JoinRequiresParameterSets(
-            isLive: true, codecIsH264: true, framingIsAnnexB: false) == false)
+        #expect(HLSSegmentProducer.h264JoinRequiresParameterSets(
+            isLive: true, codecIsH264: true, framingIsAnnexB: false, probedExtradataSize: 40) == false)
     }
 
     @Test("Does not engage for non-H.264 codecs (HEVC keeps the existing keyframe gate)")
     func skipsForNonH264() {
-        #expect(HLSSegmentProducer.liveH264JoinRequiresParameterSets(
-            isLive: true, codecIsH264: false, framingIsAnnexB: true) == false)
+        #expect(HLSSegmentProducer.h264JoinRequiresParameterSets(
+            isLive: true, codecIsH264: false, framingIsAnnexB: true, probedExtradataSize: 40) == false)
     }
 }
 

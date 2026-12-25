@@ -116,6 +116,11 @@ the public-API contract.
 - **VC-1 on ARM64: no more black specks in bright areas, and 6 to 22 percent fewer decode cycles (AE#1407, by
   @classicjazz).** The first is a fix FFmpeg merged after 9.1, the second a loop filter without branches.
 
+- **An archive that starts in the middle of a GOP no longer fails with `-19601` on the native path (AE#958, reported by
+  @konlaut with captures).** An IPTV archive can begin 0.3 s before its first SPS/PPS. When the probe found none either,
+  the first segment was described without them and AVPlayer refused it. On demand, the engine now waits for them, as it
+  does for live. Not confirmed on a device yet.
+
 - **Inverse telecine no longer turns a TV recording into film (AE#1348, measured by @classicjazz).** `.auto` leaves plain
   MPEG-TS files to the deinterlacer. Film commercials at the start decided for the whole recording, and a football game
   then played at 24 frames a second.
