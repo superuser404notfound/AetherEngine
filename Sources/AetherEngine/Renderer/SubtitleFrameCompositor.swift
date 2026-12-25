@@ -99,6 +99,9 @@ final class SubtitleFrameCompositor: @unchecked Sendable {
     private var overlayProvider: SubtitleFrameOverlayProvider?
     private var cachedHostOverlay: CIImage?
     private var cachedHostSize: (width: Int, height: Int)?
+    /// Bumped on every provider swap, invalidation, or reset so an in-flight provider call cannot
+    /// write a stale image back into the cache after it returns.
+    private var hostOverlayGeneration: UInt64 = 0
     /// Overlays drawn so far (a cache miss each).
     var overlaysRendered: Int { lock.lock(); defer { lock.unlock() }; return _overlaysRendered }
     private var _overlaysRendered = 0
@@ -149,6 +152,7 @@ final class SubtitleFrameCompositor: @unchecked Sendable {
         cachedHostSize = nil
         cachedKey = nil
         cachedOverlay = nil
+        hostOverlayGeneration &+= 1
         let needsStyle = provider == nil && enabled && !styleLoaded
         lock.unlock()
         if needsStyle { loadStyle() }
@@ -161,6 +165,7 @@ final class SubtitleFrameCompositor: @unchecked Sendable {
         cachedOverlay = nil
         cachedHostOverlay = nil
         cachedHostSize = nil
+        hostOverlayGeneration &+= 1
         lock.unlock()
     }
 
@@ -244,6 +249,7 @@ final class SubtitleFrameCompositor: @unchecked Sendable {
         lock.lock()
         let enabled = self.enabled
         let provider = self.overlayProvider
+        let generation = self.hostOverlayGeneration
         let cues = self.cues
         let delay = self.delaySeconds
         let style = self.style
@@ -266,18 +272,23 @@ final class SubtitleFrameCompositor: @unchecked Sendable {
             let hasCached = cachedHostOverlay != nil
                 && cachedHostSize?.width == width
                 && cachedHostSize?.height == height
+                && hostOverlayGeneration == generation
             lock.unlock()
 
             switch provider(ptsSeconds, CGSize(width: width, height: height), hasCached) {
             case .none:
                 lock.lock()
-                cachedHostOverlay = nil
-                cachedHostSize = nil
+                if hostOverlayGeneration == generation {
+                    cachedHostOverlay = nil
+                    cachedHostSize = nil
+                }
                 lock.unlock()
                 return buffer
             case .unchanged:
                 lock.lock()
-                let cached = (cachedHostSize?.width == width && cachedHostSize?.height == height)
+                let cached = (hostOverlayGeneration == generation
+                    && cachedHostSize?.width == width
+                    && cachedHostSize?.height == height)
                     ? cachedHostOverlay : nil
                 lock.unlock()
                 guard let cached else { return buffer }
@@ -293,8 +304,10 @@ final class SubtitleFrameCompositor: @unchecked Sendable {
                 }
                 overlay = image
                 lock.lock()
-                cachedHostOverlay = image
-                cachedHostSize = (width, height)
+                if hostOverlayGeneration == generation {
+                    cachedHostOverlay = image
+                    cachedHostSize = (width, height)
+                }
                 _overlaysRendered += 1
                 lock.unlock()
             }
@@ -653,6 +666,7 @@ final class SubtitleFrameCompositor: @unchecked Sendable {
         overlayProvider = nil
         cachedHostOverlay = nil
         cachedHostSize = nil
+        hostOverlayGeneration &+= 1
         pool = nil
         poolFormat = nil
         loggedFailure = false

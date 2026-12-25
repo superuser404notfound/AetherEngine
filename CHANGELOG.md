@@ -63,8 +63,8 @@ the public-API contract.
 
 - **iOS: software-route Picture in Picture no longer submits Metal GPU work from `SubtitleFrameCompositor` while backgrounded.**
   Previously, CoreImage composited subtitle overlays with its default Metal `CIContext` even after the app entered the
-  background, risking background GPU command-buffer rejections (`0xdead10cc` /
-  `kIOGPUCommandBufferCallbackErrorBackgroundExecutionNotPermitted`). `SubtitleFrameCompositor` now switches to a CPU
+  background, risking background GPU command-buffer rejections
+  (`kIOGPUCommandBufferCallbackErrorBackgroundExecutionNotPermitted`). `SubtitleFrameCompositor` now switches to a CPU
   `CIContext` while the app is backgrounded on iOS (excluding Mac Catalyst), covering both built-in and host-provided
   overlays.
 

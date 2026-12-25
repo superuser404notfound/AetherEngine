@@ -388,6 +388,50 @@ struct SubtitleFrameCompositorTests {
         #expect(invalidatedOut === buffer)
     }
 
+    @Test("invalidateOverlay or setOverlayProvider during an in-flight provider call prevents caching the stale image")
+    func hostProviderConcurrentInvalidationAndSwap() throws {
+        let compositor = SubtitleFrameCompositor(styleProvider: { .standard }, observesSystemStyle: false)
+        compositor.isAppInBackground = { false }
+        let buffer = try filledBlackFrame(width: 640, height: 360, format: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
+        let white = try solidWhiteOverlay(width: 640, height: 360)
+
+        // 1. invalidateOverlay() arrives while provider is drawing: result must not populate the cache.
+        let calls = LockedBox(0)
+        let secondCallHasCached = LockedBox<Bool?>(nil)
+        compositor.setOverlayProvider { [weak compositor] _, _, hasCached in
+            let n = calls.value
+            calls.value = n + 1
+            if n == 0 {
+                compositor?.invalidateOverlay()
+                return .image(white)
+            }
+            secondCallHasCached.value = hasCached
+            return .unchanged
+        }
+        compositor.update(cues: [], enabled: true, delaySeconds: 0)
+
+        let firstOut = compositor.composite(buffer, ptsSeconds: 1.0)
+        #expect(firstOut !== buffer)
+        let secondOut = compositor.composite(buffer, ptsSeconds: 2.0)
+        #expect(secondCallHasCached.value == false)
+        #expect(secondOut === buffer)
+
+        // 2. setOverlayProvider(newProvider) arrives while old provider is drawing: newProvider must see false.
+        let newProviderHasCached = LockedBox<Bool?>(nil)
+        compositor.setOverlayProvider { [weak compositor] _, _, _ in
+            compositor?.setOverlayProvider { _, _, hasCached in
+                newProviderHasCached.value = hasCached
+                return .unchanged
+            }
+            return .image(white)
+        }
+
+        _ = compositor.composite(buffer, ptsSeconds: 3.0)
+        let afterSwapOut = compositor.composite(buffer, ptsSeconds: 4.0)
+        #expect(newProviderHasCached.value == false)
+        #expect(afterSwapOut === buffer)
+    }
+
     @Test("frame size change invalidates host cache and mismatched overlay images scale to fit")
     func hostProviderFrameSizeChangeAndScaling() throws {
         let compositor = SubtitleFrameCompositor(styleProvider: { .standard }, observesSystemStyle: false)
