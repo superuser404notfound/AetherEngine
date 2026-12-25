@@ -100,6 +100,17 @@ the public-API contract.
   fraction of a millisecond before the previous one ended, the muxer lost its presentation time and showed it a frame
   early. A drifting 23.976 file with a 29.97 section did that about once a second, in 7.76.0 already.
 
+- **An H.264 MP4 without `ctts` plays in display order when a headerless SEI opens its first sample (AE#1387, reported and fixed by
+  @gbballpack).** The reporting file, written by VLC 2.0.3's stream output, opens its first sample with x264's version SEI minus
+  its NAL header byte. The parser read that unit as an IDR slice and reported picture order -1, the #409 repair
+  refused the head ("sample does not start on a picture-order origin"), and it stayed off for the whole file. A
+  unit that claims to be an IDR slice with `nal_ref_idc` 0, which H.264 forbids, is now kept from the parser when
+  the picture's real IDR slice follows it. The file also has a `1/1001` time base, where a 29.97 fps picture is
+  33.4 ticks. The rate the bitstream states was compared with the average rate rounded to 33 ticks, found 1.2%
+  away and rejected. The unrounded average now counts too. A seek onto an open-GOP keyframe in such a file lands on
+  the same time as playing up to it, where it would have been 100 ms early. Measured on the 58-minute recording: every
+  one of its 105,147 video packets had `PTS == DTS`, and all of them carry the repair's timestamps now.
+
 ## [7.86.0] - 2026-12-24
 
 ### Added

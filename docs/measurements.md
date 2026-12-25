@@ -1419,6 +1419,36 @@ Current rule: [architecture-native.md › Writers that push timestamps to keep t
 
 The repaired fixtures now demux to the healthy twin's timestamps, including the GOP whose keyframe the clamp pushed.
 
+### H.264 MP4 with a damaged first sample
+
+Measured 2026-12-21 on a 58-minute recording written by VLC 2.0.3's stream output in 2012, and on a generated 60-second clip of the same shape: the #409 repair stayed off, and every video packet kept `PTS == DTS`. These readings are why the picture-order reader skips a unit that cannot be a slice, and why the stated rate is also compared with the unrounded average (AE#1387).
+
+Current rule: [architecture-native.md › A first sample with a damaged unit](architecture-native.md#a-first-sample-with-a-damaged-unit).
+
+**The file.** H.264 High at 720x480, 29.97 fps, x264 with three B pictures in a pyramid, no `ctts`, time base `1/1001`. The first sample holds two units: x264's version SEI without its NAL header byte (it starts `05 ff ff`), then the real IDR slice.
+
+| Reading | Value |
+| --- | --- |
+| Picture order of the first packet, as libavcodec's parser reports it | -1 (every later IDR reads 0) |
+| The engine's line | `left the stream untouched: sample does not start on a picture-order origin (samples=12)` |
+| The verdict on the same head with the first packet at 0 | `anchors do not agree on a step` |
+| A picture at the stated rate, 30000/1001 | 33.40003 ticks |
+| A picture at the clip's average rate, 257114/8579 | 33.39989 ticks, rounded to 33 |
+| A picture at the recording's average rate, 105252147/3511913 | 33.40003 ticks, rounded to 33 |
+| Stated rate against the rounded average | 1.2% apart, over the 1% it is allowed |
+| Stated rate against the unrounded average | 0.0004% apart on the clip, 0.00001% on the recording |
+
+**Before and after.** The packets were read through `Demuxer` on macOS 26.7 (Apple M5 Pro).
+
+| File | Video packets | With `PTS == DTS` before | With the repair's timestamps after |
+| --- | --- | --- | --- |
+| The recording | 105,147 | 105,147 | 105,147 |
+| The clip | 1,798 | 1,798 | 1,798 |
+
+The timestamps after the change were compared, packet by packet, with ones worked out from the picture order counts outside the engine. The engine logs `repair step=33 lead=67 shift=0 pocStep=2 ladder=nominal-rate` for both files. After a seek, tried at three positions in each file, the packets carry the timestamps they have when played up to.
+
+**A seek onto an open-GOP keyframe.** Measured on a generated 45-picture clip of the same shape with `open-gop=1`. Its second keyframe is decoded at tick 434 and shown at 501, behind two leading pictures. Read as a pushed ladder, a seek put it at 400, 100 ms early. Read from its decode slot, it lands within a tick of the healthy twin.
+
 ### Matroska slots in coding order
 
 Measured on a generated twin: a Matroska writer that hands out presentation slots in coding order makes 15 of 30 frame times step backwards. The repair moves each slot to the picture displayed there, which takes that to 0.
