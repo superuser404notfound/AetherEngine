@@ -849,6 +849,16 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
     /// The holdback the first serve settled on for a bursting source, nil for a continuous one.
     var burstHoldbackSeconds: Double? { burstLock.withLock { _burstHoldbackSeconds } }
 
+    /// The edge cushion the first serve would take if it sealed `targetDuration` now. For an origin
+    /// remembered as bursting `decideBurstHoldback` raises it at the seal, to what is worked out here
+    /// without sealing. An unknown origin has nothing to add yet: the seal assumes a unit only for a
+    /// source that has stopped flowing.
+    private func edgeCushionSeconds(ifSealedAt targetDuration: Int) -> Double? {
+        let cushion = liveEdgeCushionSeconds
+        guard let unit = burstLock.withLock({ _rememberedBurstUnit }) else { return cushion }
+        return max(cushion ?? 0, LiveEdgePolicy.burstHoldBackSeconds(unitSeconds: unit, targetDuration: targetDuration))
+    }
+
     /// Called once, when the first serve seals its TARGETDURATION.
     private func decideBurstHoldback(targetDuration: Int) {
         stateLock.lock()
@@ -3987,8 +3997,10 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
     /// `firstSegmentCondition` held: at each moment the gate would otherwise serve, and on each look of
     /// a hold in progress. The first `true` admits the window and starts the hold, so its bound counts
     /// from when the manifest could have gone out; `admitting` is that exit's note. A backlog that lands
-    /// too slowly to move the start is not waited for (`connectBacklogCanMoveTheStart`).
-    /// `targetDuration` is the one a serve now would seal, which sets the holdback that takes.
+    /// too slowly to move the start is not waited for (`connectBacklogCanMoveTheStart`), once the source
+    /// has been read for a full second.
+    /// `targetDuration` is the one a serve now would seal, which sets the holdback that takes, the raised
+    /// one of an origin remembered as bursting included.
     private func connectBacklogHoldsServe(targetDuration: Int, admitting: String?) -> Bool {
         guard !firstManifestServed else { return false }
         let facts = liveWindowCacheFacts()
@@ -3998,6 +4010,7 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         let rate = _liveReadHead.rateSinceSample(olderThan: LiveEdgePolicy.connectBacklogCalmWindowSeconds, now: now)
         let pace = _liveReadHead.deliveryRate(now: now, window: LiveEdgePolicy.connectBacklogPaceWindowSeconds,
                                               minimumSpan: LiveEdgePolicy.connectBacklogCalmWindowSeconds)
+        let reading = _liveReadHead.secondsReading(now: now)
         let window = connectBacklogWindowLocked(facts)
         stateLock.unlock()
         // A burst probe waits for the backlog to land too: only a landed one says whether the source
@@ -4009,11 +4022,14 @@ final class VideoSegmentProvider: HLSSegmentProvider, @unchecked Sendable {
         let read = rate.map { String(format: "%.1fx", $0) } ?? "not yet measurable"
         if LiveEdgePolicy.connectBacklogStillLanding(readRate: rate, heldSeconds: held) {
             // Too slow to move the start before the bound: holding would start from the same head, later.
-            if let pace, pace.isFinite, let window,
+            // Not judged on less than a full second of reads, when the connection is still speeding up.
+            if reading >= LiveEdgePolicy.connectBacklogPaceWindowSeconds,
+               let pace, pace.isFinite, let window,
                !LiveEdgePolicy.connectBacklogCanMoveTheStart(
                    readRate: pace, heldSeconds: held, window: window,
                    holdBackMilliseconds: LiveEdgePolicy.servedMilliseconds(LiveEdgePolicy.holdBackSeconds(
-                       targetDuration: targetDuration, edgeCushionSeconds: liveEdgeCushionSeconds))) {
+                       targetDuration: targetDuration,
+                       edgeCushionSeconds: edgeCushionSeconds(ifSealedAt: targetDuration)))) {
                 let paced = String(format: "%.1fx", pace)
                 connectBacklogHoldEnding = connectBacklogHold == nil
                     ? "connect backlog landing too slowly to move the start (read \(paced))"

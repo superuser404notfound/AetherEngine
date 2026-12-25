@@ -19,8 +19,23 @@ struct LiveJoinConnectBacklogTests {
     private final class ManualClock: @unchecked Sendable {
         private let lock = NSLock()
         private var seconds: TimeInterval = 1_000
-        var now: TimeInterval { lock.lock(); defer { lock.unlock() }; return seconds }
+        private var reading: (thread: pthread_t, at: TimeInterval)?
+
+        var now: TimeInterval {
+            lock.lock(); defer { lock.unlock() }
+            if let reading, pthread_equal(reading.thread, pthread_self()) != 0 { return reading.at }
+            return seconds
+        }
         func set(_ value: TimeInterval) { lock.lock(); seconds = value; lock.unlock() }
+
+        /// Runs `note` with the clock at `value` for its own thread, and only then for everyone. A gate
+        /// that looks in between never sees the new time without the reading that belongs to it, which
+        /// would read as a slower source.
+        func set(_ value: TimeInterval, noting note: () -> Void) {
+            lock.lock(); reading = (pthread_self(), value); lock.unlock()
+            note()
+            lock.lock(); reading = nil; seconds = value; lock.unlock()
+        }
     }
 
     private final class WaitResult: @unchecked Sendable {
@@ -28,6 +43,14 @@ struct LiveJoinConnectBacklogTests {
         private var stored: Bool?
         var value: Bool? { lock.lock(); defer { lock.unlock() }; return stored }
         func store(_ value: Bool) { lock.lock(); stored = value; lock.unlock() }
+    }
+
+    /// A hold looked again without waiting in between.
+    private struct SpinningHold: Error, CustomStringConvertible {
+        let waits: Int, shortestSeconds: TimeInterval?
+        var description: String {
+            "the hold waited \(waits) times, the shortest \(shortestSeconds ?? -1) s, between looks"
+        }
     }
 
     private struct Session {
@@ -38,8 +61,7 @@ struct LiveJoinConnectBacklogTests {
 
         /// The cutter reads `pts` at clock `at`.
         func read(_ pts: Double, at: TimeInterval) {
-            clock.set(at)
-            provider.noteLiveReadHead(ptsSeconds: pts)
+            clock.set(at) { provider.noteLiveReadHead(ptsSeconds: pts) }
         }
 
         /// Segment `index` of the 2 s cadence finalizes.
@@ -66,6 +88,27 @@ struct LiveJoinConnectBacklogTests {
         /// Until the gate has either served or decided to hold.
         func awaitDecision() async throws {
             try await waitFor { result.value != nil || provider.firstServeHeldForConnectBacklog }
+        }
+
+        /// Until the gate has served, or has judged what it was last given and still holds: two more
+        /// looks, since the first may have begun before that. A gate that waits has asked for a wait
+        /// between those two, so none means it spins.
+        func awaitLook() async throws {
+            // In this order, so that a wait after the first of the two looks is never in `waited`.
+            let waited = provider.connectBacklogLookWaits.count
+            let checked = provider.connectBacklogHoldCheckCount
+            try await waitFor { result.value != nil || provider.connectBacklogHoldCheckCount > checked + 1 }
+            guard result.value == nil, provider.connectBacklogLookWaits.count == waited else { return }
+            try await failSpinningHold(waits: 0, shortestSeconds: nil)
+        }
+
+        /// Fails a test whose hold spins. A spinning gate keeps its lock, so the next cut and the cleanup
+        /// would wait on it for good, and no time limit ends that. Past the bound the hold ends and the
+        /// gate serves, which lets the test finish.
+        func failSpinningHold(waits: Int, shortestSeconds: TimeInterval?) async throws {
+            clock.set(clock.now + LiveEdgePolicy.connectBacklogMaximumHoldSeconds + 1)
+            try await waitFor { result.value != nil }
+            throw SpinningHold(waits: waits, shortestSeconds: shortestSeconds)
         }
 
         /// What the engine does next: it asks for the placement, the item attaches, and AVPlayer loads
@@ -135,27 +178,54 @@ struct LiveJoinConnectBacklogTests {
         s.read(pts, at: 1_000 + pts)
     }
 
-    /// A parked gate fed a backlog at a steady `rate`: segments of `durations` finalize as the reads
-    /// pass their ends, which land on the last read, with nothing read past them. Returns once the gate
-    /// has served or decided to hold.
-    private func paced(_ rate: Double, segments durations: [Double], dvr: Double = 1800) async throws -> Session {
-        let s = session(dvr: dvr)
-        try await s.park()
-        let end = durations.reduce(0, +)
+    /// The read times of `land`: every 50 ms from the first read through `end`, and `extra`.
+    private func every50ms(through end: TimeInterval, and extra: TimeInterval? = nil) -> [TimeInterval] {
+        let steps = (0...Int((end / 0.05).rounded())).map { Double($0) * 0.05 }
+        return (steps + [extra].compactMap { $0 }).sorted()
+    }
+
+    /// Feeds a parked gate a source that has read `pts(t)` seconds of media `t` seconds after its first
+    /// read, at each of `times`. The segments of `durations` finalize as the reads pass their ends, and
+    /// from the second one on the gate judges every step before the next. Returns the time of the step
+    /// it served at, nil if it still holds after the last one.
+    ///
+    /// The gate can look at any moment of a step, so the order matters. The clock moves with the read, and
+    /// the second segment, which admits the window, comes after both: the hold starts at that step's
+    /// time. Later segments come before the read. A look in between then sees at most too much media for
+    /// its time, never too little, and only the look after the step ends a hold.
+    private func land(_ s: Session, segments durations: [Double], at times: [TimeInterval],
+                      pts: (TimeInterval) -> Double) async throws -> TimeInterval? {
         var cut = 0, finalized = 0.0
-        var step = 0
-        while Double(step) * 0.05 * rate < end {
-            let pts = Double(step) * 0.05 * rate
-            s.read(pts, at: 1_000 + Double(step) * 0.05)
-            while cut < durations.count - 1, pts >= finalized + durations[cut] {
-                finalized += durations[cut]; s.cut(duration: durations[cut]); cut += 1
+        func passed(at time: TimeInterval) -> [Double] {
+            let first = cut
+            while cut < durations.count, pts(time) + 1e-9 >= finalized + durations[cut] {
+                finalized += durations[cut]; cut += 1
             }
-            step += 1
+            return Array(durations[first..<cut])
         }
-        s.read(end, at: 1_000 + end / rate)
-        while cut < durations.count { s.cut(duration: durations[cut]); cut += 1 }
-        try await s.awaitDecision()
-        return s
+        for time in times {
+            if cut >= 2 {
+                for duration in passed(at: time) { s.cut(duration: duration) }
+                s.read(pts(time), at: 1_000 + time)
+                try await s.awaitLook()
+            } else {
+                s.read(pts(time), at: 1_000 + time)
+                // On a thread of their own: the gate can see the second segment before its append has the
+                // gate's lock, and one that spins from there on would keep that append waiting.
+                let passed = passed(at: time), landed = WaitResult()
+                Thread.detachNewThread {
+                    for duration in passed { s.cut(duration: duration) }
+                    landed.store(true)
+                }
+                if cut >= 2 {
+                    try await s.awaitDecision()
+                    try await s.awaitLook()
+                }
+                try await waitFor { landed.value != nil }
+            }
+            if s.result.value != nil { return time }
+        }
+        return nil
     }
 
     /// Ends a hold on the manual clock, past its bound, and waits for the serve.
@@ -186,12 +256,7 @@ struct LiveJoinConnectBacklogTests {
         }
         let looks = s.provider.connectBacklogLookWaits
         if looks.count < 2 || looks.shortestSeconds != VideoSegmentProvider.graceReadHeadPollSeconds {
-            // A spinning gate keeps its lock, so the cuts below and the cleanup would wait on it for
-            // good. Past the bound the hold ends and the gate serves, which lets the test finish.
-            s.clock.set(1_000.01 + LiveEdgePolicy.connectBacklogMaximumHoldSeconds + 1)
-            try await waitFor { s.result.value != nil }
-            Issue.record("the hold waited \(looks.count) times, the shortest \(looks.shortestSeconds ?? -1) s, between looks")
-            return
+            try await s.failSpinningHold(waits: looks.count, shortestSeconds: looks.shortestSeconds)
         }
 
         landRestOfBurst(s)
@@ -262,87 +327,227 @@ struct LiveJoinConnectBacklogTests {
         #expect(fast.result.value == true)
     }
 
+    @Test("A backlog whose connection is still speeding up is waited for, though its first half second reads slow")
+    func speedingUpBacklogIsHeld() async throws {
+        // A real IPTV channel: two segments, 3.07 s, in 0.53 s (5.8x), then 24 s in by 1.7 s. Judged on
+        // that first half second the bound buys 8.7 s, short of a 9 s holdback, and the session started
+        // at the window's head, 14 s behind.
+        let s = session()
+        defer { s.close() }
+        try await s.park()
+        let slowEnd = 3.07 / 5.8
+        let pts = { (time: TimeInterval) -> Double in
+            if time <= slowEnd { return 5.8 * time }
+            if time <= 1.7 { return 3.07 + (24 - 3.07) * (time - slowEnd) / (1.7 - slowEnd) }
+            return 24 + (time - 1.7)
+        }
+        let served = try #require(try await land(s, segments: [1.07] + Array(repeating: 2, count: 11),
+                                                 at: every50ms(through: 2.1, and: slowEnd), pts: pts))
+        #expect(served > 1.7, "served after \(served) s: the backlog had not landed")
+        let placement = try #require(s.loadFirstPlaylist())
+        #expect(placement.holdBackMilliseconds == 9_000)
+        #expect(placement.joinsPastHead, "AVPlayer starts a holdback behind the newest segment, past the head")
+    }
+
+    @Test("A real channel's backlog, with a short first segment and chunks 0.15 s apart, is waited for")
+    func recordedBacklogIsHeld() async throws {
+        // The cut times and segment lengths of an IPTV channel's log. Its first two segments read 8x,
+        // and it started 5.5 s behind. The first read is taken at the moment the gate was entered.
+        let durations = [0.801, 2.502, 1.535, 0.968, 2.102, 2.502, 2.903, 2.503, 2.502]
+        let cutTimes = [0.25, 0.41, 0.55, 0.55, 0.56, 0.71, 0.72, 0.85, 0.86]
+        let ends = durations.reduce(into: [Double]()) { $0.append(($0.last ?? 0) + $1) }
+        let s = session()
+        defer { s.close() }
+        try await s.park()
+        let served = try await land(s, segments: durations, at: [0] + Array(Set(cutTimes)).sorted()) { time in
+            zip(cutTimes, ends).filter { $0.0 <= time }.last?.1 ?? 0
+        }
+        #expect(served == nil, "served after \(served ?? 0) s, while the backlog was landing")
+        // The next chunk came 0.66 s later: the source reads calm before that, and the gate serves.
+        s.clock.set(1_001.12)
+        try await s.awaitLook()
+        #expect(s.result.value == true)
+        let placement = try #require(s.loadFirstPlaylist())
+        #expect(placement.holdBackMilliseconds == 12_000)
+        #expect(placement.joinsPastHead)
+    }
+
+    @Test("A steady link that is too slow is judged after a full second of reads, not before")
+    func slowLinkIsJudgedAfterAFullSecond() async throws {
+        // 3x on 1 s GOPs: the first two are in after 0.67 s. The bound buys two more than the second one
+        // needs, 5 s past the head at most, short of the 6 s holdback.
+        let s = session()
+        defer { s.close() }
+        try await s.park()
+        let served = try await land(s, segments: Array(repeating: 1, count: 6),
+                                    at: every50ms(through: 1.5, and: 2.0 / 3)) { 3 * $0 }
+        #expect(served == 1.0)
+        #expect(s.result.value == true)
+        let placement = try #require(s.loadFirstPlaylist())
+        #expect(!placement.joinsPastHead)
+    }
+
+    @Test("On uneven segments the slow-link check holds exactly for what the bound can reach")
+    func slowLinkOnUnevenSegments() async throws {
+        // The first two segments, 3.3 s, admit the window, and the bound is 1.5 s later. At `rate` x that
+        // reads 3.3 + 1.5 x rate, of which the 0.8 s head and one open segment of up to 2.5 s do not
+        // count. So 8x reaches the 12 s holdback. Counted at the 0.8 s segment, neither rate comes near.
+        let segments = [0.8, 2.5, 1.5, 1.0, 2.1, 2.35, 2.5, 2.5]
+        let above = session()
+        defer { above.close() }
+        try await above.park()
+        let early = try await land(above, segments: segments, at: every50ms(through: 1.9, and: 3.3 / 8.05)) { 8.05 * $0 }
+        #expect(early == nil, "served after \(early ?? 0) s")
+        try await endHold(above)
+        let reached = try #require(above.loadFirstPlaylist())
+        #expect(reached.holdBackMilliseconds == 12_000)
+        #expect(reached.joinsPastHead)
+
+        let below = session()
+        defer { below.close() }
+        try await below.park()
+        let served = try await land(below, segments: segments, at: every50ms(through: 1.9, and: 3.3 / 7.95)) { 7.95 * $0 }
+        #expect(served == 1.0)
+        // What the bound would have had: 15.2 s read, so the segment that ends at 12.75 s is the last one.
+        for duration in [2.35, 2.5] { below.cut(duration: duration) }
+        let short = try #require(below.loadFirstPlaylist())
+        #expect(short.entryCount == 7)
+        #expect(!short.joinsPastHead, "the wait would have started from the same head, later")
+    }
+
+    @Test("An origin remembered as bursting is judged on the holdback its unit will be served")
+    func slowLinkOfARememberedBurst() async throws {
+        // The 8.05x link above, which reaches the 12 s holdback. A 10 s unit raises that to 16 s at the
+        // seal, and all the bound can read is 15.4 s: a wait would start from the same head, later.
+        let segments = [0.8, 2.5, 1.5, 1.0, 2.1, 2.35, 2.5, 2.5]
+        let times = every50ms(through: 1.9, and: 3.3 / 8.05)
+        let ordinary = session()
+        defer { ordinary.close() }
+        ordinary.provider.armBurstJoin(origin: nil, probes: false)
+        try await ordinary.park()
+        let early = try await land(ordinary, segments: segments, at: times) { 8.05 * $0 }
+        #expect(early == nil, "served after \(early ?? 0) s")
+        try await endHold(ordinary)
+
+        let origin = "http://burst-\(UUID().uuidString.lowercased()):80"
+        LiveSourceCadenceMemory.shared.record(.bursts(10), for: origin)
+        let remembered = session()
+        defer { remembered.close() }
+        remembered.provider.armBurstJoin(origin: origin, probes: true)
+        #expect(remembered.provider.burstProbeArmed)
+        try await remembered.park()
+        let served = try await land(remembered, segments: segments, at: times) { 8.05 * $0 }
+        #expect(served == 1.0)
+        if served == nil { return try await endHold(remembered) }
+        // What the bound would have had: 15.375 s read, so the segment that ends at 15.25 s is the last.
+        for duration in [2.35, 2.5, 2.5] { remembered.cut(duration: duration) }
+        let short = try #require(remembered.loadFirstPlaylist())
+        #expect(short.entryCount == 8)
+        #expect(short.holdBackMilliseconds == 16_000)
+        #expect(!short.joinsPastHead, "the wait would have started from the same head, later")
+    }
+
+    @Test("A slow source that delivers in chunks is judged after a full second too, gaps included")
+    func chunkedSlowLinkIsJudgedAfterAFullSecond() async throws {
+        // 0.66 s of media every 0.22 s: 3x on 1 s GOPs, too slow for the 6 s holdback. The gate looks
+        // between two chunks, where the readings of the last second span only 0.82 s.
+        let s = session()
+        defer { s.close() }
+        try await s.park()
+        let served = try await land(s, segments: [1, 1], at: [0, 0.22, 0.44, 0.66, 0.88]) { 3 * $0 }
+        #expect(served == nil)
+        s.clock.set(1_000.99)
+        try await s.awaitLook()
+        #expect(s.result.value == nil)
+        s.clock.set(1_001.04)
+        try await s.awaitLook()
+        #expect(s.result.value == true)
+        try await endHold(s)
+    }
+
     @Test("The slow-link check counts the whole segments the bound can finalize, on top of the finalized depth")
     func slowLinkCountsWholeSegments() async throws {
-        /// Two finalized 2 s segments read at a steady `rate`, ending `open` seconds into the third.
-        func twoSegments(_ rate: Double, open: Double = 0) async throws -> Session {
-            let s = session()
+        /// 2 s segments read at a steady `rate` for a full second: when the gate served, nil if it holds.
+        func fullSecond(_ s: Session, _ rate: Double) async throws -> TimeInterval? {
             try await s.park()
-            let end = 4 + open
-            var cutFirst = false
-            var step = 0
-            while Double(step) * 0.05 * rate < end {
-                let pts = Double(step) * 0.05 * rate
-                s.read(pts, at: 1_000 + Double(step) * 0.05)
-                if !cutFirst, pts >= 2 { s.cut(0); cutFirst = true }
-                step += 1
-            }
-            s.read(end, at: 1_000 + end / rate)
-            if !cutFirst { s.cut(0) }
-            s.cut(1)
-            try await s.awaitDecision()
-            return s
+            return try await land(s, segments: [2, 2], at: every50ms(through: 1, and: 4 / rate)) { rate * $0 }
         }
-        // 5x, nothing read into the third segment: 7.5 s more by the bound finalizes three segments,
-        // 8 s past the head, short of the 9 s holdback. Counting the open segment would hold for nothing.
-        let five = try await twoSegments(5)
+        // 5x: two segments after 0.8 s, and 1 s into the third after the full second. 6.5 s more by the
+        // bound finalizes three, 8 s past the head, short of the 9 s holdback. Counting the open segment
+        // would hold on for nothing.
+        let five = session()
         defer { five.close() }
+        #expect(try await fullSecond(five, 5) == 1.0)
         #expect(five.result.value == true)
-        #expect(!five.provider.firstServeHeldForConnectBacklog)
 
-        // 5.5x: 8.25 s more finalizes four, 10 s past the head. Taking a whole GOP off what is read
-        // would call that 8.25 s and serve a backlog the hold can still move.
-        let fiveAndAHalf = try await twoSegments(5.5)
+        // 5.5x: 1.5 s into the third segment, and 6.75 s more finalizes four, 10 s past the head. Taking a
+        // whole GOP off what is read would call that 8.25 s and serve a backlog the hold can still move.
+        let fiveAndAHalf = session()
         defer { fiveAndAHalf.close() }
-        #expect(fiveAndAHalf.result.value == nil)
+        #expect(try await fullSecond(fiveAndAHalf, 5.5) == nil)
         #expect(fiveAndAHalf.provider.firstServeHeldForConnectBacklog)
-        fiveAndAHalf.clock.set(1_010 + LiveEdgePolicy.connectBacklogMaximumHoldSeconds)
-        try await waitFor { fiveAndAHalf.result.value != nil }
+        try await endHold(fiveAndAHalf)
 
-        // 5x again, 1.75 s into the third segment: 9.25 s by the bound finalizes four. Holds.
-        let ahead = try await twoSegments(5, open: 1.75)
+        // 5x again, first asked 1.75 s into the third segment, after 1.15 s: 9.25 s by the bound finalizes
+        // four. Holds.
+        let ahead = session()
         defer { ahead.close() }
+        try await ahead.park()
+        for time in every50ms(through: 1.15) {
+            ahead.read(5 * time, at: 1_000 + time)
+            if time == 0.4 { ahead.cut(0) }
+        }
+        ahead.cut(1)
+        try await ahead.awaitDecision()
+        try await ahead.awaitLook()
         #expect(ahead.result.value == nil)
         #expect(ahead.provider.firstServeHeldForConnectBacklog)
-        ahead.clock.set(1_010 + LiveEdgePolicy.connectBacklogMaximumHoldSeconds)
-        try await waitFor { ahead.result.value != nil }
+        try await endHold(ahead)
     }
 
     @Test("The slow-link check judges depth as the playlist prints it, the way AVPlayer places the item")
     func slowLinkJudgesPrintedDepth() async throws {
-        // Two GOPs of 0.99999 s at 3.5x, nothing read past them: 5.25 s more by the bound finalizes five,
-        // so six entries follow the head. Raw that is 5.99994 s, short of the 6 s holdback, but each
-        // prints as 1.000, which reaches it, and AVPlayer then places the item past the head. So the
-        // gate holds.
-        let reaches = try await paced(3.5, segments: [0.99999, 0.99999])
+        // GOPs of 0.99999 s at 3.5x, two of them in after 0.57 s and three after the full second. 3.75 s
+        // more by the bound finalizes four, so six entries follow the head. Raw that is 5.99994 s, short of
+        // the 6 s holdback, but each prints as 1.000, which reaches it, and AVPlayer then places the item
+        // past the head. So the gate holds.
+        func fullSecond(_ s: Session, _ gop: Double) async throws -> TimeInterval? {
+            try await s.park()
+            return try await land(s, segments: [gop, gop, gop], at: every50ms(through: 1, and: 2 * gop / 3.5)) { 3.5 * $0 }
+        }
+        let reaches = session()
         defer { reaches.close() }
-        #expect(reaches.result.value == nil)
+        #expect(try await fullSecond(reaches, 0.99999) == nil)
         #expect(reaches.provider.firstServeHeldForConnectBacklog)
-        for _ in 0..<5 { reaches.cut(duration: 0.99999) }
+        for _ in 0..<4 { reaches.cut(duration: 0.99999) }
         try await endHold(reaches)
         #expect(reaches.result.value == true)
         let placement = try #require(reaches.loadFirstPlaylist())
         #expect(placement.entryCount == 7)
         #expect(placement.holdBackMilliseconds == 6_000)
-        #expect(placement.joinsPastHead, "the five cuts the hold waited for move the start")
+        #expect(placement.joinsPastHead, "the cuts the hold waited for move the start")
 
         // Just below: 0.9994 s GOPs print as 0.999, and six of them are 5.994 s. The hold cannot move the
-        // start, so the gate serves at once.
-        let under = try await paced(3.5, segments: [0.9994, 0.9994])
+        // start, so the gate serves once it has read for a full second.
+        let under = session()
         defer { under.close() }
+        #expect(try await fullSecond(under, 0.9994) == 1.0)
         #expect(under.result.value == true)
-        #expect(!under.provider.firstServeHeldForConnectBacklog)
     }
 
     @Test("A backlog that slides a short DVR window is held, though it adds less than the holdback")
     func slowLinkCountsASlide() async throws {
-        // A 5 s DVR window on 0.72 s GOPs lists eight segments, its minimum. At 3.5x the bound buys
-        // 5.25 s more, seven cuts: nine segments, so the window slides and its head moves toward the
-        // live point. The depth after the head would be 5.76 s, short of the 6 s holdback, so the slide
-        // is all the hold buys. Sized on the configured 0.5 s cut target instead of the observed
-        // cadence, the window would list ten.
-        let s = try await paced(3.5, segments: [0.72, 0.72], dvr: 5)
+        // A 5 s DVR window on 0.72 s GOPs lists eight segments, its minimum. At 3.5x four are in after a
+        // full second, and the bound buys five more cuts: nine segments, so the window slides and its head
+        // moves toward the live point. The depth after the head would be 5.76 s, short of the 6 s holdback,
+        // so the slide is all the hold buys. Sized on the configured 0.5 s cut target instead of the
+        // observed cadence, the window would list ten.
+        let s = session(dvr: 5)
         defer { s.close() }
+        try await s.park()
+        let served = try await land(s, segments: Array(repeating: 0.72, count: 4),
+                                    at: every50ms(through: 1, and: 1.44 / 3.5)) { 3.5 * $0 }
+        #expect(served == nil)
         #expect(s.result.value == nil)
         #expect(s.provider.firstServeHeldForConnectBacklog)
         try await endHold(s)
@@ -351,23 +556,19 @@ struct LiveJoinConnectBacklogTests {
 
     @Test("A backlog that arrives in chunks is judged on its pace over the last second, not between chunks")
     func chunkedBacklogIsJudgedOnItsPace() async throws {
-        // 2 s of media every 0.2 s, and the gate looks 0.19 s after the last chunk. Over the 0.25 s calm
-        // window that reads 5.1x, still landing. Over the last second it reads 6.8x, which fills the
-        // window by the bound, so the hold goes on.
+        // 1.4 s of media every 0.2 s, and the gate looks 0.19 s after the chunk that ends a full second.
+        // Over the 0.25 s calm window that reads 3.6x, still landing, and too slow for the 9 s holdback.
+        // Over the last second it reads 5.7x, which fills the window by the bound, so the hold goes on.
         let s = session()
         defer { s.close() }
         try await s.park()
-        s.read(0, at: 1_000.0)
-        s.read(2, at: 1_000.2)
-        s.cut(0)
-        s.read(4, at: 1_000.4)
-        s.clock.set(1_000.59)
-        s.cut(1)
-        try await s.awaitDecision()
+        let served = try await land(s, segments: [2, 2, 2], at: [0, 0.2, 0.4, 0.6, 0.8, 1.0]) { 7 * $0 }
+        #expect(served == nil)
+        s.clock.set(1_001.19)
+        try await s.awaitLook()
         #expect(s.result.value == nil)
         #expect(s.provider.firstServeHeldForConnectBacklog)
-        s.clock.set(1_000.59 + LiveEdgePolicy.connectBacklogMaximumHoldSeconds + 1)
-        try await waitFor { s.result.value != nil }
+        try await endHold(s)
     }
 
     @Test("A backlog still landing when the hold reaches its bound is served as it stands")
@@ -926,6 +1127,14 @@ struct LiveJoinConnectBacklogTests {
         #expect(!canMove(6, shortest: 1_000, longest: 3),
                 "uneven GOPs count the fewest cuts (three, one per 3 s) at the shortest length: 5 s past the head")
         #expect(canMove(6, finalized: 6_000, shortest: 1_000, longest: 3), "6 s finalized and three cuts of at least 1 s")
+        // The same GOPs by media: 7.05 s more leaves at most 3 s open, so 4.05 s of it finalizes.
+        #expect(canMove(4.7, finalized: 5_000, shortest: 800, longest: 3), "5 s finalized and 4.05 s more")
+        #expect(!canMove(4.6, finalized: 5_000, shortest: 800, longest: 3), "3.9 s more is short")
+        #expect(!canMove(4.7, finalized: 5_000, open: 4, shortest: 800, longest: 3, holdBack: 13_000),
+                "an open segment already longer than the longest one may still be the open one at the bound")
+        // 5 s of finalized media prints as little as 4.995 s, in ten 0.4995 s entries at worst.
+        #expect(!canMove(4.5, finalized: 4_000, open: 0.25, shortest: 500, longest: 2), "8.995 s printed at worst")
+        #expect(canMove(4.5, finalized: 4_000, open: 0.26, shortest: 500, longest: 2), "9.004 s printed at worst")
         // A window at its eight-segment minimum on 0.72 s GOPs: seven more cuts slide it, though the depth
         // they add (5.76 s after the head) stays short of a 6 s holdback. A ten-segment window would not slide.
         #expect(canMove(3.5, window: 8, finalized: 720, shortest: 720, longest: 0.72, holdBack: 6_000),
@@ -960,6 +1169,18 @@ struct LiveJoinConnectBacklogTests {
         chunked.note(ptsSeconds: 10, at: 200)
         chunked.note(ptsSeconds: 11, at: 200.02)
         #expect(chunked.rateSinceSample(olderThan: 0.5, now: 200.6) == 0)
+    }
+
+    @Test("The read head knows how long it has been reading, past the second of readings it keeps")
+    func secondsReadingCountFromTheFirstRead() {
+        var head = LiveReadHead()
+        #expect(head.secondsReading(now: 100) == 0)
+        head.note(ptsSeconds: 10, at: 100)
+        head.note(ptsSeconds: 14, at: 101.5)
+        #expect(head.secondsReading(now: 101.75) == 1.75, "a gap longer than the readings kept")
+        // A timestamp jump back drops the readings, and a rate over the new ones is as young as they are.
+        head.note(ptsSeconds: 2, at: 102)
+        #expect(head.secondsReading(now: 102.5) == 0.5)
     }
 
     @Test("AVPlayer joins past the playlist head once the entries after it hold the holdback, as printed")
