@@ -8830,6 +8830,7 @@ public final class AetherEngine: ObservableObject {
             // re-issued seek for a bounded number of windows rather than reverting to the old position.
             var reanchored = false
             var postReanchorWaits = 0
+            let seekIssuedAt = ContinuousClock.now
             var landed = await nativeHost?.seek(to: clockTarget,
                                                 deadlineSeconds: Self.nativeSeekReconcileBudgetSeconds) ?? true
             deadlineLoop: while !landed {
@@ -8924,6 +8925,23 @@ public final class AetherEngine: ObservableObject {
                         + "(rendered=\(String(format: "%.2f", avpReal))s "
                         + "target=\(String(format: "%.2f", clockTarget))s "
                         + "\(seekIsForward ? "fwd" : "back")); finalizing without re-seek",
+                        category: .engine
+                    )
+                    landed = true
+                    break deadlineLoop
+                }
+                let lateAudio = nativeVideoSession?.lateAudioStart(before: clockTarget)
+                if !seekIsForward, let landing = Self.lateAudioStartLanding(
+                    completedAt: host.latestSeekCompletionSeconds, rendered: avpReal,
+                    target: clockTarget, start: lateAudio, renderedAtSeekStart: renderedAtSeekStart,
+                    playedSinceSeek: Self.seconds(of: seekIssuedAt.duration(to: .now)) * Double(desiredRate ?? 1)) {
+                    EngineLog.emit(
+                        "[AetherEngine] seek landed where the audio track begins "
+                        + "(landed=\(String(format: "%.2f", landing))s "
+                        + "rendered=\(String(format: "%.2f", avpReal))s "
+                        + "target=\(String(format: "%.2f", clockTarget))s "
+                        + "audioStart=\(String(format: "%.2f", lateAudio?.audioSeconds ?? .nan))s); no seek lands earlier, "
+                        + "finalizing without re-seek",
                         category: .engine
                     )
                     landed = true
@@ -9276,6 +9294,52 @@ public final class AetherEngine: ObservableObject {
     ) -> Bool {
         guard rendered.isFinite else { return false }
         return forward ? rendered >= target - tolerance : rendered <= target + tolerance
+    }
+
+    /// Pure decision: has a backward seek to a point before the selected audio track's first frame landed
+    /// where that track begins? AVPlayer does not land a seek where only the picture has media, so a seek
+    /// to 0 on a track that starts at 16.91 s completes at 16.91 s, and the exact landing rule reads a miss.
+    ///
+    /// `start` is a late audio start one of the session's producers measured. It answers for the target only
+    /// when that producer's video reaches back to it. A playhead at the audio start is a landing wherever it stood before the seek,
+    /// since no seek lands earlier. Past the audio start it must also have left its pre-seek position, and lies
+    /// at most `playedSinceSeek` further on.
+    nonisolated static func seekLandedAtLateAudioStart(
+        rendered: Double,
+        target: Double,
+        start: HLSSegmentProducer.LateAudioStart?,
+        renderedAtSeekStart: Double,
+        playedSinceSeek: Double,
+        tolerance: Double = HLSSegmentProducer.LateAudioStart.minimumGapSeconds
+    ) -> Bool {
+        guard let start, rendered.isFinite, target.isFinite else { return false }
+        guard start.covers(target, tolerance: tolerance) else { return false }
+        if abs(rendered - start.audioSeconds) <= tolerance { return true }
+        guard !renderedAtSeekStart.isFinite || abs(rendered - renderedAtSeekStart) > tolerance else { return false }
+        return rendered > start.audioSeconds
+            && rendered <= start.audioSeconds + tolerance + max(0, playedSinceSeek)
+    }
+
+    /// The position that proves `seekLandedAtLateAudioStart`, nil when none does. AVPlayer's own completion is
+    /// asked first: it runs before the periodic observer moves `rendered` off the pre-seek frame, and on that
+    /// frame alone the first pass of the deadline loop would seek a second time.
+    nonisolated static func lateAudioStartLanding(
+        completedAt: Double?,
+        rendered: Double,
+        target: Double,
+        start: HLSSegmentProducer.LateAudioStart?,
+        renderedAtSeekStart: Double,
+        playedSinceSeek: Double
+    ) -> Double? {
+        [completedAt, rendered].compactMap { $0 }.first {
+            seekLandedAtLateAudioStart(rendered: $0, target: target, start: start,
+                                       renderedAtSeekStart: renderedAtSeekStart, playedSinceSeek: playedSinceSeek)
+        }
+    }
+
+    nonisolated static func seconds(of duration: Duration) -> Double {
+        let parts = duration.components
+        return Double(parts.seconds) + Double(parts.attoseconds) / 1e18
     }
 
     /// Deprecated alias. The engine clock is now unified onto source PTS; prefer `seek(to:)` in new code.

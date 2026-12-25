@@ -1097,7 +1097,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
     /// the host-facing stop only, so an internal reload, a reroute or a failed session never parks.
     var parksSegmentsAtStop = false
     /// A parked session this one matched on its key, until the segment plan decides.
-    private var parkedCandidate: ParkedSegmentSession?
+    var parkedCandidate: ParkedSegmentSession?
     /// AE#1095: this session's file when its cue prewarm left no usable index (or was skipped on a
     /// parked session's word) and the plan fell back to the uniform stride. Travels with a park.
     private(set) var unindexedSource: ParkedSegmentSession.UnindexedSource?
@@ -3843,6 +3843,33 @@ public final class HLSVideoEngine: @unchecked Sendable {
     var objectAudioActivity: ObjectAudioActivity? { subsystemSnapshot().audioBridge?.objectAudioActivity }
     var lastAVGapMs: Double { subsystemSnapshot().producer?.lastAVGapMs ?? 0 }
 
+    /// The late audio starts this session's producers measured. They outlive the producer: a restart further
+    /// on replaces the one that opened at the head while its segments stay in the cache, and a seek back into
+    /// them still lands where the audio begins. An audio track change builds a new session, so none carries over.
+    /// A parked session hands them on with its segments (AE#1095). Its key includes the audio track.
+    private var lateAudioStarts: [HLSSegmentProducer.LateAudioStart] = []  // guarded by anchorShiftLock
+
+    func lateAudioStart(before target: Double) -> HLSSegmentProducer.LateAudioStart? {
+        anchorShiftLock.lock()
+        defer { anchorShiftLock.unlock() }
+        return lateAudioStarts.first { $0.covers(target) }
+    }
+
+    private func noteLateAudioStart(_ start: HLSSegmentProducer.LateAudioStart, producerEpoch: UInt64) {
+        anchorShiftLock.lock()
+        defer { anchorShiftLock.unlock() }
+        guard installedProducerEpoch == producerEpoch else { return }
+        // Two producers can open before the same audio frame. The one whose picture began earlier answers
+        // for more targets.
+        if let known = lateAudioStarts.firstIndex(where: {
+            abs($0.audioSeconds - start.audioSeconds) <= HLSSegmentProducer.LateAudioStart.minimumGapSeconds
+        }) {
+            if start.videoSeconds < lateAudioStarts[known].videoSeconds { lateAudioStarts[known] = start }
+        } else {
+            lateAudioStarts.append(start)
+        }
+    }
+
     /// Current route-aware cache contract. Byte fields come from the cache ledger, not segment-count
     /// estimates. The close-completion snapshot is also delivered through
     /// `onSessionCacheStatusChanged` because the cache object is intentionally detached at stop.
@@ -4432,6 +4459,9 @@ public final class HLSVideoEngine: @unchecked Sendable {
         let p = producer
         producer = nil
         liveRecoveryProducer = nil
+        anchorShiftLock.lock()
+        lateAudioStarts = []
+        anchorShiftLock.unlock()
         let s = server
         server = nil
         let c = cache
@@ -4833,6 +4863,9 @@ public final class HLSVideoEngine: @unchecked Sendable {
             // A replaced producer's holes sit on its own shift.
             guard let self, self.isInstalledProducer(producerEpoch) else { return }
             self.noteDamagedStretch(fromItemSeconds: from, toItemSeconds: to)
+        }
+        prod.onLateAudioStart = { [weak self] start in
+            self?.noteLateAudioStart(start, producerEpoch: producerEpoch)
         }
         prod.onVideoShiftKnown = { [weak self] shiftPts, firstItemTfdtPts, normalizationShiftPts in
             self?.handleVideoShiftKnown(
@@ -6685,6 +6718,7 @@ extension HLSVideoEngine {
         let plan: [Segment]
         let epochAxis: EpochAxisTable
         let playlistShiftSeconds: Double
+        let lateAudioStarts: [HLSSegmentProducer.LateAudioStart]
         let subtitles: SubtitlePacketStore
         /// Asked at the parking itself, after the pump read its last packet.
         let closedCaptions: (@Sendable () -> ClosedCaptionHarvest?)?
@@ -6701,9 +6735,11 @@ extension HLSVideoEngine {
         guard !plan.isEmpty else { return nil }
         anchorShiftLock.lock()
         let axis = epochAxisByIndex
+        let lateStarts = lateAudioStarts
         anchorShiftLock.unlock()
         return ParkingSnapshot(key: key, plan: plan, epochAxis: axis,
                                playlistShiftSeconds: playlistShiftSeconds,
+                               lateAudioStarts: lateStarts,
                                subtitles: subtitlePacketStore,
                                closedCaptions: closedCaptionHarvestForParking,
                                unindexedSource: unindexedSource,
@@ -6725,6 +6761,7 @@ extension HLSVideoEngine {
         snapshot.store.park(ParkedSegmentSession(
             key: snapshot.key, plan: snapshot.plan, segments: segments,
             epochAxis: snapshot.epochAxis, playlistShiftSeconds: snapshot.playlistShiftSeconds,
+            lateAudioStarts: snapshot.lateAudioStarts,
             subtitles: snapshot.subtitles, closedCaptions: snapshot.closedCaptions?(),
             unindexedSource: snapshot.unindexedSource,
             markerFD: directory.markerFD),
@@ -6770,6 +6807,9 @@ extension HLSVideoEngine {
         anchorShiftLock.lock()
         adoptedStartLead = (start, startLead)
         epochAxisByIndex = axis
+        // Nothing measures an adopted stretch again. One that runs on past the frontier counts too: the
+        // producer there finds the same first audio frame. One that begins at or past it is measured anew.
+        lateAudioStarts = parked.lateAudioStarts.filter { $0.videoSeconds < plan[frontier].startSeconds }
         anchorShiftLock.unlock()
         setPlaylistShiftSeconds(parked.playlistShiftSeconds)
         subtitlePacketStore.adoptContents(of: parked.subtitles)

@@ -421,6 +421,10 @@ final class NativeAVPlayerHost {
     /// uses this as authoritative presented-frame evidence when that publication wins the MainActor
     /// queue race against the resumed deadline continuation.
     private(set) var latestSeekRenderedTimePublished = false
+    /// Where AVPlayer completed the latest seek, on the item axis. nil while that seek is pending and after
+    /// an interrupted one. A completion away from the target leaves `renderedTime` on the old frame, so this
+    /// is the only position that says at once where such a seek ended.
+    private(set) var latestSeekCompletionSeconds: Double?
     /// AE#629: a mount whose item has not landed its mount seek yet. Until the landing AVPlayer reads
     /// first the target, then the start of the segment it decodes up from (12.00 s under a 15.97 s
     /// revive on the harness). Published, that second reading rewinds the playhead, and a
@@ -2941,6 +2945,7 @@ final class NativeAVPlayerHost {
         // AE#629: this seek's own landing publishes the clock from here on.
         mountSeekPending = false
         latestSeekRenderedTimePublished = false
+        latestSeekCompletionSeconds = nil
         let resumeGuard = SeekResumeGuard()
         return await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
             if let deadlineSeconds, deadlineSeconds > 0 {
@@ -2971,6 +2976,7 @@ final class NativeAVPlayerHost {
                         self.seekInFlight = false
                         if actual.isFinite {
                             self.currentTime = actual
+                            if finished { self.latestSeekCompletionSeconds = actual }
                             // #49: settle renderedTime so sourceTime settles immediately, BUT only when the
                             // landed frame is actually presented (playing or paused shows the target frame).
                             // #123: while still buffering toward the target (`waitingToPlayAtSpecifiedRate`)

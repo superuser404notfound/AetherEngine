@@ -1168,4 +1168,11 @@ final class DocumentedConstantsTests: XCTestCase {
         assertDocumented("feeds the new track's kept packets from 0.25 s past the clock", docs)
         assertDocumented("waits up to 10 s for it, on either software live route", docs)
     }
+
+    // MARK: - Seek before a late audio track (docs/api.md)
+
+    func testLateAudioStartGapMatchesDocumentation() throws {
+        XCTAssertEqual(HLSSegmentProducer.LateAudioStart.minimumGapSeconds, 0.75)
+        assertDocumented("first frame lies more than 0.75 s after the picture it was produced with", try documentation())
+    }
 }
