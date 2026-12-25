@@ -67,17 +67,17 @@ enum SubtitleImageOCR {
         return Locale.LanguageCode(raw).identifier(.alpha2) ?? raw
     }
 
-    /// Subtitle bitmaps are white glyphs with an outline on transparency; an opaque black
-    /// backing gives Vision stable contrast.
-    nonisolated static func flattenedOntoBlack(_ image: CGImage) -> CGImage? {
-        let w = image.width, h = image.height
-        guard w > 0, h > 0, let ctx = CGContext(
+    /// Subtitle bitmaps are white glyphs, usually with an outline, on transparency; an opaque
+    /// black backing, `border` pixels wider on each side, gives Vision stable contrast.
+    nonisolated static func flattenedOntoBlack(_ image: CGImage, border: Int = 0) -> CGImage? {
+        let w = image.width + 2 * border, h = image.height + 2 * border
+        guard image.width > 0, image.height > 0, let ctx = CGContext(
             data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
             space: CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
         ctx.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: 1))
         ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
-        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        ctx.draw(image, in: CGRect(x: border, y: border, width: image.width, height: image.height))
         return ctx.makeImage()
     }
 
@@ -139,24 +139,19 @@ enum SubtitleImageOCR {
 
     /// The two-level read over `reader`, which a test replaces to see what each level is given.
     nonisolated static func read(_ image: CGImage, language: String?, with reader: Reader) -> SubtitleRecognizedText {
-        guard let flat = flattenedOntoBlack(image) else {
+        guard let accurate = accurateCanvas(for: image) else {
             return SubtitleRecognizedText(lines: [], language: nil, level: accurateIsUnavailable ? .fast : .accurate)
         }
-        if !accurateIsUnavailable, let read = reader(flat, .accurate, language) {
-            return SubtitleRecognizedText(lines: recognizedLines(read.observations),
+        if !accurateIsUnavailable, let read = reader(accurate.image, .accurate, language) {
+            return SubtitleRecognizedText(lines: recognizedLines(accurate.onSource(read.observations)),
                                           language: read.pinned, level: .accurate)
         }
         markAccurateUnavailable()
-        // The fast reader cuts off glyphs at the picture's edge, so it reads a bordered copy.
-        let canvas = fastCanvas(for: image)
-        guard let read = reader(canvas?.image ?? flat, .fast, language) else {
+        let canvas = fastCanvas(for: image) ?? accurate
+        guard let read = reader(canvas.image, .fast, language) else {
             return SubtitleRecognizedText(lines: [], language: nil, level: .fast)
         }
-        let observations = read.observations.map { seen in
-            Observation(text: seen.text, confidence: seen.confidence,
-                        visionBox: canvas?.sourceBox(seen.visionBox) ?? seen.visionBox)
-        }
-        return SubtitleRecognizedText(lines: recognizedLines(observations),
+        return SubtitleRecognizedText(lines: recognizedLines(canvas.onSource(read.observations)),
                                       language: read.pinned, level: .fast)
     }
 

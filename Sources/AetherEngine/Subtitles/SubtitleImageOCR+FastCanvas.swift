@@ -1,17 +1,22 @@
 import CoreGraphics
 import Foundation
 
-// What Vision's `.fast` reader is given when the optional `.accurate` model is unavailable (#552).
+// What Vision's two readers are given. Both misread glyphs that touch the edge of the picture, and a
+// bitmap cue is cropped right up to its visible pixels.
 //
-// The fast text detector loses glyphs that touch the edge of the picture, and a Blu-ray PGS object is
-// cropped right up to its glyphs. Measured on macOS 27.2 with 576 rendered lines (6 fonts, 16 to 80
-// points, with and without an outline) cropped to their ink: 65 read back exactly as they were, 292
-// with the black border, 326 with the border and the enlargement, which helps the small sizes (36 of
-// 96 instead of 17 at 16 points). The accurate reader is given the picture as it is.
+// `.accurate` gets a plain black border. Measured on macOS 27.3 with 840 rendered lines (6 fonts, 16 to
+// 64 points, smooth and hard edges, with and without an outline) cropped to their visible pixels: 800
+// read back exactly without a border, 834 with 2 pixels, 840 with 4, 838 with 8. Hard-edged lines
+// without an outline went from 177 of 210 to 210.
+//
+// `.fast` stands in when the optional accurate model is unavailable (#552). Measured on macOS 27.2 with
+// 576 rendered lines (6 fonts, 16 to 80 points, with and without an outline) cropped to their ink: 65
+// read back exactly as they were, 292 with the black border, 326 with the border and the enlargement,
+// which helps the small sizes (36 of 96 instead of 17 at 16 points).
 extension SubtitleImageOCR {
 
     /// A flattened, padded copy of a subtitle bitmap and where the original sits in it.
-    struct FastCanvas {
+    struct Canvas {
         let image: CGImage
         /// Border on each side, in source pixels (before the upscale).
         let border: Int
@@ -30,12 +35,26 @@ extension SubtitleImageOCR {
             let maxY = min(max((box.maxY * paddedHeight - b) / h, 0), 1)
             return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
         }
+
+        func onSource(_ observations: [Observation]) -> [Observation] {
+            observations.map {
+                Observation(text: $0.text, confidence: $0.confidence, visionBox: sourceBox($0.visionBox))
+            }
+        }
+    }
+
+    /// The bitmap on opaque black with a border of 4 pixels, not enlarged. A bitmap too large to take
+    /// the border within 4096x2160 gets none. nil when no canvas can be made.
+    nonisolated static func accurateCanvas(for image: CGImage) -> Canvas? {
+        let border = image.width <= 4096 - 2 * 4 && image.height <= 2160 - 2 * 4 ? 4 : 0
+        guard let padded = flattenedOntoBlack(image, border: border) else { return nil }
+        return Canvas(image: padded, border: border, sourceWidth: image.width, sourceHeight: image.height)
     }
 
     /// The bitmap on opaque black with a border of 8 to 32 pixels, enlarged (at most 4x) until it is
     /// 160 pixels tall or 1024 wide, whichever comes first. A bitmap too large to take the border
     /// within 4096x2160 gets neither border nor enlargement. nil when no canvas can be made.
-    nonisolated static func fastCanvas(for image: CGImage) -> FastCanvas? {
+    nonisolated static func fastCanvas(for image: CGImage) -> Canvas? {
         guard image.width > 0, image.height > 0 else { return nil }
         let proposed = min(32, max(8, Int((Double(min(image.width, image.height)) * 0.4).rounded())))
         let border = image.width <= 4096 - 2 * proposed && image.height <= 2160 - 2 * proposed ? proposed : 0
@@ -55,6 +74,6 @@ extension SubtitleImageOCR {
         ctx.draw(image, in: CGRect(x: Double(border) * scale, y: Double(border) * scale,
                                    width: Double(image.width) * scale, height: Double(image.height) * scale))
         guard let padded = ctx.makeImage() else { return nil }
-        return FastCanvas(image: padded, border: border, sourceWidth: image.width, sourceHeight: image.height)
+        return Canvas(image: padded, border: border, sourceWidth: image.width, sourceHeight: image.height)
     }
 }
