@@ -12,6 +12,10 @@ the public-API contract.
 
 ### Added
 
+- **A host can read and observe the session's options (AE#1398, requested by @jihongboo).** `$sessionOptions` holds what
+  was requested and what last took effect, so a proposed change can be told from an applied one. Headers, keys and
+  subtitle URLs are left out. See [api.md › Reading the session's options](docs/api.md#reading-the-sessions-options).
+
 - **`FragmentedSegmentBoundarySource` is public.** A host that feeds an endless fragmented-MP4 live
   stream (a go2rtc `/live/mse` WebSocket, say) through `MediaSource.custom(reader, formatHint: "mp4")`
   can conform its reader to declare it forward-only and delivered one segment at a time. That clears
@@ -81,6 +85,14 @@ the public-API contract.
   `embeddedClosedCaptionPreference = .prefer608` for the old behaviour.
 
 ### Fixed
+
+- **`clock.progress` moves (AE#1400, reported by @jihongboo).** It was declared and documented but never written, so it stayed at 0. It is now
+  `currentTime / duration` from 0 to 1, and on live the place inside the DVR window.
+
+- **A source outage on the software path no longer swallows part of the film (AE#1401, reported by
+  @therealmutlusen).** When a seekable source
+  delivered nothing for longer than the read-ahead lasts, the clock ran on without sound or picture. It now stops
+  where the sound ends, reports `.rebuffering`, and goes on from there.
 
 - **A backward seek before a late-starting audio track lands where the track begins.** AVPlayer does not land a seek
   where only the picture has media, so a seek to 0 on an AC-3 dub whose first packet is at 16.91 s completed at 16.91 s.

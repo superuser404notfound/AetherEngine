@@ -540,6 +540,32 @@ This is safe because it only goes one way. `DecodePath` has no `.native`, so the
 - A rebuild that FAILS also throws what the rebuild threw, on both source shapes.
 - A rebuild superseded by a newer `load` or `stop` throws `CancellationError`, on both source shapes. That is not a failure: the newer load owns the session. Let it pass, as after a superseded `load()`.
 
+### Reading the session's options
+
+`$sessionOptions` publishes the options the current session runs on (AE#1398). It is read-only and nil without a session.
+
+| Field | Meaning |
+| --- | --- |
+| `requested` | what the session was last asked for |
+| `applied` | what it last came up on, nil until the first load of the title returned |
+| `isApplied` | whether `requested` has taken effect |
+
+What a reader or subscriber sees:
+
+| Moment | `requested` | `applied` | `isApplied` |
+| --- | --- | --- | --- |
+| before the first load, after `stop()`, after a cancelled load | `sessionOptions` is nil | | |
+| during a first load | the new options | nil | false |
+| after a load or rebuild returned | the options in force | the same | true |
+| during `reloadAtCurrentPosition(applying:)` | the proposal | the options before it | false |
+| the correction was refused | unchanged, nothing is published | unchanged | unchanged |
+| the rebuild failed | the proposal, which a retry with `reloadAtCurrentPosition()` uses | the last options that worked | false |
+
+- A value set on the running session (`setAudioDelay`, `setAudioShaping`, `setNormalizationGain`, `updateRequestHeaders`, the teletext page) is in both at once.
+- The engine writes some options itself. `nativeRemoteHLS` turns true when a URL proves to be a playlist, for example.
+- A change to `inverseTelecine` alone is kept for the next load, so `isApplied` stays false until then.
+- **Credentials are left out.** `httpHeaders` and `externalSubtitles` (their URLs can carry a token) are empty, `decryption` and `sourceDiagnosticsContext` are nil. So do not pass these values to `load()`. `isApplied` compares the full options, so it is also false while a rebuild for a new header runs.
+
 ### Rotating a credential without a rebuild
 
 **What the host must do:** when a bearer token is about to expire, call `updateRequestHeaders(_:)` with the new set. Subscribe to `sourceAuthorizationRefused` to renew as soon as the origin refuses one.
@@ -1333,7 +1359,7 @@ Time lives on `player.clock`, a separate `ObservableObject`, so its ~10 Hz ticks
 | `clock.$currentTime` | playback clock, the scrubber axis |
 | `clock.$sourceTime` | source PTS of the displayed frame; render subtitle overlays against this. On `nativeRemoteHLS` it is item time, corrected while possible; see [below](#sourcetime-on-nativeremotehls). |
 | `clock.$sourceTimeFollowsPicture` | whether `sourceTime` is known to follow the displayed frame. Always true except on `nativeRemoteHLS`, where it is true only while the lead has been measured since the last time jump (AE#616). |
-| `clock.$progress` | `currentTime / duration` |
+| `clock.$progress` | `currentTime / duration`, 0 to 1. 0 while the duration is unknown. On live it is the place inside `seekableLiveRange`, with 1 at its newest end, and 0 without a DVR window. |
 | `clock.$bufferedPosition` | source-axis position buffered ahead. Never below `currentTime`. While a native seek is pending, it is measured from the seek target (where `currentTime` already stands), not from the frame AVPlayer still shows. |
 | `clock.$liveEdgeTime`, `clock.$seekableLiveRange`, `clock.$behindLiveSeconds`, `clock.$isAtLiveEdge` | live-window surfaces. See [The rewind depth a live session really has](#the-rewind-depth-a-live-session-really-has). |
 | `$residentRanges` | where the loopback segment cache or software VOD packet cache holds picture right now, as disjoint ascending spans on the `currentTime` axis. See [Resident ranges](#resident-ranges). |

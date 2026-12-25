@@ -129,9 +129,9 @@ enum AudioLookaheadPolicy {
         return lead < underrunPauseLeadSeconds && sourceDry() ? .pauseForRebuffer : .none
     }
 
-    /// The shortest source wait `directLiveSourceWaitSeconds` hands out, so a clock that is already
+    /// The shortest source wait `sourceWaitSeconds` hands out, so a clock that is already
     /// under the underrun lead costs at most this many wakes a second until the pause lands.
-    static let directLiveMinimumWaitSeconds = 0.05
+    static let minimumSourceWaitSeconds = 0.05
 
     /// AE#1121: how long the ringless live loop may wait on an empty source before its clock reaches
     /// the underrun point. The loop is the only thread that can pause the clock, and an unbounded wait
@@ -139,17 +139,21 @@ enum AudioLookaheadPolicy {
     /// arrives: nothing can underrun while the clock stands (paused, held for a rebuffer, unarmed),
     /// while nothing here may pause it (background audio paces on its own renderer), or while no
     /// audio has been fed.
-    static func directLiveSourceWaitSeconds(
+    ///
+    /// AE#1401: the on-demand loop waits by the same rule. While its pause arm is shut it passes
+    /// `starvedLeadSeconds`, the lead that opens the arm, since waking earlier could pause nothing.
+    static func sourceWaitSeconds(
         clockArmed: Bool,
         clockRunning: Bool,
         lastFedAudioPTS: Double,
         clockSeconds: Double,
-        rate: Float
+        rate: Float,
+        pauseLeadSeconds: Double = underrunPauseLeadSeconds
     ) -> TimeInterval? {
         guard clockArmed, clockRunning, rate > 0,
               lastFedAudioPTS.isFinite, clockSeconds.isFinite else { return nil }
-        let untilUnderrun = (lastFedAudioPTS - clockSeconds - underrunPauseLeadSeconds) / Double(rate)
-        return max(untilUnderrun, directLiveMinimumWaitSeconds)
+        let untilUnderrun = (lastFedAudioPTS - clockSeconds - pauseLeadSeconds) / Double(rate)
+        return max(untilUnderrun, minimumSourceWaitSeconds)
     }
 
     /// Whether fed audio holds `targetLeadSeconds` over an armed clock: `decide`'s stop. No audio fed yet

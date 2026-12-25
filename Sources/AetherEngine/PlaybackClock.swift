@@ -9,7 +9,9 @@ public final class PlaybackClock: ObservableObject {
 
     /// ~10 Hz. On native HLS, AVPlayer item time folded onto the display axis. Live loopback
     /// retains its initial shift across source timestamp rollbacks.
-    @Published public internal(set) var currentTime: Double = 0
+    @Published public internal(set) var currentTime: Double = 0 {
+        didSet { updateProgress() }
+    }
 
     /// Source PTS of the currently displayed frame. On native, rides AVPlayer's rendered position;
     /// live loopback may differ from `currentTime` after a source timestamp rollback. During a seek
@@ -30,13 +32,30 @@ public final class PlaybackClock: ObservableObject {
     /// `sourceTime` can hold it while this is false instead of detecting seeks itself.
     @Published public internal(set) var sourceTimeFollowsPicture: Bool = true
 
-    @Published public internal(set) var progress: Float = 0
+    /// How far `currentTime` is through the title, 0 to 1. 0 while the duration is unknown. On live it is the
+    /// place inside `seekableLiveRange`, 1 at its newest end, and 0 without such a range.
+    @Published public private(set) var progress: Float = 0
+
+    /// The title's duration, 0 on live. Kept by the engine.
+    var titleSeconds: Double = 0 {
+        didSet { updateProgress() }
+    }
+
+    private func updateProgress() {
+        let span = seekableLiveRange ?? 0...max(0, titleSeconds.isFinite ? titleSeconds : 0)
+        let length = span.upperBound - span.lowerBound
+        let value = length > 0 && currentTime.isFinite
+            ? Float(min(max((currentTime - span.lowerBound) / length, 0), 1)) : 0
+        if value != progress { progress = value }
+    }
 
     /// Largest session-relative time reached on a live source. 0 when not live.
     @Published public internal(set) var liveEdgeTime: Double = 0
 
     /// DVR-seekable span on the session timeline. nil when DVR is disabled or not live.
-    @Published public internal(set) var seekableLiveRange: ClosedRange<Double>? = nil
+    @Published public internal(set) var seekableLiveRange: ClosedRange<Double>? = nil {
+        didSet { updateProgress() }
+    }
 
     @Published public internal(set) var isAtLiveEdge: Bool = false
 

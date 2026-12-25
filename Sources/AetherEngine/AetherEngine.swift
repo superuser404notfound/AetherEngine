@@ -704,7 +704,10 @@ public final class AetherEngine: ObservableObject {
 
     @Published public internal(set) var duration: Double = 0 {
         // AE#1236: the last chapter's fallback end follows the settled duration (see republishMediaChapters).
-        didSet { if duration != oldValue, containerChapterSource != nil { republishMediaChapters() } }
+        didSet {
+            clock.titleSeconds = isLive ? 0 : duration
+            if duration != oldValue, containerChapterSource != nil { republishMediaChapters() }
+        }
     }
 
     /// Forwarder; see `clock.progress`.
@@ -2293,7 +2296,9 @@ public final class AetherEngine: ObservableObject {
     @Published public internal(set) var nativeSubtitleDefaultOrdinal: Int = 0
 
     /// True for a live session (`LoadOptions.isLive`). Cleared in stopInternal so it can't bleed into the next VOD load.
-    @Published public internal(set) var isLive: Bool = false
+    @Published public internal(set) var isLive: Bool = false {
+        didSet { clock.titleSeconds = isLive ? 0 : duration }
+    }
 
     /// True while a VOD session is served as a sequential origin: the source can only be read front to
     /// back, either because `LoadOptions.sequentialOrigin` declared it or because the origin refused the
@@ -3395,7 +3400,42 @@ public final class AetherEngine: ObservableObject {
     /// Read by AetherEngine+FrameExtractor. Every internal reroute (#154, #168, #199, #246, #268) reaches
     /// the published route through this property, so its writes feed `recomputeVideoRoute` (#321).
     private(set) var loadedOptions: LoadOptions = .init() {
-        didSet { recomputeVideoRoute(); recomputeAudioDelivery() }
+        didSet { recomputeVideoRoute(); recomputeAudioDelivery(); publishSessionOptions() }
+    }
+
+    /// AE#1398: the options the session last came up on, with every value set on the running session since.
+    /// Behind `loadedOptions` while a rebuild runs, and after one failed.
+    private var appliedOptions: LoadOptions? {
+        didSet { publishSessionOptions() }
+    }
+
+    /// The options of the current session, without its credentials (AE#1398). nil before the first load,
+    /// after `stop()` and after a cancelled load. See `SessionOptions`.
+    @Published public private(set) var sessionOptions: SessionOptions?
+
+    /// Two writes that belong together publish once.
+    private var sessionOptionsAreChanging = false
+
+    private func publishSessionOptions() {
+        guard !sessionOptionsAreChanging else { return }
+        let next = loadedURL == nil ? nil : SessionOptions(requested: loadedOptions, applied: appliedOptions)
+        if next != sessionOptions { sessionOptions = next }
+    }
+
+    /// A load or rebuild came up: what it was asked for is what plays.
+    func noteSessionOptionsApplied() { appliedOptions = loadedOptions }
+
+    /// `loadedURL` was cleared, so there is no session to describe.
+    func forgetSessionOptions() { appliedOptions = nil }
+
+    /// A value the running session takes without a rebuild. While one runs, the value waits in
+    /// `loadedOptions` like the rest and counts as applied when the rebuild comes up.
+    private func setLive<Value>(_ field: WritableKeyPath<LoadOptions, Value>, _ value: Value) {
+        sessionOptionsAreChanging = true
+        loadedOptions[keyPath: field] = value
+        if !loadInFlight { appliedOptions?[keyPath: field] = value }
+        sessionOptionsAreChanging = false
+        publishSessionOptions()
     }
 
     /// What tvOS answered on this load for each passthrough transport it was asked about
@@ -3436,12 +3476,12 @@ public final class AetherEngine: ObservableObject {
     /// change survives the internal reopens that replay these options (audio switch, background
     /// reload). Without it the page would silently revert to the load-time value on the next reopen,
     /// which is the same defect `matchContentEnabled` had before the replay existed.
-    func setLoadedTeletextPage(_ page: Int?) { loadedOptions.teletextPage = page }
+    func setLoadedTeletextPage(_ page: Int?) { setLive(\.teletextPage, page) }
 
     /// AE#464: the third narrow write into `loadedOptions`, same reason as the teletext page. The
     /// value has to live where the session's own rebuilds replay it from, or a lip-sync correction
     /// would be lost at the next audio-track switch or background return.
-    func setLoadedAudioDelay(_ seconds: Double) { loadedOptions.audioDelaySeconds = seconds }
+    func setLoadedAudioDelay(_ seconds: Double) { setLive(\.audioDelaySeconds, seconds) }
 
     /// #853: the narrow write for a correction of `inverseTelecine`. The session keeps its own decision;
     /// the loads the engine later builds from these options (a title switch, the ingest reroute) take this.
@@ -3449,18 +3489,18 @@ public final class AetherEngine: ObservableObject {
 
     /// AE#1157: the narrow write for a handling correction that keeps the session's route.
     func setLoadedDolbyVisionHandling(_ handling: DolbyVisionHandling) {
-        loadedOptions.dolbyVisionHandling = handling
+        setLive(\.dolbyVisionHandling, handling)
     }
 
     /// AE#923: the narrow write for `setAudioShaping`, for the same reason as the delay above.
-    func setLoadedAudioShaping(_ shaping: AudioShaping) { loadedOptions.audioShaping = shaping }
+    func setLoadedAudioShaping(_ shaping: AudioShaping) { setLive(\.audioShaping, shaping) }
 
     /// Sodalite#242: the narrow write for `setNormalizationGain`, same reason as the delay above.
-    func setLoadedNormalizationGain(_ gainDB: Double?) { loadedOptions.normalizationGainDB = gainDB }
+    func setLoadedNormalizationGain(_ gainDB: Double?) { setLive(\.normalizationGainDB, gainDB) }
 
     /// AE#1288: a gapless crossing into a preloaded item. The declared duration described the item that
     /// ended, and the new one brings none.
-    func clearLoadedDeclaredDuration() { loadedOptions.declaredDurationSeconds = nil }
+    func clearLoadedDeclaredDuration() { setLive(\.declaredDurationSeconds, nil) }
 
     /// AE#464 round 2: the fourth narrow write, and the one that makes a session-preserving reload
     /// preserve the session's transport. `autoplay` describes a MOUNT, and a rebuild is not a mount;
@@ -3472,7 +3512,7 @@ public final class AetherEngine: ObservableObject {
     /// AE#792: the fifth narrow write, for the same reason as the teletext page. A rotated credential
     /// has to live where the session's own rebuilds replay it from, or the next audio switch, background
     /// return or revive would reopen with the header the origin already refused.
-    func setLoadedHTTPHeaders(_ headers: [String: String]) { loadedOptions.httpHeaders = headers }
+    func setLoadedHTTPHeaders(_ headers: [String: String]) { setLive(\.httpHeaders, headers) }
 
     /// AE#792: the session's live request headers. One store per load, created from
     /// `LoadOptions.httpHeaders`, handed to every reader the session opens on its source, and
@@ -5884,6 +5924,7 @@ public final class AetherEngine: ObservableObject {
                 Task { @MainActor [weak self] in self?.abandonCancelledLoad(attempt) }
             }
             if Task.isCancelled, abandonCancelledLoad(attempt) { throw CancellationError() }
+            if attempt.generation == loadGeneration { noteSessionOptionsApplied() }
             return probe
         } catch is CancellationError {
             // AE#629: the engine took this startup over itself (the AE#561 / AE#641 rebuild), so the caller is
@@ -5970,6 +6011,7 @@ public final class AetherEngine: ObservableObject {
         resetItemScopedState()   // audit LIF-R202
         attachmentReadState = .notApplicable   // AE#1226
         loadedURL = nil
+        forgetSessionOptions()
         isCustomSource = false
         customSourceIsSeekable = false
     }
@@ -6122,6 +6164,8 @@ public final class AetherEngine: ObservableObject {
             customSourceIdentity = "aether-custom://source/\(UUID().uuidString)"
         }
         loadedURL = url
+        // A rebuild keeps the last options that worked, another title starts without any.
+        if !loadKeepsDynamicRange { appliedOptions = nil }
         loadedOptions = options
         // AE#1260: a rebuild of the same source declares the box the first session showed.
         if !loadKeepsDynamicRange { detectedPictureArea = nil }
@@ -9385,7 +9429,6 @@ public final class AetherEngine: ObservableObject {
     func resetItemScopedState(keepsPublishedDynamicRange: Bool = false) {
         clock.currentTime = 0
         clock.bufferedPosition = 0
-        clock.progress = 0
         duration = 0
         metadata = nil
         audioTracks = []
@@ -9505,6 +9548,7 @@ public final class AetherEngine: ObservableObject {
         // Clear loadedURL on public stop() so reloadAtCurrentPosition can't resurrect the URL after dismissal
         // and selectSubtitleTrack can't spawn a side demuxer against a stopped session.
         loadedURL = nil
+        forgetSessionOptions()
         isCustomSource = false
         customSourceIsSeekable = false
     }

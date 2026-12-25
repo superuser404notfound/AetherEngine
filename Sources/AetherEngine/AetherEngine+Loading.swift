@@ -3974,6 +3974,7 @@ extension AetherEngine {
             // The rebuilt session meets the receiver again; its first play is judged like a load's.
             if !targetSoftwarePath { armAirPlayTranscodeWatchdog(gen: gen) }
             recomputeAirPlayRouteAwaitsLoad()
+            noteSessionOptionsApplied()
             EngineLog.emit("[AetherEngine] reload: state=\(state == .playing ? ".playing" : ".paused") total=\(elapsedMs(since: reloadStart))ms", category: .engine)
         } catch is CancellationError where loadGeneration != gen {
             // Superseded by a newer load/stop: it owns the engine state.

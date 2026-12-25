@@ -5290,6 +5290,9 @@ final class SoftwarePlaybackHost {
                 )
             case .none:
                 if rebuffering {
+                    // A host `play()` or `setRate` in the hold starts the clock again. On demand the hold
+                    // waits for its whole lead, so the clock goes back to standing.
+                    if directLiveSource == nil, aOut.isCommandedToRun { aOut.pause() }
                     publishRebufferProgress(AudioLookaheadPolicy.rebufferProgress(
                         lastFedAudioPTS: lastEnqueuedAudioPtsSec, clockSeconds: aOut.currentTimeSeconds))
                 }
@@ -5445,17 +5448,20 @@ final class SoftwarePlaybackHost {
                     }
                     let maximumWait: TimeInterval?
                     if parkedVideo.isEmpty {
-                        // AE#1121: Live wakes when its clock would reach the underrun point, so the
-                        // pause at the top of the next iteration catches a stalled source. Background
-                        // audio never takes that pause, so it keeps sleeping until data arrives.
-                        maximumWait = directLiveSource == nil ? nil
-                            : AudioLookaheadPolicy.directLiveSourceWaitSeconds(
-                                clockArmed: clockArmed(),
-                                clockRunning: isPlaying() && !backgroundAudioOnly()
-                                    && (audioOutput?.rate ?? 0) != 0,
-                                lastFedAudioPTS: lastEnqueuedAudioPtsSec,
-                                clockSeconds: audioOutput?.currentTimeSeconds ?? .nan,
-                                rate: currentRate())
+                        // AE#1121, AE#1401: the loop wakes when its clock would reach the underrun
+                        // point, so the pause at the top of the next iteration catches a stalled
+                        // source. Background audio never takes that pause, so it keeps sleeping until
+                        // data arrives.
+                        maximumWait = AudioLookaheadPolicy.sourceWaitSeconds(
+                            clockArmed: clockArmed(),
+                            clockRunning: isPlaying() && !backgroundAudioOnly()
+                                && (audioOutput?.rate ?? 0) != 0,
+                            lastFedAudioPTS: lastEnqueuedAudioPtsSec,
+                            clockSeconds: audioOutput?.currentTimeSeconds ?? .nan,
+                            rate: currentRate(),
+                            pauseLeadSeconds: directLiveSource != nil || pauseArmOpen
+                                ? AudioLookaheadPolicy.underrunPauseLeadSeconds
+                                : AudioLookaheadPolicy.starvedLeadSeconds)
                     } else if directLiveSource != nil {
                         maximumWait = readyVideo ? 0 : 0.01
                     } else {
