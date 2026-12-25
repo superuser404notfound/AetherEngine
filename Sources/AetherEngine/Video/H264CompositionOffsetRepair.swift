@@ -141,6 +141,10 @@ enum H264CompositionOffsetRepair {
         /// The reorder delay in pictures, which `decodeLead` is the length of. Only a synthesized
         /// ladder reads it; 0 on every other plan.
         var decodeLeadPictures: Int64 = 0
+        /// A synthesized ladder whose written times are even decode slots after all, only cut to whole
+        /// ticks. Nothing was pushed, so a keyframe's DTS is its decode slot and not the time it is
+        /// shown, which matters when a seek lands on an open-GOP keyframe.
+        var writtenOnDecodeSlots = false
 
         /// The most a synthesized ladder places a keyframe before its written decode time: the reorder
         /// delay plus two and a half pictures, which is how late the writers this ladder describes
@@ -441,7 +445,8 @@ enum H264CompositionOffsetRepair {
                 ladderOrdinalOffset: ladderOrdinalOffset,
                 synthesizesDecodeLadder: synthesizesDecodeLadder,
                 pictureCadence: pictureCadence,
-                decodeLeadPictures: synthesizesDecodeLadder ? Int64(videoDelay) : 0
+                decodeLeadPictures: synthesizesDecodeLadder ? Int64(videoDelay) : 0,
+                writtenOnDecodeSlots: pictureCadence.map { sitsOnDecodeSlots(samples: samples, cadence: $0) } ?? false
             )
         )
     }
@@ -489,23 +494,24 @@ enum H264CompositionOffsetRepair {
     /// nearest standard rate within 0.01% (29.97 and 30 are 0.1% apart and must stay apart). Without
     /// it, the standard rate nearest the average rate.
     ///
-    /// `averageTicks` is the average rate's picture length before `estimate` rounded it. The 1% is
-    /// measured against it when the caller has it: a 29.97 fps stream on a `1/1001` time base states
+    /// `averageTicks` is the average rate's picture length before `estimate` rounded it. Being within 1%
+    /// of either one is enough: a 29.97 fps stream on a `1/1001` time base states
     /// 33.40 ticks and its average rounds to 33, which is 1.2% away for no reason but the rounding
     /// (measured on a file written by VLC 2.0.3, whose head then had no step at all, AE#1387).
     static func rateCadence(
         bitstreamRate: AVRational?, estimate: Int64, timeBase: AVRational, averageTicks: Double? = nil
     ) -> Cadence? {
         guard timeBase.num > 0, timeBase.den > 0 else { return nil }
-        // Only a length that rounds to `estimate` is the same reading at a finer grain.
-        var average = Double(estimate)
-        if let averageTicks, averageTicks.isFinite, averageTicks.rounded() == average {
-            average = averageTicks
+        // Only a length that rounds to `estimate` is the same reading at a finer grain. Either reading
+        // may confirm the stated rate: on a short clip a pushed tail drags the unrounded one away.
+        var averages = [Double(estimate)]
+        if let averageTicks, averageTicks.isFinite, averageTicks.rounded() == Double(estimate) {
+            averages.append(averageTicks)
         }
         if let rate = bitstreamRate, rate.num > 0, rate.den > 0,
            let stated = pictureCadence(rate: (Int64(rate.num), Int64(rate.den)), timeBase: timeBase) {
             let ticks = Double(stated.numerator) / Double(stated.denominator)
-            if abs(ticks - average) * 100 <= average {
+            if averages.contains(where: { abs(ticks - $0) * 100 <= $0 }) {
                 let distance = { (cadence: Cadence) in abs(Double(cadence.numerator) / Double(cadence.denominator) - ticks) }
                 let standard = standardFrameRates.compactMap { pictureCadence(rate: $0, timeBase: timeBase) }
                     .filter { distance($0) * 10_000 <= ticks }
@@ -543,6 +549,17 @@ enum H264CompositionOffsetRepair {
         let (high, highOverflow) = (pictures + slack).multipliedReportingOverflow(by: step)
         guard !overflow, !lowOverflow, !highOverflow else { return false }
         return span >= low - pictures && span <= high + pictures
+    }
+
+    /// Whether every sampled DTS sits on its decode slot at `cadence`, within the tick that cutting to
+    /// whole ticks costs. A writer that pushed timestamps misses it by whole pictures at its anchors.
+    static func sitsOnDecodeSlots(samples: [Sample], cadence: Cadence) -> Bool {
+        guard let first = samples.first?.dts else { return false }
+        return samples.enumerated().allSatisfy { index, sample in
+            guard let slot = cadence.timestamp(at: Int64(index)) else { return false }
+            let (offset, overflow) = sample.dts.subtractingReportingOverflow(first)
+            return !overflow && offset >= slot - 1 && offset <= slot + 1
+        }
     }
 
     /// Ticks per picture read off the sampled anchors, the pictures that display later than everything
@@ -708,10 +725,11 @@ enum H264CompositionOffsetRepair {
         }
 
         /// The earliest origin the held landing pictures imply, `written DTS - pictureOffset(display
-        /// index)`, which the landing takes when it is earlier than its keyframe's own. Synthesized
-        /// ladders only.
+        /// index)`, which the landing takes when it is earlier than its keyframe's own. Pushed ladders
+        /// only: on even decode slots an anchor picture is written before it is shown, and would pull
+        /// the landing early.
         mutating func noteLandingEnvelope(anchor: Int64?) {
-            landingEnvelopeAnchor = plan.synthesizesDecodeLadder ? anchor : nil
+            landingEnvelopeAnchor = plan.synthesizesDecodeLadder && !plan.writtenOnDecodeSlots ? anchor : nil
         }
 
         mutating func noteLanding(leadingPictures: Int64) {
@@ -750,9 +768,10 @@ enum H264CompositionOffsetRepair {
                 // The landing is decoded in slot k and displayed in slot k + leading, so the
                 // sequence origin sits `landingIndex - leading` slots before its decode time.
                 let (anchorSlots, slotsOverflow) = landingIndex.subtractingReportingOverflow(landingLeadingPictures)
-                // A synthesized ladder's keyframe kept its own presentation time (the writer only
-                // pushed the B pictures), so its origin is `landingIndex` slots back, not its decode slot.
-                let originSlots = plan.synthesizesDecodeLadder ? landingIndex : anchorSlots
+                // A pushed ladder's keyframe kept its own presentation time (the writer only pushed the
+                // B pictures), so its origin is `landingIndex` slots back, not its decode slot.
+                let originSlots = plan.synthesizesDecodeLadder && !plan.writtenOnDecodeSlots
+                    ? landingIndex : anchorSlots
                 // Audit BIT-101: a 64-bit `tfdt` step and a landing order near -2^31 leave Int64.
                 let (landingTicks, productOverflow): (Int64, Bool) = slotsOverflow
                     ? (0, true)

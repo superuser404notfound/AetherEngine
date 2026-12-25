@@ -668,7 +668,7 @@ How the step is refined:
 
 - The step is then remeasured on the anchors when the writer left them on the presentation axis. The average rate is only an estimate: a 60-picture 29.97 fps clip reports 29.80.
 - The reporting file pushed its P pictures as well (each anchor 1001 ticks past the picture before it), so no two anchors agree. The rate is then the one the bitstream's VUI timing (frame-rate fields in the SPS) states, if that is within 1% of the average rate, snapped to a standard frame rate (any whole rate up to 240, or an NTSC one such as 23.976 or 29.97) within 0.01%.
-- The 1% is measured against the average rate before it is rounded to whole ticks. On a `1/1001` time base a 29.97 fps picture is 33.4 ticks, and rounding the average to 33 alone puts it 1.2% away (AE#1387). This applies to the stated rate only: the rule below still measures against the rounded average.
+- The stated rate may be within 1% of the average rate either as rounded to whole ticks or before rounding. On a `1/1001` time base a 29.97 fps picture is 33.4 ticks, and rounding the average to 33 alone puts it 1.2% away (AE#1387). This applies to the stated rate only: the rule below still measures against the rounded average.
 - Without a VUI rate, it is the standard rate nearest the average rate, if that is within 1%.
 - A head with neither is left untouched.
 - The VUI is what tells 24 from 23.976 on a short clip whose pushed tail drags the average.
@@ -694,6 +694,8 @@ Without the reach, the keyframe would stay in the previous segment and the next 
 **48 pictures**. The sampled span is checked against the rounded step with a tick per picture to spare.
 
 **Open-GOP seeks.** After a seek onto an open-GOP keyframe, which kept its own presentation time, the sequence origin is taken from its display rank rather than its decode slot.
+
+Some ladders that reach this repair were never pushed. Their decode times are even and only cut to whole ticks, as in the VLC 2.0.3 recording (AE#1387). There the keyframe's written time is its decode slot, so the origin is counted from that slot, and the pictures behind it do not move it. The plan recognises such a ladder when every sampled decode time is within one tick of its slot.
 
 **Shift clamp.** The shift is what puts the first keyframe on the stream's start time. It is clamped to **16 pictures**, enough for a writer that leaves the keyframe four pictures ahead.
 
