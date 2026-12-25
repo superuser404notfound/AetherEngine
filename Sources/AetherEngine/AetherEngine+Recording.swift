@@ -213,15 +213,16 @@ extension AetherEngine {
 
     /// AE#1257: the session axis `startRecording(to:from:)` takes, as the source pts the tap sees.
     /// Loopback shows `source - playlistShift + liveSessionShift`; the software route has its own
-    /// anchor. The lookback ring clears at every seam, so one mapping holds for all of it.
+    /// anchor and `LiveFoldAxis`. On loopback the lookback ring clears at every seam, so one mapping holds for
+    /// all of it. On the software route a short forward jump stays in the ring, and the axis knows both sides.
     func recordingSourceSeconds(forSession seconds: Double) -> Double {
-        if videoRoute == .software, let host = softwareHost { return host.sourceSeconds(forSession: seconds) }
+        if videoRoute == .software, let host = softwareHost { return host.recordingSourceSeconds(forSession: seconds) }
         return seconds - liveSessionShiftSeconds + recordingProducerShiftSeconds
     }
 
     func recordingSessionSeconds(forSource seconds: Double) -> Double {
         if videoRoute == .software, let host = softwareHost {
-            return host.liveSessionSeconds(forSource: seconds) ?? seconds
+            return host.recordingSessionSeconds(forSource: seconds) ?? seconds
         }
         return seconds - recordingProducerShiftSeconds + liveSessionShiftSeconds
     }

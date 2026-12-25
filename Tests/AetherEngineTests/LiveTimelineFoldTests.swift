@@ -94,4 +94,267 @@ struct LiveTimelineFoldTests {
         #expect(fold.observe(.audio, rawSeconds: 15) == nil)
         #expect(fold.offsetSeconds(for: .audio) == 0)
     }
+
+    // MARK: - Short forward jumps on a live source
+
+    /// Folds a live read order where `video` and `audio` name each stream's raw jump at 10 s, if it has one.
+    private static func liveFold(videoJump: Double, audioJump: Double, audioLag: Double,
+                                 until end: Double = 20) -> (video: [Double], audio: [Double], fold: LiveTimelineFold) {
+        var fold = LiveTimelineFold(foldsShortForwardJumps: true)
+        var video: [Double] = [], audio: [Double] = []
+        for packet in readOrder(until: end, audioLagSeconds: audioLag) {
+            let jump = packet.stream == .video ? videoJump : audioJump
+            fold.observe(packet.stream, rawSeconds: packet.raw >= 10 ? packet.raw + jump : packet.raw)
+            let folded = (packet.raw >= 10 ? packet.raw + jump : packet.raw) - fold.offsetSeconds(for: packet.stream)
+            if packet.stream == .video { video.append(folded) } else { audio.append(folded) }
+        }
+        return (video, audio, fold)
+    }
+
+    @Test("a 7 s live jump in both streams folds whichever stream reaches it first", arguments: [-1.5, -0.8, 0, 0.8, 1.5])
+    func shortLiveJumpFolds(audioLag: Double) {
+        let result = Self.liveFold(videoJump: 7, audioJump: 7, audioLag: audioLag)
+        #expect(Self.largestStep(result.video) < 0.1)
+        #expect(Self.largestStep(result.audio) < 0.1)
+        #expect(result.fold.offsetSeconds(for: .video) == result.fold.offsetSeconds(for: .audio))
+    }
+
+    @Test("a jump cut at one byte, with the audio more than a second behind the picture, still folds",
+          arguments: [true, false])
+    func shortJumpAtAByteCut(videoFirst: Bool) {
+        var fold = LiveTimelineFold(foldsShortForwardJumps: true)
+        for i in 0..<200 {
+            let after = i < 100 ? 0.0 : 7.0
+            let video = 10 + Double(i) * 0.04 + after
+            if videoFirst { fold.observe(.video, rawSeconds: video) }
+            fold.observe(.audio, rawSeconds: video - 1.5)
+            if !videoFirst { fold.observe(.video, rawSeconds: video) }
+        }
+        #expect(abs(fold.offsetSeconds(for: .video) - 7) < 0.1)
+        #expect(fold.offsetSeconds(for: .video) == fold.offsetSeconds(for: .audio))
+    }
+
+    @Test("streams that end apart and resume at the same point stay in sync")
+    func unequalJumpsToOnePoint() {
+        var fold = LiveTimelineFold(foldsShortForwardJumps: true)
+        for i in 0..<100 {
+            fold.observe(.video, rawSeconds: 10 + Double(i) * 0.04)
+            fold.observe(.audio, rawSeconds: 8.5 + Double(i) * 0.04)
+        }
+        for i in 0..<100 {
+            fold.observe(.video, rawSeconds: 21 + Double(i) * 0.04)
+            fold.observe(.audio, rawSeconds: 21 + Double(i) * 0.04)
+        }
+        #expect(abs(fold.offsetSeconds(for: .video) - 7) < 0.1)
+        #expect(fold.offsetSeconds(for: .video) == fold.offsetSeconds(for: .audio))
+    }
+
+    @Test("a short run of packets stamped 5 s ahead leaves no offset behind", arguments: [-0.3, 0, 0.3], [0.7, 3])
+    func shortSpikeReturns(audioLag: Double, length: Double) {
+        var fold = LiveTimelineFold(foldsShortForwardJumps: true)
+        var video: [Double] = [], audio: [Double] = []
+        for packet in Self.readOrder(until: 20, shiftedIn: 10..<(10 + length), by: 5, audioLagSeconds: audioLag) {
+            fold.observe(packet.stream, rawSeconds: packet.raw)
+            let folded = packet.raw - fold.offsetSeconds(for: packet.stream)
+            if packet.stream == .video { video.append(folded) } else { audio.append(folded) }
+        }
+        #expect(fold.offsetSeconds(for: .video) == 0)
+        #expect(fold.offsetSeconds(for: .audio) == 0)
+        #expect(Self.largestStep(video) < 0.1)
+        #expect(Self.largestStep(audio) < 0.1)
+    }
+
+    @Test("a jump just under ten seconds in one stream and just over in the other is one jump",
+          arguments: [(9.99, 10.01), (10.01, 9.99)])
+    func jumpAcrossTheTenSecondThreshold(video: Double, audio: Double) {
+        let result = Self.liveFold(videoJump: video, audioJump: audio, audioLag: 0.2)
+        #expect(result.fold.offsetSeconds(for: .video) == result.fold.offsetSeconds(for: .audio))
+        #expect(abs(result.fold.offsetSeconds(for: .video) - 10) < 0.1)
+    }
+
+    @Test("a splice right after a loss in one stream leaves both on one offset")
+    func spliceDuringAProvisionalFold() {
+        var fold = LiveTimelineFold(foldsShortForwardJumps: true)
+        for packet in Self.readOrder(until: 20, audioLagSeconds: 0.1) {
+            let lost = packet.stream == .video && packet.raw >= 10 ? 3.0 : 0
+            let spliced = packet.raw + lost >= 13.5 || (packet.stream == .audio && packet.raw >= 10.5) ? 500.0 : 0
+            fold.observe(packet.stream, rawSeconds: packet.raw + lost + spliced)
+        }
+        #expect(fold.offsetSeconds(for: .video) == fold.offsetSeconds(for: .audio))
+        #expect(abs(fold.offsetSeconds(for: .audio) - 500) < 0.1)
+    }
+
+    @Test("three seconds lost in one stream alone do not move it off the other")
+    func lossInOneStreamIsTakenBack() {
+        for (video, audio) in [(3.0, 0.0), (0.0, 3.0)] {
+            let result = Self.liveFold(videoJump: video, audioJump: audio, audioLag: 0)
+            #expect(result.fold.offsetSeconds(for: .video) == 0)
+            #expect(result.fold.offsetSeconds(for: .audio) == 0)
+        }
+    }
+
+    @Test("a fold taken back is reported once, for the stream that lost media, within about a second")
+    func takeBackIsReported() throws {
+        var fold = LiveTimelineFold(foldsShortForwardJumps: true)
+        var seams: [(raw: Double, seam: LiveTimelineFold.Seam)] = []
+        for packet in Self.readOrder(until: 20) {
+            let raw = packet.stream == .video && packet.raw >= 10 ? packet.raw + 3 : packet.raw
+            if let seam = fold.observe(packet.stream, rawSeconds: raw) { seams.append((packet.raw, seam)) }
+        }
+        #expect(seams.map(\.seam.takenBack) == [false, true])
+        let back = try #require(seams.last)
+        #expect(back.seam.stream == .video)
+        #expect(back.seam.offsetSeconds == 0)
+        #expect(back.raw < 10 + LiveTimelineFold.lossEvidenceSeconds + 0.1)
+    }
+
+    @Test("a later gap in one stream does not undo a short fold both streams made",
+          arguments: [LiveTimelineFold.Stream.video, .audio], [1.1, 1.5, 1.9])
+    func laterGapKeepsTheFold(stream: LiveTimelineFold.Stream, gap: Double) {
+        var fold = LiveTimelineFold(foldsShortForwardJumps: true)
+        for packet in Self.readOrder(until: 24) where packet.stream != stream || !(14..<14 + gap).contains(packet.raw) {
+            fold.observe(packet.stream, rawSeconds: packet.raw >= 10 ? packet.raw + 2.5 : packet.raw)
+        }
+        #expect(fold.offsetSeconds(for: .video) == fold.offsetSeconds(for: .audio))
+        #expect(abs(fold.offsetSeconds(for: .video) - 2.5) < 0.1)
+    }
+
+    @Test("two gaps in a row, a lone packet between them, do not undo it either", arguments: [LiveTimelineFold.Stream.video, .audio])
+    func twoGapsKeepTheFold(stream: LiveTimelineFold.Stream) {
+        var fold = LiveTimelineFold(foldsShortForwardJumps: true)
+        for packet in Self.readOrder(until: 24) {
+            let lost = (14..<15.5).contains(packet.raw) || (15.54..<17).contains(packet.raw)
+            if packet.stream == stream, lost { continue }
+            fold.observe(packet.stream, rawSeconds: packet.raw >= 10 ? packet.raw + 2.5 : packet.raw)
+        }
+        #expect(fold.offsetSeconds(for: .video) == fold.offsetSeconds(for: .audio))
+        #expect(abs(fold.offsetSeconds(for: .video) - 2.5) < 0.1)
+    }
+
+    // MARK: - The recording lookback across a fold
+
+    /// Folds live packets as the read loops do and returns the axis the lookback is mapped through.
+    private static func axis(_ packets: [Packet]) -> LiveFoldAxis {
+        var fold = LiveTimelineFold(foldsShortForwardJumps: true)
+        let axis = LiveFoldAxis()
+        for packet in packets {
+            fold.observe(packet.stream, rawSeconds: packet.raw)
+            if packet.stream == .video { axis.note(offset: fold.offsetSeconds(for: .video), rawSeconds: packet.raw) }
+        }
+        return axis
+    }
+
+    @Test("a point on either side of a short jump maps to its own packets", arguments: [-0.8, 0, 0.8])
+    func lookbackAcrossAShortJump(audioLag: Double) {
+        let axis = Self.axis(Self.readOrder(until: 20, audioLagSeconds: audioLag).map {
+            Packet(stream: $0.stream, raw: $0.raw >= 10 ? $0.raw + 7 : $0.raw)
+        })
+        #expect(axis.rawSeconds(forFolded: 5) == 5)
+        #expect(abs(axis.rawSeconds(forFolded: 15) - 22) < 0.1)
+        #expect(abs(axis.foldedSeconds(forRaw: 22) - 15) < 0.1)
+        #expect(axis.foldedSeconds(forRaw: 5) == 5)
+    }
+
+    @Test("a fold taken back leaves the lookback on the source's own times")
+    func lookbackAfterATakeBack() {
+        let axis = Self.axis(Self.readOrder(until: 20).filter { $0.stream == .audio || !(10..<13).contains($0.raw) })
+        #expect(axis.rawSeconds(forFolded: 5) == 5)
+        #expect(axis.rawSeconds(forFolded: 15) == 15)
+    }
+
+    @Test("after a jump that clears the lookback every point maps through the new offset", arguments: [600.0, -600])
+    func lookbackAfterALongJump(jump: Double) {
+        let axis = Self.axis(Self.readOrder(until: 20).map {
+            Packet(stream: $0.stream, raw: $0.raw >= 10 ? $0.raw + jump + 1000 : $0.raw + 1000)
+        })
+        #expect(abs(axis.rawSeconds(forFolded: 1015) - (1015 + jump)) < 0.1)
+        #expect(abs(axis.rawSeconds(forFolded: 1005) - (1005 + jump)) < 0.1)
+        #expect(abs(axis.foldedSeconds(forRaw: 1015 + jump) - 1015) < 0.1)
+    }
+
+    @Test("a still picture every three seconds is content, not a jump")
+    func sparsePictureIsLeftAlone() {
+        var fold = LiveTimelineFold(foldsShortForwardJumps: true)
+        var folds = 0
+        for i in 0..<600 {
+            let t = Double(i) * 0.05
+            fold.observe(.audio, rawSeconds: t)
+            if i % 60 == 0, fold.observe(.video, rawSeconds: t) != nil { folds += 1 }
+        }
+        #expect(folds == 0)
+        #expect(fold.offsetSeconds(for: .video) == 0)
+    }
+
+    /// A radio channel: sound every 50 ms and a still picture every `spacing` seconds, for 60 s. From 21 s on
+    /// each stream is stamped its own jump ahead.
+    private static func stillPictureFold(spacing: Double, videoJump: Double, audioJump: Double) -> LiveTimelineFold {
+        var fold = LiveTimelineFold(foldsShortForwardJumps: true)
+        let step = Int((spacing / 0.05).rounded())
+        for i in 0..<1200 {
+            let t = Double(i) * 0.05
+            fold.observe(.audio, rawSeconds: t >= 21 ? t + audioJump : t)
+            if i % step == 0 { fold.observe(.video, rawSeconds: t >= 21 ? t + videoJump : t) }
+        }
+        return fold
+    }
+
+    @Test("sound lost under a still picture leaves both streams on one offset",
+          arguments: [1.5, 3, 4], [2.5, 4, 6])
+    func soundLossUnderAStillPicture(spacing: Double, loss: Double) {
+        let fold = Self.stillPictureFold(spacing: spacing, videoJump: 0, audioJump: loss)
+        #expect(fold.offsetSeconds(for: .video) == fold.offsetSeconds(for: .audio))
+    }
+
+    @Test("a jump under a still picture folds both streams, also when the picture's step passes ten seconds",
+          arguments: [1.5, 3, 4], [5.0, 7, 9])
+    func jumpUnderAStillPicture(spacing: Double, jump: Double) {
+        let fold = Self.stillPictureFold(spacing: spacing, videoJump: jump, audioJump: jump)
+        #expect(fold.offsetSeconds(for: .video) == fold.offsetSeconds(for: .audio))
+        #expect(abs(fold.offsetSeconds(for: .audio) - jump) < 0.1)
+    }
+
+    @Test("a run stamped ahead under a still picture leaves both streams on one offset", arguments: [2.5, 4])
+    func spikeUnderAStillPicture(jump: Double) {
+        var fold = LiveTimelineFold(foldsShortForwardJumps: true)
+        for i in 0..<1200 {
+            let t = Double(i) * 0.05
+            let raw = t >= 21 && t < 25 ? t + jump : t
+            fold.observe(.audio, rawSeconds: raw)
+            if i % 80 == 22 { fold.observe(.video, rawSeconds: raw) }
+        }
+        #expect(fold.offsetSeconds(for: .video) == 0)
+        #expect(fold.offsetSeconds(for: .audio) == 0)
+    }
+
+    @Test("a still picture that never jumped does not follow the sound's short jump", arguments: [0.7, 40.0])
+    func stillPictureDoesNotFollowTheSound(length: Double) {
+        var fold = LiveTimelineFold(foldsShortForwardJumps: true)
+        var packets: [(at: Double, stream: LiveTimelineFold.Stream, raw: Double)] = []
+        for i in 0..<1200 {
+            let t = Double(i) * 0.05
+            packets.append((t + 1.5, .audio, t >= 21 && t < 21 + length ? t + 2.5 : t))
+        }
+        for i in 0..<40 {
+            let t = 0.7 + Double(i) * 1.5
+            packets.append((t, .video, t))
+        }
+        for packet in packets.sorted(by: { $0.at < $1.at }) { fold.observe(packet.stream, rawSeconds: packet.raw) }
+        #expect(fold.offsetSeconds(for: .video) == 0)
+        #expect(fold.offsetSeconds(for: .audio) == 0)
+    }
+
+    @Test("a backward step, a single stream and a source that is not live keep the ten second threshold")
+    func shortJumpsElsewhereAreLeftAlone() {
+        var live = LiveTimelineFold(foldsShortForwardJumps: true)
+        for t in [10, 10.04, 10.08, 17.0] { live.observe(.video, rawSeconds: t) }
+        #expect(live.offsetSeconds(for: .video) == 0)
+        for t in [17.0, 17.03, 10.0] { live.observe(.audio, rawSeconds: t) }
+        #expect(live.offsetSeconds(for: .audio) == 0)
+        var recorded = LiveTimelineFold()
+        for t in [10, 10.04, 17.0] {
+            recorded.observe(.audio, rawSeconds: t)
+            recorded.observe(.video, rawSeconds: t)
+        }
+        #expect(recorded.offsetSeconds(for: .video) == 0)
+    }
 }

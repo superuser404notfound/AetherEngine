@@ -504,6 +504,16 @@ final class SoftwarePlaybackHost {
         return (sessionStartPts.isFinite ? sessionStartPts : 0) + seconds
     }
 
+    /// The session position in the timestamps the recording tap sees, which no fold has touched.
+    func recordingSourceSeconds(forSession seconds: Double) -> Double {
+        recordingFoldAxis.rawSeconds(forFolded: sourceSeconds(forSession: seconds))
+    }
+
+    /// The inverse of `recordingSourceSeconds(forSession:)`, nil before the first packet.
+    func recordingSessionSeconds(forSource pts: Double) -> Double? {
+        liveSessionSeconds(forSource: recordingFoldAxis.foldedSeconds(forRaw: pts))
+    }
+
     /// The live feeder's inverse of `sourceSeconds(forSession:)`: a source PTS on the session axis,
     /// nil before the first packet has anchored the session.
     func liveSessionSeconds(forSource pts: Double) -> Double? {
@@ -791,6 +801,8 @@ final class SoftwarePlaybackHost {
     /// AE#560: the live recording sink, read on the demux thread for every source packet.
     /// AE#560 / AE#1257: the running recording and the lookback ring.
     nonisolated let recordingTap = LiveRecordingTap()
+    /// Where the live timeline folds, for the lookback, which holds the source's own timestamps.
+    nonisolated let recordingFoldAxis = LiveFoldAxis()
     /// `LoadOptions.recordingLookbackSeconds`. Set by the engine before `load()`.
     nonisolated(unsafe) var recordingLookbackSeconds: Double = 0
 
@@ -3645,6 +3657,8 @@ final class SoftwarePlaybackHost {
         let playedMediaLedger = playedMediaLedger
         // AE#1257: the lookback starts with the read loops, once the demuxer knows its streams. A
         // new loop (a reopen) starts a new ring; the old one would hold another source's axis.
+        let recordingFoldAxis = recordingFoldAxis
+        recordingFoldAxis.reset()
         if isLive, recordingLookbackSeconds > 0 {
             self.recordingTap.enableLookback(seconds: recordingLookbackSeconds,
                                              descriptors: recordingStreamDescriptors())
@@ -3831,6 +3845,7 @@ final class SoftwarePlaybackHost {
                     splitDisplaySetSubtitleStreamIndices: subSplitSetIndices,
                     subtitleTapSink: getSubtitleTapSink,
                     recordingTap: recordingTap,
+                    recordingFoldAxis: recordingFoldAxis,
                     playedMedia: playedMediaLedger
                 )
             }
@@ -3930,6 +3945,7 @@ final class SoftwarePlaybackHost {
                 splitDisplaySetSubtitleStreamIndices: subSplitSetIndices,
                 subtitleTapSink: getSubtitleTapSink,
                 recordingTap: recordingTap,
+                recordingFoldAxis: recordingFoldAxis,
                 playedMedia: playedMediaLedger,
                 keyframeLedger: keyframeLedger,
                 noteRebuffering: noteRebuffering,
@@ -3962,9 +3978,10 @@ final class SoftwarePlaybackHost {
         splitDisplaySetSubtitleStreamIndices: Set<Int32> = [],
         subtitleTapSink: @Sendable () -> ((@Sendable (Int32, UnsafeMutablePointer<AVPacket>, AVRational, Bool) -> Void)?) = { nil },
         recordingTap: @escaping @Sendable (UnsafeMutablePointer<AVPacket>) -> Void = { _ in },
+        recordingFoldAxis: LiveFoldAxis? = nil,
         playedMedia: PlayedMediaLedger? = nil
     ) {
-        var timelineFold = LiveTimelineFold()
+        var timelineFold = LiveTimelineFold(foldsShortForwardJumps: true)
         var loggedSeamCount = 0
         var lastSeenExtradata: Data? = nil
         let replayReader = LiveReplayPacketReader(videoIndex: videoStreamIndex, audioIndex: audioStreamIndex,
@@ -4069,6 +4086,11 @@ final class SoftwarePlaybackHost {
                     EngineLog.emit(LiveTimelineFold.logLine(seam, number: loggedSeamCount, route: "reader"),
                                    category: .swPlayback)
                 }
+            }
+            if streamIdx == (videoStreamIndex >= 0 ? videoStreamIndex : audioStreamIndex), packet.pointee.pts != Int64.min {
+                let tbSec = videoStreamIndex >= 0 ? videoTimeBaseSeconds : audioTimeBaseSeconds
+                recordingFoldAxis?.note(offset: timelineFold.offsetSeconds(for: videoStreamIndex >= 0 ? .video : .audio),
+                                        rawSeconds: Double(packet.pointee.pts) * tbSec)
             }
             let discontinuityOffsetSec = timelineFold.offsetSeconds(for: foldStream)
             if discontinuityOffsetSec != 0 {
@@ -4687,6 +4709,7 @@ final class SoftwarePlaybackHost {
         splitDisplaySetSubtitleStreamIndices: Set<Int32> = [],
         subtitleTapSink: @Sendable () -> ((@Sendable (Int32, UnsafeMutablePointer<AVPacket>, AVRational, Bool) -> Void)?) = { nil },
         recordingTap: @escaping @Sendable (UnsafeMutablePointer<AVPacket>) -> Void = { _ in },
+        recordingFoldAxis: LiveFoldAxis? = nil,
         playedMedia: PlayedMediaLedger? = nil,
         keyframeLedger: SWKeyframeLedger? = nil,
         noteRebuffering: @Sendable (Bool) -> Void = { _ in },
@@ -4720,14 +4743,14 @@ final class SoftwarePlaybackHost {
         }
         // Clock arming: one-shot latch (seekClock is not idempotent -- re-calling snaps clock back to initialClockTime). Shared with host so a seek before first audio isn't overridden by a late re-arm.
 
-        // PTS-discontinuity fold (SW): accrue (jumpedPts - expectedContinuation) into discontinuityOffset; subtract from all subsequent PTS so the whole pipeline sees one continuous timeline. Threshold 10s (mirrors native producer); flush decoders at the seam.
+        // PTS-discontinuity fold (SW): accrue (jumpedPts - expectedContinuation) into discontinuityOffset; subtract from all subsequent PTS so the whole pipeline sees one continuous timeline. Threshold 10s (mirrors native producer), 2s forward on a live source; flush decoders at the seam.
         // Runs for live AND for forward-only (sequential-origin) VOD: IPTV timeshift archives are
         // chunked recordings whose every chunk restarts at PTS ~0 (device trace: 89 s chunk ending
         // at raw 2717.9 s, next chunk at 0.04 s; FFmpeg's 33-bit wrap correction turned that -2718 s
         // into +92726 s, the renderer then waited 25 h for the frame's display time and died with
         // -12080). Seekable VOD keeps the fold off: its timeline is trusted, and a threshold-sized
         // jump there is a container seek artifact the native path also leaves alone.
-        var timelineFold = LiveTimelineFold()
+        var timelineFold = LiveTimelineFold(foldsShortForwardJumps: isLive)
         var loggedSeamCount = 0
         let replayReader = isLive && directLiveSource == nil ? LiveReplayPacketReader(videoIndex: videoStreamIndex,
             audioIndex: audioStreamIndex, videoTimeBase: videoTimeBaseSeconds,
@@ -5367,7 +5390,7 @@ final class SoftwarePlaybackHost {
                packet.pointee.pts != Int64.min {
                 let tbSec = foldStream == .video ? videoTimeBaseSeconds : audioTimeBaseSeconds
                 if tbSec > 0, let seam = timelineFold.observe(foldStream, rawSeconds: Double(packet.pointee.pts) * tbSec) {
-                    if seam.stream == .video {
+                    if seam.stream == .video, !seam.takenBack {
                         // The video decoder is flushed where the first post-seam packet reaches it, not
                         // here: the parked pre-seam tail has to be decoded first, and waiting for it on
                         // this thread read no audio for as long as the FIFO held (~3.5 s on a 4 s lead,
@@ -5381,6 +5404,11 @@ final class SoftwarePlaybackHost {
                                        category: .swPlayback)
                     }
                 }
+            }
+            if foldTimeline, streamIdx == (videoStreamIndex >= 0 ? videoStreamIndex : audioStreamIndex), packet.pointee.pts != Int64.min {
+                let tbSec = videoStreamIndex >= 0 ? videoTimeBaseSeconds : audioTimeBaseSeconds
+                recordingFoldAxis?.note(offset: timelineFold.offsetSeconds(for: videoStreamIndex >= 0 ? .video : .audio),
+                                        rawSeconds: Double(packet.pointee.pts) * tbSec)
             }
             let discontinuityOffsetSec = timelineFold.offsetSeconds(for: foldStream)
 

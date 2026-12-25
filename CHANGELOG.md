@@ -31,6 +31,12 @@ the public-API contract.
 
 ### Fixed
 
+- **Software live: a source that skips a few seconds ahead plays on from the new point.** A provider that reconnects
+  upstream resumes several seconds later with its clock moved on. Only jumps of 10 s or more were folded, so a shorter
+  one left the picture frozen without sound until the clock had run the gap. On a live source a forward jump of 2 s or
+  more in both streams is now folded as well. A gap in one stream alone is loss, and its fold is taken back.
+  `startRecording(to:from:)` follows the fold, so the file starts where the host asked on both sides of the jump. Covered
+  by `LiveTimelineFoldTests`.
 - **An AirPlay receiver that refuses the stream gets the fallback, and the host an answer (AE#1356, reported by
   @promonteiro89).** An LG OLED failed the item with `-11870` as soon as it had read the master. The engine now tries the
   media playlist there, as it does for an Apple TV that refuses silently. If the receiver does not start on that either,

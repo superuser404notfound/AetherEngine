@@ -108,4 +108,16 @@ struct LiveRecordingFromPlayheadTests {
         #expect(engine.recordingSourceSeconds(forSession: 30) == 90)
         #expect(engine.recordingSessionSeconds(forSource: 90) == 30)
     }
+
+    @Test("the software mapping follows a short jump the lookback keeps")
+    func softwareMappingFollowsAShortJump() throws {
+        let engine = try AetherEngine()
+        engine._testSetLiveRoute(isLive: true, route: .software)
+        let host = SoftwarePlaybackHost()
+        engine.softwareHost = host
+        host.recordingFoldAxis.note(offset: 0, rawSeconds: 0)
+        host.recordingFoldAxis.note(offset: 7, rawSeconds: 27)
+        #expect(engine.recordingSourceSeconds(forSession: 10) == 10)
+        #expect(engine.recordingSourceSeconds(forSession: 25) == 32)
+    }
 }
