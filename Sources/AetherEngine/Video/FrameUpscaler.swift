@@ -312,7 +312,7 @@ final class FrameUpscaler: @unchecked Sendable {
     private static func warmLineArtLadder(_ plan: UpscalePlan, gpu: GPU) {
         guard plan.scaler == .lineArt, plan.lineArt.cheaper != nil else { return }
         let device = UncheckedSendable(gpu.device)
-        lineArtWarmQueue.async { LineArtKernels.warm(plan.lineArt, device: device.value) }
+        lineArtWarmQueue.async { LineArtKernels.warm(plan.lineArt, size: (plan.sourceWidth, plan.sourceHeight), device: device.value) }
     }
 
     private func install(_ built: Result<UncheckedSendable<Stage>, Error>, ms: Double, generation: Int) {

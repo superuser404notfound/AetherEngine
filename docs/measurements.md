@@ -905,6 +905,77 @@ Measured on a MacBook Air (M1, 8-core GPU, 8 GB, macOS 27.2.1) on 2026-12-21 wit
 - The times follow the networks' multiply-adds per pixel (`LineArtNetwork.multiplyAdds`): the small upscale is 972, mode A large 8352, and the GPU time grows by 7.2x for 8.6x the work.
 - The base M1 is 1.5 to 1.7 times as fast as an A15 Apple TV on the small rungs (5.0 against 8.6 ms, 10.1 against 15.6 ms).
 - The Lanczos case in the same run took 0.74 ms GPU, so line art costs 7 to 50 times as much.
+- These readings are from before the line-art kernels were fused (next section).
+
+### Line-art kernels fused
+
+AE#1363. Measured on an M1 Max (macOS 27.3) on 2026-12-21: GPU time per frame (`gpuEndTime - gpuStartTime`), median of 200 runs, three runs of each build alternated, the median of the three quoted. Before is `b8fd5115`. **The L rungs are 12 to 15% faster at 1080p and 15 to 22% at 720p, the S rungs 4 to 8%, the M rungs 2 to 3%, with the same output bit for bit.**
+
+What changed: an upscale network's residual passes run inside the output kernel instead of writing one (S, M) or three (L) source-size textures; the L networks' pairs of passes with the same inputs run as one kernel; and where the stage writes a 2x texture (720p to 2160p), the highlight clamp runs in the depth-to-space kernel instead of a pass over the 2x picture.
+
+| Rung | 1080p to 2160p, before | after | change | 720p to 2160p, before | after | change |
+|---|---|---|---|---|---|---|
+| restore, small (the default) | 2.033 ms | 1.943 ms | -4.4% | 1.483 ms | 0.993 ms | -33% (before was noisy: 1.24 to 1.49 ms) |
+| restore, medium | 4.325 | 4.225 | -2.3% | 2.234 | 2.072 | -7.3% |
+| restore, large | 7.599 | 6.644 | -12.6% | 3.782 | 3.089 | -18.3% |
+| denoise, small | 1.239 | 1.137 | -8.2% | 0.803 | 0.626 | -22.0% |
+| denoise, large | 4.072 | 3.578 | -12.1% | 2.143 | 1.681 | -21.6% |
+| upscale only, small | 0.994 | 0.929 | -6.5% | 0.570 | 0.543 | -4.7% |
+| upscale only, medium | 2.108 | 2.037 | -3.4% | 1.080 | 1.084 | 0% |
+| upscale only, large | 3.858 | 3.285 | -14.9% | 1.872 | 1.597 | -14.7% |
+
+- Soft restore matches restore within a point; denoise medium is -3.0% and -11.3%.
+- Byte check: 4,032 cases (every mode and size, 7 source sizes, 8 and 10-bit, both ranges, 4 synthetic pictures, direct 2x, 2x through a texture and 1.5x) give the same output as before.
+- `LineArtFusedKernelTests` keeps this in the suite: every network's kernels against one kernel per pass, built at test time from the same pass functions, at 61x37 and 128x72, both output kernels, with and without the clamp. Each pass function must have one caller in the library it is compiled in: with a second caller the compiler kept it out of line on the M1 Max, and that alone moved bits in 7 of the 12 networks.
+- Folding an M network's last 3x3 pass into the 1x1 pass after it was tried and not kept: it moved up to 1 code in 0.1 to 1.3% of samples.
+- Mode A large at 1080p holds 4 source-size feature textures instead of 5; mode A medium 7 instead of 8.
+- Not measured on an Apple TV. The changes remove whole-texture writes and reads, which should weigh more on an A15's narrower memory.
+
+### Line-art statistics in one channel
+
+AE#1363. Measured on an M1 Max (macOS 27.3) on 2026-12-21, on top of the fused kernels: GPU time per frame, median of 200 runs, six runs of each build alternated, the median of the six quoted. **The two highlight-clamp statistics textures (`statsRows`, `stats`) are `r16Float` instead of `rgba16Float`: 4.1 instead of 16.6 MB each at 1080p, the same output bit for bit, 1 to 5% less GPU time in the modes that clamp.** The kernels write one value per sample and read only `.r`, so three of the four channels were never read.
+
+| Rung | 1080p to 2160p, before | after | change | 720p to 2160p, before | after | change |
+|---|---|---|---|---|---|---|
+| restore, small (the default) | 1.942 ms | 1.871 ms | -3.7% | 0.994 ms | 0.959 ms | -3.6% |
+| restore, medium | 4.236 | 4.141 | -2.2% | 2.087 | 2.032 | -2.6% |
+| restore, large | 6.670 | 6.578 | -1.4% | 3.087 | 3.053 | -1.1% |
+| denoise, small | 1.139 | 1.061 | -6.9% (-2.5% by the fastest run) | 0.632 | 0.597 | -5.5% |
+| denoise, medium | 2.236 | 2.136 | -4.4% | 1.182 | 1.129 | -4.4% |
+| denoise, large | 3.583 | 3.510 | -2.0% | 1.681 | 1.646 | -2.1% |
+| upscale only, any size | | | within 0.3% | | | within 0.1% |
+
+- The saving is the same 0.03 to 0.1 ms in every clamping rung, so it is a larger share of the small ones.
+- Soft restore matches restore within 0.3 points.
+- Byte check: the same 4,032 cases as above, all identical. Quantizing the statistics to 8 bits (`r8Unorm`) changed all 144 cases of restore small and denoise large and none of upscale only small, so the check can fail.
+- Not timed on an Apple TV.
+
+### Line-art blocks of samples per thread
+
+AE#1363. Measured on an M1 Max (macOS 27.3) on 2026-12-22, on top of the two sections above: GPU time per frame, median of 60 frames, three runs of each build alternated, the median of the three quoted. "Before" is the fused kernels with the one-channel statistics; `main` is `ab7e2e47`, without either. **The S and M rungs take 9 to 14% less GPU time at 1080p and 5 to 9% less at 720p, with the same output bit for bit. The L rungs are unchanged.**
+
+What changed: a thread of a 3x3 pass writes a block of neighbouring samples instead of one. A 2x2 block reads 16 samples for 4 outputs instead of 36, and takes the positive and negative half of each once.
+
+| Rung | 1080p to 2160p, before | after | change | against `main` | 720p to 2160p, before | after | change | against `main` |
+|---|---|---|---|---|---|---|---|---|
+| restore, small (the default) | 1.865 ms | 1.662 ms | -10.9% | -18.1% | 0.951 ms | 0.884 ms | -7.0% | -28.8% |
+| restore, medium | 4.129 | 3.645 | -11.7% | -15.7% | 2.015 | 1.825 | -9.4% | -18.7% |
+| restore, large | 6.578 | 6.543 | -0.5% | -13.3% | 3.041 | 3.038 | -0.1% | -18.7% |
+| denoise, small | 1.048 | 0.936 | -10.7% | -23.5% | 0.582 | 0.544 | -6.5% | -38.5% |
+| denoise, medium | 2.126 | 1.838 | -13.5% | -19.5% | 1.111 | 1.014 | -8.7% | -25.1% |
+| denoise, large | 3.502 | 3.489 | -0.4% | -13.7% | 1.628 | 1.624 | -0.2% | -26.0% |
+| upscale only, small | 0.922 | 0.844 | -8.5% | -13.0% | 0.528 | 0.501 | -5.1% | -14.7% |
+| upscale only, medium | 2.033 | 1.759 | -13.5% | -16.4% | 1.063 | 0.975 | -8.3% | -10.5% |
+| upscale only, large | 3.284 | 3.269 | -0.5% | -14.9% | 1.574 | 1.569 | -0.3% | -17.6% |
+
+- Soft restore matches restore within 1.6 points.
+- **The order of the reads decides the bits.** The compiler groups a sum by the order its inputs appear. Reading in the order the pass adds its taps up keeps the grouping of one sample per thread; the other orders tried moved 13 to 80% of the feature samples.
+- Even so, 2x2 is not exact for every pass. Those run as 2x1 or 1x2 (`BLOCKS` in `Scripts/generate-line-art-shader.py`).
+- **The writes must not sit under a condition.** Guarding the samples past the edge of an odd-sized picture with an `if` lost a third to a half of the gain on S and M and made the L rungs 2 to 7% slower than before. The edge code is therefore compiled only for odd sizes (`LineArtKernels`, function constant 1).
+- The L networks' pairs of 16-channel passes stay at one sample per thread: a 2x1 block was 4% slower and a 2x2 block more than three times as slow (registers). The small restore networks' last pass was 12 to 23% faster in blocks but had no exact form.
+- Byte check: the same 4,032 cases as above, 576 of them at an odd size, all identical to `main`.
+- Compiling the restore small kernels takes 0.63 instead of 0.53 s, restore medium 0.79 instead of 0.62 s, the median of five.
+- Not timed on an Apple TV. Blocks need more registers, so another GPU may gain less, or more where memory is tighter.
 
 ### Hardware decode under the upscaler (Sodalite#276)
 

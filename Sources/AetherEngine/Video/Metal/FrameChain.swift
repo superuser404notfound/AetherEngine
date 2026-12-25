@@ -88,8 +88,10 @@ final class FrameChain {
         }
     }
 
-    static func texture(_ device: MTLDevice, _ width: Int, _ height: Int) throws -> MTLTexture {
-        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: width, height: height,
+    /// A half-float working texture: four channels for RGB, `.r16Float` for a plane of single values.
+    static func texture(_ device: MTLDevice, _ width: Int, _ height: Int,
+                        format: MTLPixelFormat = .rgba16Float) throws -> MTLTexture {
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: width, height: height,
                                                          mipmapped: false)
         d.usage = [.shaderRead, .shaderWrite]
         d.storageMode = .private
@@ -300,33 +302,36 @@ final class ToneMapStage: FrameChainStage {
 /// `LineArtNetwork`. With a restore network (modes A and B) it runs the Clamp_Highlights statistics of the
 /// input, the restore network on the input, then the upscale network on the restored picture; `.denoise`
 /// runs the statistics and the denoising upscale network; `.upscaleOnly` the upscale network alone. The
-/// depth-to-space step adds the bilinear picture it built on, clamped to the input's local luma maximum
-/// where the mode clamps. As the last stage of a chain whose target is exactly twice its input, that step
-/// writes the output planes directly (`frameChainLineArtOutput`): no 2x RGB texture. On an A15, 1080p to
-/// 2160p back to back: 8.6 ms for the small upscale alone (13.5 ms through a 2x texture), 15.6 ms with
-/// the small restore and the clamp.
+/// upscale network's residual passes run inside its output kernel, which adds the bilinear picture it
+/// built on, clamped to the input's local luma maximum where the mode clamps. As the last stage of a chain
+/// whose target is exactly twice its input, that kernel writes the output planes directly
+/// (`lineArtOutput`): no 2x RGB texture. Otherwise it writes the 2x texture, already clamped
+/// (`lineArtDepthToSpace`). On an A15, 1080p to 2160p back to back: 8.6 ms for the small upscale alone
+/// (13.5 ms through a 2x texture), 15.6 ms with the small restore and the clamp, measured before the
+/// passes were fused.
 @available(tvOS 26, iOS 26, macOS 26, visionOS 26, *)
 final class LineArtStage: FrameChainStage {
-    /// One pass with its textures resolved: nil in `inputs` is the network's input, bound per frame.
+    /// One kernel with its textures resolved: nil in `inputs` is the network's input, bound per frame.
     private struct BoundPass {
         let pipeline: MTLComputePipelineState
         let inputs: [MTLTexture?]
-        let output: MTLTexture
+        let outputs: [MTLTexture]
+        /// Threads: the picture divided by the block one thread writes (`LineArtNetwork.Pass.block`).
+        let grid: (Int, Int)
     }
 
     let settings: LineArtSettings
     private var restorePasses: [BoundPass] = []
     private var upscalePasses: [BoundPass] = []
-    private var residuals: [MTLTexture] = []
+    /// The textures the output kernels read, from slot 4 (`LineArtNetwork.outputInputs`).
+    private var outputInputs: [MTLTexture] = []
     private var depthToSpace: MTLComputePipelineState?
     private var directOutput: MTLComputePipelineState?
     private var clampStats: (MTLComputePipelineState, MTLComputePipelineState)?
-    private var clampApply: MTLComputePipelineState?
     private var restored: MTLTexture?
     private var statsRows: MTLTexture?
     private var stats: MTLTexture?
     private var output: MTLTexture?
-    private var clamped: MTLTexture?
     private var io: MetalFrameIO?
 
     /// True when the stage writes the chain's output itself.
@@ -339,51 +344,52 @@ final class LineArtStage: FrameChainStage {
     func prepare(io: MetalFrameIO, kernels: FrameChainKernels, input: (Int, Int), finalTarget: (Int, Int)?) throws -> (Int, Int) {
         self.io = io
         let device = io.device
-        let upscale = try LineArtKernels.shared(settings.upscaleNetwork, device: device)
-        guard let d2s = upscale.depthToSpace, [1, 3].contains(upscale.network.residuals.count) else {
-            throw FrameChain.Failure("line-art network \(upscale.network.name) has no depth-to-space step")
+        let upscale = try LineArtKernels.shared(settings.upscaleNetwork, size: input, device: device)
+        guard let d2s = upscale.depthToSpace(clamps: settings.clampsHighlights),
+              let direct = upscale.output(clamps: settings.clampsHighlights) else {
+            throw FrameChain.Failure("line-art network \(upscale.network.name) has no output kernel")
         }
-        let colour = upscale.network.residuals.count == 3
         depthToSpace = d2s
-        directOutput = kernels.lineArtOutput(clamps: settings.clampsHighlights, colourResidual: colour)
-        // AE#1317: mode A large at 1080p held 17 feature textures of 16.6 MB each. A texture no later pass
-        // reads goes back to this pool, and the upscale network takes over what the restore one left, so
-        // the same rung now needs 5.
+        directOutput = direct
+        // AE#1317: mode A large at 1080p held 17 feature textures of 16.6 MB each. A texture no later
+        // kernel reads goes back to this pool, and the upscale network takes over what the restore one
+        // left, so the same rung now needs 4.
         var pool: [MTLTexture] = []
         if let network = settings.restoreNetwork {
-            let restore = try LineArtKernels.shared(network, device: device)
+            let restore = try LineArtKernels.shared(network, size: input, device: device)
             let r = try FrameChain.texture(device, input.0, input.1)
             restored = r
             restorePasses = try Self.bind(restore, main: r, size: input, device: device, pool: &pool).passes
         }
         let bound = try Self.bind(upscale, main: nil, size: input, device: device, pool: &pool)
         upscalePasses = bound.passes
-        residuals = try upscale.network.residuals.map { name in
-            guard let t = bound.features[name] else { throw FrameChain.Failure("residual \(name) is never written") }
+        outputInputs = try upscale.network.outputInputs.map { name in
+            guard let t = bound.features[name] else { throw FrameChain.Failure("\(name) is never written") }
             return t
         }
         if settings.clampsHighlights {
             clampStats = (kernels.clampStatsRows, kernels.clampStatsColumns)
-            clampApply = kernels.clampHighlights
-            statsRows = try FrameChain.texture(device, input.0, input.1)
-            stats = try FrameChain.texture(device, input.0, input.1)
+            // One luma maximum per sample, read as `.r`: a one-channel texture holds the same half value in a
+            // quarter of the bytes (4.1 instead of 16.6 MB each at 1080p).
+            statsRows = try FrameChain.texture(device, input.0, input.1, format: .r16Float)
+            stats = try FrameChain.texture(device, input.0, input.1, format: .r16Float)
         }
         writesOutputDirectly = finalTarget.map { $0 == (input.0 * 2, input.1 * 2) } ?? false
         if !writesOutputDirectly {
             output = try FrameChain.texture(device, input.0 * 2, input.1 * 2)
-            if settings.clampsHighlights { clamped = try FrameChain.texture(device, input.0 * 2, input.1 * 2) }
         }
         return (input.0 * 2, input.1 * 2)
     }
 
-    /// Resolves every pass's bindings. A pass that writes `MAIN` writes `main` (a restore network's
-    /// output). Each feature takes a texture from `pool` or a new one, and gives it back after the last pass
-    /// that reads it; residuals stay, the depth-to-space step reads them. The encoder runs its dispatches
-    /// in order, so a pass may write a texture an earlier pass only read.
+    /// Resolves every kernel's bindings. A kernel that writes `MAIN` writes `main` (a restore network's
+    /// output). Each feature takes a texture from `pool` or a new one, and gives it back after the last
+    /// kernel that reads it; the output kernels' inputs stay. A kernel's outputs are taken before its
+    /// inputs go back, so it never writes a texture it reads. The encoder runs its dispatches in order, so
+    /// a kernel may write a texture an earlier kernel only read.
     private static func bind(_ kernels: LineArtKernels, main: MTLTexture?, size: (Int, Int), device: MTLDevice,
                              pool: inout [MTLTexture]) throws -> (passes: [BoundPass], features: [String: MTLTexture]) {
         let passes = kernels.network.passes
-        let kept = Set(kernels.network.residuals)
+        let kept = Set(kernels.network.outputInputs)
         var lastRead: [String: Int] = [:]
         for (index, pass) in passes.enumerated() {
             for name in pass.inputs where name != "MAIN" { lastRead[name] = index }
@@ -396,33 +402,39 @@ final class LineArtStage: FrameChainStage {
         var bound: [BoundPass] = []
         for (index, (pass, pipeline)) in zip(passes, kernels.passes).enumerated() {
             let inputs = try pass.inputs.map { $0 == "MAIN" ? nil : try texture($0) }
-            let output: MTLTexture
-            if pass.output == "MAIN" {
-                guard let main else { throw FrameChain.Failure("\(pass.kernel) writes the input") }
-                output = main
-            } else {
-                guard features[pass.output] == nil else { throw FrameChain.Failure("\(pass.output) is written twice") }
-                output = try pool.popLast() ?? FrameChain.texture(device, size.0, size.1)
-                features[pass.output] = output
+            var outputs: [MTLTexture] = []
+            for name in pass.outputs {
+                if name == "MAIN" {
+                    guard let main else { throw FrameChain.Failure("\(pass.kernel) writes the input") }
+                    outputs.append(main)
+                } else {
+                    guard features[name] == nil else { throw FrameChain.Failure("\(name) is written twice") }
+                    let t = try pool.popLast() ?? FrameChain.texture(device, size.0, size.1)
+                    features[name] = t
+                    outputs.append(t)
+                }
             }
-            bound.append(BoundPass(pipeline: pipeline, inputs: inputs, output: output))
+            bound.append(BoundPass(pipeline: pipeline, inputs: inputs, outputs: outputs,
+                                   grid: pass.grid(width: size.0, height: size.1)))
             for name in Set(pass.inputs) where name != "MAIN" && !kept.contains(name) && lastRead[name] == index {
                 if let t = features[name] { pool.append(t) }
             }
-            if pass.output != "MAIN", lastRead[pass.output] == nil, !kept.contains(pass.output) { pool.append(output) }
+            for (name, t) in zip(pass.outputs, outputs) where name != "MAIN" && lastRead[name] == nil && !kept.contains(name) {
+                pool.append(t)
+            }
         }
         return (bound, features)
     }
 
     private static func run(_ passes: [BoundPass], main: MTLTexture, _ encoder: MTLComputeCommandEncoder, io: MetalFrameIO) {
         for pass in passes {
-            FrameChain.dispatch(encoder, pass.pipeline, textures: pass.inputs.map { $0 ?? main } + [pass.output],
-                                grid: (pass.output.width, pass.output.height), io: io)
+            FrameChain.dispatch(encoder, pass.pipeline, textures: pass.inputs.map { $0 ?? main } + pass.outputs,
+                                grid: pass.grid, io: io)
         }
     }
 
     /// The statistics where the mode clamps, the restore network where it has one, then the upscale
-    /// convolutions; returns the picture the depth-to-space step builds on.
+    /// kernels; returns the picture the output kernel builds on.
     private func encodeNetworks(_ encoder: MTLComputeCommandEncoder, input: MTLTexture, io: MetalFrameIO) -> MTLTexture {
         let grid = (input.width, input.height)
         if let clampStats, let statsRows, let stats {
@@ -441,22 +453,19 @@ final class LineArtStage: FrameChainStage {
     func encode(_ encoder: MTLComputeCommandEncoder, input: MTLTexture) -> MTLTexture {
         guard let depthToSpace, let output, let io else { return input }
         let base = encodeNetworks(encoder, input: input, io: io)
-        FrameChain.dispatch(encoder, depthToSpace, textures: [base] + residuals + [output],
-                            grid: (output.width, output.height), io: io)
-        guard let clampApply, let stats, let clamped else { return output }
-        FrameChain.dispatch(encoder, clampApply, textures: [output, stats, clamped], grid: (clamped.width, clamped.height), io: io)
-        return clamped
+        // Slots as `lineArtDepthToSpace` declares them; 2 is unused, and 3 holds the statistics only where
+        // the mode clamps (any texture fills both otherwise, unread).
+        FrameChain.dispatch(encoder, depthToSpace, textures: [base, output, base, stats ?? base] + outputInputs,
+                            grid: (input.width, input.height), io: io)
+        return output
     }
 
     func encodeFinal(_ encoder: MTLComputeCommandEncoder, input: MTLTexture, luma: MTLTexture, chroma: MTLTexture) -> Bool {
-        guard writesOutputDirectly, let directOutput, let io, let first = residuals.first else { return false }
+        guard writesOutputDirectly, let directOutput, let io else { return false }
         let base = encodeNetworks(encoder, input: input, io: io)
-        // Slots as `frameChainLineArtOutput` declares them; 4 holds the statistics only where the mode
-        // clamps, and any texture fills it for a colour residual without them (the kernel leaves it unread).
-        var textures = [base, first, luma, chroma]
-        if stats != nil || residuals.count == 3 { textures.append(stats ?? base) }
-        if residuals.count == 3 { textures += residuals[1...] }
-        FrameChain.dispatch(encoder, directOutput, textures: textures, grid: (input.width, input.height), io: io)
+        // Slots as `lineArtOutput` declares them; 3 holds the statistics only where the mode clamps.
+        FrameChain.dispatch(encoder, directOutput, textures: [base, luma, chroma, stats ?? base] + outputInputs,
+                            grid: (input.width, input.height), io: io)
         return true
     }
 }
@@ -505,23 +514,17 @@ final class FrameChainKernels: @unchecked Sendable {
     let roundTripToneMapped: MTLComputePipelineState
     let roundTripWideToneMapped: MTLComputePipelineState
     let toneMap: MTLComputePipelineState
-    /// `frameChainLineArtOutput` by its function constants, indexed `clamps * 2 + colourResidual`.
-    private let lineArtOutputs: [MTLComputePipelineState]
     let clampStatsRows: MTLComputePipelineState
     let clampStatsColumns: MTLComputePipelineState
-    let clampHighlights: MTLComputePipelineState
 
     private static let cache = MetalPipelineCache<FrameChainKernels>()
 
     private init(toRGB: MTLComputePipelineState, toYCbCr: MTLComputePipelineState, roundTrip: MTLComputePipelineState,
                  roundTripWide: MTLComputePipelineState, roundTripToneMapped: MTLComputePipelineState,
                  roundTripWideToneMapped: MTLComputePipelineState, toneMap: MTLComputePipelineState,
-                 lineArtOutputs: [MTLComputePipelineState], clampStatsRows: MTLComputePipelineState,
-                 clampStatsColumns: MTLComputePipelineState, clampHighlights: MTLComputePipelineState) {
-        self.lineArtOutputs = lineArtOutputs
+                 clampStatsRows: MTLComputePipelineState, clampStatsColumns: MTLComputePipelineState) {
         self.clampStatsRows = clampStatsRows
         self.clampStatsColumns = clampStatsColumns
-        self.clampHighlights = clampHighlights
         self.toRGB = toRGB
         self.toYCbCr = toYCbCr
         self.roundTrip = roundTrip
@@ -531,20 +534,13 @@ final class FrameChainKernels: @unchecked Sendable {
         self.toneMap = toneMap
     }
 
-    /// The line-art stage's direct output kernel: with the highlight clamp, and with one residual per
-    /// colour channel (the L networks) instead of one for all three.
-    func lineArtOutput(clamps: Bool, colourResidual: Bool) -> MTLComputePipelineState {
-        lineArtOutputs[(clamps ? 2 : 0) + (colourResidual ? 1 : 0)]
-    }
-
     /// The device's kernels, compiled on first use; a failed build is kept for a minute and rethrown.
     static func shared(for device: MTLDevice) throws -> FrameChainKernels {
         try cache.resolve(device: device) { try compile(device) }
     }
 
     private static func compile(_ device: MTLDevice) throws -> FrameChainKernels {
-        /// `constants` are bool function constants by index: 0 `clampsHighlights`, 1 `toneMapsInRoundTrip`,
-        /// 2 `colourResidual`.
+        /// `constants` are bool function constants by index: 1 `toneMapsInRoundTrip`.
         func pipeline(_ library: MTLLibrary, _ name: String, constants: [Int: Bool] = [:]) throws -> MTLComputePipelineState {
             let function: MTLFunction?
             if !constants.isEmpty {
@@ -568,20 +564,15 @@ final class FrameChainKernels: @unchecked Sendable {
             roundTripToneMapped: try pipeline(chain, "frameChainRoundTrip", constants: [1: true]),
             roundTripWideToneMapped: try pipeline(chain, "frameChainRoundTripWide", constants: [1: true]),
             toneMap: try pipeline(chain, "frameChainToneMap"),
-            lineArtOutputs: try [(false, false), (false, true), (true, false), (true, true)].map { clamps, colour in
-                try pipeline(chain, "frameChainLineArtOutput", constants: [0: clamps, 2: colour])
-            },
             clampStatsRows: try pipeline(chain, "frameChainClampStatsRows"),
-            clampStatsColumns: try pipeline(chain, "frameChainClampStatsColumns"),
-            clampHighlights: try pipeline(chain, "frameChainClampHighlights"))
+            clampStatsColumns: try pipeline(chain, "frameChainClampStatsColumns"))
     }
 }
 
 enum FrameChainShaderSource {
-    static let source = """
-    #include <metal_stdlib>
-    using namespace metal;
-
+    /// What the chain's kernels and the line-art output kernels share: the colour parameters, the output
+    /// quantizer and the highlight clamp.
+    static let helpers = """
     \(ChromaSiting.shaderSource)
 
     struct FrameChainColorParams {
@@ -591,6 +582,112 @@ enum FrameChainShaderSource {
         float kr; float kb;
         float sitingX; float sitingY;
     };
+
+    inline float quantize(float v, float offset, float range, constant FrameChainColorParams &p) {
+        return clamp(rint(v * range + offset), 0.0, p.maxCode) / p.codeScale;
+    }
+
+    // The weight of block sample k in the block's CbCr (chromaSitingWeight), so the output keeps the siting
+    // its tag names.
+    inline float frameChainChromaWeight(constant FrameChainColorParams &p, uint k) {
+        return chromaSitingWeight(float2(p.sitingX, p.sitingY), k);
+    }
+
+    constant float3 clampLumaWeights = float3(0.299, 0.587, 0.114);
+    inline float3 clampHighlight(float3 rgb, float maximum) {
+        float l = dot(rgb, clampLumaWeights);
+        return rgb - (l - min(l, maximum));
+    }
+    """
+
+    /// An upscale network's two output kernels, appended to its own source (`LineArtKernels`). The network
+    /// defines `LA_FEATURE_TEXTURES` (the textures its residual passes read, from slot 4) and
+    /// `LA_RESIDUALS` (those passes at one source sample). Both kernels run one thread per source sample X
+    /// and write its 2x2 block. Each output sample is the bilinear source at its centre (a quarter sample
+    /// from X) plus its residual channel, clamped to the highlight statistics where the mode clamps
+    /// (function constant 0). The L networks have one residual per colour channel; S and M one for all three.
+    static let lineArtOutput = """
+
+    \(helpers)
+
+    constant bool clampsHighlights [[function_constant(0)]];
+
+    // To the output planes, for a line-art stage that is the last of a chain whose target is exactly twice
+    // its input: no 2x RGB texture.
+    kernel void lineArtOutput(constant FrameChainColorParams &p [[buffer(0)]],
+                              texture2d<half, access::read> rgbTex [[texture(0)]],
+                              texture2d<float, access::write> yTex [[texture(1)]],
+                              texture2d<float, access::write> cTex [[texture(2)]],
+                              texture2d<half, access::sample> stats [[texture(3), function_constant(clampsHighlights)]],
+                              LA_FEATURE_TEXTURES,
+                              uint2 gid [[thread_position_in_grid]]) {
+        constexpr sampler bilinear(coord::normalized, address::clamp_to_edge, filter::linear);
+        float2 outSize = float2(rgbTex.get_width() * 2, rgbTex.get_height() * 2);
+        if (gid.x >= rgbTex.get_width() || gid.y >= rgbTex.get_height()) { return; }
+        int2 lim = int2(rgbTex.get_width() - 1, rgbTex.get_height() - 1);
+        const int2 g = int2(gid);
+        float3 n[9];
+        for (int j = -1; j <= 1; j++) {
+            for (int i = -1; i <= 1; i++) {
+                n[(j + 1) * 3 + (i + 1)] = float3(rgbTex.read(uint2(clamp(int2(gid) + int2(i, j), int2(0), lim))).rgb);
+            }
+        }
+        half4 r, rg, rb;
+        LA_RESIDUALS(r, rg, rb);
+        float3 w = float3(p.kr, 1.0 - p.kr - p.kb, p.kb);
+        float3 sum = float3(0.0);
+        for (uint k = 0; k < 4; k++) {
+            uint i = k & 1, j = k >> 1;
+            uint sx = i == 0 ? 0 : 2, sy = j == 0 ? 0 : 2;
+            float3 a = n[4] * 0.75 + n[3 + sx] * 0.25;
+            float3 b = n[sy * 3 + 1] * 0.75 + n[sy * 3 + sx] * 0.25;
+            float3 rgb = a * 0.75 + b * 0.25 + float3(float(r[k]), float(rg[k]), float(rb[k]));
+            if (clampsHighlights) {
+                float2 uv = (float2(gid * 2 + uint2(i, j)) + 0.5) / outSize;
+                rgb = clampHighlight(rgb, float(stats.sample(bilinear, uv).r));
+            }
+            rgb = saturate(rgb);
+            sum += rgb * frameChainChromaWeight(p, k);
+            yTex.write(float4(quantize(dot(rgb, w), p.yOffset, p.yRange, p), 0.0, 0.0, 1.0), gid * 2 + uint2(i, j));
+        }
+        float3 rgb = sum;
+        float y = dot(rgb, w);
+        float cb = (rgb.b - y) / (2.0 * (1.0 - p.kb));
+        float cr = (rgb.r - y) / (2.0 * (1.0 - p.kr));
+        cTex.write(float4(quantize(cb, p.cOffset, p.cRange, p), quantize(cr, p.cOffset, p.cRange, p), 0.0, 1.0), gid);
+    }
+
+    // To a 2x RGB texture, for a chain that resamples or runs another stage afterwards. Each sample is
+    // rounded to half, as the texture holds it, before the clamp.
+    kernel void lineArtDepthToSpace(texture2d<half, access::sample> MAIN [[texture(0)]],
+                                    texture2d<half, access::write> out [[texture(1)]],
+                                    texture2d<half, access::sample> stats [[texture(3), function_constant(clampsHighlights)]],
+                                    LA_FEATURE_TEXTURES,
+                                    uint2 gid [[thread_position_in_grid]]) {
+        if (gid.x >= MAIN.get_width() || gid.y >= MAIN.get_height()) { return; }
+        constexpr sampler bilinear(coord::normalized, address::clamp_to_edge, filter::linear);
+        const int2 g = int2(gid);
+        const int2 lim = int2(MAIN.get_width() - 1, MAIN.get_height() - 1);
+        const float2 outSize = float2(out.get_width(), out.get_height());
+        half4 r, rg, rb;
+        LA_RESIDUALS(r, rg, rb);
+        for (uint k = 0; k < 4; k++) {
+            const uint2 o = gid * 2 + uint2(k & 1, k >> 1);
+            const float2 uv = (float2(o) + 0.5) / outSize;
+            half4 v = half4(r[k], rg[k], rb[k], rb[k]) + MAIN.sample(bilinear, uv);
+            if (clampsHighlights) {
+                v = half4(half3(clampHighlight(float3(v.rgb), float(stats.sample(bilinear, uv).r))), 1.0h);
+            }
+            out.write(v, o);
+        }
+    }
+    """
+
+    static let source = """
+    #include <metal_stdlib>
+    using namespace metal;
+
+    \(helpers)
 
     // AE#957: BT2390ToneCurve.map on each PQ-coded component, its spline as one cubic (FrameChainToneMapParams).
     // Both sides of the knee are computed and one is picked, so the cost does not depend on the picture.
@@ -641,16 +738,6 @@ enum FrameChainShaderSource {
                                 uint2 gid [[thread_position_in_grid]]) {
         if (gid.x >= outTex.get_width() || gid.y >= outTex.get_height()) { return; }
         outTex.write(half4(frameChainRGB(p, yTex, cTex, gid), 1.0h), gid);
-    }
-
-    inline float quantize(float v, float offset, float range, constant FrameChainColorParams &p) {
-        return clamp(rint(v * range + offset), 0.0, p.maxCode) / p.codeScale;
-    }
-
-    // The weight of block sample k in the block's CbCr (chromaSitingWeight), so the output keeps the siting
-    // its tag names.
-    inline float frameChainChromaWeight(constant FrameChainColorParams &p, uint k) {
-        return chromaSitingWeight(float2(p.sitingX, p.sitingY), k);
     }
 
     // Four RGB samples of one 2x2 block to their Y samples and the block's CbCr.
@@ -774,8 +861,8 @@ enum FrameChainShaderSource {
     }
 
     // Anime4K's Clamp_Highlights: the luma maximum over 5 samples, along rows then columns, at the source
-    // size. The picture after the networks is clamped to it, which stops their overshoot at bright edges.
-    constant float3 clampLumaWeights = float3(0.299, 0.587, 0.114);
+    // size. The picture after the networks is clamped to it (clampHighlight, in the line-art output
+    // kernels), which stops their overshoot at bright edges.
     kernel void frameChainClampStatsRows(texture2d<half, access::read> src [[texture(0)]],
                                          texture2d<half, access::write> out [[texture(1)]],
                                          uint2 gid [[thread_position_in_grid]]) {
@@ -797,73 +884,6 @@ enum FrameChainShaderSource {
             m = max(m, float(src.read(uint2(gid.x, clamp(int(gid.y) + i, 0, h))).r));
         }
         out.write(half4(m), gid);
-    }
-    inline float3 clampHighlight(float3 rgb, float maximum) {
-        float l = dot(rgb, clampLumaWeights);
-        return rgb - (l - min(l, maximum));
-    }
-    // The clamp for a 2x picture the chain resamples afterwards.
-    kernel void frameChainClampHighlights(texture2d<half, access::read> src [[texture(0)]],
-                                          texture2d<half, access::sample> stats [[texture(1)]],
-                                          texture2d<half, access::write> out [[texture(2)]],
-                                          uint2 gid [[thread_position_in_grid]]) {
-        if (gid.x >= out.get_width() || gid.y >= out.get_height()) { return; }
-        constexpr sampler bilinear(coord::normalized, address::clamp_to_edge, filter::linear);
-        float m = float(stats.sample(bilinear, (float2(gid) + 0.5) / float2(out.get_width(), out.get_height())).r);
-        out.write(half4(half3(clampHighlight(float3(src.read(gid).rgb), m)), 1.0h), gid);
-    }
-
-    constant bool clampsHighlights [[function_constant(0)]];
-    constant bool colourResidual [[function_constant(2)]];
-
-    // The line-art stage's depth-to-space step written straight to the output planes, for a target exactly
-    // twice the source: one thread per source sample X writes its 2x2 output block. Each output sample is
-    // the bilinear source at its centre (a quarter sample from X) plus its residual channel, as
-    // the network's depth-to-space kernel computes it, clamped to the highlight statistics when that variant
-    // is built. The L networks end in one residual texture per colour channel (colourResidual).
-    kernel void frameChainLineArtOutput(constant FrameChainColorParams &p [[buffer(0)]],
-                                        texture2d<half, access::read> rgbTex [[texture(0)]],
-                                        texture2d<half, access::read> residual [[texture(1)]],
-                                        texture2d<float, access::write> yTex [[texture(2)]],
-                                        texture2d<float, access::write> cTex [[texture(3)]],
-                                        texture2d<half, access::sample> stats [[texture(4), function_constant(clampsHighlights)]],
-                                        texture2d<half, access::read> residualG [[texture(5), function_constant(colourResidual)]],
-                                        texture2d<half, access::read> residualB [[texture(6), function_constant(colourResidual)]],
-                                        uint2 gid [[thread_position_in_grid]]) {
-        constexpr sampler bilinear(coord::normalized, address::clamp_to_edge, filter::linear);
-        float2 outSize = float2(rgbTex.get_width() * 2, rgbTex.get_height() * 2);
-        if (gid.x >= rgbTex.get_width() || gid.y >= rgbTex.get_height()) { return; }
-        int2 lim = int2(rgbTex.get_width() - 1, rgbTex.get_height() - 1);
-        float3 n[9];
-        for (int j = -1; j <= 1; j++) {
-            for (int i = -1; i <= 1; i++) {
-                n[(j + 1) * 3 + (i + 1)] = float3(rgbTex.read(uint2(clamp(int2(gid) + int2(i, j), int2(0), lim))).rgb);
-            }
-        }
-        half4 r = residual.read(gid);
-        half4 rg = r, rb = r;
-        if (colourResidual) { rg = residualG.read(gid); rb = residualB.read(gid); }
-        float3 w = float3(p.kr, 1.0 - p.kr - p.kb, p.kb);
-        float3 sum = float3(0.0);
-        for (uint k = 0; k < 4; k++) {
-            uint i = k & 1, j = k >> 1;
-            uint sx = i == 0 ? 0 : 2, sy = j == 0 ? 0 : 2;
-            float3 a = n[4] * 0.75 + n[3 + sx] * 0.25;
-            float3 b = n[sy * 3 + 1] * 0.75 + n[sy * 3 + sx] * 0.25;
-            float3 rgb = a * 0.75 + b * 0.25 + float3(float(r[k]), float(rg[k]), float(rb[k]));
-            if (clampsHighlights) {
-                float2 uv = (float2(gid * 2 + uint2(i, j)) + 0.5) / outSize;
-                rgb = clampHighlight(rgb, float(stats.sample(bilinear, uv).r));
-            }
-            rgb = saturate(rgb);
-            sum += rgb * frameChainChromaWeight(p, k);
-            yTex.write(float4(quantize(dot(rgb, w), p.yOffset, p.yRange, p), 0.0, 0.0, 1.0), gid * 2 + uint2(i, j));
-        }
-        float3 rgb = sum;
-        float y = dot(rgb, w);
-        float cb = (rgb.b - y) / (2.0 * (1.0 - p.kb));
-        float cr = (rgb.r - y) / (2.0 * (1.0 - p.kr));
-        cTex.write(float4(quantize(cb, p.cOffset, p.cRange, p), quantize(cr, p.cOffset, p.cRange, p), 0.0, 1.0), gid);
     }
     """
 }
