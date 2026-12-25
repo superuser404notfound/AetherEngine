@@ -135,6 +135,10 @@ the public-API contract.
   file with the whole picture green on an Apple TV 4K (A10X), luma intact. Such a file now routes to the software host,
   where VideoToolbox decodes it and its colours were right on the same device (2026-12-25). Covered by `VideoRoutingPolicyTests`.
 
+- **Software live: an HLS join is placed as soon as its join batch has landed.** The live join (DVR ring) settles when
+  the ingest has handed over its whole join batch and the demuxer waits on an empty reader, instead of waiting out at
+  least 0.3 s and a quarter-second calm window. The start is the same one. Covered by `SoftwareLiveJoinPlacementTests`.
+
 - **`nativeVideoFrameRecovery` notices a picture that only shows its keyframes (AE#1346, reported by @chicring).** On an
   iPad Pro and an iPhone 17 Pro, a 720p H.264 file with a keyframe every 0.4 s fell to 2.5 pictures a second after a
   seek and stayed there. Each keyframe restarted the 3 s the repair waits for, so it never ran. Now it sees the pattern

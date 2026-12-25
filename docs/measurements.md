@@ -1766,6 +1766,26 @@ Two raw MPEG-TS H.264 IPTV channels, same Mac, 2026-12-16, `aetherctl play --liv
 - **The first frame came 1.2 s later on both channels**, against holds of 1.16 s and 0.92 s.
 - **"Behind" swings on both builds**, because the second channel sends in bunches every few seconds. The `-12888` warnings mid-run on both builds come from the same bunches, not from the join.
 
+### Live join: the burst wait on an HLS ingest
+
+Measured between 2026-12-12 and 2026-12-14 on an Apple TV 4K (A10X, tvOS 26.6.1), engine 7.66.0 with host patches, on a software live session with a DVR ring that a host opened again for another audio stream. It decided that an HLS ingest whose join batch is in does not wait for the burst.
+
+Current rule: [formats.md › Raw live MPEG-TS and the live join](formats.md#raw-live-mpeg-ts-and-the-live-join).
+
+- A live HLS ingest: the join came 0.6 to 0.9 s after `ready` on every reopen.
+- This is the wait before the change, with host patches.
+
+Measured on 2026-12-25 with upstream main after 7.85.0 and the same main with this rule, no host patches: a live HLS ingest of 2 s MPEG-TS segments (H.264, 25 fps), six listed, DVR window 120 s, on the software path. The value is the time from `DVR ring armed` to `live join placed`.
+
+| Device | Opens per build | Before | After |
+| --- | --- | --- | --- |
+| iPhone SE (2nd generation, iOS 17.5.1) | 4 | 0.62 to 0.69 s | 0.03 to 0.05 s |
+| MacBook Pro (M1 Pro, macOS 26.2) | 3 | 0.65 to 0.68 s | 0.09 to 0.10 s |
+
+- Every join took the same place: 4.0 s behind the newest media, 3.0 s of the burst skipped.
+- With `liveEdgeCushionSeconds` 6 the join came after 0.20 s instead of 0.70 s, at the same place (6.0 s behind). With 14, more than the playlist lists, both builds waited about 5 s for the ring to hold it. One run each on a MacBook Pro (M5 Pro, macOS 27.2.1).
+- No open rebuffered in the 9 to 11 s watched. On the iPhone the clock moved 0.80 s after the load began before the change and 0.30 s after it (the first open of each build: 0.93 and 0.32 s).
+
 ### Live join: sealing over the upstream segment
 
 Measured against late-delivering origins: sealing a live join over the whole upstream segment cuts `-12888` errors and stalls, at the cost of a deeper holdback. The seal (the TARGETDURATION the engine serves, which sets the holdback AVPlayer keeps behind the live edge) is bounded by what the join pays for.

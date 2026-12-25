@@ -2818,6 +2818,7 @@ extension AetherEngine {
                 SoftwareLiveHoldback.deliveryUnit(segmentDuration: ingest?.upstreamSegmentDurationSeconds,
                                                   closedCadence: ingest?.closedLiveCadenceSeconds)
             }
+            host.liveJoinBurstLanded = { [weak ingest] in ingest?.joinIsSpent ?? false }
             // The software route has no in-session reopen: a stream the ingest ended at a changed fMP4
             // init section goes to the host as a retune, the same answer the native route gives when
             // its reopen cannot continue, instead of a terminal `.ended`.

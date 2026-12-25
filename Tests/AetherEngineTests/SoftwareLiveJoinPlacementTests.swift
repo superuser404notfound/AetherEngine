@@ -149,4 +149,42 @@ struct SoftwareLiveJoinPlacementTests {
         #expect(SoftwareLiveHoldback.continuous.resumeCatchUpSpanSeconds
                 == SoftwareLiveJoinPolicy.leadSeconds + SoftwareLiveJoinPolicy.minimumSkipSeconds)
     }
+
+    /// A live HLS ingest rejoined from a local copy of its segments: the whole join batch, 13 s of
+    /// media, lands within the first observation and the demuxer waits on an empty reader. The
+    /// default join still waits out its calm windows; told that the burst has landed it places the
+    /// start at once, where the calm windows would have placed it.
+    @Test("a source whose connect burst has landed is placed on its first observation")
+    func landedBurstIsPlacedAtOnce() throws {
+        let lead = 9.1
+        var told = SoftwareLiveJoinPolicy()
+        #expect(told.observe(firstPts: 100, newestPts: 113, at: 0, leadSeconds: lead, burstLanded: true)
+                == .place(targetPts: 113 - lead))
+
+        var waiting = SoftwareLiveJoinPolicy()
+        #expect(waiting.observe(firstPts: 100, newestPts: 113, at: 0, leadSeconds: lead) == nil)
+        var now: TimeInterval = 0.05
+        var decided: SoftwareLiveJoinPolicy.Decision?
+        while decided == nil, now <= 2 {
+            decided = waiting.observe(firstPts: 100, newestPts: 113, at: now, leadSeconds: lead)
+            if decided == nil { now += 0.05 }
+        }
+        #expect(try #require(decided) == .place(targetPts: 113 - lead))
+        #expect(now >= SoftwareLiveJoinPolicy.minimumSettleSeconds)
+    }
+
+    @Test("a landed burst shorter than the lead plays from its start, as a calm one does")
+    func landedShortBurstPlaysFromStart() {
+        var told = SoftwareLiveJoinPolicy()
+        #expect(told.observe(firstPts: 0, newestPts: 3, at: 0, burstLanded: true) == .fromStart)
+    }
+
+    @Test("a burst still landing mid-way is placed once the source says it has landed")
+    func burstThatLandsLaterIsPlacedThen() {
+        var told = SoftwareLiveJoinPolicy()
+        #expect(told.observe(firstPts: 0, newestPts: 2, at: 0) == nil)
+        #expect(told.observe(firstPts: 0, newestPts: 9, at: 0.05) == nil)
+        #expect(told.observe(firstPts: 0, newestPts: 14, at: 0.1, burstLanded: true)
+                == .place(targetPts: 14 - SoftwareLiveJoinPolicy.leadSeconds))
+    }
 }
