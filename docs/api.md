@@ -2717,6 +2717,38 @@ A decode route gives up after 10 s. A 4K Dolby Vision Profile 5 frame is reshape
 - A native Dolby Vision title in its first second, before its first segment is written whole. Ask again.
 - The decode ran past its 10 s budget.
 
+### The video frame tap
+
+`installVideoFrameTap(maxFPS:maxWidth:)` delivers small sRGB pictures of what is on screen while it plays (AE#1383). It is made for ambient light that follows the picture, such as Philips Hue. For one full-size picture use `captureDisplayedFrame()`.
+
+```swift
+for await frame in engine.installVideoFrameTap(maxFPS: 20, maxWidth: 64) {
+    lights.update(frame.rgba, width: frame.width, height: frame.height)
+}
+```
+
+A `VideoTapFrame` holds `width`, `height`, `rgba` and `presentationTime` (on the axis of `sourceTime`). `rgba` is tightly packed, four bytes per pixel, rows from top to bottom, the fourth byte always 255. The height follows the display aspect. HDR10 and HLG are tone-mapped. Subtitles the host draws are not in the picture.
+
+**Timing.** Each frame arrives when it is shown. The software path decodes ahead, so the engine holds its small copies back until the clock reaches them.
+
+**What the host must do:**
+
+- Install the tap again whenever its stream ends. Like the audio tap it belongs to its session: `load()`, `stop()` and a session-preserving reload (an audio-track switch, for example) finish it. With no video session loaded it finishes at once.
+- Watch `$videoFrameTapState` to know when to set the lights to neutral. While the tap cannot read the picture, the stream stays open and silent.
+
+| `videoFrameTapState` | Meaning |
+| --- | --- |
+| `.off` | No tap, or its stream has ended. |
+| `.active` | Frames are delivered. |
+| `.suspended(.notPlaying)` | Paused, seeking, buffering or ended. |
+| `.suspended(.background)`, `.suspended(.pictureInPicture)`, `.suspended(.externalPlayback)` | The picture is not on this screen, or not in the app. |
+| `.suspended(.dolbyVision)` | No frames for this title, see below. |
+| `.suspended(.formatPending)` | Remote HLS whose dynamic range AVPlayer has not reported yet. |
+
+**Dolby Vision.** On the native path a Dolby Vision title delivers nothing. Reading its frames needs an `AVPlayerItemVideoOutput`, and attaching one switches the layer's Dolby Vision processing off. A second decode beside playback would avoid that, but costs too much on older devices. On the software path, profiles with a normal HDR10, HLG or SDR base layer deliver that base layer. Profile 5, 20 and AV1 Profile 10 deliver nothing.
+
+**Limits.** `maxFPS` is clamped to 1...60 and `maxWidth` to 1...512. The stream keeps only the newest frame, so a slow consumer loses frames and never slows playback down. Without a tap nothing is attached or copied. With one, a 1080p HDR10 title at 20 fps cost about 8 % of one core on an M1 (release build).
+
 ### `FrameExtractor`
 
 `FrameExtractor` is an `actor` that takes stills off playback: `thumbnail(at:maxWidth:)`, `preview(at:maxWidth:)`, `snapshot(at:maxSize:)`, `prewarm()`, `shutdown()`. Create it over a URL with `init(url:httpHeaders:selectTitleID:yieldWhile:)` or over an `IOReader` with `init(reader:formatHint:selectTitleID:yieldWhile:)`. On a disc source (an ISO, a `DiscDirectoryReader` folder), `selectTitleID` picks the title the stills come from; nil is the main title. It opens its own demuxer, so it needs a source that tolerates a second connection.
