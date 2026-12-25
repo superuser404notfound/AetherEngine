@@ -383,7 +383,9 @@ This covers H.264 that carries both stereo views inside one track. That is how a
 
 Interlaced sources (DVD-rip MPEG-2, SD / HD broadcast H.264) are deinterlaced through a persistent filter graph. By default it runs on the GPU at field rate, with CPU bwdif (yadif on older builds) as the fallback. It engages on the first interlaced frame and costs nothing on progressive content.
 
-The GPU filter is `bwdif_videotoolbox`, a Metal port of bwdif from FFmpegBuild, so the GPU path and the CPU fallback deinterlace with the same algorithm (AE#1102). Given the same frames, the GPU filter's output equals CPU bwdif's sample for sample. The two paths still differ in cadence (the GPU runs at field rate by default, the CPU at frame rate) and the GPU path converts to 4:2:0 first.
+The GPU filter is `bwdif_videotoolbox`, a Metal port of bwdif from FFmpegBuild, so the GPU path and the CPU fallback deinterlace with the same algorithm (AE#1102). Moving text is the one difference, see below. The two paths still differ in cadence (the GPU runs at field rate by default, the CPU at frame rate) and the GPU path converts to 4:2:0 first.
+
+**Tickers (AE#1413).** bwdif keeps a sample that looks unchanged between the neighboring frames. The inside of a letter looks unchanged too when a news ticker moves by one letter stem per field, and bwdif then tears the text. The GPU filters run with `strict_still=1`: a sample is still only if the samples beside it in the row are unchanged as well. A still picture stays exact. The CPU fallback has no such option.
 
 When the linked FFmpegBuild has no `bwdif_videotoolbox`, or its graph fails to build, the engine uses FFmpeg's `yadif_videotoolbox` instead. A GPU graph that errors while it runs falls back to the CPU (with the decomb opt-in below, a failed `bwdecomb_videotoolbox` goes to `bwdif_videotoolbox` first). `$sourceVideoStreamFormat`'s `deinterlace.filter` names the one that runs.
 

@@ -20,6 +20,15 @@ struct DeinterlaceHardwareTests {
     private static let bothFiltersLinked = hardwareAvailable
         && DeinterlaceFilter.linkedHardwareFilters == DeinterlaceFilter.hardwareFilterNames
 
+    /// AE#1413. The filters that know the option get it, and yadif, which would refuse it, does not.
+    /// The preference test below fails too when the linked build lacks the option, because the graph
+    /// then falls through to yadif.
+    @Test func strictStillGoesToTheBwdifFilters() {
+        #expect(DeinterlaceFilter.stillOptions(for: "bwdif_videotoolbox") == ":strict_still=1")
+        #expect(DeinterlaceFilter.stillOptions(for: "bwdecomb_videotoolbox") == ":strict_still=1")
+        #expect(DeinterlaceFilter.stillOptions(for: "yadif_videotoolbox").isEmpty)
+    }
+
     private func makeFrame(pts: Int64, height: Int32 = 64) -> UnsafeMutablePointer<AVFrame> {
         let f = av_frame_alloc()!
         f.pointee.width = 64

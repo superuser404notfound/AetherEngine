@@ -71,6 +71,9 @@ the public-API contract.
 
 ### Changed
 
+- **FFmpegBuild 4.4.0.** Besides the fixes below, `decimate_videotoolbox` needs less GPU time for the same output
+  (AE#1243, by @classicjazz).
+
 - **Video on the software path plays up to 3x (AE#1433, asked for by @LinkPass888).** `maxSupportedRate` returns 3.0
   there. On the native path it stays 2.0, because AVPlayer's picture and sound break above that.
 
@@ -100,6 +103,18 @@ the public-API contract.
   `embeddedClosedCaptionPreference = .prefer608` for the old behaviour.
 
 ### Fixed
+
+- **News tickers no longer tear on interlaced video (AE#1413, found and first solved by @AttiK22).** bwdif took the
+  inside of a moving letter for a still picture. The GPU deinterlacers now also look at the samples beside it.
+
+- **TrueHD is on time after a seek (AE#1406, reported by @cmcpherson274, cause narrowed down by @moclippa).** The first sound after a seek or a resume
+  carried the time of an earlier unit and played up to 0.1 s early until the next seek.
+
+- **Live channels with interactive TV streams open without a 15 s wait (AE#1432, reported by @MistyKuu).** The probe
+  waited for packets of streams that only carry tables.
+
+- **VC-1 on ARM64: no more black specks in bright areas, and 6 to 22 percent fewer decode cycles (AE#1407, by
+  @classicjazz).** The first is a fix FFmpeg merged after 9.1, the second a loop filter without branches.
 
 - **Inverse telecine no longer turns a TV recording into film (AE#1348, measured by @classicjazz).** `.auto` leaves plain
   MPEG-TS files to the deinterlacer. Film commercials at the start decided for the whole recording, and a football game
