@@ -10,6 +10,12 @@ the public-API contract.
 
 ## [Unreleased]
 
+### Changed
+
+- **Hosts can read a packed 3D layout even when the container says nothing.** For on-demand H.264
+  and HEVC video, `$sourceVideoStereoLayout` can now report side-by-side or over-under packing once
+  the first picture is ready. This does not change how the engine plays the video.
+
 ### Added
 
 - **A host can read small frames of the running picture (AE#1383, requested by @ErxhanSelmani).**

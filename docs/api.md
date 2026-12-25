@@ -1649,7 +1649,7 @@ It is per engine instance, so several engines at once can be told apart without 
 
 #### Stereo layout
 
-`$sourceVideoStereoLayout` is the 3D layout the source declares, read at load. A host that shows a 3D badge, or draws the two views itself, reads it instead of guessing from the file name.
+`$sourceVideoStereoLayout` is the 3D layout the source declares. A host that shows a 3D badge, or draws the two views itself, reads it instead of guessing from the file name.
 
 | Value | The source declares |
 | --- | --- |
@@ -1661,12 +1661,14 @@ It is per engine instance, so several engines at once can be told apart without 
 | `.other` | A checkerboard, row or column interleaving, or stereo with no layout given |
 
 - **Sources of evidence:** the video stream's `AV_PKT_DATA_STEREO3D` side data (Matroska `StereoMode`, an MP4's `st3d` or `vexu`) and its multilayer disposition. A multilayer stream reads `.multiview`, whatever side data comes with it.
+- **When the stream declares no layout:** for on-demand H.264 and HEVC video, the engine checks at most 32 KiB of the first key packet delivered by the probe demuxer. It never reads ahead. A frame packing message (SEI) that applies beyond one picture can supply the layout once `hasFirstFrameReadyForDisplay` is true.
+- Observe `$sourceVideoStereoLayout` for that one update. It describes the sampled sequence, not later changes or cancellations. It does not change the presentation selected at load.
 - `rightViewFirst` is the declared inverted order: the right view comes first (on the left, on top, or first in time).
 - A packed frame does not declare whether each view keeps full or half size. The frame size and `sourceVideoPixelAspectRatio` tell.
 - It is the declaration, not the presentation. It reads the same under every `stereoPresentation` and on every system, those that play 3D in 2D included.
 - nil before load, without video, when the source declares nothing, and on the probe-free remote-HLS bypass.
-- Only the container's declaration counts. A frame packing SEI in the H.264 or HEVC bitstream, a Matroska anaglyph `StereoMode` (FFmpeg reports no layout for it) and a 3D Blu-ray played from its BDMV folder or ISO all read nil.
-- Kept across reloads, reset on stop. A disc title switch does not re-read it, since a disc's MPEG-TS or PS declares no stereo.
+- A Matroska anaglyph `StereoMode` (FFmpeg reports no layout for it) and a 3D Blu-ray played from its BDMV folder or ISO do not by themselves publish a layout.
+- Rebuilding the same title on a retained reader keeps its published layout. A fresh `load` (including a URL reload) or a disc title switch checks the source again. Stop clears the layout.
 
 #### Projection
 

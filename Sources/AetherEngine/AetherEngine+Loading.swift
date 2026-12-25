@@ -217,6 +217,39 @@ extension AetherEngine {
         }
     }
 
+    /// A stream declaration decides at load. With none, sample the first key packet on demand only:
+    /// a live channel can change its layout at the next programme or ad break.
+    func stereoLayout(for stream: UnsafeMutablePointer<AVStream>, in probe: Demuxer,
+                      options: LoadOptions, generation: UInt64) -> VideoStereoLayout? {
+        guard let parameters = stream.pointee.codecpar else { return nil }
+        let declared = VideoStereoLayout.resolve(
+            multilayer: (stream.pointee.disposition & AV_DISPOSITION_MULTILAYER) != 0,
+            containerStereo: StereoVideoSignal.containerStereo(parameters))
+        guard let codec = Self.framePackingCodec(parameters.pointee.codec_id, declared: declared,
+                                                 isLive: options.isLive, audioOnly: options.audioOnly) else {
+            return declared
+        }
+        let framing = A53SEIParser.nalFraming(codec: codec, extradata: parameters.pointee.extradata,
+                                              size: Int(parameters.pointee.extradata_size))
+        probe.sampleFramePacking(at: stream.pointee.index) { [weak self] bytes in
+            BlockingWork.detached(priority: .utility) { [weak self] in
+                guard let layout = FramePackingSEI.layout(in: bytes, codec: codec, framing: framing) else { return }
+                self?.hop(for: generation) { [weak self] in self?.acceptFramePacking(layout) }
+            }
+        }
+        return nil
+    }
+
+    nonisolated static func framePackingCodec(_ codecID: AVCodecID, declared: VideoStereoLayout?,
+                                              isLive: Bool, audioOnly: Bool) -> A53SEIParser.CodecKind? {
+        guard declared == nil, !isLive, !audioOnly else { return nil }
+        switch codecID {
+        case AV_CODEC_ID_H264: return .h264
+        case AV_CODEC_ID_HEVC: return .hevc
+        default: return nil
+        }
+    }
+
     /// Wire `$duration`, `$isReady`, `$failure`, `$didReachEnd` into the cancellable set.
     /// `isReady` always feeds the public `isSessionReady` mirror and replays a deferred pre-ready host
     /// seek (#127). `settlePausedAtReadiness` comes from `readinessSettlesPaused(autostarts:)` on every
@@ -3683,6 +3716,8 @@ extension AetherEngine {
             if let pre = customPreopened,
                let stream = pre.stream(at: pre.videoStreamIndex),
                let codecpar = stream.pointee.codecpar {
+                // The new title can carry its own packing even when both folder playlists have id 0.
+                sourceVideoStereoLayout = stereoLayout(for: stream, in: pre, options: loadedOptions, generation: gen)
                 sourceVideoScan = VideoScan.resolve(
                     codecID: codecpar.pointee.codec_id,
                     fieldOrder: codecpar.pointee.field_order,
@@ -3691,6 +3726,7 @@ extension AetherEngine {
                 sourceSoftwareOnlyForUpscale = sourceSoftwareOnlyForUpscale && !reopenedRequiresDeinterlaceWarmup
                     && [AV_CODEC_ID_H264, AV_CODEC_ID_HEVC].contains(codecpar.pointee.codec_id)
             } else {
+                sourceVideoStereoLayout = nil
                 sourceVideoScan = .unknown
                 sourceSoftwareOnlyForUpscale = false
             }
