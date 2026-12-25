@@ -281,10 +281,11 @@ struct UpscaleRouteDecisionTests {
 
     @Test func softwarePathDecodesInVideoToolboxWhenAStageAloneMovedTheSession() {
         let pick = AetherEngine.softwarePathPrefersVideoToolbox
-        #expect(!pick(false, false, false))
-        #expect(pick(true, false, false))
-        #expect(pick(false, true, false))
-        #expect(pick(false, false, true))
+        #expect(!pick(false, false, false, false))
+        #expect(pick(true, false, false, false))
+        #expect(pick(false, true, false, false))
+        #expect(pick(false, false, true, false))
+        #expect(pick(false, false, false, true))
     }
 
     @Test func makePlanIsExposed() throws {

@@ -890,6 +890,9 @@ public final class AetherEngine: ObservableObject {
     /// #957: the routing would have played this session natively, and only the processing took it to software.
     var sourceSoftwareOnlyForVideoProcessing = false
 
+    /// The routing sent this session to software only because tvOS shows 8-bit HEVC under PQ without its chroma.
+    var sourceSoftwareOnlyForEightBitPQ = false
+
     /// Whether the loaded source's Dolby Vision has a base layer `LoadOptions.dolbyVisionHandling =
     /// .baseLayerOnly` can present (`VideoRoutingPolicy.dolbyVisionBaseLayerIsPresentable`), decided
     /// on the probe stream for the same reason as `sourceDVBLCompatID`: a correction that turns the
@@ -7399,19 +7402,23 @@ public final class AetherEngine: ObservableObject {
             // a non-escaping argument is not sent.
             let h264AheadOfProbe = detectedCodecID == AV_CODEC_ID_H264 && VideoRoutingPolicy.routesH264AheadOfProbe(
                 profile: codecpar.pointee.profile, pixelFormat: codecpar.pointee.format)
+            let eightBitPQ = VideoRoutingPolicy.isEightBitPQ(
+                pixelFormat: codecpar.pointee.format, transfer: codecpar.pointee.color_trc)
+            let hevcAheadOfProbe = detectedCodecID == AV_CODEC_ID_HEVC && eightBitPQ
+                && !VideoRoutingPolicy.nativeRendersEightBitPQ
             var routesSoftware = VideoRoutingPolicy.forcesSoftwareForUndecodableFormat(
                 codecID: detectedCodecID, dvProfile: gateDVProfile, h264Profile: codecpar.pointee.profile,
-                pixelFormat: codecpar.pointee.format,
+                pixelFormat: codecpar.pointee.format, eightBitPQ: eightBitPQ,
                 canHardwareDecode: { VTCapabilityProbe.canHardwareDecode(codecpar: codecpar) })
             // AE#348: with the pre-flight gate beside the load, this probe's throwaway session can open while
             // the panel switches, which the serial order never did. Only a refusal changes the route, so a
             // refusal taken then is asked again once the panel has settled, where the serial order asked it.
-            // The tvOS 4:2:2 / 4:4:4 rule asks no probe, so it has nothing to ask again.
-            if routesSoftware, !h264AheadOfProbe, !panelRoutingSettled {
+            // The tvOS rules (H.264 4:2:2 / 4:4:4, 8-bit PQ HEVC) ask no probe, so they have nothing to ask again.
+            if routesSoftware, !h264AheadOfProbe, !hevcAheadOfProbe, !panelRoutingSettled {
                 try await settlePanelRouting(ownsProbe: true)
                 routesSoftware = VideoRoutingPolicy.forcesSoftwareForUndecodableFormat(
                     codecID: detectedCodecID, dvProfile: gateDVProfile, h264Profile: codecpar.pointee.profile,
-                    pixelFormat: codecpar.pointee.format,
+                    pixelFormat: codecpar.pointee.format, eightBitPQ: eightBitPQ,
                     canHardwareDecode: { VTCapabilityProbe.canHardwareDecode(codecpar: codecpar) })
             }
             if routesSoftware, h264AheadOfProbe {
@@ -7419,6 +7426,14 @@ public final class AetherEngine: ObservableObject {
                 EngineLog.emit(
                     "[AetherEngine] H.264 profile=\(codecpar.pointee.profile) is 4:2:2 or 4:4:4, which the native "
                     + "path on tvOS shows only after a long wait; routing to the software path",
+                    category: .engine
+                )
+            } else if routesSoftware, hevcAheadOfProbe {
+                useSoftwarePath = true
+                sourceSoftwareOnlyForEightBitPQ = true
+                EngineLog.emit(
+                    "[AetherEngine] 8-bit HEVC under PQ, which the native path on tvOS shows without its chroma; "
+                    + "routing to the software path",
                     category: .engine
                 )
             } else if routesSoftware {
@@ -9326,6 +9341,7 @@ public final class AetherEngine: ObservableObject {
         sourceVideoProcessingPlan = nil
         sourceVideoProcessingDisabled = nil
         sourceSoftwareOnlyForVideoProcessing = false
+        sourceSoftwareOnlyForEightBitPQ = false
         sourceVideoProcessingFrameRate = nil
         sourceDolbyVisionRPUProfile = nil
         sourceDolbyVisionRPUMissing = false

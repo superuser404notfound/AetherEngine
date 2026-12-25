@@ -45,6 +45,10 @@ the public-API contract.
   the session ends with the new kind `.airPlayReceiverRefused` instead of hanging. This does not make the LG play: it
   refused both playlists, and the cause is still open. The log now shows which requests came from the receiver.
 
+- **On-demand 8-bit HEVC under PQ keeps its colours on tvOS.** AVPlayer showed a 3840x1602 Main (8-bit) BT.2020 PQ
+  file with the whole picture green on an Apple TV 4K (A10X), luma intact. Such a file now routes to the software host,
+  where VideoToolbox decodes it and its colours were right on the same device (2026-12-25). Covered by `VideoRoutingPolicyTests`.
+
 - **`nativeVideoFrameRecovery` notices a picture that only shows its keyframes (AE#1346, reported by @chicring).** On an
   iPad Pro and an iPhone 17 Pro, a 720p H.264 file with a keyframe every 0.4 s fell to 2.5 pictures a second after a
   seek and stayed there. Each keyframe restarted the 3 s the repair waits for, so it never ran. Now it sees the pattern
