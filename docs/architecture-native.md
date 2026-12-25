@@ -695,7 +695,7 @@ Without the reach, the keyframe would stay in the previous segment and the next 
 
 **Open-GOP seeks.** After a seek onto an open-GOP keyframe, which kept its own presentation time, the sequence origin is taken from its display rank rather than its decode slot.
 
-Some ladders that reach this repair were never pushed. Their decode times are even and only cut to whole ticks, as in the VLC 2.0.3 recording (AE#1387). There the keyframe's written time is its decode slot, so the origin is counted from that slot, and the pictures behind it do not move it. The plan recognises such a ladder when every sampled decode time is within one tick of its slot.
+Some ladders that reach this repair were never pushed. Their decode times are even and only cut to whole ticks, as in the VLC 2.0.3 recording (AE#1387). There the keyframe's written time is its decode slot, so the origin is counted from that slot, and the pictures behind it do not move it. A keyframe that comes late follows pictures that are really missing, so it keeps its time and is not moved back. The plan recognises such a ladder when every sampled decode time is within a quarter picture of its slot (one tick at least).
 
 **Shift clamp.** The shift is what puts the first keyframe on the stream's start time. It is clamped to **16 pictures**, enough for a writer that leaves the keyframe four pictures ahead.
 

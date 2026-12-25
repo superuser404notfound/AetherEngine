@@ -143,7 +143,8 @@ enum H264CompositionOffsetRepair {
         var decodeLeadPictures: Int64 = 0
         /// A synthesized ladder whose written times are even decode slots after all, only cut to whole
         /// ticks. Nothing was pushed, so a keyframe's DTS is its decode slot and not the time it is
-        /// shown, which matters when a seek lands on an open-GOP keyframe.
+        /// shown, which matters when a seek lands on an open-GOP keyframe, and a late keyframe follows a
+        /// real gap (`continuedSequenceAnchor`).
         var writtenOnDecodeSlots = false
 
         /// The most a synthesized ladder places a keyframe before its written decode time: the reorder
@@ -551,14 +552,16 @@ enum H264CompositionOffsetRepair {
         return span >= low - pictures && span <= high + pictures
     }
 
-    /// Whether every sampled DTS sits on its decode slot at `cadence`, within the tick that cutting to
-    /// whole ticks costs. A writer that pushed timestamps misses it by whole pictures at its anchors.
+    /// Whether every sampled DTS sits on its decode slot at `cadence`, within a quarter picture (a tick at
+    /// least). Cutting to whole ticks costs one tick, and the VLC writer sits one more early now and then.
+    /// A writer that pushed timestamps misses the slot by whole pictures at its anchors.
     static func sitsOnDecodeSlots(samples: [Sample], cadence: Cadence) -> Bool {
         guard let first = samples.first?.dts else { return false }
+        let tolerance = max(1, cadence.wholeTicks / 4)
         return samples.enumerated().allSatisfy { index, sample in
             guard let slot = cadence.timestamp(at: Int64(index)) else { return false }
             let (offset, overflow) = sample.dts.subtractingReportingOverflow(first)
-            return !overflow && offset >= slot - 1 && offset <= slot + 1
+            return !overflow && offset >= slot - tolerance && offset <= slot + tolerance
         }
     }
 
@@ -861,7 +864,8 @@ enum H264CompositionOffsetRepair {
         /// discontinuity: the same file kept its keyframes four pictures (plus up to 31 ticks) past the
         /// sequence before them for a hundred seconds.
         private func continuedSequenceAnchor(keyframeDTS dts: Int64) -> Int64 {
-            guard plan.synthesizesDecodeLadder, let previous = sequenceAnchorDTS,
+            // On even decode slots nothing was pushed: a late keyframe follows pictures that are missing.
+            guard plan.synthesizesDecodeLadder, !plan.writtenOnDecodeSlots, let previous = sequenceAnchorDTS,
                   let last = sequenceLastDisplayIndex, last >= 0 else { return dts }
             let (pictures, countOverflow) = last.addingReportingOverflow(1)
             guard !countOverflow, let length = plan.pictureOffset(pictures) else { return dts }

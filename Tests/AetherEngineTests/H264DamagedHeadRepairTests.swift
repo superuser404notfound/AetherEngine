@@ -257,6 +257,34 @@ struct H264DamagedHeadRepairTests {
         #expect(following?.dts == 8317)
     }
 
+    @Test("pictures lost before a keyframe stay a gap, and do not pull the next sequences early")
+    func gapBeforeAKeyframeStays() {
+        var rewriter = H264CompositionOffsetRepair.Rewriter(plan: repairPlan)
+        // Closed sequences of nine pictures at 33.4 ticks; two pictures are missing behind the first.
+        let pocs: [Int64] = [0, 8, 4, 2, 6, 16, 12, 10, 14]
+        for start in [0, 11, 20, 29] {
+            for (index, poc) in pocs.enumerated() {
+                let dts = Int64(start + index) * 1_002_001 / 30_000
+                let out = rewriter.rewrite(dts: dts, pictureOrderCount: poc, isKeyframe: index == 0)
+                if index == 0 { #expect(out?.pts == dts) }
+            }
+        }
+        #expect(rewriter.unrepairedPictures == 0)
+    }
+
+    @Test("a decode time a tick or two off its slot is still an even ladder, a pushed one is not")
+    func evenLadderToleratesJitter() throws {
+        let cadence = try #require(pictureLength)
+        var samples = head()
+        #expect(H264CompositionOffsetRepair.sitsOnDecodeSlots(samples: samples, cadence: cadence))
+        // The writer cuts 66.8 to 66 and sits one more tick early now and then.
+        samples[2].dts = 65
+        #expect(H264CompositionOffsetRepair.sitsOnDecodeSlots(samples: samples, cadence: cadence))
+        // An anchor on its presentation time, four pictures on.
+        samples[1].dts = 134
+        #expect(!H264CompositionOffsetRepair.sitsOnDecodeSlots(samples: samples, cadence: cadence))
+    }
+
     // MARK: - through the demuxer
 
     private struct Timestamps: Equatable, CustomStringConvertible {
