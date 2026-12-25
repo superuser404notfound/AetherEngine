@@ -84,17 +84,24 @@ extension AetherEngine {
             externalPlayback: Self.externalPlaybackActive(nativeHost), playing: state == .playing && !isBuffering)
     }
 
-    /// What turns item time into `sourceTime`, the way the clock sinks of the two native routes do it.
-    /// The loopback shift is looked up per frame, since it changes at a seam and not at a poll.
-    fileprivate var videoFrameTapItemToSource: @Sendable (Double) -> Double {
-        if nativeVideoSession == nil {
-            let offset = remoteHLSItemOffset
-            return { $0 - offset }
-        }
+    /// What turns item time into `sourceTime`, the way the clock sinks of the two native routes do it:
+    /// remote HLS takes its measured offset off, a sequential origin publishes item time as it is, and
+    /// the loopback adds the shift of the seam the frame lies behind. That one is looked up per frame,
+    /// since it changes at the seam and not at a poll.
+    nonisolated static func videoFrameTapItemToSource(
+        isRemote: Bool, remoteOffset: Double, displayAxisIsItemAxis: Bool,
+        axis: AtomicPresentationAxisMap, fallbackShift: Double
+    ) -> @Sendable (Double) -> Double {
+        if isRemote { return { $0 - remoteOffset } }
         if displayAxisIsItemAxis { return { $0 } }
-        return { [axis = presentationAxisMirror, fallback = playlistShiftSeconds] item in
-            item + (axis.get().shiftSeconds(atItemSeconds: item) ?? fallback)
-        }
+        return { $0 + (axis.get().shiftSeconds(atItemSeconds: $0) ?? fallbackShift) }
+    }
+
+    fileprivate var videoFrameTapItemToSourceNow: @Sendable (Double) -> Double {
+        Self.videoFrameTapItemToSource(
+            isRemote: nativeVideoSession == nil, remoteOffset: remoteHLSItemOffset,
+            displayAxisIsItemAxis: displayAxisIsItemAxis, axis: presentationAxisMirror,
+            fallbackShift: playlistShiftSeconds)
     }
 }
 
@@ -157,7 +164,7 @@ final class VideoFrameTapController {
             detachSoftware()
             if mayRead, let item = engine.nativeHost?.avPlayer.currentItem {
                 attachOutput(to: item)
-                worker.setItemToSource(engine.videoFrameTapItemToSource)
+                worker.setItemToSource(engine.videoFrameTapItemToSourceNow)
             } else {
                 detachOutput()
             }

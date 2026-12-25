@@ -303,6 +303,27 @@ struct VideoFrameTapTests {
         #expect(Self.suspension(native: false, .dolbyVision, profile: 5) == .dolbyVision)
     }
 
+    @Test("a native frame's time is on the axis of sourceTime")
+    func itemToSource() {
+        func convert(_ axis: AtomicPresentationAxisMap, remote: Bool = false, itemAxis: Bool = false) -> @Sendable (Double) -> Double {
+            AetherEngine.videoFrameTapItemToSource(
+                isRemote: remote, remoteOffset: 0.5, displayAxisIsItemAxis: itemAxis, axis: axis, fallbackShift: 7)
+        }
+        var map = PresentationAxisMap.anchored(shiftSeconds: 10)
+        map.appendSeam(shiftSeconds: 3600, activatingAtItemSeconds: 60)
+        let axis = AtomicPresentationAxisMap(map)
+        #expect(convert(axis, remote: true)(20) == 19.5)
+        #expect(convert(axis, itemAxis: true)(250) == 250)
+        #expect(convert(AtomicPresentationAxisMap())(20) == 27)
+        let loopback = convert(axis)
+        #expect(loopback(59) == 69)
+        #expect(loopback(61) == 3661)
+        // A seam that arrives later counts at once.
+        map.appendSeam(shiftSeconds: 0, activatingAtItemSeconds: 90)
+        axis.set(map)
+        #expect(loopback(91) == 91)
+    }
+
     // MARK: - Sessions
 
     @Test("nothing loaded finishes the stream at once")
