@@ -1628,7 +1628,8 @@ A settings screen reads `AetherEngine.displayCapabilities` instead of guessing f
 | --- | --- |
 | `$audioTracks` | `[TrackInfo]`. Leaves out an audio stream whose codec FFmpeg could not identify (`AV_CODEC_ID_NONE`, see [Audio the demuxer cannot name](formats.md#audio-the-demuxer-cannot-name)). Republished when `LoadOptions.confirmAtmos` confirms a track, and when the DTS:X decoder confirms the playing track as DTS:X (`isDTSX`). On `.remoteBypass`, see below. |
 | `$activeAudioTrackIndex` | The selected track's id. On `.remoteBypass`, the enabled item track's. |
-| `selectAudioTrack(index:)` | Session-preserving reload, or an in-place switch on a software live session with a ring. `index` is `TrackInfo.id`. See [Switching audio tracks](#switching-audio-tracks). |
+| `switchesAudioInPlace` | `Bool`, not published. True while the session is a software live session that can switch to another of its audio tracks in place. See [Switching audio tracks](#switching-audio-tracks). |
+| `selectAudioTrack(index:)` | Session-preserving reload, or an in-place switch on a software live session. `index` is `TrackInfo.id`. See [Switching audio tracks](#switching-audio-tracks). |
 | `audioShaping`, `setAudioShaping(_:)`, `$audioShapingState` | Shape the session's audio before it reaches the output (AE#923). See [Audio shaping](#audio-shaping). |
 | `normalizationGainDB`, `setNormalizationGain(_:)`, `normalizationGainReport` | Per-track loudness gain on audio-only sessions, lift included. See [Track loudness on audio-only sessions](#track-loudness-on-audio-only-sessions). |
 | `installAudioTap(channels:)`, `removeAudioTap()`, `audioTapHasDeliverySource`, `AetherEngine.audioTapFormat` | Opt-in decoded PCM, mono Float32 48 kHz with source-PTS stamps, off the render path. `channels` is an `AudioTapChannels`: `.downmix` (default) or `.dialogue` (the centre channel alone). See [the audio tap contract](#the-audio-tap-ends-with-its-session). |
@@ -1652,7 +1653,11 @@ The ids are synthetic (from 400000 up), because there is no stream index on that
 - it also works on a forward-only custom source, which could not switch at all before
 - the picture holds through the reseed, like a DVR seek
 
-The extra tracks cost ring space: each one adds its own bitrate (an AC-3 track at 192 to 448 kbit/s next to 8 to 19 Mbit/s of broadcast MPEG-2, so a few percent). A session that cannot switch in place, for example one whose clock has not started yet, falls back to the reload and logs why. Every other live session reloads, which opens the source again; see [Live: a one-shot live URL](#live-a-one-shot-live-url).
+The extra tracks cost ring space: each one adds its own bitrate (an AC-3 track at 192 to 448 kbit/s next to 8 to 19 Mbit/s of broadcast MPEG-2, so a few percent). A pick made before the session's clock has started waits up to 10 s for it, on either software live route, and then switches in place. A session that still cannot switch in place falls back to the reload and logs why, except on a forward-only custom source, which keeps its track. A software live session without a ring switches in place too (next paragraph). Every other live session reloads, which opens the source again; see [Live: a one-shot live URL](#live-a-one-shot-live-url).
+
+**Software live without a ring: no reload either.** A live session on the software path with neither option reads through the direct read-ahead, whose read loop already receives every audio track of the source and decodes one. It keeps the last 16 s of each track in memory (768 KB for a 384 kbit/s AC-3 track), because it has read about 4 s of audio past the clock, and up to 12 s after a source stall. The playing track is kept as well, so a switch straight back has its sound too. A pick opens a decoder for the new track; at its next pass the loop flushes the queued audio, feeds the new track's kept packets from 0.25 s past the clock, and decodes that track from then on. The picture is not touched. There is no rewind window, so nothing is reseeded. A live source with sound only still reloads.
+
+`switchesAudioInPlace` tells a host whether a pick on the current session switches in place (either way above) rather than reloading, for example so it can call `selectAudioTrack` on a live channel it would otherwise reopen itself.
 
 The rest of this section describes the reload.
 

@@ -1085,4 +1085,16 @@ final class DocumentedConstantsTests: XCTestCase {
                          try documentation())
         assertDocumented("or after up to four when the backlog is already in the segment cache", try documentation())
     }
+
+    // MARK: - Live audio switch without a ring (docs/api.md)
+
+    func testLiveSoundBacklogNumbersMatchDocumentation() throws {
+        XCTAssertEqual(LiveSoundBacklog.windowSeconds, 16)
+        XCTAssertEqual(LiveSoundBacklog.switchLeadSeconds, 0.25)
+        XCTAssertEqual(AetherEngine.liveAudioSwitchClockWaitSeconds, 10)
+        let docs = try documentation()
+        assertDocumented("It keeps the last 16 s of each track in memory", docs)
+        assertDocumented("feeds the new track's kept packets from 0.25 s past the clock", docs)
+        assertDocumented("waits up to 10 s for it, on either software live route", docs)
+    }
 }

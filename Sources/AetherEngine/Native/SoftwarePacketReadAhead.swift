@@ -474,16 +474,25 @@ final class SoftwarePacketReadAhead: @unchecked Sendable {
         if needsCleanup { DispatchQueue.global(qos: .utility).async { try? self.fifo.close() } }
     }
 
+    /// Lets a consumer waiting on an empty queue ask `keepsWaiting` again.
+    func wakeConsumer() {
+        condition.lock()
+        condition.broadcast()
+        condition.unlock()
+    }
+
     /// Consumes one packet on the consumer thread; only source EOF returns nil.
     ///
     /// - Parameters:
     ///   - isCurrent: Admission for the host generation that requested this packet.
     ///   - maximumWait: Optional empty-queue wait in seconds. Zero polls without waiting.
-    /// - Throws: `ReadError.idle` when the wait expires before a packet arrives, without popping
+    ///   - keepsWaiting: Asked only while the queue is empty, so ending the wait never costs a packet.
+    /// - Throws: `ReadError.idle` when the wait expires or `keepsWaiting` ends it before a packet arrives, without popping
     ///   the FIFO. Cancellation, seeks, closure and source failures remain distinct from idle.
     func read(
         isCurrent: @Sendable () -> Bool = { true },
-        maximumWait: TimeInterval? = nil
+        maximumWait: TimeInterval? = nil,
+        keepsWaiting: @Sendable () -> Bool = { true }
     ) throws -> SoftwareStoredPacket? {
         condition.lock()
         let token = generation
@@ -493,6 +502,10 @@ final class SoftwarePacketReadAhead: @unchecked Sendable {
         var waitExpired = false
         while count == 0, !ended, failure == nil, !closed, !seeking,
               token == generation, isCurrent() {
+            guard keepsWaiting() else {
+                waitExpired = true
+                break
+            }
             if waitStart == nil {
                 waitStart = .now()
                 waitingConsumers += 1

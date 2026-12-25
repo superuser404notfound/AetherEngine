@@ -630,14 +630,14 @@ final class SoftwarePlaybackHost {
     /// Disk-spooled DVR rewind ring; non-nil for live sessions with dvrWindowSeconds set. Demux-thread appended (internally locked).
     nonisolated(unsafe) private var dvrRing: PacketRingBuffer?
 
-    /// AE#1100: the track the live feeder plays, swapped by `switchLiveAudioInPlace(to:)`. Nil off the
-    /// ring-fed live route.
+    /// AE#1100: the track the live feeder, or without a ring the live read loop, plays. Swapped by
+    /// `switchLiveAudioInPlace(to:)`. Nil on every other route.
     private var liveAudioSelection: LiveAudioSelection?
     /// AE#1100: the audio tracks the live reader stores beside the one it started on, by stream index,
     /// with their time bases in seconds.
     private var liveAlternateAudioStreams: [Int32: Double] = [:]
-    /// AE#1100: the track the live reader started on. It keeps folding the timeline on it after a
-    /// switch, since the reader runs for the whole session.
+    /// AE#1100: the track the live session started on. The ring's reader keeps folding the timeline on
+    /// it after a switch, since it runs for the whole session.
     private var liveReferenceAudioStreamIndex: Int32 = -1
 
     /// Same construction path for the live decoder and controlled-source contract fixtures.
@@ -687,20 +687,44 @@ final class SoftwarePlaybackHost {
         case unavailable(String)
     }
 
-    /// Whether `switchLiveAudioInPlace(to:)` can serve `index`: a ring-fed live session that stores
-    /// the track, and a clock that has started (before that the reseed has no playhead to keep).
+    /// Whether `switchLiveAudioInPlace(to:)` can serve `index`: a live session that stores the track,
+    /// in its ring or in the read loop's backlog, and a clock that has started (before that the reseed
+    /// has no playhead to keep).
     func canSwitchLiveAudioInPlace(to index: Int32) -> Bool {
         liveAudioSwitchRefusal(to: index) == nil
     }
 
-    private func liveAudioSwitchRefusal(to index: Int32) -> String? {
-        guard isLive, dvrRing != nil, liveAudioSelection != nil, demuxer != nil else {
-            return "not a ring-fed live session"
+    /// Whether this live session can switch to another of its audio tracks in place at all. False when
+    /// it has a single audio track or cannot switch without a rebuild.
+    var switchesLiveAudioInPlace: Bool {
+        isLive && liveAudioSelection != nil && !liveAlternateAudioStreams.isEmpty && !stopRequested && failure == nil
+    }
+
+    /// Whether `index` could switch in place once the clock has started: a pick that arrives right after
+    /// the load, before the first audio buffer, waits for the clock instead of being refused.
+    func canSwitchLiveAudioInPlaceOnceTheClockStarts(to index: Int32) -> Bool {
+        liveAudioSwitchRefusal(to: index, ignoringTheClock: true) == nil
+    }
+
+    /// Waits until the clock has started, the session stops, or `seconds` pass. True when it started.
+    func clockStarts(within seconds: Double) async -> Bool {
+        let deadline = ProcessInfo.processInfo.systemUptime + seconds
+        while !clockArmed {
+            guard !Task.isCancelled, !stopRequested, failure == nil,
+                  ProcessInfo.processInfo.systemUptime < deadline else { return false }
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        return true
+    }
+
+    private func liveAudioSwitchRefusal(to index: Int32, ignoringTheClock: Bool = false) -> String? {
+        guard isLive, dvrRing != nil || directLiveReadAhead != nil, liveAudioSelection != nil, demuxer != nil else {
+            return "not a live session fed from a ring or the direct read-ahead"
         }
         guard !stopRequested, failure == nil else { return "the session is stopping or failed" }
-        guard clockArmed else { return "the clock has not started yet" }
+        guard ignoringTheClock || clockArmed else { return "the clock has not started yet" }
         guard index == liveReferenceAudioStreamIndex || liveAlternateAudioStreams[index] != nil else {
-            return "stream \(index) is not stored in the ring"
+            return "stream \(index) is not one of the audio tracks this session keeps"
         }
         return nil
     }
@@ -708,7 +732,8 @@ final class SoftwarePlaybackHost {
     /// AE#1100: switches the live session to another audio track without touching the source. The
     /// reader has stored that track in the ring since the session began, so a new decoder is opened
     /// for it and the feeder is reseeded at the playhead, the way a DVR seek to the same spot would.
-    /// The position, the rewind window and the source connection all stay.
+    /// The position, the rewind window and the source connection all stay. Without a ring nothing is
+    /// reseeded: the read loop starts the new track from its backlog (`LiveSoundBacklog`).
     func switchLiveAudioInPlace(to index: Int32) async -> LiveAudioSwitchOutcome {
         if index == audioStreamIndex { return .switched }
         if let refusal = liveAudioSwitchRefusal(to: index) { return .unavailable(refusal) }
@@ -744,6 +769,14 @@ final class SoftwarePlaybackHost {
             && made.route.carriesShaping(audioShaping)
         selection.replace(streamIndex: index, decoder: made.producer, timeBaseSeconds: timeBaseSeconds)
         outgoing?.close()
+        if dvrRing == nil {
+            directLiveReadAhead?.packets.wakeConsumer()
+            EngineLog.emit(
+                "[SWHost] live audio switched in place without a ring: stream \(previous) -> \(index); the read "
+                + "loop starts it from its backlog just past the clock without reopening the source",
+                category: .swPlayback)
+            return .switched
+        }
         let clock = audioOutput?.currentTimeSeconds ?? .nan
         let target = liveSessionSeconds(forSource: clock) ?? currentTime
         EngineLog.emit(
@@ -3727,13 +3760,7 @@ final class SoftwarePlaybackHost {
         }
 
         if liveSession, let ring {
-            let alternateAudio = LiveAudioSelection.alternateStreams(
-                audioTracks: dem.audioTrackInfos().compactMap { info in
-                    let index = Int32(info.id)
-                    guard let tb = dem.stream(at: index)?.pointee.time_base, tb.den > 0 else { return nil }
-                    return (index, Double(tb.num) / Double(tb.den))
-                },
-                reference: aIdx)
+            let alternateAudio = Self.alternateAudioStreams(of: dem, reference: aIdx)
             let audioSelection = LiveAudioSelection(streamIndex: aIdx, decoder: aDec, timeBaseSeconds: aTbSec)
             liveAudioSelection = audioSelection
             liveAlternateAudioStreams = alternateAudio
@@ -3887,6 +3914,24 @@ final class SoftwarePlaybackHost {
                 category: .swPlayback)
         }
         let readAhead = directLiveSource?.packets ?? vodPacketReadAhead
+        var directAudioSelection: LiveAudioSelection?
+        var directAlternateAudio: [Int32: Double] = [:]
+        if liveSession, directLiveSource != nil, aDec != nil {
+            directAlternateAudio = Self.alternateAudioStreams(of: dem, reference: aIdx)
+            if !directAlternateAudio.isEmpty {
+                let selection = LiveAudioSelection(streamIndex: aIdx, decoder: aDec, timeBaseSeconds: aTbSec)
+                directAudioSelection = selection
+                liveAudioSelection = selection
+                liveAlternateAudioStreams = directAlternateAudio
+                liveReferenceAudioStreamIndex = aIdx
+                EngineLog.emit(
+                    "[SWHost] live read loop keeps the recent past of audio streams "
+                    + "\(directAlternateAudio.keys.sorted()) beside stream \(aIdx), so an audio pick switches in place "
+                    + "without a ring", category: .swPlayback)
+            }
+        }
+        let audioSelectionForLoop = directAudioSelection
+        let alternateAudioForLoop = directAlternateAudio
         demuxQueue.async {
             Self.runDemuxLoop(
                 demuxer: dem,
@@ -3933,9 +3978,21 @@ final class SoftwarePlaybackHost {
                 playedMedia: playedMediaLedger,
                 keyframeLedger: keyframeLedger,
                 noteRebuffering: noteRebuffering,
-                noteRebufferProgress: noteRebufferProgress
+                noteRebufferProgress: noteRebufferProgress,
+                audioSelection: audioSelectionForLoop,
+                alternateAudioStreams: alternateAudioForLoop
             )
         }
+    }
+
+    nonisolated static func alternateAudioStreams(of dem: Demuxer, reference: Int32) -> [Int32: Double] {
+        LiveAudioSelection.alternateStreams(
+            audioTracks: dem.audioTrackInfos().compactMap { info in
+                let index = Int32(info.id)
+                guard let tb = dem.stream(at: index)?.pointee.time_base, tb.den > 0 else { return nil }
+                return (index, Double(tb.num) / Double(tb.den))
+            },
+            reference: reference)
     }
 
     // MARK: - Live reader loop (DVR sessions)
@@ -4690,8 +4747,17 @@ final class SoftwarePlaybackHost {
         playedMedia: PlayedMediaLedger? = nil,
         keyframeLedger: SWKeyframeLedger? = nil,
         noteRebuffering: @Sendable (Bool) -> Void = { _ in },
-        noteRebufferProgress: @Sendable (RebufferProgress, Bool?) -> Void = { _, _ in }
+        noteRebufferProgress: @Sendable (RebufferProgress, Bool?) -> Void = { _, _ in },
+        audioSelection: LiveAudioSelection? = nil,
+        alternateAudioStreams: [Int32: Double] = [:]
     ) {
+        var audioDecoder = audioDecoder
+        var audioStreamIndex = audioStreamIndex
+        var audioTimeBaseSeconds = audioTimeBaseSeconds
+        var alternateAudioStreams = audioSelection == nil ? [:] : alternateAudioStreams
+        let soundBacklog = LiveSoundBacklog()
+        var takenAudioPick = 0
+        var alternateFolds = LiveAlternateFolds(streams: Array(alternateAudioStreams.keys))
         // The video packet's time on the clock's axis and whether it is a keyframe, for `keyframeLedger`.
         func keyframeTime(of packet: UnsafeMutablePointer<AVPacket>) -> (pts: Double, isKey: Bool)? {
             let pts = packet.pointee.pts
@@ -5038,6 +5104,10 @@ final class SoftwarePlaybackHost {
             return verdict
         }
 
+        func audioPickIsWaiting() -> Bool {
+            audioSelection.map { $0.snapshot.revision != takenAudioPick } ?? false
+        }
+
         // The one place the loop waits on the renderer. A rebuffer hold stops the synchronizer,
         // and a stopped synchronizer never drains the renderer: this thread is the only one that
         // could lift the hold, so waiting under it waits forever (the DVR arm may wait because
@@ -5046,7 +5116,8 @@ final class SoftwarePlaybackHost {
             func stillWaiting() -> Bool {
                 switch reason {
                 case .readGate:
-                    return readGateHolds()
+                    // A pick is taken at the top of the next pass, so it ends the wait.
+                    return readGateHolds() && !audioPickIsWaiting()
                 case .packetCapacity(let bytes):
                     return directLiveSource.map {
                         Self.shouldWaitForLivePacketCapacity(
@@ -5173,6 +5244,48 @@ final class SoftwarePlaybackHost {
             markClockArmed()
         }
 
+        func switchAudioInPlace(to pick: LiveAudioSelection.Snapshot) {
+            takenAudioPick = pick.revision
+            alternateAudioStreams[audioStreamIndex] = audioTimeBaseSeconds
+            alternateAudioStreams.removeValue(forKey: pick.streamIndex)
+            let previous = audioStreamIndex
+            alternateFolds.swap(playing: pick.streamIndex, outgoing: previous, fold: timelineFold)
+            audioDecoder = pick.decoder
+            audioStreamIndex = pick.streamIndex
+            audioTimeBaseSeconds = pick.timeBaseSeconds
+            guard let aOut = audioOutput, let aDec = audioDecoder else { return }
+            let clock = aOut.currentTimeSeconds
+            aOut.flush()
+            lastEnqueuedAudioPtsSec = .nan
+            let start = clockArmed() && clock.isFinite ? clock + LiveSoundBacklog.switchLeadSeconds : .infinity
+            let kept = soundBacklog.packets(of: pick.streamIndex, from: start)
+            let epoch = aOut.epoch
+            let generation = seekGeneration()
+            let tapSink = audioTapSink()
+            for packet in kept {
+                let buffers = aDec.decode(packet: packet)
+                let accepted = buffers.filter { aOut.enqueue(sampleBuffer: $0, ifEpoch: epoch) }
+                // A flush refuses every buffer after it, so the tap follows the renderer here too.
+                if let tapSink, accepted.count == buffers.count {
+                    for buffer in aDec.tapBuffers(for: packet, produced: buffers) { tapSink(buffer) }
+                }
+                if let last = accepted.last {
+                    let pts = CMSampleBufferGetPresentationTimeStamp(last)
+                    if pts.isValid {
+                        if decoupleAudio { lastEnqueuedAudioPtsSec = pts.seconds }
+                        diagAudioPtsSec = pts.seconds
+                        diagAudioPtsGeneration = generation
+                    }
+                }
+                var owned: UnsafeMutablePointer<AVPacket>? = packet
+                av_packet_free(&owned)
+            }
+            EngineLog.emit(
+                "[SWHost] live audio switched in place without a ring: stream \(previous) -> \(pick.streamIndex) "
+                + "(clock=\(String(format: "%.2f", clock))s, \(kept.count) kept packets fed from the backlog)",
+                category: .swPlayback)
+        }
+
         func demuxIteration() -> Bool {
             // A valid EOF/error can be queued for MainActor just before a newer seek supersedes
             // it. Keep the VOD consumer parked (without duplicate callbacks), not permanently
@@ -5201,6 +5314,10 @@ final class SoftwarePlaybackHost {
                 }
                 condition.unlock()
                 return true
+            }
+
+            if let pick = audioSelection?.snapshot, pick.revision != takenAudioPick {
+                switchAudioInPlace(to: pick)
             }
 
             if decoupleAudio {
@@ -5277,9 +5394,12 @@ final class SoftwarePlaybackHost {
                     } else {
                         maximumWait = rebuffering ? nil : Self.parkedVideoReadWaitSeconds
                     }
+                    let audioPick = takenAudioPick
                     packet = try readAhead.read(
                         isCurrent: { admitsRead(genBeforeRead) },
-                        maximumWait: maximumWait
+                        maximumWait: maximumWait,
+                        // A pick ends a wait on an empty source too; the host wakes it.
+                        keepsWaiting: { audioSelection.map { $0.snapshot.revision == audioPick } ?? true }
                     )?.makeAVPacket()
                 } else {
                     if replayGeneration != genBeforeRead {
@@ -5361,11 +5481,29 @@ final class SoftwarePlaybackHost {
 
             let streamIdx = packet.pointee.stream_index
 
+            if streamIdx != audioStreamIndex, let tbSec = alternateAudioStreams[streamIdx] {
+                let ticks = packet.pointee.pts != Int64.min ? packet.pointee.pts : packet.pointee.dts
+                if ticks != Int64.min, tbSec > 0 {
+                    let offset = foldTimeline
+                        ? alternateFolds.offsetSeconds(for: streamIdx, rawSeconds: Double(ticks) * tbSec,
+                                                       playing: timelineFold.offsetSeconds(for: .audio))
+                        : 0
+                    soundBacklog.keep(packet, stream: streamIdx, seconds: Double(ticks) * tbSec - offset,
+                                      offsetTicks: SourceTimestampBounds.roundedTicks(offset / tbSec))
+                }
+                av_packet_unref(packet)
+                av_packet_free_safe(packet)
+                return true
+            }
+
             // Discontinuity runs before any timestamp read. Each stream folds its own seams (AE#1053).
             let foldStream: LiveTimelineFold.Stream = streamIdx == audioStreamIndex ? .audio : .video
             if foldTimeline, streamIdx == videoStreamIndex || streamIdx == audioStreamIndex,
                packet.pointee.pts != Int64.min {
                 let tbSec = foldStream == .video ? videoTimeBaseSeconds : audioTimeBaseSeconds
+                if tbSec > 0, foldStream == .video {
+                    alternateFolds.observeVideo(rawSeconds: Double(packet.pointee.pts) * tbSec)
+                }
                 if tbSec > 0, let seam = timelineFold.observe(foldStream, rawSeconds: Double(packet.pointee.pts) * tbSec) {
                     if seam.stream == .video {
                         // The video decoder is flushed where the first post-seam packet reaches it, not
@@ -5394,6 +5532,14 @@ final class SoftwarePlaybackHost {
                     let offsetTicks = SourceTimestampBounds.roundedTicks(discontinuityOffsetSec / tbSec)
                     packet.pointee.pts = SourceTimestampBounds.shifted(packet.pointee.pts, back: offsetTicks)
                     packet.pointee.dts = SourceTimestampBounds.shifted(packet.pointee.dts, back: offsetTicks)
+                }
+            }
+
+            // Folded above, so it is kept as it is.
+            if audioSelection != nil, streamIdx == audioStreamIndex, audioTimeBaseSeconds > 0 {
+                let ticks = packet.pointee.pts != Int64.min ? packet.pointee.pts : packet.pointee.dts
+                if ticks != Int64.min {
+                    soundBacklog.keep(packet, stream: streamIdx, seconds: Double(ticks) * audioTimeBaseSeconds)
                 }
             }
 
