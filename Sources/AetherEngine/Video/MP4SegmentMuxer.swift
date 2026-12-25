@@ -345,8 +345,8 @@ final class MP4SegmentMuxer {
     /// GOP's leading pictures present before it. AVPlayer goes by the first sample even when it is no keyframe.
     private var segmentOpeningVideoPts: Int64 = Int64.min
     private var segmentHasVideoSample = false
-    /// Where AVPlayer reports a run opening on the segment cut last as held from, in seconds against the
-    /// keyframe that opened it, which AVPlayer puts at the advertised start. It reports a run from where both tracks have samples: later than the keyframe when the audio starts late (AE#1211),
+    /// Where AVPlayer reports a run opening on the segment cut last as held from, in seconds against its
+    /// first video sample (normally the keyframe), which AVPlayer puts at the advertised start. It reports a run from where both tracks have samples: later than the keyframe when the audio starts late (AE#1211),
     /// earlier when leading pictures and audio lie before it (AE#1319). 0 without video.
     private(set) var lastCutHeldStartOffsetSeconds: Double = 0
     /// AE#1319: where the first video sample of the segment cut last presents, in item seconds, nil
@@ -890,7 +890,6 @@ final class MP4SegmentMuxer {
             if packet.pointee.dts != Int64.min { packet.pointee.dts &+= audioDelayTicks }
         }
 
-        let isSyncSample = (packet.pointee.flags & AV_PKT_FLAG_KEY) != 0
         guard var clean = timestampSanitizer.sanitize(
             streamIndex: packet.pointee.stream_index,
             pts: packet.pointee.pts,

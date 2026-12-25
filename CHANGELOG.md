@@ -40,7 +40,7 @@ the public-API contract.
 - **A Resume or a seek no longer runs beside the clock in files whose audio is ahead of the picture (AE#1319, reported
   by @samimt55).** In such an MKV the audio opened a segment before its keyframe was read, so the last pictures of the
   previous one came first. AVPlayer puts the first picture on the segment's start, and picture and sound then ran up to
-  half a second late against the reported time and the subtitles. The audio now waits for the keyframe. This is the
+  half a second late against the reported time and the subtitles. The audio now waits for the keyframe, up to 4 s. This is the
   0.125 s shift that 7.86.0 still showed.
 
 - **Closed captions stay after a seek and on an AirPlay receiver (AE#1380, reported by @RootBloader).** The caption

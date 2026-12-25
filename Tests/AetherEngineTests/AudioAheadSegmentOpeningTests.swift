@@ -28,6 +28,13 @@ struct AudioAheadSegmentOpeningTests {
         #expect(!waits(lead: HLSSegmentProducer.heldAudioMaxLeadSeconds + 0.1))
     }
 
+    @Test("a bridged packet across a boundary waits whole, a copied one goes by its start")
+    func bridgedPacketsGoByTheirEnd() {
+        #expect(HLSSegmentProducer.heldAudioDecisionPts(pts: 960, duration: 85, isBridged: true) == 1044)
+        #expect(HLSSegmentProducer.heldAudioDecisionPts(pts: 960, duration: 85, isBridged: false) == 960)
+        #expect(HLSSegmentProducer.heldAudioDecisionPts(pts: 960, duration: 0, isBridged: true) == 960)
+    }
+
     @Test("every segment opens on its keyframe and keeps the audio from its start")
     func segmentsOpenOnTheirKeyframe() throws {
         let compressed = try #require(Data(base64Encoded: Self.clip, options: .ignoreUnknownCharacters))

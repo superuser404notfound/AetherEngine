@@ -161,9 +161,14 @@ struct SegmentAudioLeadInTests {
         #expect(abs(muxer.lastCutHeldStartOffsetSeconds + 0.08) < 1e-6)
         #expect(abs((muxer.lastCutOpeningVideoSeconds ?? 0) - 0.28) < 1e-6)
         for (dts, pts) in [(6, 8), (7, 9), (8, 10)] { try write(dts: Int64(dts), pts: Int64(pts), key: dts == 6) }
-        _ = muxer.finalize()
+        try cut(3)
         #expect(abs(muxer.lastCutHeldStartOffsetSeconds) < 1e-6)
         #expect(abs((muxer.lastCutOpeningVideoSeconds ?? 0) - 0.32) < 1e-6)
+        // Opened early on the previous GOP's last pictures: the first sample counts, not the keyframe after it.
+        for (dts, pts) in [(9, 12), (10, 11), (11, 13)] { try write(dts: Int64(dts), pts: Int64(pts), key: dts == 11) }
+        _ = muxer.finalize()
+        #expect(abs((muxer.lastCutOpeningVideoSeconds ?? 0) - 0.48) < 1e-6)
+        #expect(abs(muxer.lastCutHeldStartOffsetSeconds + 0.04) < 1e-6)
     }
 
     @Test("AE#1319: only a decode-axis plan leaves the keyframe a lead")
@@ -172,6 +177,8 @@ struct SegmentAudioLeadInTests {
         #expect(abs(HLSVideoEngine.keyframeLead(openingVideoSeconds: 4.25, advertisedStart: 4) - 0.25) < 1e-9)
         #expect(HLSVideoEngine.keyframeLead(openingVideoSeconds: 4.1667, advertisedStart: 4.167) == 0)
         #expect(HLSVideoEngine.keyframeLead(openingVideoSeconds: nil, advertisedStart: 4) == 0)
+        // Measured on audio 0.6 s ahead: the segment opened on a picture before its advertised start.
+        #expect(abs(HLSVideoEngine.keyframeLead(openingVideoSeconds: 11.875, advertisedStart: 12.375) + 0.5) < 1e-9)
     }
 
     // MARK: - The cache keeps the lead-in with the bytes it describes

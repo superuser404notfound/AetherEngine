@@ -5402,7 +5402,13 @@ final class HLSSegmentProducer: @unchecked Sendable {
         }
         // The keyframe this audio waited for never came, so it goes out by its own time.
         if case .eof = exitReason, let audio = audioConfig {
-            _ = releaseHeldAudio(audio: audio, all: true)
+            if !releaseHeldAudio(audio: audio, all: true) {
+                // A stop or a wedge ended the park inside this release, so the open segment is not whole.
+                stateLock.lock()
+                exitReason = shouldStop ? .stopRequested
+                    : _backpressureWedgeBroken ? .backpressureWedge : .muxerFailed
+                stateLock.unlock()
+            }
         }
         freeHeldAudio()
         if let prev = pendingAudioPkt, let audio = audioConfig {
@@ -5482,9 +5488,18 @@ final class HLSSegmentProducer: @unchecked Sendable {
     }
 
     /// A source audio packet's presentation time on the axis of `vodCutter.boundaries`.
+    /// For a bridge it is the packet's last tick: one source packet can come back as several, each routed by
+    /// its own time, so a packet across a boundary would open the next segment as well.
     private func audioPlanTicks(_ packet: UnsafeMutablePointer<AVPacket>, audio: AudioConfig) -> Int64 {
         guard packet.pointee.pts != Int64.min else { return Int64.min }
-        return av_rescale_q(packet.pointee.pts, audio.sourceTimeBase, sourceVideoTimeBase)
+        return av_rescale_q(
+            Self.heldAudioDecisionPts(pts: packet.pointee.pts, duration: packet.pointee.duration,
+                                      isBridged: audio.bridge != nil),
+            audio.sourceTimeBase, sourceVideoTimeBase)
+    }
+
+    static func heldAudioDecisionPts(pts: Int64, duration: Int64, isBridged: Bool) -> Int64 {
+        isBridged && duration > 1 ? SourceTimestampBounds.sum(pts, duration - 1) : pts
     }
 
     /// Mux held audio in read order up to the first packet that still waits. False when the muxer is gone.

@@ -5027,8 +5027,9 @@ public final class HLSVideoEngine: @unchecked Sendable {
         return offset
     }
 
-    /// AE#1319: how far a segment's opening keyframe presents past its advertised start. A Matroska plan is
-    /// cut on presentation times, so there it is only the frame grid's rounding, which counts as nothing.
+    /// AE#1319: how far a segment's first video sample, normally its keyframe, presents past its advertised
+    /// start. A Matroska plan is cut on presentation times, so a keyframe there is off by the frame grid's
+    /// rounding only, which counts as nothing. Negative when audio far ahead opened the segment early.
     static func keyframeLead(openingVideoSeconds: Double?, advertisedStart: Double) -> Double {
         guard let openingVideoSeconds else { return 0 }
         let lead = openingVideoSeconds - advertisedStart
