@@ -56,11 +56,17 @@ enum AudioRouteDescription {
         }
     }
 
+    /// For a load that has to know the route as it is now and can wait for it: `read` runs on `readQueue`
+    /// and the caller suspends (AE#1287).
+    static func readOffMain<T: Sendable>(_ read: @escaping @Sendable () -> T) async -> T {
+        await AVFoundationOffMain.read((), on: readQueue) { _ in read() }
+    }
+
     /// AE#1287: the route as the engine's playback decisions need it, read on `readQueue` and kept in
     /// memory, so a decision on the main actor or under a lock never waits on the audio server. The
     /// shared cache starts observing route changes on its first `refresh()` and re-reads on each, then
-    /// posts `didRefresh` on the main queue. Its users: `AtmosOutputActivator` (the ports) and the
-    /// renderer's clock start in `AudioOutput` (the output latency).
+    /// posts `didRefresh` on the main queue. Its users: `AtmosOutputActivator` and the passthrough policy
+    /// (the ports), and the renderer's clock start in `AudioOutput` (the output latency).
     static let routeCache = RouteCache()
 
     final class RouteCache: @unchecked Sendable {
@@ -128,6 +134,14 @@ enum AudioRouteDescription {
                     NotificationCenter.default.post(name: Self.didRefresh, object: self)
                     if let then { MainActor.assumeIsolated(then) }
                 }
+            }
+        }
+
+        /// `refresh`, returning once this read has landed: for a decision that must not meet the route as
+        /// it was before a change.
+        func refreshed() async {
+            await withCheckedContinuation { continuation in
+                refresh { continuation.resume() }
             }
         }
 

@@ -30,6 +30,9 @@ struct SoftwareAudioProducerFactory {
     /// The host's stop flag. A stop closes the demuxer, which frees the streams this reads.
     var isStopped: @MainActor () -> Bool
     var atmosPrimerWait: @MainActor () async -> Void
+    /// The two route questions, asked on `AudioRouteDescription.readQueue` (AE#1287).
+    var readRouteFormat: @Sendable () -> SpatialBedFormat = { SpatialBedFormat.forCurrentRoute() }
+    var readRouteIsHDMI: @Sendable () -> Bool = { BitstreamOutput.routeIsHDMI }
 
     func make(
         demuxer dem: Demuxer, streamIndex: Int32, isLive: Bool
@@ -37,11 +40,19 @@ struct SoftwareAudioProducerFactory {
         guard let stream = dem.stream(at: streamIndex), let par = stream.pointee.codecpar else {
             throw AudioDecoderError.noCodecParameters
         }
+        // The route reads, the look at the stream and the DTS:X verdict run off the main actor, and a stop()
+        // can land while they do: it closes the demuxer, which frees the streams `stream` and `par` point
+        // into. After every suspension nothing below touches them until this has passed.
+        func stillLive() throws {
+            if isStopped() || Task.isCancelled { throw CancellationError() }
+        }
         if !isLive, let codec = bitstreamPassthrough.codec(for: par.pointee.codec_id, profile: par.pointee.profile,
                                                                   sampleRate: Int(par.pointee.sample_rate)) {
             // The engine's policy already ruled on Continuous Audio; a read here could still see the MAT
             // detour's link.
-            if !BitstreamOutput.routeIsHDMI {
+            let routeIsHDMI = await AudioRouteDescription.readOffMain(readRouteIsHDMI)
+            try stillLive()
+            if !routeIsHDMI {
                 EngineLog.emit("\(logPrefix) audio: bitstream passthrough asked for, but the route is not HDMI; "
                                + "decoding", category: .swPlayback)
             } else {
@@ -101,13 +112,6 @@ struct SoftwareAudioProducerFactory {
             return try pcm()
         }
 
-        // The look at the stream and the DTS:X verdict run off the main actor, and a stop() can land
-        // while they do: it closes the demuxer, which frees the streams `stream` and `par` point into.
-        // After every suspension nothing below touches them until this has passed.
-        func stillLive() throws {
-            if isStopped() || Task.isCancelled { throw CancellationError() }
-        }
-
         // The look happens before the resume seek on purpose: JOC is a property of the stream, the
         // first packets are enough to read it, and a peek at the start of the file does not depend on
         // where a resume lands (which, on a remote source, may be far from anything cached).
@@ -131,12 +135,15 @@ struct SoftwareAudioProducerFactory {
             EngineLog.emit("\(logPrefix) audio: \(peek.summary)", category: .swPlayback)
         }
         let joc = probe.entry
-        let route = SoftwareAtmosRoute.route(
-            codecID: par.pointee.codec_id, profile: par.pointee.profile,
-            sampleRate: par.pointee.sample_rate, channels: par.pointee.ch_layout.nb_channels,
-            framesPerPacket: par.pointee.frame_size, isLive: isLive,
-            rendering: rendering, confirmedJOC: joc?.carriesJOC == true,
-            shapesBed: audioShaping.shapesBedInPlace)
+        let route = await SpatialBedFormat.resolve(read: readRouteFormat) { format in
+            SoftwareAtmosRoute.route(
+                codecID: par.pointee.codec_id, profile: par.pointee.profile,
+                sampleRate: par.pointee.sample_rate, channels: par.pointee.ch_layout.nb_channels,
+                framesPerPacket: par.pointee.frame_size, isLive: isLive,
+                rendering: rendering, confirmedJOC: joc?.carriesJOC == true,
+                shapesBed: audioShaping.shapesBedInPlace, routeFormat: format)
+        }
+        try stillLive()
         switch route {
         case .pcm:
             if par.pointee.codec_id == AV_CODEC_ID_EAC3 {

@@ -1084,13 +1084,6 @@ extension AetherEngine {
     ) async throws {
         // Sodalite#256: AVKit owns the channel preference from here, so a renderer's value goes back first.
         releaseRendererChannelPreference(reason: "native load")
-        // AE#923: E-AC-3 JOC under a shaping that runs on the bed is decoded by the system into the bed
-        // (`EAC3JOCBedBridge`), which iOS and macOS open only once the Atmos decoder is registered. `load`
-        // started the registration after its probe; the wait comes right before the session starts.
-        #if !os(tvOS)
-        let primesAtmosDecoder = needsAtmosDecoderBeforeLoad(audioStreamIndex: audioSourceStreamIndex, isLive: isLive)
-        if primesAtmosDecoder { AtmosDecoderPrimer.shared.begin() }
-        #endif
         // companionAudioReader is set by the reader's resolver before any main-stream byte flows, so it is
         // final by the time loadNative runs; nil means muxed audio.
         let liveIngest = customReader as? LiveIngestSourceInfo
@@ -1639,10 +1632,13 @@ extension AetherEngine {
         }
 
         #if !os(tvOS)
-        if primesAtmosDecoder {
+        // AE#923: E-AC-3 JOC under a shaping that runs on the bed is decoded by the system into the bed
+        // (`EAC3JOCBedBridge`), which iOS and macOS open only once the Atmos decoder is registered. `load`
+        // started the registration after its probe; this waits for what is left of it.
+        if await needsAtmosDecoderBeforeLoad(audioStreamIndex: audioSourceStreamIndex, isLive: isLive) {
             await AtmosDecoderPrimer.shared.ensurePrimed()
-            try checkLoadCurrent(generation)
         }
+        try checkLoadCurrent(generation)
         #endif
         // session.start() opens its own Demuxer + prewarm seek (~1-3 s on slow CDN); detach so @MainActor doesn't block.
         var playbackURL: URL
@@ -2477,6 +2473,8 @@ extension AetherEngine {
             transport, namesMediaClock: BitstreamPassthroughPolicy.mediaClockRequested(by: loadedOptions),
             load: BitstreamLoadID(engine: bitstreamEngineID, generation: generation)
         ) { [weak self] in self?.loadGeneration == generation }
+        // The detour and the rate change move the route, and what follows asks the policy again.
+        await BitstreamOutput.refreshRoute()
         bitstreamPrepareInFlight = false
         if transport.channels > 2 { bitstreamWideTransportTouchedAt = Date() }
         return ready
@@ -2503,7 +2501,7 @@ extension AetherEngine {
         #if DEBUG
         if let override = bitstreamRouteIsHDMIForTesting { return override }
         #endif
-        return BitstreamOutput.routeIsHDMI
+        return BitstreamOutput.lastKnownRouteIsHDMI
     }
 
     /// The two questions `bitstreamPolicy` needs answered before a load reads it for `apar`.
@@ -2517,7 +2515,8 @@ extension AetherEngine {
 
     /// Rules on Continuous Audio Connection for this load (`BitstreamOutput.continuousAudioIsOn`), before
     /// anything reads the policy. Not during the MAT detour, whose own link reads like the setting.
-    func resolveBitstreamContinuousAudio() async {
+    /// Also reads the route the policy goes by, unless the caller just did.
+    func resolveBitstreamContinuousAudio(routeIsFresh: Bool = false) async {
         // A title stopped during its Atmos clip leaves the output in MAT and its prepare unwinding. Without
         // the wait this load would skip the question below, read the 32 channels as the setting and decode.
         let deadline = Date().addingTimeInterval(3)
@@ -2525,8 +2524,11 @@ extension AetherEngine {
               bitstreamPrepareGeneration != loadGeneration, Date() < deadline {
             try? await Task.sleep(nanoseconds: 50_000_000)
         }
-        guard loadedOptions.sendsAnyBitstream, !loadedOptions.isLive, !bitstreamPrepareInFlight,
-              !bitstreamContinuousAudioCheckRunning, BitstreamOutput.routeIsHDMI else { return }
+        guard loadedOptions.sendsAnyBitstream, !loadedOptions.isLive else { return }
+        if !routeIsFresh { await BitstreamOutput.refreshRoute() }
+        // No suspension from here to the flag, or two callers would both ask.
+        guard !bitstreamPrepareInFlight, !bitstreamContinuousAudioCheckRunning,
+              BitstreamOutput.lastKnownRouteIsHDMI else { return }
         bitstreamContinuousAudioCheckRunning = true
         defer {
             bitstreamContinuousAudioCheckRunning = false
@@ -4264,20 +4266,22 @@ extension AetherEngine {
     /// Whether a native load has to register the system's Atmos decoder before it starts its session: the
     /// track that plays is E-AC-3, and the shaped JOC bed route would be taken for it
     /// (`HLSVideoEngine.jocBedLayout`). An unknown track counts when any track is E-AC-3.
-    func needsAtmosDecoderBeforeLoad(audioStreamIndex: Int32?, isLive: Bool) -> Bool {
+    func needsAtmosDecoderBeforeLoad(audioStreamIndex: Int32?, isLive: Bool) async -> Bool {
         let index = audioStreamIndex.map(Int.init) ?? activeAudioTrackIndex
         let codecs = index.flatMap { i in audioTracks.first { $0.id == i } }.map { [$0.codec] } ?? audioTracks.map(\.codec)
-        return Self.needsAtmosDecoderBeforeLoad(shaping: loadedOptions.audioShaping,
-                                                rendering: loadedOptions.objectAudioRendering, isLive: isLive,
-                                                audioCodecs: codecs)
+        return await SpatialBedFormat.resolve { format in
+            Self.needsAtmosDecoderBeforeLoad(shaping: loadedOptions.audioShaping,
+                                             rendering: loadedOptions.objectAudioRendering, isLive: isLive,
+                                             audioCodecs: codecs, routeFormat: format)
+        }
     }
 
     nonisolated static func needsAtmosDecoderBeforeLoad(
         shaping: AudioShaping, rendering: ObjectAudioRendering, isLive: Bool, audioCodecs: [String],
-        routeFormat: @autoclosure () -> SpatialBedFormat = SpatialBedFormat.forCurrentRoute()
+        routeFormat: SpatialBedFormat
     ) -> Bool {
         audioCodecs.contains("eac3")
             && HLSVideoEngine.jocBedLayout(shaping: shaping, rendering: rendering, isLive: isLive,
-                                           routeFormat: routeFormat()) != nil
+                                           routeFormat: routeFormat) != nil
     }
 }

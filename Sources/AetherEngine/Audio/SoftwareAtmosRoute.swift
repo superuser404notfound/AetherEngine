@@ -50,7 +50,7 @@ enum SoftwareAtmosRoute: Equatable, Sendable {
         shapesBed: Bool = false,
         osSupportsAPAC: Bool = ObjectAudioRendering.isAvailable,
         decodesJOC: Bool = SoftwareAtmosRoute.decodesJOCOnThisPlatform,
-        routeFormat: @autoclosure () -> SpatialBedFormat = SpatialBedFormat.forCurrentRoute()
+        routeFormat: SpatialBedFormat
     ) -> SoftwareAtmosRoute {
         guard let layout = rendering.layout, !isLive else { return .pcm }
         if codecID == AV_CODEC_ID_EAC3 {
@@ -61,7 +61,7 @@ enum SoftwareAtmosRoute: Equatable, Sendable {
             // A PCM bed only: over AirPlay the TrueHD route sends APAC, and a decoded JOC bed there is
             // unmeasured, so that route keeps the compressed stream it had. A shaping that runs on the bed
             // (AE#923) needs the decoded bed on every platform: the compressed hand-off has no PCM to shape.
-            if decodesJOC || shapesBed, rendering.bedFormat(routeFormat: routeFormat()) == .lpcm {
+            if decodesJOC || shapesBed, rendering.bedFormat(routeFormat: routeFormat) == .lpcm {
                 return .decodedEAC3JOC(layout)
             }
             return .compressedEAC3JOC
@@ -70,7 +70,7 @@ enum SoftwareAtmosRoute: Equatable, Sendable {
               let bed = HLSVideoEngine.spatialRenderingLayout(
                 rendering: .apac(layout), codecID: codecID, profile: profile, sampleRate: sampleRate)
         else { return .pcm }
-        return rendering.bedFormat(routeFormat: routeFormat()) == .lpcm ? .pcmBed(bed) : .apac(bed)
+        return rendering.bedFormat(routeFormat: routeFormat) == .lpcm ? .pcmBed(bed) : .apac(bed)
     }
 
     /// Why `route` kept a TrueHD or DTS track on the PCM decode although object rendering was asked
