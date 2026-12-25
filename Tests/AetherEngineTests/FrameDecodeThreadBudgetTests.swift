@@ -29,11 +29,19 @@ struct FrameDecodeThreadBudgetTests {
     @Test("playback decodes on one thread per core, at most libavcodec's 16",
           arguments: [(1, 1), (6, 6), (16, 16), (18, 16), (32, 16)])
     func playbackThreadCountStopsAt16(cores: Int, threads: Int) {
-        #expect(SoftwareVideoDecoder.playbackThreadCount(activeProcessorCount: cores) == threads)
+        #expect(SoftwareVideoDecoder.playbackThreadCount(activeProcessorCount: cores, frameRate: 0) == threads)
+        #expect(SoftwareVideoDecoder.playbackThreadCount(activeProcessorCount: cores, frameRate: 23.976) == threads)
     }
 
     @Test("playback decodes on at least one thread when the core count reads 0")
     func playbackThreadCountAtLeastOne() {
-        #expect(SoftwareVideoDecoder.playbackThreadCount(activeProcessorCount: 0) == 1)
+        #expect(SoftwareVideoDecoder.playbackThreadCount(activeProcessorCount: 0, frameRate: 0) == 1)
+    }
+
+    @Test("AE#1418: at a low frame rate the threads hold two seconds of picture at most",
+          arguments: [(0.1, 1), (1.0, 2), (2.0, 4), (5.0, 10), (7.99, 15), (8.0, 16)])
+    func lowFrameRateCapsThreads(frameRate: Double, threads: Int) {
+        #expect(SoftwareVideoDecoder.playbackThreadCount(activeProcessorCount: 18, frameRate: frameRate) == threads)
+        #expect(SoftwareVideoDecoder.playbackThreadCount(activeProcessorCount: 2, frameRate: frameRate) == min(2, threads))
     }
 }

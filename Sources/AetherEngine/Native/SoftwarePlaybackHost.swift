@@ -5100,6 +5100,8 @@ final class SoftwarePlaybackHost {
             /// Feed the parked tail out at end of media, until it is empty or, on direct Live while
             /// playing, all of it is behind the clock (`endMayFreeLateParkedTail`).
             case drainAll
+            /// AE#1420: let the clock reach the last frame the renderer holds.
+            case lastFrames(EndOfMediaTail)
         }
 
         /// The read gate: the Live byte limit, then `shouldHoldDemuxRead`. Live passes its video lead,
@@ -5195,6 +5197,9 @@ final class SoftwarePlaybackHost {
                     } ?? false
                 case .drainAll:
                     return !parkedVideo.isEmpty && !endMayFreeLateParkedTail()
+                case .lastFrames(let tail):
+                    return clockArmed() && tail.isStillPlaying(
+                        clockSeconds: audioOutput?.currentTimeSeconds ?? .nan, now: DispatchTime.now())
                 }
             }
             while stillWaiting(), !stopRequested(), !backgroundAudioOnly() {
@@ -5207,6 +5212,7 @@ final class SoftwarePlaybackHost {
                         }
                     }
                     condition.unlock()
+                    if case .lastFrames(let tail) = reason { tail.resumed(now: DispatchTime.now()) }
                     continue
                 }
                 releaseRebufferHold("the renderer needs a running clock to take parked video")
@@ -5543,6 +5549,12 @@ final class SoftwarePlaybackHost {
                 framePipeline?.settle()
                 audioDecoder?.flush()
                 renderer.drainReorderBuffer()
+                // The decoder's threads held these frames until the drain, so they are not shown yet.
+                if !isLive, let newest = renderer.newestEnqueuedPtsSeconds {
+                    waitForRenderer(.lastFrames(EndOfMediaTail(
+                        lastFrameSeconds: newest, clockSeconds: audioOutput?.currentTimeSeconds ?? .nan)))
+                    guard admitsRead(genBeforeRead) else { return !stopRequested() }
+                }
                 if terminalGeneration.record(genBeforeRead) { onEnd(genBeforeRead) }
                 return !isLive
             }

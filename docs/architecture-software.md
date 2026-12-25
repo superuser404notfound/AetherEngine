@@ -285,6 +285,13 @@ This needs the read-ahead, so it covers seekable network and custom sources. A l
 - Why: the frames already handed over sit at or behind the stopped clock, and nothing more fits until it runs. Without this rule the gate would wait out `AudioOutput.prerollTimeout`, and the clock would stand 2 s longer with the phase already back at `.playing`.
 - A start or a seek begins with a flushed layer and still waits for `videoPrerollSeconds`.
 
+### Decode threads and the last frames
+
+libavcodec decodes software video on several frame threads, one per core and at most 16. Each thread past the first holds one frame back until more packets arrive.
+
+- **Low frame rates get fewer threads (AE#1418).** Below 8 fps the count is twice the frame rate, so the held frames stay within two seconds. At 1 fps, 16 threads held 15 s of picture. The loop reads only 4 s ahead, so the picture came late and stayed behind the sound.
+- **The end waits for the last frames (AE#1420).** At the end of an on-demand source the decoder hands over what its threads still hold. The end is reported once the clock has reached the last of those frames. A clock that does not move for 2 s ends the wait, and so do 5 s of media, in case a timestamp is broken.
+
 ### Audio channel layout and timestamps
 
 **The channel layout on the format description must name the order the resampler wrote** (#401). `AudioDecoder` resamples into the layout from `makeResamplerOutputLayout` and stamps the tag from `audioChannelLayoutTag`. If the two disagree, the renderer places audio where the decoder never put it ([what a mismatch did](measurements.md#software-channel-layout-mismatch)). Above 8 channels only a wide PCM source gets there. The resampler writes the bed's own order (`WidePCMLayout.outputLayout`), and the description carries the bed's `Atmos_*` tag.

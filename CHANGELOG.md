@@ -86,6 +86,12 @@ the public-API contract.
 
 ### Fixed
 
+- **The software path shows the last frames of a file (AE#1420, reported by @bulai0408).** Without an audio track the end
+  was reported while frames were still queued. A 10 s clip stopped at 9.04 s, a 2 s clip right after its start.
+
+- **Video below 8 fps no longer lags behind its sound on the software path (AE#1418, reported by @bulai0408).** The
+  decoder's threads held back more seconds of picture than the engine reads ahead.
+
 - **`clock.progress` moves (AE#1400, reported by @jihongboo).** It was declared and documented but never written, so it stayed at 0. It is now
   `currentTime / duration` from 0 to 1, and on live the place inside the DVR window.
 

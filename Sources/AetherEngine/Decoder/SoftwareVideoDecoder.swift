@@ -300,9 +300,18 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
     /// 23, and a Live source whose reads stalled kept 17 frames it had already received off the
     /// screen. Capped it holds at most 15, as a 16-core Mac already did; that remaining delay is
     /// frame threading's own. Apple TV, iPhone and iPad have far fewer cores.
-    nonisolated static func playbackThreadCount(activeProcessorCount: Int) -> Int {
-        max(1, min(16, activeProcessorCount))
+    ///
+    /// AE#1418: a known low frame rate caps it further, so the held frames stay within two seconds. At
+    /// 1 fps 16 threads hold 15 s of picture, more than the read-ahead of the audio pacing (4 s), and
+    /// the picture stayed that far behind the sound. 0 stands for an unknown rate.
+    nonisolated static func playbackThreadCount(activeProcessorCount: Int, frameRate: Double) -> Int {
+        let threads = max(1, min(16, activeProcessorCount))
+        guard frameRate.isFinite, frameRate > 0, frameRate < 8 else { return threads }
+        return max(1, min(threads, Int(frameRate * 2)))
     }
+
+    /// The stream's average frame rate, 0 when the container names none.
+    private var streamFrameRate: Double = 0
 
     /// The pixel buffer format this decoder hands the display layer, read off the decoded frame (audit
     /// DEC-107). The container's declaration alone missed two cases: `color_range` was never read, so a
@@ -392,6 +401,8 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
         }
 
         timeBase = stream.pointee.time_base
+        let rate = stream.pointee.avg_frame_rate
+        streamFrameRate = rate.num > 0 && rate.den > 0 ? Double(rate.num) / Double(rate.den) : 0
 
         // Container SAR fallback; see streamSAR. Frames usually carry their own (MPEG-2 seq header, from frame 1).
         //
@@ -514,7 +525,8 @@ final class SoftwareVideoDecoder: VideoDecodingPipeline, @unchecked Sendable {
                     ctx.pointee.thread_type = 0
                 } else {
                     ctx.pointee.thread_count = Int32(Self.playbackThreadCount(
-                        activeProcessorCount: ProcessInfo.processInfo.activeProcessorCount))
+                        activeProcessorCount: ProcessInfo.processInfo.activeProcessorCount,
+                        frameRate: streamFrameRate))
                     ctx.pointee.thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE
                 }
 

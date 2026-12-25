@@ -18,8 +18,8 @@ enum SoftwareEndOfMediaClock {
 
     /// Seconds to let the clock run before parking it: the decoded audio still ahead of the playhead,
     /// clamped. Zero (park now) when the source carries no audio, when its PTS is unusable, or when the
-    /// clock has already passed it, which is the normal VOD case because the drain that precedes end of
-    /// media has already walked the clock to the last video frame.
+    /// clock has already passed it, which is the normal VOD case because the demux loop reports the end
+    /// only once the clock has reached the last video frame (`EndOfMediaTail`).
     static func tailPlayoutSeconds(clockSeconds: Double, lastAudioPts: Double) -> TimeInterval {
         guard clockSeconds.isFinite, lastAudioPts.isFinite else { return 0 }
         let remaining = lastAudioPts - clockSeconds
@@ -42,4 +42,37 @@ enum SoftwareEndOfMediaClock {
         guard newestParkedSeconds.isFinite, clockSeconds.isFinite else { return false }
         return newestParkedSeconds < clockSeconds
     }
+}
+
+/// AE#1420: the wait for the last frames at the end of an on-demand source. The decoder's frame threads
+/// hold up to 15 frames until they are drained, and a source without sound has no audio tail that would
+/// keep the clock running for them. Used on the demux thread only.
+final class EndOfMediaTail {
+
+    /// How long a clock that does not move is waited for. A stalled one must not keep the end away.
+    static let standstillSeconds: TimeInterval = 2
+
+    private let targetSeconds: Double
+    private var highestClockSeconds: Double
+    private var lastAdvance: DispatchTime
+
+    init(lastFrameSeconds: Double, clockSeconds: Double, now: DispatchTime = .now()) {
+        // Same bound as the audio tail: a broken timestamp must not buy an unbounded runway.
+        targetSeconds = min(lastFrameSeconds, clockSeconds + SoftwareEndOfMediaClock.maxTailPlayoutSeconds)
+        highestClockSeconds = clockSeconds
+        lastAdvance = now
+    }
+
+    /// False once the clock is on the last frame, unreadable, or standing still for too long.
+    func isStillPlaying(clockSeconds: Double, now: DispatchTime) -> Bool {
+        guard targetSeconds.isFinite, clockSeconds.isFinite, clockSeconds < targetSeconds else { return false }
+        if clockSeconds > highestClockSeconds {
+            highestClockSeconds = clockSeconds
+            lastAdvance = now
+        }
+        return now.uptimeNanoseconds < lastAdvance.uptimeNanoseconds + UInt64(Self.standstillSeconds * 1e9)
+    }
+
+    /// A pause does not count as standing still.
+    func resumed(now: DispatchTime) { lastAdvance = now }
 }
